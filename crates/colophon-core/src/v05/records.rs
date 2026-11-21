@@ -1625,7 +1625,7 @@ fn fold_key(c: &Cand) -> FoldKey {
 fn judge_candidate(
     env: &JudgeEnv<'_>,
     st: &mut WalkState,
-    memo: Option<&mut BTreeMap<String, Option<Value>>>,
+    memo: Option<&mut BTreeMap<String, Option<Vec<u8>>>>,
     stats: &mut JudgeStats,
     c: &Cand,
     early: bool,
@@ -1771,10 +1771,14 @@ fn judge_candidate(
                     let opened: Option<Value> = match memo {
                         None => open(),
                         Some(m) => match m.get(&c.digest) {
-                            Some(r) => r.clone(),
+                            Some(r) => r.as_ref().and_then(|b| serde_json::from_slice(b).ok()),
                             None => {
                                 let r = open();
-                                m.insert(c.digest.clone(), r.clone());
+                                m.insert(
+                                    c.digest.clone(),
+                                    r.as_ref()
+                                        .map(|p| serde_json::to_vec(p).expect("JSON value")),
+                                );
                                 r
                             }
                         },
@@ -1884,11 +1888,57 @@ pub struct JudgeStats {
     /// The walk resumed from the previous walk's state.
     pub resumed: bool,
 }
+/// Verdict metadata for the incremental walk. Plaintext lives in the opening memo,
+/// never in a second deep clone of every judgement.
+struct CachedJudged {
+    meta: Judged,
+    has_plaintext: bool,
+}
+impl CachedJudged {
+    fn new(j: &Judged) -> Self {
+        let has_plaintext = j.plaintext.is_some();
+        let meta = Judged {
+            path: j.path.clone(),
+            outcome: j.outcome.clone(),
+            format: j.format,
+            digest: j.digest.clone(),
+            author: j.author.clone(),
+            namespace: j.namespace.clone(),
+            id: j.id.clone(),
+            clock: j.clock,
+            level: j.level,
+            plaintext: None,
+            folded: j.folded,
+            reserved: j.reserved,
+            previous: j.previous.clone(),
+            live: j.live,
+            epoch: j.epoch,
+            nonce: j.nonce.clone(),
+        };
+        Self {
+            meta,
+            has_plaintext,
+        }
+    }
+    fn restore(&self, opened: &BTreeMap<String, Option<Vec<u8>>>) -> Judged {
+        let mut j = self.meta.clone();
+        if self.has_plaintext {
+            j.plaintext = j
+                .digest
+                .as_ref()
+                .and_then(|d| opened.get(d))
+                .and_then(Option::as_ref)
+                .and_then(|b| serde_json::from_slice(b).ok());
+        }
+        j
+    }
+}
+
 struct Last {
     print: [u8; 32],
     keys: Vec<(String, u64)>,
     kept: BTreeMap<String, KeptSet>,
-    by_digest: BTreeMap<String, Judged>,
+    by_digest: BTreeMap<String, CachedJudged>,
     state: WalkState,
     last_key: Option<FoldKey>,
     /// The last fold key walked in each namespace.
@@ -1907,7 +1957,8 @@ struct Last {
 pub struct JudgeCache {
     account: Option<String>,
     stage: BTreeMap<(String, [u8; 32]), StageEntry>,
-    opened: BTreeMap<String, Option<Value>>,
+    /// Canonical JSON bytes avoid a second allocation tree alongside public judgements.
+    opened: BTreeMap<String, Option<Vec<u8>>>,
     imported_floor: usize,
     /// `sha256(envelope bytes || signing key)` of every signature that verified.
     verified: BTreeSet<[u8; 32]>,
@@ -1956,17 +2007,10 @@ impl JudgeCache {
     /// Overwrite the opened plaintexts the cache remembers, and forget them.
     pub(crate) fn wipe_plaintext(&mut self) {
         for v in self.opened.values_mut().flatten() {
-            crate::v05::account::wipe_value(v);
+            crate::v05::hpke_wiped::wipe(v);
         }
         self.opened.clear();
         self.imported_floor = 0;
-        if let Some(last) = self.last.as_mut() {
-            for j in last.by_digest.values_mut() {
-                if let Some(p) = j.plaintext.as_mut() {
-                    crate::v05::account::wipe_value(p);
-                }
-            }
-        }
         self.last = None;
     }
     /// Whether this exact signature check already succeeded.
@@ -1981,11 +2025,17 @@ impl JudgeCache {
     }
     /// The opened payload of a body, when it was opened before.
     pub(crate) fn opened_get(&self, body: &str) -> Option<Option<Value>> {
-        self.opened.get(body).cloned()
+        self.opened
+            .get(body)
+            .map(|v| v.as_ref().and_then(|b| serde_json::from_slice(b).ok()))
     }
     /// Remember an opened payload.
     pub(crate) fn opened_put(&mut self, body: &str, v: Option<Value>) {
-        self.opened.insert(body.to_string(), v);
+        self.opened.insert(
+            body.to_string(),
+            v.as_ref()
+                .map(|p| serde_json::to_vec(p).expect("JSON value")),
+        );
     }
     /// The memo of the given held records.
     pub(crate) fn export_memo(&self, held: &[HeldRecord]) -> Vec<RecordMemo> {
@@ -2000,7 +2050,7 @@ impl JudgeCache {
                         (
                             self.verified.contains(&vk).then(|| hex32(&vk)),
                             Some(c.digest.clone()),
-                            self.opened.get(&c.digest).cloned().flatten(),
+                            self.opened_get(&c.digest).flatten(),
                         )
                     }
                     _ => (None, None, None),
@@ -2023,7 +2073,7 @@ impl JudgeCache {
             }
             if let (Some(body), Some(pt)) = (m.body, m.plaintext) {
                 if is_lower_hex(&body, 64) {
-                    self.opened.insert(body, Some(pt));
+                    self.opened_put(&body, Some(pt));
                 }
             }
         }
@@ -2229,7 +2279,11 @@ fn judge_with_prepared(
                 && last.keys == keys_fp
                 && last.kept == kept
             {
-                by_digest = last.by_digest;
+                by_digest = last
+                    .by_digest
+                    .into_iter()
+                    .map(|(d, j)| (d, j.restore(&c.opened)))
+                    .collect();
                 resume = Some((last.state, fresh, last.last_key, last.ns_last));
             }
         }
@@ -2264,17 +2318,6 @@ fn judge_with_prepared(
         ns_last.insert(c.header.namespace.clone(), key);
         by_digest.insert(c.digest.clone(), j);
     }
-    for (ci, (idx, c, _)) in cands.iter().enumerate() {
-        let _ = ci;
-        records[*idx] = by_digest.get(&c.digest).cloned();
-    }
-    for (idx, digest) in aliases {
-        let mut j = by_digest.get(&digest).cloned();
-        if let Some(j) = j.as_mut() {
-            j.path = held[idx].path.clone();
-        }
-        records[idx] = j;
-    }
     if let Some((c, print)) = cache {
         for (k, e) in fresh_stage {
             c.stage.insert(k, e);
@@ -2308,7 +2351,10 @@ fn judge_with_prepared(
             print,
             keys: keys_fp,
             kept,
-            by_digest: by_digest.clone(),
+            by_digest: by_digest
+                .iter()
+                .map(|(d, j)| (d.clone(), CachedJudged::new(j)))
+                .collect(),
             state,
             last_key,
             ns_last,
@@ -2321,6 +2367,18 @@ fn judge_with_prepared(
                 .collect();
             c.stage.retain(|k, _| held_keys.contains(k));
         }
+    }
+    // Aliases need their own public path, but the common one-path-per-body case moves
+    // the plaintext into the result instead of making a transient full-history clone.
+    for (idx, digest) in aliases {
+        let mut j = by_digest.get(&digest).cloned();
+        if let Some(j) = j.as_mut() {
+            j.path = held[idx].path.clone();
+        }
+        records[idx] = j;
+    }
+    for (idx, c, _) in &cands {
+        records[*idx] = by_digest.remove(&c.digest);
     }
     let records: Vec<Judged> = records
         .into_iter()
@@ -2588,11 +2646,12 @@ pub(crate) fn judge_extend(
         if !late {
             last.ns_last.insert(ns.clone(), key);
         }
-        last.by_digest.insert(c.digest.clone(), jd.clone());
+        last.by_digest
+            .insert(c.digest.clone(), CachedJudged::new(&jd));
         judged_new.push((*at, jd));
     }
     for (at, digest) in aliases {
-        let mut jd = last.by_digest.get(&digest).cloned()?;
+        let mut jd = last.by_digest.get(&digest)?.restore(&cache.opened);
         jd.path = fresh.iter().find(|(a, _)| *a == at)?.1.path.clone();
         judged_new.push((at, jd));
     }

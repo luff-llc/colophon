@@ -79,7 +79,6 @@ type FoldItem = (
 pub(super) struct Folded {
     pub revision: u64,
     pub fold: Namespace,
-    pub admitted: Vec<OperationView>,
     /// The fold position `(clock, author, id, digest)` of each operation folded, parallel to
     /// `fold.order`. A fold taken from a checkpoint is given its positions when the derivation
     /// matches it to the judgement.
@@ -538,6 +537,21 @@ impl Derived {
         ))
     }
 
+    /// Materialize operation views only for an explicit read or a rewind. The judgement
+    /// owns the payload; the durable fold retains only its ordered digests and reducer state.
+    pub(super) fn durable_views(&self, ns: &str) -> Vec<OperationView> {
+        let accepted = self.accepted_proposals();
+        let mut items: Vec<_> = self
+            .judgement
+            .records
+            .iter()
+            .filter(|j| j.namespace.as_deref() == Some(ns))
+            .filter_map(|j| self.fold_item(j, &accepted))
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        items.into_iter().map(|i| i.1).collect()
+    }
+
     fn accepted_proposals(&self) -> BTreeMap<(String, String), (u64, String, String)> {
         self.judgement
             .proposals
@@ -661,6 +675,15 @@ impl Derived {
         for (ns, items) in by_ns {
             let mut policy = policy_normal.clone();
             let is_late = late.contains(&ns);
+            let replay_views = is_late.then(|| {
+                let accepted = self.accepted_proposals();
+                self.judgement
+                    .records
+                    .iter()
+                    .filter_map(|j| self.fold_item(j, &accepted))
+                    .map(|i| (i.3, i.1))
+                    .collect::<BTreeMap<_, _>>()
+            });
             let Some(f) = self.folded.get_mut(&ns) else {
                 continue;
             };
@@ -683,7 +706,13 @@ impl Derived {
                 };
                 let mut tail: Vec<FoldItem> = Vec::new();
                 for i in from..f.keys.len() {
-                    let (Some(view), Some(dg)) = (f.admitted.get(i), f.fold.order.get(i)) else {
+                    let (Some(view), Some(dg)) = (
+                        f.fold
+                            .order
+                            .get(i)
+                            .and_then(|d| replay_views.as_ref()?.get(d)),
+                        f.fold.order.get(i),
+                    ) else {
                         continue;
                     };
                     let mk = self
@@ -698,7 +727,6 @@ impl Derived {
                 f.fold.order.truncate(from);
                 f.fold.hashes.truncate(from + 1);
                 f.keys.truncate(from);
-                f.admitted.truncate(from);
                 items = tail;
                 // A short replay makes no snapshot (each one is a copy of the state); a long
                 // one lays them down again as a fold from nothing does.
@@ -731,7 +759,6 @@ impl Derived {
                     policy.clone()
                 };
                 f.fold.append(dg, view, ctx, &step);
-                f.admitted.push(view.clone());
                 f.keys.push(pos.clone());
                 applied += 1;
             }
@@ -739,7 +766,14 @@ impl Derived {
             if is_late {
                 f.fold.applied = f.keys.len() as u64;
                 // Recomputed, not carried: the largest clock among the operations folded.
-                f.fold.clock = f.admitted.iter().map(|v| v.clock).max().unwrap_or(0);
+                f.fold.clock = f
+                    .fold
+                    .order
+                    .iter()
+                    .filter_map(|d| replay_views.as_ref()?.get(d))
+                    .map(|v| v.clock)
+                    .max()
+                    .unwrap_or(0);
             }
             f.revision = Self::revision_of(&f.fold);
         }
@@ -973,13 +1007,18 @@ impl Derived {
             None if p == base.keys.len() => (base.fold.state.clone(), p),
             None => (crate::domain::State::new(ns), 0),
         };
+        let views = if from < base.keys.len() {
+            self.durable_views(ns)
+        } else {
+            Vec::new()
+        };
         let mut h = base.fold.hashes.get(from).copied()?;
         let mut tail: Vec<OperationView> = Vec::new();
         let (mut i, mut j) = (from, 0usize);
         while i < base.keys.len() || j < heads.len() {
             let (digest, view, ctx, in_tail): (&str, &OperationView, _, bool) =
                 if j >= heads.len() || (i < base.keys.len() && base.keys[i] < heads[j].0) {
-                    let v = base.admitted.get(i)?;
+                    let v = views.get(i)?;
                     let d = base.fold.order.get(i)?;
                     i += 1;
                     // Durable operations before `p` are replayed from the snapshot only.
@@ -1063,9 +1102,9 @@ impl Derived {
                 }),
                 (a, b) => a.or(b),
             };
-            let (mut fold, mut admitted, start) = match chosen {
-                Some(f) => (f.fold.clone(), f.admitted.clone(), f.fold.order.len()),
-                None => (Namespace::new(&ns), Vec::new(), 0),
+            let (mut fold, start) = match chosen {
+                Some(f) => (f.fold.clone(), f.fold.order.len()),
+                None => (Namespace::new(&ns), 0),
             };
             // Snapshots are copies of the state, so a fold from far back lays down only those
             // it will keep: at the multiples of the interval in the last `SNAPSHOTS_KEPT`.
@@ -1092,10 +1131,9 @@ impl Derived {
                     grant: Some(grant_of(m)),
                 });
                 fold.append(dg, view, ctx, &policy);
-                admitted.push(view.clone());
                 self.fold_applied += 1;
                 let n = i + 1;
-                if n % every == 0 && n >= keep_from && n < ops.len() + 1 {
+                if every > 0 && n % every == 0 && n >= keep_from && n < ops.len() + 1 {
                     fold.checkpoints.push(fold.snapshot());
                     if fold.checkpoints.len() > SNAPSHOTS_KEPT {
                         fold.checkpoints.remove(0);
@@ -1112,7 +1150,6 @@ impl Derived {
                 Folded {
                     revision,
                     fold,
-                    admitted,
                     keys,
                 },
             );
@@ -1293,7 +1330,7 @@ pub(super) fn fingerprint(d: &Derived) -> Vec<(String, String)> {
                 f.fold.order,
                 f.keys,
                 serde_json::to_string(&f.fold.state).unwrap_or_default(),
-                serde_json::to_string(&f.admitted).unwrap_or_default(),
+                serde_json::to_string(&d.durable_views(ns)).unwrap_or_default(),
             ),
         ));
         v.push((format!("revision {ns}"), d.revision_of_ns(ns).to_string()));
@@ -1328,7 +1365,7 @@ pub(super) fn reference_merged(d: &Derived, ns: &str) -> Option<(u64, String, St
         .keys
         .iter()
         .cloned()
-        .zip(base.admitted.iter().cloned())
+        .zip(d.durable_views(ns))
         .map(|(k, v)| {
             let c = d.ctx_of(&v.author);
             (k, v, c)
@@ -1365,12 +1402,7 @@ pub(super) fn held_bytes(d: &Derived) -> (usize, usize) {
         .filter_map(|j| j.plaintext.as_ref())
         .map(|p| serde_json::to_vec(p).map_or(0, |b| b.len()))
         .sum();
-    let folds = d
-        .folded
-        .values()
-        .flat_map(|f| f.admitted.iter())
-        .map(|v| serde_json::to_vec(v).map_or(0, |b| b.len()))
-        .sum();
+    let folds = 0; // Operation payloads are owned by the judgement, not retained by folds.
     (plaintext, folds)
 }
 
@@ -1403,11 +1435,6 @@ impl Derived {
         for j in &mut self.judgement.records {
             if let Some(p) = j.plaintext.as_mut() {
                 wipe_value(p);
-            }
-        }
-        for f in self.folded.values_mut() {
-            for v in &mut f.admitted {
-                wipe_value(&mut v.payload);
             }
         }
         self.overlays

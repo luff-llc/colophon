@@ -950,13 +950,17 @@ impl Account {
         // The durable fold, with the live heads applied at their positions when there are any.
         let (admitted, state) = match self.d.overlaid(namespace) {
             None => (
-                folded.admitted.clone(),
+                self.d.durable_views(namespace),
                 folded.fold.query("read", &json!({})),
             ),
             Some(o) => {
                 // Durable operations from the split on are in the overlay's tail.
-                let mut all: Vec<_> =
-                    folded.admitted[..o.split.min(folded.admitted.len())].to_vec();
+                let mut all: Vec<_> = self
+                    .d
+                    .durable_views(namespace)
+                    .into_iter()
+                    .take(o.split)
+                    .collect();
                 all.extend(o.admitted.iter().cloned());
                 (all, o.fold.query("read", &json!({})))
             }

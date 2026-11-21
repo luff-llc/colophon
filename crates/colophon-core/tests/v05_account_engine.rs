@@ -919,3 +919,59 @@ fn a_resumed_open_with_nothing_new_does_no_signature_check_decryption_or_fold() 
     assert_eq!(c.stats().folds_applied_last, 40);
     assert_eq!(view(&c), want);
 }
+
+#[test]
+fn compact_folds_materialize_history_without_retaining_payload_copies() {
+    let mut w = world(4);
+    // Large, distinct payloads make a retained operation journal costly.
+    for i in 0..8 {
+        write_one(
+            &mut w,
+            &format!("large-{i}"),
+            &format!("{i}{}", "x".repeat(16_384)),
+        );
+    }
+    let mut e = open(&w, &w.src, w.src.listing(), None);
+    let before = e.account().held_bytes();
+    assert!(before.plaintext > 8 * 16_384);
+    assert_eq!(
+        before.folds, 0,
+        "folds retain digests and reducer state only"
+    );
+    let want = view(&e);
+    assert_eq!(want["admitted"].as_array().unwrap().len(), 12);
+    assert_eq!(view(&e), want);
+    assert_eq!(
+        e.account().held_bytes().folds,
+        0,
+        "reads do not populate a journal"
+    );
+    e.account().verify_derivation().unwrap();
+
+    let saved = e.save([201; 32]).unwrap();
+    let plain = colophon_core::v05::engine::seal::open(
+        &saved.parts["notes"],
+        w.f.account.id().as_str(),
+        &Identity::Member(w.member.clone()),
+        &["ns:notes".into()],
+        &DEVICE_KEY,
+    )
+    .unwrap();
+    let part: colophon_core::v05::engine::checkpoint::NsPart =
+        serde_json::from_slice(&plain).unwrap();
+    assert!(
+        part.fold.as_ref().unwrap().admitted.is_empty(),
+        "sealed reducer folds must not serialize a second plaintext journal"
+    );
+    // A regression that reintroduces that journal adds at least the payload bytes.
+    let mut legacy = part.clone();
+    legacy.fold.as_mut().unwrap().admitted =
+        serde_json::from_value(want["admitted"].clone()).unwrap();
+    assert!(serde_json::to_vec(&legacy).unwrap().len() >= plain.len() + 8 * 16_384);
+
+    let r = open(&w, &w.src, w.src.listing(), Some(&saved));
+    assert_eq!(*r.open_mode(), OpenMode::Resumed);
+    assert_eq!(view(&r), want);
+    assert_eq!(r.account().held_bytes().folds, 0);
+    r.account().verify_derivation().unwrap();
+}

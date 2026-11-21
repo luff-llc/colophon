@@ -140,7 +140,6 @@ mod create;
 mod derived;
 #[doc(hidden)]
 pub use derived::set_fold_snapshot_interval;
-pub(crate) use derived::wipe_value;
 mod moving;
 mod read;
 mod stored;
@@ -331,7 +330,8 @@ pub struct FoldSnapshot {
     pub clock: u64,
     /// Operations applied.
     pub applied: u64,
-    /// The admitted operations.
+    /// Legacy operation views. New checkpoints leave this empty and materialize views
+    /// from the judgement only when requested.
     pub admitted: Vec<crate::model::OperationView>,
 }
 
@@ -411,7 +411,7 @@ pub struct HeldBytes {
     pub records: usize,
     /// The opened plaintexts the judgement keeps (as JSON).
     pub plaintext: usize,
-    /// The operation views the namespace folds keep (as JSON).
+    /// The operation views the namespace folds keep (as JSON); zero for index-backed folds.
     pub folds: usize,
 }
 
@@ -1200,9 +1200,7 @@ impl Account {
             let Some((_, state, admitted)) = derived::reference_merged(&self.d, ns) else {
                 continue;
             };
-            let mut all: Vec<_> = self.d.folded[ns].admitted
-                [..o.split.min(self.d.folded[ns].admitted.len())]
-                .to_vec();
+            let mut all: Vec<_> = self.d.durable_views(ns).into_iter().take(o.split).collect();
             all.extend(o.admitted.iter().cloned());
             require(
                 state == serde_json::to_string(&o.fold.state).unwrap_or_default()
@@ -1246,6 +1244,9 @@ impl Account {
     /// verifier and a replaying one agree).
     pub(crate) fn checkpoint_verifier(&mut self) {
         self.persisted = Persisted::checkpoint(&self.objects, &self.persisted, self.now_ms);
+        // The loaded derivation now owns the fold. Keeping its seed would retain another
+        // complete reducer projection for the rest of the session.
+        self.fold_seed.clear();
     }
     /// What this device may remember of the held records' crypto, for the engine's sealed
     /// checkpoint (crate-private: a caller could not tell it from verified state).
@@ -1749,7 +1750,7 @@ impl Account {
                     order: f.fold.order.clone(),
                     clock: f.fold.clock,
                     applied: f.fold.applied,
-                    admitted: f.admitted.clone(),
+                    admitted: Vec::new(),
                 })
             })
             .collect()
@@ -1779,7 +1780,6 @@ impl Account {
                     derived::Folded {
                         revision: 0,
                         fold,
-                        admitted: s.admitted,
                         keys: Vec::new(),
                     },
                 ),
