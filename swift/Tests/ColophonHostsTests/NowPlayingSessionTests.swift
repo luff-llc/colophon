@@ -741,6 +741,25 @@ import ColophonSession
         await close(a)
     }
 
+    /// Inputs still waiting in the ingress when the session closes are dropped and counted as consumed: nothing stays
+    /// admitted, and a caller queued at that moment is answered.
+    @Test func inputsStillInTheIngressAtCloseLeaveNothingAdmitted() async throws {
+        let w = try await world()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad")
+        try await play(a, from: 0)
+        await eventually { a.session.idleForTests }
+        // A burst the main actor has not taken yet, a caller behind it, then close in the same turn.
+        for i in 0..<200 { a.session.streamChanged(live: i % 2 == 0) }
+        let asking = request(a)
+        await Task.yield()
+        a.session.close()
+        #expect(a.session.admittedForTests == 0, "everything admitted was consumed or dropped")
+        let outcome = await asking.value
+        guard case .playLocally(.closed, _) = outcome else { Issue.record("the caller: \(outcome)"); return }
+        await settle()
+        #expect(a.session.admittedForTests == 0)
+    }
+
     @Test func theEffectsAfterCloseCellAreCarriedOut() async throws {
         let w = try await world()
         let a = try await player(w, w.first, "A", label: "Kitchen iPad")

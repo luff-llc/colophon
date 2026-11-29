@@ -231,7 +231,9 @@ public actor HomeStreamHost: CellCarrier {
         return sendClient { try $0.sessionFrame(frame: frame, id: nil) }
     }
     /// `sendSession(_:)` through `fence`: building the frame's message and handing it to the socket (`HostSocket.send`,
-    /// synchronous) happen inside `fence.ifOpen`, the last refusal point; a closed fence sends nothing.
+    /// synchronous) happen inside `fence.ifOpen`, the last refusal point; a closed fence sends nothing. Because it runs
+    /// inside the fence's lock, a custom `HostSocket.send` must not block: hand the text to the transport's own queue
+    /// and return.
     public func sendSession(_ frame: String, fence: SendFence) -> Bool {
         guard live, socket != nil else { return false }
         return fence.ifOpen { sendClient { try $0.sessionFrame(frame: frame, id: nil) } } ?? false

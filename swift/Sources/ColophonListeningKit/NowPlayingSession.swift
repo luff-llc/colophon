@@ -676,7 +676,14 @@ final class Ingress: Sendable {
     var load: Int { state.withLock { $0.load } }
     var highWater: Int { state.withLock { $0.highWater } }
     func setGeneration(_ g: UInt64) { state.withLock { $0.generation = g } }
-    func close() { state.withLock { $0.closed = true; $0.items = []; $0.wake = nil } }
+    /// Closes the ingress: what still waits here is dropped and counted as consumed (these are reports from the host,
+    /// the stream and the timer; no caller awaits them).
+    func close() {
+        state.withLock { s in
+            s.load = max(0, s.load - s.items.count)
+            s.closed = true; s.items = []; s.wake = nil
+        }
+    }
     /// Admits one report from outside the main actor, tagged with `generation` (default: the current one), or refuses it
     /// (full: the session closes as overloaded).
     func push(_ input: NowPlayingIngressInput, generation: UInt64? = nil) {
