@@ -127,6 +127,69 @@ describe('the now-playing kit (scripted core)', () => {
     r.session.close();
   });
 
+  test('a request made while a pass is in flight never asks this device itself: it waits, then is an ordinary request', async () => {
+    const r = await rig();
+    await holding(r, 10_000);
+    let release: () => void = () => {};
+    r.session.positionProvider = () => new Promise(resolve => { release = () => resolve({ episode: 'ep-1', show: 'show-1', positionMs: 10_500, playing: false }); });
+    r.cell.emit({ event: 'askReceived', from: OTHER });
+    await settle();
+    const outcomes: NowPlayingRequestOutcome[] = [];
+    void r.session.requestPlayback().then(o => outcomes.push(o));
+    await settle();
+    expect(r.session.state.requesting).toBe(true);
+    expect(r.cell.named('ask').length + r.cell.named('take').length).toBe(1); // only the take of holding()
+    release();
+    await settle();
+    expect(r.cell.named('pass').length).toBe(1);
+    // The core reports the yield to this device's own pass: the pass has settled, and OTHER holds.
+    r.cell.follow(claim(2, OTHER, ME));
+    r.cell.emit({ event: 'yielded', to: claim(2, OTHER, ME) });
+    await settle();
+    // Now an ordinary request from a non-holder: it asks OTHER.
+    expect(r.cell.named('ask').length).toBe(1);
+    expect(outcomes).toEqual([]);
+    r.cell.emit({ event: 'declined', from: OTHER });
+    await settle();
+    expect(outcomes.map(o => o.kind)).toEqual(['declined']);
+    expect(pauseKinds(r)).toEqual(['passed']);
+    r.session.close();
+  });
+
+  test('a request made while a pass is in flight that the core refuses plays here as holder; one aborted meanwhile is cancelled', async () => {
+    const r = await rig();
+    await holding(r, 10_000);
+    let release: () => void = () => {};
+    r.session.positionProvider = () => new Promise(resolve => { release = () => resolve(undefined); });
+    r.cell.refuse.set('pass', Object.assign(new Error('refused'), { code: 'session:notAsked' }));
+    r.cell.emit({ event: 'askReceived', from: OTHER });
+    await settle();
+    const controller = new AbortController();
+    const aborted = r.session.requestPlayback({ signal: controller.signal });
+    const waiting = r.session.requestPlayback();
+    controller.abort();
+    expect(await aborted).toEqual({ kind: 'cancelled' });
+    release();
+    await settle();
+    const o = await waiting;
+    expect(o.kind === 'play' && o.start?.source).toEqual({ kind: 'held' });
+    expect([r.session.state.isHolder, r.cell.named('ask').length]).toEqual([true, 0]);
+    r.session.close();
+  });
+
+  test('closing while a request waits for a pass answers it playLocally (closed)', async () => {
+    const r = await rig();
+    await holding(r, 10_000);
+    r.session.positionProvider = () => new Promise(() => {});
+    r.cell.emit({ event: 'askReceived', from: OTHER });
+    await settle();
+    const waiting = r.session.requestPlayback();
+    await settle();
+    r.session.close();
+    const o = await waiting;
+    expect(o.kind === 'playLocally' && o.reason.kind).toBe('closed');
+  });
+
   test('with never every ask is declined, and nobody pauses', async () => {
     const r = await rig({ handoffPolicy: 'never' });
     await holding(r);

@@ -133,9 +133,13 @@ export class NowPlayingSession {
   private due = Number.POSITIVE_INFINITY;
   private joining = false;
   private closed = false;
+  /** `leave()` has begun: no request starts any more. */
+  private leaving = false;
   /** This device holds the role, as the app has been told (false from the moment a pass begins). */
   private holdsRole = false;
   private passingTo: string | undefined;
+  /** Requests made while a pass was in flight, waiting for it to settle (true: cancelled meanwhile). */
+  private readonly passWaiters = new Set<(cancelled: boolean) => void>();
   private streamLive: boolean;
   private failure: NowPlayingUnavailable | undefined;
   /** Callers of `requestPlayback()` waiting for the holder. Each is resolved only by taking it out of this map. */
@@ -298,6 +302,7 @@ export class NowPlayingSession {
   async leave(): Promise<void> {
     const cell = this.cell;
     if (!cell || this.closed) { this.close(); return; }
+    this.leaving = true;
     const wasHolder = this.holdsRole; const pausedAt = this.clock.monoMs(); const lastUpdate = this.local ?? this.current.lastAnchor;
     this.end();
     if (wasHolder) {
@@ -323,7 +328,7 @@ export class NowPlayingSession {
   }
   /** What closing and leaving share, run synchronously and once. */
   private end(): void {
-    this.passingTo = undefined;
+    this.clearPass();
     this.loseRole({ kind: 'ended' });
     this.resolve(this.playLocally({ kind: 'closed' }));
   }
@@ -366,6 +371,12 @@ export class NowPlayingSession {
     if (reason) return this.playLocally(reason);
     const cell = this.cell;
     if (!cell) return this.playLocally({ kind: 'starting' });
+    // A pass in flight: this device is no longer the player but its core may still hold. Wait for the pass to settle,
+    // then this is an ordinary request (never an ask to itself).
+    if (this.passingTo !== undefined) {
+      if (await this.passSettled(signal)) return { kind: 'cancelled' };
+      return this.requestPlayback(options);
+    }
     if (this.holdsRole) {
       const start = this.best({ kind: 'held' });
       this.startPlaying(start);
@@ -396,7 +407,11 @@ export class NowPlayingSession {
    * Stops waiting for the holder: every waiting caller gets `cancelled`. The ask cannot be withdrawn: if the holder
    * passes anyway, this device becomes holder paused at the passed position (it publishes it, so no position is lost).
    */
-  cancelRequest(): void { this.resolve({ kind: 'cancelled' }); this.refresh(); }
+  cancelRequest(): void {
+    for (const w of [...this.passWaiters]) w(true);
+    this.resolve({ kind: 'cancelled' });
+    this.refresh();
+  }
 
   /**
    * Runs the housekeeping that is due now (presence, the playing holder's republish, the offset measurement) instead of
@@ -425,6 +440,30 @@ export class NowPlayingSession {
   /** For tests: a pass made by hand (with `ignoresAsksForTests`). */
   passForTests(to: string): boolean { return this.passTo(to); }
 
+  /** Resolves when the pass in flight has settled; true when the caller cancelled meanwhile. */
+  private passSettled(signal: AbortSignal | undefined): Promise<boolean> {
+    return new Promise<boolean>(resolve => {
+      const abort = (): void => done(true);
+      const done = (cancelled: boolean): void => {
+        if (!this.passWaiters.delete(done)) return;
+        signal?.removeEventListener('abort', abort);
+        this.setState({ requesting: this.waiting.size > 0 || this.passWaiters.size > 0 });
+        resolve(cancelled);
+      };
+      this.passWaiters.add(done);
+      this.setState({ requesting: true });
+      this.refresh();
+      signal?.addEventListener('abort', abort, { once: true });
+      if (signal?.aborted) abort();
+    });
+  }
+  /** The pass in flight ended (sent and yielded, refused, abandoned, or the cell ended): waiting requests go on. */
+  private clearPass(): void {
+    if (this.passingTo === undefined) return;
+    this.passingTo = undefined;
+    // After the input that settled it has been handled, so they see the state it left.
+    if (this.passWaiters.size > 0) queueMicrotask(() => { for (const w of [...this.passWaiters]) w(false); });
+  }
   private wait(signal: AbortSignal | undefined): Promise<NowPlayingRequestOutcome> {
     const id = this.nextWaiter++;
     return new Promise<NowPlayingRequestOutcome>(resolve => {
@@ -476,6 +515,7 @@ export class NowPlayingSession {
       case 'cell': this.cellEvent(input.event); break;
       case 'failed': {
         this.failure = { kind: 'cellFailed', reason: input.reason };
+        this.clearPass();
         this.loseRole(input.reason === 'superseded' ? { kind: 'superseded' } : { kind: 'failed', reason: input.reason });
         this.resolve(this.playLocally({ kind: 'cellFailed', reason: input.reason }));
         this.clearTimer();
@@ -510,7 +550,7 @@ export class NowPlayingSession {
         else publisher = this.lastAnchorClock;
         if (anchor) this.setLast(anchor, publisher);
         this.holdsRole = true;
-        this.passingTo = undefined;
+        this.clearPass();
         this.takeState = undefined;
         if (this.waiting.size > 0) {
           this.playingLocally = false;
@@ -544,7 +584,7 @@ export class NowPlayingSession {
       case 'yielded': {
         const other = this.memberValue(event.to.holder);
         this.loseRole(event.to.rank === 1 && event.to.via === this.member ? { kind: 'passed', to: other } : { kind: 'displaced', by: other });
-        this.passingTo = undefined;
+        this.clearPass();
         break;
       }
       case 'holderChanged':
@@ -673,7 +713,7 @@ export class NowPlayingSession {
   /** How long the player is given: a quarter of `askTimeoutMs` at most, so a pass reaches the asker before it may take, and no more than 250 ms. */
   private get positionTimeoutMs(): number { return Math.max(1, this.options.positionTimeoutMs ?? Math.min(250, Math.floor(this.askTimeoutMs / 4))); }
   private passRefused(to: string, reason: string): void {
-    this.passingTo = undefined;
+    this.clearPass();
     if (this.cell?.state.isHolder && !this.failure) {
       this.holdsRole = true;
       this.emit({ type: 'passFailed', to: this.memberValue(to), reason });
@@ -732,7 +772,7 @@ export class NowPlayingSession {
   // Plumbing
 
   private unavailableReason(): NowPlayingUnavailable | undefined {
-    if (this.closed) return { kind: 'closed' };
+    if (this.closed || this.leaving) return { kind: 'closed' };
     if (this.failure) return this.failure;
     const cell = this.cell;
     if (!cell) return { kind: 'starting' };
@@ -848,7 +888,7 @@ export class NowPlayingSession {
     const holder = cs?.holder !== undefined ? this.memberValue(cs.holder) : undefined;
     const next: NowPlayingState = Object.freeze({
       availability, isHolder: this.holdsRole, gated: this.holdsRole && (cs?.gated ?? false), holderLapsed: previous.holderLapsed,
-      requesting: this.waiting.size > 0, writesPassiveProgress: this.holdsRole || availability.kind !== 'available',
+      requesting: this.waiting.size > 0 || this.passWaiters.size > 0, writesPassiveProgress: this.holdsRole || availability.kind !== 'available',
       ...(holder ? { holder } : {}),
       ...(previous.lastAnchor ? { lastAnchor: previous.lastAnchor } : {}),
       ...(previous.localAnchor ? { localAnchor: previous.localAnchor } : {}),

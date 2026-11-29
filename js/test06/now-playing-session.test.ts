@@ -367,6 +367,29 @@ describe('NowPlayingSession over real endpoints', () => {
     await close(b);
   });
 
+  test('a request on the holder while its pass is in flight waits for the pass, then asks the new holder', async () => {
+    const w = world();
+    const a = await player(w, first, 'A', 'Kitchen iPad'); const b = await player(w, second, 'B', 'Car');
+    await play(a, 1_000);
+    await eventually('B follows A', () => b.session.state.holder?.id === a.id);
+    const slow: { release?: () => void } = {};
+    provide(a, { episode: 'ep-1', show: 'show-1', positionMs: 1_200, playing: false }, slow);
+    const bAsking = b.session.requestPlayback();
+    await eventually('A reads its player', () => slow.release !== undefined);
+    // A's user presses Play while A is passing: A must not ask itself.
+    const aAsking = a.session.requestPlayback();
+    await settle();
+    expect(a.sent('ask')).toBe(0);
+    slow.release?.();
+    const ob = await bAsking;
+    expect(ob.kind === 'play' && ob.start?.positionMs).toBe(1_200);
+    // Then an ordinary request: A asks B, and B (automatic) passes back.
+    const oa = await aAsking;
+    expect(oa.kind === 'play' && oa.start?.source).toEqual({ kind: 'passed', from: b.id });
+    expect([a.pauses.length, b.pauses.length, a.holds, b.holds]).toEqual([1, 1, true, false]);
+    await close(a, b);
+  });
+
   test('the pause is reported once per loss of the role', async () => {
     const w = world();
     const a = await player(w, first, 'A', 'Kitchen iPad'); const b = await player(w, second, 'B', 'Car');
