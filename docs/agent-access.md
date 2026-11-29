@@ -83,7 +83,7 @@ The core holds no keys, so a call that signs is a begin and a finish, like every
 - `request_id` makes a call repeatable. The member keeps a local ledger of request IDs, each with
   a digest of the tool and input and the first outcome; the host persists it beside the replica.
   A retry with the same ID and input returns the first outcome without signing again. The same ID
-  with different input is refused `duplicateID`. Operation IDs and nonces stay random: deriving
+  with different input is refused `conflict`. Operation IDs and nonces stay random: deriving
   them from a request ID would reuse a nonce if a first attempt was signed but never stored.
 - Request IDs are one mechanism for every domain. Domains do not add their own command ID
   fields. The ledger is local to one member on one machine; a receipt that other devices can
