@@ -70,10 +70,16 @@ impl Rig {
         let mut all = e;
         let mut i = 0;
         while i < all.len() {
-            if let Effect::Cell { id, command: CellCommand::Publish { .. } } = &all[i] {
+            if let Effect::Cell { id, command: CellCommand::Publish { id: message, payload } } = &all[i] {
                 if !self.hold_publish {
-                    let more = self.m.command_result(*id, None, self.now);
-                    all.extend(more);
+                    let (id, message, payload) = (*id, *message, payload.clone());
+                    // As the endpoint does: the ordered message's event in the command's step,
+                    // then the command's result.
+                    if self.view.is_holder {
+                        let ev = Event::Message { claim: taken(1), seq: 1, origin: ME.into(), id: message, payload };
+                        all.extend(self.m.cell_event(ev, self.now));
+                    }
+                    all.extend(self.m.command_result(id, None, self.now));
                 }
             }
             i += 1;
@@ -105,7 +111,10 @@ impl Rig {
     fn advance(&mut self, ms: u64) -> Vec<Effect> {
         let until = self.now + ms;
         let mut all = Vec::new();
+        let mut ticks = 0;
         while let Some(d) = self.m.next_deadline().filter(|d| *d <= until) {
+            ticks += 1;
+            assert!(ticks < 100_000, "a deadline that a tick never clears: {d}");
             self.now = self.now.max(d);
             let e = self.m.tick(self.now);
             all.extend(self.keep(e));
@@ -116,7 +125,23 @@ impl Rig {
     fn request(&mut self) -> u64 {
         let (id, e) = self.m.request_playback(self.now);
         self.keep(e);
-        id
+        id.unwrap()
+    }
+    /// The core's report that a publish of this device was ordered (its own `message`).
+    fn ordered(&mut self, message: Id, payload: Bytes) -> Vec<Effect> {
+        let ev = Event::Message { claim: taken(1), seq: 1, origin: ME.into(), id: message, payload };
+        let e = self.m.cell_event(ev, self.now);
+        self.keep(e)
+    }
+    fn last_publish(&self) -> (u64, Id, Bytes) {
+        self.log
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Effect::Cell { id, command: CellCommand::Publish { id: m, payload } } => Some((*id, *m, payload.clone())),
+                _ => None,
+            })
+            .unwrap()
     }
     fn update(&mut self, p: Playback) {
         let e = self.m.update(&p, self.now).unwrap();
@@ -686,7 +711,7 @@ fn after_a_freeze_the_offsets_are_measured_again_before_a_start_is_projected() {
     r.keep(e);
     let (id, e) = r.m.request_playback(r.now);
     r.keep(e);
-    match r.outcome(id) {
+    match r.outcome(id.unwrap()) {
         Some(Outcome::PlayLocally { start: Some(s), .. }) => {
             assert_eq!(s.projection, None, "no offset: not projected");
             assert_eq!(s.position_ms, 0);
@@ -860,16 +885,17 @@ fn losing_the_role_mid_handover_abandons_the_pass_with_one_pause() {
     assert!(r.named("pass").is_empty());
     assert_eq!(r.pauses().len(), 1);
     assert!(!r.m.state().is_holder);
-    // Between the stopped anchor's publish and its result.
+    // Between the stopped anchor's publish and the evidence that it was ordered.
     let mut r = Rig::new();
-    r.hold_publish = true;
     r.holding(5_000, 1_000);
+    r.hold_publish = true;
     ask(&mut r);
-    let id = *r.publish_ids().last().unwrap();
+    let (id, message, payload) = r.last_publish();
     r.view.is_holder = false;
     r.view.holder = Some(OTHER.into());
     let e = r.m.cell_view(r.view.clone(), r.now);
     r.keep(e);
+    r.ordered(message, payload);
     let e = r.m.command_result(id, None, r.now);
     r.keep(e);
     assert!(r.named("pass").is_empty());
@@ -879,8 +905,8 @@ fn losing_the_role_mid_handover_abandons_the_pass_with_one_pause() {
 #[test]
 fn the_pass_waits_for_its_publish_and_a_failed_publish_blocks_it() {
     let mut r = Rig::new();
-    r.hold_publish = true;
     r.holding(5_000, 1_000);
+    r.hold_publish = true;
     ask(&mut r);
     assert!(r.named("pass").is_empty(), "the stopped anchor is published alone");
     let id = *r.publish_ids().last().unwrap();
@@ -892,14 +918,17 @@ fn the_pass_waits_for_its_publish_and_a_failed_publish_blocks_it() {
     let s = r.m.state();
     assert!(s.is_holder && !s.local_anchor.unwrap().playing());
     assert_eq!(r.pauses().len(), 1);
-    // A success passes the very bytes published.
+    // A successful result alone is not evidence; the core's message for it is, and the pass
+    // carries the very bytes published.
     let mut r = Rig::new();
-    r.hold_publish = true;
     r.holding(5_000, 1_000);
+    r.hold_publish = true;
     ask(&mut r);
-    let id = *r.publish_ids().last().unwrap();
+    let (id, message, payload) = r.last_publish();
     let e = r.m.command_result(id, None, r.now);
     r.keep(e);
+    assert!(r.named("pass").is_empty(), "a result is not evidence of ordering");
+    r.ordered(message, payload);
     assert_eq!(&pass_snapshot(&r), r.published().last().unwrap());
 }
 
@@ -966,9 +995,9 @@ fn spent_counters_fail_closed_and_never_reuse_an_id() {
     assert_eq!(local_reason(r.outcome(id)), Some(Unavailable::CellFailed { reason: "exhausted".into() }));
     let before = cells(&r.log).len();
     let (spent, e) = r.m.request_playback(r.now);
-    r.keep(e);
-    assert_eq!(spent, 0);
-    assert_eq!(local_reason(r.outcome(0)), Some(Unavailable::Exhausted));
+    r.keep(e.clone());
+    assert_eq!(spent, None, "no ID is issued");
+    assert!(matches!(&e[0], Effect::RequestRefused { outcome: Outcome::PlayLocally { reason: Unavailable::Exhausted, .. } }));
     r.update(playback(1, 1_000, true));
     r.advance(60_000);
     assert_eq!(cells(&r.log).len(), before, "nothing more is issued");
@@ -1012,6 +1041,148 @@ fn a_received_state_equal_to_this_devices_anchor_is_not_its_own() {
     r.become_holder(taken(2), mine.encode(), Via::Take);
     let last = r.published().last().unwrap().clone();
     assert!(!last.playing(), "published paused, as a received state");
+}
+
+
+#[test]
+fn a_stopped_publish_the_endpoint_refuses_never_unlocks_the_pass_in_either_order() {
+    for refusal_first in [true, false] {
+        let mut r = Rig::new();
+        r.holding(5_000, 1_000);
+        r.hold_publish = true;
+        ask(&mut r);
+        let (id, _, _) = r.last_publish();
+        let refuse = Event::Rejected { command: "publish".into(), reason: "seq-exhausted".into() };
+        if refusal_first {
+            r.event(refuse);
+            let e = r.m.command_result(id, None, r.now);
+            r.keep(e);
+        } else {
+            let e = r.m.command_result(id, None, r.now);
+            r.keep(e);
+            r.event(refuse);
+        }
+        assert!(r.named("pass").is_empty(), "refusal first: {refusal_first}");
+        assert_eq!(r.named("decline").len(), 1);
+        assert_eq!(pass_failed(&r), ["seq-exhausted"]);
+        assert!(r.m.state().is_holder);
+        assert_eq!(r.pauses().len(), 1);
+    }
+    // No evidence at all: no pass, by the gate's deadline.
+    let mut r = Rig::new();
+    r.holding(5_000, 1_000);
+    r.hold_publish = true;
+    ask(&mut r);
+    let (id, _, _) = r.last_publish();
+    let e = r.m.command_result(id, None, r.now);
+    r.keep(e);
+    r.advance(300);
+    assert!(r.named("pass").is_empty());
+    assert_eq!(pass_failed(&r), [PUBLISH_UNCONFIRMED]);
+}
+
+#[test]
+fn a_second_asker_during_a_handover_is_declined_at_once() {
+    const THIRD: &str = "cccc";
+    // While the player is read.
+    let mut r = Rig::with(|o| o.position_provider = true);
+    r.holding(5_000, 1_000);
+    ask(&mut r);
+    r.event(Event::AskReceived { from: THIRD.into() });
+    r.event(Event::AskReceived { from: OTHER.into() });
+    assert_eq!(r.named("decline"), vec![&CellCommand::Decline { to: THIRD.into() }]);
+    r.read(Reading::Player(playback(5_100, 1_000, false)));
+    assert_eq!(r.named("pass").len(), 1);
+    // While the stopped anchor's publish is outstanding.
+    let mut r = Rig::new();
+    r.holding(5_000, 1_000);
+    r.hold_publish = true;
+    ask(&mut r);
+    r.event(Event::AskReceived { from: THIRD.into() });
+    assert_eq!(r.named("decline"), vec![&CellCommand::Decline { to: THIRD.into() }]);
+    let (_, message, payload) = r.last_publish();
+    r.ordered(message, payload);
+    assert!(matches!(r.named("pass")[..], [CellCommand::Pass { to, .. }] if to == OTHER));
+    assert_eq!(r.pauses().len(), 1);
+}
+
+#[test]
+fn wrong_and_duplicate_command_results_change_nothing() {
+    let mut r = Rig::new();
+    r.holding(5_000, 1_000);
+    r.hold_publish = true;
+    ask(&mut r);
+    let (id, message, payload) = r.last_publish();
+    for wrong in [id + 1_000, 0, u64::MAX] {
+        let e = r.m.command_result(wrong, Some("store"), r.now);
+        assert!(cells(&e).is_empty() && pass_failed(&r).is_empty());
+    }
+    r.ordered(message, payload.clone());
+    assert_eq!(r.named("pass").len(), 1);
+    // A late failure or a repeat of the evidence makes no second pass and no decline.
+    let e = r.m.command_result(id, Some("store"), r.now);
+    r.keep(e);
+    r.ordered(message, payload);
+    assert_eq!(r.named("pass").len(), 1);
+    assert!(r.named("decline").is_empty());
+}
+
+#[test]
+fn closing_or_leaving_while_the_gate_is_open_passes_nothing() {
+    for leave in [false, true] {
+        let mut r = Rig::new();
+        r.holding(5_000, 1_000);
+        r.hold_publish = true;
+        ask(&mut r);
+        let (_, message, payload) = r.last_publish();
+        let e = if leave { r.m.leave(r.now) } else { r.m.close(r.now) };
+        r.keep(e);
+        r.ordered(message, payload);
+        assert!(r.named("pass").is_empty(), "leave: {leave}");
+        assert_eq!(r.pauses().len(), 1);
+        assert_eq!(r.named("leave").len(), usize::from(leave));
+    }
+}
+
+#[test]
+fn a_provider_that_keeps_failing_does_not_pause_the_holder_again() {
+    /// A holder with nothing reported whose provider fails, after one failed ask.
+    fn failed_once() -> Rig {
+        let mut r = Rig::with(|o| o.position_provider = true);
+        let id = r.request();
+        r.become_holder(taken(1), Vec::new(), Via::Take);
+        assert_eq!(kind(r.outcome(id)), "play");
+        ask(&mut r);
+        r.read(Reading::Failed);
+        assert_eq!((r.pauses().len(), r.named("decline").len()), (1, 1));
+        assert!(r.m.state().is_holder);
+        r
+    }
+    // Latched: the next asks are declined at once, without a pause or a reading.
+    let mut r = failed_once();
+    let reads = r.reads().len();
+    ask(&mut r);
+    ask(&mut r);
+    assert_eq!((r.pauses().len(), r.named("decline").len(), r.reads().len()), (1, 3, reads));
+    // A player update reopens the handover (and now there is a stopped anchor to pass).
+    r.update(playback(4_000, 1_000, false));
+    ask(&mut r);
+    assert_eq!(r.pauses().len(), 2);
+    r.read(Reading::Failed);
+    assert_eq!(pass_snapshot(&r).position_ms(), 4_000);
+    // The cooldown (holderTimeoutMs, 1,500 ms here) reopens it too.
+    let mut r = failed_once();
+    r.advance(1_499);
+    ask(&mut r);
+    assert_eq!(r.pauses().len(), 1);
+    r.advance(1);
+    ask(&mut r);
+    assert_eq!(r.pauses().len(), 2);
+    // And so does a provider change.
+    let mut r = failed_once();
+    r.m.set_position_provider(true);
+    ask(&mut r);
+    assert_eq!(r.pauses().len(), 2);
 }
 
 // ---------------------------------------------------------------------------------------------

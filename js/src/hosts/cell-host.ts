@@ -62,7 +62,10 @@ export type CellHostEvent =
    * needs exactly that).
    */
   | { type: 'step'; view: CellViewValue }
-  /** An `Event` effect: the core's event JSON, parsed (tagged by `event`), and `json`, the text exactly as the core gave it. */
+  /**
+   * An `Event` effect: the core's event JSON, parsed (tagged by `event`), and `json`, the text exactly as the core gave
+   * it. Both carry application state (payloads, snapshots): pass them on, never log them.
+   */
   | { type: 'session'; event: { event: string; [field: string]: unknown }; json: string }
   /**
    * The `join` that `open` sends was run: the endpoint's view and state after it, and `persisted`, the stored claim the
@@ -185,6 +188,8 @@ export class SessionCellHost implements StreamCell {
   private readonly watchMisses: number;
   /** Cancels every retry and deadline timer that is waiting (on close and on failure). */
   private readonly waits = new Set<() => void>();
+  /** Called once when the host closes or fails. */
+  private readonly endWaiters = new Set<() => void>();
   /** Commands admitted and not yet settled (bounded by `maxCommands`). */
   private readonly admitted = new Set<HeldCommand>();
   /** Commands that wait, in admission order: one the endpoint refused with `persistPending`, and every later one. */
@@ -353,17 +358,23 @@ export class SessionCellHost implements StreamCell {
   }
   /**
    * Closes once no `Persist` write is in progress (each one acknowledged, or given up), so that what a write held back
-   * (a leaving member's `bye`, sent only once its release is durable) has been sent; it closes anyway after
-   * `persistTimeoutMs`.
+   * (a leaving member's `bye`, sent only once its release is durable) has been sent. It resolves `written` then; at
+   * `persistTimeoutMs` it closes anyway and resolves `timedOut` (the last write may not have completed, so its `bye`
+   * may not have been sent); if the host had ended (failed, a lost fence, closed), `ended`.
    */
-  async closeWhenWritten(): Promise<void> {
+  async closeWhenWritten(): Promise<'written' | 'timedOut' | 'ended'> {
     const limit = this.timer(this.persistTimeoutMs);
-    let late = false;
-    void limit.done.then(r => { if (r === 'fired') late = true; });
+    let fired = false;
+    void limit.done.then(r => { if (r === 'fired') fired = true; });
+    let stop: () => void = () => {};
+    const ended = new Promise<void>(resolve => { stop = resolve; if (this.over) resolve(); else this.endWaiters.add(resolve); });
     try {
-      for (let n = 0; n < 16 && this.writing && !this.over && !late; n++) await Promise.race([this.writing, limit.done]);
+      for (let n = 0; n < 16 && this.writing && !this.over && !fired; n++) await Promise.race([this.writing, limit.done, ended]);
+      if (this.over) return 'ended';
+      return this.writing ? 'timedOut' : 'written';
     } finally {
       limit.cancel();
+      this.endWaiters.delete(stop);
       this.close();
     }
   }
@@ -373,6 +384,8 @@ export class SessionCellHost implements StreamCell {
   private end(phase: 'closed' | 'failed', why: CellHostError): void {
     if (this.phase === 'closed' || this.phase === 'failed') return;
     this.phase = phase;
+    for (const ended of [...this.endWaiters]) ended();
+    this.endWaiters.clear();
     this.tickTimer.clear(); this.renewTimer.clear();
     for (const stop of [...this.waits]) stop();
     this.stopPassListener?.(); this.stopPassListener = undefined;

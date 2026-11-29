@@ -118,3 +118,32 @@ fn the_now_playing_machine_crosses_as_records_and_its_commands_are_endpoint_json
     assert_eq!(p.position_ms, 1_234_567 + 1_250);
     assert!(NowPlayingCore::new("aaaa".into(), policy, NowPlayingOptions { label: " ".into(), ..np_options() }, None, vec![9; 16]).is_err());
 }
+
+#[test]
+fn concurrent_calls_on_the_now_playing_machine_are_refused_not_interleaved() {
+    let policy = session_default_policy().unwrap();
+    let m = NowPlayingCore::new("aaaa".into(), policy, np_options(), None, vec![9; 16]).unwrap();
+    let busy = std::sync::atomic::AtomicUsize::new(0);
+    for _ in 0..200 {
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for t in 0..200u64 {
+                        match m.tick(t) {
+                            Ok(_) => {}
+                            Err(AccountError::Reentered { code, .. }) => {
+                                assert_eq!(code, "nowPlaying:busy");
+                                busy.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            Err(e) => panic!("{e:?}"),
+                        }
+                    }
+                });
+            }
+        });
+        if busy.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            return;
+        }
+    }
+    panic!("no concurrent call was ever refused");
+}

@@ -170,6 +170,18 @@ export type NowPlayingEvent =
   /** Handoff became available or unavailable. */
   | { type: 'availabilityChanged'; availability: NowPlayingAvailability };
 
+/** How `leave()` ended. */
+export type NowPlayingLeaveResult =
+  /** The release was written and the cell host closed after it (its `bye` was sent). */
+  | { kind: 'released' }
+  /**
+   * The cell host closed before the release was durably written: at its write deadline (`timedOut`), or because the
+   * host had already ended (`ended`, a lost fence or a failed store). The other devices then see this device lapse.
+   */
+  | { kind: 'closedBeforeWritten'; reason: 'timedOut' | 'ended' }
+  /** The session was already closed, or closed instead of leaving. */
+  | { kind: 'closed' };
+
 /** How a `NowPlayingSession` is set up. The defaults suit a podcast player. */
 export interface NowPlayingOptions {
   /** This device's name for other devices ("Kitchen iPad", "Firefox on the laptop"), sent as its presence. */

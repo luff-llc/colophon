@@ -20,7 +20,8 @@ import { SessionCellHost, type CellHostEvent, type CellHostOptions, type CellVie
 import type { ClaimStore } from '../hosts/claim-store.js';
 import { Deadline, systemClock, type HostClock } from '../hosts/clock.js';
 import type {
-  NowPlayingEvent, NowPlayingHandoffPolicy, NowPlayingOptions, NowPlayingPlayback, NowPlayingPositionProvider, NowPlayingRequestOutcome, NowPlayingState,
+  NowPlayingEvent, NowPlayingHandoffPolicy, NowPlayingLeaveResult, NowPlayingOptions, NowPlayingPlayback, NowPlayingPositionProvider, NowPlayingRequestOutcome,
+  NowPlayingState,
 } from './types.js';
 
 /** What the kit reads of the stream: whether it is live, and its status changes (`HomeStreamHost` provides this). */
@@ -54,8 +55,11 @@ export type NowPlayingCoreLike = Pick<glue.NowPlayingCore,
 export interface NowPlayingHost {
   command(name: string, command: Record<string, unknown>): Promise<void>;
   close(): void;
-  /** Closes after the write in progress completes, so what it held back (a leaving holder's `bye`) is sent first. */
-  closeWhenWritten?(): Promise<void>;
+  /**
+   * Closes after the write in progress completes, so what it held back (a leaving holder's `bye`) is sent first:
+   * `written`, or `timedOut` (closed at its deadline, perhaps before the final write) or `ended` (the host had ended).
+   */
+  closeWhenWritten?(): Promise<'written' | 'timedOut' | 'ended'>;
 }
 
 /** `openWith`: any carrier, store and clock (tests, custom carriers). */
@@ -80,6 +84,8 @@ interface EffectValue {
   request?: bigint; read?: bigint; deadlineMs?: bigint;
 }
 interface StepValue { effects: EffectValue[]; request?: bigint; nextDeadline?: bigint }
+/** One input: a call into the machine (its step is carried out), and what to settle if it is dropped because the machine closed. */
+interface Job { run: () => glue.NowPlayingStep | void; dropped?: () => void }
 
 const describe = (error: unknown): string => error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 const codeOf = (error: unknown): string | undefined => {
@@ -99,6 +105,8 @@ function playbackValue(p: NowPlayingPlayback): glue.NowPlayingPlayback {
   const u = (v: number): bigint => { if (!Number.isSafeInteger(v) || v < 0) throw new NowPlayingCodingError('outOfRange'); return BigInt(v); };
   return new glue.NowPlayingPlayback(p.episode, p.show, u(p.positionMs), u(p.ratePermille ?? 1_000), p.playing);
 }
+/** `NowPlayingEffectKind.RequestRefused` (looked up so the adapter builds against the module before and after it was added). */
+const REQUEST_REFUSED = (glue.NowPlayingEffectKind as unknown as Record<string, number | undefined>).RequestRefused ?? -1;
 const viewValue = (v: CellViewValue): glue.NowPlayingCellView => new glue.NowPlayingCellView(v.holder, v.isHolder, v.gated, v.entitled, v.canWrite);
 
 export class NowPlayingSession {
@@ -122,8 +130,15 @@ export class NowPlayingSession {
   private generation = 0;
   private readonly timer: Deadline;
   private due: number | undefined;
-  private readonly jobs: (() => void)[] = [];
-  private running = false;
+  /** Inputs waiting for the pump, in order. */
+  private readonly jobs: Job[] = [];
+  /** The answers to effects just finished (a command's result, a reading): delivered before any queued input. */
+  private readonly next: Job[] = [];
+  private pumping = false;
+  /** Ends the effect being awaited now (`close()` uses it), if any. */
+  private interrupt: (() => void) | undefined;
+  /** The caller of a request that got no ID, answered by the step's `RequestRefused`. */
+  private refused: ((outcome: NowPlayingRequestOutcome) => void) | undefined;
   private ended = false;
   private current: NowPlayingState;
   private readonly stateListeners = new Set<(state: NowPlayingState) => void>();
@@ -131,7 +146,7 @@ export class NowPlayingSession {
   private undelivered: NowPlayingEvent[] = [];
   /** Callers of `requestPlayback()` by the machine's request ID. */
   private readonly waiting = new Map<bigint, (outcome: NowPlayingRequestOutcome) => void>();
-  private readonly closedWaiters: (() => void)[] = [];
+  private readonly closedWaiters: ((result: NowPlayingLeaveResult) => void)[] = [];
   private streamToken: (() => void) | undefined;
   /** `leave()` was called: the cell host closes after its last write instead of at once. */
   private leaving = false;
@@ -182,7 +197,7 @@ export class NowPlayingSession {
     } finally {
       seed.fill(0);
     }
-    this.timer = new Deadline(this.clock, () => this.enqueue(() => this.carry(this.core.tick(this.now()))));
+    this.timer = new Deadline(this.clock, () => this.enqueue(() => this.core.tick(this.now())));
     this.current = this.readState();
   }
 
@@ -205,13 +220,13 @@ export class NowPlayingSession {
   get positionProvider(): NowPlayingPositionProvider | undefined { return this.provider; }
   set positionProvider(provider: NowPlayingPositionProvider | undefined) {
     this.provider = provider;
-    this.enqueue(() => this.core.set_position_provider(provider !== undefined));
+    this.enqueue(() => { this.core.set_position_provider(provider !== undefined); });
   }
   /** What this device does when another device asks (it may be changed at any time). */
   get handoffPolicy(): NowPlayingHandoffPolicy { return this.policyChoice; }
   set handoffPolicy(policy: NowPlayingHandoffPolicy) {
     this.policyChoice = policy;
-    this.enqueue(() => this.core.set_handoff_policy(handoff(policy)));
+    this.enqueue(() => { this.core.set_handoff_policy(handoff(policy)); });
   }
   /** This device's anchor as canonical bytes: keep it, and pass it back as `restoredAnchor` after a reload. */
   keptAnchor(): Uint8Array | undefined { return this.core.local_anchor() ?? undefined; }
@@ -223,7 +238,7 @@ export class NowPlayingSession {
     try {
       o = { ...(await this.make()) };
     } catch (error) {
-      this.enqueue(() => this.carry(this.core.open_failed(notGranted(error), describe(error), this.now())));
+      this.enqueue(() => (this.core.open_failed(notGranted(error), describe(error), this.now())));
       return;
     }
     o.namespace = NowPlayingSession.namespace; o.cell = NowPlayingSession.cellName; o.clock = this.clock;
@@ -232,24 +247,24 @@ export class NowPlayingSession {
     o.state = () => this.core.local_anchor() ?? undefined;
     let joined = false;
     // Until the host is in hand (its commands are submitted to it), what it reports waits here, in order.
-    let early: (() => void)[] | undefined = [];
-    const deliver = (job: () => void): void => { if (early) early.push(job); else this.enqueue(job); };
+    let early: (() => glue.NowPlayingStep)[] | undefined = [];
+    const deliver = (job: () => glue.NowPlayingStep): void => { if (early) early.push(job); else this.enqueue(job); };
     const listener = (event: CellHostEvent): void => {
       if (generation !== this.generation || this.ended) return;
       // Steps up to and including the open's own join are reflected in the view `opened` carries.
       if (event.type === 'joined') {
         joined = true;
         const view = event.view; const persisted = event.persisted; const state = event.state;
-        deliver(() => this.carry(this.core.opened(viewValue(view), persisted, state, this.now())));
+        deliver(() => (this.core.opened(viewValue(view), persisted, state, this.now())));
         return;
       }
-      if (event.type === 'failed') { const reason = event.reason; deliver(() => this.carry(this.core.cell_failed(reason, this.now()))); return; }
+      if (event.type === 'failed') { const reason = event.reason; deliver(() => (this.core.cell_failed(reason, this.now()))); return; }
       if (!joined) return;
-      if (event.type === 'step') { const view = event.view; deliver(() => this.carry(this.core.cell_view(viewValue(view), this.now()))); }
-      if (event.type === 'session') { const json = event.json; deliver(() => this.carry(this.core.cell_event(json, this.now()))); }
+      if (event.type === 'step') { const view = event.view; deliver(() => (this.core.cell_view(viewValue(view), this.now()))); }
+      if (event.type === 'session') { const json = event.json; deliver(() => (this.core.cell_event(json, this.now()))); }
       // A hidden page's timers are throttled, its socket is not: every frame is a chance to run what is overdue.
       if ((event.type === 'sent' || event.type === 'session') && this.due !== undefined && this.clock.monoMs() >= this.due) {
-        deliver(() => this.carry(this.core.tick(this.now())));
+        deliver(() => (this.core.tick(this.now())));
       }
     };
     try {
@@ -261,7 +276,7 @@ export class NowPlayingSession {
     } catch (error) {
       early = undefined;
       if (generation !== this.generation || this.ended) return;
-      this.enqueue(() => this.carry(this.core.open_failed(notGranted(error), describe(error), this.now())));
+      this.enqueue(() => (this.core.open_failed(notGranted(error), describe(error), this.now())));
     }
   }
 
@@ -275,17 +290,30 @@ export class NowPlayingSession {
    * Gives the role up and leaves: the machine pauses a holder first, answers every waiting request, reads the player,
    * publishes the stopped position and leaves. Resolves when the machine has closed the cell.
    */
-  leave(): Promise<void> {
-    if (this.ended) return Promise.resolve();
-    const done = new Promise<void>(resolve => this.closedWaiters.push(resolve));
+  leave(): Promise<NowPlayingLeaveResult> {
+    if (this.ended) return Promise.resolve({ kind: 'closed' });
+    const done = new Promise<NowPlayingLeaveResult>(resolve => this.closedWaiters.push(resolve));
     this.leaving = true;
-    this.enqueue(() => this.carry(this.core.leave(this.now())));
+    this.enqueue(() => this.core.leave(this.now()), () => this.settleClosed({ kind: 'closed' }));
     return done;
   }
-  /** Stops at once, as a page that is unloaded would. A holder is told to pause; every waiting request answers. */
+  /**
+   * Stops at once, as a page that is unloaded would. A holder is told to pause; every waiting request answers. An
+   * effect being awaited (a cell command, a reading) is not waited for: the cell host is closed first, so its command
+   * ends as `closed`, and that result goes to the machine before its `close`.
+   */
   close(): void {
     if (this.ended) return;
-    this.enqueue(() => this.carry(this.core.close(this.now())));
+    const interrupt = this.interrupt;
+    if (!interrupt) { this.enqueue(() => this.core.close(this.now())); return; }
+    // The one input that does not wait for the effect being awaited: the page is ending. The awaited command ends as
+    // `closed` with its host; the machine closes now (it is not in a call: the pump is suspended), and accepts nothing
+    // after, so the interrupted command's result is not delivered.
+    this.dropHost();
+    interrupt();
+    let step: glue.NowPlayingStep;
+    try { step = this.core.close(this.now()); } catch { return; }
+    void this.carry(plain<StepValue>(step), 0);
   }
 
   // What the app calls
@@ -299,9 +327,7 @@ export class NowPlayingSession {
     const p = playbackValue(playback);
     let refused: unknown;
     this.enqueue(() => {
-      let step: glue.NowPlayingStep;
-      try { step = this.core.update(p, this.now()); } catch (error) { refused = codingError(error); return; }
-      this.carry(step);
+      try { return this.core.update(p, this.now()); } catch (error) { refused = codingError(error); return undefined; }
     });
     if (refused !== undefined) throw refused;
   }
@@ -319,58 +345,87 @@ export class NowPlayingSession {
       this.enqueue(() => {
         const step = this.core.request_playback(this.now());
         const id = step.request;
-        if (id === undefined) { this.carry(step); resolve({ kind: 'cancelled' }); return; }
-        const abort = (): void => { this.enqueue(() => this.carry(this.core.cancel_request(id, this.now()))); };
+        // A request the machine refused to make (its counter is spent) has no ID: its `RequestRefused` effect answers it.
+        if (id === undefined) { this.refused = resolve; return step; }
+        const abort = (): void => { this.enqueue(() => this.core.cancel_request(id, this.now())); };
         this.waiting.set(id, outcome => { signal?.removeEventListener('abort', abort); resolve(outcome); });
         signal?.addEventListener('abort', abort, { once: true });
-        this.carry(step);
-      });
+        return step;
+      }, () => resolve({ kind: 'playLocally', reason: { kind: 'closed' } }));
     });
   }
   /** Every waiting caller gets `cancelled`. */
-  cancelRequest(): void { this.enqueue(() => this.carry(this.core.cancel_request(undefined, this.now()))); }
+  cancelRequest(): void { this.enqueue(() => (this.core.cancel_request(undefined, this.now()))); }
   /** Runs what is overdue now (call it when the page becomes visible: its timers may have been throttled). */
-  checkNow(): void { this.enqueue(() => this.carry(this.core.tick(this.now()))); }
+  checkNow(): void { this.enqueue(() => (this.core.tick(this.now()))); }
   /** The page resumed after a freeze, or the device woke: the machine measures its offsets again. */
-  resumed(): void { this.enqueue(() => this.carry(this.core.resumed(this.now()))); }
+  resumed(): void { this.enqueue(() => (this.core.resumed(this.now()))); }
   /** The stream's state changed (the stream's own listener calls it; tests without a stream call it directly). */
-  streamChanged(live: boolean): void { this.enqueue(() => this.carry(this.core.stream(live, this.now()))); }
+  streamChanged(live: boolean): void { this.enqueue(() => (this.core.stream(live, this.now()))); }
   /** For tests: the cell host. */
   get hostForTests(): NowPlayingHost | undefined { return this.host; }
 
-  // The serial queue
+  // The serial effect pump
 
   private now(): bigint { return big(this.clock.monoMs()); }
-  private enqueue(job: () => void): void {
-    if (this.ended) return;
-    this.jobs.push(job);
-    if (this.running) return;
-    this.running = true;
+  /** Queues one input. `dropped` settles what its caller awaits if the machine closes before the input runs. */
+  private enqueue(run: Job['run'], dropped?: () => void): void {
+    if (this.ended) { dropped?.(); return; }
+    this.jobs.push(dropped ? { run, dropped } : { run });
+    void this.pump();
+  }
+  /**
+   * Runs inputs one at a time and carries out each step's effects, finishing every effect before the next: a cell
+   * command is awaited, and so is the player's reading (up to its deadline). No input reaches the machine while an
+   * effect is being awaited; the answer to the awaited effect (`command_result`, the reading) is the next input, ahead
+   * of everything queued meanwhile. The first input runs synchronously when the pump is idle, so a refusal can be
+   * thrown to the caller and a `pause` is delivered inside the call that caused it.
+   */
+  private async pump(): Promise<void> {
+    if (this.pumping) return;
+    this.pumping = true;
     try {
-      for (;;) {
-        const next = this.jobs.shift();
-        if (!next) break;
-        try { next(); } catch (error) {
-          // The queue makes one call at a time, so `nowPlaying:busy` or `reentered` would be this adapter's defect:
-          // surface it rather than hide it. Any other failure of one input does not stop the next.
+      while (!this.ended) {
+        const job = this.next.shift() ?? this.jobs.shift();
+        if (!job) break;
+        let step: glue.NowPlayingStep | void;
+        try { step = job.run(); } catch (error) {
+          // One call at a time, so `nowPlaying:busy` or `reentered` would be this adapter's defect: surface it. Any
+          // other failure of one input does not stop the next.
           const c = codeOf(error);
           if (c === 'nowPlaying:busy' || c === 'nowPlaying:reentered') queueMicrotask(() => { throw error; });
+          continue;
         }
+        const pending = step ? this.carry(plain<StepValue>(step), 0) : undefined;
+        if (pending) await pending;
+        // A request without an ID whose step carried no `RequestRefused` is the machine's defect: the caller is not left waiting.
+        if (this.refused) { const r = this.refused; this.refused = undefined; r({ kind: 'cancelled' }); }
       }
     } finally {
-      this.running = false;
+      this.pumping = false;
+      if (this.ended) this.dropQueued();
     }
   }
+  /** The machine closed: nothing queued will run; what its callers await is settled. */
+  private dropQueued(): void {
+    const dropped = [...this.next.splice(0), ...this.jobs.splice(0)];
+    for (const job of dropped) { try { job.dropped?.(); } catch { /* the caller's own */ } }
+  }
 
-  /** Carries out one step's effects, in order, then arms the timer. Runs inside a job. */
-  private carry(raw: glue.NowPlayingStep): void {
-    const step = plain<StepValue>(raw);
+  /**
+   * Carries out one step's effects from `from`, in order, each finished before the next, then arms the timer. It is
+   * synchronous until an effect must be awaited (a cell command, a reading); then it returns the promise of the rest.
+   */
+  private carry(step: StepValue, from: number): Promise<void> | undefined {
     const K = glue.NowPlayingEffectKind;
-    for (const effect of step.effects) {
+    // Every effect of the step is carried out, those after `CloseCell` included (the machine reports its final state
+    // after closing); a command after it ends as `closed`.
+    for (let i = from; i < step.effects.length; i++) {
+      const effect = step.effects[i] as EffectValue;
       switch (effect.kind) {
-        case K.Cell: this.submit(effect); break;
+        case K.Cell: return this.submit(effect).then(() => this.carry(step, i + 1));
+        case K.ReadPosition: return this.read(effect.read as bigint, Number(effect.deadlineMs ?? 0n)).then(() => this.carry(step, i + 1));
         case K.PausePlayer: this.emit({ type: 'pause', reason: (JSON.parse(effect.json) as { reason: never }).reason }); break;
-        case K.ReadPosition: this.read(effect.read as bigint); break;
         case K.Resolved: {
           const { outcome } = JSON.parse(effect.json) as { outcome: NowPlayingRequestOutcome };
           const id = effect.request as bigint;
@@ -384,37 +439,66 @@ export class NowPlayingSession {
         case K.AvailabilityChanged: { const e = JSON.parse(effect.json) as { availability: never }; this.emit({ type: 'availabilityChanged', availability: e.availability }); break; }
         case K.StateChanged: this.stateChanged(); break;
         case K.CloseCell: this.closeCell(); break;
+        default:
+          if (effect.kind === REQUEST_REFUSED) {
+            const { outcome } = JSON.parse(effect.json) as { outcome: NowPlayingRequestOutcome };
+            const r = this.refused; this.refused = undefined;
+            r?.(outcome);
+          }
+          break;
       }
     }
     if (!this.ended) this.arm(step.nextDeadline);
+    return undefined;
   }
-  /** A `Cell` effect: the command goes to the cell host after every earlier one; how it ended goes back to the machine. */
-  private submit(effect: EffectValue): void {
+  /**
+   * A `Cell` effect: the command goes to the cell host and is awaited; how it ended is the machine's next input. A
+   * command of an older or closed host ends as `closed`.
+   */
+  private async submit(effect: EffectValue): Promise<void> {
     const id = effect.commandId as bigint;
     const host = this.host;
     const generation = this.generation;
-    const result = (failure: string | undefined): void => {
-      if (generation !== this.generation) return;
-      this.enqueue(() => this.carry(this.core.command_result(id, failure, this.now())));
-    };
-    if (!host) { queueMicrotask(() => result('closed')); return; }
-    let command: Record<string, unknown>;
-    try { command = JSON.parse(effect.commandJson ?? '') as Record<string, unknown>; } catch { queueMicrotask(() => result('malformed')); return; }
-    host.command(effect.command ?? String(command.command), command).then(() => result(undefined), (error: unknown) => result(codeOf(error) ?? describe(error)));
+    let failure: string | undefined;
+    if (!host) failure = 'closed';
+    else {
+      let command: Record<string, unknown> | undefined;
+      try { command = JSON.parse(effect.commandJson ?? '') as Record<string, unknown>; } catch { failure = 'malformed'; }
+      if (command) {
+        const running = host.command(effect.command ?? String(command.command), command);
+        failure = await new Promise<string | undefined>(resolve => {
+          this.interrupt = () => resolve('closed');
+          running.then(() => resolve(undefined), (error: unknown) => resolve(codeOf(error) ?? describe(error)));
+        });
+        this.interrupt = undefined;
+        if (generation !== this.generation && failure === undefined) failure = 'closed';
+      }
+    }
+    this.next.push({ run: () => this.core.command_result(id, failure, this.now()) });
   }
-  /** A `ReadPosition` effect: the player is read (it was just paused) and its answer, whenever it comes, goes back. */
-  private read(read: bigint): void {
+  /**
+   * A `ReadPosition` effect: the player is read (it was just paused) and awaited until `deadline` on the machine's
+   * clock. Its answer is the machine's next input; a provider that has not answered by then is let go (a later
+   * answer is ignored), and the machine counts the reading as timed out at its next `tick`.
+   */
+  private async read(read: bigint, deadline: number): Promise<void> {
     const provider = this.provider;
-    const answer = (job: () => glue.NowPlayingStep): void => { this.enqueue(() => this.carry(job())); };
-    if (!provider) { queueMicrotask(() => answer(() => this.core.position_failed(read, this.now()))); return; }
-    Promise.resolve().then(provider).then(
-      value => {
-        if (!value) { answer(() => this.core.position_nothing_loaded(read, this.now())); return; }
-        let p: glue.NowPlayingPlayback;
-        try { p = playbackValue(value); } catch { answer(() => this.core.position_failed(read, this.now())); return; }
-        answer(() => this.core.position_read(read, p, this.now()));
-      },
-      () => answer(() => this.core.position_failed(read, this.now())));
+    if (!provider) { this.next.push({ run: () => this.core.position_failed(read, this.now()) }); return; }
+    const answer = await new Promise<Job['run'] | undefined>(resolve => {
+      let settled = false;
+      const settle = (r: Job['run'] | undefined): void => { if (settled) return; settled = true; cancel(); this.interrupt = undefined; resolve(r); };
+      const cancel = this.clock.setTimer(() => settle(undefined), Math.max(0, deadline - this.clock.monoMs()));
+      this.interrupt = () => settle(undefined);
+      Promise.resolve().then(provider).then(
+        value => {
+          if (!value) { settle(() => this.core.position_nothing_loaded(read, this.now())); return; }
+          let p: glue.NowPlayingPlayback;
+          try { p = playbackValue(value); } catch { settle(() => this.core.position_failed(read, this.now())); return; }
+          settle(() => this.core.position_read(read, p, this.now()));
+        },
+        () => settle(() => this.core.position_failed(read, this.now())));
+    });
+    if (answer) this.next.push({ run: answer });
   }
   private stateChanged(): void {
     const next = this.readState();
@@ -424,13 +508,23 @@ export class NowPlayingSession {
   private closeCell(): void {
     this.ended = true;
     this.timer.clear(); this.due = undefined;
-    // After `leave()`, `CloseCell` follows the `leave` command's result, which the cell host gives once the endpoint ran it: the release
-    // is then being written, and the `bye` goes out when it is durable. The host closes after that write.
-    const host = this.host;
-    if (this.leaving && host?.closeWhenWritten) { this.generation++; this.host = undefined; void host.closeWhenWritten().catch(() => {}); } else this.dropHost();
+    this.dropQueued();
     this.streamToken?.(); this.streamToken = undefined;
-    for (const done of this.closedWaiters.splice(0)) done();
+    // After `leave()`, `CloseCell` follows the `leave` command's result, which the cell host gives once the endpoint
+    // ran it: the release is then being written, and the `bye` goes out when it is durable. The host closes after
+    // that write, or at its deadline (then the release may not have been sent: `leave()` says so).
+    const host = this.host;
+    if (this.leaving && host?.closeWhenWritten) {
+      this.generation++; this.host = undefined;
+      void host.closeWhenWritten().then(
+        r => this.settleClosed(r === 'written' ? { kind: 'released' } : { kind: 'closedBeforeWritten', reason: r }),
+        () => this.settleClosed({ kind: 'closedBeforeWritten', reason: 'ended' }));
+    } else {
+      this.dropHost();
+      this.settleClosed(this.leaving ? { kind: 'released' } : { kind: 'closed' });
+    }
   }
+  private settleClosed(result: NowPlayingLeaveResult): void { for (const done of this.closedWaiters.splice(0)) done(result); }
   private dropHost(): void {
     this.generation++;
     const host = this.host; this.host = undefined;

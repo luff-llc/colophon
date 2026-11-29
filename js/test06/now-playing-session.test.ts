@@ -393,7 +393,10 @@ describe('NowPlayingSession over real endpoints', () => {
     const a = await player(w, first, 'A', 'Kitchen iPad');
     await play(a, 0);
     a.session.close();
-    expect([a.pauses, a.session.state.isHolder, a.session.state.availability]).toEqual([[{ kind: 'ended' }], false, { kind: 'unavailable', reason: { kind: 'closed' } }]);
+    // The pause comes inside the call; the state follows once the step's effects have finished.
+    expect(a.pauses).toEqual([{ kind: 'ended' }]);
+    await eventually('A shows it closed', () => !a.session.state.isHolder && a.session.state.availability.kind === 'unavailable');
+    expect(a.session.state.availability).toEqual({ kind: 'unavailable', reason: { kind: 'closed' } });
     a.session.close();
     await w.clock.advance(1_000);
     expect(a.pauses.length).toBe(1);
@@ -406,7 +409,8 @@ describe('NowPlayingSession over real endpoints', () => {
     await eventually('A is asked', () => a.asked() && b.session.state.requesting);
     b.session.close();
     for (const o of await Promise.all(waiting)) expect(o.kind === 'playLocally' && o.reason.kind).toBe('closed');
-    expect([b.pauses.length, b.session.state.requesting]).toEqual([0, false]);
+    await eventually('B is no longer requesting', () => !b.session.state.requesting);
+    expect(b.pauses.length).toBe(0);
     a.cell.close();
   });
 
@@ -554,7 +558,8 @@ describe('NowPlayingSession over real endpoints', () => {
     const o = await b.session.requestPlayback();
     expect([o.kind === 'playLocally' && o.reason.kind, anchorOf(o)?.positionMs, b.session.state.writesPassiveProgress]).toEqual(['streamDown', 0, true]);
     a.session.update({ episode: 'ep-2', show: 'show-1', positionMs: 9_000, playing: true });
-    expect([a.holds, a.pauses.length, a.session.state.localAnchor?.episode]).toEqual([true, 0, 'ep-2']);
+    await eventually('A keeps its own playback', () => a.session.state.localAnchor?.episode === 'ep-2');
+    expect([a.holds, a.pauses.length]).toEqual([true, 0]);
     a.session.streamChanged(true); b.session.streamChanged(true);
     await eventually('both available again', () => a.session.state.availability.kind === 'available' && b.session.state.availability.kind === 'available');
     await close(a, b);

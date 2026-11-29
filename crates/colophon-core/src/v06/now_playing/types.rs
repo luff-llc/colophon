@@ -471,9 +471,18 @@ pub enum Effect {
         /// How.
         outcome: Outcome,
     },
+    /// The request just made could not be given an ID (the request counter is spent) and is
+    /// answered at once: answer the caller of that `request_playback` call.
+    RequestRefused {
+        /// How it ended.
+        outcome: Outcome,
+    },
     /// An ask was not passed: the core refused the pass, the stopped anchor's publish failed
     /// (the ask was declined), or no stopped anchor could be formed (`noStoppedAnchor`; the ask
-    /// was declined). This device still holds the role, paused if a pause was given.
+    /// was declined). This device still holds the role, paused if a pause was given; the player is
+    /// not resumed (a `request_playback` plays it again). After a failure of this device's own,
+    /// further asks are declined at once, without a pause, until an `update`, a provider change,
+    /// or `holderTimeoutMs`.
     PassFailed {
         /// The asker.
         to: Member,

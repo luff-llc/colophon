@@ -30,7 +30,7 @@ cenum! {
 }
 cenum! {
     /// What a `NowPlayingEffect` asks of the adapter.
-    pub enum NowPlayingEffectKind { Cell, PausePlayer, ReadPosition, Resolved, PassFailed, OtherState, AvailabilityChanged, StateChanged, CloseCell }
+    pub enum NowPlayingEffectKind { Cell, PausePlayer, ReadPosition, Resolved, RequestRefused, PassFailed, OtherState, AvailabilityChanged, StateChanged, CloseCell }
 }
 record! {
     /// How the machine is set up (`docs/now-playing-core.md` §2). `label` is this device's
@@ -210,6 +210,7 @@ fn effect_out(e: np::Effect) -> R<NowPlayingEffect> {
             o.kind = NowPlayingEffectKind::Resolved;
             o.request = Some(request);
         }
+        E::RequestRefused { .. } => o.kind = NowPlayingEffectKind::RequestRefused,
         E::PassFailed { to, .. } => {
             o.kind = NowPlayingEffectKind::PassFailed;
             o.member = Some(to.id);
@@ -360,11 +361,12 @@ impl NowPlayingCore {
         self.step(|m| m.update(&p, now_ms).map(|e| (None, e)).map_err(coding))
     }
     /// The user pressed Play here. The step's `request` is the request's ID; its outcome is a
-    /// `Resolved` effect, in this step or a later one.
+    /// `Resolved` effect, in this step or a later one. Without an ID (the counter is spent) the
+    /// outcome is this step's `RequestRefused` effect.
     pub fn request_playback(&self, now_ms: u64) -> Result<NowPlayingStep, AccountError> {
         self.step(|m| {
             let (id, e) = m.request_playback(now_ms);
-            Ok((Some(id), e))
+            Ok((id, e))
         })
     }
     /// Stop waiting: one request, or every one.

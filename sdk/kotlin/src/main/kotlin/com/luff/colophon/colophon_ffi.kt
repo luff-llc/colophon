@@ -3672,7 +3672,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_position_read() and 0xFFFF) != 61636) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_request_playback() and 0xFFFF) != 13658) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_request_playback() and 0xFFFF) != 61440) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_resumed() and 0xFFFF) != 40146) {
@@ -15660,7 +15660,8 @@ public interface NowPlayingCoreInterface {
     
     /**
      * The user pressed Play here. The step's `request` is the request's ID; its outcome is a
-     * `Resolved` effect, in this step or a later one.
+     * `Resolved` effect, in this step or a later one. Without an ID (the counter is spent) the
+     * outcome is this step's `RequestRefused` effect.
      */
     fun `requestPlayback`(`nowMs`: kotlin.ULong): NowPlayingStep
     
@@ -16152,7 +16153,8 @@ open class NowPlayingCore: Disposable, AutoCloseable, NowPlayingCoreInterface
     
     /**
      * The user pressed Play here. The step's `request` is the request's ID; its outcome is a
-     * `Resolved` effect, in this step or a later one.
+     * `Resolved` effect, in this step or a later one. Without an ID (the counter is spent) the
+     * outcome is this step's `RequestRefused` effect.
      */
     @Throws(AccountException::class)override fun `requestPlayback`(`nowMs`: kotlin.ULong): NowPlayingStep {
             return FfiConverterTypeNowPlayingStep.lift(
@@ -30855,6 +30857,7 @@ enum class NowPlayingEffectKind {
     PAUSE_PLAYER,
     READ_POSITION,
     RESOLVED,
+    REQUEST_REFUSED,
     PASS_FAILED,
     OTHER_STATE,
     AVAILABILITY_CHANGED,
