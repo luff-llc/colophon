@@ -352,7 +352,7 @@ val cell = AndroidHosts.joinCell(context, session, stream, "listening.podcasts",
 ```
 
 The app keeps its poll timer while `stream.polling` is true, and opens cells only after the user's first unlock since
-boot (`UserManager.isUserUnlocked`, or `ACTION_USER_UNLOCKED`). These Android pieces build into the library, but their instrumented
-tests have not been run yet, so their behaviour on Android is unverified; hosts-06.md §7.5 and §7.6 list what is
-covered and what is not. `scripts/test-android-hosts.sh` builds the library for
+boot (`UserManager.isUserUnlocked`, or `ACTION_USER_UNLOCKED`). Their instrumented tests pass on an API 36 arm64 emulator
+(hosts-06.md §7.5); what is not verified on physical devices (Doze, process death, Direct Boot on a locked device,
+OEM TLS and SQLite) is in §7.6. `scripts/test-android-hosts.sh` builds the library for
 one ABI and runs the instrumented tests against the reference relay on the host machine.

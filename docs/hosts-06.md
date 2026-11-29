@@ -641,15 +641,27 @@ CREATE TABLE colophon_claims (name TEXT PRIMARY KEY NOT NULL CHECK (typeof(name)
   mode from a read-only connection. The store sets the reader's busy timeout, `synchronous = FULL` and
   `trusted_schema = OFF` and reads all four back at open; every read also reports, in its own statement, the journal
   mode, `synchronous` and busy timeout of the connection that ran it and fails unless they are WAL, FULL and the
-  configured timeout, so a read that ran on any other connection would fail rather than pass. Reads are serialised on
-  one lane; a read blocked past the busy timeout fails, and the host counts it as a missed fence check.
+  configured timeout, so a read that ran on any other connection would fail rather than pass. On the emulator (API 36,
+  SQLite 3.44.3) every read reported the reader's configured busy timeout, so every one ran on the one configured
+  connection. Reads are serialised on one lane. In WAL nothing can block that reader while the store is open (an
+  exclusive lock cannot be taken while its connections are), so the reader's own timeout is a bound that was not seen
+  to fire; the waiting that was measured is the open's (below).
 - **Reads take no write lock.** The JVM review asked whether reads should take one; they do not. A `BEGIN IMMEDIATE`
   read would queue the per-beat fence check behind every save of this store (one primary connection) and behind every
   other process's write, each waiting for its sync; under a busy store that is the path to three missed beats and a
   cell that fails closed for no fault of its own. `load` and `fence` are each one `SELECT` on the reading connection
   that reads the schema, the settings and the row in one snapshot: in WAL a reader neither waits for a writer nor
-  blocks one, and it sees the last commit, which is synced before it is visible (§3a, 1). This rests on SQLite's
-  documented WAL behaviour; it has not yet been measured on Android (§7.5).
+  blocks one, and it sees the last commit, which is synced before it is visible (§3a, 1). Measured on the emulator
+  (§7.5): while another client held the write lock with an uncommitted write, 20 fence reads answered with the
+  committed fence, the slowest in 4 ms, and the save waiting for that lock failed after 625 ms against a 600 ms busy
+  timeout.
+- **A corrupt file is kept, not replaced.** Android's default error handler deletes a database it finds corrupt and opens
+  an empty one in its place, which for a claim store would silently reset the held fence. The store opens both objects
+  with a handler that leaves the file alone, so the open fails (the emulator run checks a file that is not a database
+  is refused and left byte for byte as it was).
+- **Opening waits a bounded time.** Against a file another client holds in exclusive locking mode, the open fails after
+  about 2.5 s (measured 2,553 ms with a 400 ms busy timeout): the first statement of a new connection runs under
+  Android's own busy timeout (2.5 s) before the store's is set. It fails rather than hangs.
 - **Failing closed.** Exactly the claim table and its key's index (SQLite's own `sqlite_` tables allowed): any other
   object, or a temporary one, is an error at open and in every read and write; each read checks every column's type and
   range and that the claim is UTF-8.
@@ -676,7 +688,8 @@ and reconnects through its own steps; the endpoint, on the sleep-counting clock,
 and then retakes or yields (§S6). An app that plays in the background runs a foreground service (media playback), which
 keeps the process and its network; it should pass or release the role before it stops playing. It calls
 `HomeStreamHost.retryNow()` on entering the foreground and on a network change, and keeps its poll timer while `polling`
-is true.
+is true. The WebSocket adapter's own deadlines are on `System.nanoTime()`, which on Android stops in deep sleep: they
+measure awake time, and after a sleep the socket is normally found dead by the platform first.
 
 **`AndroidHosts`.** The wiring an app needs, from a restored session, with nothing that hands out the engine, an
 endpoint or a signer: `streamHost(session, home?)` (the session's own transport for tickets, `ColophonWebSocketFactory`,
@@ -732,8 +745,9 @@ every Kotlin test. The 0.6 host tests are `com.luff.colophon.hosts.*`:
   wrapper that rewrites the account's `https` name to the loopback address and can cut a member's network (it closes
   the sockets and fails requests), in-memory record media, `TestStore` (an in-memory claim store whose writes can be
   delayed), the relay's test clock, and, in `ScenariosTest`, a shortened policy (beat 400 ms, holder timeout 1.5 s,
-  ask timeout 300 ms). All five journeys pass over both clients (on one Mac, over the SDK's client: B's ask to A
-  yielding about 2 ms, to B holding about 4 ms; a restarted holder retaking after 305 ms; B seeing A lapse after 1.5 s).
+  ask timeout 300 ms). All five journeys pass over both clients (on one Mac, over the core's client through the
+  adapter: B's ask to A yielding 1.5 ms, to B holding 2.6 ms; a restarted holder retaking after 304 ms; B seeing A
+  lapse 1,501 ms after its network was cut).
   In journey 4 each write takes 200 ms, below the fast policy's `askTimeoutMs` (300 ms): a holder sends nothing while
   its write is outstanding, and an asker that hears no holder frame for `askTimeoutMs` after asking may take (§S5), so
   with a 500 ms write the asker sometimes, correctly, takes instead of being passed to.
@@ -746,24 +760,45 @@ own Keystore member key for its configuration; no public path to the plain-text 
 a timer due during a jump of the sleep-counting source fires within one slice; none fires early; a cancelled one never
 fires; a due timer runs on the timer thread).
 
-**Written, not yet compiled or run.** The core's WebSocket client and its tests, its binding, the adapter, and the
-Kotlin tests above were rewritten after the last run and have not been compiled or run since; the JVM results in this
-section are from the earlier, all-Kotlin client and are to be confirmed. The instrumented tests below (`sdk/android/src/androidTest`) and
-`scripts/test-android-hosts.sh`, which runs them on a device or emulator against the reference relay on the host
-machine, have not been compiled or run: nothing in this section is verified on Android yet, and every Android behaviour
-described in §7.4 (the store, the clock, the client on the platform's TLS, the hosts) is unverified on Android until
-they have run. `SqliteClaimStoreTest`: eight clients of one file racing from one fence; a store in a second process of
-the app (`ClaimRaceProvider`, `:claims`) racing this process's; the claim surviving a reopen; both connections'
-settings read back; a foreign trigger, view, index or table refused at open and when added after it, with `ANALYZE`'s
-table accepted; planted rows of the wrong type, out of range or not UTF-8 refused; a save under another client's write
-lock failing at the busy timeout while reads answer at once; a read blocked by an exclusive lock failing at the reader's
-busy timeout; a rollback. `AndroidHostClockTest`: the clock is `elapsedRealtime()`, never goes back, and its timers fire
-once and not early. `WebSocketOnDeviceTest`: the client on the platform's TLS (a certificate for the name accepted with
-SNI; another name, an untrusted authority and an expired certificate refused) and a few frame and refusal cases.
-`HandoffOnDeviceTest`: two members on the device, each with its own session, stream host over the SDK's client, cell
-on `SqliteClaimStore` and `AndroidHostClock`, against the reference relay on the host (reached through `adb reverse` on
-the device's loopback, with the testing options for plain HTTP): a handoff by ask and pass, and a restart from the
-stored claim.
+The whole JVM suite, run with the libraries built from this tree and pinned: 193 tests, 192 passed and 1 skipped (the
+opt-in performance test), none failed; the core's `v06::ws` tests: 13 passed; `colophon-ffi`'s tests,
+the surface-name check of both binding crates included, all passed; `clippy -D warnings` is clean for `colophon-core`,
+`colophon-ffi` and the wasm build. The Android library's unit tests: 89, 87 passed and 2 skipped, none failed.
+
+**On an emulator.** `scripts/test-android-hosts.sh` on a headless, read-only copy of an arm64 AVD with Android 16 (API
+36, SQLite 3.44.3), the native library built for `arm64-v8a` only, and the reference relay on the host machine
+(reached through `adb reverse` on the device's own loopback, with the testing options for plain HTTP). All 16 host
+tests passed:
+
+- `SqliteClaimStoreTest` (11): eight clients of one file racing from one fence, 40 rounds, exactly one stored in
+  each; a store in a second process of the app (`ClaimRaceProvider`, `:claims`, its own PID) racing this process's
+  store over 40 rounds, exactly one stored in each (this process 34, the other 6); the claim surviving a reopen;
+  both connections' settings read back and 50 reads each confirming the one configured reader; a file that is not a
+  database refused and left untouched; a trigger, view, index or extra table refused at open, and a trigger, view or
+  table added after open failing the next save, load and fence with nothing written; `ANALYZE`'s table accepted;
+  planted rows of the wrong type, out of range or not UTF-8 refusing the open; the busy timeout and lock-free reads
+  above; the open against an exclusively held file above; a write that fails before its commit rolling back; 200
+  durable saves in order (about 0.8 ms each).
+- `AndroidHostClockTest` (2): the clock is `elapsedRealtime()`, never behind `uptimeMillis()`, never goes back over
+  200,000 reads; timers fire once, not early and on time, a timer longer than one slice included; a cancelled one
+  never fires.
+- `WebSocketOnDeviceTest` (2): on the platform's TLS (Conscrypt), a certificate for the name accepted with the name in
+  SNI; another name, an untrusted authority and an expired certificate refused; fragmented text, a refusal with its
+  body, a masked server frame (1002) and an oversized message (1009) through the adapter and the core.
+- `HandoffOnDeviceTest` (1): two members in the app, each with its own session, stream host over the core's client,
+  cell on `SqliteClaimStore` and `AndroidHostClock`. A takes and publishes, B follows; B asks and A passes its stopped
+  position: A yielded 8 ms and B held 13 ms after B's ask, with A's position, and A sent no holder frame after its pass;
+  B restarted from its SQLite claim, was gated, and retook after 320 ms against `askTimeoutMs` 300.
+
+Fixed on the way: the journey first raced the subscriptions (B could miss A's first frames; it now waits for both
+hellos, as the JVM journey does); the client dropped the socket at once after closing for a violation, and the reset
+that caused could discard its close frame (it now waits for the server or the close deadline); Android's error
+handler replaced a corrupt file (above).
+
+Three older instrumented tests of the 0.4 session (`SessionInstrumentedTest`: `keystoreCreateWriteQueryRevokeAndColdReopen`,
+`keystoreMaterialIsDeferredAndAPartialOrMissingIdentityFailsClosed`, `rejoinWithIncompleteKeystoreIdentityFailsClosed`)
+fail on this emulator ("an owner controller provider is required for creation", and a session not ready); they and the
+code they test are unchanged by this work and are outside it.
 
 ### 7.6 Not verified
 
@@ -773,4 +808,5 @@ slicing is tested with a source that jumps); process death while a save is in fl
 (they rest on SQLite's documented WAL behaviour with `synchronous = FULL`, not on a test); Direct Boot (the store's
 refusal before the first unlock was not exercised on a locked device); vendor TLS stacks and OEM changes to SQLite or
 its defaults; the Android Keystore member key on OEM hardware (these tests use software keys); and a real network or
-a home other than the reference relay.
+a home other than the reference relay. Not run anywhere: the Android library on an x86_64 emulator or device (only
+`arm64-v8a` was built), and API levels below 36.
