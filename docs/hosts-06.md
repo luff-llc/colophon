@@ -4,7 +4,7 @@
 [bindings-05.md](bindings-05.md) §10 (`HomeStream`, `SessionEndpoint` and the engine's stream and
 session calls). This stage adds the host layer that drives that surface over a real WebSocket, in
 `js/src/hosts` (`@colophon/core/hosts`), and proves the flagship behaviour end to end. The Swift host (§6) follows the same shape,
-and so does the Kotlin host (§7, JVM only for now).
+and so does the Kotlin host (§7, on the JVM and on Android).
 
 The rule is the one stage 1 states: the core decides, the host carries. The host owns the socket,
 the ticket request, the timers and the durable store. It adds no retry timing, cap or backoff of its
@@ -463,13 +463,13 @@ loss (it rests on SQLite's documented WAL and `F_FULLFSYNC` behaviour, not on a 
 locked device, and the protection class set and read back on a device: that code is compiled only for the device
 platforms, which the macOS suites do not run.
 
-## 7. Kotlin (JVM)
+## 7. Kotlin (JVM and Android)
 
 `com.luff.colophon.hosts` in `sdk/kotlin` is the same host layer for Kotlin, over the generated `HomeStream` and
-`SessionEndpoint` of `colophon_ffi.kt`, for the JVM only in this release: the Android library, which compiles the rest
-of `src/main`, excludes `com.luff.colophon.hosts` from its build and its sources jar (§7.4). The `java.net.http` socket
-is in `src/jvm`, which only the JVM module compiles. No dependency was added: the JVM module still has JNA and
-kotlinx-coroutines only.
+`SessionEndpoint` of `colophon_ffi.kt`. The JVM module compiles it with `src/jvm` (the `java.net.http` socket, which
+Android lacks); the Android library compiles `src/main` with its own Android pieces (`org.luff.colophon.hosts`: the SQLite
+claim store, the clock and the wiring, §7.4). The WebSocket client both use is in `src/main` (§7.3). No dependency was
+added: the JVM module still has JNA and kotlinx-coroutines only, and the Android library what it had.
 
 ### 7.1 The API
 
@@ -481,14 +481,16 @@ kotlinx-coroutines only.
 | `CellSession.join(options)` | `state: CellState` (`joined`, `holder`, `isHolder`, `gated`, `claim`, `state`, `seq`, `entitled`, `canWrite`), `subscribe`, `events` (`CellEvent`, bytes decoded); `take`, `ask`, `pass`, `decline`, `release`, `publish`, `submit`, `presence`, `ping` (each returns a `Deferred`), `leave`, `close`. Show the role as held only when `isHolder && !gated`. |
 | `ClaimStore`, `Fence`, `StoredClaim`, `SaveResult`, `compareAndSet`, `MemoryClaimStore` | §3's contract with `suspend` calls; a fence is two integers in 0..2^53 − 1. |
 | `Frames.sessionFrameText`, `frameCell`, `frameBytes`, `frameText` | §3's frame extraction, with the same adversarial matrix (`FramesTest`). |
-| `HostClock`, `SystemHostClock` | Monotonic and wall milliseconds and a timer. |
-| `SocketFactory`, `HostSocket`, `SocketHandlers`, `JdkWebSocketFactory` (JVM) | The transport, §7.3. |
+| `HostClock`, `SystemHostClock`; `AndroidHostClock` (Android) | Monotonic and wall milliseconds and a timer (§7.4). |
+| `SocketFactory`, `HostSocket`, `SocketHandlers`, `ColophonWebSocketFactory`, `JdkWebSocketFactory` (JVM) | The transport, §7.3. |
+| `SqliteClaimStore`, `AndroidHosts` (Android) | The durable claim store and the Android wiring, §7.4. |
 
 **The boundary.** The hosts keep the engine, the endpoints, the stream client, the account views and the member key's
 signer to themselves, so that nothing acts on them outside a host's serial context or out of order, and so that the
 member key is not offered as a general signer by mistake. Kotlin's `internal` compiles to public bytecode, so the
 members that carry those objects are also synthetic, which Java cannot call either; `ApiSurfaceTest` checks every
-member of every public class of the module, mangled names included. It exempts the generated bindings as one
+member of every public class of the module, mangled names included, and `AndroidApiSurfaceTest` applies the same rules
+(`src/surface`, shared) to the Android library's own classes. It exempts the generated bindings as one
 package entry and otherwise only named members, each with its reason (the 0.5 `ColophonEngine.run`, `execute`,
 `open` and `openCreated`, the 0.5 `KeyCustody`, and the application's own key providers read back from its
 configuration); a new member that carries such a type fails it, and so does a listed member that no longer exists.
@@ -504,7 +506,7 @@ comes back as a new job, so a suspension never lets another job interleave with 
 timers and calls from other threads only enqueue. Listeners are called on the host's context, between jobs; whatever
 they call is a later job. A command is admitted (takes its place among frames, ticks and link changes) when `command`
 is called, from any thread, and its `Deferred` completes after the events of the step that ran it reached the
-listeners. A `ClaimStore` must not block its caller: the shipped SQLite store moves its I/O to `Dispatchers.IO`.
+listeners. A `ClaimStore` must not block its caller: `SqliteClaimStore` moves its I/O to `Dispatchers.IO`, one lane per connection.
 
 Everything else is §2 and §3 as written: the same steps, effects in order, the acknowledgement only after the durable
 write, single-flight fenced saves with a write deadline and bounded attempts, the reservation on open and rebuild, the
@@ -519,7 +521,7 @@ The JVM module ships `MemoryClaimStore` (one record behind a lock; the compare a
 client sharing the object) and the `ClaimStore` interface. It ships no durable JVM store: the JDK has no embedded
 database, a file-and-lock or file-and-rename design does not meet §3a (a lock can be stolen; a commit can be visible
 before it is irrevocable), and a SQLite driver would be a new dependency. A desktop or server host supplies its own
-store over storage that gives a linearizable compare-and-set.
+store over storage that gives a linearizable compare-and-set. Android has the platform's SQLite, §7.4.
 
 ### 7.3 The transport
 
@@ -536,6 +538,69 @@ host's queue, and never below the last one given.
 The host owns a socket before any listener hears of it, ignores reports from a socket it replaced, and `stop()` closes
 the current socket at once from any thread, including one whose upgrade is still outstanding.
 
+**`ColophonWebSocketFactory`** (`src/main`, so the JVM and Android). The SDK's own client for the stream, about 720 lines with comments
+(`ColophonWebSocketFactory.kt` with the connection, `WebSocketProtocol.kt` with the frame rules), over `java.net.Socket`
+and `javax.net.ssl`; the stream host drives it unchanged. Client role only.
+
+- **`wss` only.** `open` refuses any other scheme, a URL without a host, and one with user information or a fragment,
+  before anything is resolved or sent, with a message that does not contain the URL. Neither the URL nor the ticket in
+  it is logged or reported anywhere; the stream host reports only the core's redacted URL.
+- **TLS.** The socket comes from the process's default `SSLContext`, the trust `HttpsURLConnection` uses by default (on
+  Android the system's store and the app's network security configuration, pins included). The client sends the server
+  name (SNI; an IP literal sends none, as SNI names only hosts), sets the endpoint identification algorithm to `HTTPS`
+  so the handshake fails unless the certificate matches the URL's host (an `SSLSocket` does not check the name by
+  itself), reads the setting back after the handshake and requires a completed session, and on Android also requires
+  the platform's default `HostnameVerifier` (the one `HttpsURLConnection` applies) to accept it. There is no parameter
+  or member for a trust manager, a socket factory or a hostname verifier: no caller can turn verification off.
+- **The upgrade.** `GET` with `Host`, `Upgrade: websocket`, `Connection: Upgrade`, a fresh 16-byte `Sec-WebSocket-Key` from
+  `SecureRandom` and `Sec-WebSocket-Version: 13`; no `Origin`, cookie, extension or subprotocol (the stream needs none,
+  so there is no compression). A 101 must be HTTP/1.1 with exactly one matching `Sec-WebSocket-Accept`, `Upgrade:
+  websocket`, `Connection` naming `upgrade`, and no extension or subprotocol; otherwise the connection is a transport
+  failure (`closed(null)`). Any other answer is a refusal: `refused` gets its status, headers and body (by
+  `Content-Length`, by chunks or to the end, bounded at 8 KiB; anything malformed or larger gives an empty body). This
+  is what the JDK and URLSession clients cannot do: a `403 {"result":"refused:revoked"}` reaches the core with its
+  result, which ends access at once instead of backing off. The response head is parsed strictly (CRLF lines, no
+  folding, token names, at most 100 headers and 16 KiB).
+- **Frames.** Every client frame is a whole masked text frame with a fresh key from `SecureRandom`. A message is at most
+  20,480 bytes of UTF-8 (the stream's bound): `send` refuses a larger one, and a larger received one (whole or in
+  fragments) fails the connection with 1009. Received frames fail the connection with 1002 on a reserved bit, an unknown
+  opcode, a masked frame, a fragmented control frame or one over 125 bytes, a length not in its shortest form or with
+  its top bit set, a continuation with no message or a new message inside one, a close frame of one byte or with a code
+  no peer may send; with 1007 on text or a close reason that is not UTF-8 (overlong forms, surrogates, code points past
+  U+10FFFF and cut-off sequences included); with 1003 on a binary message (the home sends only text). Lengths are
+  checked before any payload is read, and a message's buffer grows with the bytes that arrived, so no claimed length
+  makes the client allocate more than the bytes received allow (at most 20,480 for a message, 125 for a control
+  frame). Fragments are joined and pings answered with their payload (at most one pong is queued, carrying the latest
+  ping's payload, so a flood of pings cannot grow the send queue); a failed connection is reported as `closed(null)`
+  after the client's close frame.
+- **Close.** `close(code)` sends a close frame with that code (any code a client may send, 1002 included, unlike the
+  JDK's client; another is sent as 1000), reports nothing afterwards, and drops the connection when the server answers
+  or after 5 s. A server's close is answered with its own code and reported as `closed(code)` (null when it gave none).
+  A close while the upgrade is still outstanding drops the connection and reports nothing.
+- **Timeouts.** Resolving, connecting, TLS and the upgrade finish within `connectTimeoutMs` + `handshakeTimeoutMs` (30 s
+  each by default), or the connection is `closed(null)`; an open connection that receives nothing for `idleTimeoutMs`
+  (120 s; the home pings every 20 s) ends the same way, and so does a frame whose write the peer does not take within
+  30 s (a half-open connection whose window stays full). Every blocking read has a socket timeout; resolving a name
+  has none in the platform's API, so the upgrade's deadline reports the failure and drops the socket, and the resolving
+  thread ends when the resolver returns.
+- **Sending.** One reading thread per connection and, once open, one sending thread. `send` never blocks on the network:
+  it queues (at most 256 messages; more throw, which the host counts as loss) and `done` reports, exactly once, true when
+  the frame was written to the connection and false when it was not (the connection ended first, or its write failed
+  or timed out, part-written included). Reports reach the handlers under one lock, from the reading thread, the
+  sending thread (a failed write) or the deadline thread, in the order open, messages, one end; the stream host's
+  handlers only enqueue.
+- **The tests-only loopback mode.** The journeys and the instrumented tests reach a home speaking plain HTTP on this
+  machine, so the client also has a mode that accepts `ws` to a loopback IP literal (127.0.0.0/8 or ::1, connected to as
+  that literal, never resolved; `localhost`, `10.0.2.2` and every name are refused). It cannot be enabled from the public
+  API, in a release build or any other: the only entry points (`allowingLoopbackForTests`, and `resolvingForTests`, which
+  resolves names for the TLS tests without changing what is verified) are `internal` and `@JvmSynthetic`, so Kotlin
+  outside the module cannot name them and javac refuses to call them; the settings class and the connection class are
+  private to their file, and the target's constructor is private and its parser synthetic, so nothing outside can make
+  a plain-text target. Every public constructor takes only timeouts. `ApiSurfaceTest` and `AndroidApiSurfaceTest`
+  check this on each artifact's classes, and that Java calling each entry point by its exact name does not compile.
+  Reflection, or a class an embedder places in the SDK's own package, can reach any library's internals; that is
+  outside what the SDK can prevent, and even then the mode only reaches the device's own loopback interface.
+
 **JVM: `JdkWebSocketFactory`** (`java.net.http.WebSocket`, Java 11; the module targets 17). Fragments are joined and a
 message is bounded (64 KiB, the core's own bound). A refused upgrade is reported with its status and headers through
 `refused`; the JDK discards the refused answer's body, so a `403 {"result":"refused:revoked"}` reaches the core as a 403
@@ -544,25 +609,79 @@ without a result, which backs off and mints again within the budget and the brea
 will not send from a client (1002) is sent as 1000 and the core is told its own code. Closing a socket still opening
 drops the connection when the upgrade completes.
 
-### 7.4 Android: what is not shipped yet
+### 7.4 Android
 
-The Android library does not carry the hosts in this release: they have not been built or run on Android, so the
-module excludes the package. They arrive on Android in a later change, built and run on devices, together with what an
-Android app also needs and does not have yet:
+The Android library compiles the hosts and the client of §7.3 and adds, in `org.luff.colophon.hosts`:
 
-- **A WebSocket transport.** Android has neither `java.net.http` nor a WebSocket client in its SDK, and the stream (and
-  with it every session frame) needs one: an HTTP long-poll fallback carries no session frames, so it would not give
-  handoff. The choice is between a minimal RFC 6455 client in the SDK over the platform's TLS sockets and a
-  dependency, which the SDK and its first Android apps do not take; until it is made, an Android app can only supply
-  its own `SocketFactory`.
-- **A durable claim store.** A store over the platform's SQLite that meets §3a is being built, but it has not yet been
-  built against the Android platform SDK or run on a device or emulator, so it is not part of this release.
-  `MemoryClaimStore` keeps no claim across a restart.
-- **A clock that counts deep sleep.** `SystemHostClock` uses `System.nanoTime()`, which on Android stops while the
-  device sleeps; an Android host should give the hosts a `HostClock` over `SystemClock.elapsedRealtime()`.
+**`SqliteClaimStore`**, the durable claim store, on the platform's SQLite (`android.database.sqlite`). It follows §6a's
+rules with these differences for Android:
 
-Android's power management (Doze, App Standby) and its storage encryption (Direct Boot) shape both, and will be
-documented when they ship.
+```sql
+CREATE TABLE colophon_claims (name TEXT PRIMARY KEY NOT NULL CHECK (typeof(name) = 'text'),
+  generation INTEGER NOT NULL CHECK (typeof(generation) = 'integer' AND generation BETWEEN 0 AND 9007199254740991),
+  seq INTEGER NOT NULL CHECK (typeof(seq) = 'integer' AND seq BETWEEN 0 AND 9007199254740991),
+  claim TEXT CHECK (claim IS NULL OR typeof(claim) = 'text'))
+```
+
+- `STRICT` needs SQLite 3.37, newer than Android 13's, so the column types are checked by `typeof` constraints instead.
+- **The compare-and-set** is one `BEGIN IMMEDIATE` transaction (`beginTransactionNonExclusive`) on the writing
+  connection: settings and schema checked, the row read, compared, written (an upsert that must change exactly one
+  row), read back and required to be exactly what was written, then committed; a stale save rolls back, anything
+  unexpected rolls back and throws, and a client that cannot take the write lock within the busy timeout (5 s) fails its
+  save, never `stale`.
+- **Durability.** WAL with `synchronous = FULL`, set through the open parameters and read back: a commit returns only
+  after its WAL frames are synced and becomes visible only then. Android's default for WAL is `NORMAL`, which makes a
+  commit visible before it is synced. There is no `fullfsync` on Linux; `fsync` is SQLite's sync there.
+- **Two connections, each configured and read back** (as §6a's writer and reader). The writer is opened with WAL and
+  `synchronous = FULL`; Android runs a transaction on a database's primary connection, so that connection is configured
+  inside a transaction (busy timeout, `trusted_schema = OFF`) and every write transaction reads all four settings
+  (`journal_mode`, `synchronous`, `busy_timeout`, `trusted_schema`) back on it before it reads the row. The reader is a
+  second database object opened read-only and without a journal-mode parameter: Android keeps exactly one connection
+  for such a database (it pools connections only for one it runs in WAL itself) and does not change the file's journal
+  mode from a read-only connection. The store sets the reader's busy timeout, `synchronous = FULL` and
+  `trusted_schema = OFF` and reads all four back at open; every read also reports, in its own statement, the journal
+  mode, `synchronous` and busy timeout of the connection that ran it and fails unless they are WAL, FULL and the
+  configured timeout, so a read that ran on any other connection would fail rather than pass. Reads are serialised on
+  one lane; a read blocked past the busy timeout fails, and the host counts it as a missed fence check.
+- **Reads take no write lock.** The JVM review asked whether reads should take one; they do not. A `BEGIN IMMEDIATE`
+  read would queue the per-beat fence check behind every save of this store (one primary connection) and behind every
+  other process's write, each waiting for its sync; under a busy store that is the path to three missed beats and a
+  cell that fails closed for no fault of its own. `load` and `fence` are each one `SELECT` on the reading connection
+  that reads the schema, the settings and the row in one snapshot: in WAL a reader neither waits for a writer nor
+  blocks one, and it sees the last commit, which is synced before it is visible (§3a, 1). This rests on SQLite's
+  documented WAL behaviour; it has not yet been measured on Android (§7.5).
+- **Failing closed.** Exactly the claim table and its key's index (SQLite's own `sqlite_` tables allowed): any other
+  object, or a temporary one, is an error at open and in every read and write; each read checks every column's type and
+  range and that the claim is UTF-8.
+- **Where it lives, and Direct Boot.** `SqliteClaimStore.open(context, name)` keeps the file in `noBackupFilesDir` of
+  credential-encrypted storage: outside Auto Backup and device transfer, since a restored backup would bring back an old
+  fence. Credential-encrypted storage is readable from the user's first unlock after boot until the next reboot, also
+  while the screen is locked (the counterpart of `completeUntilFirstUserAuthentication`, §6a), so a device playing in the
+  background keeps checking its fence. Before the first unlock (Direct Boot) it is not readable: `open` refuses then,
+  and also refuses a device-protected context; an app opens cells after `ACTION_USER_UNLOCKED`.
+
+**`AndroidHostClock`.** Monotonic time is `SystemClock.elapsedRealtime()` (`CLOCK_BOOTTIME`), which counts deep sleep,
+so an endpoint sees the true length of an outage and never a backwards clock. `System.nanoTime()` (the JVM clock, and
+what Java's schedulers wait on) is `CLOCK_MONOTONIC` on Android and stops in deep sleep: a timer waited out in one piece
+on it would be stretched by every sleep it spans. The clock's timers therefore wait in slices of at most 2 s and compare
+`elapsedRealtime()` with their due time after each, so a timer fires at most one slice late once the device runs again.
+No wake lock or alarm is taken.
+
+**Doze and the background.** The hosts add no machinery for Android's power management; the core's steps cover it. In
+Doze or with the screen off and no wake lock, the CPU is suspended and nothing runs: no frame is read, no timer fires,
+and the other members see the device go quiet (a holder lapses to them after `holderTimeoutMs`). Doze also cuts the
+app's network outside its maintenance windows. When the device runs again, the overdue timers fire within a slice, the
+socket reports its end (a failure or the home's idle close 4008), every cell hears `linkDown`, and the stream backs off
+and reconnects through its own steps; the endpoint, on the sleep-counting clock, gates a holder that was out of contact
+and then retakes or yields (§S6). An app that plays in the background runs a foreground service (media playback), which
+keeps the process and its network; it should pass or release the role before it stops playing. It calls
+`HomeStreamHost.retryNow()` on entering the foreground and on a network change, and keeps its poll timer while `polling`
+is true.
+
+**`AndroidHosts`.** The wiring an app needs, from a restored session, with nothing that hands out the engine, an
+endpoint or a signer: `streamHost(session, home?)` (the session's own transport for tickets, `ColophonWebSocketFactory`,
+`AndroidHostClock`), `claimStore(context, namespace, cell)` (one `SqliteClaimStore` per cell for the process) and
+`joinCell(context, session, stream, namespace, cell, policy, state)`.
 
 ### 7.5 What was run
 
@@ -571,9 +690,10 @@ and checks its committed test-only bindings (`sdk/kotlin/src/conformance`), buil
 files in `sdk/kotlin/build/native` (another checkout sharing the cargo target cannot replace them mid-run), and runs
 every Kotlin test. The 0.6 host tests are `com.luff.colophon.hosts.*`:
 
-- `ApiSurfaceTest` (4: no member reachable from Java in the module exposes a core object, the account adapter or a
-  signer, outside the allow-list; Java reaching for the internal accessors does not compile; a Java application,
-  `JavaHostUse`, opens a host; the Android library excludes the hosts),
+- `ApiSurfaceTest` (5: no member reachable from Java in the module exposes a core object, the account adapter or a
+  signer, outside the allow-list; Java reaching for the internal accessors does not compile; no public member enables
+  the WebSocket client's plain-text mode, and Java calling its entry points does not compile; a Java application,
+  `JavaHostUse`, opens a host; the Android library carries the hosts and checks its own surface),
   `JdkSocketTest` (1: each send over the JDK socket ends exactly once when the peer drops the connection),
   `StreamHostTest` (17), `StreamConcurrencyTest` (1: eight threads sending 300 frames each while the home sends 500,
   five rounds; every client call is on the stream host's own thread and each sender's frames are carried once, in
@@ -581,18 +701,78 @@ every Kotlin test. The 0.6 host tests are `com.luff.colophon.hosts.*`:
   rebuild racing an open in all three, eight threads racing the memory store from one fence over 20 rounds, a
   superseded holder stopping within one beat, fences out of range), `FramesTest` (4), on the core's real objects with
   a manual clock, a driven dispatcher and fake sockets, transports and stores, as the JavaScript tests do.
+- `WebSocketProtocolTest` (8; the write-timeout test was added with the client's review fixes, after the last run,
+  and the JVM results in this section predate those fixes and are to be confirmed by the next run), against a scripted
+  server on loopback: a table of 77 cases, each a server script, the
+  reports the client must make and the close code it must send (the upgrade: accept, missing or wrong headers, an
+  extension or subprotocol, HTTP/1.0, refusals 403, 429, 401 chunked, 404 to the end, an oversized body, an oversized,
+  malformed, cut-off, folded or LF-only head, an interim 100, no answer; frames: text, empty, fragments with a ping
+  between them, UTF-8 split across fragments, every reserved bit and opcode, a masked frame, oversized and fragmented
+  pings, non-minimal 16- and 64-bit lengths, a length with its top bit set and one of 2^62, 20,480 and 20,481 bytes
+  whole and in fragments, five kinds of bad UTF-8, binary, closes 1000, 1008, 1012, 4008 and none, a one-byte close,
+  ten invalid close codes, a bad close reason, an unsolicited pong, the end without a close, an idle connection, data
+  after a close, a cut-off header); the request sent (only the five headers, the ticket in the request target); 300
+  messages masked with distinct keys and sizes refused above 20,480 bytes; the close code sent for each given code and
+  nothing reported after; a close while connecting; the URL policy; 5,000 sends each ending exactly once when the
+  peer resets the connection; and a peer that stops reading ending the connection at the write timeout with every send
+  ending once.
+- `WebSocketTlsTest` (4), against a TLS server in the test with certificates made in the test and the test CA as the
+  process's default trust: a certificate for the name accepted with the name in SNI, and one for an IP literal; refused
+  before any request is sent: another name, a wildcard for another domain, a name certificate for an address URL and the
+  reverse, an untrusted authority, the platform's own trust without the test CA, an expired and a not-yet-valid
+  certificate.
+- `WebSocketFuzzTest` (5): the frame reader on 40,000 random byte strings, 40,000 adversarial headers (random lengths up
+  to `Long.MAX_VALUE`, negative ones, masks) and 40,000 mutated valid streams, and the response-head reader on 60,000
+  random and mutated heads, each ending in a result or an expected failure and never another exception; the bytes
+  allocated per input (the JVM's per-thread counter) stay within a fixed multiple of its size, the largest about
+  180 KiB; claimed lengths up to 2^63 − 1 allocate under 64 KiB.
 - `ConformanceTest` (3): the 26 machine transcripts, the 9 `offset.json` cases and `wire/vectors.json` (frames,
   scenario steps and negative frames), strict decoding, and that no shipped source names the conformance surface.
-- `HandoffTest` and `ScenariosTest`: the five journeys of §4 through the Kotlin hosts. Real: the reference relay
+- `HandoffTest` and `ScenariosTest`: the five journeys of §4 through the Kotlin hosts, each run twice, over the JDK's
+  WebSocket client and over `ColophonWebSocketFactory` (its tests-only loopback mode). Real: the reference relay
   (`relay/server.js` on Bun with the Rust home module built from this tree, bound on a port of its own choosing, its
-  standard error kept and shown when a test fails), the JDK's WebSocket client over loopback, both members'
+  standard error kept and shown when a test fails), the WebSocket client over loopback, both members'
   `ColophonSession`s and engines, their real exchange passes, ticket calls, delegations and revocation. Not real: a
   wrapper that rewrites the account's `https` name to the loopback address and can cut a member's network (it closes
   the sockets and fails requests), in-memory record media, `TestStore` (an in-memory claim store whose writes can be
   delayed), the relay's test clock, and, in `ScenariosTest`, a shortened policy (beat 400 ms, holder timeout 1.5 s,
-  ask timeout 300 ms). All five journeys pass. In journey 4 each write takes 200 ms, below the fast policy's
-  `askTimeoutMs` (300 ms): a holder sends nothing while its write is outstanding, and an asker that hears no holder
-  frame for `askTimeoutMs` after asking may take (§S5), so with a 500 ms write the asker sometimes, correctly, takes
-  instead of being passed to.
+  ask timeout 300 ms). All five journeys pass over both clients (on one Mac, over the SDK's client: B's ask to A
+  yielding about 2 ms, to B holding about 4 ms; a restarted holder retaking after 305 ms; B seeing A lapse after 1.5 s).
+  In journey 4 each write takes 200 ms, below the fast policy's `askTimeoutMs` (300 ms): a holder sends nothing while
+  its write is outstanding, and an asker that hears no holder frame for `askTimeoutMs` after asking may take (§S5), so
+  with a 500 ms write the asker sometimes, correctly, takes instead of being passed to.
 
-Nothing was built or run on Android; the Android library excludes the hosts.
+The Android library (`sdk/android`, `./gradlew -Pcolophon.abis=arm64-v8a`) is built with the hosts for `arm64-v8a`
+(`scripts/test-android-hosts.sh` builds the native library for the one ABI it is given). Its unit tests on the JVM:
+`AndroidApiSurfaceTest` (3: the artifact carries the hosts, the client, the store, the clock and the wiring, and not
+the JDK socket; the surface rules over its classes, with one Android allowance, `AndroidSession.memberKeys`, the app's
+own Keystore member key for its configuration; no public path to the plain-text mode) and `SleepCountingClockTest` (3:
+a timer due during a jump of the sleep-counting source fires within one slice; none fires early; a cancelled one never
+fires; a due timer runs on the timer thread).
+
+**Written, not yet compiled or run.** The instrumented tests below (`sdk/android/src/androidTest`) and
+`scripts/test-android-hosts.sh`, which runs them on a device or emulator against the reference relay on the host
+machine, have not been compiled or run: nothing in this section is verified on Android yet, and every Android behaviour
+described in §7.4 (the store, the clock, the client on the platform's TLS, the hosts) is unverified on Android until
+they have run. `SqliteClaimStoreTest`: eight clients of one file racing from one fence; a store in a second process of
+the app (`ClaimRaceProvider`, `:claims`) racing this process's; the claim surviving a reopen; both connections'
+settings read back; a foreign trigger, view, index or table refused at open and when added after it, with `ANALYZE`'s
+table accepted; planted rows of the wrong type, out of range or not UTF-8 refused; a save under another client's write
+lock failing at the busy timeout while reads answer at once; a read blocked by an exclusive lock failing at the reader's
+busy timeout; a rollback. `AndroidHostClockTest`: the clock is `elapsedRealtime()`, never goes back, and its timers fire
+once and not early. `WebSocketOnDeviceTest`: the client on the platform's TLS (a certificate for the name accepted with
+SNI; another name, an untrusted authority and an expired certificate refused) and a few frame and refusal cases.
+`HandoffOnDeviceTest`: two members on the device, each with its own session, stream host over the SDK's client, cell
+on `SqliteClaimStore` and `AndroidHostClock`, against the reference relay on the host (reached through `adb reverse` on
+the device's loopback, with the testing options for plain HTTP): a handoff by ask and pass, and a restart from the
+stored claim.
+
+### 7.6 Not verified
+
+On physical devices: Doze, App Standby and the network cut-offs around maintenance windows (the emulator does not
+suspend its CPU, so a timer spanning a real deep sleep and a socket reclaimed during it were not observed; the clock's
+slicing is tested with a source that jumps); process death while a save is in flight and durability across power loss
+(they rest on SQLite's documented WAL behaviour with `synchronous = FULL`, not on a test); Direct Boot (the store's
+refusal before the first unlock was not exercised on a locked device); vendor TLS stacks and OEM changes to SQLite or
+its defaults; the Android Keystore member key on OEM hardware (these tests use software keys); and a real network or
+a home other than the reference relay.

@@ -333,6 +333,26 @@ See [session contracts](session.md) for the shared lifecycle rules and
 
 ## The 0.6 hosts
 
-The 0.6 home stream and session cells for Kotlin (`com.luff.colophon.hosts`) are JVM-only in this release and
-described in [hosts-06.md](hosts-06.md) §7. The Android library excludes them: they arrive on Android in a later change,
-with a durable claim store, a WebSocket transport and a clock that counts sleep, built and run on devices (§7.4 there).
+The Android library carries the 0.6 home stream and session cells (`com.luff.colophon.hosts`, described in
+[hosts-06.md](hosts-06.md) §7) together with what Android needs to run them (§7.4 there), all in
+`org.luff.colophon.hosts`:
+
+| Piece | What it is |
+| --- | --- |
+| `ColophonWebSocketFactory` | The stream's socket: the SDK's own RFC 6455 client (shared with the JVM module) over the platform's sockets and TLS. `wss` only; the platform's trust (and the app's network security configuration) with the host name checked as `HttpsURLConnection` checks it. No dependency. |
+| `SqliteClaimStore` | The durable claim store on the platform's SQLite: one `BEGIN IMMEDIATE` compare-and-set, WAL with `synchronous = FULL`, a configured writer and reader whose settings are read back, exactly its own schema, reads that take no lock. Kept in `noBackupFilesDir`; it refuses to open before the user's first unlock. |
+| `AndroidHostClock` | Monotonic time from `SystemClock.elapsedRealtime()`, which counts deep sleep; timers due on that clock. |
+| `AndroidHosts` | The wiring in one place: `streamHost(session)`, `claimStore(context, namespace, cell)` and `joinCell(context, session, stream, namespace, cell, policy, state)`. |
+
+```kotlin
+val stream = AndroidHosts.streamHost(session)                 // the session's home
+stream.start()
+val cell = AndroidHosts.joinCell(context, session, stream, "listening.podcasts", "now-playing", state = { anchor })
+// In onStart (foreground) and on a network change: stream.retryNow()
+```
+
+The app keeps its poll timer while `stream.polling` is true, and opens cells only after the user's first unlock since
+boot (`UserManager.isUserUnlocked`, or `ACTION_USER_UNLOCKED`). These Android pieces build into the library, but their instrumented
+tests have not been run yet, so their behaviour on Android is unverified; hosts-06.md §7.5 and §7.6 list what is
+covered and what is not. `scripts/test-android-hosts.sh` builds the library for
+one ABI and runs the instrumented tests against the reference relay on the host machine.
