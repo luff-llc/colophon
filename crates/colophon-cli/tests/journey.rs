@@ -625,3 +625,95 @@ fn an_interrupted_call_resumes_from_the_ledger() {
     rig.ok(&["--as", "worker", "sync"]);
     assert_eq!(rig.home_ops().len(), 2);
 }
+
+/// The child half of [`a_kill_between_signing_and_storing_writes_once`]: run only when the
+/// parent starts this test binary with the member's root and clock.
+#[test]
+fn child_signs_then_dies() {
+    use colophon_cli::host::Interrupt;
+    let (Ok(root), Ok(now)) = (
+        std::env::var("COLOPHON_CHILD_ROOT"),
+        std::env::var("COLOPHON_CHILD_NOW"),
+    ) else {
+        return;
+    };
+    let now: i64 = now.parse().unwrap();
+    struct Offline;
+    impl Transport for Offline {
+        fn send(&mut self, _: &HttpRequest) -> Result<Response, String> {
+            Err("offline".into())
+        }
+    }
+    let env = Env {
+        root: root.clone().into(),
+        transport: Box::new(Offline),
+        clock: Box::new(move || now),
+        sleep: Box::new(|_| {}),
+        diag: Box::new(|_| {}),
+    };
+    let d = colophon_cli::dir::select_member(std::path::Path::new(&root), Some("killed")).unwrap();
+    let mut s = colophon_cli::host::Session::open(&env, d).unwrap();
+    let book = json!({"id": "k1", "title": "Middlemarch", "creator": "George Eliot"});
+    let _ = s.call_until(
+        "reading.books__addBook",
+        book,
+        Some("r-k"),
+        Interrupt::AbortAfterSign,
+    );
+    unreachable!("the call aborts the process after signing");
+}
+
+#[test]
+fn a_kill_between_signing_and_storing_writes_once() {
+    let rig = Rig::new();
+    rig.joined("killed", "write");
+    rig.later(5 * SEC);
+    // A separate process signs the call and is killed before it stores anything.
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "child_signs_then_dies",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ])
+        .env("COLOPHON_CHILD_ROOT", &rig.root)
+        .env("COLOPHON_CHILD_NOW", rig.clock.get().to_string())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!status.success(), "the child was killed");
+    let reserved = rig
+        .ledger_on_disk("killed")
+        .into_iter()
+        .find(|e| e["requestId"] == "r-k")
+        .expect("the reservation was saved before signing");
+    assert_eq!(reserved["state"], "inFlight");
+    assert_eq!(
+        rig.replica_ops("killed"),
+        0,
+        "the signed record was never stored"
+    );
+    assert!(rig.home_ops().is_empty(), "nor published");
+    // Restart and repeat the same request: one record, however often it is repeated.
+    let input = r#"{"id":"k1","title":"Middlemarch","creator":"George Eliot"}"#;
+    let call = [
+        "--as",
+        "killed",
+        "call",
+        "reading.books__addBook",
+        "--input",
+        input,
+        "--request-id",
+        "r-k",
+    ];
+    rig.later(5 * SEC);
+    let first = rig.ok(&call);
+    assert_eq!(first["result"]["effect"], "written");
+    rig.later(5 * SEC);
+    let again = rig.ok(&call);
+    assert_eq!(again["result"], first["result"]);
+    assert_eq!(rig.home_ops().len(), 1, "exactly one record at the home");
+    assert_eq!(rig.replica_ops("killed"), 1, "and in the replica");
+}
