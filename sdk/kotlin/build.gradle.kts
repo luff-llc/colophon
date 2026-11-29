@@ -15,7 +15,8 @@ kotlin { jvmToolchain(17) }
 // `src/surface`: the surface rules, checked over this module's classes and over the Android library's.
 sourceSets {
     main { kotlin.srcDir("src/jvm/kotlin") }
-    test { kotlin.srcDir("src/conformance/kotlin"); kotlin.srcDir("src/testShared/kotlin"); kotlin.srcDir("src/surface/kotlin") }
+    test { kotlin.srcDir("src/conformance/kotlin") }
+    test { kotlin.srcDir("src/testShared/kotlin"); kotlin.srcDir("src/surface/kotlin") }
 }
 // The native library and the relay home module follow CARGO_TARGET_DIR, as the scripts do.
 val cargoTarget = System.getenv("CARGO_TARGET_DIR")?.let { file(it) } ?: rootDir.resolve("../../target")
