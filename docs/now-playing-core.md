@@ -64,7 +64,7 @@ last one given is taken as the last one.
 | `cell_view(view, now)` | After **every** endpoint step, before that step's events. `view` is the endpoint's `holder`, `is_holder`, `gated`, `entitled` and `can_write`. |
 | `cell_event(event_json, now)` | Each `Event` effect of the step, in order, exactly as the endpoint gave it. |
 | `cell_failed(reason, now)` | The cell host stopped acting: `superseded` (another instance holds the store), `store`, `rebuild`. |
-| `command_result(command_id, failure, now)` | Each `Cell` effect's command finished; `failure` is the cell host's error code, or none. Report every one, success included: a pass is issued only after its stopped anchor's `publish` is reported as succeeded, and a holder's leave closes only on its result. |
+| `command_result(command_id, failure, now)` | Each `Cell` effect's command finished; `failure` is the cell host's error code, or none. Report every one. A failure acts (a failed stopped-anchor publish, ask, take or pass); a success is not evidence that the endpoint did what the command asked, since the endpoint reports a refusal as a `rejected` event, and only a leave's result (success or not) closes the machine. A result for an unknown or already settled ID changes nothing. |
 | `stream(live, now)` | The carrier's state changed. |
 | `update(playback, now)` | The application's playback changed: play, pause, seek, rate change, episode change, after a stall. |
 | `request_playback(now)` | The user pressed Play. The step's `request` identifies the outcome. |
@@ -88,6 +88,7 @@ The adapter carries out a step's effects in the order given and finishes one bef
 | `Cell { id, command }` | Submit `command_json` to the cell host (or the typed call it names, with `member` and `bytes`), after every earlier command. Report how it ended with `command_result(id, …)`. Then run the endpoint step it produced through §3, as for any step. |
 | `PausePlayer { reason }` | Pause the audio engine now, synchronously, before anything else. Exactly one is given each time this device stops holding the role (passed, displaced, superseded, failed, ended). |
 | `ReadPosition { read, deadline_ms }` | Read the player (it has just been paused) and answer with `position_read` / `position_nothing_loaded` / `position_failed`. Do not wait past `deadline_ms`; the machine stops waiting there by itself at the next `tick`. |
+| `RequestRefused { outcome }` | The request just made got no ID (the request counter is spent, so IDs are never reused): answer the caller of that `request_playback` call with `outcome` (`playLocally`, `exhausted`). The step's `request` is absent. |
 | `Resolved { request, outcome }` | Answer that caller: `play` (start at `start.positionMs`; the machine already published `playing: true` there), `playLocally` (play here anyway; handoff is unavailable for `reason`), `declined`, `cancelled`. |
 | `PassFailed { to, reason }` | Optional: show it. The ask was not passed and this device still holds the role (paused, if a `PausePlayer` was given). `reason` is the core's refusal (the core refused the pass), the cell host's error code (the stopped anchor's publish failed; the ask was declined), or `noStoppedAnchor` (no stopped anchor could be formed; the ask was declined, and without a provider no pause was given). |
 | `OtherState { anchor, from }` | Optional: offer "resume where `from` stopped". |
@@ -98,14 +99,26 @@ The adapter carries out a step's effects in the order given and finishes one bef
 The orders that §S12 requires are already in the effect list, so carrying the effects out in order is enough:
 
 - **The pass.** `PausePlayer(passed)`, then `ReadPosition`; then, with the reading, `Cell(publish)` of the stopped
-  anchor (`playing: false`) **alone**; then, in the step of that publish's successful `command_result`, `Cell(pass)`
-  with the same bytes and `Cell(presence)`. The machine enforces this: no pass is issued before its stopped anchor has
-  been published, and a pass always carries a canonical stopped anchor. If the publish fails, there is no pass: the
-  ask is declined (`Cell(decline)`) and `PassFailed` says why. If no stopped anchor can be formed (nothing reported
+  anchor (`playing: false`) **alone**; then `Cell(pass)` with the same bytes and `Cell(presence)`, in the call that
+  delivers the evidence that the publish was ordered: the endpoint's own `message` event for it (`origin` this member,
+  `id` the publish's message id). Neither a successful `command_result` nor anything else opens the gate, so the
+  relative order of the result and the step's events does not matter. The gate closes without a pass, with
+  `Cell(decline)` and `PassFailed(reason)`, on whichever comes first: a failed `command_result` for that publish, a
+  `rejected` event for `publish` (no other publish is issued while the gate is open, so it is that one), or no evidence
+  within `askTimeoutMs` (`publishUnconfirmed`). The machine enforces this: a pass always carries a canonical stopped
+  anchor the core has ordered. If no stopped anchor can be formed (nothing reported
   and the reading is empty, failed or absent), there is no pass either: `Cell(decline)` and `PassFailed
   (noStoppedAnchor)`. At every step of the handover (the reading, the publish result) the machine checks the latest
   view: once `cell_view` says this device no longer holds, the pass is abandoned at once and nothing more is issued
   for it. In every case the one `PausePlayer` already given is the only one.
+- **Other askers during a handover** (while the player is read, or the gate is open) are declined at once while this
+  endpoint still holds; the same asker again changes nothing.
+- **After a failed handover of this device's own** (`noStoppedAnchor`, a failed, refused or unconfirmed stopped
+  publish) further asks are declined at once, with no `PausePlayer` and no reading, until the next `update`, a
+  `set_position_provider`, or `holderTimeoutMs` on the machine's clock. A pass the core refuses does not latch.
+- **No resume.** After any `PassFailed` the machine does not tell the player to resume: this device holds the role,
+  paused, with its stopped anchor as `localAnchor`. The application resumes by calling `request_playback`
+  (answered `play` from that anchor) or by playing and calling `update`.
 - **Leaving as holder.** `PausePlayer(ended)`, every waiting request answered (`playLocally`, `closed`),
   `ReadPosition`; then `Cell(publish)` of the stopped anchor and `Cell(leave)`; after that command's
   `command_result`, `CloseCell`.
@@ -223,8 +236,7 @@ Both kits also reset "played locally" when `cancelRequest()` is called with noth
 **Bounds.** At most `MAX_WAITING_REQUESTS` (16) requests wait at once, for the holder and for a pass together; one
 beyond them is answered `playLocally` with reason `tooManyRequests` at once. Labels, offsets and pings are kept for at
 most `MAX_TRACKED_MEMBERS` (256) members, never dropping the holder's. Request, command, reading and message counters
-are checked and never reuse a value: a spent request counter answers `playLocally` (`exhausted`) under request ID 0
-(never issued); a spent command or message counter fails the machine closed as `cellFailed` with reason `exhausted`
+are checked and never reuse a value: a spent request counter answers `playLocally` (`exhausted`) in a `RequestRefused` effect, with no request ID; a spent command or message counter fails the machine closed as `cellFailed` with reason `exhausted`
 (the holder pauses once, waiting requests play locally, nothing more is issued).
 
 ## 10. Tests

@@ -406,6 +406,7 @@ enum:NowPlayingEffectKind.OtherState
 enum:NowPlayingEffectKind.PassFailed
 enum:NowPlayingEffectKind.PausePlayer
 enum:NowPlayingEffectKind.ReadPosition
+enum:NowPlayingEffectKind.RequestRefused
 enum:NowPlayingEffectKind.Resolved
 enum:NowPlayingEffectKind.StateChanged
 enum:NowPlayingHandoffPolicy.Automatic

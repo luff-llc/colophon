@@ -161,7 +161,8 @@ impl World {
                     self.d[i].outcomes.push((request, outcome));
                 }
                 Effect::CloseCell => self.d[i].closed = true,
-                Effect::PassFailed { .. }
+                Effect::RequestRefused { .. }
+                | Effect::PassFailed { .. }
                 | Effect::OtherState { .. }
                 | Effect::AvailabilityChanged { .. }
                 | Effect::StateChanged => {}
@@ -181,7 +182,7 @@ impl World {
     fn request(&mut self, i: usize) -> u64 {
         let (id, fx) = self.d[i].np.request_playback(self.now);
         self.carry(i, fx.into());
-        id
+        id.unwrap()
     }
     fn update(&mut self, i: usize, p: Playback) {
         self.d[i].player = Some((p.clone(), self.now));
@@ -352,4 +353,26 @@ fn both_devices_pressing_play_together_converge_on_one_holder() {
     let lost = world.d[loser].pauses.len();
     let held = world.d[loser].outcomes.iter().any(|(_, o)| matches!(o, Outcome::Play { .. }));
     assert_eq!(lost, usize::from(held), "{:?}", world.d[loser].pauses);
+}
+
+#[test]
+fn an_asker_is_declined_when_the_holder_has_nothing_to_pass() {
+    let w = world();
+    let view = w.view();
+    let mut world = World::new(vec![make(&w.a, &view, 61, None, None), make(&w.b, &view, 62, None, None)]);
+    world.join(0, None);
+    world.join(1, None);
+    world.run_until(2_000);
+    // a holds with nothing reported and a player with nothing loaded.
+    let id = world.request(0);
+    world.run_until(2_500);
+    assert!(matches!(world.outcome(0, id), Some(Outcome::Play { start: None })));
+    let asked = world.request(1);
+    world.run_until(world.now + 3_000);
+    match world.outcome(1, asked) {
+        Some(Outcome::Declined { by }) => assert_eq!(by.id, w.a.id),
+        o => panic!("{o:?}"),
+    }
+    assert!(world.d[0].np.state().is_holder);
+    assert_eq!(world.holder(1).as_deref(), Some(w.a.id.as_str()));
 }

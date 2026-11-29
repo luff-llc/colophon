@@ -578,7 +578,8 @@ device that passes MUST pause before sending `pass`; it publishes its stopped po
 `playing: false` as a final `msg` and puts the same anchor in the `pass` snapshot, and the new holder starts
 from that position exactly. A pass always carries a canonical stopped anchor, and is sent only once that final
 `msg` has been ordered: a holder that cannot form a stopped anchor, or whose final `msg` fails, does not pass; it
-answers the ask with `decline` and keeps the role. A device that takes starts from its projected position. A device that becomes
+answers the ask with `decline` and keeps the role. While a holder is passing, it answers any other ask with
+`decline` at once. A device that takes starts from its projected position. A device that becomes
 holder without its application waiting for it (a restarted holder retaking, or a pass or take after the
 application stopped waiting) starts no playback: it publishes its own anchor if the state is its own (the state it supplied itself with its join or its take,
 not replaced since by another member's state; a received state is never its own, whatever its value), or
