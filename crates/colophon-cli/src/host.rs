@@ -584,7 +584,12 @@ fn failure_of(f: &Fault) -> Option<CliError> {
         Fault::Status { status, .. } if *status >= 500 => {
             Some(CliError::transport(format!("the home answered {status}")))
         }
-        Fault::Status { status, .. } if *status != 404 => {
+        // Every status the engine passes on is one it did not expect for that request; the
+        // 404s that mean "nothing there yet" (the head of a new home, its history before the
+        // first upload, a predecessor entry, a blob chunk no listing named, a batch route the
+        // home lacks) it handles itself and reports no fault for. So a 404 here is a record
+        // the home listed and does not serve, or a write it did not take, and fails the sync.
+        Fault::Status { status, .. } => {
             refused("unavailable", &format!("the home answered {status}"))
         }
         Fault::Malformed { why, .. } => Some(CliError::transport(format!(
@@ -596,7 +601,6 @@ fn failure_of(f: &Fault) -> Option<CliError> {
         Fault::Unauthorized { .. }
         | Fault::More { .. }
         | Fault::CursorReset { .. }
-        | Fault::Race { .. }
-        | Fault::Status { .. } => None,
+        | Fault::Race { .. } => None,
     }
 }
