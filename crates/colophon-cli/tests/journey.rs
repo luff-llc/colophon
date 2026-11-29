@@ -717,3 +717,186 @@ fn a_kill_between_signing_and_storing_writes_once() {
     assert_eq!(rig.home_ops().len(), 1, "exactly one record at the home");
     assert_eq!(rig.replica_ops("killed"), 1, "and in the replica");
 }
+
+/// A home that answers every request the same way.
+struct Fixed(u16, Vec<(String, String)>, &'static str);
+impl Transport for Fixed {
+    fn send(&mut self, _: &HttpRequest) -> Result<Response, String> {
+        Ok(Response {
+            status: self.0,
+            headers: self.1.clone(),
+            body: self.2.as_bytes().to_vec(),
+        })
+    }
+}
+
+#[test]
+fn no_refusal_from_the_core_or_the_home_exits_zero() {
+    let rig = Rig::new();
+    rig.joined("strict", "write");
+    let book = r#"{"id":"b1","title":"Dune","creator":"Frank Herbert"}"#;
+    let run_with = |t: Option<Box<dyn Transport>>, argv: &[&str]| -> i32 {
+        let a = args::parse(&argv.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        let mut env = rig.env();
+        if let Some(t) = t {
+            env.transport = t;
+        }
+        match run(&mut env, &a) {
+            Ok(r) => r.exit,
+            Err(e) => e.exit_code(),
+        }
+    };
+    // The core's refusals, against an honest home.
+    for (argv, why) in [
+        (
+            vec![
+                "--as",
+                "strict",
+                "call",
+                "reading.books__deleteBook",
+                "--input",
+                r#"{"id":"b1"}"#,
+            ],
+            "withheld",
+        ),
+        (
+            vec![
+                "--as",
+                "strict",
+                "call",
+                "reading.books__addBook",
+                "--input",
+                r#"{"id":"b1"}"#,
+            ],
+            "invalid",
+        ),
+        (
+            vec!["--as", "strict", "call", "reading.books__nothing"],
+            "unknown tool",
+        ),
+        (
+            vec!["--as", "strict", "call", "notes__notebooks"],
+            "not granted",
+        ),
+    ] {
+        rig.later(SEC);
+        assert_ne!(run_with(None, &argv), 0, "{why}");
+    }
+    // The home's refusals and failures, for every command that reaches it.
+    let wait = || vec![("Retry-After".to_string(), "1".to_string())];
+    let homes: Vec<(&str, u16, Vec<(String, String)>, &'static str)> = vec![
+        (
+            "403 revoked",
+            403,
+            vec![],
+            r#"{"result":"refused:revoked"}"#,
+        ),
+        (
+            "403 outOfScope",
+            403,
+            vec![],
+            r#"{"result":"refused:outOfScope"}"#,
+        ),
+        ("422", 422, vec![], r#"{"result":"malformed"}"#),
+        ("409", 409, vec![], "{}"),
+        ("500", 500, vec![], "{}"),
+        ("503", 503, wait(), r#"{"result":"unavailable"}"#),
+        ("429", 429, wait(), r#"{"result":"refused:window"}"#),
+        ("not JSON", 200, vec![], "not json"),
+    ];
+    for (what, status, headers, body) in &homes {
+        for argv in [
+            vec!["--as", "strict", "sync"],
+            vec![
+                "--as",
+                "strict",
+                "call",
+                "reading.books__addBook",
+                "--input",
+                book,
+                "--request-id",
+                "h-1",
+            ],
+            vec!["--as", "strict", "query", "reading.books__books"],
+            vec![
+                "join",
+                BASE,
+                "--label",
+                "strict",
+                "--ask",
+                "reading.books:write",
+                "--as",
+                "strict",
+            ],
+        ] {
+            rig.later(5 * SEC);
+            let home = Box::new(Fixed(*status, headers.clone(), body));
+            let code = run_with(Some(home), &argv);
+            assert_ne!(code, 0, "{what}: {argv:?}");
+        }
+    }
+}
+
+/// The simulated home, refusing every record this member publishes.
+struct RefusesRecords(SimTransport);
+impl Transport for RefusesRecords {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        if req.method == Method::Put && req.url.contains("/records/ops/") {
+            return Ok(Response {
+                status: 403,
+                headers: vec![],
+                body: br#"{"result":"refused:outOfScope"}"#.to_vec(),
+            });
+        }
+        self.0.send(req)
+    }
+}
+
+#[test]
+fn a_write_the_home_refuses_is_not_reported_published() {
+    let rig = Rig::new();
+    rig.joined("refused", "write");
+    rig.later(5 * SEC);
+    let a = args::parse(
+        &[
+            "--as",
+            "refused",
+            "call",
+            "reading.books__addBook",
+            "--input",
+            r#"{"id":"b1","title":"Dune","creator":"Frank Herbert"}"#,
+            "--request-id",
+            "r-1",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let mut env = rig.env();
+    env.transport = Box::new(RefusesRecords(SimTransport {
+        world: rig.world.clone(),
+        clock: rig.clock.clone(),
+        sent: rig.sent.clone(),
+    }));
+    let r = run(&mut env, &a).unwrap();
+    assert_eq!(r.value["result"]["effect"], "written", "{}", r.value);
+    assert_eq!(r.value["published"], false);
+    assert_eq!(r.value["sync"]["reason"], "outOfScope");
+    assert_eq!(r.exit, 2);
+    assert!(rig.home_ops().is_empty());
+    // With the home accepting it, the same request is published once.
+    rig.later(5 * SEC);
+    let ok = rig.ok(&[
+        "--as",
+        "refused",
+        "call",
+        "reading.books__addBook",
+        "--input",
+        r#"{"id":"b1","title":"Dune","creator":"Frank Herbert"}"#,
+        "--request-id",
+        "r-1",
+    ]);
+    assert_eq!(ok["published"], true);
+    assert_eq!(rig.home_ops().len(), 1);
+}

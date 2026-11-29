@@ -69,6 +69,15 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
                     j.value["member"].as_str().unwrap_or(""),
                     j.value["memberId"].as_str().unwrap_or("")
                 );
+                if let Some(e) = &j.failed {
+                    // Joined, but the sync after it failed: say so and fail with it.
+                    env.say(&format!("joined, but the sync failed: {}", e.detail()));
+                    return Ok(Reply {
+                        value: j.value,
+                        text: Some(text),
+                        exit: e.exit_code(),
+                    });
+                }
                 Ok(Reply::ok(j.value).with_text(text))
             }
         }

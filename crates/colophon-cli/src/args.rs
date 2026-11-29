@@ -28,6 +28,13 @@ options:
   --json              JSON on stdout (the default when stdout is not a terminal)
   --as <member>       the member to act as (or COLOPHON_MEMBER); <account>/<member> when ambiguous
 
+exit codes:
+  0  success
+  1  usage or local error
+  2  refused, with a reason code (by the core or the home)
+  3  not joined, awaiting approval, expired or revoked: ask the person
+  4  the home could not be reached or asked us to wait: retry later
+
 environment:
   COLOPHON_HOME       the directory members are kept in (default ~/.colophon)
 ";

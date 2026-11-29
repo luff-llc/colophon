@@ -105,6 +105,8 @@ pub struct Synced {
     pub changed: Vec<String>,
     /// What the homes did that was not followed, in words.
     pub faults: Vec<String>,
+    /// The first of those that means the sync did not do its work: a sync with one fails.
+    pub failure: Option<CliError>,
 }
 
 /// A joined member, opened: its lock, key, engine and state.
@@ -383,7 +385,7 @@ impl Session {
         // What was verified and stored is committed even when a pass failed.
         self.persist()?;
         outcome?;
-        if let Some(e) = standing_refusal(&out.faults) {
+        if let Some(e) = out.failure.take() {
             return Err(e);
         }
         Ok(out)
@@ -449,7 +451,12 @@ impl Session {
                             }
                         }
                     }
-                    out.faults.extend(report.faults.iter().map(describe));
+                    for f in &report.faults {
+                        out.faults.push(describe(f));
+                        if out.failure.is_none() {
+                            out.failure = failure_of(f);
+                        }
+                    }
                     if let Some(secs) = wait {
                         self.abort(home);
                         self.state.backoff_until_ms = Some(env.now() + secs as i64 * 1000);
@@ -518,6 +525,8 @@ enum CallStep {
 #[cfg(feature = "test-hooks")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interrupt {
+    /// Run to the end.
+    None,
     /// After the reservation is committed, before signing.
     AfterReserve,
     /// After the record is stored, before the ledger is committed with it.
@@ -545,18 +554,44 @@ fn describe(f: &Fault) -> String {
     }
 }
 
-/// A home's refusal of this member's own standing, among the faults of a sync.
-fn standing_refusal(faults: &[String]) -> Option<CliError> {
-    for reason in ["revoked", "expired", "ended"] {
-        if faults
-            .iter()
-            .any(|f| f.ends_with(&format!("refused:{reason}")))
-        {
-            return Some(CliError::standing(
-                reason,
-                &format!("the home refused this member: {reason}"),
-            ));
+/// Whether a home's fault means the sync failed, and how: a refusal of what we sent keeps its
+/// code (this member's own standing refused is exit 3, anything else exit 2), a home that
+/// misbehaves (rolls back, forks, serves other bytes) is a refusal of the home, and a home that
+/// fails (5xx, stuck, unreadable answers) is a transport failure. Discovery (a home asking for
+/// calls), a feed left for the next sync and a lost live race are not failures.
+fn failure_of(f: &Fault) -> Option<CliError> {
+    let refused = |code: &str, what: &str| Some(CliError::refused(code, what));
+    match f {
+        Fault::Refused { what, code, .. } => {
+            let reason = code.strip_prefix("refused:").unwrap_or(code);
+            refused(reason, &format!("the home refused {what}: {code}"))
         }
+        Fault::Rollback { .. } => refused("rollback", "the home serves less than it did"),
+        Fault::Fork { .. } => refused("fork", "the home's head forks the history"),
+        Fault::ForeignAccount { .. } => refused("fork", "the home serves another account"),
+        Fault::BadObject { code, .. } => refused(code, "the home served an object that fails"),
+        Fault::Mismatch { path, .. } => refused("mismatch", &format!("the home's {path} differs")),
+        Fault::Conflict { path, .. } => {
+            refused("conflict", &format!("the home holds other bytes at {path}"))
+        }
+        Fault::HeadAhead { .. } => refused("unavailable", "the home's head is ahead of it"),
+        Fault::Redirect { .. } => refused("unavailable", "the home sent us to another home"),
+        Fault::Status { status, .. } if *status >= 500 => {
+            Some(CliError::transport(format!("the home answered {status}")))
+        }
+        Fault::Status { status, .. } if *status != 404 => {
+            refused("unavailable", &format!("the home answered {status}"))
+        }
+        Fault::Malformed { why, .. } => Some(CliError::transport(format!(
+            "the home's answer was not understood: {why}"
+        ))),
+        Fault::NoProgress { feed, .. } => Some(CliError::transport(format!(
+            "the home's {feed} feed made no progress"
+        ))),
+        Fault::Unauthorized { .. }
+        | Fault::More { .. }
+        | Fault::CursorReset { .. }
+        | Fault::Race { .. }
+        | Fault::Status { .. } => None,
     }
-    None
 }
