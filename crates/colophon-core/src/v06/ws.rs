@@ -449,6 +449,10 @@ impl WsClient {
         match self.phase {
             Phase::Upgrading => self.read_head(bytes, now_ms, &mut out),
             Phase::RefusalBody => self.read_body(bytes, false, &mut out),
+            Phase::Closing if self.failing => {
+                // After a violation nothing the server sends is read: it is discarded until the
+                // connection ends or the close deadline passes.
+            }
             Phase::Open | Phase::Closing => {
                 // Whole frames are taken out at once, so what stays unparsed is less than one
                 // frame (at most `max_message` + 14 bytes) plus the host's chunk.
@@ -488,10 +492,11 @@ impl WsClient {
                 }
             }
         }
-        if p.close && self.phase == Phase::Closing && (self.peer_closed || self.failing) {
-            // Our answer to the server's close, or our close after its violation, is out: nothing
-            // more is expected; drop the socket. After the caller's close the server's answer is
-            // awaited (at most `close_ms`).
+        if p.close && self.phase == Phase::Closing && self.peer_closed {
+            // Our answer to the server's close is out: nothing more is expected; drop the socket.
+            // After the caller's close, or ours after a violation, the server's answer or the end of
+            // the connection is awaited (at most `close_ms`): dropping a socket with unread data
+            // would reset it and could lose the close frame just written.
             self.finish(None, None, &mut out);
         }
         out

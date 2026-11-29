@@ -320,6 +320,11 @@ fn frame_table() {
         let mut h = Host::new(client());
         h.upgrade();
         h.feed(bytes, T0 + 10);
+        if sends.is_some() && !h.closed_socket {
+            // After our close, the server's answer is awaited at most `close_ms`.
+            let e = h.c.tick(T0 + 10 + WsConfig::default().close_ms);
+            h.take(e, T0 + 10 + WsConfig::default().close_ms);
+        }
         let got: Vec<String> = h.reports.iter().map(|r| if r.len() > 20_000 { "message:MAX".to_string() } else { r.clone() }).collect();
         if &got != want {
             failures.push(format!("{name}: reported {got:?}, expected {want:?}"));
@@ -330,8 +335,8 @@ fn frame_table() {
         if h.frames.iter().any(|f| !f.masked || !f.fin) {
             failures.push(format!("{name}: an unmasked or fragmented client frame"));
         }
-        if sends.is_some() && !h.closed_socket && want.last().is_some_and(|w| w == "closed:null") {
-            failures.push(format!("{name}: the socket was not dropped after the violation"));
+        if sends.is_some() && !h.closed_socket {
+            failures.push(format!("{name}: the socket was not dropped by the close deadline"));
         }
     }
     assert!(cases_len >= 56, "{cases_len}");
