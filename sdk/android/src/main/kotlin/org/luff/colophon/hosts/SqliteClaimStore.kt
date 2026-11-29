@@ -56,7 +56,8 @@ class ClaimStoreException(message: String) : IOException(message)
  *   Reads are serialised on one lane. A read blocked longer than the busy timeout (a client holding the file in
  *   exclusive locking mode, for example) fails, which the host counts as a missed fence check. SQLite ignores an unknown
  *   pragma silently, so a setting counts only once it is reported.
- * - **Fails closed.** The file holds exactly the claim table and its key's index (SQLite's own `sqlite_` tables, which
+ * - **Fails closed.** A file SQLite finds corrupt, or that is not a database, is never deleted and replaced (Android's
+ *   default for a corrupt database): the open fails. The file holds exactly the claim table and its key's index (SQLite's own `sqlite_` tables, which
  *   no statement can create, are allowed). Any other object (a trigger that could delete or rewrite the row, a view,
  *   another table or index), found at open or in any read or write, is a [ClaimStoreException]. Each read checks every
  *   column's type and range and that the claim is UTF-8; a row it cannot validate is an error, never skipped.
@@ -90,6 +91,13 @@ class SqliteClaimStore private constructor(
         /** The database file [open] uses in `noBackupFilesDir`. */
         const val FILE_NAME = "colophon-claims.db"
         const val DEFAULT_BUSY_TIMEOUT_MS = 5_000
+
+        /**
+         * Android's default error handler deletes a database it finds corrupt and lets the open start over with an empty
+         * file: for a claim store that would silently reset the held fence. This one leaves the file alone, so the open
+         * or the statement fails and the store fails closed.
+         */
+        private val KEEP_CORRUPT_FILES = android.database.DatabaseErrorHandler { }
 
         /** Every object the file may hold besides SQLite's own tables, as `type|name|tbl_name|sql`, sorted. */
         private val EXPECTED = listOf("index|sqlite_autoindex_colophon_claims_1|colophon_claims|", "table|colophon_claims|colophon_claims|$SCHEMA")
@@ -141,6 +149,7 @@ class SqliteClaimStore private constructor(
         private fun connection(file: File): SQLiteDatabase {
             val params = SQLiteDatabase.OpenParams.Builder()
                 .addOpenFlags(SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
+                .setErrorHandler(KEEP_CORRUPT_FILES)
                 .setJournalMode("WAL")
                 .setSynchronousMode("FULL")
                 .build()
@@ -154,6 +163,7 @@ class SqliteClaimStore private constructor(
         private fun readerConnection(file: File, busyTimeoutMs: Int): SQLiteDatabase {
             val params = SQLiteDatabase.OpenParams.Builder()
                 .addOpenFlags(SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
+                .setErrorHandler(KEEP_CORRUPT_FILES)
                 // A synchronous mode keeps Android's legacy compatibility WAL (a pooled mode) off for this object.
                 .setSynchronousMode("FULL")
                 .build()

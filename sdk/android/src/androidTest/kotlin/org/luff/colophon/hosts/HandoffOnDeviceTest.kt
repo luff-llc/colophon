@@ -99,6 +99,8 @@ class HandoffOnDeviceTest {
         lateinit var store: SqliteClaimStore
         val events: MutableList<Pair<Long, CellEvent>> = Collections.synchronizedList(ArrayList())
         val sent: MutableList<Pair<Long, String>> = Collections.synchronizedList(ArrayList())
+        /** The host's events (for a failure's report). */
+        val hostLog: MutableList<String> = Collections.synchronizedList(ArrayList())
         @Volatile var appState: ByteArray? = null
         val id: String get() = session.memberId!!
 
@@ -110,7 +112,10 @@ class HandoffOnDeviceTest {
         suspend fun join(policy: String) {
             if (!::store.isInitialized) store = SqliteClaimStore.open(claims, "$ns/$cellName")
             cell = CellSession.join(CellHostOptions(HostAccess.of(session), stream.carrier(), ns, cellName, store, policy, AndroidHostClock, state = { appState }))
-            cell.host.on { e -> if (e is com.luff.colophon.hosts.CellHostEvent.Sent) sent.add(AndroidHostClock.monoMs() to e.kind) }
+            cell.host.on { e ->
+                if (e is com.luff.colophon.hosts.CellHostEvent.Sent) sent.add(AndroidHostClock.monoMs() to e.kind)
+                if (e !is com.luff.colophon.hosts.CellHostEvent.Queued) hostLog.add(e.toString().take(160))
+            }
             cell.events { events.add(AndroidHostClock.monoMs() to it) }
         }
         inline fun <reified T : CellEvent> until(since: Long = 0, ms: Long = 15_000, crossinline match: (T) -> Boolean = { true }): Pair<Long, T> {
@@ -118,7 +123,9 @@ class HandoffOnDeviceTest {
             while (true) {
                 val found = synchronized(events) { events.firstOrNull { it.first >= since && it.second is T && match(it.second as T) } }
                 @Suppress("UNCHECKED_CAST") if (found != null) return found as Pair<Long, T>
-                check(System.currentTimeMillis() < end) { "$label: no ${T::class.simpleName} within $ms ms" }
+                check(System.currentTimeMillis() < end) {
+                    "$label: no ${T::class.simpleName} within $ms ms; events ${synchronized(events) { events.map { it.second.javaClass.simpleName } }}; host ${synchronized(hostLog) { hostLog.takeLast(30) }}"
+                }
                 Thread.sleep(5)
             }
         }
@@ -172,6 +179,9 @@ class HandoffOnDeviceTest {
             a.whenTrue("A's stream is live") { a.stream.live }
             bm.whenTrue("B's stream is live") { bm.stream.live }
             a.join(policy); bm.join(policy)
+            // Both are subscribed (each has sent its hello) before A plays, so B hears every frame.
+            a.whenTrue("A is subscribed") { synchronized(a.sent) { a.sent.any { it.second == "hello" } } }
+            bm.whenTrue("B is subscribed") { synchronized(bm.sent) { bm.sent.any { it.second == "hello" } } }
 
             // A plays and publishes; B follows.
             a.appState = anchor(60_000, true)
@@ -193,8 +203,9 @@ class HandoffOnDeviceTest {
             assertEquals(61_500L, position(held.second.snapshot))
             assertTrue(bm.cell.state.isHolder && !a.cell.state.isHolder)
             Thread.sleep(1_200)
-            val after = synchronized(a.sent) { a.sent.filter { it.first > yielded.first && it.second in holderFrames } }
-            assertEquals("A sends no holder frame after it yielded", listOf<Pair<Long, String>>(), after)
+            // No holder frame after it passed, other than its pass (sent, and possibly resent, as it yields).
+            val after = synchronized(a.sent) { a.sent.filter { it.first > yielded.first && it.second in holderFrames && it.second != "pass" } }
+            assertEquals("A sends no holder frame after it passed", listOf<Pair<Long, String>>(), after)
             println("on-device handoff: B's ask -> A yielded ${yielded.first - pressed} ms, B holding ${held.first - pressed} ms")
 
             // B restarts from its stored claim: gated, then retakes after askTimeoutMs with its application's state.
@@ -211,6 +222,8 @@ class HandoffOnDeviceTest {
             assertEquals(61_500L, position(retook.second.snapshot))
             a.until<CellEvent.HolderChanged>(restarted) { it.claim?.holder == bm.id }
             println("on-device restart: B retook from its SQLite claim after ${retook.first - restarted} ms (askTimeoutMs 300)")
+        } catch (t: Throwable) {
+            throw AssertionError("${t.message}\nA's events ${synchronized(a.events) { a.events.map { it.second.javaClass.simpleName } }}\nA's host ${synchronized(a.hostLog) { a.hostLog.takeLast(40) }}", t)
         } finally {
             b?.close()
             a.close()

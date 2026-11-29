@@ -41,7 +41,7 @@ class SqliteClaimStoreTest {
     @Before fun setUp() { file = File(context.noBackupFilesDir, "claims-test-${UUID.randomUUID()}.db") }
     @After fun tearDown() { SQLiteDatabase.deleteDatabase(file) }
 
-    private fun raw(vararg sql: String) = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->
+    private fun raw(vararg sql: String) = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->
         for (s in sql) db.execSQL(s)
     }
     private suspend fun refuses(what: String, call: suspend () -> Unit) {
@@ -139,8 +139,14 @@ class SqliteClaimStoreTest {
             db.rawQuery("SELECT sqlite_version()", null).use { it.moveToFirst(); println("claim store: SQLite ${it.getString(0)} on API ${android.os.Build.VERSION.SDK_INT}") }
         }
         // A file that is not a database is refused.
-        val junk = File(context.noBackupFilesDir, "claims-junk-${UUID.randomUUID()}.db").apply { writeText("not a database, not at all, really") }
-        try { refuses("a file that is not a database") { SqliteClaimStore.open(junk, cell).close() } } finally { SQLiteDatabase.deleteDatabase(junk) }
+        val junk = File(context.noBackupFilesDir, "claims-junk-${UUID.randomUUID()}.db")
+        val text = "not a database, not at all, really ".repeat(200)
+        junk.writeText(text)
+        try {
+            refuses("a file that is not a database") { SqliteClaimStore.open(junk, cell).close() }
+            // It is left as it was (Android's default handler would delete it and start an empty database).
+            assertEquals(text, junk.readText())
+        } finally { SQLiteDatabase.deleteDatabase(junk) }
     }
 
     @Test fun aForeignTriggerViewIndexOrTableRefusesTheOpen() = runBlocking {
@@ -199,11 +205,8 @@ class SqliteClaimStoreTest {
             db.rawQuery("PRAGMA ignore_check_constraints = ON", null).use { it.moveToFirst() }
             for (sql in planted.values) db.execSQL(sql)
         }
-        for (name in planted.keys) SqliteClaimStore.open(file, name).use { store ->
-            refuses("$name: load") { store.load() }
-            refuses("$name: fence") { store.fence() }
-            refuses("$name: save") { store.save(StoredClaim(null, Fence(5, 0)), null) }
-        }
+        // The store reads its own row when it opens, so such a row refuses the open itself.
+        for (name in planted.keys) refuses("$name: open") { SqliteClaimStore.open(file, name).close() }
         // The table's own checks refuse such rows from an ordinary writer.
         SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->
             try { db.execSQL("INSERT INTO colophon_claims (name, generation, seq, claim) VALUES ('x', -5, 0, NULL)"); fail("a negative fence was accepted") } catch (_: android.database.SQLException) {}
@@ -248,34 +251,36 @@ class SqliteClaimStoreTest {
     }
 
     /**
-     * A reader that cannot read (another client holds the file in exclusive locking mode, which in WAL keeps readers
-     * out) fails once its own busy timeout has passed, and does not hang; the next read after the lock is released works.
+     * A client that holds the file in exclusive locking mode keeps every other connection out. In WAL nothing else can
+     * block a reader once the store's connections are open (an exclusive lock cannot be taken while they are), so this
+     * is the case where the store's own waiting is seen: its open fails at about the busy timeout instead of hanging,
+     * and works once the lock is gone.
      */
-    @Test fun aBlockedReadFailsAtTheReadersBusyTimeoutInsteadOfHanging() = runBlocking {
-        SqliteClaimStore.open(file, cell, busyTimeoutMs = 400).use { store ->
-            assertEquals(SaveResult.STORED, store.save(StoredClaim("a", Fence(1, 0)), null))
-            val locked = CountDownLatch(1)
-            val release = CountDownLatch(1)
-            val holder = Thread {
-                SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->
-                    db.rawQuery("PRAGMA locking_mode = EXCLUSIVE", null).use { it.moveToFirst() }
-                    db.beginTransaction() // BEGIN EXCLUSIVE: with the exclusive locking mode, no other connection may read
-                    try {
-                        db.execSQL("UPDATE colophon_claims SET seq = 9 WHERE name = ?", arrayOf(cell))
-                        locked.countDown()
-                        release.await()
-                    } finally { db.endTransaction() }
-                }
-            }.apply { start() }
-            locked.await()
-            val t0 = System.nanoTime()
-            refuses("a read while another client holds the file exclusively") { store.fence() }
-            val waited = (System.nanoTime() - t0) / 1_000_000
-            release.countDown(); holder.join()
-            assertTrue("the read failed at about the reader's busy timeout ($waited ms)", waited in 350..3_000)
-            println("claim store: a read blocked by an exclusive lock failed after $waited ms (reader busy timeout 400 ms)")
-            assertEquals(Fence(1, 0), store.fence())
-        }
+    @Test fun aFileHeldExclusivelyFailsTheOpenAtTheBusyTimeoutInsteadOfHanging() = runBlocking {
+        SqliteClaimStore.open(file, cell).use { assertEquals(SaveResult.STORED, it.save(StoredClaim("a", Fence(1, 0)), null)) }
+        val locked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val holder = Thread {
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->
+                db.rawQuery("PRAGMA locking_mode = EXCLUSIVE", null).use { it.moveToFirst() }
+                db.beginTransaction()
+                try {
+                    db.execSQL("UPDATE colophon_claims SET seq = 9 WHERE name = ?", arrayOf(cell))
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+                // The exclusive lock is kept after the commit until this connection closes.
+                locked.countDown()
+                release.await()
+            }
+        }.apply { start() }
+        locked.await()
+        val t0 = System.nanoTime()
+        refuses("an open while another client holds the file exclusively") { SqliteClaimStore.open(file, cell, busyTimeoutMs = 400).close() }
+        val waited = (System.nanoTime() - t0) / 1_000_000
+        release.countDown(); holder.join()
+        assertTrue("the open failed at about the busy timeout ($waited ms)", waited in 350..3_000)
+        println("claim store: an open against an exclusively held file failed after $waited ms (busy timeout 400 ms)")
+        SqliteClaimStore.open(file, cell, busyTimeoutMs = 400).use { assertEquals(Fence(1, 9), it.fence()) }
     }
 
     @Test fun aWriteThatFailsBeforeItsCommitRollsBack() = runBlocking {
