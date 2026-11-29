@@ -4719,3 +4719,127 @@ fn appointing_a_home_and_adding_a_controller_in_one_transition_is_final_at_once(
     assert!(reopened.is_unlocked());
 }
 
+#[test]
+fn a_tool_call_and_a_plain_write_prepared_together_in_both_orders() {
+    for tool_first in [true, false] {
+        let (mut f, mut a) = books_member("agent", books_terms("write", None));
+        let tool = to_sign(begin(&mut a, &mut f.host, ADD_BOOK, book("b1"), Some("t-1")));
+        let seed = f.host.fresh();
+        let write = a
+            .begin_write("reading.books", "addBook", book("b2"), Level::Write, seed)
+            .unwrap()
+            .unwrap();
+        let records = a.records().len();
+        let tool_sigs = f.host.sign(tool.steps());
+        let write_sigs = f.host.sign(write.steps());
+        let (first_ok, second_ok) = if tool_first {
+            let t = a.finish_tool_call(tool, tool_sigs).is_ok();
+            (t, a.finish(write, write_sigs).is_ok())
+        } else {
+            let w = a.finish(write, write_sigs).is_ok();
+            (w, a.finish_tool_call(tool, tool_sigs).is_ok())
+        };
+        assert!(first_ok, "tool first: {tool_first}");
+        if tool_first {
+            // Known gap, outside the tool-call path: a plain write prepared on the tip the
+            // tool call moved still finishes. The fork guard is the tool call's own; a host
+            // that mixes both must serialize them (the CLI holds one lock per member).
+            assert!(second_ok);
+            assert_eq!(a.records().len(), records + 2);
+        } else {
+            assert!(!second_ok, "the tool call would fork the chain: refused at finish");
+            assert_eq!(a.records().len(), records + 1);
+            // Refused at finish, it keeps no reservation: the ID can be used again.
+            assert!(a.tool_ledger().is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_ledger_full_of_abandoned_reservations_recovers_by_release() {
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    let p = to_sign(begin(&mut a, &mut f.host, ADD_BOOK, book("b1"), Some("tmpl")));
+    let template = a.tool_ledger().remove(0);
+    drop(p);
+    let ToolLedgerState::InFlight {
+        namespace,
+        effect,
+        operation,
+        path,
+    } = template.state
+    else {
+        panic!()
+    };
+    let abandoned: Vec<ToolLedgerEntry> = (1..MAX_LEDGER_ENTRIES)
+        .map(|n| {
+            let op = format!("{n:032x}");
+            ToolLedgerEntry {
+                request_id: format!("gone-{n}"),
+                digest: digest(format!("gone-{n}").as_bytes()),
+                state: ToolLedgerState::InFlight {
+                    namespace: namespace.clone(),
+                    effect,
+                    operation: op.clone(),
+                    path: path.replace(&operation, &op),
+                },
+            }
+        })
+        .collect();
+    a.restore_tool_ledger(abandoned).unwrap();
+    assert_eq!(a.tool_ledger().len(), MAX_LEDGER_ENTRIES);
+    assert_eq!(
+        refused(call_tool(&mut a, &mut f.host, ADD_BOOK, book("b2"), Some("new"))),
+        "unavailable"
+    );
+    assert_eq!(a.prune_tool_receipts(i64::MAX), 0, "reservations are never pruned");
+    for n in 1..MAX_LEDGER_ENTRIES {
+        assert_eq!(a.release_tool_call(&format!("gone-{n}")), ToolRelease::Released);
+    }
+    assert_eq!(a.release_tool_call("tmpl"), ToolRelease::Released);
+    let r = answered(call_tool(&mut a, &mut f.host, ADD_BOOK, book("b2"), Some("new")));
+    assert!(matches!(r, CallResult::Written { .. }));
+}
+
+#[test]
+fn a_restore_checks_shape_not_authenticity() {
+    // These are the host-trust risks docs/agent-access.md §3.2 states, shown as they are.
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    let first = answered(call_tool(&mut a, &mut f.host, ADD_BOOK, book("b1"), Some("real")));
+    let records = a.records().to_vec();
+    // A forged receipt with the right digest is returned as the call's outcome.
+    let mut b = reopen(&f, &a, records.clone());
+    let forged = ToolLedgerEntry {
+        request_id: "forged".into(),
+        digest: digest(&canonical(&json!({"input": book("b9"), "tool": ADD_BOOK})).unwrap()),
+        state: ToolLedgerState::Finished {
+            result: first.clone(),
+            finished_ms: b.now_ms(),
+        },
+    };
+    b.restore_tool_ledger(vec![forged]).unwrap();
+    let r = answered(call_tool(&mut b, &mut f.host, ADD_BOOK, book("b9"), Some("forged")));
+    assert_eq!(r, first, "never ran, yet answered");
+    assert_eq!(b.records().len(), records.len());
+    // A rolled-back ledger (here: none) forgets the receipt, and the call runs again.
+    let mut c = reopen(&f, &a, records.clone());
+    let again = answered(call_tool(&mut c, &mut f.host, ADD_BOOK, book("b1"), Some("real")));
+    assert_ne!(again, first);
+    assert_eq!(c.records().len(), records.len() + 1);
+}
+
+#[test]
+fn a_release_before_a_late_record_lets_the_call_run_twice() {
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    let before = a.records().to_vec();
+    let p = to_sign(begin(&mut a, &mut f.host, ADD_BOOK, book("b1"), Some("late")));
+    // The host saved the reservation, then the first attempt finished and was published
+    // elsewhere; this copy holds the reservation and not the record.
+    let reserved = a.tool_ledger();
+    let sigs = f.host.sign(p.steps());
+    let late = a.finish_tool_call(p, sigs).unwrap();
+    let mut b = reopen(&f, &a, before);
+    b.restore_tool_ledger(reserved).unwrap();
+    assert_eq!(b.release_tool_call("late"), ToolRelease::Released);
+    let second = answered(call_tool(&mut b, &mut f.host, ADD_BOOK, book("b1"), Some("late")));
+    assert_ne!(second, late.result, "two records for one request ID");
+}

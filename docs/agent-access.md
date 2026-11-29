@@ -123,7 +123,13 @@ The core holds no keys, so a call that signs is a begin and a finish, like every
   only for request IDs still in the ledger.**
 - Trust model: the ledger is the member's own local state, kept by the host process that also
   holds the key. Restoring an older ledger, or tampering by that process, can suppress a call or
-  let it run twice. The ledger protects against retries, not against a hostile host.
+  let it run twice. The ledger protects against retries, not against a hostile host. Restoring
+  a ledger checks its shape, not its authenticity, so these remain host-trust and liveness risks:
+  a forged `finished` result is returned as the outcome of a call that never ran; a rolled-back
+  ledger forgets receipts and lets their calls run again; a reservation released before its
+  record arrives (published by an earlier attempt but not yet synced) lets the call run twice;
+  and a ledger filled with abandoned reservations refuses every new request ID until the host
+  releases them.
 - Operation IDs and nonces stay random: deriving them from a request ID would reuse a nonce if a
   first attempt was signed but never stored.
 - Request IDs are one mechanism for every domain. Domains do not add their own command ID
