@@ -21,8 +21,8 @@ use colophon_core::v05::ids::key_id;
 use colophon_core::v05::pairing::{ExistingWaiting, FailureLimiter, Joiner, TransferKey};
 use colophon_core::v05::records::{HeldRecord, Level};
 use colophon_core::v05::slots::{
-    answer_with_identity, OpeningInput, OpeningSecret, PrfAssertion, PrfInput, PrfRequest, PrfResult,
-    SlotPlan,
+    answer_with_identity, OpeningInput, OpeningSecret, PrfAssertion, PrfInput, PrfRequest,
+    PrfResult, SlotPlan,
 };
 use colophon_core::v05::vault::{kit_identity, PrfOutput, SoftwareIdentity};
 use colophon_core::v05::write::authority::TransitionRule;
@@ -2501,6 +2501,7 @@ fn an_oversized_or_deep_input_is_refused_before_anything_is_reserved() {
         "id": "b1", "title": "x".repeat(MAX_TOOL_INPUT_BYTES), "creator": "Frank Herbert"
     });
     for (input, why) in [
+        (nested(64), "64 deep: 65 inside the plaintext"),
         (nested(65), "65 deep"),
         (nested(1_000), "1,000 deep"),
         (huge, "too large"),
@@ -2520,13 +2521,52 @@ fn an_oversized_or_deep_input_is_refused_before_anything_is_reserved() {
     }
     assert!(a.tool_ledger().is_empty());
     assert_eq!(a.records().len(), records);
-    // Depth 64 passes the bound (the schema still decides what the domain accepts).
-    let seed = f.host.fresh();
-    let at_bound = a.begin_tool_call(ADD_BOOK, nested(64), None, seed);
-    assert!(
-        !matches!(&at_bound, Ok(colophon_core::model::Outcome::Failure { detail, .. }) if detail.contains("64 levels")),
-        "{at_bound:?}"
-    );
+    // Depth 63 is the deepest input, and it is written and read back: the record it becomes
+    // nests 64 deep, the §2.3 bound.
+    let written = answered(call_tool(
+        &mut a,
+        &mut f.host,
+        ADD_BOOK,
+        nested(63),
+        Some("d-63"),
+    ));
+    assert!(matches!(written, CallResult::Written { .. }), "{written:?}");
+    assert_eq!(a.records().len(), records + 1);
+}
+
+/// `input` with an `extra` string padded so the input's canonical encoding is exactly `size`
+/// bytes; each `unit` of the padding encodes as `unit_len` bytes.
+fn sized(id: &str, size: usize, unit: char, unit_len: usize) -> Value {
+    let base = json!({"id": id, "title": "Dune", "creator": "Frank Herbert", "extra": ""});
+    let empty = canonical(&base).unwrap().len();
+    let room = size - empty;
+    let mut s: String = std::iter::repeat_n(unit, room / unit_len).collect();
+    s.extend(std::iter::repeat_n('a', room % unit_len));
+    let mut v = base;
+    v["extra"] = json!(s);
+    assert_eq!(canonical(&v).unwrap().len(), size);
+    v
+}
+
+#[test]
+fn an_input_at_the_byte_bound_becomes_a_record_that_fits() {
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    // Plain bytes and escaped ones (each U+0001 encodes as six bytes): the bound is on the
+    // encoding the plaintext carries.
+    for (id, unit, len) in [("p1", 'x', 1), ("p2", '\u{1}', 6)] {
+        let records = a.records().len();
+        let over = sized(id, MAX_TOOL_INPUT_BYTES + 1, unit, len);
+        assert_eq!(
+            refused(call_tool(&mut a, &mut f.host, ADD_BOOK, over, Some(id))),
+            "invalidPayload"
+        );
+        let at = sized(id, MAX_TOOL_INPUT_BYTES, unit, len);
+        let r = answered(call_tool(&mut a, &mut f.host, ADD_BOOK, at, Some(id)));
+        assert!(matches!(r, CallResult::Written { .. }), "{r:?}");
+        assert_eq!(a.records().len(), records + 1);
+        let record = a.records().last().unwrap();
+        assert!(record.bytes.len() <= colophon_core::v05::account::MAX_RECORD_BYTES);
+    }
 }
 
 #[test]
@@ -4678,3 +4718,4 @@ fn appointing_a_home_and_adding_a_controller_in_one_transition_is_final_at_once(
     unlock_controller(&f.host, &mut reopened, &f.p);
     assert!(reopened.is_unlocked());
 }
+

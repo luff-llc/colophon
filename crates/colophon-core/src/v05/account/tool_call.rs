@@ -50,7 +50,7 @@
 use super::{Account, Finished, PendingAction};
 use crate::domain::{self, Effect, Spec};
 use crate::model::{Denial, Outcome};
-use crate::v05::encoding::{bounds, canonical_bounded, digest, is_lower_hex};
+use crate::v05::encoding::{bounds, canonical_bounded_at, digest, is_lower_hex};
 use crate::v05::records::Level;
 use crate::v05::terms::Access;
 use crate::v05::write::SignatureResult;
@@ -63,9 +63,42 @@ const MAX_REQUEST_ID: usize = 128;
 /// Entries (reservations and receipts) the request ledger holds. At capacity a new request ID
 /// is refused; nothing is evicted.
 pub const MAX_LEDGER_ENTRIES: usize = 4_096;
-/// Largest canonical encoding of a tool call's input: the most plaintext a `/5` header can
-/// carry, since its ciphertext travels as base64 inside the header body bound.
-pub const MAX_TOOL_INPUT_BYTES: usize = bounds::OPERATION_HEADER_BODY / 4 * 3;
+/// What a record envelope holds besides the base64 of its header body: the signature's base64,
+/// member names and punctuation, rounded well up.
+const ENVELOPE_OVERHEAD: usize = 256;
+/// What a `/5` header body holds besides the base64 of its ciphertext, at most: every other
+/// member at its widest (account, author, a 128-byte namespace, epoch, id, clock, authority,
+/// created, level, previous, nonce, protocol) with names and punctuation, rounded well up.
+const HEADER_OVERHEAD: usize = 2_048;
+/// The AES-GCM tag the ciphertext adds to the plaintext.
+const GCM_TAG: usize = 16;
+/// What an operation's plaintext holds besides the payload, at most: `authority`, `clock`,
+/// `created`, `id`, a kind of at most 128 bytes and `v`, with names and punctuation, rounded
+/// well up.
+const PLAINTEXT_OVERHEAD: usize = 1_024;
+/// The largest header body a record can carry: the header bound, or what the record bound
+/// leaves for the body's base64, whichever is smaller.
+const MAX_HEADER_BODY: usize = {
+    let in_record = (super::MAX_RECORD_BYTES - ENVELOPE_OVERHEAD) / 4 * 3;
+    if in_record < bounds::OPERATION_HEADER_BODY {
+        in_record
+    } else {
+        bounds::OPERATION_HEADER_BODY
+    }
+};
+const _: () = assert!(MAX_HEADER_BODY <= bounds::OPERATION_HEADER_BODY);
+/// Largest canonical encoding of a tool call's input. The input becomes the payload of the
+/// operation's plaintext; the plaintext is sealed (adding the GCM tag), travels as base64 in
+/// the header body, and the header body as base64 in the record. So the bound is the largest
+/// header body less its other members, as base64 decodes, less the tag and the plaintext's
+/// other members, and an input within it always fits the record it becomes. It is measured on
+/// the canonical encoding, which is the payload's exact encoding in the plaintext, escapes
+/// included.
+pub const MAX_TOOL_INPUT_BYTES: usize =
+    (MAX_HEADER_BODY - HEADER_OVERHEAD) / 4 * 3 - GCM_TAG - PLAINTEXT_OVERHEAD;
+/// How deep a tool call's input may nest: one less than the §2.3 bound, since the payload sits
+/// inside the plaintext object.
+pub const MAX_TOOL_INPUT_DEPTH: usize = crate::v05::encoding::MAX_NESTING - 1;
 
 /// The answer to a tool call.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -252,7 +285,8 @@ impl Account {
     /// Begin a call of a tool from [`Account::tools`] (`<namespace>__<name>`) with `input`.
     ///
     /// The input must be an object whose canonical encoding is at most
-    /// [`MAX_TOOL_INPUT_BYTES`] and nests at most 64 containers deep; both are checked before
+    /// [`MAX_TOOL_INPUT_BYTES`] and nests at most [`MAX_TOOL_INPUT_DEPTH`] containers deep (so the
+    /// record it becomes always fits its bounds); both are checked before
     /// it is hashed or validated, and a refusal is `invalidPayload`. A name that is both a
     /// query and an operation is the query.
     ///
@@ -286,10 +320,12 @@ impl Account {
         }
         // Bounded before anything else reads it: no hash, schema walk or query sees an input
         // past the size or depth limits.
-        let Ok(input_bytes) = canonical_bounded(&input, MAX_TOOL_INPUT_BYTES) else {
+        let Ok(input_bytes) =
+            canonical_bounded_at(&input, MAX_TOOL_INPUT_BYTES, MAX_TOOL_INPUT_DEPTH)
+        else {
             return Ok(deny(
                 "invalidPayload",
-                "The input is too large or nests more than 64 levels deep",
+                "The input is too large or nests more than 63 levels deep",
             ));
         };
         let queries = query_specs(module.as_ref());
@@ -751,10 +787,47 @@ mod tests {
     #[test]
     fn the_call_digest_is_the_canonical_digest_of_input_and_tool() {
         let input = json!({"z": 1, "a": {"y": [true, null], "b": "é"}});
-        let bytes = canonical_bounded(&input, MAX_TOOL_INPUT_BYTES).unwrap();
+        let bytes = crate::v05::encoding::canonical_bounded(&input, MAX_TOOL_INPUT_BYTES).unwrap();
         let expected = digest(
             &crate::v05::encoding::canonical(&json!({"tool": "ns__t", "input": input})).unwrap(),
         );
         assert_eq!(call_digest("ns__t", &bytes).unwrap(), expected);
+    }
+
+    #[test]
+    fn the_overheads_cover_the_widest_plaintext_and_header() {
+        use crate::v05::encoding::canonical;
+        let mut kind_max = 0;
+        let mut ns_max = 0;
+        for ns in domain::NAMESPACES {
+            ns_max = ns_max.max(ns.len());
+            for op in domain::module(ns).unwrap().operations() {
+                kind_max = kind_max.max(op.name.len());
+            }
+        }
+        assert!(kind_max < 256 && ns_max <= 128, "{kind_max} {ns_max}");
+        let int = bounds::MAX_INTEGER;
+        let date = "9999-12-31T23:59:59.999Z";
+        let plain = canonical(&json!({
+            "authority": int, "clock": int, "created": date, "id": "f".repeat(32),
+            "kind": "k".repeat(255), "payload": null, "v": 1,
+        }))
+        .unwrap();
+        assert!(
+            plain.len() - "null".len() <= PLAINTEXT_OVERHEAD,
+            "{}",
+            plain.len()
+        );
+        let header = canonical(&json!({
+            "protocol": "colophon/operation/5", "account": "f".repeat(64),
+            "namespace": "n".repeat(128), "author": "f".repeat(64), "epoch": int,
+            "id": "f".repeat(32), "clock": int, "authority": int, "created": date,
+            "level": "propose", "previous": "f".repeat(64), "nonce": "A".repeat(16),
+            "ciphertext": "",
+        }))
+        .unwrap();
+        assert!(header.len() <= HEADER_OVERHEAD, "{}", header.len());
+        let envelope = canonical(&json!({"body": "", "signature": "A".repeat(88)})).unwrap();
+        assert!(envelope.len() <= ENVELOPE_OVERHEAD, "{}", envelope.len());
     }
 }

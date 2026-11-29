@@ -68,15 +68,21 @@ pub fn canonical(value: &Value) -> Result<Vec<u8>> {
 /// open container (so at most [`MAX_NESTING`]) and stops at the first limit crossed; the
 /// encoder, recursing at most that deep, then stops as soon as its output passes `max_bytes`.
 pub fn canonical_bounded(value: &Value, max_bytes: usize) -> Result<Vec<u8>> {
-    within_bounds(value, max_bytes)?;
+    canonical_bounded_at(value, max_bytes, MAX_NESTING)
+}
+
+/// [`canonical_bounded`] with a lower depth bound (at most [`MAX_NESTING`]), for a value that
+/// will be embedded inside other containers: refused when it nests more than `max_depth`.
+pub fn canonical_bounded_at(value: &Value, max_bytes: usize, max_depth: usize) -> Result<Vec<u8>> {
+    within_bounds(value, max_bytes, max_depth.min(MAX_NESTING))?;
     let mut out = Vec::new();
     write_canonical(value, &mut out, max_bytes)?;
     Ok(out)
 }
 
-/// Depth at most [`MAX_NESTING`], and at least no more than `max_bytes` of encoding (strings
+/// Depth at most `max_depth`, and at least no more than `max_bytes` of encoding (strings
 /// count their UTF-8 bytes and quotes, numbers one byte: escapes only add), without recursion.
-fn within_bounds(value: &Value, max_bytes: usize) -> Result<()> {
+fn within_bounds(value: &Value, max_bytes: usize, max_depth: usize) -> Result<()> {
     enum Frame<'a> {
         Items(std::slice::Iter<'a, Value>),
         Members(serde_json::map::Iter<'a>),
@@ -104,10 +110,7 @@ fn within_bounds(value: &Value, max_bytes: usize) -> Result<()> {
             size = size.saturating_add(own);
             require(size <= max_bytes, "the value exceeds its size bound")?;
             if let Some(f) = frame {
-                require(
-                    frames.len() < MAX_NESTING,
-                    "values nest more than 64 containers deep",
-                )?;
+                require(frames.len() < max_depth, "the value nests too deep")?;
                 frames.push(f);
             }
         }
