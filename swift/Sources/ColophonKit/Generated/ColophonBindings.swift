@@ -10237,15 +10237,15 @@ open class WebSocketClient: WebSocketClientProtocol, @unchecked Sendable {
         return try! rustCall { uniffi_colophon_ffi_fn_clone_websocketclient(self.handle, $0) }
     }
     /**
-     * A client for `target` (from `websocket_target`), opened at `now_ms`, with 32 bytes from the
-     * host's CSPRNG.
+     * A client for the stream URL `url` (the host connects to `websocket_target(url)`), opened at `now_ms`,
+     * with 32 bytes from the host's CSPRNG.
      */
-public convenience init(target: WebSocketTarget, random: Data, nowMs: Int64, config: WebSocketConfig)throws  {
+public convenience init(url: String, random: Data, nowMs: Int64, config: WebSocketConfig)throws  {
     let handle =
         try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_constructor_websocketclient_new(
-        FfiConverterTypeWebSocketTarget_lower(target),
+        FfiConverterString.lower(url),
         FfiConverterData.lower(random),
         FfiConverterInt64.lower(nowMs),
         FfiConverterTypeWebSocketConfig_lower(config),uniffiCallStatus
@@ -20215,8 +20215,8 @@ public func FfiConverterTypeWebSocketEffect_lower(_ value: WebSocketEffect) -> R
 
 
 /**
- * Where a `ws`/`wss` URL points (`websocket_target`). `host_header` and `request_target` are
- * what the upgrade sends; a release host connects only when `secure` is true.
+ * Where a `ws`/`wss` URL points (`websocket_target`): what the host connects to (a release host
+ * connects only when `secure` is true). The client is made from the URL, not from this record.
  */
 public struct WebSocketTarget: Equatable, Hashable {
     public let secure: Bool
@@ -31648,7 +31648,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_constructor_accountrequest_prepare() != 20808) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_constructor_websocketclient_new() != 12451) {
+    if (uniffi_colophon_ffi_checksum_constructor_websocketclient_new() != 30115) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_keyprovider_signing_public_key() != 846) {

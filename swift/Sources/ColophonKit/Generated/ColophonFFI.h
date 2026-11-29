@@ -2447,7 +2447,7 @@ void uniffi_colophon_ffi_fn_free_websocketclient(uint64_t handle, RustCallStatus
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_CONSTRUCTOR_WEBSOCKETCLIENT_NEW
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_CONSTRUCTOR_WEBSOCKETCLIENT_NEW
-uint64_t uniffi_colophon_ffi_fn_constructor_websocketclient_new(RustBuffer target, RustBuffer random, int64_t now_ms, RustBuffer config, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_colophon_ffi_fn_constructor_websocketclient_new(RustBuffer url, RustBuffer random, int64_t now_ms, RustBuffer config, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_WEBSOCKETCLIENT_CONNECTED

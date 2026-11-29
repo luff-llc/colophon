@@ -2515,7 +2515,7 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_free_websocketclient(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
-    external fun uniffi_colophon_ffi_fn_constructor_websocketclient_new(`target`: RustBuffer.ByValue,`random`: RustBuffer.ByValue,`nowMs`: Long,`config`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_colophon_ffi_fn_constructor_websocketclient_new(`url`: RustBuffer.ByValue,`random`: RustBuffer.ByValue,`nowMs`: Long,`config`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_websocketclient_connected(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -3922,7 +3922,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_constructor_accountrequest_prepare() and 0xFFFF) != 20808) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_constructor_websocketclient_new() and 0xFFFF) != 12451) {
+    if ((lib.uniffi_colophon_ffi_checksum_constructor_websocketclient_new() and 0xFFFF) != 30115) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_keyprovider_signing_public_key() and 0xFFFF) != 846) {
@@ -19579,16 +19579,16 @@ open class WebSocketClient: Disposable, AutoCloseable, WebSocketClientInterface
         this.cleanable = null
     }
     /**
-     * A client for `target` (from `websocket_target`), opened at `now_ms`, with 32 bytes from the
-     * host's CSPRNG.
+     * A client for the stream URL `url` (the host connects to `websocket_target(url)`), opened at `now_ms`,
+     * with 32 bytes from the host's CSPRNG.
      */
-    constructor(`target`: WebSocketTarget, `random`: kotlin.ByteArray, `nowMs`: kotlin.Long, `config`: WebSocketConfig) :
+    constructor(`url`: kotlin.String, `random`: kotlin.ByteArray, `nowMs`: kotlin.Long, `config`: WebSocketConfig) :
         this(UniffiWithHandle, 
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_constructor_websocketclient_new(
     
         
-        FfiConverterTypeWebSocketTarget.lower(`target`),
+        FfiConverterString.lower(`url`),
         FfiConverterByteArray.lower(`random`),
         FfiConverterLong.lower(`nowMs`),
         FfiConverterTypeWebSocketConfig.lower(`config`),_status)
@@ -27734,8 +27734,8 @@ public object FfiConverterTypeWebSocketEffect: FfiConverterRustBuffer<WebSocketE
 
 
 /**
- * Where a `ws`/`wss` URL points (`websocket_target`). `host_header` and `request_target` are
- * what the upgrade sends; a release host connects only when `secure` is true.
+ * Where a `ws`/`wss` URL points (`websocket_target`): what the host connects to (a release host
+ * connects only when `secure` is true). The client is made from the URL, not from this record.
  */
 data class WebSocketTarget (
     val `secure`: kotlin.Boolean
