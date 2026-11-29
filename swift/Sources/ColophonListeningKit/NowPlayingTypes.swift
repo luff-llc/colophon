@@ -9,6 +9,39 @@ public enum NowPlayingHandoffPolicy: String, Sendable, Hashable, CaseIterable {
     case never
 }
 
+/// What the player is doing at this instant, as the app reads it from its audio engine.
+public struct NowPlayingPlayback: Sendable, Hashable {
+    public var episode: String
+    public var show: String
+    public var positionMs: Int64
+    public var ratePermille: Int64
+    public var playing: Bool
+    public init(episode: String, show: String, positionMs: Int64, ratePermille: Int64 = 1_000, playing: Bool) {
+        self.episode = episode; self.show = show; self.positionMs = positionMs; self.ratePermille = ratePermille; self.playing = playing
+    }
+}
+
+/// Reads the player now; nil when nothing is loaded. Called on the main actor, after the app was told to pause.
+public typealias NowPlayingPositionProvider = @MainActor @Sendable () async -> NowPlayingPlayback?
+
+/// Where the position of the last stopped anchor (passed, or left behind) came from.
+public enum NowPlayingPositionSource: Sendable, Hashable {
+    public enum Fallback: Sendable, Hashable {
+        /// No `positionProvider` was set.
+        case noProvider
+        /// The provider did not answer within `positionTimeoutMs`.
+        case timedOut
+        /// The provider answered nil: nothing is loaded.
+        case nothingLoaded
+        /// The provider's reading broke the anchor's rules (an ID or a number out of range).
+        case invalidReading
+    }
+    /// The player, read after the pause.
+    case player
+    /// The last `update`, projected to the moment of the pause.
+    case lastUpdate(Fallback)
+}
+
 /// How a `NowPlayingSession` is set up. The defaults suit a podcast player.
 public struct NowPlayingOptions: Sendable {
     /// This device's name for other devices ("Kitchen iPad"), sent as its presence.
@@ -27,6 +60,10 @@ public struct NowPlayingOptions: Sendable {
     /// the core decides on its own (a pass, a decline, a take after the ask timed out or after the holder lapsed) has
     /// happened by then, so what is left is a holder that is reachable but whose app does not answer.
     public var requestTimeoutMs: Int64?
+    /// Reads the player at the moment of a handover (also settable on the session).
+    public var positionProvider: NowPlayingPositionProvider?
+    /// How long the provider is given; default a quarter of the cell policy's `askTimeoutMs`, at most 250 ms.
+    public var positionTimeoutMs: Int64?
     /// How often this device measures its clock offset to a holder it follows.
     public var pingMs: Int64 = 30_000
     /// The cell policy as JSON (internal: every member of the cell uses the same one; the default policy otherwise).
@@ -90,6 +127,8 @@ public struct NowPlayingState: Sendable, Hashable {
     public var localAnchor: NowPlayingAnchor?
     /// A `requestPlayback()` is waiting for the holder.
     public var requesting = false
+    /// Where the last stopped anchor's position came from (nil until this device first passes or leaves as holder).
+    public var lastStop: NowPlayingPositionSource?
     /// Whether this device should write passive `episode.position` progress (§S12: only the holder does; a device
     /// that cannot reach the others keeps writing its own).
     public var writesPassiveProgress: Bool { isHolder || availability != .available }

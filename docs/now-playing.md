@@ -123,6 +123,7 @@ integers (`--check` verifies the file is current).
 | `update(episode:show:positionMs:ratePermille:playing:)` | Reports this device's playback on play, pause, seek, rate change and episode change, and after a stall. Stamped with this device's clock. The holder publishes it at once, and re-publishes while playing every `republishMs` (30 s; §S12 requires at most 60 s). Any other device only keeps it. Never blocked. |
 | `requestPlayback() async -> NowPlayingRequestOutcome` | The user pressed Play here. `play(start)`, `playLocally(reason, start)`, `declined(by:)` or `cancelled`. Cancelling the calling task answers `cancelled` for that caller; after `requestTimeoutMs` it answers `playLocally(.noAnswer, …)`. |
 | `cancelRequest()` | Stops waiting for the holder: every waiting caller gets `cancelled` (§4.1). |
+| `positionProvider` | Reads the player at a handover (§4.2); `state.lastStop` says whether its reading was used. |
 | `onEvent` | `pause(reason)`, `passFailed(to:reason:)`, `otherState(anchor, from:)`, `availabilityChanged`. |
 | `handoffPolicy` | `automatic` (default) or `never`; it may be changed at any time. Both answer an ask at once. |
 | `leave()`, `close()`, `retry()` | Release the role and leave; stop as a process that ends would; open again after a failure. Both `leave()` and `close()` first, synchronously and once, tell a holder to pause (`pause(.ended)`), abandon a pass under way, clear the role and answer every waiting request (`playLocally(.closed, …)`). |
@@ -171,11 +172,11 @@ passed stopped anchor, exactly), whatever this device was playing locally meanwh
 
 When another device asks:
 
-- `automatic`: at once, on the main actor, the kit takes the stopped position (its last `update` projected to now),
-  sets its local anchor to it with `playing: false`, delivers `pause(.passed(to:))`, and only then admits `publish`
-  of that final anchor and `pass` with it as the snapshot. The commands leave in that order, so the app has paused
-  before any frame that hands over the role leaves the device (§S12: a device that passes MUST pause before sending
-  `pass`). The stopped position is exact only as far as the last `update` is: report stalls and seeks.
+- `automatic`: at once, in this order: the role ends here and the kit delivers `pause(.passed(to:))`, so the app
+  stops its player; then it reads the player through `positionProvider`; then it publishes that stopped anchor
+  (`playing: false`) and passes it as the snapshot. The app has paused before any frame that hands over the role
+  leaves the device (§S12: a device that passes MUST pause before sending `pass`), and the position is the player's
+  own, read after it stopped, not a projection of the last `update`.
 - `never`: every ask is declined at once.
 
 A policy that asks the person on the playing device is not in 0.6. It needs the holder to hold an ask open while
@@ -185,6 +186,17 @@ with application frames would make the cell's state carry liveness; it waits for
 
 If the core refuses a pass that began (`passFailed`), this device still holds the role, paused at the position it
 was going to pass.
+
+**Reading the player.** `positionProvider` (in `NowPlayingOptions`, or set on the session) is a main-actor closure
+returning a `NowPlayingPlayback` (episode, show, position, rate, playing) from the audio engine, or nil when nothing
+is loaded. The kit calls it only when the exact position matters: after the pause that begins a pass, and when a
+holder leaves (`leave()` reads it after the pause and publishes the stopped anchor before the release). `update`
+stays the way ordinary changes are published. The call is bounded by `positionTimeoutMs` (default a quarter of
+`askTimeoutMs`, at most 250 ms, so the pass still reaches the asker before it may take). If there is no provider, it
+does not answer in time, it answers nil, or its reading breaks the anchor's rules, the kit uses the last `update`
+projected to the moment of the pause, and says which in `state.lastStop` (`.player`, or `.lastUpdate(reason)`). With
+rate boosts such as silence skipping, or after a stall, that projection can differ from the player, which is why a
+provider is worth setting. `close()` runs synchronously, as a process that ends would, and uses the last `update`.
 
 ## 5. What the audio engine does on each event
 
@@ -264,6 +276,10 @@ home module):
   6.8–16.3 ms (B's start waits for its SQLite claim write); position error against A's stopped position 0 ms every
   time, so B starts 7–15 ms behind where A would have been had it kept playing at 1.25×; while following, B's
   projection of A's position was 0–1 ms from A's own, within the 2 ms bound it reported.
+- In `NowPlayingSessionTests`, the player read at the handover: its reading is the final anchor, taken once and after
+  the pause; a provider slower than its timeout and one with nothing loaded falling back to the last update, as
+  `state.lastStop` reports; a 2× rate with a 20 s old update passing the player's position, not the projection;
+  `leave()` leaving the player's stopped position behind. The end-to-end handoff reads A's simulated player.
 - `CarrierTimeoutTests`: a cell host whose carrier never returns from a send (counted unsent; `leave()` still ends
   the host), from a detach (`close()` still ends it) or from an attach (the open fails with `timeout`).
 - `swift/HostsClient` compiles a player's setup from the public API only, and `scripts/check-swift-hosts-api.py`

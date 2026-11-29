@@ -4,6 +4,8 @@ swift.enum NowPlayingCodingError: enum NowPlayingCodingError
 swift.enum NowPlayingEvent: enum NowPlayingEvent
 swift.enum NowPlayingHandoffPolicy: enum NowPlayingHandoffPolicy
 swift.enum NowPlayingPauseReason: enum NowPlayingPauseReason
+swift.enum NowPlayingPositionSource.Fallback: enum Fallback
+swift.enum NowPlayingPositionSource: enum NowPlayingPositionSource
 swift.enum NowPlayingRequestOutcome: enum NowPlayingRequestOutcome
 swift.enum NowPlayingStart.Source: enum Source
 swift.enum NowPlayingUnavailable: enum NowPlayingUnavailable
@@ -30,6 +32,12 @@ swift.enum.case NowPlayingPauseReason.ended: case ended
 swift.enum.case NowPlayingPauseReason.failed(_:): case failed(String)
 swift.enum.case NowPlayingPauseReason.passed(to:): case passed(to: NowPlayingMember)
 swift.enum.case NowPlayingPauseReason.superseded: case superseded
+swift.enum.case NowPlayingPositionSource.Fallback.invalidReading: case invalidReading
+swift.enum.case NowPlayingPositionSource.Fallback.noProvider: case noProvider
+swift.enum.case NowPlayingPositionSource.Fallback.nothingLoaded: case nothingLoaded
+swift.enum.case NowPlayingPositionSource.Fallback.timedOut: case timedOut
+swift.enum.case NowPlayingPositionSource.lastUpdate(_:): case lastUpdate(NowPlayingPositionSource.Fallback)
+swift.enum.case NowPlayingPositionSource.player: case player
 swift.enum.case NowPlayingRequestOutcome.cancelled: case cancelled
 swift.enum.case NowPlayingRequestOutcome.declined(by:): case declined(by: NowPlayingMember)
 swift.enum.case NowPlayingRequestOutcome.play(_:): case play(NowPlayingStart?)
@@ -52,6 +60,7 @@ swift.init NowPlayingClockOffset.init(offsetMs:errorMs:sampleAgeMs:): init(offse
 swift.init NowPlayingCodingError.init(rawValue:): init?(rawValue: String)
 swift.init NowPlayingHandoffPolicy.init(rawValue:): init?(rawValue: String)
 swift.init NowPlayingOptions.init(label:handoffPolicy:restoredAnchor:): init(label: String, handoffPolicy: NowPlayingHandoffPolicy = .automatic, restoredAnchor: NowPlayingAnchor? = nil)
+swift.init NowPlayingPlayback.init(episode:show:positionMs:ratePermille:playing:): init(episode: String, show: String, positionMs: Int64, ratePermille: Int64 = 1_000, playing: Bool)
 swift.init NowPlayingPresence.init(decoding:): init(decoding data: Data) throws(NowPlayingCodingError)
 swift.init NowPlayingPresence.init(label:playing:): init(label: String, playing: Bool) throws(NowPlayingCodingError)
 swift.method NowPlayingAnchor.paused(nowMs:maximumProjectionMs:): func paused(nowMs: Int64, maximumProjectionMs: Int64) -> NowPlayingAnchor
@@ -80,9 +89,16 @@ swift.property NowPlayingOptions.handoffPolicy: var handoffPolicy: NowPlayingHan
 swift.property NowPlayingOptions.label: var label: String
 swift.property NowPlayingOptions.maximumProjectionMs: var maximumProjectionMs: Int64?
 swift.property NowPlayingOptions.pingMs: var pingMs: Int64
+swift.property NowPlayingOptions.positionProvider: var positionProvider: NowPlayingPositionProvider?
+swift.property NowPlayingOptions.positionTimeoutMs: var positionTimeoutMs: Int64?
 swift.property NowPlayingOptions.republishMs: var republishMs: Int64
 swift.property NowPlayingOptions.requestTimeoutMs: var requestTimeoutMs: Int64?
 swift.property NowPlayingOptions.restoredAnchor: var restoredAnchor: NowPlayingAnchor?
+swift.property NowPlayingPlayback.episode: var episode: String
+swift.property NowPlayingPlayback.playing: var playing: Bool
+swift.property NowPlayingPlayback.positionMs: var positionMs: Int64
+swift.property NowPlayingPlayback.ratePermille: var ratePermille: Int64
+swift.property NowPlayingPlayback.show: var show: String
 swift.property NowPlayingPresence.encoded: var encoded: Data { get }
 swift.property NowPlayingPresence.label: let label: String
 swift.property NowPlayingPresence.playing: let playing: Bool
@@ -94,6 +110,7 @@ swift.property NowPlayingProjection.positionMs: let positionMs: Int64
 swift.property NowPlayingSession.handoffPolicy: @MainActor var handoffPolicy: NowPlayingHandoffPolicy
 swift.property NowPlayingSession.member: nonisolated let member: String
 swift.property NowPlayingSession.onEvent: @MainActor var onEvent: (@MainActor (NowPlayingEvent) -> Void)? { get set }
+swift.property NowPlayingSession.positionProvider: @MainActor var positionProvider: NowPlayingPositionProvider?
 swift.property NowPlayingSession.state: @MainActor var state: NowPlayingState { get set }
 swift.property NowPlayingStart.anchor: let anchor: NowPlayingAnchor
 swift.property NowPlayingStart.positionMs: var positionMs: Int64 { get }
@@ -106,6 +123,7 @@ swift.property NowPlayingState.holder: var holder: NowPlayingMember?
 swift.property NowPlayingState.holderLapsed: var holderLapsed: Bool
 swift.property NowPlayingState.isHolder: var isHolder: Bool
 swift.property NowPlayingState.lastAnchor: var lastAnchor: NowPlayingAnchor?
+swift.property NowPlayingState.lastStop: var lastStop: NowPlayingPositionSource?
 swift.property NowPlayingState.localAnchor: var localAnchor: NowPlayingAnchor?
 swift.property NowPlayingState.requesting: var requesting: Bool
 swift.property NowPlayingState.writesPassiveProgress: var writesPassiveProgress: Bool { get }
@@ -113,6 +131,7 @@ swift.struct NowPlayingAnchor: struct NowPlayingAnchor
 swift.struct NowPlayingClockOffset: struct NowPlayingClockOffset
 swift.struct NowPlayingMember: struct NowPlayingMember
 swift.struct NowPlayingOptions: struct NowPlayingOptions
+swift.struct NowPlayingPlayback: struct NowPlayingPlayback
 swift.struct NowPlayingPresence: struct NowPlayingPresence
 swift.struct NowPlayingProjection: struct NowPlayingProjection
 swift.struct NowPlayingStart: struct NowPlayingStart
@@ -126,3 +145,4 @@ swift.type.property NowPlayingClockOffset.local: static let local: NowPlayingClo
 swift.type.property NowPlayingSession.cellName: nonisolated static let cellName: String
 swift.type.property NowPlayingSession.namespace: nonisolated static let namespace: String
 swift.type.property NowPlayingSession.storeName: nonisolated static let storeName: String
+swift.typealias NowPlayingPositionProvider: typealias NowPlayingPositionProvider = @MainActor @Sendable () async -> NowPlayingPlayback?

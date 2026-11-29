@@ -19,17 +19,12 @@ import ColophonSession
         var events: [NowPlayingEvent] = []
         /// For each `pause`, whether the cell host had sent a `pass` frame by then.
         var passSentAtPause: [Bool] = []
-        /// This device's anchor when each `pause` arrived, and how many `msg` frames it had sent by then.
-        var anchorAtPause: [NowPlayingAnchor?] = []
         init(_ name: String, _ session: NowPlayingSession, store: any ClaimStore, log: Log<CellHostEvent>) {
             self.name = name; self.session = session; self.store = store; self.log = log
             session.onEvent = { [weak self] event in
                 guard let self else { return }
                 self.events.append(event)
-                if case .pause = event {
-                    self.passSentAtPause.append(self.sent("pass") > 0)
-                    self.anchorAtPause.append(self.session.state.localAnchor)
-                }
+                if case .pause = event { self.passSentAtPause.append(self.sent("pass") > 0) }
             }
         }
         var id: String { session.member }
@@ -278,11 +273,13 @@ import ColophonSession
         guard case .play(let start?) = await asking.value else { Issue.record("B did not get the pass"); return }
         await settle()
         await w.clock.advance(1_000)
-        let stopped = try #require(a.anchorAtPause.first ?? nil)
+        // B starts from exactly the anchor A passed: A's state at the pause, stopped.
+        let stopped = start.anchor
         #expect(a.pauses.count == 1 && !a.holds && b.holds)
-        #expect(start.positionMs == stopped.positionMs && start.anchor.ratePermille == stopped.ratePermille && !stopped.playing)
+        #expect(start.positionMs == stopped.positionMs && !stopped.playing && start.source == .passed(from: a.id))
         let seekFirst = stopped.positionMs == 300_000
-        #expect(seekFirst || stopped.positionMs == 1_500, "the stopped position is the seek or the projection, never a mix")
+        #expect(seekFirst ? stopped.ratePermille == 1_500 : (stopped.positionMs == 1_500 && stopped.ratePermille == 1_000),
+                "the stopped position is the seek or the projection, never a mix")
         // A's messages: the seek if it came first, then exactly one final anchor; nothing after the pause.
         #expect(a.sent("msg") == before + (seekFirst ? 2 : 1))
         #expect(b.session.state.lastAnchor?.positionMs == stopped.positionMs)
@@ -303,6 +300,106 @@ import ColophonSession
         #expect(a.pauses.count == 1 && a.holds)
         #expect(a.session.state.localAnchor?.playing == false && a.session.state.localAnchor?.positionMs == 10_000)
         await close(a)
+    }
+
+    // MARK: Reading the player at the handover
+
+    /// A player the test drives: its position, and whether the app had been told to pause when it was read.
+    @MainActor final class FakePlayer {
+        var reading: NowPlayingPlayback?
+        var readsAfterPause: [Bool] = []
+        var gate: CheckedContinuation<Void, Never>?
+        var slow = false
+    }
+    func provide(_ p: Player, _ fake: FakePlayer) {
+        p.session.positionProvider = { [weak fake, weak p] in
+            guard let fake else { return nil }
+            fake.readsAfterPause.append(!(p?.pauses.isEmpty ?? true))
+            if fake.slow { await withCheckedContinuation { fake.gate = $0 } }
+            return fake.reading
+        }
+    }
+
+    @Test func theFinalAnchorIsThePlayersReadingTakenAfterThePause() async throws {
+        let w = try await world()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
+        try await play(a, from: 60_000)
+        await eventually { b.session.state.holder?.id == a.id }
+        let fake = FakePlayer()
+        fake.reading = NowPlayingPlayback(episode: "ep-1", show: "show-1", positionMs: 123_456, ratePermille: 1_000, playing: false)
+        provide(a, fake)
+        guard case .play(let start?) = await request(b).value else { Issue.record("B did not get the pass"); return }
+        #expect(start.positionMs == 123_456 && !start.anchor.playing)
+        #expect(fake.readsAfterPause == [true], "read once, after the pause")
+        #expect(a.session.state.lastStop == .player && a.passSentAtPause == [false])
+        #expect(a.session.state.localAnchor?.positionMs == 123_456)
+        await close(a, b)
+    }
+
+    @Test func aRateAboveOneWithAStaleUpdatePassesThePlayersPositionNotTheProjection() async throws {
+        let w = try await world()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
+        try await play(a, from: 1_000)
+        await eventually { b.session.state.holder?.id == a.id }
+        // Silence skipping ran the player at 2× for a while; the app's last update (1×) is 20 s old.
+        await w.clock.advance(20_000)
+        let projected = 1_000 + 20_000
+        let fake = FakePlayer()
+        fake.reading = NowPlayingPlayback(episode: "ep-1", show: "show-1", positionMs: 41_000, ratePermille: 2_000, playing: true)
+        provide(a, fake)
+        guard case .play(let start?) = await request(b).value else { Issue.record("B did not get the pass"); return }
+        #expect(start.positionMs == 41_000 && start.positionMs != Int64(projected))
+        #expect(start.anchor.ratePermille == 2_000 && !start.anchor.playing)
+        await close(a, b)
+    }
+
+    @Test func aProviderSlowerThanItsTimeoutFallsBackToTheLastUpdateAndSaysSo() async throws {
+        let w = try await world()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
+        try await play(a, from: 5_000)
+        await eventually { b.session.state.holder?.id == a.id }
+        await w.clock.advance(1_000)
+        let fake = FakePlayer()
+        fake.slow = true
+        fake.reading = NowPlayingPlayback(episode: "ep-1", show: "show-1", positionMs: 999_999, playing: false)
+        provide(a, fake)
+        let asking = request(b)
+        await eventually("A reads its player") { fake.gate != nil }
+        // The fast policy's askTimeoutMs is 300: the provider gets 75 ms.
+        await w.clock.advance(75)
+        guard case .play(let start?) = await asking.value else { Issue.record("B did not get the pass"); return }
+        #expect(start.positionMs == 6_000 && a.session.state.lastStop == .lastUpdate(.timedOut))
+        fake.gate?.resume()
+        await settle()
+        #expect(a.session.state.localAnchor?.positionMs == 6_000 && a.pauses.count == 1)
+        await close(a, b)
+    }
+
+    @Test func aProviderWithNothingLoadedFallsBackToTheLastUpdate() async throws {
+        let w = try await world()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
+        try await play(a, from: 5_000)
+        await eventually { b.session.state.holder?.id == a.id }
+        let fake = FakePlayer()
+        provide(a, fake)
+        guard case .play(let start?) = await request(b).value else { Issue.record("B did not get the pass"); return }
+        #expect(start.positionMs == 5_000 && a.session.state.lastStop == .lastUpdate(.nothingLoaded))
+        #expect(fake.readsAfterPause == [true])
+        await close(a, b)
+    }
+
+    @Test func leavingReadsThePlayerAndLeavesTheStoppedPositionBehind() async throws {
+        let w = try await world()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
+        try await play(a, from: 5_000)
+        await eventually { b.session.state.holder?.id == a.id }
+        let fake = FakePlayer()
+        fake.reading = NowPlayingPlayback(episode: "ep-1", show: "show-1", positionMs: 7_777, playing: false)
+        provide(a, fake)
+        await a.session.leave()
+        #expect(a.pauses == [.ended] && fake.readsAfterPause == [true] && a.session.state.lastStop == .player)
+        await eventually("B has A's stopped position") { b.session.state.lastAnchor?.positionMs == 7_777 && b.session.state.lastAnchor?.playing == false }
+        await close(b)
     }
 
     @Test func thePauseIsReportedOncePerLossOfTheRole() async throws {

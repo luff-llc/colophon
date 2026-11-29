@@ -26,15 +26,28 @@ import ColophonSession
         defer { npA.close(); npB.close() }
         try await a.when("A's cell is available") { npA.state.availability == .available }
         try await b.when("B's cell is available") { npB.state.availability == .available }
-        let pauses = OSAllocatedUnfairLockBox<[(at: Double, reason: NowPlayingPauseReason, stopped: NowPlayingAnchor?)]>([])
-        npA.onEvent = { [npA] event in
-            if case .pause(let reason) = event { pauses.set(pauses.get() + [(nowMs(), reason, npA.state.localAnchor)]) }
+        // A's player stops where it is when A is told to pause; the provider reads it.
+        let stoppedAt = OSAllocatedUnfairLockBox<Int64?>(nil)
+        let read = OSAllocatedUnfairLockBox<Int64?>(nil)
+        let pauses = OSAllocatedUnfairLockBox<[(at: Double, reason: NowPlayingPauseReason)]>([])
+        npA.onEvent = { event in
+            if case .pause(let reason) = event {
+                stoppedAt.set(SystemClock().monoMs())
+                pauses.set(pauses.get() + [(nowMs(), reason)])
+            }
         }
 
         // A plays: nobody holds the cell, so A takes it; then its audio starts at 1,234,567 ms, 1.25×.
         guard case .play = await npA.requestPlayback() else { Issue.record("A did not take the free cell"); return }
         try npA.update(episode: "ep-1", show: "show-1", positionMs: 1_234_567, ratePermille: 1_250, playing: true)
         let playing = try #require(npA.state.localAnchor)
+        // A's player: its true position is the anchor's trajectory until it is told to pause, then it stops there.
+        npA.positionProvider = {
+            let at = stoppedAt.get() ?? SystemClock().monoMs()
+            let position = playing.projected(nowMs: at, maximumProjectionMs: 75_000).positionMs
+            read.set(position)
+            return NowPlayingPlayback(episode: "ep-1", show: "show-1", positionMs: position, ratePermille: 1_250, playing: false)
+        }
         try await b.when("B follows A's anchor and has measured its offset to A") {
             npB.state.holder?.id == a.id && npB.state.lastAnchor == playing && npB.offsetForTests(a.id) != nil
         }
@@ -57,7 +70,9 @@ import ColophonSession
         guard case .play(let start?) = outcome else { Issue.record("B: \(outcome)"); return }
         try await a.when("A is told to pause") { !pauses.get().isEmpty }
         let pause = try #require(pauses.get().first)
-        let stopped = try #require(pause.stopped)
+        let stoppedPosition = try #require(read.get())
+        let stopped = try #require(npA.state.localAnchor)
+        #expect(stopped.positionMs == stoppedPosition && npA.state.lastStop == .player)
         #expect(pause.reason == .passed(to: NowPlayingMember(id: b.id, label: "Car", isThisDevice: false)))
         #expect(start.source == .passed(from: a.id))
         // §S12: the new holder starts from the passed position exactly.

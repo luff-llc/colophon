@@ -34,6 +34,9 @@ import ColophonHosts
         }
     }
     @ObservationIgnored private var undelivered: [NowPlayingEvent] = []
+    /// Reads the player at the moments that matter: after the pause that ends the role, before the stopped anchor is
+    /// passed or left behind. Nil (the default `options.positionProvider`) falls back to the last `update`.
+    @ObservationIgnored public var positionProvider: NowPlayingPositionProvider?
     /// What this device does when another device asks (it may be changed at any time).
     @ObservationIgnored public var handoffPolicy: NowPlayingHandoffPolicy
     /// This device's member ID.
@@ -134,6 +137,7 @@ import ColophonHosts
         self.member = member; self.clock = clock; self.options = options; self.make = make
         self.streamLive = streamLive
         handoffPolicy = options.handoffPolicy
+        positionProvider = options.positionProvider
         local = OSAllocatedUnfairLock(initialState: options.restoredAnchor)
         let (stream, continuation) = AsyncStream<Input>.makeStream()
         inputs = continuation
@@ -215,7 +219,10 @@ import ColophonHosts
     /// first, and every waiting request answers, before anything is sent.
     public func leave() async {
         guard let cell, !closed else { close(); return }
+        let wasHolder = holdsRole, pausedAt = clock.monoMs(), lastUpdate = local.withLock { $0 } ?? state.lastAnchor
         end()
+        // A holder leaves its stopped position behind: read the player after the pause, publish, then release.
+        if wasHolder, let final = await stoppedAnchor(pausedAt: pausedAt, lastUpdate: lastUpdate), !closed { publish(final) }
         try? await cell.leave()
         close()
     }
@@ -455,21 +462,72 @@ import ColophonHosts
 
     /// The pass of §S12: compute the stopped position, tell the app to pause (before anything is sent), then publish
     /// that final anchor and pass it as the snapshot. Commands are admitted in this order.
+    ///
+    /// The order: the role ends here and the app is told to pause (so the player stops advancing), then the player is
+    /// read (`positionProvider`, bounded), then the stopped anchor is published and passed.
     @discardableResult private func passTo(_ to: String) -> Bool {
         guard holdsRole, passingTo == nil, cell != nil, failure == nil else { return false }
-        let now = clock.monoMs()
-        let final = (local.withLock { $0 } ?? state.lastAnchor)?.paused(nowMs: now, maximumProjectionMs: maximumProjectionMs)
-        if let final { setLocal(final) }
+        let pausedAt = clock.monoMs()
+        let lastUpdate = local.withLock { $0 } ?? state.lastAnchor
         passingTo = to
         holdsRole = false
         emit(.pause(.passed(to: memberValue(to))))
-        let snapshot = final?.encoded ?? Data()
-        if let final { publish(final) }
-        send("pass", ["to": to, "snapshot": Base64.encode(snapshot)])
-        sendPresence()
         refresh()
+        Task { @MainActor [weak self] in await self?.finishPass(to, pausedAt: pausedAt, lastUpdate: lastUpdate) }
         return true
     }
+    private func finishPass(_ to: String, pausedAt: Int64, lastUpdate: NowPlayingAnchor?) async {
+        let final = await stoppedAnchor(pausedAt: pausedAt, lastUpdate: lastUpdate)
+        // Meanwhile the asker may have taken, or the cell ended: then there is nothing to pass.
+        guard passingTo == to, cell != nil, failure == nil, !closed else { return }
+        if let final { publish(final) }
+        send("pass", ["to": to, "snapshot": Base64.encode(final?.encoded ?? Data())])
+        sendPresence()
+        refresh()
+    }
+
+    /// The anchor this device stopped at: the player's reading, taken now (after the pause), or else the last update
+    /// projected to the moment of the pause. Recorded in `state.lastStop`.
+    private func stoppedAnchor(pausedAt: Int64, lastUpdate: NowPlayingAnchor?) async -> NowPlayingAnchor? {
+        let reading = await readPlayer()
+        let now = clock.monoMs()
+        var final: NowPlayingAnchor?
+        let source: NowPlayingPositionSource
+        switch reading {
+        case .player(let p):
+            final = try? NowPlayingAnchor(episode: p.episode, show: p.show, positionMs: p.positionMs, ratePermille: p.ratePermille,
+                                          playing: false, at: now)
+            source = final == nil ? .lastUpdate(.invalidReading) : .player
+        case .fallback(let why): source = .lastUpdate(why)
+        }
+        if final == nil, let lastUpdate {
+            let p = lastUpdate.paused(nowMs: pausedAt, maximumProjectionMs: maximumProjectionMs)
+            final = (try? NowPlayingAnchor(episode: p.episode, show: p.show, positionMs: p.positionMs, ratePermille: p.ratePermille,
+                                           playing: false, at: now)) ?? p
+        }
+        state.lastStop = source
+        if let final { setLocal(final) }
+        return final
+    }
+    private enum Reading: Sendable { case player(NowPlayingPlayback), fallback(NowPlayingPositionSource.Fallback) }
+    /// One reading of `positionProvider`, or the reason there is none, within `positionTimeoutMs`.
+    private func readPlayer() async -> Reading {
+        guard let provider = positionProvider else { return .fallback(.noProvider) }
+        let once = ResumeOnce<Reading>()
+        let timeout = positionTimeoutMs
+        return await withCheckedContinuation { (c: CheckedContinuation<Reading, Never>) in
+            once.set(c)
+            let timer = clock.schedule(after: timeout) { once.resume(.fallback(.timedOut)) }
+            Task { @MainActor in
+                let value = await provider()
+                timer.cancel()
+                once.resume(value.map { .player($0) } ?? .fallback(.nothingLoaded))
+            }
+        }
+    }
+    /// How long the player is given to answer: a quarter of `askTimeoutMs` at most, so a pass still reaches the asker
+    /// before it may take, and no more than 250 ms.
+    private var positionTimeoutMs: Int64 { max(1, options.positionTimeoutMs ?? min(250, askTimeoutMs / 4)) }
     private func passRefused(to: String, reason: String) {
         passingTo = nil
         if cell?.state.isHolder == true, failure == nil {
@@ -618,5 +676,22 @@ import ColophonHosts
         let changed = next.availability != state.availability
         if next != state { state = next }
         if changed { emit(.availabilityChanged(next.availability)) }
+    }
+}
+
+/// Resumes a continuation once, whichever of several callers comes first.
+private final class ResumeOnce<Value: Sendable>: Sendable {
+    private let state = OSAllocatedUnfairLock<(continuation: CheckedContinuation<Value, Never>?, early: Value?)>(initialState: (nil, nil))
+    func set(_ c: CheckedContinuation<Value, Never>) {
+        let early: Value? = state.withLock { s in if let e = s.early { s.early = nil; return e }; s.continuation = c; return nil }
+        if let early { c.resume(returning: early) }
+    }
+    func resume(_ value: Value) {
+        let c: CheckedContinuation<Value, Never>? = state.withLock { s in
+            if let c = s.continuation { s.continuation = nil; return c }
+            if s.early == nil { s.early = value }
+            return nil
+        }
+        c?.resume(returning: value)
     }
 }
