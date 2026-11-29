@@ -33,15 +33,23 @@ pub enum Effect {
 }
 
 /// How a domain offers one of its operation kinds to `agent` and `server` members. Apps and
-/// devices are governed by their grant alone. This decides the tool list and the tool-call
-/// dispatcher; it is not an admission rule (merge-time behaviour is [`role_allows`]).
+/// devices are governed by their grant alone.
+///
+/// The policy is enforced in two places only: the tool list ([`crate::v05::account::Account::tools`])
+/// and the tool-call dispatcher ([`crate::v05::account::Account::begin_tool_call`]). It is not an
+/// admission rule: verifiers do not check it, and a member that signs through the lower-level
+/// write path is bound by its grant and by the role fence ([`role_allows`]) alone. The security
+/// boundary today is the grant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentPolicy {
     /// Governed by the grant alone.
     Allowed,
-    /// Only ever proposed, even under a `write` grant: edits that replace a person's words.
+    /// Offered and dispatched as a proposal, even under a `write` grant: edits that replace a
+    /// person's words. A record of the kind written through the lower-level write path under a
+    /// `write` grant is still admitted.
     ProposeOnly,
-    /// Never offered, whatever the grant.
+    /// Not offered or dispatched, whatever the grant. Admission is decided by the grant and the
+    /// role fence, not by this policy.
     Withheld,
 }
 /// A domain is pure: fold already-admitted operations in their supplied deterministic order.
