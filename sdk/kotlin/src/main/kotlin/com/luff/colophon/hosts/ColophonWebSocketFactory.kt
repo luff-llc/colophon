@@ -41,7 +41,7 @@ import javax.net.ssl.SSLSocket
  *   effects happen under one lock, so effects are carried out in the order the core gave them; the handlers are
  *   called under it and must not block. Every deadline is timed on the factory's [HostClock]. A host name is resolved
  *   within what is left of the upgrade deadline and the lookup is cancelled when the connection is dropped; lookups
- *   are bounded per factory (one at a time), so a resolver that never returns cannot leave a thread behind per attempt
+ *   are bounded per factory (at most four outstanding), so a resolver that never returns cannot leave a thread behind per attempt
  *   (on Android `AndroidHosts` gives the platform's cancellable `DnsResolver`).
  *
  * [HostSocket.send] never blocks on the network, and each send's `done` is called exactly once (the core reports one
@@ -110,8 +110,8 @@ class ColophonWebSocketFactory private constructor(private val settings: SocketS
             ColophonWebSocketFactory(SocketSettings(connectTimeoutMs, plaintextLoopback = true, lookup = BoundedLookup(systemResolver), clock = clock))
 
         /** Tests only: `wss` exactly as in a release, with host names resolved by `resolver` (verification is unchanged). */
-        @JvmSynthetic internal fun resolvingForTests(resolver: HostResolver, clock: HostClock = SystemHostClock): ColophonWebSocketFactory =
-            ColophonWebSocketFactory(SocketSettings(30_000, plaintextLoopback = false, lookup = BoundedLookup(resolver), clock = clock))
+        @JvmSynthetic internal fun resolvingForTests(resolver: HostResolver, clock: HostClock = SystemHostClock, connectTimeoutMs: Int = 30_000): ColophonWebSocketFactory =
+            ColophonWebSocketFactory(SocketSettings(connectTimeoutMs, plaintextLoopback = false, lookup = BoundedLookup(resolver), clock = clock))
 
         /** Whether this runtime is Android (its default `HostnameVerifier` is then the one `HttpsURLConnection` applies). */
         internal val onAndroid: Boolean = System.getProperty("java.vm.vendor")?.contains("Android", ignoreCase = true) == true ||
@@ -124,7 +124,7 @@ private class SocketSettings(
     val connectTimeoutMs: Int,
     /** Tests only: also allow `ws` to a loopback IP literal. No public constructor sets it. */
     val plaintextLoopback: Boolean,
-    /** This factory's name lookups, bounded (one at a time, each within the upgrade deadline, cancelled on drop). */
+    /** This factory's name lookups, bounded (at most four outstanding, each within the upgrade deadline, cancelled on drop). */
     val lookup: BoundedLookup,
     /** The monotonic clock of every deadline. */
     val clock: HostClock,
@@ -219,14 +219,9 @@ private class WebSocketConnection(
     private fun run() {
         try {
             // A literal is not resolved. A name is, within what is left of the core's upgrade deadline.
-            val address = if (!target.tls || ColophonWebSocketFactory.Target.isIpLiteral(target.host)) InetAddress.getByName(target.host) else {
-                val left = synchronized(lock) { if (dropped) 0L else (try { core.deadline() } catch (_: Exception) { null })?.let { it - now() } ?: 0L }
-                settings.lookup.resolve(target.host, left, lookup)
-            }
-            val raw = Socket()
-            socket = raw
-            if (dropped) { raw.close(); return }
-            raw.connect(InetSocketAddress(address, target.port), settings.connectTimeoutMs)
+            val addresses = if (!target.tls || ColophonWebSocketFactory.Target.isIpLiteral(target.host)) listOf(InetAddress.getByName(target.host))
+                else settings.lookup.resolve(target.host, left(), lookup)
+            val raw = connect(addresses)
             raw.tcpNoDelay = true
             val s: Socket = if (target.tls) tls(raw) else raw
             socket = s
@@ -241,6 +236,35 @@ private class WebSocketConnection(
         } finally {
             step { core.eof(it) }
         }
+    }
+
+    /** What is left of the core's upgrade deadline (0 once the connection was dropped). */
+    private fun left(): Long = synchronized(lock) { if (dropped) 0L else (try { core.deadline() } catch (_: Exception) { null })?.let { it - now() } ?: 0L }
+
+    /**
+     * Connects to the first of `addresses` (in the resolver's order) that answers, trying them in turn under the one
+     * upgrade deadline: each gets at most the connect timeout and at most an equal share of the time left, so an
+     * unreachable preferred address (an IPv6 route that drops packets) cannot use up the deadline of the others. TLS and
+     * the upgrade happen only on the socket that connected.
+     */
+    private fun connect(addresses: List<InetAddress>): Socket {
+        var last: IOException? = null
+        for ((i, address) in addresses.withIndex()) {
+            val left = left()
+            if (left <= 0) break
+            val share = (left / (addresses.size - i)).coerceAtLeast(1).coerceAtMost(settings.connectTimeoutMs.toLong()).toInt()
+            val raw = Socket()
+            socket = raw
+            if (dropped) { raw.close(); throw IOException("the connection was dropped") }
+            try {
+                raw.connect(InetSocketAddress(address, target.port), share)
+                return raw
+            } catch (e: IOException) {
+                try { raw.close() } catch (_: Exception) {}
+                last = e
+            }
+        }
+        throw last ?: IOException("no address could be connected to in time")
     }
 
     private fun read(input: InputStream) {

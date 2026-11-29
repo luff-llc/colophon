@@ -67,10 +67,20 @@ class WebSocketProtocolTest {
     @Test fun theUrlPolicyAllowsOnlyWssAndInTestsLoopbackWs() {
         val release = ColophonWebSocketFactory()
         val refusedEverywhere = listOf("ws://127.0.0.1:1/stream?ticket=SECRET", "http://home.test/stream?ticket=SECRET", "https://home.test/stream?ticket=SECRET",
-            "wss://user:pw@home.test/stream?ticket=SECRET", "wss://home.test/stream?ticket=SECRET#frag", "wss:///stream?ticket=SECRET", "stream?ticket=SECRET")
+            "wss://user:pw@home.test/stream?ticket=SECRET", "wss://home.test/stream?ticket=SECRET#frag", "wss:///stream?ticket=SECRET", "stream?ticket=SECRET",
+            "wss://hömé.test/stream?ticket=SECRET", "wss://home.test/stream?ticket=SÉCRET", "wss://ホーム.test/s?ticket=SECRET")
         for (url in refusedEverywhere) {
             val e = assertFailsWith<IllegalArgumentException>(url) { release.open(url, Reports()) }
             assertFalse(e.message!!.contains("SECRET"), "a refusal names the ticket: ${e.message}")
+        }
+        // The core's own errors for such URLs name the rule, never the URL or its ticket.
+        for (url in listOf("wss://hömé.test/stream?ticket=SECRET", "wss://home.test/stream?ticket=SÉCRET", "https://home.test/?ticket=SECRET")) {
+            val target = assertFailsWith<Exception>(url) { com.luff.colophon.websocketTarget(url) }
+            val client = assertFailsWith<Exception>(url) { com.luff.colophon.WebSocketClient(url, ByteArray(32), 0, com.luff.colophon.websocketDefaultConfig()) }
+            for (e in listOf(target, client)) {
+                val text = e.toString() + (e.message ?: "")
+                assertFalse(text.contains("SECRET") || text.contains("SÉCRET") || text.contains("hömé"), "an error names the URL: $text")
+            }
         }
         for (url in listOf("ws://10.0.2.2:8080/s?ticket=SECRET", "ws://localhost:8080/s", "ws://home.test/s", "ws://127.0.0.01/s", "ws://[::2]/s", "ws://127.1/s")) {
             assertFailsWith<IllegalArgumentException>(url) { factory.open(url, Reports()) }

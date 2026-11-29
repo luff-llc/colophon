@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicIntegerArray
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -49,7 +50,7 @@ class WebSocketDeadlineTest {
         val release = CountDownLatch(1)
         val reports = Reports()
         ScriptedPeer { c -> script(c, stalled); release.await(30, TimeUnit.SECONDS) }.use { peer ->
-            val factory = if (secure) ColophonWebSocketFactory.resolvingForTests({ _, _, _ -> InetAddress.getByName("127.0.0.1") }, clock)
+            val factory = if (secure) ColophonWebSocketFactory.resolvingForTests({ _, _, _ -> listOf(InetAddress.getByName("127.0.0.1")) }, clock)
                 else ColophonWebSocketFactory.allowingLoopbackForTests(connectTimeoutMs = 2_000, clock = clock)
             val url = if (secure) "wss://home.test:${peer.port}/stream" else peer.url()
             val socket = factory.open(url, reports)
@@ -118,40 +119,76 @@ class WebSocketDeadlineTest {
         }
     }
 
-    @Test(timeout = 60_000) fun aResolverThatNeverReturnsHoldsAtMostOneThread() {
+    @Test(timeout = 60_000) fun aResolverThatNeverReturnsHoldsABoundedNumberOfThreadsAndTheFactoryRecovers() {
         val inside = AtomicInteger()
         val forever = CountDownLatch(1)
         // Ignores interruption, as the JVM's resolver does on a stalled DNS server.
         val stuck = HostResolver { _, _, _ ->
             inside.incrementAndGet()
             while (true) try { forever.await(); break } catch (_: InterruptedException) {}
-            InetAddress.getByName("127.0.0.1")
+            listOf(InetAddress.getByName("127.0.0.1"))
         }
         val factory = ColophonWebSocketFactory.resolvingForTests(stuck)
+        val bound = BoundedLookup.MAX_OUTSTANDING
+        fun stuckThreads() = Thread.getAllStackTraces().count { (t, stack) -> t.isAlive && stack.any { it.className.contains("aResolverThatNeverReturns") } }
         try {
             repeat(20) { i ->
-                val reports = Reports()
-                val socket = factory.open("wss://stuck.test/stream?ticket=T", reports)
-                if (i == 0) { val end = System.currentTimeMillis() + 5_000; while (inside.get() == 0) { check(System.currentTimeMillis() < end); Thread.sleep(5) } }
+                val socket = factory.open("wss://stuck.test/stream?ticket=T", Reports())
+                if (i < bound) { val end = System.currentTimeMillis() + 5_000; while (inside.get() < i + 1) { check(System.currentTimeMillis() < end) { "attempt $i reached the resolver" }; Thread.sleep(5) } }
                 val t0 = System.nanoTime()
                 socket.close(1000)
                 assertTrue((System.nanoTime() - t0) / 1_000_000 < 500, "close returns at once")
-                // Nothing is reported after a close; a later attempt never reaches the resolver (counted below).
-                assertTrue(reports.snapshot().none { it == "open" }, "no attempt opened")
             }
             Thread.sleep(300)
-            assertEquals(1, inside.get(), "only one call ever reached the stuck resolver")
-            // Threads inside this test's resolver (an idle pool thread of another factory does not count).
-            val resolving = Thread.getAllStackTraces().count { (t, stack) -> t.isAlive && stack.any { it.className.contains("aResolverThatNeverReturns") } }
-            val readers = Thread.getAllStackTraces().keys.count { it.name == "colophon-websocket" && it.isAlive }
-            assertTrue(resolving <= 1, "$resolving resolver threads")
-            assertTrue(readers == 0, "$readers reading threads are still waiting")
-            // A connection without a name to resolve is unaffected.
-            ScriptedPeer { c -> c.readRequest(); c.accept(); c.write(text("ok")); c.readUntilClose() }.use { peer ->
-                val reports = Reports()
-                val s = ColophonWebSocketFactory.allowingLoopbackForTests().open(peer.url(), reports)
-                assertTrue(reports.opened.await(5, TimeUnit.SECONDS)); s.close(1000)
-            }
+            assertEquals(bound, inside.get(), "the resolver was entered only until the bound was reached")
+            assertTrue(stuckThreads() <= bound, "${stuckThreads()} threads are stuck in the resolver")
+            assertEquals(0, Thread.getAllStackTraces().keys.count { it.name == "colophon-websocket" && it.isAlive }, "no reading thread is left waiting")
         } finally { forever.countDown() }
+        // The stuck calls return: the same factory recovers and reaches the resolver again.
+        val end = System.currentTimeMillis() + 5_000
+        while (stuckThreads() > 0) { check(System.currentTimeMillis() < end) { "the stuck calls returned" }; Thread.sleep(5) }
+        factory.open("wss://stuck.test/stream?ticket=T", Reports()).also { val e2 = System.currentTimeMillis() + 5_000; while (inside.get() == bound) { check(System.currentTimeMillis() < e2) { "a new attempt reached the resolver" }; Thread.sleep(5) } }.close(1000)
+        assertEquals(bound + 1, inside.get())
+    }
+
+    @Test(timeout = 30_000) fun aLookupCancelledBeforeItsWorkerRunsFreesItsPlace() {
+        val entered = AtomicInteger()
+        val lookup = BoundedLookup({ _, _, _ -> entered.incrementAndGet(); listOf(InetAddress.getByName("127.0.0.1")) }, maxOutstanding = 1)
+        // Cancelled before it starts: refused at once, and nothing is held.
+        val cancelled = ResolveCancellation().apply { cancel() }
+        assertFailsWith<java.io.IOException> { lookup.resolve("a.test", 1_000, cancelled) }
+        assertEquals(0, lookup.inFlight)
+        // Cancelled while the worker may still be starting: the wait ends, and the place is freed when the call returns.
+        repeat(200) {
+            val c = ResolveCancellation()
+            val t = Thread { Thread.yield(); c.cancel() }.apply { start() }
+            try { lookup.resolve("a.test", 1_000, c) } catch (_: java.io.IOException) {}
+            t.join()
+            val end = System.currentTimeMillis() + 2_000
+            while (lookup.inFlight != 0) { check(System.currentTimeMillis() < end) { "round $it: the place was not freed" }; Thread.sleep(1) }
+        }
+        assertEquals(listOf(InetAddress.getByName("127.0.0.1")), lookup.resolve("a.test", 1_000, ResolveCancellation()))
+        assertTrue(entered.get() >= 1)
+    }
+
+    @Test(timeout = 60_000) fun anUnreachableFirstAddressFallsBackToTheNextWithinTheDeadline() {
+        val ca = TestCertificates.authority("Colophon Test CA")
+        val original = javax.net.ssl.SSLContext.getDefault()
+        javax.net.ssl.SSLContext.setDefault(TestCertificates.trusting(ca.certificate))
+        try {
+            for ((label, first) in listOf("refused" to InetAddress.getByName("::1"), "silent" to InetAddress.getByName("192.0.2.1"))) {
+                TlsPeer(TestCertificates.serverContext(TestCertificates.leaf(ca, listOf("home.test")), ca.certificate)).use { peer ->
+                    val order = HostResolver { _, _, _ -> listOf(first, InetAddress.getByName("127.0.0.1")) }
+                    val reports = Reports()
+                    val t0 = System.nanoTime()
+                    val socket = ColophonWebSocketFactory.resolvingForTests(order, connectTimeoutMs = 2_000).open("wss://home.test:${peer.port}/stream", reports)
+                    assertTrue(reports.opened.await(15, TimeUnit.SECONDS), "$label first address: the second one opened (${reports.snapshot()})")
+                    val ms = (System.nanoTime() - t0) / 1_000_000
+                    assertTrue(ms < 10_000, "$label first address: opened after $ms ms")
+                    assertEquals(listOf("home.test"), peer.sni, "TLS ran once, on the address that connected")
+                    socket.close(1000)
+                }
+            }
+        } finally { javax.net.ssl.SSLContext.setDefault(original) }
     }
 }

@@ -36,7 +36,7 @@ object AndroidHosts {
      * [AndroidHostClock], and names resolved by the platform's `DnsResolver` within the upgrade deadline and cancelled
      * with the connection.
      */
-    @JvmStatic fun socketFactory(): SocketFactory = ColophonWebSocketFactory.forPlatform(AndroidHostClock, AndroidDnsResolver)
+    @JvmStatic fun socketFactory(): SocketFactory = ColophonWebSocketFactory.forPlatform(AndroidHostClock, AndroidDnsResolver.default)
     /** The clock the Android hosts use. */
     @JvmStatic val clock: HostClock get() = AndroidHostClock
 

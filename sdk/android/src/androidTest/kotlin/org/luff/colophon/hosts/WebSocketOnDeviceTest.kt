@@ -27,7 +27,7 @@ import javax.net.ssl.SSLContext
 class WebSocketOnDeviceTest {
     private var original: SSLContext? = null
     private val ca = TestCertificates.authority("Colophon Test CA")
-    private val loopback = com.luff.colophon.hosts.HostResolver { _, _, _ -> InetAddress.getByName("127.0.0.1") }
+    private val loopback = com.luff.colophon.hosts.HostResolver { _, _, _ -> listOf(InetAddress.getByName("127.0.0.1")) }
 
     @Before fun trust() { original = SSLContext.getDefault(); SSLContext.setDefault(TestCertificates.trusting(ca.certificate)) }
     @After fun restore() { original?.let { SSLContext.setDefault(it) } }

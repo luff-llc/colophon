@@ -583,12 +583,17 @@ a completed session, and on Android also requires the platform's default `Hostna
 `HttpsURLConnection` applies) to accept it. There is no parameter or member for a trust manager, a socket factory or a
 hostname verifier.
 
-**Name lookups and the clock.** A host name is resolved within what is left of the core's upgrade deadline, and the
-lookup is cancelled when the connection is dropped. On Android `AndroidHosts` gives the adapter the platform's
-`DnsResolver` (asynchronous and cancellable). The JVM's `InetAddress` can be neither bounded nor cancelled, so every
-lookup goes through one bounded slot per factory: one lookup at a time, each answered within its time or failed, and
-while a resolver call has not returned every new attempt fails at once; a resolver that never returns holds at most
-one thread per factory, never one per reconnect. Every deadline is timed on the factory's `HostClock`, which on Android
+**Name lookups, addresses and the clock.** A host name is resolved within what is left of the core's upgrade deadline,
+and the lookup is cancelled when the connection is dropped. On Android `AndroidHosts` gives the adapter the platform's
+`DnsResolver` (asynchronous and cancellable: a cancelled or timed-out lookup returns at once, and an answer arriving
+after it is ignored). The JVM's `InetAddress` can be neither bounded nor cancelled, so each lookup runs on its own
+daemon thread that the connection waits for at most its time: a call that does not return is abandoned and frees its
+place when it does. At most four calls per factory may be outstanding; a new lookup is refused only while four are,
+and the factory recovers as they return, so a stalled DNS server holds at most four threads per factory and never
+poisons it. The resolver gives every address in its order and the adapter tries them in turn under the one upgrade
+deadline, each with at most the connect timeout and an equal share of the time left, so an unreachable preferred
+address (an IPv6 route that drops packets) does not use up the others' time; TLS and the upgrade run only on the socket
+that connected. Every deadline is timed on the factory's `HostClock`, which on Android
 is the hosts' sleep-counting `AndroidHostClock`, so time spent asleep counts against the upgrade, idle, write and close
 deadlines as it does for the core. The core's client is made from the URL itself, not from a target record, so the
 `Host` header and request target it sends are always the parse of the URL the adapter connects to.
@@ -725,11 +730,15 @@ every Kotlin test. The 0.6 host tests are `com.luff.colophon.hosts.*`:
 - `WebSocketProtocolTest` (3), against a scripted server on loopback: a whole connection through the adapter and the
   core (the upgrade, fragmented text with a ping between, three masked sends each ending once, the server's close
   answered with its code), a refusal with its status, headers and body, and the URL policy the adapter enforces.
-- `WebSocketDeadlineTest` (4), with a clock that moves only when the test jumps it: a connection stalled after TCP
+- `WebSocketDeadlineTest` (6), with a clock that moves only when the test jumps it: a connection stalled after TCP
   accept, in TLS, in the response head, and idle when open stays up in real time and ends when the clock passes the
   core's deadline; a blocked write ends at the write deadline with every send ending once; an unanswered close drops
-  the socket at the close deadline; a resolver that never returns is entered once over 20 attempts, each close returns
-  at once, and no reading thread is left waiting.
+  the socket at the close deadline; a resolver that never returns is entered only up to the bound (four) over 20
+  attempts, each close returns at once, no reading thread is left waiting, and the same factory reaches the resolver
+  again once the stuck calls return; a lookup cancelled before or while its worker starts frees its place (200
+  rounds); a first address refused (`::1`) or unreachable (`192.0.2.1`) falls back to the next within the deadline,
+  with TLS run once on the address that connected. `WebSocketProtocolTest` also checks that the core's and the
+  adapter's errors for non-ASCII URLs name neither the URL nor its ticket.
 - `WebSocketTlsTest` (4), against a TLS server in the test with certificates made in the test and the test CA as the
   process's default trust: a certificate for the name accepted with the name in SNI, and one for an IP literal; refused
   before any request is sent: another name, a wildcard for another domain, a name certificate for an address URL and the
