@@ -62,10 +62,10 @@ fn the_handles_are_send_and_sync_and_serialize_concurrent_calls() {
     }
 }
 
-fn np_options() -> NowPlayingOptions {
-    NowPlayingOptions {
+fn np_options() -> NowPlayingCoreOptions {
+    NowPlayingCoreOptions {
         label: "Kitchen iPad".into(),
-        handoff_policy: NowPlayingHandoffPolicy::Automatic,
+        handoff_policy: NowPlayingCoreHandoffPolicy::Automatic,
         position_provider: false,
         stream_live: true,
         maximum_projection_ms: None,
@@ -102,7 +102,7 @@ fn the_now_playing_machine_crosses_as_records_and_its_commands_are_endpoint_json
     assert!(m.is_holder().unwrap());
     // A malformed event changes nothing; an update outside the format is a typed code.
     assert!(m.cell_event(r#"{"event":"nope"}"#.into(), 1_020).is_err());
-    let bad = NowPlayingPlayback { episode: String::new(), show: "s".into(), position_ms: 0, rate_permille: 1_000, playing: true };
+    let bad = NowPlayingCorePlayback { episode: String::new(), show: "s".into(), position_ms: 0, rate_permille: 1_000, playing: true };
     match m.update(bad, 1_020) {
         Err(AccountError::Malformed { code, .. }) => assert_eq!(code, "nowPlaying:badText"),
         other => panic!("{:?}", other.map(|s| s.effects.len())),
@@ -116,7 +116,7 @@ fn the_now_playing_machine_crosses_as_records_and_its_commands_are_endpoint_json
     }
     let p = now_playing_projection(a.to_vec(), 98_766_432, 0, 0, 0, 75_000).unwrap();
     assert_eq!(p.position_ms, 1_234_567 + 1_250);
-    assert!(NowPlayingCore::new("aaaa".into(), policy, NowPlayingOptions { label: " ".into(), ..np_options() }, None, vec![9; 16]).is_err());
+    assert!(NowPlayingCore::new("aaaa".into(), policy, NowPlayingCoreOptions { label: " ".into(), ..np_options() }, None, vec![9; 16]).is_err());
 }
 
 #[test]

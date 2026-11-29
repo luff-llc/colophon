@@ -2871,13 +2871,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_account_verify_with_passkey() and 0xFFFF) != 25943) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_now_playing_decode_anchor() and 0xFFFF) != 54383) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_now_playing_decode_anchor() and 0xFFFF) != 31237) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_now_playing_decode_presence() and 0xFFFF) != 57690) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_now_playing_projection() and 0xFFFF) != 37195) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_now_playing_projection() and 0xFFFF) != 43322) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_session_clock_sample() and 0xFFFF) != 26025) {
@@ -3669,7 +3669,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_position_nothing_loaded() and 0xFFFF) != 45019) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_position_read() and 0xFFFF) != 61636) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_position_read() and 0xFFFF) != 52206) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_request_playback() and 0xFFFF) != 61440) {
@@ -3678,7 +3678,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_resumed() and 0xFFFF) != 40146) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_set_handoff_policy() and 0xFFFF) != 12733) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_set_handoff_policy() and 0xFFFF) != 9081) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_set_position_provider() and 0xFFFF) != 50453) {
@@ -3693,7 +3693,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_tick() and 0xFFFF) != 13729) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_update() and 0xFFFF) != 16050) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_update() and 0xFFFF) != 17243) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountpairing_abandon() and 0xFFFF) != 34220) {
@@ -3996,7 +3996,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_constructor_accountmove_begin_upgrade() and 0xFFFF) != 39020) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_constructor_nowplayingcore_new() and 0xFFFF) != 19581) {
+    if ((lib.uniffi_colophon_ffi_checksum_constructor_nowplayingcore_new() and 0xFFFF) != 14943) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_constructor_accountpairing_existing_receive_commitment() and 0xFFFF) != 63907) {
@@ -15656,7 +15656,7 @@ public interface NowPlayingCoreInterface {
     /**
      * The player's reading for the `ReadPosition` effect `read`.
      */
-    fun `positionRead`(`read`: kotlin.ULong, `playback`: NowPlayingPlayback, `nowMs`: kotlin.ULong): NowPlayingStep
+    fun `positionRead`(`read`: kotlin.ULong, `playback`: NowPlayingCorePlayback, `nowMs`: kotlin.ULong): NowPlayingStep
     
     /**
      * The user pressed Play here. The step's `request` is the request's ID; its outcome is a
@@ -15673,7 +15673,7 @@ public interface NowPlayingCoreInterface {
     /**
      * What this device does with an ask, from now on.
      */
-    fun `setHandoffPolicy`(`policy`: NowPlayingHandoffPolicy)
+    fun `setHandoffPolicy`(`policy`: NowPlayingCoreHandoffPolicy)
     
     /**
      * Whether the adapter can read the player, from now on.
@@ -15699,7 +15699,7 @@ public interface NowPlayingCoreInterface {
      * This device's playback changed. A value outside the anchor's format is
      * `nowPlaying:<code>` and changes nothing.
      */
-    fun `update`(`playback`: NowPlayingPlayback, `nowMs`: kotlin.ULong): NowPlayingStep
+    fun `update`(`playback`: NowPlayingCorePlayback, `nowMs`: kotlin.ULong): NowPlayingStep
     
     companion object
 }
@@ -15742,7 +15742,7 @@ open class NowPlayingCore: Disposable, AutoCloseable, NowPlayingCoreInterface
      * text rule is `nowPlaying:options`; a kept anchor that is not canonical is
      * `nowPlaying:<code>`.
      */
-    constructor(`member`: kotlin.String, `policyJson`: kotlin.String, `options`: NowPlayingOptions, `restoredAnchor`: kotlin.ByteArray?, `idSeed`: kotlin.ByteArray) :
+    constructor(`member`: kotlin.String, `policyJson`: kotlin.String, `options`: NowPlayingCoreOptions, `restoredAnchor`: kotlin.ByteArray?, `idSeed`: kotlin.ByteArray) :
         this(UniffiWithHandle, 
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_constructor_nowplayingcore_new(
@@ -15750,7 +15750,7 @@ open class NowPlayingCore: Disposable, AutoCloseable, NowPlayingCoreInterface
         
         FfiConverterString.lower(`member`),
         FfiConverterString.lower(`policyJson`),
-        FfiConverterTypeNowPlayingOptions.lower(`options`),
+        FfiConverterTypeNowPlayingCoreOptions.lower(`options`),
         FfiConverterOptionalByteArray.lower(`restoredAnchor`),
         FfiConverterByteArray.lower(`idSeed`),_status)
 }
@@ -16134,7 +16134,7 @@ open class NowPlayingCore: Disposable, AutoCloseable, NowPlayingCoreInterface
     /**
      * The player's reading for the `ReadPosition` effect `read`.
      */
-    @Throws(AccountException::class)override fun `positionRead`(`read`: kotlin.ULong, `playback`: NowPlayingPlayback, `nowMs`: kotlin.ULong): NowPlayingStep {
+    @Throws(AccountException::class)override fun `positionRead`(`read`: kotlin.ULong, `playback`: NowPlayingCorePlayback, `nowMs`: kotlin.ULong): NowPlayingStep {
             return FfiConverterTypeNowPlayingStep.lift(
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
@@ -16142,7 +16142,7 @@ open class NowPlayingCore: Disposable, AutoCloseable, NowPlayingCoreInterface
         it,
         
         FfiConverterULong.lower(`read`),
-        FfiConverterTypeNowPlayingPlayback.lower(`playback`),
+        FfiConverterTypeNowPlayingCorePlayback.lower(`playback`),
         FfiConverterULong.lower(`nowMs`),_status)
 }
     }
@@ -16192,14 +16192,14 @@ open class NowPlayingCore: Disposable, AutoCloseable, NowPlayingCoreInterface
     /**
      * What this device does with an ask, from now on.
      */
-    @Throws(AccountException::class)override fun `setHandoffPolicy`(`policy`: NowPlayingHandoffPolicy)
+    @Throws(AccountException::class)override fun `setHandoffPolicy`(`policy`: NowPlayingCoreHandoffPolicy)
         = 
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_set_handoff_policy(
         it,
         
-        FfiConverterTypeNowPlayingHandoffPolicy.lower(`policy`),_status)
+        FfiConverterTypeNowPlayingCoreHandoffPolicy.lower(`policy`),_status)
 }
     }
     
@@ -16281,14 +16281,14 @@ open class NowPlayingCore: Disposable, AutoCloseable, NowPlayingCoreInterface
      * This device's playback changed. A value outside the anchor's format is
      * `nowPlaying:<code>` and changes nothing.
      */
-    @Throws(AccountException::class)override fun `update`(`playback`: NowPlayingPlayback, `nowMs`: kotlin.ULong): NowPlayingStep {
+    @Throws(AccountException::class)override fun `update`(`playback`: NowPlayingCorePlayback, `nowMs`: kotlin.ULong): NowPlayingStep {
             return FfiConverterTypeNowPlayingStep.lift(
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_update(
         it,
         
-        FfiConverterTypeNowPlayingPlayback.lower(`playback`),
+        FfiConverterTypeNowPlayingCorePlayback.lower(`playback`),
         FfiConverterULong.lower(`nowMs`),_status)
 }
     }
@@ -24204,67 +24204,6 @@ public object FfiConverterTypeNotices: FfiConverterRustBuffer<Notices> {
 
 
 /**
- * A decoded anchor (§S12), for display.
- */
-data class NowPlayingAnchor (
-    val `at`: kotlin.ULong
-    , 
-    val `episode`: kotlin.String
-    , 
-    val `playing`: kotlin.Boolean
-    , 
-    val `positionMs`: kotlin.ULong
-    , 
-    val `ratePermille`: kotlin.ULong
-    , 
-    val `show`: kotlin.String
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeNowPlayingAnchor: FfiConverterRustBuffer<NowPlayingAnchor> {
-    override fun read(buf: ByteBuffer): NowPlayingAnchor {
-        return NowPlayingAnchor(
-            FfiConverterULong.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterBoolean.read(buf),
-            FfiConverterULong.read(buf),
-            FfiConverterULong.read(buf),
-            FfiConverterString.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: NowPlayingAnchor) = (
-            FfiConverterULong.allocationSize(value.`at`) +
-            FfiConverterString.allocationSize(value.`episode`) +
-            FfiConverterBoolean.allocationSize(value.`playing`) +
-            FfiConverterULong.allocationSize(value.`positionMs`) +
-            FfiConverterULong.allocationSize(value.`ratePermille`) +
-            FfiConverterString.allocationSize(value.`show`)
-    )
-
-    override fun write(value: NowPlayingAnchor, buf: ByteBuffer) {
-            FfiConverterULong.write(value.`at`, buf)
-            FfiConverterString.write(value.`episode`, buf)
-            FfiConverterBoolean.write(value.`playing`, buf)
-            FfiConverterULong.write(value.`positionMs`, buf)
-            FfiConverterULong.write(value.`ratePermille`, buf)
-            FfiConverterString.write(value.`show`, buf)
-    }
-}
-
-
-
-/**
  * The endpoint's view after a step: `holder`, `is_holder`, `gated`, `entitled` and
  * `can_write`, as the `SessionEndpoint` getters of the same names return them.
  */
@@ -24316,6 +24255,257 @@ public object FfiConverterTypeNowPlayingCellView: FfiConverterRustBuffer<NowPlay
             FfiConverterBoolean.write(value.`gated`, buf)
             FfiConverterBoolean.write(value.`entitled`, buf)
             FfiConverterBoolean.write(value.`canWrite`, buf)
+    }
+}
+
+
+
+/**
+ * A decoded anchor (§S12), for display.
+ */
+data class NowPlayingCoreAnchor (
+    val `at`: kotlin.ULong
+    , 
+    val `episode`: kotlin.String
+    , 
+    val `playing`: kotlin.Boolean
+    , 
+    val `positionMs`: kotlin.ULong
+    , 
+    val `ratePermille`: kotlin.ULong
+    , 
+    val `show`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingCoreAnchor: FfiConverterRustBuffer<NowPlayingCoreAnchor> {
+    override fun read(buf: ByteBuffer): NowPlayingCoreAnchor {
+        return NowPlayingCoreAnchor(
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NowPlayingCoreAnchor) = (
+            FfiConverterULong.allocationSize(value.`at`) +
+            FfiConverterString.allocationSize(value.`episode`) +
+            FfiConverterBoolean.allocationSize(value.`playing`) +
+            FfiConverterULong.allocationSize(value.`positionMs`) +
+            FfiConverterULong.allocationSize(value.`ratePermille`) +
+            FfiConverterString.allocationSize(value.`show`)
+    )
+
+    override fun write(value: NowPlayingCoreAnchor, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`at`, buf)
+            FfiConverterString.write(value.`episode`, buf)
+            FfiConverterBoolean.write(value.`playing`, buf)
+            FfiConverterULong.write(value.`positionMs`, buf)
+            FfiConverterULong.write(value.`ratePermille`, buf)
+            FfiConverterString.write(value.`show`, buf)
+    }
+}
+
+
+
+/**
+ * How the machine is set up (`docs/now-playing-core.md` §2). `label` is this device's
+ * name for the others; `position_provider` whether the adapter can read the player;
+ * `stream_live` the carrier's state at construction. Absent durations take the defaults.
+ */
+data class NowPlayingCoreOptions (
+    val `label`: kotlin.String
+    , 
+    val `handoffPolicy`: NowPlayingCoreHandoffPolicy
+    , 
+    val `positionProvider`: kotlin.Boolean
+    , 
+    val `streamLive`: kotlin.Boolean
+    , 
+    val `maximumProjectionMs`: kotlin.ULong?
+    , 
+    val `republishMs`: kotlin.ULong?
+    , 
+    val `requestTimeoutMs`: kotlin.ULong?
+    , 
+    val `positionTimeoutMs`: kotlin.ULong?
+    , 
+    val `pingMs`: kotlin.ULong?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingCoreOptions: FfiConverterRustBuffer<NowPlayingCoreOptions> {
+    override fun read(buf: ByteBuffer): NowPlayingCoreOptions {
+        return NowPlayingCoreOptions(
+            FfiConverterString.read(buf),
+            FfiConverterTypeNowPlayingCoreHandoffPolicy.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NowPlayingCoreOptions) = (
+            FfiConverterString.allocationSize(value.`label`) +
+            FfiConverterTypeNowPlayingCoreHandoffPolicy.allocationSize(value.`handoffPolicy`) +
+            FfiConverterBoolean.allocationSize(value.`positionProvider`) +
+            FfiConverterBoolean.allocationSize(value.`streamLive`) +
+            FfiConverterOptionalULong.allocationSize(value.`maximumProjectionMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`republishMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`requestTimeoutMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`positionTimeoutMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`pingMs`)
+    )
+
+    override fun write(value: NowPlayingCoreOptions, buf: ByteBuffer) {
+            FfiConverterString.write(value.`label`, buf)
+            FfiConverterTypeNowPlayingCoreHandoffPolicy.write(value.`handoffPolicy`, buf)
+            FfiConverterBoolean.write(value.`positionProvider`, buf)
+            FfiConverterBoolean.write(value.`streamLive`, buf)
+            FfiConverterOptionalULong.write(value.`maximumProjectionMs`, buf)
+            FfiConverterOptionalULong.write(value.`republishMs`, buf)
+            FfiConverterOptionalULong.write(value.`requestTimeoutMs`, buf)
+            FfiConverterOptionalULong.write(value.`positionTimeoutMs`, buf)
+            FfiConverterOptionalULong.write(value.`pingMs`, buf)
+    }
+}
+
+
+
+/**
+ * This device's playback (`update`) or the player's reading (`position_read`).
+ */
+data class NowPlayingCorePlayback (
+    val `episode`: kotlin.String
+    , 
+    val `show`: kotlin.String
+    , 
+    val `positionMs`: kotlin.ULong
+    , 
+    val `ratePermille`: kotlin.ULong
+    , 
+    val `playing`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingCorePlayback: FfiConverterRustBuffer<NowPlayingCorePlayback> {
+    override fun read(buf: ByteBuffer): NowPlayingCorePlayback {
+        return NowPlayingCorePlayback(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NowPlayingCorePlayback) = (
+            FfiConverterString.allocationSize(value.`episode`) +
+            FfiConverterString.allocationSize(value.`show`) +
+            FfiConverterULong.allocationSize(value.`positionMs`) +
+            FfiConverterULong.allocationSize(value.`ratePermille`) +
+            FfiConverterBoolean.allocationSize(value.`playing`)
+    )
+
+    override fun write(value: NowPlayingCorePlayback, buf: ByteBuffer) {
+            FfiConverterString.write(value.`episode`, buf)
+            FfiConverterString.write(value.`show`, buf)
+            FfiConverterULong.write(value.`positionMs`, buf)
+            FfiConverterULong.write(value.`ratePermille`, buf)
+            FfiConverterBoolean.write(value.`playing`, buf)
+    }
+}
+
+
+
+/**
+ * §S12's translation of an anchor to this clock.
+ */
+data class NowPlayingCoreProjection (
+    val `positionMs`: kotlin.ULong
+    , 
+    val `ageMs`: kotlin.Long
+    , 
+    val `elapsedMs`: kotlin.ULong
+    , 
+    val `capped`: kotlin.Boolean
+    , 
+    val `errorBoundMs`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingCoreProjection: FfiConverterRustBuffer<NowPlayingCoreProjection> {
+    override fun read(buf: ByteBuffer): NowPlayingCoreProjection {
+        return NowPlayingCoreProjection(
+            FfiConverterULong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NowPlayingCoreProjection) = (
+            FfiConverterULong.allocationSize(value.`positionMs`) +
+            FfiConverterLong.allocationSize(value.`ageMs`) +
+            FfiConverterULong.allocationSize(value.`elapsedMs`) +
+            FfiConverterBoolean.allocationSize(value.`capped`) +
+            FfiConverterULong.allocationSize(value.`errorBoundMs`)
+    )
+
+    override fun write(value: NowPlayingCoreProjection, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`positionMs`, buf)
+            FfiConverterLong.write(value.`ageMs`, buf)
+            FfiConverterULong.write(value.`elapsedMs`, buf)
+            FfiConverterBoolean.write(value.`capped`, buf)
+            FfiConverterULong.write(value.`errorBoundMs`, buf)
     }
 }
 
@@ -24409,140 +24599,6 @@ public object FfiConverterTypeNowPlayingEffect: FfiConverterRustBuffer<NowPlayin
 
 
 /**
- * How the machine is set up (`docs/now-playing-core.md` §2). `label` is this device's
- * name for the others; `position_provider` whether the adapter can read the player;
- * `stream_live` the carrier's state at construction. Absent durations take the defaults.
- */
-data class NowPlayingOptions (
-    val `label`: kotlin.String
-    , 
-    val `handoffPolicy`: NowPlayingHandoffPolicy
-    , 
-    val `positionProvider`: kotlin.Boolean
-    , 
-    val `streamLive`: kotlin.Boolean
-    , 
-    val `maximumProjectionMs`: kotlin.ULong?
-    , 
-    val `republishMs`: kotlin.ULong?
-    , 
-    val `requestTimeoutMs`: kotlin.ULong?
-    , 
-    val `positionTimeoutMs`: kotlin.ULong?
-    , 
-    val `pingMs`: kotlin.ULong?
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeNowPlayingOptions: FfiConverterRustBuffer<NowPlayingOptions> {
-    override fun read(buf: ByteBuffer): NowPlayingOptions {
-        return NowPlayingOptions(
-            FfiConverterString.read(buf),
-            FfiConverterTypeNowPlayingHandoffPolicy.read(buf),
-            FfiConverterBoolean.read(buf),
-            FfiConverterBoolean.read(buf),
-            FfiConverterOptionalULong.read(buf),
-            FfiConverterOptionalULong.read(buf),
-            FfiConverterOptionalULong.read(buf),
-            FfiConverterOptionalULong.read(buf),
-            FfiConverterOptionalULong.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: NowPlayingOptions) = (
-            FfiConverterString.allocationSize(value.`label`) +
-            FfiConverterTypeNowPlayingHandoffPolicy.allocationSize(value.`handoffPolicy`) +
-            FfiConverterBoolean.allocationSize(value.`positionProvider`) +
-            FfiConverterBoolean.allocationSize(value.`streamLive`) +
-            FfiConverterOptionalULong.allocationSize(value.`maximumProjectionMs`) +
-            FfiConverterOptionalULong.allocationSize(value.`republishMs`) +
-            FfiConverterOptionalULong.allocationSize(value.`requestTimeoutMs`) +
-            FfiConverterOptionalULong.allocationSize(value.`positionTimeoutMs`) +
-            FfiConverterOptionalULong.allocationSize(value.`pingMs`)
-    )
-
-    override fun write(value: NowPlayingOptions, buf: ByteBuffer) {
-            FfiConverterString.write(value.`label`, buf)
-            FfiConverterTypeNowPlayingHandoffPolicy.write(value.`handoffPolicy`, buf)
-            FfiConverterBoolean.write(value.`positionProvider`, buf)
-            FfiConverterBoolean.write(value.`streamLive`, buf)
-            FfiConverterOptionalULong.write(value.`maximumProjectionMs`, buf)
-            FfiConverterOptionalULong.write(value.`republishMs`, buf)
-            FfiConverterOptionalULong.write(value.`requestTimeoutMs`, buf)
-            FfiConverterOptionalULong.write(value.`positionTimeoutMs`, buf)
-            FfiConverterOptionalULong.write(value.`pingMs`, buf)
-    }
-}
-
-
-
-/**
- * This device's playback (`update`) or the player's reading (`position_read`).
- */
-data class NowPlayingPlayback (
-    val `episode`: kotlin.String
-    , 
-    val `show`: kotlin.String
-    , 
-    val `positionMs`: kotlin.ULong
-    , 
-    val `ratePermille`: kotlin.ULong
-    , 
-    val `playing`: kotlin.Boolean
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeNowPlayingPlayback: FfiConverterRustBuffer<NowPlayingPlayback> {
-    override fun read(buf: ByteBuffer): NowPlayingPlayback {
-        return NowPlayingPlayback(
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterULong.read(buf),
-            FfiConverterULong.read(buf),
-            FfiConverterBoolean.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: NowPlayingPlayback) = (
-            FfiConverterString.allocationSize(value.`episode`) +
-            FfiConverterString.allocationSize(value.`show`) +
-            FfiConverterULong.allocationSize(value.`positionMs`) +
-            FfiConverterULong.allocationSize(value.`ratePermille`) +
-            FfiConverterBoolean.allocationSize(value.`playing`)
-    )
-
-    override fun write(value: NowPlayingPlayback, buf: ByteBuffer) {
-            FfiConverterString.write(value.`episode`, buf)
-            FfiConverterString.write(value.`show`, buf)
-            FfiConverterULong.write(value.`positionMs`, buf)
-            FfiConverterULong.write(value.`ratePermille`, buf)
-            FfiConverterBoolean.write(value.`playing`, buf)
-    }
-}
-
-
-
-/**
  * A decoded presence value (§S12), for display.
  */
 data class NowPlayingPresence (
@@ -24578,62 +24634,6 @@ public object FfiConverterTypeNowPlayingPresence: FfiConverterRustBuffer<NowPlay
     override fun write(value: NowPlayingPresence, buf: ByteBuffer) {
             FfiConverterString.write(value.`label`, buf)
             FfiConverterBoolean.write(value.`playing`, buf)
-    }
-}
-
-
-
-/**
- * §S12's translation of an anchor to this clock.
- */
-data class NowPlayingProjection (
-    val `positionMs`: kotlin.ULong
-    , 
-    val `ageMs`: kotlin.Long
-    , 
-    val `elapsedMs`: kotlin.ULong
-    , 
-    val `capped`: kotlin.Boolean
-    , 
-    val `errorBoundMs`: kotlin.ULong
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeNowPlayingProjection: FfiConverterRustBuffer<NowPlayingProjection> {
-    override fun read(buf: ByteBuffer): NowPlayingProjection {
-        return NowPlayingProjection(
-            FfiConverterULong.read(buf),
-            FfiConverterLong.read(buf),
-            FfiConverterULong.read(buf),
-            FfiConverterBoolean.read(buf),
-            FfiConverterULong.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: NowPlayingProjection) = (
-            FfiConverterULong.allocationSize(value.`positionMs`) +
-            FfiConverterLong.allocationSize(value.`ageMs`) +
-            FfiConverterULong.allocationSize(value.`elapsedMs`) +
-            FfiConverterBoolean.allocationSize(value.`capped`) +
-            FfiConverterULong.allocationSize(value.`errorBoundMs`)
-    )
-
-    override fun write(value: NowPlayingProjection, buf: ByteBuffer) {
-            FfiConverterULong.write(value.`positionMs`, buf)
-            FfiConverterLong.write(value.`ageMs`, buf)
-            FfiConverterULong.write(value.`elapsedMs`, buf)
-            FfiConverterBoolean.write(value.`capped`, buf)
-            FfiConverterULong.write(value.`errorBoundMs`, buf)
     }
 }
 
@@ -30848,6 +30848,43 @@ public object FfiConverterTypeMoveStage: FfiConverterRustBuffer<MoveStage> {
 
 
 /**
+ * What the holder does with an ask. Both answer at once; 0.6 has no policy that asks.
+ */
+
+enum class NowPlayingCoreHandoffPolicy {
+    
+    AUTOMATIC,
+    NEVER;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingCoreHandoffPolicy: FfiConverterRustBuffer<NowPlayingCoreHandoffPolicy> {
+    override fun read(buf: ByteBuffer) = try {
+        NowPlayingCoreHandoffPolicy.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: NowPlayingCoreHandoffPolicy) = 4UL
+
+    override fun write(value: NowPlayingCoreHandoffPolicy, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * What a `NowPlayingEffect` asks of the adapter.
  */
 
@@ -30884,43 +30921,6 @@ public object FfiConverterTypeNowPlayingEffectKind: FfiConverterRustBuffer<NowPl
     override fun allocationSize(value: NowPlayingEffectKind) = 4UL
 
     override fun write(value: NowPlayingEffectKind, buf: ByteBuffer) {
-        buf.putInt(value.ordinal + 1)
-    }
-}
-
-
-
-
-
-/**
- * What the holder does with an ask. Both answer at once; 0.6 has no policy that asks.
- */
-
-enum class NowPlayingHandoffPolicy {
-    
-    AUTOMATIC,
-    NEVER;
-
-    
-
-
-    companion object
-}
-
-
-/**
- * @suppress
- */
-public object FfiConverterTypeNowPlayingHandoffPolicy: FfiConverterRustBuffer<NowPlayingHandoffPolicy> {
-    override fun read(buf: ByteBuffer) = try {
-        NowPlayingHandoffPolicy.values()[buf.getInt() - 1]
-    } catch (e: IndexOutOfBoundsException) {
-        throw RuntimeException("invalid enum value, something is very wrong!!", e)
-    }
-
-    override fun allocationSize(value: NowPlayingHandoffPolicy) = 4UL
-
-    override fun write(value: NowPlayingHandoffPolicy, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -36726,8 +36726,8 @@ public object FfiConverterMapStringByteArray: FfiConverterRustBuffer<Map<kotlin.
          * Read an anchor from exactly its canonical bytes, for display: `nowPlaying:<code>` with the
          * first failing check of §S12 otherwise.
          */
-    @Throws(AccountException::class) fun `nowPlayingDecodeAnchor`(`bytes`: kotlin.ByteArray): NowPlayingAnchor {
-            return FfiConverterTypeNowPlayingAnchor.lift(
+    @Throws(AccountException::class) fun `nowPlayingDecodeAnchor`(`bytes`: kotlin.ByteArray): NowPlayingCoreAnchor {
+            return FfiConverterTypeNowPlayingCoreAnchor.lift(
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_func_now_playing_decode_anchor(
     
@@ -36757,8 +36757,8 @@ public object FfiConverterMapStringByteArray: FfiConverterRustBuffer<Map<kotlin.
          * §S12's translation of the anchor `bytes` to this clock: `now_ms`, the offset to its
          * publisher, that offset's error bound, the time since its sample, and the longest projection.
          */
-    @Throws(AccountException::class) fun `nowPlayingProjection`(`bytes`: kotlin.ByteArray, `nowMs`: kotlin.Long, `offsetMs`: kotlin.Long, `errorMs`: kotlin.Long, `sampleAgeMs`: kotlin.Long, `maximumProjectionMs`: kotlin.Long): NowPlayingProjection {
-            return FfiConverterTypeNowPlayingProjection.lift(
+    @Throws(AccountException::class) fun `nowPlayingProjection`(`bytes`: kotlin.ByteArray, `nowMs`: kotlin.Long, `offsetMs`: kotlin.Long, `errorMs`: kotlin.Long, `sampleAgeMs`: kotlin.Long, `maximumProjectionMs`: kotlin.Long): NowPlayingCoreProjection {
+            return FfiConverterTypeNowPlayingCoreProjection.lift(
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_func_now_playing_projection(
     
