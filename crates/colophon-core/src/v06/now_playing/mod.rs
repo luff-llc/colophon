@@ -20,7 +20,7 @@ mod projection;
 mod types;
 
 pub use anchor::{valid_text, Anchor, CodingError, Presence, ANCHOR_FIELDS, PRESENCE_FIELDS};
-pub use machine::NowPlaying;
+pub use machine::{NowPlaying, MAX_TRACKED_MEMBERS, MAX_WAITING_REQUESTS, NO_STOPPED_ANCHOR};
 pub use projection::{default_maximum_projection_ms, ClockOffset, Projection};
 pub use types::{
     Availability, CellCommand, CellOpened, CellView, Effect, Fallback, HandoffPolicy, Member,
