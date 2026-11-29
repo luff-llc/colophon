@@ -277,6 +277,10 @@ impl Session {
         }
         let signatures = sign_steps(&self.identity, pending.steps())?;
         let (written, result) = self.engine.finish_tool_call(pending, signatures)?;
+        if at == Interrupt::AbortAfterSign {
+            // A kill between signing and storing: no destructor or later step runs.
+            std::process::exit(137);
+        }
         // 2. The record, then the ledger with it; publication is the caller's, after.
         self.replica.store(&written.stores)?;
         if at == Interrupt::AfterStore {
@@ -495,6 +499,8 @@ pub enum Interrupt {
     AfterReserve,
     /// After the record is stored, before the ledger is committed with it.
     AfterStore,
+    /// End the process after signing and finishing, before the record is stored.
+    AbortAfterSign,
 }
 
 /// This member as the verified history has it, for `status`.
