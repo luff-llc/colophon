@@ -42,7 +42,9 @@ test('now-playing: B requests playback while A plays, starts from A\'s exact sto
     const npA = await open(a, 'Kitchen iPad', logA);
     const npB = await open(b, 'Car', logB);
     sessions.push(npA, npB);
-    const received = (): string[] => logB.flatMap(e => e.type === 'session' && e.event.event === 'message' ? [atob(e.event.payload as string)] : []);
+    // What reached B's core as A's state: ordered messages' payloads and snapshots, as the frames carried them.
+    const received = (): string[] => logB.flatMap(e => e.type !== 'session' ? [] : e.event.event === 'message' ? [atob(e.event.payload as string)]
+      : e.event.event === 'snapshot' ? [atob(e.event.snapshot as string)] : []);
     await a.when('A\'s cell is available', () => npA.state.availability.kind === 'available');
     await b.when('B\'s cell is available', () => npB.state.availability.kind === 'available');
 

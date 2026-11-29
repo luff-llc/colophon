@@ -227,6 +227,7 @@ export class NowPlayingSession {
       return;
     }
     o.namespace = NowPlayingSession.namespace; o.cell = NowPlayingSession.cellName; o.clock = this.clock;
+    o.reportSteps = true;
     if (this.policy !== undefined) o.policy = this.policy;
     o.state = () => this.core.local_anchor() ?? undefined;
     let joined = false;
@@ -349,7 +350,12 @@ export class NowPlayingSession {
       for (;;) {
         const next = this.jobs.shift();
         if (!next) break;
-        try { next(); } catch { /* one input's failure does not stop the next */ }
+        try { next(); } catch (error) {
+          // The queue makes one call at a time, so `nowPlaying:busy` or `reentered` would be this adapter's defect:
+          // surface it rather than hide it. Any other failure of one input does not stop the next.
+          const c = codeOf(error);
+          if (c === 'nowPlaying:busy' || c === 'nowPlaying:reentered') queueMicrotask(() => { throw error; });
+        }
       }
     } finally {
       this.running = false;

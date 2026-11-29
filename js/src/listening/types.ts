@@ -53,14 +53,19 @@ export type NowPlayingUnavailable =
   /** The cell could not be joined (the store could not be opened, the delegation could not be signed, ...). */
   | { kind: 'couldNotJoin'; detail: string }
   /**
-   * The cell stopped acting: its store kept failing (`store`), its endpoint could not be rebuilt (`rebuild`), or
-   * another instance of this app (another tab) holds its store (`superseded`). `retry()` opens it again.
+   * The cell stopped acting: its store kept failing (`store`), its endpoint could not be rebuilt (`rebuild`), another
+   * instance of this app (another tab) holds its store (`superseded`), or the machine's counters are spent
+   * (`exhausted`). `retry()` opens it again when the machine allows it.
    */
   | { kind: 'cellFailed'; reason: string }
   /** The app closed the session. */
   | { kind: 'closed' }
   /** The holder did not answer within `requestTimeoutMs`. */
-  | { kind: 'noAnswer' };
+  | { kind: 'noAnswer' }
+  /** Too many requests were waiting already (16, for the holder and for a pass together). */
+  | { kind: 'tooManyRequests' }
+  /** The machine's request counter is spent (it never reuses an ID). */
+  | { kind: 'exhausted' };
 
 export type NowPlayingAvailability = { kind: 'available' } | { kind: 'unavailable'; reason: NowPlayingUnavailable };
 
@@ -151,7 +156,11 @@ export type NowPlayingEvent =
    * the role over leaves the device.
    */
   | { type: 'pause'; reason: NowPlayingPauseReason }
-  /** A pass this device began was refused by the core; it still holds the role, paused at the position it was going to pass. */
+  /**
+   * An ask was not passed: the core refused the pass, the stopped anchor's publish failed (`reason` is the cell host's
+   * code; the ask was declined), or no stopped anchor could be formed (`noStoppedAnchor`; declined). This device still
+   * holds the role, paused if a `pause` was given.
+   */
   | { type: 'passFailed'; to: NowPlayingMember; reason: string }
   /**
    * Another device's state this device did not start from (a displaced holder's last anchor, or a pass that came after
