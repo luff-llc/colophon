@@ -14,10 +14,10 @@ let nowPlaying = "now-playing"
     let session: ColophonSession
     private let home: URL
     init(medium: MemoryMedium = MemoryMedium(), owner: SoftwareKeys = SoftwareKeys(), homes: [HomeConfiguration] = [], createWithoutHome: Bool = true,
-         history: HistoryAccess? = nil) {
+         history: HistoryAccess? = nil, namespaces: [String] = [listening]) {
         self.medium = medium; self.owner = owner
         home = FileManager.default.temporaryDirectory.appendingPathComponent("colophon-hosts-\(UUID().uuidString)")
-        session = ColophonSession(configuration: SessionConfiguration(memberLabel: "Test device", namespaces: [listening], location: .memory(medium),
+        session = ColophonSession(configuration: SessionConfiguration(memberLabel: "Test device", namespaces: namespaces, location: .memory(medium),
             privateContainer: home, keys: SoftwareKeys(), ownerController: owner, homes: homes, createWithoutHome: createWithoutHome,
             deviceSecrets: MemoryDeviceSecrets(), history: history))
     }
@@ -97,6 +97,11 @@ final class LoopCarrier: Sendable {
         func attach(_ cell: any StreamCell) async throws { mine.withLock { $0 = ObjectIdentifier(cell) }; loop.add(cell); cell.linkUp() }
         func detach(_ cell: any StreamCell) async { loop.remove(cell) }
         func sendSession(_ frame: String) async -> Bool { loop.send(frame, from: mine.withLock { $0 }); return true }
+        /// The handoff to the loop is the last refusal point: it runs inside the fence.
+        func sendSession(_ frame: String, fence: SendFence) async -> Bool {
+            let from = mine.withLock { $0 }
+            return fence.ifOpen { loop.send(frame, from: from); return true } ?? false
+        }
         func onPass(_ listener: @escaping @Sendable () -> Void) async -> ListenerToken? { nil }
     }
 }
@@ -120,6 +125,7 @@ final class FlakyKey: HostAccount {
 /// A short name for an event, for comparing orders.
 func shape(_ e: CellHostEvent) -> String {
     switch e {
+    case .stepped: "stepped"
     case .session(let name, _): "event:\(name)"
     case .sent(let kind, _): "sent:\(kind)"
     case .persist(let phase, _, _): "persist:\(phase.rawValue)"

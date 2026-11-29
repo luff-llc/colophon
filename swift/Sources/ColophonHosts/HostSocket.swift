@@ -20,6 +20,8 @@ public struct SocketHandlers: Sendable {
 
 /// An open (or opening) socket.
 public protocol HostSocket: Sendable {
+    /// Hands `text` to the transport. It must not block: `HomeStreamHost` calls it inside a cell host's `SendFence`
+    /// (the last point at which an aborted host's frame is refused), so queue the text and return.
     func send(_ text: String)
     /// Closes with `code` (the runtime may substitute a code it allows). Reports nothing afterwards.
     func close(code: UInt32)

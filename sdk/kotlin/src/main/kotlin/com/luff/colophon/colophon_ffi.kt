@@ -897,6 +897,12 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_verify_with_passkey(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_now_playing_decode_anchor(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_now_playing_decode_presence(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_now_playing_projection(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_session_clock_sample(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_session_default_policy(
@@ -1395,6 +1401,56 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountmove_steps(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_can_retry(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_cancel_request(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_cell_event(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_cell_failed(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_cell_view(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_close(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_closed(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_command_result(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_is_holder(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_leave(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_local_anchor(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_next_deadline(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_open_failed(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_opened(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_position_failed(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_position_nothing_loaded(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_position_read(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_request_playback(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_resumed(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_set_handoff_policy(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_set_position_provider(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_state_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_stream(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_tick(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_update(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountpairing_abandon(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountpairing_commitment(
@@ -1612,6 +1668,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_constructor_accounthistoryread_prepare_passkey(
     ): Int
     external fun uniffi_colophon_ffi_checksum_constructor_accountmove_begin_upgrade(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_constructor_nowplayingcore_new(
     ): Int
     external fun uniffi_colophon_ffi_checksum_constructor_accountpairing_existing_receive_commitment(
     ): Int
@@ -2249,6 +2307,62 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountmove_steps(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_clone_nowplayingcore(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_free_nowplayingcore(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_colophon_ffi_fn_constructor_nowplayingcore_new(`member`: RustBuffer.ByValue,`policyJson`: RustBuffer.ByValue,`options`: RustBuffer.ByValue,`restoredAnchor`: RustBuffer.ByValue,`idSeed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_can_retry(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_cancel_request(`ptr`: Long,`request`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_cell_event(`ptr`: Long,`eventJson`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_cell_failed(`ptr`: Long,`reason`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_cell_view(`ptr`: Long,`view`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_close(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_closed(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_command_result(`ptr`: Long,`commandId`: Long,`failure`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_is_holder(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_leave(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_local_anchor(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_next_deadline(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_open_failed(`ptr`: Long,`notEntitled`: Byte,`detail`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_opened(`ptr`: Long,`view`: RustBuffer.ByValue,`persistedJson`: RustBuffer.ByValue,`cellState`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_position_failed(`ptr`: Long,`read`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_position_nothing_loaded(`ptr`: Long,`read`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_position_read(`ptr`: Long,`read`: Long,`playback`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_request_playback(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_resumed(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_set_handoff_policy(`ptr`: Long,`policy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_set_position_provider(`ptr`: Long,`present`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_state_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_stream(`ptr`: Long,`live`: Byte,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_tick(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_nowplayingcore_update(`ptr`: Long,`playback`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_clone_accountpairing(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_free_accountpairing(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2589,6 +2703,12 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_verify_with_passkey(`account`: RustBuffer.ByValue,`seq`: Long,`head`: RustBuffer.ByValue,`signing`: RustBuffer.ByValue,`base`: RustBuffer.ByValue,`signedHead`: RustBuffer.ByValue,`entries`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_now_playing_decode_anchor(`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_now_playing_decode_presence(`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_now_playing_projection(`bytes`: RustBuffer.ByValue,`nowMs`: Long,`offsetMs`: Long,`errorMs`: Long,`sampleAgeMs`: Long,`maximumProjectionMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_session_clock_sample(`now`: Long,`t`: Long,`echo`: Long,`hold`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_session_default_policy(uniffi_out_err: UniffiRustCallStatus, 
@@ -2801,6 +2921,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_verify_with_passkey() and 0xFFFF) != 25943) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_now_playing_decode_anchor() and 0xFFFF) != 31237) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_now_playing_decode_presence() and 0xFFFF) != 57690) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_now_playing_projection() and 0xFFFF) != 43322) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_session_clock_sample() and 0xFFFF) != 26025) {
@@ -3550,6 +3679,81 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountmove_steps() and 0xFFFF) != 32622) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_can_retry() and 0xFFFF) != 190) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_cancel_request() and 0xFFFF) != 48736) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_cell_event() and 0xFFFF) != 8542) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_cell_failed() and 0xFFFF) != 49071) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_cell_view() and 0xFFFF) != 17515) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_close() and 0xFFFF) != 60609) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_closed() and 0xFFFF) != 36265) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_command_result() and 0xFFFF) != 34898) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_is_holder() and 0xFFFF) != 49113) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_leave() and 0xFFFF) != 15825) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_local_anchor() and 0xFFFF) != 19590) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_next_deadline() and 0xFFFF) != 43960) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_open_failed() and 0xFFFF) != 50943) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_opened() and 0xFFFF) != 1458) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_position_failed() and 0xFFFF) != 51720) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_position_nothing_loaded() and 0xFFFF) != 45019) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_position_read() and 0xFFFF) != 52206) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_request_playback() and 0xFFFF) != 61440) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_resumed() and 0xFFFF) != 40146) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_set_handoff_policy() and 0xFFFF) != 9081) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_set_position_provider() and 0xFFFF) != 50453) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_state_json() and 0xFFFF) != 34612) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_stream() and 0xFFFF) != 9555) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_tick() and 0xFFFF) != 13729) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_update() and 0xFFFF) != 17243) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountpairing_abandon() and 0xFFFF) != 34220) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3875,6 +4079,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_constructor_accountmove_begin_upgrade() and 0xFFFF) != 39020) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_constructor_nowplayingcore_new() and 0xFFFF) != 14943) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_constructor_accountpairing_existing_receive_commitment() and 0xFFFF) != 63907) {
@@ -15444,6 +15651,874 @@ public object FfiConverterTypeNativeLibrary: FfiConverter<NativeLibrary, Long> {
 
 
 /**
+ * One device's now-playing machine. Calls never interleave: a call made while another runs (on
+ * any thread, or from inside one) is refused with `nowPlaying:busy` (or `reentered`) and changes
+ * nothing; the adapter runs one serialised loop. It holds no
+ * endpoint: the adapter delivers the endpoint's view (`cell_view`) and events (`cell_event`)
+ * after each endpoint step, and submits each `Cell` effect's `command_json` to the cell host.
+ */
+public interface NowPlayingCoreInterface {
+    
+    /**
+     * Whether the cell may be opened again (after a failure or a failed open).
+     */
+    fun `canRetry`(): kotlin.Boolean
+    
+    /**
+     * Stop waiting: one request, or every one.
+     */
+    fun `cancelRequest`(`request`: kotlin.ULong?, `nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * One event of an endpoint step, as its `event_json`, in order.
+     */
+    fun `cellEvent`(`eventJson`: kotlin.String, `nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * The cell host failed (`superseded`, `store`, `rebuild`, …).
+     */
+    fun `cellFailed`(`reason`: kotlin.String, `nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * The endpoint's view after a step (deliver it before that step's events).
+     */
+    fun `cellView`(`view`: NowPlayingCellView, `nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * Stop at once, as a process that ends would.
+     */
+    fun `close`(`nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * Whether the machine is closed.
+     */
+    fun `closed`(): kotlin.Boolean
+    
+    /**
+     * A `Cell` effect's command finished: `failure` is the cell host's error code, or none.
+     */
+    fun `commandResult`(`commandId`: kotlin.ULong, `failure`: kotlin.String?, `nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * Whether this device is the account's player.
+     */
+    fun `isHolder`(): kotlin.Boolean
+    
+    /**
+     * Release the role and leave (closes after the `leave` command's `command_result`).
+     */
+    fun `leave`(`nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * This device's anchor as canonical bytes (keep it; pass it back as `restored_anchor`), and
+     * the state to join the endpoint with.
+     */
+    fun `localAnchor`(): kotlin.ByteArray?
+    
+    /**
+     * When to call `tick` next (monotonic ms), if ever.
+     */
+    fun `nextDeadline`(): kotlin.ULong?
+    
+    /**
+     * The cell could not be opened: `not_entitled` for `denied:notGranted`, else `detail`.
+     */
+    fun `openFailed`(`notEntitled`: kotlin.Boolean, `detail`: kotlin.String, `nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * The cell has been joined: the endpoint's view after the join, the persisted claim the
+     * endpoint was made from (the same `persisted_json`), and the endpoint's state bytes.
+     */
+    fun `opened`(`view`: NowPlayingCellView, `persistedJson`: kotlin.String?, `cellState`: kotlin.ByteArray?, `nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * The position provider failed, for the `ReadPosition` effect `read`.
+     */
+    fun `positionFailed`(`read`: kotlin.ULong, `nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * The player has nothing loaded, for the `ReadPosition` effect `read`.
+     */
+    fun `positionNothingLoaded`(`read`: kotlin.ULong, `nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * The player's reading for the `ReadPosition` effect `read`.
+     */
+    fun `positionRead`(`read`: kotlin.ULong, `playback`: NowPlayingCorePlayback, `nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * The user pressed Play here. The step's `request` is the request's ID; its outcome is a
+     * `Resolved` effect, in this step or a later one. Without an ID (the counter is spent) the
+     * outcome is this step's `RequestRefused` effect.
+     */
+    fun `requestPlayback`(`nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * The host resumed after a freeze or sleep: offsets are measured again.
+     */
+    fun `resumed`(`nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * What this device does with an ask, from now on.
+     */
+    fun `setHandoffPolicy`(`policy`: NowPlayingCoreHandoffPolicy)
+    
+    /**
+     * Whether the adapter can read the player, from now on.
+     */
+    fun `setPositionProvider`(`present`: kotlin.Boolean)
+    
+    /**
+     * The state the application shows, as JSON (`docs/now-playing-core.md` §4).
+     */
+    fun `stateJson`(): kotlin.String
+    
+    /**
+     * The carrier is live or not.
+     */
+    fun `stream`(`live`: kotlin.Boolean, `nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * A timer expiry (at `next_deadline`, or any time: only what is due runs).
+     */
+    fun `tick`(`nowMs`: kotlin.ULong): NowPlayingStep
+    
+    /**
+     * This device's playback changed. A value outside the anchor's format is
+     * `nowPlaying:<code>` and changes nothing.
+     */
+    fun `update`(`playback`: NowPlayingCorePlayback, `nowMs`: kotlin.ULong): NowPlayingStep
+    
+    companion object
+}
+
+/**
+ * One device's now-playing machine. Calls never interleave: a call made while another runs (on
+ * any thread, or from inside one) is refused with `nowPlaying:busy` (or `reentered`) and changes
+ * nothing; the adapter runs one serialised loop. It holds no
+ * endpoint: the adapter delivers the endpoint's view (`cell_view`) and events (`cell_event`)
+ * after each endpoint step, and submits each `Cell` effect's `command_json` to the cell host.
+ */
+open class NowPlayingCore: Disposable, AutoCloseable, NowPlayingCoreInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+    /**
+     * A machine for `member` under `policy_json` (the cell policy the endpoint uses), with
+     * `options`, the anchor the application kept (`restored_anchor`, canonical bytes) and
+     * `id_seed` (16 random bytes, new on every process start; wiped). A label that breaks the
+     * text rule is `nowPlaying:options`; a kept anchor that is not canonical is
+     * `nowPlaying:<code>`.
+     */
+    constructor(`member`: kotlin.String, `policyJson`: kotlin.String, `options`: NowPlayingCoreOptions, `restoredAnchor`: kotlin.ByteArray?, `idSeed`: kotlin.ByteArray) :
+        this(UniffiWithHandle, 
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_constructor_nowplayingcore_new(
+    
+        
+        FfiConverterString.lower(`member`),
+        FfiConverterString.lower(`policyJson`),
+        FfiConverterTypeNowPlayingCoreOptions.lower(`options`),
+        FfiConverterOptionalByteArray.lower(`restoredAnchor`),
+        FfiConverterByteArray.lower(`idSeed`),_status)
+}
+    )
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_colophon_ffi_fn_free_nowplayingcore(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_colophon_ffi_fn_clone_nowplayingcore(handle, status)
+        }
+    }
+
+    
+    /**
+     * Whether the cell may be opened again (after a failure or a failed open).
+     */
+    @Throws(AccountException::class)override fun `canRetry`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_can_retry(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Stop waiting: one request, or every one.
+     */
+    @Throws(AccountException::class)override fun `cancelRequest`(`request`: kotlin.ULong?, `nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_cancel_request(
+        it,
+        
+        FfiConverterOptionalULong.lower(`request`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * One event of an endpoint step, as its `event_json`, in order.
+     */
+    @Throws(AccountException::class)override fun `cellEvent`(`eventJson`: kotlin.String, `nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_cell_event(
+        it,
+        
+        FfiConverterString.lower(`eventJson`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The cell host failed (`superseded`, `store`, `rebuild`, …).
+     */
+    @Throws(AccountException::class)override fun `cellFailed`(`reason`: kotlin.String, `nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_cell_failed(
+        it,
+        
+        FfiConverterString.lower(`reason`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The endpoint's view after a step (deliver it before that step's events).
+     */
+    @Throws(AccountException::class)override fun `cellView`(`view`: NowPlayingCellView, `nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_cell_view(
+        it,
+        
+        FfiConverterTypeNowPlayingCellView.lower(`view`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Stop at once, as a process that ends would.
+     */
+    @Throws(AccountException::class)override fun `close`(`nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_close(
+        it,
+        
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether the machine is closed.
+     */
+    @Throws(AccountException::class)override fun `closed`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_closed(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * A `Cell` effect's command finished: `failure` is the cell host's error code, or none.
+     */
+    @Throws(AccountException::class)override fun `commandResult`(`commandId`: kotlin.ULong, `failure`: kotlin.String?, `nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_command_result(
+        it,
+        
+        FfiConverterULong.lower(`commandId`),
+        FfiConverterOptionalString.lower(`failure`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether this device is the account's player.
+     */
+    @Throws(AccountException::class)override fun `isHolder`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_is_holder(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Release the role and leave (closes after the `leave` command's `command_result`).
+     */
+    @Throws(AccountException::class)override fun `leave`(`nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_leave(
+        it,
+        
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * This device's anchor as canonical bytes (keep it; pass it back as `restored_anchor`), and
+     * the state to join the endpoint with.
+     */
+    @Throws(AccountException::class)override fun `localAnchor`(): kotlin.ByteArray? {
+            return FfiConverterOptionalByteArray.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_local_anchor(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * When to call `tick` next (monotonic ms), if ever.
+     */
+    @Throws(AccountException::class)override fun `nextDeadline`(): kotlin.ULong? {
+            return FfiConverterOptionalULong.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_next_deadline(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The cell could not be opened: `not_entitled` for `denied:notGranted`, else `detail`.
+     */
+    @Throws(AccountException::class)override fun `openFailed`(`notEntitled`: kotlin.Boolean, `detail`: kotlin.String, `nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_open_failed(
+        it,
+        
+        FfiConverterBoolean.lower(`notEntitled`),
+        FfiConverterString.lower(`detail`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The cell has been joined: the endpoint's view after the join, the persisted claim the
+     * endpoint was made from (the same `persisted_json`), and the endpoint's state bytes.
+     */
+    @Throws(AccountException::class)override fun `opened`(`view`: NowPlayingCellView, `persistedJson`: kotlin.String?, `cellState`: kotlin.ByteArray?, `nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_opened(
+        it,
+        
+        FfiConverterTypeNowPlayingCellView.lower(`view`),
+        FfiConverterOptionalString.lower(`persistedJson`),
+        FfiConverterOptionalByteArray.lower(`cellState`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The position provider failed, for the `ReadPosition` effect `read`.
+     */
+    @Throws(AccountException::class)override fun `positionFailed`(`read`: kotlin.ULong, `nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_position_failed(
+        it,
+        
+        FfiConverterULong.lower(`read`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The player has nothing loaded, for the `ReadPosition` effect `read`.
+     */
+    @Throws(AccountException::class)override fun `positionNothingLoaded`(`read`: kotlin.ULong, `nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_position_nothing_loaded(
+        it,
+        
+        FfiConverterULong.lower(`read`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The player's reading for the `ReadPosition` effect `read`.
+     */
+    @Throws(AccountException::class)override fun `positionRead`(`read`: kotlin.ULong, `playback`: NowPlayingCorePlayback, `nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_position_read(
+        it,
+        
+        FfiConverterULong.lower(`read`),
+        FfiConverterTypeNowPlayingCorePlayback.lower(`playback`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The user pressed Play here. The step's `request` is the request's ID; its outcome is a
+     * `Resolved` effect, in this step or a later one. Without an ID (the counter is spent) the
+     * outcome is this step's `RequestRefused` effect.
+     */
+    @Throws(AccountException::class)override fun `requestPlayback`(`nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_request_playback(
+        it,
+        
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The host resumed after a freeze or sleep: offsets are measured again.
+     */
+    @Throws(AccountException::class)override fun `resumed`(`nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_resumed(
+        it,
+        
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * What this device does with an ask, from now on.
+     */
+    @Throws(AccountException::class)override fun `setHandoffPolicy`(`policy`: NowPlayingCoreHandoffPolicy)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_set_handoff_policy(
+        it,
+        
+        FfiConverterTypeNowPlayingCoreHandoffPolicy.lower(`policy`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Whether the adapter can read the player, from now on.
+     */
+    @Throws(AccountException::class)override fun `setPositionProvider`(`present`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_set_position_provider(
+        it,
+        
+        FfiConverterBoolean.lower(`present`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The state the application shows, as JSON (`docs/now-playing-core.md` §4).
+     */
+    @Throws(AccountException::class)override fun `stateJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_state_json(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The carrier is live or not.
+     */
+    @Throws(AccountException::class)override fun `stream`(`live`: kotlin.Boolean, `nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_stream(
+        it,
+        
+        FfiConverterBoolean.lower(`live`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * A timer expiry (at `next_deadline`, or any time: only what is due runs).
+     */
+    @Throws(AccountException::class)override fun `tick`(`nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_tick(
+        it,
+        
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * This device's playback changed. A value outside the anchor's format is
+     * `nowPlaying:<code>` and changes nothing.
+     */
+    @Throws(AccountException::class)override fun `update`(`playback`: NowPlayingCorePlayback, `nowMs`: kotlin.ULong): NowPlayingStep {
+            return FfiConverterTypeNowPlayingStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_nowplayingcore_update(
+        it,
+        
+        FfiConverterTypeNowPlayingCorePlayback.lower(`playback`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingCore: FfiConverter<NowPlayingCore, Long> {
+    override fun lower(value: NowPlayingCore): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): NowPlayingCore {
+        return NowPlayingCore(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): NowPlayingCore {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: NowPlayingCore) = 8UL
+
+    override fun write(value: NowPlayingCore, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
  * The pairing ledger of an existing device (§7.3): five failed sessions an hour, one ceremony at
  * a time. The host persists it sealed: `seal` after every change, `open` on start. An edited,
  * foreign or unreadable ledger, or one older than the generation the host recorded beside it,
@@ -23696,6 +24771,489 @@ public object FfiConverterTypeNotices: FfiConverterRustBuffer<Notices> {
 
 
 /**
+ * The endpoint's view after a step: `holder`, `is_holder`, `gated`, `entitled` and
+ * `can_write`, as the `SessionEndpoint` getters of the same names return them.
+ */
+data class NowPlayingCellView (
+    val `holder`: kotlin.String?
+    , 
+    val `isHolder`: kotlin.Boolean
+    , 
+    val `gated`: kotlin.Boolean
+    , 
+    val `entitled`: kotlin.Boolean
+    , 
+    val `canWrite`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingCellView: FfiConverterRustBuffer<NowPlayingCellView> {
+    override fun read(buf: ByteBuffer): NowPlayingCellView {
+        return NowPlayingCellView(
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NowPlayingCellView) = (
+            FfiConverterOptionalString.allocationSize(value.`holder`) +
+            FfiConverterBoolean.allocationSize(value.`isHolder`) +
+            FfiConverterBoolean.allocationSize(value.`gated`) +
+            FfiConverterBoolean.allocationSize(value.`entitled`) +
+            FfiConverterBoolean.allocationSize(value.`canWrite`)
+    )
+
+    override fun write(value: NowPlayingCellView, buf: ByteBuffer) {
+            FfiConverterOptionalString.write(value.`holder`, buf)
+            FfiConverterBoolean.write(value.`isHolder`, buf)
+            FfiConverterBoolean.write(value.`gated`, buf)
+            FfiConverterBoolean.write(value.`entitled`, buf)
+            FfiConverterBoolean.write(value.`canWrite`, buf)
+    }
+}
+
+
+
+/**
+ * A decoded anchor (§S12), for display.
+ */
+data class NowPlayingCoreAnchor (
+    val `at`: kotlin.ULong
+    , 
+    val `episode`: kotlin.String
+    , 
+    val `playing`: kotlin.Boolean
+    , 
+    val `positionMs`: kotlin.ULong
+    , 
+    val `ratePermille`: kotlin.ULong
+    , 
+    val `show`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingCoreAnchor: FfiConverterRustBuffer<NowPlayingCoreAnchor> {
+    override fun read(buf: ByteBuffer): NowPlayingCoreAnchor {
+        return NowPlayingCoreAnchor(
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NowPlayingCoreAnchor) = (
+            FfiConverterULong.allocationSize(value.`at`) +
+            FfiConverterString.allocationSize(value.`episode`) +
+            FfiConverterBoolean.allocationSize(value.`playing`) +
+            FfiConverterULong.allocationSize(value.`positionMs`) +
+            FfiConverterULong.allocationSize(value.`ratePermille`) +
+            FfiConverterString.allocationSize(value.`show`)
+    )
+
+    override fun write(value: NowPlayingCoreAnchor, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`at`, buf)
+            FfiConverterString.write(value.`episode`, buf)
+            FfiConverterBoolean.write(value.`playing`, buf)
+            FfiConverterULong.write(value.`positionMs`, buf)
+            FfiConverterULong.write(value.`ratePermille`, buf)
+            FfiConverterString.write(value.`show`, buf)
+    }
+}
+
+
+
+/**
+ * How the machine is set up (`docs/now-playing-core.md` §2). `label` is this device's
+ * name for the others; `position_provider` whether the adapter can read the player;
+ * `stream_live` the carrier's state at construction. Absent durations take the defaults.
+ */
+data class NowPlayingCoreOptions (
+    val `label`: kotlin.String
+    , 
+    val `handoffPolicy`: NowPlayingCoreHandoffPolicy
+    , 
+    val `positionProvider`: kotlin.Boolean
+    , 
+    val `streamLive`: kotlin.Boolean
+    , 
+    val `maximumProjectionMs`: kotlin.ULong?
+    , 
+    val `republishMs`: kotlin.ULong?
+    , 
+    val `requestTimeoutMs`: kotlin.ULong?
+    , 
+    val `positionTimeoutMs`: kotlin.ULong?
+    , 
+    val `pingMs`: kotlin.ULong?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingCoreOptions: FfiConverterRustBuffer<NowPlayingCoreOptions> {
+    override fun read(buf: ByteBuffer): NowPlayingCoreOptions {
+        return NowPlayingCoreOptions(
+            FfiConverterString.read(buf),
+            FfiConverterTypeNowPlayingCoreHandoffPolicy.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NowPlayingCoreOptions) = (
+            FfiConverterString.allocationSize(value.`label`) +
+            FfiConverterTypeNowPlayingCoreHandoffPolicy.allocationSize(value.`handoffPolicy`) +
+            FfiConverterBoolean.allocationSize(value.`positionProvider`) +
+            FfiConverterBoolean.allocationSize(value.`streamLive`) +
+            FfiConverterOptionalULong.allocationSize(value.`maximumProjectionMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`republishMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`requestTimeoutMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`positionTimeoutMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`pingMs`)
+    )
+
+    override fun write(value: NowPlayingCoreOptions, buf: ByteBuffer) {
+            FfiConverterString.write(value.`label`, buf)
+            FfiConverterTypeNowPlayingCoreHandoffPolicy.write(value.`handoffPolicy`, buf)
+            FfiConverterBoolean.write(value.`positionProvider`, buf)
+            FfiConverterBoolean.write(value.`streamLive`, buf)
+            FfiConverterOptionalULong.write(value.`maximumProjectionMs`, buf)
+            FfiConverterOptionalULong.write(value.`republishMs`, buf)
+            FfiConverterOptionalULong.write(value.`requestTimeoutMs`, buf)
+            FfiConverterOptionalULong.write(value.`positionTimeoutMs`, buf)
+            FfiConverterOptionalULong.write(value.`pingMs`, buf)
+    }
+}
+
+
+
+/**
+ * This device's playback (`update`) or the player's reading (`position_read`).
+ */
+data class NowPlayingCorePlayback (
+    val `episode`: kotlin.String
+    , 
+    val `show`: kotlin.String
+    , 
+    val `positionMs`: kotlin.ULong
+    , 
+    val `ratePermille`: kotlin.ULong
+    , 
+    val `playing`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingCorePlayback: FfiConverterRustBuffer<NowPlayingCorePlayback> {
+    override fun read(buf: ByteBuffer): NowPlayingCorePlayback {
+        return NowPlayingCorePlayback(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NowPlayingCorePlayback) = (
+            FfiConverterString.allocationSize(value.`episode`) +
+            FfiConverterString.allocationSize(value.`show`) +
+            FfiConverterULong.allocationSize(value.`positionMs`) +
+            FfiConverterULong.allocationSize(value.`ratePermille`) +
+            FfiConverterBoolean.allocationSize(value.`playing`)
+    )
+
+    override fun write(value: NowPlayingCorePlayback, buf: ByteBuffer) {
+            FfiConverterString.write(value.`episode`, buf)
+            FfiConverterString.write(value.`show`, buf)
+            FfiConverterULong.write(value.`positionMs`, buf)
+            FfiConverterULong.write(value.`ratePermille`, buf)
+            FfiConverterBoolean.write(value.`playing`, buf)
+    }
+}
+
+
+
+/**
+ * §S12's translation of an anchor to this clock.
+ */
+data class NowPlayingCoreProjection (
+    val `positionMs`: kotlin.ULong
+    , 
+    val `ageMs`: kotlin.Long
+    , 
+    val `elapsedMs`: kotlin.ULong
+    , 
+    val `capped`: kotlin.Boolean
+    , 
+    val `errorBoundMs`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingCoreProjection: FfiConverterRustBuffer<NowPlayingCoreProjection> {
+    override fun read(buf: ByteBuffer): NowPlayingCoreProjection {
+        return NowPlayingCoreProjection(
+            FfiConverterULong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NowPlayingCoreProjection) = (
+            FfiConverterULong.allocationSize(value.`positionMs`) +
+            FfiConverterLong.allocationSize(value.`ageMs`) +
+            FfiConverterULong.allocationSize(value.`elapsedMs`) +
+            FfiConverterBoolean.allocationSize(value.`capped`) +
+            FfiConverterULong.allocationSize(value.`errorBoundMs`)
+    )
+
+    override fun write(value: NowPlayingCoreProjection, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`positionMs`, buf)
+            FfiConverterLong.write(value.`ageMs`, buf)
+            FfiConverterULong.write(value.`elapsedMs`, buf)
+            FfiConverterBoolean.write(value.`capped`, buf)
+            FfiConverterULong.write(value.`errorBoundMs`, buf)
+    }
+}
+
+
+
+/**
+ * One effect, in order. `json` is the whole effect (tagged by `effect`, as
+ * `docs/now-playing-core.md` §3 lists them). The other fields repeat what an adapter needs
+ * without parsing it: for `Cell`, `command_id` (for `command_result`), `command` (its name)
+ * and `command_json` (exactly what `SessionEndpoint.command` takes), `member` (the target of
+ * a pass, decline or ping) and `bytes` (a publish or presence payload, a pass snapshot, a
+ * take state); for `ReadPosition`, `read` and `deadline_ms`; for `Resolved`, `request`; for
+ * `PassFailed`, `member` (the asker); for `OtherState`, `member` and `bytes` (the anchor).
+ */
+data class NowPlayingEffect (
+    val `kind`: NowPlayingEffectKind
+    , 
+    val `json`: kotlin.String
+    , 
+    val `commandId`: kotlin.ULong?
+    , 
+    val `command`: kotlin.String?
+    , 
+    val `commandJson`: kotlin.String?
+    , 
+    val `member`: kotlin.String?
+    , 
+    val `bytes`: kotlin.ByteArray
+    , 
+    val `request`: kotlin.ULong?
+    , 
+    val `read`: kotlin.ULong?
+    , 
+    val `deadlineMs`: kotlin.ULong?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingEffect: FfiConverterRustBuffer<NowPlayingEffect> {
+    override fun read(buf: ByteBuffer): NowPlayingEffect {
+        return NowPlayingEffect(
+            FfiConverterTypeNowPlayingEffectKind.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NowPlayingEffect) = (
+            FfiConverterTypeNowPlayingEffectKind.allocationSize(value.`kind`) +
+            FfiConverterString.allocationSize(value.`json`) +
+            FfiConverterOptionalULong.allocationSize(value.`commandId`) +
+            FfiConverterOptionalString.allocationSize(value.`command`) +
+            FfiConverterOptionalString.allocationSize(value.`commandJson`) +
+            FfiConverterOptionalString.allocationSize(value.`member`) +
+            FfiConverterByteArray.allocationSize(value.`bytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`request`) +
+            FfiConverterOptionalULong.allocationSize(value.`read`) +
+            FfiConverterOptionalULong.allocationSize(value.`deadlineMs`)
+    )
+
+    override fun write(value: NowPlayingEffect, buf: ByteBuffer) {
+            FfiConverterTypeNowPlayingEffectKind.write(value.`kind`, buf)
+            FfiConverterString.write(value.`json`, buf)
+            FfiConverterOptionalULong.write(value.`commandId`, buf)
+            FfiConverterOptionalString.write(value.`command`, buf)
+            FfiConverterOptionalString.write(value.`commandJson`, buf)
+            FfiConverterOptionalString.write(value.`member`, buf)
+            FfiConverterByteArray.write(value.`bytes`, buf)
+            FfiConverterOptionalULong.write(value.`request`, buf)
+            FfiConverterOptionalULong.write(value.`read`, buf)
+            FfiConverterOptionalULong.write(value.`deadlineMs`, buf)
+    }
+}
+
+
+
+/**
+ * A decoded presence value (§S12), for display.
+ */
+data class NowPlayingPresence (
+    val `label`: kotlin.String
+    , 
+    val `playing`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingPresence: FfiConverterRustBuffer<NowPlayingPresence> {
+    override fun read(buf: ByteBuffer): NowPlayingPresence {
+        return NowPlayingPresence(
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NowPlayingPresence) = (
+            FfiConverterString.allocationSize(value.`label`) +
+            FfiConverterBoolean.allocationSize(value.`playing`)
+    )
+
+    override fun write(value: NowPlayingPresence, buf: ByteBuffer) {
+            FfiConverterString.write(value.`label`, buf)
+            FfiConverterBoolean.write(value.`playing`, buf)
+    }
+}
+
+
+
+/**
+ * What one call produced: `effects` in order; `request`, the ID `request_playback` gave;
+ * `next_deadline`, when to call `tick` next (monotonic ms), if ever.
+ */
+data class NowPlayingStep (
+    val `effects`: List<NowPlayingEffect>
+    , 
+    val `request`: kotlin.ULong?
+    , 
+    val `nextDeadline`: kotlin.ULong?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingStep: FfiConverterRustBuffer<NowPlayingStep> {
+    override fun read(buf: ByteBuffer): NowPlayingStep {
+        return NowPlayingStep(
+            FfiConverterSequenceTypeNowPlayingEffect.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NowPlayingStep) = (
+            FfiConverterSequenceTypeNowPlayingEffect.allocationSize(value.`effects`) +
+            FfiConverterOptionalULong.allocationSize(value.`request`) +
+            FfiConverterOptionalULong.allocationSize(value.`nextDeadline`)
+    )
+
+    override fun write(value: NowPlayingStep, buf: ByteBuffer) {
+            FfiConverterSequenceTypeNowPlayingEffect.write(value.`effects`, buf)
+            FfiConverterOptionalULong.write(value.`request`, buf)
+            FfiConverterOptionalULong.write(value.`nextDeadline`, buf)
+    }
+}
+
+
+
+/**
  * A source record not copied.
  */
 data class Omitted (
@@ -30060,6 +31618,88 @@ public object FfiConverterTypeMoveStage: FfiConverterRustBuffer<MoveStage> {
 
 
 /**
+ * What the holder does with an ask. Both answer at once; 0.6 has no policy that asks.
+ */
+
+enum class NowPlayingCoreHandoffPolicy {
+    
+    AUTOMATIC,
+    NEVER;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingCoreHandoffPolicy: FfiConverterRustBuffer<NowPlayingCoreHandoffPolicy> {
+    override fun read(buf: ByteBuffer) = try {
+        NowPlayingCoreHandoffPolicy.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: NowPlayingCoreHandoffPolicy) = 4UL
+
+    override fun write(value: NowPlayingCoreHandoffPolicy, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * What a `NowPlayingEffect` asks of the adapter.
+ */
+
+enum class NowPlayingEffectKind {
+    
+    CELL,
+    PAUSE_PLAYER,
+    READ_POSITION,
+    RESOLVED,
+    REQUEST_REFUSED,
+    PASS_FAILED,
+    OTHER_STATE,
+    AVAILABILITY_CHANGED,
+    STATE_CHANGED,
+    CLOSE_CELL;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNowPlayingEffectKind: FfiConverterRustBuffer<NowPlayingEffectKind> {
+    override fun read(buf: ByteBuffer) = try {
+        NowPlayingEffectKind.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: NowPlayingEffectKind) = 4UL
+
+    override fun write(value: NowPlayingEffectKind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * How an engine open treated saved state.
  */
 
@@ -34064,6 +35704,34 @@ public object FfiConverterSequenceTypeNamespaceRevision: FfiConverterRustBuffer<
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeNowPlayingEffect: FfiConverterRustBuffer<List<NowPlayingEffect>> {
+    override fun read(buf: ByteBuffer): List<NowPlayingEffect> {
+        val len = buf.getInt()
+        return List<NowPlayingEffect>(len) {
+            FfiConverterTypeNowPlayingEffect.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<NowPlayingEffect>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeNowPlayingEffect.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<NowPlayingEffect>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeNowPlayingEffect.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeOmitted: FfiConverterRustBuffer<List<Omitted>> {
     override fun read(buf: ByteBuffer): List<Omitted> {
         val len = buf.getInt()
@@ -35889,6 +37557,58 @@ public object FfiConverterMapStringByteArray: FfiConverterRustBuffer<Map<kotlin.
         FfiConverterByteArray.lower(`signedHead`),
         FfiConverterSequenceTypeByteString.lower(`entries`),
         FfiConverterLong.lower(`nowMs`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Read an anchor from exactly its canonical bytes, for display: `nowPlaying:<code>` with the
+         * first failing check of §S12 otherwise.
+         */
+    @Throws(AccountException::class) fun `nowPlayingDecodeAnchor`(`bytes`: kotlin.ByteArray): NowPlayingCoreAnchor {
+            return FfiConverterTypeNowPlayingCoreAnchor.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_now_playing_decode_anchor(
+    
+        
+        FfiConverterByteArray.lower(`bytes`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Read a presence value from exactly its canonical bytes, for display.
+         */
+    @Throws(AccountException::class) fun `nowPlayingDecodePresence`(`bytes`: kotlin.ByteArray): NowPlayingPresence {
+            return FfiConverterTypeNowPlayingPresence.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_now_playing_decode_presence(
+    
+        
+        FfiConverterByteArray.lower(`bytes`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * §S12's translation of the anchor `bytes` to this clock: `now_ms`, the offset to its
+         * publisher, that offset's error bound, the time since its sample, and the longest projection.
+         */
+    @Throws(AccountException::class) fun `nowPlayingProjection`(`bytes`: kotlin.ByteArray, `nowMs`: kotlin.Long, `offsetMs`: kotlin.Long, `errorMs`: kotlin.Long, `sampleAgeMs`: kotlin.Long, `maximumProjectionMs`: kotlin.Long): NowPlayingCoreProjection {
+            return FfiConverterTypeNowPlayingCoreProjection.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_now_playing_projection(
+    
+        
+        FfiConverterByteArray.lower(`bytes`),
+        FfiConverterLong.lower(`nowMs`),
+        FfiConverterLong.lower(`offsetMs`),
+        FfiConverterLong.lower(`errorMs`),
+        FfiConverterLong.lower(`sampleAgeMs`),
+        FfiConverterLong.lower(`maximumProjectionMs`),_status)
 }
     )
     }

@@ -57,7 +57,7 @@ async function pair(clock = new ManualClock(), extra: Partial<CellHostOptions> =
   const stores = { a: new TestStore(undefined, (run, ms) => { clock.setTimer(run, ms); }), b: new TestStore(undefined, (run, ms) => { clock.setTimer(run, ms); }) };
   const logs = { a: [] as CellHostEvent[], b: [] as CellHostEvent[] };
   const open = (device: Device, which: 'a' | 'b'): Promise<SessionCellHost> => SessionCellHost.open({ account: accountOf(device.session), carrier: carrier.for(), namespace: NS, cell: CELL,
-    store: stores[which], clock, ...(which === 'a' ? extra : {}) }, e => logs[which].push(e));
+    store: stores[which], clock, ...(which === 'a' ? extra : {}) }, e => { if (e.type !== 'joined') logs[which].push(e); });
   const a = await open(first, 'a'); const b = await open(second, 'b');
   await settle();
   // No test ever has two saves of one cell in flight.
@@ -511,5 +511,83 @@ describe('the cell host', () => {
       expect({ mode, elapsed: failedAt! - firstRead }).toEqual({ mode, elapsed: mode === 'hang' ? 15_000 : 10_000 });
       r.close();
     }
+  });
+
+  describe('closing after a leave', () => {
+    const take = async (r: Awaited<ReturnType<typeof pair>>): Promise<void> => {
+      await r.a.command('take', { command: 'take', state: btoa('anchor-0') });
+      await settle();
+      expect(r.a.current?.is_holder()).toBe(true);
+    };
+    test('closeWhenWritten waits for the release to be written, so the bye is sent before the host closes', async () => {
+      const r = await pair();
+      await take(r);
+      r.stores.a.hold = true;
+      await r.a.command('leave', { command: 'leave' });
+      const mark = r.logs.a.length;
+      const closing = r.a.closeWhenWritten();
+      await settle();
+      expect([r.a.state, r.logs.a.slice(mark).some(e => e.type === 'sent' && e.kind === 'bye')]).toEqual(['open', false]);
+      r.stores.a.release();
+      expect(await closing).toBe('written');
+      expect([r.a.state, r.logs.a.slice(mark).some(e => e.type === 'sent' && e.kind === 'bye')]).toEqual(['closed', true]);
+      r.close();
+    });
+    test('a write that does not finish: closeWhenWritten closes at persistTimeoutMs and says the release may not be out', async () => {
+      const r = await pair();
+      await take(r);
+      r.stores.a.hang = 1;
+      await r.a.command('leave', { command: 'leave' });
+      let result: string | undefined;
+      void r.a.closeWhenWritten().then(x => { result = x; });
+      await r.clock.advance(9_999);
+      expect([result, r.a.state]).toEqual([undefined, 'open']);
+      await r.clock.advance(1);
+      await settle();
+      expect([result, r.a.state, r.logs.a.some(e => e.type === 'sent' && e.kind === 'bye')]).toEqual(['timedOut', 'closed', false]);
+      for (const h of r.stores.a.hung.splice(0)) h();
+      r.close();
+    });
+    test('a fence lost during the release: closeWhenWritten answers ended as soon as the host fails', async () => {
+      const r = await pair(new ManualClock(), { persistTimeoutMs: 600_000 });
+      await take(r);
+      r.stores.a.hold = true;
+      await r.a.command('leave', { command: 'leave' });
+      let result: string | undefined;
+      void r.a.closeWhenWritten().then(x => { result = x; });
+      // Another instance takes the store: the next fence check (one a beat) finds its fence.
+      r.stores.a.heldFence = { generation: 999, seq: 0 };
+      await r.clock.advance(5_000);
+      await settle();
+      expect([result, r.a.state]).toEqual(['ended', 'failed']);
+      r.stores.a.release();
+      r.close();
+    });
+  });
+
+  test('with reportSteps, every endpoint step is reported with its view before its events, and only then', async () => {
+    const carrier = new LoopCarrier();
+    const clock = new ManualClock();
+    const log: CellHostEvent[] = [];
+    const quiet: CellHostEvent[] = [];
+    const host = await SessionCellHost.open({ account: accountOf(first.session), carrier: carrier.for(), namespace: NS, cell: CELL, store: new TestStore(undefined, (run, ms) => { clock.setTimer(run, ms); }), clock, reportSteps: true }, e => log.push(e));
+    const other = await SessionCellHost.open({ account: accountOf(second.session), carrier: carrier.for(), namespace: NS, cell: CELL, store: new TestStore(undefined, (run, ms) => { clock.setTimer(run, ms); }), clock }, e => quiet.push(e));
+    await settle();
+    await host.command('take', { command: 'take', state: btoa('anchor-0') });
+    await settle();
+    host.linkUp();
+    await clock.advance(6_000);
+    const kinds = log.filter(e => e.type === 'step' || e.type === 'session').map(e => e.type);
+    // No event comes before the first step; every endpoint call is one step; a step with no events is reported too.
+    expect(kinds[0]).toBe('step');
+    expect(kinds.filter(k => k === 'step').length).toBeGreaterThanOrEqual(host.stats.calls);
+    expect(kinds.some((k, i) => k === 'step' && kinds[i + 1] === 'step')).toBe(true);
+    // A view is the endpoint's after its step: the first one after the take says this member holds.
+    const afterTake = log.findIndex(e => e.type === 'session' && e.event.event === 'becameHolder');
+    const view = [...log.slice(0, afterTake)].reverse().find(e => e.type === 'step');
+    expect(view?.type === 'step' && view.view.isHolder).toBe(true);
+    // Without the option, nothing is reported per step.
+    expect(quiet.some(e => e.type === 'step')).toBe(false);
+    host.close(); other.close();
   });
 });

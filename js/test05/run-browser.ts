@@ -30,6 +30,9 @@ const page = '<!doctype html><meta charset="utf-8"><title>Colophon 0.5 JS sessio
 
 let redirectTargetHits = 0;
 let setAuthenticator: (prf: boolean) => Promise<void> = async () => {};
+// A second tab of the page's origin (a real tab, not a second connection in one page), opened and closed on request.
+let openTab: (path: string) => Promise<string> = async () => { throw new Error('the browser is not running'); };
+let closeTab: (id: string) => Promise<void> = async () => {};
 const json = (value: unknown, status = 200): Response => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 // The core takes only `https://<host>` (no port) as a web origin, and WebAuthn needs a secure context. So the page is
 // served over TLS with a certificate made for this run (thrown away with the run), and Chrome is told that
@@ -56,6 +59,9 @@ const server = Bun.serve({
           case 'stop': await relays.stopAll(); return json({});
           case 'authenticator': await setAuthenticator(body.prf === true); return json({});
           case 'redirect-target-hits': return json({ hits: redirectTargetHits });
+          case 'tab': return json({ id: await openTab(String(body.path ?? '/')) });
+          case 'log': console.log(`  [tab] ${String(body.line ?? '').slice(0, 2000)}`); return json({});
+          case 'tab-close': await closeTab(String(body.id ?? '')); return json({});
         }
       } catch (error) { return json({ error: String(error) }, 500); }
       return json({ error: 'unknown control' }, 404);
@@ -89,6 +95,13 @@ try {
   }
   if (devtools === '') throw new Error('Chrome did not open its DevTools port');
   const target = await (await fetch(`http://127.0.0.1:${devtools}/json/new?about:blank`, { method: 'PUT' })).json() as { webSocketDebuggerUrl: string };
+  openTab = async path => {
+    if (!path.startsWith('/')) throw new Error('a tab opens a path of this origin');
+    const tab = await (await fetch(`http://127.0.0.1:${devtools}/json/new?${origin}${path}`, { method: 'PUT' })).json() as { id: string; url?: string };
+    console.log(`  [harness] opened a tab at ${tab.url ?? '?'}`);
+    return tab.id;
+  };
+  closeTab = async id => { if (/^[A-Za-z0-9]+$/.test(id)) await fetch(`http://127.0.0.1:${devtools}/json/close/${id}`); };
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = () => reject(new Error('DevTools socket failed')); });
   let next = 1;

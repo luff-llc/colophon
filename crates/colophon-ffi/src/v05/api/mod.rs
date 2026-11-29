@@ -11,7 +11,8 @@
 //! What never crosses in either direction: seed bytes, epoch key bytes, a PRF output or a raw
 //! ECDH result read back, a prepared action's state, a verified state supplied by the host.
 //!
-//! The 0.6 home stream (`stream.rs`) and sessions (`sessions.rs`) are part of this surface. The
+//! The 0.6 home stream (`stream.rs`), sessions (`sessions.rs`) and the now-playing machine
+//! (`now_playing.rs`) are part of this surface. The
 //! conformance surface lives in a separate, unpublished crate (`colophon-conformance`) that no
 //! shipped artifact depends on.
 #![allow(missing_docs, clippy::too_many_arguments)]
@@ -36,6 +37,7 @@ mod pairing;
 mod session;
 #[macro_use]
 mod sessions;
+mod now_playing;
 mod stream;
 mod successor;
 mod verify;
@@ -47,6 +49,7 @@ pub use engine::{AccountBlobWriter, AccountEngine, AccountLiveWrite};
 pub use fault::{AccountError, REFUSAL_REASONS};
 pub use join::*;
 pub use moving::AccountMove;
+pub use now_playing::*;
 pub use pairing::{AccountPairing, PairingFailureLimiter, PairingTransferKey};
 pub use session::{
     AccountCopyWrite, SwiftCopyDestination, SwiftCopyPlan, SwiftCopyResult, SwiftSource,
@@ -248,6 +251,30 @@ impl<T> Cell<T> {
             owner: AtomicU64::new(0),
             busy: Some(busy),
         }
+    }
+    /// The lock if it is free now: a call from the thread that holds it is `Reentered`
+    /// (`reentered`), and a call while another thread holds it is refused with `busy()` instead
+    /// of waiting, so two calls never interleave and none is queued behind another.
+    pub(crate) fn lock_now(&self, busy: impl FnOnce() -> AccountError) -> Result<Held<'_, T>, AccountError> {
+        use std::sync::TryLockError;
+        let me = THREAD.with(|t| *t);
+        if self.owner.load(Ordering::Acquire) == me {
+            return Err(AccountError::reentered());
+        }
+        let g = match self.m.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::Poisoned(_)) => {
+                return Err(AccountError::internal(
+                    "an earlier call panicked; discard this object and open a new one",
+                ))
+            }
+            Err(TryLockError::WouldBlock) => return Err(busy()),
+        };
+        self.owner.store(me, Ordering::Release);
+        Ok(Held {
+            g,
+            flag: &self.owner,
+        })
     }
     pub(crate) fn lock(&self) -> Result<Held<'_, T>, AccountError> {
         use std::sync::TryLockError;
