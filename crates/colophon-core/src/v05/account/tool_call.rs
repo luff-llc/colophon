@@ -6,27 +6,66 @@
 //! [`Account::begin_tool_call`] checks everything a merge would and prepares the record, the
 //! host signs, and [`Account::finish_tool_call`] holds it.
 //!
+//! # Request IDs and the ledger
+//!
 //! A request ID makes a call repeatable without changing any record. Operation IDs cover the
 //! nonce, clock and date (§11.3), so they cannot be derived from a request ID, and deriving the
 //! nonce from it would reuse a nonce under the epoch key if a signed attempt was lost. Instead
-//! the account keeps a member-local receipt per request ID: the digest of the tool and input
-//! and the first outcome. The host keeps receipts with its replica
-//! ([`Account::tool_receipts`], [`Account::restore_tool_receipts`]).
+//! the account keeps a member-local **ledger** keyed by request ID, holding the digest of the
+//! tool and input and either a reservation (the call is prepared and not finished) or a
+//! receipt (the record was finished). Failures are not kept: a refused call can be asked again.
+//!
+//! The ledger is state the host persists with its replica ([`Account::tool_ledger`],
+//! [`Account::restore_tool_ledger`]), in this order:
+//!
+//! 1. `begin_tool_call` with a request ID reserves it: the reservation names the operation ID
+//!    and path of the prepared record. The host saves the ledger **before** it signs.
+//! 2. While the reservation stands, the same request ID with the same tool and input is
+//!    answered [`ToolCall::InFlight`] and nothing is prepared; with other input it is refused
+//!    `conflict`.
+//! 3. `finish_tool_call` turns the reservation into a receipt in the same state change that
+//!    yields the record. The host stores the record and the ledger together, then publishes.
+//!    A finish that fails yields no record and drops the reservation.
+//! 4. After a restore, a reservation whose record the replica holds is settled into a receipt
+//!    ([`Account::settle_tool_calls`]). One whose record is absent stays reserved until the
+//!    host, having synced this member's own records from the home and still not found it,
+//!    releases it ([`Account::release_tool_call`]); the call can then be prepared again.
+//!
+//! # Limits of the guarantee
+//!
+//! At-most-once holds only for request IDs still in the ledger. The ledger holds at most
+//! [`MAX_LEDGER_ENTRIES`]; at capacity a new request ID is refused `unavailable` and nothing is
+//! evicted. The host decides retention and frees room with [`Account::prune_tool_receipts`].
+//! The ledger is the member's own local state: a host that restores an older ledger, or
+//! tampers with it, can suppress or repeat calls. It protects against retries, not against a
+//! hostile host.
+//!
+//! # One writer per chain
+//!
+//! A member's author chain (§11.2) forks if two records are prepared from the same chain tip,
+//! which every write prepared before the previous one finished is. A tool call remembers the
+//! tip it was prepared on, and `finish_tool_call` refuses `fork` when the tip has moved since,
+//! so that record is never returned to publish. A host still signs one call per member and
+//! namespace at a time, as §11.2 requires of every writer.
 use super::{Account, Finished, PendingAction};
-use crate::domain::{self, Effect};
+use crate::domain::{self, Effect, Spec};
 use crate::model::{Denial, Outcome};
-use crate::v05::encoding::{canonical, digest};
+use crate::v05::encoding::{bounds, canonical_bounded, digest, is_lower_hex};
 use crate::v05::records::Level;
 use crate::v05::terms::Access;
 use crate::v05::write::SignatureResult;
-use crate::v05::{Failure, Result};
+use crate::v05::{malformed, Failure, Reason, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// Request IDs are 1 to 128 bytes of printable ASCII.
 const MAX_REQUEST_ID: usize = 128;
-/// Receipts an account keeps; the oldest by insertion is dropped beyond this.
-const MAX_RECEIPTS: usize = 4_096;
+/// Entries (reservations and receipts) the request ledger holds. At capacity a new request ID
+/// is refused; nothing is evicted.
+pub const MAX_LEDGER_ENTRIES: usize = 4_096;
+/// Largest canonical encoding of a tool call's input: the most plaintext a `/5` header can
+/// carry, since its ciphertext travels as base64 inside the header body bound.
+pub const MAX_TOOL_INPUT_BYTES: usize = bounds::OPERATION_HEADER_BODY / 4 * 3;
 
 /// The answer to a tool call.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,14 +92,23 @@ pub enum CallResult {
     },
 }
 
-/// What [`Account::begin_tool_call`] produced.
+/// What [`Account::begin_tool_call`] produced. Made once per call and moved, not stored, so the
+/// prepared record is held inline.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum ToolCall {
     /// Answered without signing: a query, or a repeat of a finished request.
     Done(CallResult),
-    /// A record to sign: pass the signatures for [`PendingToolCall::steps`] to
+    /// A record to sign: save the ledger ([`Account::tool_ledger`]) when the call has a request
+    /// ID, then pass the signatures for [`PendingToolCall::steps`] to
     /// [`Account::finish_tool_call`].
     Sign(PendingToolCall),
+    /// The request ID is reserved by a call that was prepared and has not finished. Nothing was
+    /// prepared; ask again once that call finishes or its reservation is released.
+    InFlight {
+        /// The operation ID the reserved call will have.
+        operation: String,
+    },
 }
 
 /// A prepared write or proposal awaiting the member key's signature.
@@ -69,7 +117,11 @@ pub struct PendingToolCall {
     action: PendingAction,
     namespace: String,
     effect: Effect,
-    receipt: Option<(String, String)>,
+    request_id: Option<String>,
+    operation: String,
+    path: String,
+    /// The member's chain tips in the namespace when the record was prepared.
+    tips: Vec<String>,
 }
 
 impl PendingToolCall {
@@ -85,27 +137,102 @@ impl PendingToolCall {
     pub fn steps(&self) -> &[crate::v05::write::SigningStep] {
         self.action.steps()
     }
+    /// The request ID the call reserved, if it has one.
+    pub fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
+    }
+    /// The operation ID the record will have.
+    pub fn operation(&self) -> &str {
+        &self.operation
+    }
 }
 
 /// A finished tool call: the records to store and publish, and the answer.
 #[derive(Debug)]
 pub struct ToolFinished {
-    /// What `finish` produced; `records` are the ones to publish.
+    /// What `finish` produced; `records` are the ones to store, with the ledger, and publish.
     pub finished: Finished,
     /// The answer.
     pub result: CallResult,
 }
 
-/// The first outcome of a request, kept so a retry returns it (member-local; never signed).
+/// One request ID in the member-local ledger (never signed, never sent).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ToolReceipt {
+pub struct ToolLedgerEntry {
     /// The caller's request ID.
     pub request_id: String,
     /// SHA-256 hex of canonical `{"input","tool"}`.
     pub digest: String,
-    /// The first outcome.
-    pub result: CallResult,
+    /// Reserved or finished.
+    #[serde(flatten)]
+    pub state: ToolLedgerState,
+}
+
+/// Where a request stands.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum ToolLedgerState {
+    /// Prepared and not finished: the record may have been signed.
+    #[serde(rename_all = "camelCase")]
+    InFlight {
+        /// The namespace.
+        namespace: String,
+        /// Whether the record writes or proposes.
+        effect: Effect,
+        /// The prepared operation ID.
+        operation: String,
+        /// The prepared record's path.
+        path: String,
+    },
+    /// Finished: a retry returns `result`.
+    #[serde(rename_all = "camelCase")]
+    Finished {
+        /// The outcome.
+        result: CallResult,
+        /// The account clock when the receipt was kept, for the host's retention
+        /// ([`Account::prune_tool_receipts`]).
+        finished_ms: i64,
+    },
+}
+
+/// What [`Account::release_tool_call`] did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToolRelease {
+    /// The reservation was dropped: the call can be prepared again.
+    Released,
+    /// The record is held after all: the reservation became this receipt instead.
+    Finished(CallResult),
+    /// The request ID holds no reservation (unknown, or already finished).
+    NotInFlight,
+}
+
+/// What a tool name resolves to in a namespace.
+#[derive(Debug)]
+enum Resolved<'a> {
+    Query(&'a Spec),
+    Operation(&'a Spec),
+}
+
+/// Resolve `name` against a namespace's queries and operations. A query wins when both use the
+/// name, and [`Account::tools`] lists only the query then, so the list and the dispatcher agree.
+fn resolve<'a>(queries: &'a [Spec], operations: &'a [Spec], name: &str) -> Option<Resolved<'a>> {
+    if let Some(q) = queries.iter().find(|s| s.name == name) {
+        return Some(Resolved::Query(q));
+    }
+    operations
+        .iter()
+        .find(|s| s.name == name)
+        .map(Resolved::Operation)
+}
+
+/// Every query of `module`, including the import metadata queries every namespace offers.
+pub(super) fn query_specs(module: &dyn domain::DomainModule) -> Vec<Spec> {
+    module
+        .queries()
+        .into_iter()
+        .chain(crate::imports::query_specs())
+        .collect()
 }
 
 fn valid_request_id(id: &str) -> bool {
@@ -116,8 +243,18 @@ fn deny(reason: &str, detail: &str) -> Outcome<ToolCall> {
     Outcome::failure(Denial::new(reason, detail))
 }
 
+/// The operation ID at the end of a record path `…/<clock>-<id>.json`.
+fn operation_of(path: &str) -> Option<&str> {
+    path.rsplit('-').next()?.strip_suffix(".json")
+}
+
 impl Account {
     /// Begin a call of a tool from [`Account::tools`] (`<namespace>__<name>`) with `input`.
+    ///
+    /// The input must be an object whose canonical encoding is at most
+    /// [`MAX_TOOL_INPUT_BYTES`] and nests at most 64 containers deep; both are checked before
+    /// it is hashed or validated, and a refusal is `invalidPayload`. A name that is both a
+    /// query and an operation is the query.
     ///
     /// A query is answered at once. An operation is checked as a merge would check it (the
     /// grant's access and `kinds`, the role fence and the domain's agent policy, the schema,
@@ -125,11 +262,14 @@ impl Account {
     /// `propose` access or a kind the domain keeps propose-only for agents. A refusal carries
     /// the merge's reason code and signs nothing. `seed` is fresh host entropy for the nonce.
     ///
-    /// With `request_id`, a retry with the same tool and input returns the first finished
-    /// outcome without signing again, and the same ID with another tool or input is refused
-    /// `conflict`. Reads are answered afresh and keep no receipt.
+    /// With `request_id` (see the module documentation for the order of persistence): a
+    /// finished request with the same tool and input returns its receipt without signing; one
+    /// still in flight is answered [`ToolCall::InFlight`]; the same ID with another tool or
+    /// input is refused `conflict`; a new ID when the ledger is full is refused `unavailable`;
+    /// otherwise the ID is reserved for the prepared record, and the host saves the ledger
+    /// before signing. Reads are answered afresh and keep nothing.
     pub fn begin_tool_call(
-        &self,
+        &mut self,
         tool: &str,
         input: Value,
         request_id: Option<&str>,
@@ -144,47 +284,24 @@ impl Account {
         if !input.is_object() {
             return Ok(deny("invalidPayload", "Tool input must be an object"));
         }
-        let query = module
-            .queries()
-            .into_iter()
-            .chain(crate::imports::query_specs())
-            .find(|s| s.name == name);
-        if let Some(spec) = query {
-            if !domain::validate_input(&spec.input_schema, &input) {
-                return Ok(deny(
-                    "invalidPayload",
-                    "The input does not match the tool's schema",
-                ));
-            }
-            let answered = if name == "read" {
-                match self.view(ns)? {
-                    Outcome::Success { value, .. } => Outcome::success(json!(value)),
-                    Outcome::Failure { reason, detail, .. } => {
-                        return Ok(Outcome::Failure {
-                            ok: false,
-                            reason,
-                            detail,
-                        })
-                    }
-                }
-            } else {
-                self.query(ns, name, input)?
-            };
-            return Ok(match answered {
-                Outcome::Success { value, .. } => {
-                    Outcome::success(ToolCall::Done(CallResult::Read { value }))
-                }
-                Outcome::Failure { reason, detail, .. } => Outcome::Failure {
-                    ok: false,
-                    reason,
-                    detail,
-                },
-            });
-        }
-        let Some(spec) = module.operations().into_iter().find(|s| s.name == name) else {
-            return Ok(deny("unavailable", "Unknown tool"));
+        // Bounded before anything else reads it: no hash, schema walk or query sees an input
+        // past the size or depth limits.
+        let Ok(input_bytes) = canonical_bounded(&input, MAX_TOOL_INPUT_BYTES) else {
+            return Ok(deny(
+                "invalidPayload",
+                "The input is too large or nests more than 64 levels deep",
+            ));
         };
-        let receipt = match request_id {
+        let queries = query_specs(module.as_ref());
+        let operations = module.operations();
+        let spec = match resolve(&queries, &operations, name) {
+            None => return Ok(deny("unavailable", "Unknown tool")),
+            Some(Resolved::Query(spec)) => {
+                return self.answer_query(ns, name, spec, input);
+            }
+            Some(Resolved::Operation(spec)) => spec,
+        };
+        let reserve = match request_id {
             None => None,
             Some(id) if !valid_request_id(id) => {
                 return Ok(deny(
@@ -193,16 +310,27 @@ impl Account {
                 ))
             }
             Some(id) => {
-                let d = digest(&canonical(&json!({"input": &input, "tool": tool}))?);
-                if let Some(r) = self.tool_receipts.get(id) {
-                    return Ok(if r.digest == d {
-                        Outcome::success(ToolCall::Done(r.result.clone()))
-                    } else {
-                        deny(
+                let d = call_digest(tool, &input_bytes)?;
+                self.settle_one(id);
+                if let Some(entry) = self.tool_ledger.get(id) {
+                    if entry.digest != d {
+                        return Ok(deny(
                             "conflict",
                             "This request ID was used for another tool or input",
-                        )
-                    });
+                        ));
+                    }
+                    return Ok(Outcome::success(match &entry.state {
+                        ToolLedgerState::Finished { result, .. } => ToolCall::Done(result.clone()),
+                        ToolLedgerState::InFlight { operation, .. } => ToolCall::InFlight {
+                            operation: operation.clone(),
+                        },
+                    }));
+                }
+                if self.tool_ledger.len() >= MAX_LEDGER_ENTRIES {
+                    return Ok(deny(
+                        "unavailable",
+                        "The request ledger is full: the host must prune receipts before a new request ID is accepted",
+                    ));
                 }
                 Some((id.to_string(), d))
             }
@@ -236,16 +364,92 @@ impl Account {
             }
             Err(e) => return Err(e),
         };
+        let path = match action.steps() {
+            [step] => step.path().to_string(),
+            _ => return Err(malformed("a tool call prepares one record")),
+        };
+        let operation = operation_of(&path)
+            .ok_or_else(|| malformed("a tool call prepares one record"))?
+            .to_string();
+        let tips = self.chain_tips(ns);
+        let request_id = if let Some((id, digest)) = reserve {
+            self.tool_ledger.insert(
+                id.clone(),
+                ToolLedgerEntry {
+                    request_id: id.clone(),
+                    digest,
+                    state: ToolLedgerState::InFlight {
+                        namespace: ns.to_string(),
+                        effect,
+                        operation: operation.clone(),
+                        path: path.clone(),
+                    },
+                },
+            );
+            Some(id)
+        } else {
+            None
+        };
         Ok(Outcome::success(ToolCall::Sign(PendingToolCall {
             action,
             namespace: ns.to_string(),
             effect,
-            receipt,
+            request_id,
+            operation,
+            path,
+            tips,
         })))
     }
 
-    /// Finish a tool call with the host's signatures for its steps: hold the record and, for
-    /// a call with a request ID, keep its receipt.
+    fn answer_query(
+        &self,
+        ns: &str,
+        name: &str,
+        spec: &Spec,
+        input: Value,
+    ) -> Result<Outcome<ToolCall>> {
+        if !domain::validate_input(&spec.input_schema, &input) {
+            return Ok(deny(
+                "invalidPayload",
+                "The input does not match the tool's schema",
+            ));
+        }
+        let answered = if name == "read" {
+            match self.view(ns)? {
+                Outcome::Success { value, .. } => Outcome::success(json!(value)),
+                Outcome::Failure { reason, detail, .. } => {
+                    return Ok(Outcome::Failure {
+                        ok: false,
+                        reason,
+                        detail,
+                    })
+                }
+            }
+        } else {
+            self.query(ns, name, input)?
+        };
+        Ok(match answered {
+            Outcome::Success { value, .. } => {
+                Outcome::success(ToolCall::Done(CallResult::Read { value }))
+            }
+            Outcome::Failure { reason, detail, .. } => Outcome::Failure {
+                ok: false,
+                reason,
+                detail,
+            },
+        })
+    }
+
+    /// Finish a tool call with the host's signatures for its steps: hold the record and, for a
+    /// call with a request ID, turn its reservation into a receipt in the same change. The host
+    /// stores [`ToolFinished::finished`]'s records and the ledger together before publishing.
+    ///
+    /// Refused, with no record, when the reservation is no longer this call's (released, or
+    /// replaced by a restore: `conflict`), when the member's chain tip in the namespace moved
+    /// since the call was prepared (another record finished first: `fork`, since publishing
+    /// this one would fork the chain), or when the account would not admit the record. A
+    /// refusal drops the call's reservation, unless the replica holds its record, in which
+    /// case the reservation is settled into a receipt.
     pub fn finish_tool_call(
         &mut self,
         pending: PendingToolCall,
@@ -255,66 +459,302 @@ impl Account {
             action,
             namespace,
             effect,
-            receipt,
+            request_id,
+            operation,
+            path,
+            tips,
         } = pending;
-        let finished = self.finish(action, signatures)?;
-        let operation = finished
-            .records
-            .first()
-            .and_then(|r| r.path.rsplit('-').next())
-            .and_then(|s| s.strip_suffix(".json"))
-            .ok_or_else(|| crate::v05::malformed("a tool call finishes with one record"))?
-            .to_string();
-        let result = match effect {
-            Effect::Propose => CallResult::Proposed {
-                namespace,
-                proposal: operation,
-            },
-            _ => CallResult::Written {
-                namespace,
-                operation,
-            },
+        if let Some(id) = &request_id {
+            let ours = matches!(
+                self.tool_ledger.get(id).map(|e| &e.state),
+                Some(ToolLedgerState::InFlight { path: p, .. }) if *p == path
+            );
+            if !ours {
+                return Err(Failure::Refused(Reason::Conflict));
+            }
+        }
+        let outcome = if self.chain_tips(&namespace) != tips {
+            Err(Failure::Refused(Reason::Fork))
+        } else {
+            self.finish(action, signatures)
         };
-        if let Some((request_id, digest)) = receipt {
-            self.keep_receipt(ToolReceipt {
-                request_id,
-                digest,
-                result: result.clone(),
-            });
+        let finished = match outcome {
+            Ok(f) => f,
+            Err(e) => {
+                if let Some(id) = &request_id {
+                    if !self.settle_one(id) {
+                        self.tool_ledger.remove(id);
+                    }
+                }
+                return Err(e);
+            }
+        };
+        let result = result_of(effect, namespace, operation);
+        if let Some(id) = request_id {
+            if let Some(entry) = self.tool_ledger.get_mut(&id) {
+                entry.state = ToolLedgerState::Finished {
+                    result: result.clone(),
+                    finished_ms: self.now_ms,
+                };
+            }
         }
         Ok(ToolFinished { finished, result })
     }
 
-    /// The receipts of finished requests, for the host to keep with its replica.
-    pub fn tool_receipts(&self) -> Vec<ToolReceipt> {
-        self.receipt_order
+    /// The request ledger, for the host to keep with its replica: every reservation and
+    /// receipt, by request ID. Save it after every `begin_tool_call` that reserved an ID
+    /// (before signing), with the records of every `finish_tool_call`, and after a settle,
+    /// release or prune.
+    pub fn tool_ledger(&self) -> Vec<ToolLedgerEntry> {
+        self.tool_ledger.values().cloned().collect()
+    }
+
+    /// Take back a ledger the host kept, then settle reservations whose records the replica
+    /// holds ([`Account::settle_tool_calls`]). All or nothing: an entry that is not well formed
+    /// for this member (a request ID, digest, namespace, operation ID or path that could not
+    /// have come from this account's own ledger, or a read kept as a receipt), a request ID
+    /// given twice, or more entries than [`MAX_LEDGER_ENTRIES`] in all, is `malformed` and
+    /// nothing changes. An entry whose request ID is already held is ignored, so what the
+    /// account holds stands. Returns the request IDs settled.
+    pub fn restore_tool_ledger(&mut self, entries: Vec<ToolLedgerEntry>) -> Result<Vec<String>> {
+        let me = self.me.id().to_string();
+        let mut fresh = std::collections::BTreeMap::new();
+        for e in entries {
+            if !valid_entry(&e, &me) {
+                return Err(malformed("a tool ledger entry is not well formed"));
+            }
+            if fresh.contains_key(&e.request_id) {
+                return Err(malformed("a tool ledger names a request ID twice"));
+            }
+            if !self.tool_ledger.contains_key(&e.request_id) {
+                fresh.insert(e.request_id.clone(), e);
+            }
+        }
+        if self.tool_ledger.len().saturating_add(fresh.len()) > MAX_LEDGER_ENTRIES {
+            return Err(malformed("a tool ledger holds more entries than its bound"));
+        }
+        self.tool_ledger.extend(fresh);
+        Ok(self.settle_tool_calls())
+    }
+
+    /// Settle every reservation whose record the replica now holds into a receipt (after a
+    /// restore or a sync). Returns the request IDs settled.
+    pub fn settle_tool_calls(&mut self) -> Vec<String> {
+        let ids: Vec<String> = self
+            .tool_ledger
             .iter()
-            .filter_map(|id| self.tool_receipts.get(id).cloned())
-            .collect()
+            .filter(|(_, e)| matches!(e.state, ToolLedgerState::InFlight { .. }))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter().filter(|id| self.settle_one(id)).collect()
     }
 
-    /// Take back receipts the host kept. A receipt whose request ID is already held is
-    /// ignored, so the first outcome stands.
-    pub fn restore_tool_receipts(&mut self, receipts: Vec<ToolReceipt>) {
-        for r in receipts {
-            if valid_request_id(&r.request_id) && !self.tool_receipts.contains_key(&r.request_id)
-            {
-                self.keep_receipt(r);
+    /// Release a reservation whose record the replica does not hold, so the call can be
+    /// prepared again. Release only what was never signed, or what was signed and is known
+    /// not to have been published: after syncing this member's own records from the home and
+    /// still not finding the operation. Releasing a call whose record was published elsewhere
+    /// and not yet synced lets it be written twice. A reservation whose record is held is
+    /// settled instead.
+    pub fn release_tool_call(&mut self, request_id: &str) -> ToolRelease {
+        if self.settle_one(request_id) {
+            return match self.tool_ledger.get(request_id).map(|e| &e.state) {
+                Some(ToolLedgerState::Finished { result, .. }) => {
+                    ToolRelease::Finished(result.clone())
+                }
+                _ => ToolRelease::NotInFlight,
+            };
+        }
+        match self.tool_ledger.get(request_id).map(|e| &e.state) {
+            Some(ToolLedgerState::InFlight { .. }) => {
+                self.tool_ledger.remove(request_id);
+                ToolRelease::Released
+            }
+            _ => ToolRelease::NotInFlight,
+        }
+    }
+
+    /// Forget receipts kept before `before_ms` (account clock), so their request IDs are new
+    /// again and the ledger has room. Reservations are never pruned. The host decides when to
+    /// prune: a request ID forgotten here is no longer protected against a repeat. Returns how
+    /// many receipts were forgotten.
+    pub fn prune_tool_receipts(&mut self, before_ms: i64) -> usize {
+        let before = self.tool_ledger.len();
+        self.tool_ledger.retain(|_, e| match e.state {
+            ToolLedgerState::Finished { finished_ms, .. } => finished_ms >= before_ms,
+            ToolLedgerState::InFlight { .. } => true,
+        });
+        before - self.tool_ledger.len()
+    }
+
+    /// Settle `id`'s reservation if the replica holds its record. True when it did.
+    fn settle_one(&mut self, id: &str) -> bool {
+        let Some(entry) = self.tool_ledger.get(id) else {
+            return false;
+        };
+        let ToolLedgerState::InFlight {
+            namespace,
+            effect,
+            operation,
+            path,
+        } = &entry.state
+        else {
+            return false;
+        };
+        if !self.holds_record(path) {
+            return false;
+        }
+        let result = result_of(*effect, namespace.clone(), operation.clone());
+        let now = self.now_ms;
+        if let Some(entry) = self.tool_ledger.get_mut(id) {
+            entry.state = ToolLedgerState::Finished {
+                result,
+                finished_ms: now,
+            };
+        }
+        true
+    }
+
+    /// Whether a record at `path` that is a record at all (not garbage, not another account's,
+    /// not a bad signature) is held.
+    fn holds_record(&self, path: &str) -> bool {
+        self.judged_index(path)
+            .and_then(|i| self.d.judgement.records.get(i))
+            .is_some_and(|j| !matches!(j.outcome, crate::v05::records::Outcome::Invalid(_)))
+    }
+
+    /// This member's chain tips in `namespace` (empty for a controller session).
+    fn chain_tips(&self, namespace: &str) -> Vec<String> {
+        let super::Identity::Member(me) = &self.me else {
+            return Vec::new();
+        };
+        self.d
+            .windex
+            .tips
+            .get(&(me.clone(), namespace.to_string()))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+fn result_of(effect: Effect, namespace: String, operation: String) -> CallResult {
+    match effect {
+        Effect::Propose => CallResult::Proposed {
+            namespace,
+            proposal: operation,
+        },
+        _ => CallResult::Written {
+            namespace,
+            operation,
+        },
+    }
+}
+
+/// SHA-256 hex of canonical `{"input":…,"tool":…}`, from the input's canonical bytes (keys
+/// sort `input` before `tool`).
+fn call_digest(tool: &str, input: &[u8]) -> Result<String> {
+    let tool = serde_json::to_vec(tool).map_err(|_| malformed("tool name"))?;
+    let mut bytes = Vec::with_capacity(input.len() + tool.len() + 18);
+    bytes.extend_from_slice(b"{\"input\":");
+    bytes.extend_from_slice(input);
+    bytes.extend_from_slice(b",\"tool\":");
+    bytes.extend_from_slice(&tool);
+    bytes.push(b'}');
+    Ok(digest(&bytes))
+}
+
+/// Whether a restored entry could have come from this member's own ledger.
+fn valid_entry(e: &ToolLedgerEntry, me: &str) -> bool {
+    if !valid_request_id(&e.request_id) || !is_lower_hex(&e.digest, 64) {
+        return false;
+    }
+    let known = |ns: &str| domain::module(ns).is_some();
+    match &e.state {
+        ToolLedgerState::InFlight {
+            namespace,
+            effect,
+            operation,
+            path,
+        } => {
+            let prefix = format!("ops/{me}/{namespace}/");
+            let clock = path
+                .strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_suffix(&format!("-{operation}.json")));
+            known(namespace)
+                && matches!(effect, Effect::Write | Effect::Propose)
+                && is_lower_hex(operation, 32)
+                && clock.is_some_and(|c| c.len() == 12 && c.bytes().all(|b| b.is_ascii_digit()))
+        }
+        ToolLedgerState::Finished { result, .. } => match result {
+            CallResult::Written {
+                namespace,
+                operation,
+            }
+            | CallResult::Proposed {
+                namespace,
+                proposal: operation,
+            } => known(namespace) && is_lower_hex(operation, 32),
+            CallResult::Read { .. } => false,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn spec(name: &str) -> Spec {
+        Spec {
+            name: name.into(),
+            description: String::new(),
+            input_schema: json!({"type": "object"}),
+            effect: None,
+        }
+    }
+
+    #[test]
+    fn a_name_used_by_a_query_and_an_operation_is_the_query() {
+        let queries = [spec("book"), spec("books")];
+        let operations = [spec("book"), spec("addBook")];
+        assert!(matches!(
+            resolve(&queries, &operations, "book"),
+            Some(Resolved::Query(s)) if std::ptr::eq(s, &queries[0])
+        ));
+        assert!(
+            matches!(
+                resolve(&operations, &queries, "book"),
+                Some(Resolved::Query(s)) if std::ptr::eq(s, &operations[0])
+            ),
+            "whichever list is the queries wins"
+        );
+        assert!(matches!(
+            resolve(&queries, &operations, "addBook"),
+            Some(Resolved::Operation(s)) if std::ptr::eq(s, &operations[1])
+        ));
+        assert!(resolve(&queries, &operations, "nothing").is_none());
+    }
+
+    #[test]
+    fn no_built_in_domain_uses_one_name_for_a_query_and_an_operation() {
+        for ns in domain::NAMESPACES {
+            let module = domain::module(ns).unwrap();
+            let queries: std::collections::BTreeSet<String> = query_specs(module.as_ref())
+                .into_iter()
+                .map(|s| s.name)
+                .collect();
+            for op in module.operations() {
+                assert!(!queries.contains(&op.name), "{ns}: {}", op.name);
             }
         }
     }
 
-    fn keep_receipt(&mut self, receipt: ToolReceipt) {
-        if self.tool_receipts.contains_key(&receipt.request_id) {
-            return;
-        }
-        self.receipt_order.push_back(receipt.request_id.clone());
-        self.tool_receipts
-            .insert(receipt.request_id.clone(), receipt);
-        while self.receipt_order.len() > MAX_RECEIPTS {
-            if let Some(old) = self.receipt_order.pop_front() {
-                self.tool_receipts.remove(&old);
-            }
-        }
+    #[test]
+    fn the_call_digest_is_the_canonical_digest_of_input_and_tool() {
+        let input = json!({"z": 1, "a": {"y": [true, null], "b": "é"}});
+        let bytes = canonical_bounded(&input, MAX_TOOL_INPUT_BYTES).unwrap();
+        let expected = digest(
+            &crate::v05::encoding::canonical(&json!({"tool": "ns__t", "input": input})).unwrap(),
+        );
+        assert_eq!(call_digest("ns__t", &bytes).unwrap(), expected);
     }
 }
