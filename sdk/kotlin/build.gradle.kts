@@ -11,9 +11,10 @@ dependencies {
 kotlin { jvmToolchain(17) }
 // `src/jvm`: JVM-only pieces (the `java.net.http` socket). The Android library compiles `src/main` alone, so nothing
 // there may use an API Android lacks. `src/conformance`: the generated conformance bindings, test-only, never shipped.
+// `src/testShared`: test helpers that run on the JVM and on Android (the instrumented tests use them too).
 sourceSets {
     main { kotlin.srcDir("src/jvm/kotlin") }
-    test { kotlin.srcDir("src/conformance/kotlin") }
+    test { kotlin.srcDir("src/conformance/kotlin"); kotlin.srcDir("src/testShared/kotlin") }
 }
 // The native library and the relay home module follow CARGO_TARGET_DIR, as the scripts do.
 val cargoTarget = System.getenv("CARGO_TARGET_DIR")?.let { file(it) } ?: rootDir.resolve("../../target")
