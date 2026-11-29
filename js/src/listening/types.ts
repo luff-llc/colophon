@@ -168,10 +168,11 @@ export interface NowPlayingOptions {
   /** Default `automatic`. */
   handoffPolicy?: NowPlayingHandoffPolicy;
   /**
-   * The anchor the app kept from its last run (§S12: a device SHOULD keep its last anchor), as it is now: paused unless
-   * audio is in fact playing. A restarted holder retakes the cell with it.
+   * The anchor the app kept from its last run (§S12: a device SHOULD keep its last anchor): the canonical bytes
+   * `NowPlayingSession.keptAnchor()` gave, as it is now (paused unless audio is in fact playing). A restarted holder
+   * retakes the cell with it.
    */
-  restoredAnchor?: NowPlayingAnchor;
+  restoredAnchor?: Uint8Array;
   /** How far a playing anchor is projected at most (default 60,000 + the policy's `holderTimeoutMs`). */
   maximumProjectionMs?: number;
   /** How often the holder re-publishes its anchor while playing (default 30,000; kept within 1 … 59 s, §S12 requires 60 s). */
