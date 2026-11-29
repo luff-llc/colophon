@@ -136,11 +136,13 @@ class WebSocketDeadlineTest {
                 val t0 = System.nanoTime()
                 socket.close(1000)
                 assertTrue((System.nanoTime() - t0) / 1_000_000 < 500, "close returns at once")
-                if (i > 0) assertTrue(reports.awaitEnd(5_000) || reports.snapshot().isEmpty(), "a later attempt ends at once")
+                // Nothing is reported after a close; a later attempt never reaches the resolver (counted below).
+                assertTrue(reports.snapshot().none { it == "open" }, "no attempt opened")
             }
             Thread.sleep(300)
             assertEquals(1, inside.get(), "only one call ever reached the stuck resolver")
-            val resolving = Thread.getAllStackTraces().keys.count { it.name == "colophon-websocket-resolve" && it.isAlive }
+            // Threads inside this test's resolver (an idle pool thread of another factory does not count).
+            val resolving = Thread.getAllStackTraces().count { (t, stack) -> t.isAlive && stack.any { it.className.contains("aResolverThatNeverReturns") } }
             val readers = Thread.getAllStackTraces().keys.count { it.name == "colophon-websocket" && it.isAlive }
             assertTrue(resolving <= 1, "$resolving resolver threads")
             assertTrue(readers == 0, "$readers reading threads are still waiting")
