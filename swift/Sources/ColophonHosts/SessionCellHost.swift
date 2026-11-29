@@ -82,6 +82,10 @@ public struct CellHostOptions: Sendable {
     public var fenceCheckMisses: Int = 3
     /// The most commands held at once; one more is refused with `commandQueueFull`.
     public var maxCommands: Int = 64
+    /// How long one call to the carrier (`attach`, `onPass`, `sendSession`, `detach`) may take. A send that has not
+    /// returned by then counts as unsent (`unsent`, reason `carrier`); an attach that has not, fails the open; a detach
+    /// that has not is abandoned. The host never waits on its carrier longer than this.
+    public var carrierTimeoutMs: Int64 = 5_000
     /// Host randomness (default `SecRandomCopyBytes`). The session key and the `fresh` seed are new on every start.
     public var random: @Sendable (Int) -> Data = { count in
         var bytes = Data(count: count)
@@ -141,6 +145,7 @@ public actor SessionCellHost: StreamCell {
     private let persistAttempts: Int
     private let persistTimeoutMs: Int64
     private let maxCommands: Int
+    private let carrierTimeoutMs: Int64
     private let random: @Sendable (Int) -> Data
     private let watchMs: Int64
     private let watchMisses: Int
@@ -224,6 +229,7 @@ public actor SessionCellHost: StreamCell {
         persistAttempts = max(1, options.persistAttempts)
         persistTimeoutMs = max(1, options.persistTimeoutMs)
         maxCommands = max(1, options.maxCommands)
+        carrierTimeoutMs = max(1, options.carrierTimeoutMs)
         random = options.random
         var beat: Int64 = 5_000
         if let object = try? JSONSerialization.jsonObject(with: Data(policy.utf8)) as? [String: Any], let b = object["beatMs"] as? NSNumber, b.int64Value > 0 { beat = b.int64Value }
@@ -269,8 +275,16 @@ public actor SessionCellHost: StreamCell {
         guard phase == .opening, !isOver else { throw CellHostError(.closed, "the cell host was closed while it opened") }
         phase = .open
         attached = true
-        try await carrier.attach(self)
-        passToken = await carrier.onPass { [weak self] in self?.accountChanged() }
+        let carrier = carrier
+        let attachedResult: Result<Void, CellCommandFailure>? = await bounded(nil) { [self] in
+            do { try await carrier.attach(self); return .success(()) } catch { return .failure(CellCommandFailure(error: error)) }
+        }
+        switch attachedResult {
+        case .success: break
+        case .failure(let failure): throw failure.error
+        case nil: throw CellHostError(.timeout, "the carrier did not attach the cell within \(carrierTimeoutMs) ms")
+        }
+        passToken = await bounded(nil) { [weak self] in await carrier.onPass { [weak self] in self?.accountChanged() } }
         armTick(try? endpoint?.nextDeadline())
         watch()
     }
@@ -328,8 +342,13 @@ public actor SessionCellHost: StreamCell {
     /// Ends this member's part: `leave` (a holder releases the role), then closes, which drops the endpoint and its key.
     /// A holder's release is persisted before its `bye` is sent (sessions §S5), so the host closes only once that write
     /// has completed and the `bye` has gone to the carrier; it returns when the host has ended.
+    ///
+    /// It is bounded: if the host has not ended within `persistTimeoutMs` + 2 × `carrierTimeoutMs` (the release's write,
+    /// the `bye` and the detach), it is closed as it is, and the `bye` may not have been sent.
     public func leave() async throws {
-        do { try await command("leave", json: Self.json(["command": "leave"])) } catch { close(); throw error }
+        let limit = clock.schedule(after: persistTimeoutMs + 2 * carrierTimeoutMs) { [weak self] in self?.close() }
+        defer { limit.cancel() }
+        do { try await command("leave", json: Self.json(["command": "leave"])) } catch { close(); await ended.wait(); throw error }
         jobs.yield(.closeWhenWritten)
         await ended.wait()
     }
@@ -448,7 +467,11 @@ public actor SessionCellHost: StreamCell {
         held.removeAll()
         for c in pending { settle(c, .failure(why)) }
         endpoint = nil
-        if attached { attached = false; await carrier.detach(self) }
+        if attached {
+            attached = false
+            let carrier = carrier
+            _ = await bounded(()) { [self] in await carrier.detach(self) }
+        }
         ended.resolve(())
     }
     private func fail(_ reason: FailReason, error: String? = nil) async {
@@ -506,7 +529,8 @@ public actor SessionCellHost: StreamCell {
             case .send:
                 let frame = String(decoding: effect.bytes, as: UTF8.self)
                 let kind = effect.frameKind ?? ""
-                let sent = await carrier.sendSession(frame)
+                let carrier = carrier
+                let sent = await bounded(false) { await carrier.sendSession(frame) }
                 emit(sent ? .sent(kind: kind, frame: frame) : .unsent(kind: kind, reason: "carrier", frame: frame))
             case .event:
                 emit(.session(event: effect.event ?? "unknown", json: effect.eventJson ?? "{}"))
@@ -681,6 +705,16 @@ public actor SessionCellHost: StreamCell {
         let timer = clock.schedule(after: ms) { shot.resolve(.fired) }
         waits[id] = (shot, timer)
         return (shot, { timer.cancel(); shot.resolve(.cancelled) })
+    }
+    /// `call`, or `fallback` once `carrierTimeoutMs` has passed without an answer (the call is then cancelled and its
+    /// late answer ignored). Its timer is not one that close cancels, so it bounds the carrier on every path.
+    private func bounded<T: Sendable>(_ fallback: T, _ call: @escaping @Sendable () async -> T) async -> T {
+        let shot = OneShot<T>()
+        let task = Task { shot.resolve(await call()) }
+        let timer = clock.schedule(after: carrierTimeoutMs) { shot.resolve(fallback) }
+        let value = await shot.wait()
+        timer.cancel(); task.cancel()
+        return value
     }
     private enum Either<A: Sendable, B: Sendable>: Sendable { case left(A), right(B) }
     /// Whichever of two one-shots resolves first.

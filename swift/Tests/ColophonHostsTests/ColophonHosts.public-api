@@ -212,6 +212,7 @@ swift.property CellHostError.localizedDescription: var localizedDescription: Str
 swift.property CellHostError.message: let message: String
 swift.property CellHostEvent.PersistPhase.hashValue: var hashValue: Int { get }
 swift.property CellHostOptions.carrier: var carrier: any CellCarrier
+swift.property CellHostOptions.carrierTimeoutMs: var carrierTimeoutMs: Int64
 swift.property CellHostOptions.cell: var cell: String
 swift.property CellHostOptions.clock: var clock: any HostClock
 swift.property CellHostOptions.delegationMs: var delegationMs: Int64
