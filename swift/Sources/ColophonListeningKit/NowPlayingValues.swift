@@ -41,6 +41,14 @@ public struct NowPlayingAnchor: Sendable, Hashable {
         episode = a.episode; show = a.show; positionMs = Int64(a.positionMs); ratePermille = Int64(a.ratePermille)
         playing = a.playing; at = Int64(a.at); self.encoded = encoded
     }
+    /// Anchors are equal when their six fields are; whether the bytes are known does not matter.
+    public static func == (a: NowPlayingAnchor, b: NowPlayingAnchor) -> Bool {
+        a.episode == b.episode && a.show == b.show && a.positionMs == b.positionMs && a.ratePermille == b.ratePermille
+            && a.playing == b.playing && a.at == b.at
+    }
+    public func hash(into h: inout Hasher) {
+        h.combine(episode); h.combine(show); h.combine(positionMs); h.combine(ratePermille); h.combine(playing); h.combine(at)
+    }
     init(episode: String, show: String, positionMs: Int64, ratePermille: Int64, playing: Bool, at: Int64, encoded: Data?) {
         self.episode = episode; self.show = show; self.positionMs = positionMs; self.ratePermille = ratePermille
         self.playing = playing; self.at = at; self.encoded = encoded

@@ -63,7 +63,7 @@ import ColophonSession
     }
     func player(_ w: World, _ device: Device, _ name: String, label: String, policy: NowPlayingHandoffPolicy = .automatic,
                 store: (any ClaimStore)? = nil, restored: NowPlayingAnchor? = nil, live: Bool = true, cellPolicy: String? = nil,
-                configure: (inout NowPlayingOptions) -> Void = { _ in }) async throws -> Player {
+                gate: SendGate? = nil, configure: (inout NowPlayingOptions) -> Void = { _ in }) async throws -> Player {
         let account = try device.account()
         let store = store ?? MemoryClaimStore()
         var options = NowPlayingOptions(label: label, handoffPolicy: policy, restoredAnchor: restored)
@@ -72,7 +72,7 @@ import ColophonSession
         let log = Log<CellHostEvent>()
         let carrier = w.carrier
         let session = await NowPlayingSession.open(member: account.member, clock: w.clock, streamLive: live, options: options) {
-            CellHostOptions(source: account, carrier: carrier.view(), namespace: "", cell: "", store: store)
+            CellHostOptions(source: account, carrier: gate.map { $0.wrap(carrier.view()) } ?? carrier.view(), namespace: "", cell: "", store: store)
         }
         _ = session.hostForTests?.on { log.append($0) }
         await settle()
@@ -467,6 +467,122 @@ import ColophonSession
         await close(b)
     }
 
+    // MARK: The adapter's own duties
+
+    /// Holds a cell's sends until the test lets each go.
+    final class SendGate: Sendable {
+        private let state = OSAllocatedUnfairLock<(closed: Bool, held: [CheckedContinuation<Void, Never>])>(initialState: (false, []))
+        func close() { state.withLock { $0.closed = true } }
+        var held: Int { state.withLock { $0.held.count } }
+        func releaseOne() { state.withLock { $0.held.isEmpty ? nil : $0.held.removeFirst() }?.resume() }
+        func open() {
+            let all = state.withLock { s -> [CheckedContinuation<Void, Never>] in s.closed = false; let h = s.held; s.held = []; return h }
+            for c in all { c.resume() }
+        }
+        func wait() async {
+            await withCheckedContinuation { c in
+                let pass = state.withLock { s -> Bool in if s.closed { s.held.append(c); return false }; return true }
+                if pass { c.resume() }
+            }
+        }
+        func wrap(_ inner: any CellCarrier) -> any CellCarrier { Gated(inner: inner, gate: self) }
+        private struct Gated: CellCarrier {
+            let inner: any CellCarrier
+            let gate: SendGate
+            func attach(_ cell: any StreamCell) async throws { try await inner.attach(cell) }
+            func detach(_ cell: any StreamCell) async { await inner.detach(cell) }
+            func sendSession(_ frame: String) async -> Bool { await gate.wait(); return await inner.sendSession(frame) }
+            func onPass(_ listener: @escaping @Sendable () -> Void) async -> ListenerToken? { await inner.onPass(listener) }
+        }
+    }
+
+    /// Effects are finished in order: a request answered `play` is answered only after its `publish` has completed.
+    @Test func aRequestIsAnsweredOnlyAfterItsPublishHasCompleted() async throws {
+        let w = try await world()
+        let gate = SendGate()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad", gate: gate)
+        try a.session.update(episode: "ep-1", show: "show-1", positionMs: 9_000, playing: false)
+        await settle()
+        gate.close()
+        let asking = request(a)
+        let answered = OSAllocatedUnfairLockBox(false)
+        Task { @MainActor in _ = await asking.value; answered.set(true) }
+        var msgsWhenAnswered: Int?
+        for _ in 0..<200 {
+            await settle()
+            if answered.get() { msgsWhenAnswered = a.sent("msg"); break }
+            gate.releaseOne()
+        }
+        gate.open()
+        let msgs = try #require(msgsWhenAnswered, "the request was answered")
+        #expect(msgs >= 1, "the start's publish completed before the answer")
+        guard case .play(let start?) = await asking.value else { Issue.record("A did not get the free cell"); return }
+        #expect(start.positionMs == 9_000)
+        await close(a)
+    }
+
+    /// After `close()`, nothing reaches the core: an `update` made from the pause handler is dropped, nothing is sent,
+    /// and every caller is answered.
+    @Test func inputQueuedAfterCloseNeverReachesTheCore() async throws {
+        let w = try await world()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad")
+        try await play(a, from: 1_000)
+        let session = a.session
+        session.onEvent = { event in
+            if case .pause = event {
+                session.close()
+                try? session.update(episode: "ep-2", show: "show-1", positionMs: 2_000, playing: true)
+            }
+        }
+        session.close()
+        let sentAtClose = a.log.all.filter { if case .sent = $0 { true } else { false } }.count
+        try? session.update(episode: "ep-3", show: "show-1", positionMs: 3_000, playing: true)
+        let late = await session.requestPlayback()
+        guard case .playLocally(.closed, _) = late else { Issue.record("a request after close: \(late)"); return }
+        await settle()
+        await w.clock.advance(5_000)
+        #expect(a.log.all.filter { if case .sent = $0 { true } else { false } }.count == sentAtClose)
+        #expect(session.state.localAnchor?.episode == "ep-1" && !session.state.isHolder)
+    }
+
+    /// A provider that never returns is let go at the core's deadline; the pass goes on from the last update.
+    @Test func aProviderThatNeverReturnsIsLetGoAtTheDeadline() async throws {
+        let w = try await world()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
+        try await play(a, from: 5_000)
+        await eventually { b.session.state.holder?.id == a.id }
+        let reads = OSAllocatedUnfairLockBox(0)
+        a.session.positionProvider = {
+            reads.set(reads.get() + 1)
+            await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
+            return nil
+        }
+        let asking = request(b)
+        await eventually("A reads its player") { reads.get() == 1 }
+        await w.clock.advance(100)
+        guard case .play(let start?) = await asking.value else { Issue.record("B did not get the pass"); return }
+        #expect(start.positionMs == 5_000 && a.session.state.lastStop == .lastUpdate(.timedOut))
+        await close(a, b)
+    }
+
+    /// A provider that calls back into the session: the call waits its turn (no core input crosses the read) and the
+    /// pass uses the reading.
+    @Test func aReentrantProviderWaitsItsTurn() async throws {
+        let w = try await world()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
+        try await play(a, from: 5_000)
+        await eventually { b.session.state.holder?.id == a.id }
+        let session = a.session
+        a.session.positionProvider = {
+            try? session.update(episode: "ep-1", show: "show-1", positionMs: 7_000, playing: false)
+            return NowPlayingPlayback(episode: "ep-1", show: "show-1", positionMs: 6_000, playing: false)
+        }
+        guard case .play(let start?) = await request(b).value else { Issue.record("B did not get the pass"); return }
+        #expect(start.positionMs == 6_000 && a.session.state.lastStop == .player)
+        #expect(a.pauses.count == 1)
+        await close(a, b)
+    }
+
     @Test func thePauseIsReportedOncePerLossOfTheRole() async throws {
         let w = try await world()
         let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
@@ -563,7 +679,8 @@ import ColophonSession
         #expect(b.session.state.writesPassiveProgress)
         // A keeps playing locally and keeps the role; nothing tells it to pause.
         try a.session.update(episode: "ep-2", show: "show-1", positionMs: 9_000, playing: true)
-        #expect(a.holds && a.pauses.isEmpty && a.session.state.localAnchor?.episode == "ep-2")
+        await eventually { a.session.state.localAnchor?.episode == "ep-2" }
+        #expect(a.holds && a.pauses.isEmpty)
         a.session.streamChanged(live: true); b.session.streamChanged(live: true)
         await eventually { a.session.state.availability == .available && b.session.state.availability == .available }
         await close(a, b)

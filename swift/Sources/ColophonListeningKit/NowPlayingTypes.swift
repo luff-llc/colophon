@@ -102,6 +102,10 @@ public enum NowPlayingUnavailable: Sendable, Hashable {
     case closed
     /// The holder did not answer within `requestTimeoutMs`.
     case noAnswer
+    /// More requests than the core keeps waiting (16) were made at once.
+    case tooManyRequests
+    /// The core ran out of a bounded resource (identifiers or terms) and refuses further handoff in this run.
+    case exhausted
 }
 
 public enum NowPlayingAvailability: Sendable, Hashable {

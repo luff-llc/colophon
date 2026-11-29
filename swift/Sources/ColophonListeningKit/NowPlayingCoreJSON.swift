@@ -32,6 +32,8 @@ enum NowPlayingCoreJSON {
         case "cellFailed": return .cellFailed(o["reason"] as? String ?? "")
         case "closed": return .closed
         case "noAnswer": return .noAnswer
+        case "tooManyRequests": return .tooManyRequests
+        case "exhausted": return .exhausted
         default: return .couldNotJoin("unknown reason \(o["kind"] as? String ?? "")")
         }
     }

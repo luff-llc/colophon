@@ -36,8 +36,8 @@ import ColophonSession
         configure(&oa)
         var ob = CellHostOptions(source: try second.account(), carrier: carrier.view(), namespace: listening, cell: nowPlaying, store: stores.b)
         ob.clock = clock
-        let a = try await SessionCellHost.open(oa) { if case .stepped = $0 { return }; logs.a.append($0) }
-        let b = try await SessionCellHost.open(ob) { if case .stepped = $0 { return }; logs.b.append($0) }
+        let a = try await SessionCellHost.open(oa) { logs.a.append($0) }
+        let b = try await SessionCellHost.open(ob) { logs.b.append($0) }
         await settle()
         return Pair(clock: clock, carrier: carrier, stores: stores, logs: logs, a: a, b: b, first: first, second: second)
     }

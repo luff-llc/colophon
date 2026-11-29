@@ -24,6 +24,7 @@ public enum KeptInput: String, Sendable { case frame, tick, link }
 public enum CellHostEvent: Sendable {
     /// The endpoint ran one step (an input or a command): what this member sees of the cell after it. Reported before
     /// the step's own effects (its sends, events and persists), so a listener has the view a step's events belong to.
+    /// Only when `CellHostOptions.reportsSteps` is set.
     case stepped(CellState)
     /// An `Event` effect: the event's tag and the core's event JSON.
     case session(event: String, json: String)
@@ -89,6 +90,9 @@ public struct CellHostOptions: Sendable {
     /// returned by then counts as unsent (`unsent`, reason `carrier`); an attach that has not, fails the open; a detach
     /// that has not is abandoned. The host never waits on its carrier longer than this.
     public var carrierTimeoutMs: Int64 = 5_000
+    /// Report every endpoint step's view (`CellHostEvent.stepped`), for an adapter that drives a machine of its own from
+    /// them (the `now-playing` cell's). Off by default.
+    public var reportsSteps = false
     /// Host randomness (default `SecRandomCopyBytes`). The session key and the `fresh` seed are new on every start.
     public var random: @Sendable (Int) -> Data = { count in
         var bytes = Data(count: count)
@@ -149,6 +153,7 @@ public actor SessionCellHost: StreamCell {
     private let persistTimeoutMs: Int64
     private let maxCommands: Int
     private let carrierTimeoutMs: Int64
+    private let reportsSteps: Bool
     private let random: @Sendable (Int) -> Data
     private let watchMs: Int64
     private let watchMisses: Int
@@ -233,6 +238,7 @@ public actor SessionCellHost: StreamCell {
         persistTimeoutMs = max(1, options.persistTimeoutMs)
         maxCommands = max(1, options.maxCommands)
         carrierTimeoutMs = max(1, options.carrierTimeoutMs)
+        reportsSteps = options.reportsSteps
         random = options.random
         var beat: Int64 = 5_000
         if let object = try? JSONSerialization.jsonObject(with: Data(policy.utf8)) as? [String: Any], let b = object["beatMs"] as? NSNumber, b.int64Value > 0 { beat = b.int64Value }
@@ -527,7 +533,7 @@ public actor SessionCellHost: StreamCell {
 
     /// Carries out a step's effects in order, reports its drops and discards, and arms the timer from it.
     private func handle(_ step: SessionStep) async {
-        if let e = endpoint, let view = CellState(endpoint: e) { emit(.stepped(view)) }
+        if reportsSteps, let e = endpoint, let view = CellState(endpoint: e) { emit(.stepped(view)) }
         for effect in step.effects {
             switch effect.kind {
             case .send:
