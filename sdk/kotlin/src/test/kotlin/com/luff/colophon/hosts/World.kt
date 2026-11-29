@@ -22,12 +22,22 @@ fun nowMs(): Long = SystemHostClock.monoMs()
 /** Fractional milliseconds on a monotonic clock, for event times and measurements. */
 fun t(): Double = System.nanoTime() / 1e6
 
+/** The WebSocket client the journeys run over: the JDK's, or the SDK's own (the one Android uses). */
+enum class Transport {
+    JDK, COLOPHON;
+    fun factory(): SocketFactory = when (this) {
+        JDK -> JdkWebSocketFactory()
+        // Plain `ws` to the relay on loopback, through the tests-only mode; everything else is the release client.
+        COLOPHON -> ColophonWebSocketFactory.allowingLoopbackForTests()
+    }
+}
+
 /** A device's network: when down, sockets fail and requests are offline. */
-class Network(private val relay: RelayHome) {
+class Network(private val relay: RelayHome, transport: Transport = Transport.JDK) {
     @Volatile var up = true
     private val open = Collections.synchronizedSet(LinkedHashSet<() -> Unit>())
-    private val jdk = JdkWebSocketFactory()
-    /** Sockets reaching the relay on loopback for the account's `https` name, over the JVM's real WebSocket. */
+    private val jdk = transport.factory()
+    /** Sockets reaching the relay on loopback for the account's `https` name, over a real WebSocket client. */
     fun sockets() = SocketFactory { url, handlers ->
         val local = url.replaceFirst("wss://", "ws://").replace(relay.base.removePrefix("https://"), "127.0.0.1:${relay.port}/v1/libraries/home")
         if (!up) {
@@ -55,10 +65,10 @@ class Network(private val relay: RelayHome) {
 }
 
 /** One member: its session, network, stream host and (once joined) its cell. */
-class Member(val name: String, val device: Device, val relay: RelayHome) {
+class Member(val name: String, val device: Device, val relay: RelayHome, transport: Transport = Transport.JDK) {
     lateinit var stream: HomeStreamHost
     lateinit var cell: CellSession
-    val network = Network(relay)
+    val network = Network(relay, transport)
     val store = TestStore()
     val log: MutableList<Pair<Double, CellHostEvent>> = Collections.synchronizedList(ArrayList())
     val events: MutableList<Pair<Double, CellEvent>> = Collections.synchronizedList(ArrayList())
@@ -109,7 +119,7 @@ class Member(val name: String, val device: Device, val relay: RelayHome) {
  * its own `ColophonSession`, a [HomeStreamHost] over a real WebSocket and a `now-playing` cell. B holds the same owner
  * key as A (one person's two devices), so B can revoke A; the history is public, so a revoked A can still read it.
  *
- * Real: the relay and its home module, the JDK WebSocket over loopback, both sessions and engines, their passes, ticket
+ * Real: the relay and its home module, a WebSocket client over loopback (the JDK's or the SDK's own, [Transport]), both sessions and engines, their passes, ticket
  * calls, delegations and authority changes. Not real: [Network] (it rewrites the account's `https` name to loopback
  * and can cut a member off), in-memory record media, [TestStore] (an in-memory claim store whose writes can be
  * delayed) and the relay's test clock.
@@ -133,7 +143,7 @@ class World private constructor(val relay: RelayHome, val a: Member, val b: Memb
             error("the device did not learn its approval through the home: ${device.describe()}")
         }
 
-        fun make(): World = runBlocking {
+        fun make(transport: Transport = Transport.JDK): World = runBlocking {
             val relay = RelayHome("https://home-0.test/v1/accounts/kt06-${UUID.randomUUID().toString().take(8)}", port = 0)
             // The relay runs on a test clock set by each request; keep it moving so its rate buckets refill and timers run.
             val ticking = Thread { try { while (true) { relay.touch(); Thread.sleep(20) } } catch (_: InterruptedException) {} }.apply { isDaemon = true; start() }
@@ -152,7 +162,7 @@ class World private constructor(val relay: RelayHome, val a: Member, val b: Memb
                 check(settle(first)) { first.describe() }
                 untilApproved(second)
                 check(settle(second)) { second.describe() }
-                World(relay, Member("A", first, relay), Member("B", second, relay), ticking)
+                World(relay, Member("A", first, relay, transport), Member("B", second, relay, transport), ticking)
             } catch (e: Throwable) {
                 ticking.interrupt()
                 throw AssertionError("the world could not be made: ${e.message}\nrelay stderr:\n${relay.errors()}", e).also { relay.stop() }

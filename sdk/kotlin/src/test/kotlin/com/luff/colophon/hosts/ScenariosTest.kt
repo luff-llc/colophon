@@ -3,6 +3,8 @@ package com.luff.colophon.hosts
 import com.luff.colophon.StreamStatusKind
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.Parameterized
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -16,12 +18,17 @@ import kotlin.test.assertTrue
  * real and what is not is in [World]. A fast policy (beat 400 ms, holder timeout 1.5 s, ask timeout 300 ms) keeps the
  * waits short; the rules are the defaults'.
  */
-class ScenariosTest {
+@RunWith(Parameterized::class)
+class ScenariosTest(private val transport: Transport) {
+    companion object {
+        /** Each journey runs over the JDK's WebSocket client and over the SDK's own. */
+        @JvmStatic @Parameterized.Parameters(name = "{0}") fun transports() = Transport.values().toList()
+    }
     private val holderFrames = setOf("state", "beat", "msg", "refuse", "pass", "decline")
     private fun holderFramesSent(m: Member, from: Double, to: Double = Double.MAX_VALUE) = m.sentKinds(from, to).filter { it in holderFrames }
     private fun <T> wait(d: kotlinx.coroutines.Deferred<T>): T = runBlocking { d.await() }
 
-    @Test(timeout = 240_000) fun restartLapseSlowStoreAndRevocationOverARealHome() = World.make().use { w ->
+    @Test(timeout = 240_000) fun restartLapseSlowStoreAndRevocationOverARealHome() = World.make(transport).use { w ->
         val a = w.a; val b = w.b
         val policy = World.fastPolicy()
         val ask = 300
@@ -45,6 +52,8 @@ class ScenariosTest {
         val stored = a.store.value
         assertEquals(a.id, (com.luff.colophon.session.Json.obj(stored!!)!!["claim"] as Map<*, *>)["holder"])
         a.cell.close()
+        // `close` is a job on the cell's queue: a job already queued (a beat) may still send before it runs.
+        a.whenTrue("A's first cell closed") { a.cell.host.phase == SessionCellHost.Phase.CLOSED }
         val restarted = t()
         a.join(policy)
         assertTrue(a.cell.state.gated, "a restarted holder is gated")

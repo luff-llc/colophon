@@ -6,6 +6,10 @@ plugins {
 group = "org.luff.colophon"
 version = "0.6.0-dev"
 
+// The ABIs packaged (`-Pcolophon.abis=arm64-v8a` builds only what an arm64 emulator or device needs).
+val abis: List<String> = (findProperty("colophon.abis") as String?)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+    ?: listOf("arm64-v8a", "x86_64")
+
 android {
     namespace = "org.luff.colophon"
     compileSdk = 35
@@ -14,7 +18,7 @@ android {
         consumerProguardFiles("consumer-rules.pro")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += abis
         }
     }
     compileOptions {
@@ -34,6 +38,10 @@ android {
             // Outside layout.buildDirectory so `clean` cannot drop the cargo-ndk libraries.
             jniLibs.srcDir(layout.projectDirectory.dir("native/jni"))
         }
+        // The surface rules (shared with the JVM module's ApiSurfaceTest), checked over this library's classes.
+        getByName("test") { kotlin.srcDir("../kotlin/src/surface/kotlin") }
+        // Test helpers shared with the JVM tests: a scripted WebSocket server, a TLS server, test certificates.
+        getByName("androidTest") { kotlin.srcDir("../kotlin/src/testShared/kotlin") }
     }
     packaging {
         resources {
@@ -54,6 +62,7 @@ android {
             it.systemProperty("colophon.buildGradle", rootDir.resolve("build.gradle.kts").absolutePath)
             it.systemProperty("colophon.buildScript", rootDir.resolve("../../scripts/build-android.sh").canonicalPath)
             it.systemProperty("colophon.relayScript", rootDir.resolve("../../relay/server.js").canonicalPath)
+            it.systemProperty("colophon.repo", rootDir.resolve("../..").canonicalPath)
         }
     }
     publishing {
@@ -82,7 +91,7 @@ dependencies {
 val checkNativeLibs = tasks.register("checkNativeLibs") {
     val nativeDir = layout.projectDirectory.dir("native/jni").asFile
     doLast {
-        for (abi in listOf("arm64-v8a", "x86_64")) {
+        for (abi in abis) {
             val so = nativeDir.resolve("$abi/libcolophon_ffi.so")
             if (!so.isFile) {
                 throw GradleException("Missing JNI library ${so.absolutePath}")
@@ -96,12 +105,6 @@ tasks.configureEach {
         dependsOn(checkNativeLibs)
     }
 }
-
-// The 0.6 hosts (`com.luff.colophon.hosts`) are JVM-only in this release: they have not been built or run on Android,
-// so neither the library nor its sources jar carries them. Android support arrives with its durable claim store,
-// transport and clock, built and run on devices; that change removes these exclusions.
-tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach { exclude("com/luff/colophon/hosts/**") }
-tasks.withType<Jar>().configureEach { exclude("com/luff/colophon/hosts/**") }
 
 tasks.withType<Test>().configureEach {
     testLogging { events("passed", "skipped", "failed"); showStandardStreams = false }
