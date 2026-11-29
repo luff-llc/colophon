@@ -8,7 +8,7 @@ import ColophonSession
 /// The `now-playing` cell end to end through the listening kit's public API: two members of one account, each with its
 /// own `HomeStreamHost` over a real `URLSessionWebSocketTask` to a real home (relay/server.js on Bun with the Rust home
 /// module built from this tree), its own SQLite claim store, and the system clock.
-@MainActor @Suite(.serialized) struct NowPlayingEndToEndTests {
+@MainActor @Suite(.serialized, .timeLimit(.minutes(2))) struct NowPlayingEndToEndTests {
     /// A plays at 1.25×; B's user presses Play: B asks, A pauses and passes, B starts from A's exact stopped position.
     @Test func bRequestsPlaybackWhileAPlaysAndStartsFromAsExactStoppedPositionWhileAPauses() async throws {
         let (relay, a, b) = try await world()

@@ -7,7 +7,7 @@ import ColophonSession
 /// A cell host never waits on its carrier longer than `carrierTimeoutMs`: a send that does not return counts as unsent,
 /// an attach that does not return fails the open, a detach that does not return is abandoned, and `leave()` always ends
 /// the host within its bound.
-@MainActor @Suite(.serialized) struct CarrierTimeoutTests {
+@MainActor @Suite(.serialized, .timeLimit(.minutes(1))) struct CarrierTimeoutTests {
     /// The loop carrier, with calls that can be made never to return.
     final class Hanging: CellCarrier {
         struct Hangs { var attach = false, send = false, detach = false }

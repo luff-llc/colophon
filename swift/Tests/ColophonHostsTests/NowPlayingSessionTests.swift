@@ -8,7 +8,7 @@ import ColophonSession
 /// `NowPlayingSession` over real endpoints of two members of a local account, an in-memory carrier and a manual clock
 /// (the fast policy, so lapses and gates are short): every transition the kit adds to the cell, and that the app is
 /// told to pause exactly once per loss of the role.
-@MainActor @Suite(.serialized) struct NowPlayingSessionTests {
+@MainActor @Suite(.serialized, .timeLimit(.minutes(2))) struct NowPlayingSessionTests {
     /// One device: its session, the events it heard (with whether a `pass` had left the device when each arrived), and
     /// its store.
     @MainActor final class Player {
