@@ -34,8 +34,7 @@ One implementation, in Rust, used by every domain and every agent harness.
 | --- | --- | --- |
 | `call(tool, input)` | `colophon-core` | Sans-IO dispatcher from a tool name to a query, a write or a proposal. |
 | Tool effects | `colophon-core` | Each tool spec says whether calling it reads, writes or proposes for this member. |
-| Agent host | new crate `colophon-agent` | The thin adapter: key file, replica on disk, HTTP to the home, polling now and the 0.6 stream later. |
-| `colophon` | new crate `colophon-cli` (`[[bin]]`) | The command-line program. `colophon mcp` serves the same tools over stdio. |
+| `colophon` | new crate `crates/colophon-cli` (`[[bin]]`) | The command-line program and its small IO host: key file, replica on disk, HTTP to the home, polling now and the 0.6 stream later. It links the core directly, not the FFI. `colophon mcp` serves the same tools over stdio. |
 | Agent surface check | conformance | Vectors that pin the tool list and call outcomes per grant, so every binding agrees. |
 
 No domain gets its own agent CLI. A domain contributes operation and query specs, as it does now,
@@ -79,6 +78,10 @@ pub enum CallResult {
 - `request` makes a call repeatable: the operation ID is derived from the member, the tool and
   the request ID, and a retry with the same ID and input returns the first outcome. The same ID
   with different input is refused. A harness that crashes mid-call can safely run it again.
+- Request IDs and the receipt a retry returns are one mechanism for every domain. Domains do not
+  add their own command ID fields. Making the receipt part of the signed record, rather than the
+  member's local state, is a contract change: it needs a spec revision and a security review
+  before it is relied on across devices.
 - A write under `propose` access becomes a proposal record (§11.6). It is never folded until a
   device or app accepts it, and it is attributed to the agent with `acceptedBy` when it is.
 
@@ -105,19 +108,33 @@ Two rules for domain authors follow from attribution being signed:
    person's note or decision.
 2. **A payload never claims an author.** Who wrote a record is the signer. Kinds do not carry
    `actor`, `author` or `confirmedByUser` fields that a caller fills in.
+3. **Asking is the person's; answering is the agent's.** Work an agent does on request (answer a
+   question about an item, summarise it, enrich it, recommend something) is modelled as a pair: a
+   request kind that is `Withheld` from agents, and a response kind that is `Allowed`, linked to
+   the request and superseded by appending, never by overwriting. Each such domain offers an
+   "unanswered requests" query so a restarted harness catches up without replaying history. A
+   dispatcher can turn pending requests into work for whichever agent holds the grant.
+4. **An agent's source never displaces the person's.** Where a domain keeps several versions of
+   something (a captured page, an extraction), an agent may add a version attributed to itself;
+   choosing it over one a person's device captured is `ProposeOnly`.
 
 ## 4. The agent host
 
-`colophon-agent` does only what a platform must, in the same shape as the other 0.6 hosts:
+The host inside `colophon-cli` does only what a platform must, in the same shape as the other 0.6
+hosts:
 
-- **Key.** A software signing and agreement key, generated on `join`, stored at
-  `~/.colophon/<account>/agent.key` with mode 0600, or in the OS keychain where one exists. The
+- **Members.** One machine user may run several agents against one account. Each is its own
+  member with its own key, replica and lock under `~/.colophon/<account>/<member>/`, chosen with
+  `--as <label>` or `COLOPHON_MEMBER`. One process writes per member key.
+- **Key.** A software signing and agreement key, generated on `join`, stored in the member's
+  directory with mode 0600, or in the OS keychain where one exists. The
   request states `custody: software`. The key never leaves the machine and is never printed.
-- **Replica.** The agent's verified copy of the namespaces it may read, under
-  `~/.colophon/<account>/`, opened by one process at a time with a lock file. Checkpoints (0.6 W1)
+- **Replica.** The agent's verified copy of the namespaces it may read, in the member's directory, opened by one process at a time with a lock file. Checkpoints (0.6 W1)
   make a cold start one verified checkpoint plus the recent suffix.
 - **Transport.** HTTPS to the account's home using signed calls (§12). Polling on 0.5; the 0.6
-  reliable stream when the home offers it. TLS is the platform's.
+  reliable stream when the home offers it, through the core's stream codec rather than a second
+  client. TLS is the platform's.
+- **Blobs.** The host uploads and fetches blobs; the core sees only blob references.
 - **No app secrets.** The host holds nothing but its own key and what its grant lets it read.
 
 ## 5. The `colophon` command
@@ -125,12 +142,13 @@ Two rules for domain authors follow from attribution being signed:
 ```
 colophon join <home-url-or-invite> --label "Assistant on the home server" \
               --ask reading.books:write --ask reading.saved:propose [--kinds …]
-colophon status                 # account, member, terms, expiry, writes left, sync state
+colophon status                 # members on this machine; for each: terms, expiry, writes left, sync
 colophon tools [--json]         # the tool list for this member, with effects
-colophon call <tool> [--input '{…}' | --input -] [--request-id <id>]
+colophon call <tool> [--input '{…}' | --input -] [--request-id <id>] [--blob <field>=@<file>]
 colophon query <tool> [args]    # sugar for read tools; pages with --cursor/--limit
 colophon sync                   # catch up once and exit
-colophon watch [<namespace>…]   # one JSON line per change, until interrupted
+colophon watch [<namespace>…] [--kinds <kind>,…]   # one JSON line per change, until interrupted
+colophon blob get <ref> [-o <file>]   # read a blob the grant covers
 colophon proposals [--mine]     # proposals and how each was resolved
 colophon log [--mine]           # what this member wrote
 colophon leave                  # drop the key and replica; ask a device to revoke
@@ -148,8 +166,20 @@ colophon mcp                    # serve the same tools over stdio (tools/list, t
 - **`watch`** is how an agent keeps another system in step: each line names the namespace, the
   operation, its author kind and the changed object IDs. A consumer keeps its own cursor; `watch
   --since <cursor>` resumes.
+- **Blobs.** `--blob field=@file` uploads the file and puts its reference in the named input
+  field before the call is validated; a file over the domain's limit is a refusal, not a partial
+  write. `blob get` is the read side, so an agent can read the document it is asked about.
 - **`mcp`** exposes exactly `tools` and `call`. Tool names, schemas and outcomes are the same
   bytes as the CLI's.
+
+### 5.1 Agents that cannot run a program
+
+A chat app or a hosted assistant cannot hold a key file or run `colophon`. It reaches the same
+tools through a hosted MCP endpoint (the relay), where the person signs in and one of their devices
+stays the signer: the relay forwards `tools` and `call` to the device or to a member the person
+has enrolled for that purpose, and never holds a key for the account. Tool names, schemas, effects
+and outcomes are identical to the CLI's because both sit on the core dispatcher. The relay's own
+protocol is outside this document.
 
 ## 6. Terms an agent is given
 
@@ -209,10 +239,25 @@ domain document, not here:
 
 ### 8.2 `reading.saved`
 
-To be supplied by the domain's owners in the same shape. The requirements gathered so far: an
-agent can capture a URL and push already-extracted content; summaries and enrichments are
-agent-authored records separate from the article; an agent can set state and add anchored notes;
-deleting an item and asking a question on the person's behalf stay with the person.
+Provisional, from the domain's owners; names follow the proposed kinds in
+[reading.saved](domains/reading.saved.md) and map onto what the core exposes.
+
+| Tool | Agent policy | Notes |
+| --- | --- | --- |
+| Items, sources, source text, annotations, feeds, views, pending requests, answers | read | Source text uses the blob read path. |
+| `capture` | Allowed | Fetching stays with a device unless the agent also retains a source. |
+| `retainSource`, `retainSourceMetadata`, `retainImages` | Allowed | The agent's own source version (rule 4). |
+| `selectSource`, `attachOriginal` | ProposeOnly | Changes what the person reads. |
+| `setState` | Allowed | Archive is allowed; delete is not. |
+| `editMetadata` | Allowed | Except `summary`: summaries are responses (rule 3). |
+| `position` | Withheld | Reading position is the person's. |
+| `reviseAnnotation` (create; any change to the agent's own threads), `tagAnnotations` | Allowed | Shown as written by AI, apart from the person's. |
+| `reviseAnnotation` on the person's threads | ProposeOnly | |
+| `followFeed`, `organizeFeed`, `reviseView`, `reviseConnection` | ProposeOnly | |
+| `refreshFeed` | Allowed | |
+| `unfollowFeed`, `changeReview`, `keepAnswer`, `setAnswerVisibility`, `setMagazineSubscription`, deletion and restore kinds, capture checkpoints | Withheld | |
+
+The domain also needs request and response kinds (rule 3), specified in its own document.
 
 ## 9. Order of work
 
@@ -226,7 +271,12 @@ deleting an item and asking a question on the person's behalf stay with the pers
 6. **Domain gaps** (§8) in their own documents and releases.
 
 Steps 1–3 need nothing from 0.6 on the wire and can be built and tested on `main` now. They ship
-in the 0.6 release rather than as a 0.5 patch.
+in the 0.6 release rather than as a 0.5 patch. New kinds go through spec changes with conformance
+vectors, each in its domain's document.
+
+Moving an existing library in from another system is not agent work. Agents never hold `import`;
+a migration is run by an app or device, or as an import the person approves, so that a person's
+earlier records are not signed as an agent's.
 
 ## 10. Open questions
 
@@ -235,3 +285,5 @@ in the 0.6 release rather than as a 0.5 patch.
 3. Does a home-side agent (one that runs where the home runs) remain an `agent` member with a
    software key, or does it wait for the `server` kind's custody modes?
 4. How are proposals surfaced to the person when no app for that namespace is installed?
+   Suggested: any app holding the namespace, or the home's web surface, can resolve them, and an
+   unresolved proposal expires visibly rather than waiting forever.
