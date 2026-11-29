@@ -1,10 +1,10 @@
-// The now-playing kit in a real page: NowPlayingSession with its claim in IndexedDB (privateClaimStore over
-// IndexedDBPrivateStore), two members over an in-page carrier with the system clock. A hands playback to B at the exact
-// position; then a second instance of A's app over the same IndexedDB database (as a second tab would open it: its
-// own connection, the same origin's database) supersedes the first, which is told to pause; and the page life cycle
-// hook closes the session on an unloading pagehide.
+// The now-playing kit in a real page, with its claim in IndexedDB (privateClaimStore over IndexedDBPrivateStore) and the
+// system clock. Two real tabs of the same app (the harness opens the second): the tab opened second owns the claim
+// store and the first is told to pause once. Then two members over an in-page carrier: A hands playback to B at the
+// exact position; a second instance on B's database supersedes B; and the page life cycle hook closes the session on an
+// unloading pagehide.
 import { accountOf, privateClaimStore, type CellCarrier, type StreamCell } from '../../src/hosts/index.js';
-import { glue, IndexedDBPrivateStore } from '../../src/session/index.js';
+import { ColophonSession, glue, IndexedDBMedium, IndexedDBPrivateStore, init, WebCryptoDeviceSecrets, WebCryptoKeyProvider, WebCryptoKeyStore } from '../../src/session/index.js';
 import { attachNowPlayingLifecycle, NowPlayingSession, type NowPlayingEvent } from '../../src/listening/index.js';
 import { approveByScan, assert, Device, equal, sleep } from '../support.ts';
 
@@ -26,7 +26,100 @@ async function until(what: string, condition: () => boolean, ms = 10_000): Promi
   while (!condition()) { if (performance.now() > end) throw new Error(`${what} did not happen within ${ms} ms`); await sleep(10); }
 }
 
-export async function nowPlayingCases(run: (name: string, body: () => Promise<void>) => Promise<void>): Promise<void> {
+/** The `role` of the page when it is opened as the now-playing case's second tab. */
+export const NOW_PLAYING_TAB = 'now-playing-tab';
+type Control = <T>(path: string, body?: unknown) => Promise<T>;
+
+/** A carrier that links up and carries nothing: the tabs' contest is decided by the claim store alone. */
+const quietCarrier = (): CellCarrier => ({ attach: cell => { queueMicrotask(() => cell.linkUp()); }, detach: () => {}, sendSession: () => false });
+
+/** A browser device whose every store is in this origin's IndexedDB (and CryptoKeys), so another tab can open it too. */
+async function browserDevice(tag: string): Promise<{ session: ColophonSession; close(): Promise<void> }> {
+  const medium = await IndexedDBMedium.open(`colophon-np-lib-${tag}`);
+  const privateStore = new IndexedDBPrivateStore(`colophon-np-private-${tag}`);
+  const keyStore = new WebCryptoKeyStore(`colophon-np-keys-${tag}`);
+  const secrets = new WebCryptoDeviceSecrets(`colophon-np-device-${tag}`);
+  const session = new ColophonSession({ memberLabel: 'Browser', namespaces: ['listening.podcasts'], medium, privateStore,
+    keys: await WebCryptoKeyProvider.openOrCreate('member', keyStore), ownerController: await WebCryptoKeyProvider.openOrCreate('owner', keyStore),
+    homes: [], createWithoutHome: true, deviceSecrets: secrets });
+  return { session, close: async () => { session.shutdown(); medium.close(); await privateStore.close(); await keyStore.close(); await secrets.close(); } };
+}
+const openInTab = async (session: ColophonSession, tag: string, label: string): Promise<NowPlayingSession> => {
+  const account = accountOf(session);
+  return NowPlayingSession.openWith({
+    member: account.member, options: { label, cellPolicy: fast() },
+    make: () => ({ account, carrier: quietCarrier(), namespace: '', cell: '', store: privateClaimStore(new IndexedDBPrivateStore(`colophon-np-claims-${tag}`), NowPlayingSession.storeName) }),
+  });
+};
+
+/**
+ * The second tab: it restores the same account from the same databases, opens the cell over the same claim store,
+ * reports to the first tab over a BroadcastChannel (only to report; the store decides), and closes when told.
+ */
+export async function nowPlayingSecondTab(search: string): Promise<void> {
+  const tag = new URLSearchParams(search).get('tag') ?? '';
+  const channel = new BroadcastChannel(`colophon-np-${tag}`);
+  const say = (message: Record<string, unknown>): void => channel.postMessage({ ...message, visibility: document.visibilityState });
+  try {
+    await init('/colophon_wasm_bg.wasm');
+    const device = await browserDevice(tag);
+    await device.session.restore();
+    device.session.stopSync();
+    const session = await openInTab(device.session, tag, 'Tab two');
+    await until('the second tab\'s cell is available', () => session.state.availability.kind === 'available', 15_000);
+    say({ available: true, member: session.member, isHolder: session.state.isHolder, gated: session.state.gated });
+    channel.onmessage = event => {
+      if ((event.data as { close?: boolean }).close) { session.close(); void device.close().then(() => say({ closed: true })); }
+    };
+  } catch (error) {
+    say({ error: error instanceof Error ? `${error.message}\n${error.stack ?? ''}` : String(error) });
+  }
+}
+
+export async function nowPlayingCases(run: (name: string, body: () => Promise<void>) => Promise<void>, control: Control): Promise<void> {
+  await run('now-playing in two real tabs: the tab opened second owns the IndexedDB claim store, and the first is told to pause once', async () => {
+    const tag = crypto.randomUUID().slice(0, 8);
+    const device = await browserDevice(tag);
+    const channel = new BroadcastChannel(`colophon-np-${tag}`);
+    const heard: Record<string, unknown>[] = [];
+    channel.onmessage = event => { heard.push(event.data as Record<string, unknown>); };
+    let tab: string | undefined;
+    let session: NowPlayingSession | undefined;
+    try {
+      await device.session.create();
+      device.session.stopSync();
+      equal(device.session.phase.kind, 'ready', 'the account is created on browser storage');
+      await device.session.flushCheckpoint();
+      session = await openInTab(device.session, tag, 'Tab one');
+      const events: NowPlayingEvent[] = [];
+      session.on(e => events.push(e));
+      const s = session;
+      await until('the first tab is available', () => s.state.availability.kind === 'available');
+      equal((await s.requestPlayback()).kind, 'play', 'the first tab takes the free cell');
+      s.update({ episode: 'ep-1', show: 'show-1', positionMs: 1_000, playing: true });
+      tab = (await control<{ id: string }>('tab', { path: `/?role=${NOW_PLAYING_TAB}&tag=${tag}` })).id;
+      await until('the second tab reports', () => heard.some(m => m.available === true || m.error !== undefined), 30_000);
+      const report = heard.find(m => m.available === true || m.error !== undefined);
+      assert(report?.available === true, () => `the second tab opened the cell: ${JSON.stringify(report)}`);
+      equal(report.member, s.member, 'both tabs are the same member');
+      await until('the first tab is superseded', () => s.state.availability.kind === 'unavailable', 20_000);
+      const reason = s.state.availability.kind === 'unavailable' ? s.state.availability.reason : undefined;
+      assert(reason?.kind === 'cellFailed' && reason.reason === 'superseded', () => `superseded: ${JSON.stringify(reason)}`);
+      const pauses = events.filter(e => e.type === 'pause');
+      assert(pauses.length === 1 && pauses[0]?.type === 'pause' && pauses[0].reason.kind === 'superseded', () => `the first tab paused once: ${JSON.stringify(pauses)}`);
+      equal((await s.requestPlayback()).kind, 'playLocally', 'the superseded tab is never blocked');
+      console.log(`now-playing two tabs: first tab ${document.visibilityState}, second tab ${String(report.visibility)} when it opened; superseded after the second tab reported`);
+      channel.postMessage({ close: true });
+      await until('the second tab closed its session', () => heard.some(m => m.closed === true), 10_000);
+    } finally {
+      session?.close();
+      if (tab !== undefined) await control('tab-close', { id: tab }).catch(() => undefined);
+      channel.close();
+      await device.close();
+    }
+  });
+
+
   await run('now-playing in a page: IndexedDB claims, a handoff at the exact position, a second tab supersedes the first, pagehide closes', async () => {
     const first = await Device.make({ namespaces: ['listening.podcasts'] });
     await first.session.create();
