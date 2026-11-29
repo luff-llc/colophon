@@ -7827,7 +7827,7 @@ public protocol NowPlayingCoreProtocol: AnyObject, Sendable {
     /**
      * The player's reading for the `ReadPosition` effect `read`.
      */
-    func positionRead(read: UInt64, playback: NowPlayingPlayback, nowMs: UInt64) throws  -> NowPlayingStep
+    func positionRead(read: UInt64, playback: NowPlayingCorePlayback, nowMs: UInt64) throws  -> NowPlayingStep
     
     /**
      * The user pressed Play here. The step's `request` is the request's ID; its outcome is a
@@ -7844,7 +7844,7 @@ public protocol NowPlayingCoreProtocol: AnyObject, Sendable {
     /**
      * What this device does with an ask, from now on.
      */
-    func setHandoffPolicy(policy: NowPlayingHandoffPolicy) throws 
+    func setHandoffPolicy(policy: NowPlayingCoreHandoffPolicy) throws 
     
     /**
      * Whether the adapter can read the player, from now on.
@@ -7870,7 +7870,7 @@ public protocol NowPlayingCoreProtocol: AnyObject, Sendable {
      * This device's playback changed. A value outside the anchor's format is
      * `nowPlaying:<code>` and changes nothing.
      */
-    func update(playback: NowPlayingPlayback, nowMs: UInt64) throws  -> NowPlayingStep
+    func update(playback: NowPlayingCorePlayback, nowMs: UInt64) throws  -> NowPlayingStep
     
 }
 /**
@@ -7926,14 +7926,14 @@ open class NowPlayingCore: NowPlayingCoreProtocol, @unchecked Sendable {
      * text rule is `nowPlaying:options`; a kept anchor that is not canonical is
      * `nowPlaying:<code>`.
      */
-public convenience init(member: String, policyJson: String, options: NowPlayingOptions, restoredAnchor: Data?, idSeed: Data)throws  {
+public convenience init(member: String, policyJson: String, options: NowPlayingCoreOptions, restoredAnchor: Data?, idSeed: Data)throws  {
     let handle =
         try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_constructor_nowplayingcore_new(
         FfiConverterString.lower(member),
         FfiConverterString.lower(policyJson),
-        FfiConverterTypeNowPlayingOptions_lower(options),
+        FfiConverterTypeNowPlayingCoreOptions_lower(options),
         FfiConverterOptionData.lower(restoredAnchor),
         FfiConverterData.lower(idSeed),uniffiCallStatus
     )
@@ -8174,13 +8174,13 @@ open func positionNothingLoaded(read: UInt64, nowMs: UInt64)throws  -> NowPlayin
     /**
      * The player's reading for the `ReadPosition` effect `read`.
      */
-open func positionRead(read: UInt64, playback: NowPlayingPlayback, nowMs: UInt64)throws  -> NowPlayingStep  {
+open func positionRead(read: UInt64, playback: NowPlayingCorePlayback, nowMs: UInt64)throws  -> NowPlayingStep  {
     return try  FfiConverterTypeNowPlayingStep_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_nowplayingcore_position_read(
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(read),
-        FfiConverterTypeNowPlayingPlayback_lower(playback),
+        FfiConverterTypeNowPlayingCorePlayback_lower(playback),
         FfiConverterUInt64.lower(nowMs),uniffiCallStatus
     )
 })
@@ -8217,11 +8217,11 @@ open func resumed(nowMs: UInt64)throws  -> NowPlayingStep  {
     /**
      * What this device does with an ask, from now on.
      */
-open func setHandoffPolicy(policy: NowPlayingHandoffPolicy)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+open func setHandoffPolicy(policy: NowPlayingCoreHandoffPolicy)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_nowplayingcore_set_handoff_policy(
             self.uniffiCloneHandle(),
-        FfiConverterTypeNowPlayingHandoffPolicy_lower(policy),uniffiCallStatus
+        FfiConverterTypeNowPlayingCoreHandoffPolicy_lower(policy),uniffiCallStatus
     )
 }
 }
@@ -8281,12 +8281,12 @@ open func tick(nowMs: UInt64)throws  -> NowPlayingStep  {
      * This device's playback changed. A value outside the anchor's format is
      * `nowPlaying:<code>` and changes nothing.
      */
-open func update(playback: NowPlayingPlayback, nowMs: UInt64)throws  -> NowPlayingStep  {
+open func update(playback: NowPlayingCorePlayback, nowMs: UInt64)throws  -> NowPlayingStep  {
     return try  FfiConverterTypeNowPlayingStep_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_nowplayingcore_update(
             self.uniffiCloneHandle(),
-        FfiConverterTypeNowPlayingPlayback_lower(playback),
+        FfiConverterTypeNowPlayingCorePlayback_lower(playback),
         FfiConverterUInt64.lower(nowMs),uniffiCallStatus
     )
 })
@@ -15484,79 +15484,6 @@ public func FfiConverterTypeNotices_lower(_ value: Notices) -> RustBuffer {
 
 
 /**
- * A decoded anchor (§S12), for display.
- */
-public struct NowPlayingAnchor: Equatable, Hashable {
-    public let at: UInt64
-    public let episode: String
-    public let playing: Bool
-    public let positionMs: UInt64
-    public let ratePermille: UInt64
-    public let show: String
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(at: UInt64, episode: String, playing: Bool, positionMs: UInt64, ratePermille: UInt64, show: String) {
-        self.at = at
-        self.episode = episode
-        self.playing = playing
-        self.positionMs = positionMs
-        self.ratePermille = ratePermille
-        self.show = show
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension NowPlayingAnchor: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeNowPlayingAnchor: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NowPlayingAnchor {
-        return
-            try NowPlayingAnchor(
-                at: FfiConverterUInt64.read(from: &buf), 
-                episode: FfiConverterString.read(from: &buf), 
-                playing: FfiConverterBool.read(from: &buf), 
-                positionMs: FfiConverterUInt64.read(from: &buf), 
-                ratePermille: FfiConverterUInt64.read(from: &buf), 
-                show: FfiConverterString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: NowPlayingAnchor, into buf: inout [UInt8]) {
-        FfiConverterUInt64.write(value.at, into: &buf)
-        FfiConverterString.write(value.episode, into: &buf)
-        FfiConverterBool.write(value.playing, into: &buf)
-        FfiConverterUInt64.write(value.positionMs, into: &buf)
-        FfiConverterUInt64.write(value.ratePermille, into: &buf)
-        FfiConverterString.write(value.show, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeNowPlayingAnchor_lift(_ buf: RustBuffer) throws -> NowPlayingAnchor {
-    return try FfiConverterTypeNowPlayingAnchor.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeNowPlayingAnchor_lower(_ value: NowPlayingAnchor) -> RustBuffer {
-    return FfiConverterTypeNowPlayingAnchor.lower(value)
-}
-
-
-/**
  * The endpoint's view after a step: `holder`, `is_holder`, `gated`, `entitled` and
  * `can_write`, as the `SessionEndpoint` getters of the same names return them.
  */
@@ -15623,6 +15550,304 @@ public func FfiConverterTypeNowPlayingCellView_lift(_ buf: RustBuffer) throws ->
 #endif
 public func FfiConverterTypeNowPlayingCellView_lower(_ value: NowPlayingCellView) -> RustBuffer {
     return FfiConverterTypeNowPlayingCellView.lower(value)
+}
+
+
+/**
+ * A decoded anchor (§S12), for display.
+ */
+public struct NowPlayingCoreAnchor: Equatable, Hashable {
+    public let at: UInt64
+    public let episode: String
+    public let playing: Bool
+    public let positionMs: UInt64
+    public let ratePermille: UInt64
+    public let show: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(at: UInt64, episode: String, playing: Bool, positionMs: UInt64, ratePermille: UInt64, show: String) {
+        self.at = at
+        self.episode = episode
+        self.playing = playing
+        self.positionMs = positionMs
+        self.ratePermille = ratePermille
+        self.show = show
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NowPlayingCoreAnchor: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNowPlayingCoreAnchor: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NowPlayingCoreAnchor {
+        return
+            try NowPlayingCoreAnchor(
+                at: FfiConverterUInt64.read(from: &buf), 
+                episode: FfiConverterString.read(from: &buf), 
+                playing: FfiConverterBool.read(from: &buf), 
+                positionMs: FfiConverterUInt64.read(from: &buf), 
+                ratePermille: FfiConverterUInt64.read(from: &buf), 
+                show: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NowPlayingCoreAnchor, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.at, into: &buf)
+        FfiConverterString.write(value.episode, into: &buf)
+        FfiConverterBool.write(value.playing, into: &buf)
+        FfiConverterUInt64.write(value.positionMs, into: &buf)
+        FfiConverterUInt64.write(value.ratePermille, into: &buf)
+        FfiConverterString.write(value.show, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNowPlayingCoreAnchor_lift(_ buf: RustBuffer) throws -> NowPlayingCoreAnchor {
+    return try FfiConverterTypeNowPlayingCoreAnchor.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNowPlayingCoreAnchor_lower(_ value: NowPlayingCoreAnchor) -> RustBuffer {
+    return FfiConverterTypeNowPlayingCoreAnchor.lower(value)
+}
+
+
+/**
+ * How the machine is set up (`docs/now-playing-core.md` §2). `label` is this device's
+ * name for the others; `position_provider` whether the adapter can read the player;
+ * `stream_live` the carrier's state at construction. Absent durations take the defaults.
+ */
+public struct NowPlayingCoreOptions: Equatable, Hashable {
+    public let label: String
+    public let handoffPolicy: NowPlayingCoreHandoffPolicy
+    public let positionProvider: Bool
+    public let streamLive: Bool
+    public let maximumProjectionMs: UInt64?
+    public let republishMs: UInt64?
+    public let requestTimeoutMs: UInt64?
+    public let positionTimeoutMs: UInt64?
+    public let pingMs: UInt64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, handoffPolicy: NowPlayingCoreHandoffPolicy, positionProvider: Bool, streamLive: Bool, maximumProjectionMs: UInt64?, republishMs: UInt64?, requestTimeoutMs: UInt64?, positionTimeoutMs: UInt64?, pingMs: UInt64?) {
+        self.label = label
+        self.handoffPolicy = handoffPolicy
+        self.positionProvider = positionProvider
+        self.streamLive = streamLive
+        self.maximumProjectionMs = maximumProjectionMs
+        self.republishMs = republishMs
+        self.requestTimeoutMs = requestTimeoutMs
+        self.positionTimeoutMs = positionTimeoutMs
+        self.pingMs = pingMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NowPlayingCoreOptions: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNowPlayingCoreOptions: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NowPlayingCoreOptions {
+        return
+            try NowPlayingCoreOptions(
+                label: FfiConverterString.read(from: &buf), 
+                handoffPolicy: FfiConverterTypeNowPlayingCoreHandoffPolicy.read(from: &buf), 
+                positionProvider: FfiConverterBool.read(from: &buf), 
+                streamLive: FfiConverterBool.read(from: &buf), 
+                maximumProjectionMs: FfiConverterOptionUInt64.read(from: &buf), 
+                republishMs: FfiConverterOptionUInt64.read(from: &buf), 
+                requestTimeoutMs: FfiConverterOptionUInt64.read(from: &buf), 
+                positionTimeoutMs: FfiConverterOptionUInt64.read(from: &buf), 
+                pingMs: FfiConverterOptionUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NowPlayingCoreOptions, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterTypeNowPlayingCoreHandoffPolicy.write(value.handoffPolicy, into: &buf)
+        FfiConverterBool.write(value.positionProvider, into: &buf)
+        FfiConverterBool.write(value.streamLive, into: &buf)
+        FfiConverterOptionUInt64.write(value.maximumProjectionMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.republishMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.requestTimeoutMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.positionTimeoutMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.pingMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNowPlayingCoreOptions_lift(_ buf: RustBuffer) throws -> NowPlayingCoreOptions {
+    return try FfiConverterTypeNowPlayingCoreOptions.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNowPlayingCoreOptions_lower(_ value: NowPlayingCoreOptions) -> RustBuffer {
+    return FfiConverterTypeNowPlayingCoreOptions.lower(value)
+}
+
+
+/**
+ * This device's playback (`update`) or the player's reading (`position_read`).
+ */
+public struct NowPlayingCorePlayback: Equatable, Hashable {
+    public let episode: String
+    public let show: String
+    public let positionMs: UInt64
+    public let ratePermille: UInt64
+    public let playing: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(episode: String, show: String, positionMs: UInt64, ratePermille: UInt64, playing: Bool) {
+        self.episode = episode
+        self.show = show
+        self.positionMs = positionMs
+        self.ratePermille = ratePermille
+        self.playing = playing
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NowPlayingCorePlayback: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNowPlayingCorePlayback: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NowPlayingCorePlayback {
+        return
+            try NowPlayingCorePlayback(
+                episode: FfiConverterString.read(from: &buf), 
+                show: FfiConverterString.read(from: &buf), 
+                positionMs: FfiConverterUInt64.read(from: &buf), 
+                ratePermille: FfiConverterUInt64.read(from: &buf), 
+                playing: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NowPlayingCorePlayback, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.episode, into: &buf)
+        FfiConverterString.write(value.show, into: &buf)
+        FfiConverterUInt64.write(value.positionMs, into: &buf)
+        FfiConverterUInt64.write(value.ratePermille, into: &buf)
+        FfiConverterBool.write(value.playing, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNowPlayingCorePlayback_lift(_ buf: RustBuffer) throws -> NowPlayingCorePlayback {
+    return try FfiConverterTypeNowPlayingCorePlayback.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNowPlayingCorePlayback_lower(_ value: NowPlayingCorePlayback) -> RustBuffer {
+    return FfiConverterTypeNowPlayingCorePlayback.lower(value)
+}
+
+
+/**
+ * §S12's translation of an anchor to this clock.
+ */
+public struct NowPlayingCoreProjection: Equatable, Hashable {
+    public let positionMs: UInt64
+    public let ageMs: Int64
+    public let elapsedMs: UInt64
+    public let capped: Bool
+    public let errorBoundMs: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(positionMs: UInt64, ageMs: Int64, elapsedMs: UInt64, capped: Bool, errorBoundMs: UInt64) {
+        self.positionMs = positionMs
+        self.ageMs = ageMs
+        self.elapsedMs = elapsedMs
+        self.capped = capped
+        self.errorBoundMs = errorBoundMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NowPlayingCoreProjection: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNowPlayingCoreProjection: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NowPlayingCoreProjection {
+        return
+            try NowPlayingCoreProjection(
+                positionMs: FfiConverterUInt64.read(from: &buf), 
+                ageMs: FfiConverterInt64.read(from: &buf), 
+                elapsedMs: FfiConverterUInt64.read(from: &buf), 
+                capped: FfiConverterBool.read(from: &buf), 
+                errorBoundMs: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NowPlayingCoreProjection, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.positionMs, into: &buf)
+        FfiConverterInt64.write(value.ageMs, into: &buf)
+        FfiConverterUInt64.write(value.elapsedMs, into: &buf)
+        FfiConverterBool.write(value.capped, into: &buf)
+        FfiConverterUInt64.write(value.errorBoundMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNowPlayingCoreProjection_lift(_ buf: RustBuffer) throws -> NowPlayingCoreProjection {
+    return try FfiConverterTypeNowPlayingCoreProjection.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNowPlayingCoreProjection_lower(_ value: NowPlayingCoreProjection) -> RustBuffer {
+    return FfiConverterTypeNowPlayingCoreProjection.lower(value)
 }
 
 
@@ -15722,162 +15947,6 @@ public func FfiConverterTypeNowPlayingEffect_lower(_ value: NowPlayingEffect) ->
 
 
 /**
- * How the machine is set up (`docs/now-playing-core.md` §2). `label` is this device's
- * name for the others; `position_provider` whether the adapter can read the player;
- * `stream_live` the carrier's state at construction. Absent durations take the defaults.
- */
-public struct NowPlayingOptions: Equatable, Hashable {
-    public let label: String
-    public let handoffPolicy: NowPlayingHandoffPolicy
-    public let positionProvider: Bool
-    public let streamLive: Bool
-    public let maximumProjectionMs: UInt64?
-    public let republishMs: UInt64?
-    public let requestTimeoutMs: UInt64?
-    public let positionTimeoutMs: UInt64?
-    public let pingMs: UInt64?
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(label: String, handoffPolicy: NowPlayingHandoffPolicy, positionProvider: Bool, streamLive: Bool, maximumProjectionMs: UInt64?, republishMs: UInt64?, requestTimeoutMs: UInt64?, positionTimeoutMs: UInt64?, pingMs: UInt64?) {
-        self.label = label
-        self.handoffPolicy = handoffPolicy
-        self.positionProvider = positionProvider
-        self.streamLive = streamLive
-        self.maximumProjectionMs = maximumProjectionMs
-        self.republishMs = republishMs
-        self.requestTimeoutMs = requestTimeoutMs
-        self.positionTimeoutMs = positionTimeoutMs
-        self.pingMs = pingMs
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension NowPlayingOptions: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeNowPlayingOptions: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NowPlayingOptions {
-        return
-            try NowPlayingOptions(
-                label: FfiConverterString.read(from: &buf), 
-                handoffPolicy: FfiConverterTypeNowPlayingHandoffPolicy.read(from: &buf), 
-                positionProvider: FfiConverterBool.read(from: &buf), 
-                streamLive: FfiConverterBool.read(from: &buf), 
-                maximumProjectionMs: FfiConverterOptionUInt64.read(from: &buf), 
-                republishMs: FfiConverterOptionUInt64.read(from: &buf), 
-                requestTimeoutMs: FfiConverterOptionUInt64.read(from: &buf), 
-                positionTimeoutMs: FfiConverterOptionUInt64.read(from: &buf), 
-                pingMs: FfiConverterOptionUInt64.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: NowPlayingOptions, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.label, into: &buf)
-        FfiConverterTypeNowPlayingHandoffPolicy.write(value.handoffPolicy, into: &buf)
-        FfiConverterBool.write(value.positionProvider, into: &buf)
-        FfiConverterBool.write(value.streamLive, into: &buf)
-        FfiConverterOptionUInt64.write(value.maximumProjectionMs, into: &buf)
-        FfiConverterOptionUInt64.write(value.republishMs, into: &buf)
-        FfiConverterOptionUInt64.write(value.requestTimeoutMs, into: &buf)
-        FfiConverterOptionUInt64.write(value.positionTimeoutMs, into: &buf)
-        FfiConverterOptionUInt64.write(value.pingMs, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeNowPlayingOptions_lift(_ buf: RustBuffer) throws -> NowPlayingOptions {
-    return try FfiConverterTypeNowPlayingOptions.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeNowPlayingOptions_lower(_ value: NowPlayingOptions) -> RustBuffer {
-    return FfiConverterTypeNowPlayingOptions.lower(value)
-}
-
-
-/**
- * This device's playback (`update`) or the player's reading (`position_read`).
- */
-public struct NowPlayingPlayback: Equatable, Hashable {
-    public let episode: String
-    public let show: String
-    public let positionMs: UInt64
-    public let ratePermille: UInt64
-    public let playing: Bool
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(episode: String, show: String, positionMs: UInt64, ratePermille: UInt64, playing: Bool) {
-        self.episode = episode
-        self.show = show
-        self.positionMs = positionMs
-        self.ratePermille = ratePermille
-        self.playing = playing
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension NowPlayingPlayback: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeNowPlayingPlayback: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NowPlayingPlayback {
-        return
-            try NowPlayingPlayback(
-                episode: FfiConverterString.read(from: &buf), 
-                show: FfiConverterString.read(from: &buf), 
-                positionMs: FfiConverterUInt64.read(from: &buf), 
-                ratePermille: FfiConverterUInt64.read(from: &buf), 
-                playing: FfiConverterBool.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: NowPlayingPlayback, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.episode, into: &buf)
-        FfiConverterString.write(value.show, into: &buf)
-        FfiConverterUInt64.write(value.positionMs, into: &buf)
-        FfiConverterUInt64.write(value.ratePermille, into: &buf)
-        FfiConverterBool.write(value.playing, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeNowPlayingPlayback_lift(_ buf: RustBuffer) throws -> NowPlayingPlayback {
-    return try FfiConverterTypeNowPlayingPlayback.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeNowPlayingPlayback_lower(_ value: NowPlayingPlayback) -> RustBuffer {
-    return FfiConverterTypeNowPlayingPlayback.lower(value)
-}
-
-
-/**
  * A decoded presence value (§S12), for display.
  */
 public struct NowPlayingPresence: Equatable, Hashable {
@@ -15931,75 +16000,6 @@ public func FfiConverterTypeNowPlayingPresence_lift(_ buf: RustBuffer) throws ->
 #endif
 public func FfiConverterTypeNowPlayingPresence_lower(_ value: NowPlayingPresence) -> RustBuffer {
     return FfiConverterTypeNowPlayingPresence.lower(value)
-}
-
-
-/**
- * §S12's translation of an anchor to this clock.
- */
-public struct NowPlayingProjection: Equatable, Hashable {
-    public let positionMs: UInt64
-    public let ageMs: Int64
-    public let elapsedMs: UInt64
-    public let capped: Bool
-    public let errorBoundMs: UInt64
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(positionMs: UInt64, ageMs: Int64, elapsedMs: UInt64, capped: Bool, errorBoundMs: UInt64) {
-        self.positionMs = positionMs
-        self.ageMs = ageMs
-        self.elapsedMs = elapsedMs
-        self.capped = capped
-        self.errorBoundMs = errorBoundMs
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension NowPlayingProjection: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeNowPlayingProjection: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NowPlayingProjection {
-        return
-            try NowPlayingProjection(
-                positionMs: FfiConverterUInt64.read(from: &buf), 
-                ageMs: FfiConverterInt64.read(from: &buf), 
-                elapsedMs: FfiConverterUInt64.read(from: &buf), 
-                capped: FfiConverterBool.read(from: &buf), 
-                errorBoundMs: FfiConverterUInt64.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: NowPlayingProjection, into buf: inout [UInt8]) {
-        FfiConverterUInt64.write(value.positionMs, into: &buf)
-        FfiConverterInt64.write(value.ageMs, into: &buf)
-        FfiConverterUInt64.write(value.elapsedMs, into: &buf)
-        FfiConverterBool.write(value.capped, into: &buf)
-        FfiConverterUInt64.write(value.errorBoundMs, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeNowPlayingProjection_lift(_ buf: RustBuffer) throws -> NowPlayingProjection {
-    return try FfiConverterTypeNowPlayingProjection.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeNowPlayingProjection_lower(_ value: NowPlayingProjection) -> RustBuffer {
-    return FfiConverterTypeNowPlayingProjection.lower(value)
 }
 
 
@@ -24289,6 +24289,75 @@ public func FfiConverterTypeMoveStage_lower(_ value: MoveStage) -> RustBuffer {
 
 
 /**
+ * What the holder does with an ask. Both answer at once; 0.6 has no policy that asks.
+ */
+
+public enum NowPlayingCoreHandoffPolicy: Equatable, Hashable {
+    
+    case automatic
+    case never
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension NowPlayingCoreHandoffPolicy: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNowPlayingCoreHandoffPolicy: FfiConverterRustBuffer {
+    typealias SwiftType = NowPlayingCoreHandoffPolicy
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NowPlayingCoreHandoffPolicy {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .automatic
+        
+        case 2: return .never
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: NowPlayingCoreHandoffPolicy, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .automatic:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .never:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNowPlayingCoreHandoffPolicy_lift(_ buf: RustBuffer) throws -> NowPlayingCoreHandoffPolicy {
+    return try FfiConverterTypeNowPlayingCoreHandoffPolicy.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNowPlayingCoreHandoffPolicy_lower(_ value: NowPlayingCoreHandoffPolicy) -> RustBuffer {
+    return FfiConverterTypeNowPlayingCoreHandoffPolicy.lower(value)
+}
+
+
+
+/**
  * What a `NowPlayingEffect` asks of the adapter.
  */
 
@@ -24409,75 +24478,6 @@ public func FfiConverterTypeNowPlayingEffectKind_lift(_ buf: RustBuffer) throws 
 #endif
 public func FfiConverterTypeNowPlayingEffectKind_lower(_ value: NowPlayingEffectKind) -> RustBuffer {
     return FfiConverterTypeNowPlayingEffectKind.lower(value)
-}
-
-
-
-/**
- * What the holder does with an ask. Both answer at once; 0.6 has no policy that asks.
- */
-
-public enum NowPlayingHandoffPolicy: Equatable, Hashable {
-    
-    case automatic
-    case never
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension NowPlayingHandoffPolicy: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeNowPlayingHandoffPolicy: FfiConverterRustBuffer {
-    typealias SwiftType = NowPlayingHandoffPolicy
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NowPlayingHandoffPolicy {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .automatic
-        
-        case 2: return .never
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: NowPlayingHandoffPolicy, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case .automatic:
-            writeInt(&buf, Int32(1))
-        
-        
-        case .never:
-            writeInt(&buf, Int32(2))
-        
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeNowPlayingHandoffPolicy_lift(_ buf: RustBuffer) throws -> NowPlayingHandoffPolicy {
-    return try FfiConverterTypeNowPlayingHandoffPolicy.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeNowPlayingHandoffPolicy_lower(_ value: NowPlayingHandoffPolicy) -> RustBuffer {
-    return FfiConverterTypeNowPlayingHandoffPolicy.lower(value)
 }
 
 
@@ -31003,8 +31003,8 @@ public func accountVerifyWithPasskey(account: String, seq: UInt64, head: String,
  * Read an anchor from exactly its canonical bytes, for display: `nowPlaying:<code>` with the
  * first failing check of §S12 otherwise.
  */
-public func nowPlayingDecodeAnchor(bytes: Data)throws  -> NowPlayingAnchor  {
-    return try  FfiConverterTypeNowPlayingAnchor_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+public func nowPlayingDecodeAnchor(bytes: Data)throws  -> NowPlayingCoreAnchor  {
+    return try  FfiConverterTypeNowPlayingCoreAnchor_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_func_now_playing_decode_anchor(
         FfiConverterData.lower(bytes),uniffiCallStatus
@@ -31026,8 +31026,8 @@ public func nowPlayingDecodePresence(bytes: Data)throws  -> NowPlayingPresence  
  * §S12's translation of the anchor `bytes` to this clock: `now_ms`, the offset to its
  * publisher, that offset's error bound, the time since its sample, and the longest projection.
  */
-public func nowPlayingProjection(bytes: Data, nowMs: Int64, offsetMs: Int64, errorMs: Int64, sampleAgeMs: Int64, maximumProjectionMs: Int64)throws  -> NowPlayingProjection  {
-    return try  FfiConverterTypeNowPlayingProjection_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+public func nowPlayingProjection(bytes: Data, nowMs: Int64, offsetMs: Int64, errorMs: Int64, sampleAgeMs: Int64, maximumProjectionMs: Int64)throws  -> NowPlayingCoreProjection  {
+    return try  FfiConverterTypeNowPlayingCoreProjection_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_func_now_playing_projection(
         FfiConverterData.lower(bytes),
@@ -31292,13 +31292,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_account_verify_with_passkey() != 25943) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_now_playing_decode_anchor() != 54383) {
+    if (uniffi_colophon_ffi_checksum_func_now_playing_decode_anchor() != 31237) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_now_playing_decode_presence() != 57690) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_now_playing_projection() != 37195) {
+    if (uniffi_colophon_ffi_checksum_func_now_playing_projection() != 43322) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_session_clock_sample() != 26025) {
@@ -32090,7 +32090,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_nowplayingcore_position_nothing_loaded() != 45019) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_nowplayingcore_position_read() != 61636) {
+    if (uniffi_colophon_ffi_checksum_method_nowplayingcore_position_read() != 52206) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_nowplayingcore_request_playback() != 61440) {
@@ -32099,7 +32099,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_nowplayingcore_resumed() != 40146) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_nowplayingcore_set_handoff_policy() != 12733) {
+    if (uniffi_colophon_ffi_checksum_method_nowplayingcore_set_handoff_policy() != 9081) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_nowplayingcore_set_position_provider() != 50453) {
@@ -32114,7 +32114,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_nowplayingcore_tick() != 13729) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_nowplayingcore_update() != 16050) {
+    if (uniffi_colophon_ffi_checksum_method_nowplayingcore_update() != 17243) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountpairing_abandon() != 34220) {
@@ -32417,7 +32417,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_constructor_accountmove_begin_upgrade() != 39020) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_constructor_nowplayingcore_new() != 19581) {
+    if (uniffi_colophon_ffi_checksum_constructor_nowplayingcore_new() != 14943) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_constructor_accountpairing_existing_receive_commitment() != 63907) {
