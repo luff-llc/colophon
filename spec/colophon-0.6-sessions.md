@@ -523,7 +523,8 @@ not move; a rate is never negative); `at` is the publisher's clock (§S7) when `
 anchor is at most `maxPayload` bytes. A reader refuses any other bytes, including another key order,
 white space or an escape the canonical form does not use, and judges them in this order, the first
 failure being the verdict: more than `maxPayload` bytes (before parsing); not one JSON value in UTF-8,
-a lone surrogate escape or nesting beyond 64 (0.5 §2.3); a duplicate member name at any depth; not an
+a lone surrogate escape or nesting beyond 64 (0.5 §2.3), judged over the whole input, trailing bytes
+included; a duplicate member name at any depth; not an
 object; an unknown field; a missing field; a field of the wrong type; an integer out of range; text that
 breaks the rule above; not canonical. Within one check fields are taken in canonical order. A member
 that receives an anchor it refuses keeps the state the core gives it but does not translate it.

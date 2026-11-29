@@ -402,6 +402,57 @@ import ColophonSession
         await close(b)
     }
 
+    @Test func aRequestCancelledBeforeItStartsPutsNothingOnTheWire() async throws {
+        let w = try await world()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
+        // Nobody holds: a request would take. Cancelled first, it does not.
+        let free = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await b.session.requestPlayback()
+        }
+        guard case .cancelled = await free.value else { Issue.record("not cancelled"); return }
+        // Someone holds: a request would ask. Cancelled first, it does not.
+        try await play(a, from: 0)
+        await eventually { b.session.state.holder?.id == a.id }
+        let held = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await b.session.requestPlayback()
+        }
+        guard case .cancelled = await held.value else { Issue.record("not cancelled"); return }
+        await settle()
+        await w.clock.advance(1_000)
+        #expect(b.sent("ask") == 0 && b.sent("take") == 0 && !b.holds && a.holds && a.pauses.isEmpty)
+        await close(a, b)
+    }
+
+    /// While a pass is in flight, a request on the passing device waits for the pass to settle and then asks the new
+    /// holder like any other device: it never asks itself.
+    @Test func aHolderThatRequestsPlaybackWhilePassingWaitsAndNeverAsksItself() async throws {
+        let w = try await world()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
+        try await play(a, from: 5_000)
+        await eventually { b.session.state.holder?.id == a.id }
+        let fake = FakePlayer()
+        fake.slow = true
+        fake.reading = NowPlayingPlayback(episode: "ep-1", show: "show-1", positionMs: 8_000, playing: false)
+        provide(a, fake)
+        let bAsking = request(b)
+        await eventually("A is reading its player, mid-pass") { fake.gate != nil }
+        let aAsking = request(a)
+        await settle()
+        #expect(a.sent("ask") == 0 && a.session.state.requesting == false)
+        fake.gate?.resume()
+        guard case .play(let bStart?) = await bAsking.value else { Issue.record("B did not get the pass"); return }
+        #expect(bStart.positionMs == 8_000)
+        guard case .play(let aStart?) = await aAsking.value else { Issue.record("A did not get the role back"); return }
+        #expect(aStart.source == .passed(from: b.id))
+        let shapes = a.log.all.map(shape)
+        let passed = try #require(shapes.firstIndex(of: "sent:pass")), asked = try #require(shapes.firstIndex(of: "sent:ask"))
+        #expect(passed < asked, "A asked only after its pass")
+        #expect(a.holds && !b.holds && a.pauses.count == 1 && b.pauses.count == 1)
+        await close(a, b)
+    }
+
     @Test func thePauseIsReportedOncePerLossOfTheRole() async throws {
         let w = try await world()
         let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")

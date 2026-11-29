@@ -54,7 +54,7 @@ import ColophonListeningKit
         let order = NowPlayingCodingError.allCases.map(\.rawValue)
         #expect(v.rules.errorOrder == order)
         #expect(v.rules.maximumBytes == NowPlayingAnchor.maximumBytes)
-        #expect(v.encode.count == 8 && v.presence.count == 2 && v.decode.count == 65 && v.translate.count == 36)
+        #expect(v.encode.count == 8 && v.presence.count == 2 && v.decode.count == 80 && v.translate.count == 36)
     }
 
     @Test func everyAnchorEncodesToItsCanonicalText() throws {

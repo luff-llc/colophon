@@ -59,6 +59,9 @@ import ColophonHosts
     /// This device holds the role, as the app has been told (false from the moment a pass begins).
     @ObservationIgnored private var holdsRole = false
     @ObservationIgnored private var passingTo: String?
+    /// A pass has begun and not yet settled (taken effect, been refused, or been abandoned); requests wait for it.
+    @ObservationIgnored private var passInFlight = false
+    @ObservationIgnored private var passWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var streamLive: Bool
     @ObservationIgnored private var failure: NowPlayingUnavailable?
     /// Callers of `requestPlayback()` waiting for the holder, by request. A continuation is resumed only by taking it out
@@ -241,6 +244,7 @@ import ColophonHosts
     /// abandoned, and waiting requests answer.
     private func end() {
         passingTo = nil
+        settlePass()
         loseRole(.ended)
         resolve(.playLocally(.closed, best(.local)))
     }
@@ -270,7 +274,15 @@ import ColophonHosts
     /// once. Otherwise it asks the holder (§S5); the holder passes (`play`, from the holder's stopped position, exact),
     /// declines, or has lapsed (then this device takes, from the last anchor it knew, projected). A holder that is live
     /// and answering is never displaced: between two live devices handoff is ask and pass.
+    ///
+    /// A request whose task is already cancelled answers `cancelled` before anything is sent. A request made while this
+    /// device is passing the role waits for the pass to settle, then proceeds as any other: it never asks itself.
     public func requestPlayback() async -> NowPlayingRequestOutcome {
+        if Task.isCancelled { return .cancelled }
+        while passInFlight {
+            await withCheckedContinuation { passWaiters.append($0) }
+            if Task.isCancelled { return .cancelled }
+        }
         if let reason = unavailable { return .playLocally(reason, best(.local)) }
         guard let cell else { return .playLocally(.starting, best(.local)) }
         if holdsRole {
@@ -279,6 +291,7 @@ import ColophonHosts
             return .play(start)
         }
         if !waiting.isEmpty { return await wait() }
+        if Task.isCancelled { return .cancelled }
         // The state a take starts from: the last anchor known, re-stamped on this clock (§S5 lets the take carry it).
         let restamped = best(.local).map { s -> NowPlayingAnchor in
             (try? NowPlayingAnchor(episode: s.anchor.episode, show: s.anchor.show, positionMs: s.positionMs, ratePermille: s.anchor.ratePermille,
@@ -409,6 +422,7 @@ import ColophonHosts
             let other = memberValue(to.holder)
             loseRole(to.rank == 1 && to.via == member ? .passed(to: other) : .displaced(by: other))
             passingTo = nil
+            settlePass()
         case .holderChanged(let claim):
             state.holderLapsed = false
             if let h = claim?.holder, h != member {
@@ -470,6 +484,7 @@ import ColophonHosts
         let pausedAt = clock.monoMs()
         let lastUpdate = local.withLock { $0 } ?? state.lastAnchor
         passingTo = to
+        passInFlight = true
         holdsRole = false
         emit(.pause(.passed(to: memberValue(to))))
         refresh()
@@ -479,7 +494,7 @@ import ColophonHosts
     private func finishPass(_ to: String, pausedAt: Int64, lastUpdate: NowPlayingAnchor?) async {
         let final = await stoppedAnchor(pausedAt: pausedAt, lastUpdate: lastUpdate)
         // Meanwhile the asker may have taken, or the cell ended: then there is nothing to pass.
-        guard passingTo == to, cell != nil, failure == nil, !closed else { return }
+        guard passingTo == to, cell != nil, failure == nil, !closed else { settlePass(); return }
         if let final { publish(final) }
         send("pass", ["to": to, "snapshot": Base64.encode(final?.encoded ?? Data())])
         sendPresence()
@@ -528,7 +543,15 @@ import ColophonHosts
     /// How long the player is given to answer: a quarter of `askTimeoutMs` at most, so a pass still reaches the asker
     /// before it may take, and no more than 250 ms.
     private var positionTimeoutMs: Int64 { max(1, options.positionTimeoutMs ?? min(250, askTimeoutMs / 4)) }
+    /// The pass under way has taken effect, been refused or been abandoned: waiting requests go on.
+    private func settlePass() {
+        passInFlight = false
+        let all = passWaiters
+        passWaiters = []
+        for c in all { c.resume() }
+    }
     private func passRefused(to: String, reason: String) {
+        defer { settlePass() }
         passingTo = nil
         if cell?.state.isHolder == true, failure == nil {
             holdsRole = true

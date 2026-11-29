@@ -27,19 +27,23 @@ enum NowPlayingJSON: Equatable {
 
     enum Failure: Error, Equatable { case syntax, duplicate }
 
-    /// Parses exactly one JSON value from `bytes` (UTF-8). Duplicate member names anywhere are `.duplicate`; anything
-    /// else that is not one well-formed value is `.syntax`.
+    /// Parses exactly one JSON value from `bytes` (UTF-8). Anything that is not one well-formed value is `.syntax`,
+    /// judged over the whole input first (trailing data included); only then are duplicate member names anywhere
+    /// `.duplicate` (sessions §S12's order).
     static func parse(_ bytes: [UInt8]) throws(Failure) -> NowPlayingJSON {
         var reader = Reader(bytes: bytes)
         let value = try reader.value(depth: 0)
         reader.whitespace()
         guard reader.at == bytes.count else { throw .syntax }
+        if reader.duplicate { throw .duplicate }
         return value
     }
 
     private struct Reader {
         let bytes: [UInt8]
         var at = 0
+        /// A member name appeared twice in one object somewhere; reported only once the whole input has parsed.
+        var duplicate = false
         static let maximumDepth = 64
 
         mutating func whitespace() {
@@ -71,7 +75,6 @@ enum NowPlayingJSON: Equatable {
             at += 1
             var members: [(String, NowPlayingJSON)] = []
             var names = Set<String>()
-            var duplicate = false
             whitespace()
             if at < bytes.count, bytes[at] == UInt8(ascii: "}") { at += 1; return .object([]) }
             while true {
@@ -82,9 +85,7 @@ enum NowPlayingJSON: Equatable {
                 whitespace()
                 guard at < bytes.count, bytes[at] == UInt8(ascii: ":") else { throw .syntax }
                 at += 1
-                let v: NowPlayingJSON
-                do { v = try value(depth: depth) } catch .duplicate { duplicate = true; v = .null }
-                members.append((name, v))
+                members.append((name, try value(depth: depth)))
                 whitespace()
                 guard at < bytes.count else { throw .syntax }
                 if bytes[at] == UInt8(ascii: ",") { at += 1; continue }
@@ -92,18 +93,15 @@ enum NowPlayingJSON: Equatable {
                 at += 1
                 break
             }
-            // A syntax error anywhere wins over a duplicate: the whole input is read before a duplicate is reported.
-            if duplicate { throw .duplicate }
             return .object(members)
         }
         mutating func array(depth: Int) throws(Failure) -> NowPlayingJSON {
             at += 1
             var items: [NowPlayingJSON] = []
-            var duplicate = false
             whitespace()
             if at < bytes.count, bytes[at] == UInt8(ascii: "]") { at += 1; return .array([]) }
             while true {
-                do { items.append(try value(depth: depth)) } catch .duplicate { duplicate = true }
+                items.append(try value(depth: depth))
                 whitespace()
                 guard at < bytes.count else { throw .syntax }
                 if bytes[at] == UInt8(ascii: ",") { at += 1; continue }
@@ -111,7 +109,6 @@ enum NowPlayingJSON: Equatable {
                 at += 1
                 break
             }
-            if duplicate { throw .duplicate }
             return .array(items)
         }
         mutating func number() throws(Failure) -> String {

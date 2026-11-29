@@ -130,6 +130,12 @@ integers (`--check` verifies the file is current).
 
 ### 4.1 What `requestPlayback()` does
 
+- **Already cancelled:** a request whose task (or, in JavaScript, whose abort signal) is already cancelled answers
+  `cancelled` at once and puts nothing on the wire: no `ask`, no `take`.
+- **While this device is passing:** from the moment a pass begins (the `pause` is delivered) until it settles (the
+  role has moved, the core refused the pass, or the pass was abandoned), a request on this device waits; then it
+  proceeds by the rules below as a device that does not hold the role. It never asks itself.
+
 - **Handoff unavailable** (the stream is not live, the cell failed or could not be joined, the member is not
   entitled or may only read): `playLocally` at once, with the best start this device knows. The cell is not
   touched.
@@ -250,7 +256,7 @@ large `presenceTimeoutMs` cannot delay a republish.
 home module):
 
 - `NowPlayingAnchorTests`: every case of `conformance/0.6-sessions/now-playing-anchor.json` (8 encodings,
-  2 presence encodings, 65 decode verdicts of which 9 are valid, 36 translations, including drift extremes, negative and signed 64-bit
+  2 presence encodings, 80 decode verdicts of which 9 are valid, 15 of them inputs with two faults at once, 36 translations, including drift extremes, negative and signed 64-bit
   extreme inputs, and a capped projection with its bound) and the re-stamp and pause
   helpers. The file is written by `scripts/generate-now-playing-vectors.py`, an independent implementation of
   §2 and §3 in Python with exact integers (`--check` verifies it is current).
