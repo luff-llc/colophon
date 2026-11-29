@@ -1,0 +1,890 @@
+//! The now-playing state machine against a scripted cell and a virtual clock: the test plays the
+//! endpoint's part (its view and events) and checks every effect, in order. These are the
+//! scenarios the Swift and JavaScript kits were tested with, plus property tests for one pause
+//! per loss of the role and one outstanding ask. `v06_now_playing_endpoints.rs` runs the machine
+//! against real endpoints.
+#![allow(clippy::unwrap_used)]
+use colophon_core::v06::now_playing::*;
+use colophon_core::v06::session::{Bytes, Claim, Event, Id, Persisted, Policy, Via};
+
+const ME: &str = "aaaa";
+const OTHER: &str = "bbbb";
+
+/// The fast policy of the kits' tests: `askTimeoutMs` 300 (the player gets 75 ms),
+/// `holderTimeoutMs` 1,500 (the limit is 61,500 ms, the request deadline 2,100 ms).
+fn fast() -> Policy {
+    Policy {
+        beat_ms: 500,
+        holder_timeout_ms: 1_500,
+        ask_timeout_ms: 300,
+        ..Policy::default()
+    }
+}
+fn anchor(position: u64, at: u64, rate: u64, playing: bool) -> Anchor {
+    Anchor::new("ep-1", "show-1", position, rate, playing, at).unwrap()
+}
+fn playback(position: u64, rate: u64, playing: bool) -> Playback {
+    Playback {
+        episode: "ep-1".into(),
+        show: "show-1".into(),
+        position_ms: position,
+        rate_permille: rate,
+        playing,
+    }
+}
+fn taken(term: u64) -> Claim {
+    Claim::new(term, 0, ME)
+}
+fn passed_to_me(term: u64) -> Claim {
+    Claim::passed(term, ME, OTHER)
+}
+
+struct Rig {
+    m: NowPlaying,
+    now: u64,
+    view: CellView,
+    log: Vec<Effect>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self::with(|_| {})
+    }
+    fn with(f: impl FnOnce(&mut Options)) -> Self {
+        Self::opened_with(f, None, CellView { entitled: true, can_write: true, ..CellView::default() })
+    }
+    fn opened_with(f: impl FnOnce(&mut Options), persisted: Option<Persisted>, view: CellView) -> Self {
+        let mut o = Options::new("Kitchen iPad");
+        f(&mut o);
+        let m = NowPlaying::new(ME, &fast(), o, [7; 16]).unwrap();
+        let mut r = Self { m, now: 10_000, view, log: Vec::new() };
+        let e = r.m.opened(CellOpened { view: r.view.clone(), persisted, state: None }, r.now);
+        r.log.extend(e);
+        r
+    }
+    fn keep(&mut self, e: Vec<Effect>) -> Vec<Effect> {
+        self.log.extend(e.iter().cloned());
+        e
+    }
+    /// The endpoint's view after a step, then one event of it.
+    fn event(&mut self, ev: Event) -> Vec<Effect> {
+        let e = self.raw_event(ev);
+        self.keep(e)
+    }
+    /// The same, without logging the effects.
+    fn raw_event(&mut self, ev: Event) -> Vec<Effect> {
+        let mut e = self.m.cell_view(self.view.clone(), self.now);
+        e.extend(self.m.cell_event(ev, self.now));
+        e
+    }
+    /// Advance the clock, ticking at every deadline on the way.
+    fn advance(&mut self, ms: u64) -> Vec<Effect> {
+        let until = self.now + ms;
+        let mut all = Vec::new();
+        while let Some(d) = self.m.next_deadline().filter(|d| *d <= until) {
+            self.now = self.now.max(d);
+            let e = self.m.tick(self.now);
+            all.extend(self.keep(e));
+        }
+        self.now = until;
+        all
+    }
+    fn request(&mut self) -> u64 {
+        let (id, e) = self.m.request_playback(self.now);
+        self.keep(e);
+        id
+    }
+    fn update(&mut self, p: Playback) {
+        let e = self.m.update(&p, self.now).unwrap();
+        self.keep(e);
+    }
+    fn outcome(&self, id: u64) -> Option<&Outcome> {
+        self.log.iter().find_map(|e| match e {
+            Effect::Resolved { request, outcome } if *request == id => Some(outcome),
+            _ => None,
+        })
+    }
+    fn commands(&self) -> Vec<&CellCommand> {
+        cells(&self.log)
+    }
+    fn named(&self, name: &str) -> Vec<&CellCommand> {
+        self.commands().into_iter().filter(|c| c.name() == name).collect()
+    }
+    fn published(&self) -> Vec<Anchor> {
+        self.commands()
+            .into_iter()
+            .filter_map(|c| match c {
+                CellCommand::Publish { payload, .. } => Some(Anchor::decode(&payload.0).unwrap()),
+                _ => None,
+            })
+            .collect()
+    }
+    fn pauses(&self) -> Vec<&PauseReason> {
+        pauses(&self.log)
+    }
+    fn reads(&self) -> Vec<(u64, u64)> {
+        self.log
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ReadPosition { read, deadline_ms } => Some((*read, *deadline_ms)),
+                _ => None,
+            })
+            .collect()
+    }
+    fn read(&mut self, reading: Reading) -> Vec<Effect> {
+        let (id, _) = *self.reads().last().unwrap();
+        let e = self.m.position_read(id, reading, self.now);
+        self.keep(e)
+    }
+    fn become_holder(&mut self, claim: Claim, snapshot: Vec<u8>, via: Via) -> Vec<Effect> {
+        self.view.holder = Some(ME.into());
+        self.view.is_holder = true;
+        self.event(Event::BecameHolder { claim, snapshot: Bytes(snapshot), via })
+    }
+    fn yielded(&mut self, to: Claim) -> Vec<Effect> {
+        self.view.holder = Some(to.holder.clone());
+        self.view.is_holder = false;
+        self.event(Event::Yielded { to })
+    }
+    /// Hold the free cell and play from `position`.
+    fn holding(&mut self, position: u64, rate: u64) {
+        let id = self.request();
+        let state = match self.named("take").last() {
+            Some(CellCommand::Take { state }) => state.clone().map(|b| b.0).unwrap_or_default(),
+            _ => panic!("no take"),
+        };
+        self.become_holder(taken(1), state, Via::Take);
+        assert!(matches!(self.outcome(id), Some(Outcome::Play { .. })));
+        self.update(playback(position, rate, true));
+    }
+    /// Follow OTHER, which publishes `a`; the offset to it is measured as `offset`.
+    fn following(&mut self, a: &Anchor, offset: i64) {
+        self.view.holder = Some(OTHER.into());
+        self.event(Event::HolderChanged { claim: Some(Claim::new(1, 0, OTHER)) });
+        self.event(Event::Message {
+            claim: Claim::new(1, 0, OTHER),
+            seq: 1,
+            origin: OTHER.into(),
+            id: Id::from_label("m"),
+            payload: Bytes(a.encode()),
+        });
+        self.event(Event::OffsetChanged { peer: OTHER.into(), offset, error: 0 });
+        self.event(Event::PresenceChanged {
+            member: OTHER.into(),
+            payload: Some(Bytes(br#"{"label":"Car","playing":true}"#.to_vec())),
+        });
+    }
+}
+
+fn cells(log: &[Effect]) -> Vec<&CellCommand> {
+    log.iter()
+        .filter_map(|e| match e {
+            Effect::Cell { command, .. } => Some(command),
+            _ => None,
+        })
+        .collect()
+}
+fn pauses(log: &[Effect]) -> Vec<&PauseReason> {
+    log.iter()
+        .filter_map(|e| match e {
+            Effect::PausePlayer { reason } => Some(reason),
+            _ => None,
+        })
+        .collect()
+}
+fn kind(o: Option<&Outcome>) -> &'static str {
+    match o {
+        Some(Outcome::Play { .. }) => "play",
+        Some(Outcome::PlayLocally { .. }) => "playLocally",
+        Some(Outcome::Declined { .. }) => "declined",
+        Some(Outcome::Cancelled) => "cancelled",
+        None => "waiting",
+    }
+}
+fn local_reason(o: Option<&Outcome>) -> Option<Unavailable> {
+    match o {
+        Some(Outcome::PlayLocally { reason, .. }) => Some(reason.clone()),
+        _ => None,
+    }
+}
+fn pass_snapshot(r: &Rig) -> Anchor {
+    match r.named("pass").last() {
+        Some(CellCommand::Pass { snapshot, .. }) => Anchor::decode(&snapshot.0).unwrap(),
+        _ => panic!("no pass"),
+    }
+}
+
+#[test]
+fn opening_sends_presence_and_reports_availability_and_publishes_the_vector_bytes() {
+    let mut r = Rig::new();
+    assert_eq!(r.m.state().availability, Availability::Available);
+    assert!(r.log.iter().any(|e| matches!(e, Effect::AvailabilityChanged { availability: Availability::Available })));
+    match r.named("presence").first() {
+        Some(CellCommand::Presence { payload }) => {
+            assert_eq!(payload.0, br#"{"label":"Kitchen iPad","playing":false}"#.to_vec())
+        }
+        _ => panic!("no presence"),
+    }
+    r.holding(60_000, 1_000);
+    // §S12's example, published by the machine: the vector file's encoding.
+    r.now = 98_765_432;
+    r.update(playback(1_234_567, 1_250, true));
+    assert_eq!(
+        r.published().last().unwrap().text(),
+        r#"{"at":98765432,"episode":"ep-1","playing":true,"positionMs":1234567,"ratePermille":1250,"show":"show-1"}"#
+    );
+}
+
+#[test]
+fn an_ask_is_passed_at_once_pause_then_read_then_publish_and_pass() {
+    let mut r = Rig::with(|o| o.position_provider = true);
+    r.holding(60_000, 1_250);
+    r.advance(4_000);
+    let before = r.commands().len();
+    let e = r.event(Event::AskReceived { from: OTHER.into() });
+    // The pause first, then the reading; nothing for the cell yet.
+    assert!(matches!(e[0], Effect::PausePlayer { reason: PauseReason::Passed { .. } }));
+    assert!(matches!(e[1], Effect::ReadPosition { .. }));
+    assert_eq!(cells(&e).len(), 0);
+    assert!(!r.m.state().is_holder);
+    r.read(Reading::Player(playback(65_001, 1_250, false)));
+    let names: Vec<_> = r.commands()[before..].iter().map(|c| c.name()).collect();
+    assert_eq!(names, ["publish", "pass", "presence"]);
+    let stopped = pass_snapshot(&r);
+    assert_eq!((stopped.position_ms(), stopped.playing(), stopped.rate_permille()), (65_001, false, 1_250));
+    assert_eq!(r.published().last().unwrap(), &stopped);
+    assert_eq!(r.m.state().last_stop, Some(PositionSource::Player));
+    // The core reports the yield to this device's own pass: no second pause.
+    r.yielded(Claim::passed(2, OTHER, ME));
+    r.m.close(r.now);
+    assert_eq!(r.pauses().len(), 1);
+}
+
+#[test]
+fn without_a_provider_the_last_update_is_projected_to_the_pause() {
+    let mut r = Rig::new();
+    r.holding(60_000, 1_250);
+    r.advance(4_000);
+    let e = r.event(Event::AskReceived { from: OTHER.into() });
+    assert!(!e.iter().any(|e| matches!(e, Effect::ReadPosition { .. })));
+    assert_eq!(pass_snapshot(&r).position_ms(), 65_000);
+    assert_eq!(r.m.state().last_stop, Some(PositionSource::LastUpdate { fallback: Fallback::NoProvider }));
+}
+
+#[test]
+fn a_slow_empty_invalid_or_failed_reading_falls_back_and_says_so() {
+    for (reading, fallback) in [
+        (None, Fallback::TimedOut),
+        (Some(Reading::NothingLoaded), Fallback::NothingLoaded),
+        (Some(Reading::Player(Playback { episode: String::new(), ..playback(1, 1_000, false) })), Fallback::InvalidReading),
+        (Some(Reading::Failed), Fallback::InvalidReading),
+    ] {
+        let mut r = Rig::with(|o| o.position_provider = true);
+        r.holding(5_000, 1_000);
+        r.advance(1_000);
+        r.event(Event::AskReceived { from: OTHER.into() });
+        match reading {
+            Some(x) => {
+                r.read(x);
+            }
+            None => {
+                // The fast policy gives the player 75 ms.
+                let (_, deadline) = *r.reads().last().unwrap();
+                assert_eq!(deadline, r.now + 75);
+                r.advance(74);
+                assert!(r.named("pass").is_empty());
+                r.advance(1);
+            }
+        }
+        assert_eq!(pass_snapshot(&r).position_ms(), 6_000, "{fallback:?}");
+        assert_eq!(r.m.state().last_stop, Some(PositionSource::LastUpdate { fallback }));
+        // A reading that arrives late changes nothing.
+        let n = r.commands().len();
+        r.read(Reading::Player(playback(9, 1_000, false)));
+        assert_eq!(r.commands().len(), n);
+    }
+}
+
+#[test]
+fn a_seek_during_the_pass_is_not_published() {
+    let mut r = Rig::with(|o| o.position_provider = true);
+    r.holding(1_000, 1_000);
+    r.event(Event::AskReceived { from: OTHER.into() });
+    let published = r.published().len();
+    r.update(playback(300_000, 1_500, true));
+    assert_eq!(r.published().len(), published);
+    r.read(Reading::Player(playback(1_500, 1_000, false)));
+    assert_eq!(r.published().len(), published + 1);
+    assert_eq!(pass_snapshot(&r).position_ms(), 1_500);
+    assert_eq!(r.pauses().len(), 1);
+}
+
+#[test]
+fn a_request_during_a_pass_waits_and_never_asks_this_device() {
+    let mut r = Rig::with(|o| o.position_provider = true);
+    r.holding(10_000, 1_000);
+    r.event(Event::AskReceived { from: OTHER.into() });
+    let id = r.request();
+    assert!(r.m.state().requesting);
+    assert_eq!(r.named("ask").len() + r.named("take").len(), 1, "only the take of holding");
+    r.read(Reading::Player(playback(10_500, 1_000, false)));
+    assert_eq!(r.named("pass").len(), 1);
+    assert!(r.named("ask").is_empty());
+    r.yielded(Claim::passed(2, OTHER, ME));
+    // Now an ordinary request from a member that does not hold: it asks OTHER.
+    assert_eq!(r.named("ask").len(), 1);
+    assert_eq!(kind(r.outcome(id)), "waiting");
+    r.event(Event::Declined { from: OTHER.into() });
+    assert_eq!(kind(r.outcome(id)), "declined");
+    assert_eq!(r.pauses().len(), 1);
+}
+
+#[test]
+fn a_request_during_a_refused_pass_plays_as_holder_and_one_cancelled_meanwhile_is_cancelled() {
+    let mut r = Rig::with(|o| o.position_provider = true);
+    r.holding(10_000, 1_000);
+    r.event(Event::AskReceived { from: OTHER.into() });
+    let cancelled = r.request();
+    let waiting = r.request();
+    let e = r.m.cancel_request(Some(cancelled), r.now);
+    r.keep(e);
+    assert_eq!(kind(r.outcome(cancelled)), "cancelled");
+    r.read(Reading::NothingLoaded);
+    let pass_id = r.log.iter().rev().find_map(|e| match e {
+        Effect::Cell { id, command: CellCommand::Pass { .. } } => Some(*id),
+        _ => None,
+    });
+    let e = r.m.command_result(pass_id.unwrap(), Some("session:notAsked"), r.now);
+    r.keep(e);
+    match r.outcome(waiting) {
+        Some(Outcome::Play { start: Some(s) }) => assert_eq!(s.source, StartSource::Held),
+        o => panic!("{o:?}"),
+    }
+    assert!(r.m.state().is_holder);
+    assert!(r.named("ask").is_empty());
+    assert!(r.log.iter().any(|e| matches!(e, Effect::PassFailed { reason, .. } if reason == "session:notAsked")));
+}
+
+#[test]
+fn a_request_cancelled_before_the_pass_settles_puts_nothing_on_the_wire() {
+    let mut r = Rig::with(|o| o.position_provider = true);
+    r.holding(10_000, 1_000);
+    r.event(Event::AskReceived { from: OTHER.into() });
+    let id = r.request();
+    let e = r.m.cancel_request(None, r.now);
+    r.keep(e);
+    assert_eq!(kind(r.outcome(id)), "cancelled");
+    r.read(Reading::NothingLoaded);
+    r.yielded(Claim::passed(2, OTHER, ME));
+    assert!(r.named("ask").is_empty());
+    assert_eq!(r.named("take").len(), 1, "only the take of holding");
+}
+
+#[test]
+fn closing_while_a_request_waits_for_a_pass_answers_it_closed() {
+    let mut r = Rig::with(|o| o.position_provider = true);
+    r.holding(10_000, 1_000);
+    r.event(Event::AskReceived { from: OTHER.into() });
+    let id = r.request();
+    let e = r.m.close(r.now);
+    r.keep(e);
+    assert_eq!(local_reason(r.outcome(id)), Some(Unavailable::Closed));
+    assert_eq!(r.pauses().len(), 1, "the pass's pause only");
+    assert!(r.log.contains(&Effect::CloseCell));
+}
+
+#[test]
+fn never_declines_every_ask_and_nobody_pauses() {
+    let mut r = Rig::with(|o| o.handoff_policy = HandoffPolicy::Never);
+    r.holding(60_000, 1_000);
+    r.event(Event::AskReceived { from: OTHER.into() });
+    assert_eq!(r.named("decline"), vec![&CellCommand::Decline { to: OTHER.into() }]);
+    assert!(r.pauses().is_empty());
+    assert!(r.m.state().is_holder);
+}
+
+#[test]
+fn a_request_asks_then_gives_the_want_its_state_and_a_pass_plays_from_the_exact_position() {
+    let mut r = Rig::new();
+    r.following(&anchor(60_000, 9_000, 1_250, true), 0);
+    let holder = r.m.state().holder.unwrap();
+    assert_eq!((holder.id.as_str(), holder.label.as_deref(), holder.is_this_device), (OTHER, Some("Car"), false));
+    let id = r.request();
+    let names: Vec<_> = r.commands().iter().map(|c| c.name()).filter(|n| *n == "ask" || *n == "take").collect();
+    assert_eq!(names, ["ask", "take"]);
+    // The take's state is the holder's anchor re-stamped on this clock: 1,000 ms at 1.25x.
+    let restamped = match r.named("take")[0] {
+        CellCommand::Take { state: Some(s) } => Anchor::decode(&s.0).unwrap(),
+        c => panic!("{c:?}"),
+    };
+    assert_eq!((restamped.position_ms(), restamped.at(), restamped.playing()), (61_250, 10_000, true));
+    let stopped = anchor(65_000, 9_500, 1_250, false);
+    r.become_holder(passed_to_me(2), stopped.encode(), Via::Pass);
+    match r.outcome(id) {
+        Some(Outcome::Play { start: Some(s) }) => {
+            assert_eq!(s.source, StartSource::Passed { from: OTHER.into() });
+            assert_eq!((s.position_ms, s.anchor.playing()), (65_000, false));
+            assert_eq!(s.projection.map(|p| p.error_bound_ms), Some(0));
+        }
+        o => panic!("{o:?}"),
+    }
+    // It published playing from there before it answered.
+    let i_pub = r.log.iter().rposition(|e| matches!(e, Effect::Cell { command: CellCommand::Publish { .. }, .. })).unwrap();
+    let i_res = r.log.iter().position(|e| matches!(e, Effect::Resolved { .. })).unwrap();
+    assert!(i_pub < i_res);
+    let now = r.published().last().unwrap().clone();
+    assert_eq!((now.position_ms(), now.playing(), now.rate_permille()), (65_000, true, 1_250));
+    let s = r.m.state();
+    assert_eq!((s.is_holder, s.requesting, s.writes_passive_progress), (true, false, true));
+}
+
+#[test]
+fn with_nobody_holding_a_request_takes_at_once() {
+    let mut r = Rig::new();
+    let id = r.request();
+    let names: Vec<_> = r.commands().iter().map(|c| c.name()).filter(|n| *n == "ask" || *n == "take").collect();
+    assert_eq!(names, ["take"]);
+    r.become_holder(taken(1), Vec::new(), Via::Take);
+    assert_eq!(r.outcome(id), Some(&Outcome::Play { start: None }));
+}
+
+#[test]
+fn a_lapsed_holder_is_taken_over_from_its_last_anchor_projected_and_capped() {
+    for (wait, capped) in [(2_000u64, false), (120_000, true)] {
+        let mut r = Rig::new();
+        r.following(&anchor(0, 10_000, 1_000, true), 0);
+        r.advance(wait);
+        r.event(Event::HolderLapsed { holder: OTHER.into() });
+        assert!(r.m.state().holder_lapsed);
+        let id = r.request();
+        let state = match r.named("take").last() {
+            Some(CellCommand::Take { state: Some(s) }) => s.0.clone(),
+            c => panic!("{c:?}"),
+        };
+        r.become_holder(taken(2), state, Via::Take);
+        match r.outcome(id) {
+            Some(Outcome::Play { start: Some(s) }) => {
+                assert_eq!(s.source, StartSource::Taken { from: Some(OTHER.into()) });
+                // The take's own state is on this clock: not projected again.
+                assert_eq!(s.publisher.as_deref(), Some(ME));
+                assert_eq!(s.position_ms, if capped { 61_500 } else { wait });
+            }
+            o => panic!("{o:?}"),
+        }
+    }
+}
+
+#[test]
+fn two_requests_share_one_wait_and_cancelling_one_answers_only_it() {
+    let mut r = Rig::new();
+    r.following(&anchor(20_000, 10_000, 1_000, true), 0);
+    let first = r.request();
+    let second = r.request();
+    assert_eq!(r.named("ask").len(), 1);
+    let e = r.m.cancel_request(Some(first), r.now);
+    r.keep(e);
+    assert_eq!(kind(r.outcome(first)), "cancelled");
+    assert!(r.m.state().requesting);
+    r.become_holder(passed_to_me(2), anchor(20_100, 10_100, 1_000, false).encode(), Via::Pass);
+    assert_eq!(kind(r.outcome(second)), "play");
+}
+
+#[test]
+fn the_request_deadline_answers_no_answer_and_nobody_is_displaced() {
+    for (timeout, due) in [(None, 2_100u64), (Some(500u64), 500)] {
+        let mut r = Rig::with(|o| o.request_timeout_ms = timeout);
+        r.following(&anchor(0, 10_000, 1_000, true), 0);
+        let id = r.request();
+        r.advance(due - 1);
+        assert_eq!(kind(r.outcome(id)), "waiting");
+        r.advance(1);
+        assert_eq!(local_reason(r.outcome(id)), Some(Unavailable::NoAnswer));
+        let s = r.m.state();
+        assert_eq!((s.is_holder, s.requesting), (false, false));
+    }
+}
+
+#[test]
+fn a_pass_after_a_cancelled_request_leaves_this_device_paused_at_the_passed_position() {
+    let mut r = Rig::new();
+    r.following(&anchor(20_000, 10_000, 1_000, true), 0);
+    let id = r.request();
+    let e = r.m.cancel_request(None, r.now);
+    r.keep(e);
+    assert_eq!(kind(r.outcome(id)), "cancelled");
+    r.update(Playback { episode: "ep-9".into(), ..playback(5, 1_000, true) });
+    r.advance(100);
+    r.become_holder(passed_to_me(2), anchor(20_100, 10_100, 1_000, false).encode(), Via::Pass);
+    let mine = r.m.state().local_anchor.unwrap();
+    assert_eq!((mine.episode(), mine.position_ms(), mine.playing()), ("ep-1", 20_100, false));
+    assert_eq!(r.published().last().unwrap(), &mine);
+    assert!(r.m.state().is_holder);
+    assert!(r.pauses().is_empty());
+}
+
+#[test]
+fn an_asker_told_to_play_locally_that_later_holds_publishes_its_own_playback() {
+    let mut r = Rig::new();
+    r.following(&anchor(20_000, 10_000, 1_000, true), 0);
+    let id = r.request();
+    r.advance(2_200);
+    assert_eq!(kind(r.outcome(id)), "playLocally");
+    r.update(Playback { episode: "ep-9".into(), ..playback(5, 1_000, true) });
+    r.advance(100);
+    r.become_holder(passed_to_me(2), anchor(20_100, 10_100, 1_000, false).encode(), Via::Pass);
+    let last = r.published().last().unwrap().clone();
+    assert_eq!((last.episode(), last.playing(), last.position_ms()), ("ep-9", true, 105));
+}
+
+#[test]
+fn a_displacement_pauses_once_and_the_other_state_is_reported() {
+    let mut r = Rig::new();
+    r.holding(60_000, 1_000);
+    r.yielded(Claim::new(2, 0, OTHER));
+    r.yielded(Claim::new(3, 0, OTHER));
+    assert_eq!(r.pauses().len(), 1);
+    assert!(matches!(r.pauses()[0], PauseReason::Displaced { by: Some(m) } if m.id == OTHER));
+    assert!(!r.m.state().local_anchor.unwrap().playing());
+    r.event(Event::LatePass { from: OTHER.into(), claim: Claim::passed(4, ME, OTHER), snapshot: Bytes(anchor(7, 1, 1_000, true).encode()) });
+    assert!(r.log.iter().any(|e| matches!(e, Effect::OtherState { anchor: Some(a), .. } if a.position_ms() == 7)));
+    let e = r.m.close(r.now);
+    r.keep(e);
+    assert_eq!(r.pauses().len(), 1);
+}
+
+#[test]
+fn a_pass_the_core_refuses_leaves_this_device_holding_paused() {
+    let mut r = Rig::new();
+    r.holding(10_000, 1_000);
+    r.event(Event::AskReceived { from: OTHER.into() });
+    r.event(Event::Rejected { command: "pass".into(), reason: "no-ask".into() });
+    assert!(r.log.iter().any(|e| matches!(e, Effect::PassFailed { to, reason } if to.id == OTHER && reason == "no-ask")));
+    let s = r.m.state();
+    assert_eq!((s.is_holder, s.local_anchor.unwrap().playing(), r.pauses().len()), (true, false, 1));
+}
+
+#[test]
+fn closing_while_holding_pauses_once_answers_every_request_and_stops_every_timer() {
+    let mut r = Rig::new();
+    r.following(&anchor(0, 10_000, 1_000, true), 0);
+    let a = r.request();
+    let b = r.request();
+    let e = r.m.close(r.now);
+    r.keep(e);
+    assert_eq!(local_reason(r.outcome(a)), Some(Unavailable::Closed));
+    assert_eq!(local_reason(r.outcome(b)), Some(Unavailable::Closed));
+    assert_eq!(r.m.next_deadline(), None);
+    assert!(r.log.contains(&Effect::CloseCell));
+
+    let mut r = Rig::new();
+    r.holding(10_000, 1_000);
+    let e = r.m.close(r.now);
+    r.keep(e);
+    assert_eq!(r.pauses(), vec![&PauseReason::Ended]);
+    let e = r.m.close(r.now);
+    assert!(e.is_empty(), "closing twice does nothing");
+    assert_eq!(local_reason(Some(&{
+        let (_, e) = r.m.request_playback(r.now);
+        match &e[0] {
+            Effect::Resolved { outcome, .. } => outcome.clone(),
+            x => panic!("{x:?}"),
+        }
+    })), Some(Unavailable::Closed));
+}
+
+#[test]
+fn leaving_while_holding_pauses_reads_publishes_then_leaves_then_closes() {
+    let mut r = Rig::with(|o| o.position_provider = true);
+    r.holding(10_000, 1_000);
+    let before = r.commands().len();
+    let e = r.m.leave(r.now);
+    r.keep(e.clone());
+    assert!(matches!(e[0], Effect::PausePlayer { reason: PauseReason::Ended }));
+    assert!(e.iter().any(|e| matches!(e, Effect::ReadPosition { .. })));
+    r.read(Reading::Player(playback(10_250, 1_000, false)));
+    let names: Vec<_> = r.commands()[before..].iter().map(|c| c.name()).filter(|n| *n != "presence").collect();
+    assert_eq!(names, ["publish", "leave"]);
+    assert_eq!(r.published().last().unwrap().position_ms(), 10_250);
+    assert!(!r.m.closed());
+    let leave = r.log.iter().rev().find_map(|e| match e {
+        Effect::Cell { id, command: CellCommand::Leave } => Some(*id),
+        _ => None,
+    });
+    let e = r.m.command_result(leave.unwrap(), None, r.now);
+    assert!(e.contains(&Effect::CloseCell));
+    assert!(r.m.closed());
+    assert_eq!(r.pauses().len(), 1);
+}
+
+#[test]
+fn a_playing_holder_republishes_re_stamped_and_presence_goes_every_third_of_its_timeout() {
+    let mut r = Rig::with(|o| o.republish_ms = Some(30_000));
+    r.holding(0, 1_000);
+    let published = r.published().len();
+    let presences = r.named("presence").len();
+    r.advance(29_999);
+    assert_eq!(r.published().len(), published);
+    r.advance(1);
+    let last = r.published().last().unwrap().clone();
+    assert_eq!(r.published().len(), published + 1);
+    assert_eq!((last.position_ms(), last.at(), last.playing()), (30_000, r.now, true));
+    // Presence every 5 s with the default presenceTimeoutMs.
+    assert_eq!(r.named("presence").len(), presences + 6);
+    // republishMs is kept within 59 s.
+    let mut r = Rig::with(|o| o.republish_ms = Some(600_000));
+    r.holding(0, 1_000);
+    let published = r.published().len();
+    r.advance(59_000);
+    assert_eq!(r.published().len(), published + 1);
+}
+
+#[test]
+fn a_follower_measures_its_offset_when_a_holder_appears_and_every_ping_ms() {
+    let mut r = Rig::new();
+    r.following(&anchor(0, 10_000, 1_000, true), 0);
+    let pings = r.named("ping").len();
+    assert!(pings >= 1, "measured when the holder appeared");
+    r.advance(29_999);
+    assert_eq!(r.named("ping").len(), pings);
+    r.advance(1);
+    assert_eq!(r.named("ping").len(), pings + 1);
+}
+
+#[test]
+fn after_a_freeze_the_offsets_are_measured_again_before_a_start_is_projected() {
+    let mut r = Rig::new();
+    r.following(&anchor(0, 10_000, 1_000, true), 50);
+    let pings = r.named("ping").len();
+    let e = r.m.resumed(r.now);
+    r.keep(e);
+    assert_eq!(r.named("ping").len(), pings + 1);
+    let e = r.m.stream(false, r.now);
+    r.keep(e);
+    let (id, e) = r.m.request_playback(r.now);
+    r.keep(e);
+    match r.outcome(id) {
+        Some(Outcome::PlayLocally { start: Some(s), .. }) => {
+            assert_eq!(s.projection, None, "no offset: not projected");
+            assert_eq!(s.position_ms, 0);
+        }
+        o => panic!("{o:?}"),
+    }
+}
+
+#[test]
+fn the_stream_going_down_answers_waiting_requests_and_new_ones_at_once_and_nobody_pauses() {
+    let mut r = Rig::new();
+    r.following(&anchor(0, 10_000, 1_000, true), 0);
+    let id = r.request();
+    let e = r.m.stream(false, r.now);
+    r.keep(e);
+    assert_eq!(local_reason(r.outcome(id)), Some(Unavailable::StreamDown));
+    let asks = r.named("ask").len();
+    let id = r.request();
+    assert_eq!(local_reason(r.outcome(id)), Some(Unavailable::StreamDown));
+    assert_eq!(r.named("ask").len(), asks);
+    assert!(r.m.state().writes_passive_progress);
+    let mut h = Rig::new();
+    h.holding(0, 1_000);
+    let e = h.m.stream(false, h.now);
+    h.keep(e);
+    assert!(h.pauses().is_empty());
+    assert!(h.m.state().is_holder);
+}
+
+#[test]
+fn a_failed_cell_pauses_the_holder_once_and_a_superseded_one_says_so() {
+    for (reason, pause) in [("store", PauseReason::Failed { reason: "store".into() }), ("superseded", PauseReason::Superseded)] {
+        let mut r = Rig::new();
+        r.holding(0, 1_000);
+        let e = r.m.cell_failed(reason, r.now);
+        r.keep(e.clone());
+        assert_eq!(r.pauses(), vec![&pause]);
+        assert!(cells(&e).is_empty(), "nothing is sent to a failed cell");
+        assert_eq!(r.m.state().availability, Availability::Unavailable { reason: Unavailable::CellFailed { reason: reason.into() } });
+        let id = r.request();
+        assert_eq!(kind(r.outcome(id)), "playLocally");
+        assert!(r.m.can_retry());
+        let e = r.m.opened(CellOpened { view: r.view.clone(), persisted: None, state: None }, r.now);
+        r.keep(e);
+        assert_eq!(r.m.state().availability, Availability::Available);
+    }
+}
+
+#[test]
+fn a_restarted_holder_holds_from_the_start_and_pauses_once_when_it_was_taken_over() {
+    let persisted = Persisted { claim: taken(4), released: false };
+    let view = CellView { holder: Some(OTHER.into()), is_holder: false, entitled: true, can_write: true, gated: false };
+    let r = Rig::opened_with(|_| {}, Some(persisted.clone()), view);
+    assert!(matches!(r.pauses()[..], [PauseReason::Displaced { by: Some(_) }]));
+    // Still holding, gated: no pause, the role shown as held.
+    let view = CellView { holder: Some(ME.into()), is_holder: true, entitled: true, can_write: true, gated: true };
+    let r = Rig::opened_with(|_| {}, Some(persisted), view);
+    assert!(r.pauses().is_empty());
+    let s = r.m.state();
+    assert_eq!((s.is_holder, s.gated), (true, true));
+}
+
+#[test]
+fn a_restarted_holder_retaking_with_its_kept_anchor_publishes_it_re_stamped() {
+    let kept = anchor(42_000, 10_000, 1_000, false);
+    let persisted = Persisted { claim: taken(4), released: false };
+    let view = CellView { holder: Some(ME.into()), is_holder: true, entitled: true, can_write: true, gated: true };
+    let mut r = Rig::opened_with(|o| o.restored_anchor = Some(kept.clone()), Some(persisted), view);
+    assert_eq!(r.m.join_state(), Some(kept.encode()));
+    r.now += 300;
+    r.view.gated = false;
+    r.become_holder(taken(5), kept.encode(), Via::Take);
+    let last = r.published().last().unwrap().clone();
+    assert_eq!((last.position_ms(), last.playing(), last.at()), (42_000, false, 10_300));
+    assert!(r.pauses().is_empty());
+}
+
+#[test]
+fn not_entitled_read_only_or_unjoinable_plays_locally_at_once() {
+    for (view, reason) in [
+        (CellView { entitled: false, ..CellView::default() }, Unavailable::NotEntitled),
+        (CellView { entitled: true, can_write: false, ..CellView::default() }, Unavailable::ReadOnly),
+    ] {
+        let mut r = Rig::opened_with(|o| o.restored_anchor = Some(anchor(3, 1, 1_000, false)), None, view);
+        let id = r.request();
+        assert_eq!(local_reason(r.outcome(id)), Some(reason));
+        assert!(r.named("ask").is_empty() && r.named("take").is_empty());
+    }
+    let mut m = NowPlaying::new(ME, &fast(), Options::new("Kitchen iPad"), [1; 16]).unwrap();
+    let e = m.open_failed(OpenFailure::CouldNotJoin("store".into()), 0);
+    assert!(e.iter().any(|e| matches!(e, Effect::AvailabilityChanged { .. })));
+    let (_, e) = m.request_playback(0);
+    assert!(matches!(&e[0], Effect::Resolved { outcome: Outcome::PlayLocally { reason: Unavailable::CouldNotJoin { .. }, .. }, .. }));
+    assert!(m.can_retry());
+}
+
+#[test]
+fn options_are_checked() {
+    assert_eq!(NowPlaying::new(ME, &fast(), Options::new(" "), [0; 16]).err(), Some(OptionsError::Label));
+    assert_eq!(NowPlaying::new("", &fast(), Options::new("x"), [0; 16]).err(), Some(OptionsError::Member));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Properties over random inputs.
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+}
+
+/// One random input, applied to the rig with a plausible scripted cell; returns its effects.
+fn random_step(r: &mut Rig, rng: &mut Rng, term: &mut u64) -> Vec<Effect> {
+    let now = r.now;
+    match rng.below(16) {
+        0 => {
+            let (_, e) = r.m.request_playback(now);
+            e
+        }
+        1 => r.m.cancel_request(None, now),
+        2 => r.m.update(&playback(rng.below(100_000), 1_000, rng.below(2) == 0), now).unwrap(),
+        3 => r.raw_event(Event::AskReceived { from: OTHER.into() }),
+        4 => {
+            *term += 1;
+            r.view.holder = Some(ME.into());
+            r.view.is_holder = true;
+            let via = if rng.below(2) == 0 { Via::Take } else { Via::Pass };
+            let claim = if via == Via::Pass { passed_to_me(*term) } else { taken(*term) };
+            r.raw_event(Event::BecameHolder { claim, snapshot: Bytes(anchor(1, now, 1_000, false).encode()), via })
+        }
+        5 => {
+            *term += 1;
+            let to = if rng.below(2) == 0 { Claim::passed(*term, OTHER, ME) } else { Claim::new(*term, 0, OTHER) };
+            r.view.holder = Some(OTHER.into());
+            r.view.is_holder = false;
+            r.raw_event(Event::Yielded { to })
+        }
+        6 => r.raw_event(Event::Declined { from: OTHER.into() }),
+        7 => r.raw_event(Event::Rejected { command: "pass".into(), reason: "no-ask".into() }),
+        8 => match r.reads().last().copied() {
+            Some((id, _)) => r.m.position_read(id, Reading::Player(playback(7, 1_000, false)), now),
+            None => Vec::new(),
+        },
+        9 => {
+            r.now += rng.below(3_000);
+            r.m.tick(r.now)
+        }
+        10 => r.m.stream(rng.below(4) != 0, now),
+        11 => {
+            let ids: Vec<u64> = r.log.iter().filter_map(|e| match e {
+                Effect::Cell { id, .. } => Some(*id),
+                _ => None,
+            }).collect();
+            if ids.is_empty() {
+                Vec::new()
+            } else {
+                let id = ids[rng.below(ids.len() as u64) as usize];
+                let failure = (rng.below(2) == 0).then_some("failed");
+                r.m.command_result(id, failure, now)
+            }
+        }
+        12 => r.raw_event(Event::HolderLapsed { holder: OTHER.into() }),
+        13 => {
+            r.view.holder = Some(OTHER.into());
+            r.raw_event(Event::HolderChanged { claim: Some(Claim::new(*term, 0, OTHER)) })
+        }
+        14 => r.m.resumed(now),
+        _ => {
+            let n = r.reads().len();
+            if n > 0 && rng.below(2) == 0 {
+                r.now += 100;
+                r.m.tick(r.now)
+            } else {
+                r.m.cancel_request(Some(rng.below(8)), now)
+            }
+        }
+    }
+}
+
+#[test]
+fn exactly_one_pause_per_loss_of_the_role_and_never_two_outstanding_asks() {
+    for seed in 1..=300u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut r = Rig::with(|o| o.position_provider = seed % 2 == 0);
+        let mut term = 1;
+        let mut ask_open = false;
+        for step in 0..=300 {
+            let was = r.m.state().is_holder;
+            let e = if step == 300 { r.m.close(r.now) } else { random_step(&mut r, &mut rng, &mut term) };
+            r.log.extend(e.iter().cloned());
+            let is = r.m.state().is_holder;
+            let paused = pauses(&e).len();
+            assert!(paused <= 1, "seed {seed} step {step}: {paused} pauses in one call");
+            assert_eq!(paused == 1, was && !is, "seed {seed} step {step}: holder {was} -> {is}, {paused} pauses: {e:?}");
+            for c in cells(&e) {
+                if *c == CellCommand::Ask {
+                    assert!(!ask_open, "seed {seed} step {step}: a second ask while one is outstanding");
+                    ask_open = true;
+                }
+            }
+            if !r.m.state().requesting {
+                ask_open = false;
+            }
+            // Every request is answered exactly once.
+            let mut answered = std::collections::BTreeSet::new();
+            for x in &r.log {
+                if let Effect::Resolved { request, .. } = x {
+                    assert!(answered.insert(*request), "seed {seed}: request {request} answered twice");
+                }
+            }
+        }
+        // After close every request has been answered.
+        assert!(!r.m.state().requesting, "seed {seed}");
+        assert!(r.m.next_deadline().is_none());
+    }
+}

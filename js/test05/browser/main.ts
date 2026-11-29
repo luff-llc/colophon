@@ -7,6 +7,7 @@ import {
 } from '../../src/session/index.js';
 import { privateClaimStore } from '../../src/hosts/index.js';
 import { journey, journeys } from '../journey.ts';
+import { nowPlayingCases, nowPlayingSecondTab, NOW_PLAYING_TAB } from './now-playing.ts';
 import { admitted, approveByScan, assert, Device, equal, note, RelayHome, sleep, type RelayHost } from '../support.ts';
 
 const lines: string[] = [];
@@ -97,6 +98,8 @@ async function main(): Promise<void> {
     equal(held?.fence.generation, 2, 'the newest fence is held');
     for (const c of clients) await c.close();
   });
+
+  await nowPlayingCases(run, control);
 
   await run('device keys are non-extractable CryptoKeys that survive a reopen; the sealed-state key is derived, never stored', async () => {
     const store = new WebCryptoKeyStore(`colophon-keys-${crypto.randomUUID()}`);
@@ -212,4 +215,6 @@ async function main(): Promise<void> {
   await host.stopAll();
 }
 
-main().catch(error => { failures.push('main'); log(`FAIL main: ${error instanceof Error ? error.stack ?? error.message : String(error)}`); }).finally(() => { report.done = true; });
+// The same page opened as a second tab by the now-playing case runs only that tab's part.
+if (new URLSearchParams(location.search).get('role') === NOW_PLAYING_TAB) void nowPlayingSecondTab(location.search);
+else main().catch(error => { failures.push('main'); log(`FAIL main: ${error instanceof Error ? error.stack ?? error.message : String(error)}`); }).finally(() => { report.done = true; });

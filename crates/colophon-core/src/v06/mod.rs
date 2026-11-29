@@ -7,7 +7,10 @@
 //! (`session::endpoint`). `bridge` is the carrier layer's bridging (§S9), which makes every
 //! connected group of members fully reachable. Where the reference reading departs from the
 //! draft text, see `docs/colophon-0.6-sessions-findings.md`; the wire is described in
-//! `docs/colophon-0.6-sessions-wire.md`.
+//! `docs/colophon-0.6-sessions-wire.md`. `now_playing` is the §S12 cell
+//! (`listening.podcasts/now-playing`): its codec, its translation and the player's state
+//! machine over the session endpoint.
 
 pub mod bridge;
+pub mod now_playing;
 pub mod session;
