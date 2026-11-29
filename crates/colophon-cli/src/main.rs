@@ -19,6 +19,16 @@ fn main() {
             }),
             sleep: Box::new(|ms| std::thread::sleep(std::time::Duration::from_millis(ms))),
             diag: Box::new(|line| eprintln!("{line}")),
+            confirm: (std::io::stdin().is_terminal() && std::io::stderr().is_terminal()).then(
+                || -> Box<dyn FnMut(&str) -> bool> {
+                    Box::new(|question| {
+                        eprint!("{question}");
+                        let mut line = String::new();
+                        std::io::stdin().read_line(&mut line).is_ok()
+                            && matches!(line.trim(), "y" | "Y" | "yes" | "Yes")
+                    })
+                },
+            ),
         };
         commands::run(&mut env, &a)
     });

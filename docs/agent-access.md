@@ -219,8 +219,18 @@ colophon leave                  # drop the key and replica; ask a device to revo
 colophon mcp                    # serve the same tools over stdio (tools/list, tools/call)
 ```
 
-- **Invites.** `join` accepts a home address or an invite as a plain string or file; it does not
-  depend on any app's join link.
+- **Invites.** `join` accepts an invite, `{"home","account","seq","head"}` from a device of the
+  account, as a plain string or file; it does not depend on any app's join link. The invite pins
+  the account and the head of its history, so it must itself reach the agent over a channel the
+  person trusts (typed, pasted, or copied on the same machine).
+- **A bare home URL is trust on first use.** `join` then takes the account and head from the
+  home's public head, prints a notice and a short fingerprint of both, and goes on only when the
+  person confirms on a terminal or passes `--accept-unpinned`; the JSON says `"pinned": false`.
+  The approving device's pairing check still binds the request to the person's own account. A
+  hostile home can make the CLI report that it joined an account the home controls, and it then
+  receives the member's public keys, the terms asked for and the signed request, and whatever
+  the agent writes afterwards goes to that account; it cannot obtain
+  the member's secret keys or any signature other than those the protocol sends it.
 - **Polling** respects the home's rate limits: it backs off on refusal and uses batch reads where
   the home offers them. Development and tests run against a staging home, never a production one.
 - **Joining** follows §9.1 exactly. `join` creates the key, sends the membership request and shows

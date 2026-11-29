@@ -49,8 +49,18 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             asks,
             wait,
             timeout_secs,
+            accept_unpinned,
         } => {
-            let j = crate::join::join(env, wanted, invite, label, asks, *wait, *timeout_secs)?;
+            let j = crate::join::join(
+                env,
+                wanted,
+                invite,
+                label,
+                asks,
+                *wait,
+                *timeout_secs,
+                *accept_unpinned,
+            )?;
             if j.awaiting {
                 let m = select_member(
                     &env.root,

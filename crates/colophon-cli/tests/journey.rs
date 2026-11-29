@@ -115,6 +115,7 @@ impl Rig {
             clock: Box::new(move || clock.get()),
             sleep: Box::new(move |ms| tick.set(tick.get() + ms as i64)),
             diag: Box::new(move |l| diag.borrow_mut().push(l.to_string())),
+            confirm: None,
         }
     }
     fn cli(&self, argv: &[&str]) -> CliResult<Reply> {
@@ -199,6 +200,7 @@ fn an_agent_joins_writes_repeats_and_proposes() {
     let join = [
         "join",
         BASE,
+        "--accept-unpinned",
         "--label",
         "Assistant",
         "--ask",
@@ -211,6 +213,13 @@ fn an_agent_joins_writes_repeats_and_proposes() {
     let r = rig.cli(&join).unwrap();
     assert_eq!(r.exit, 3, "{}", r.value);
     assert_eq!(r.value["reason"], "awaitingApproval");
+    // A bare home URL is trust on first use: said on stderr and in the JSON.
+    assert_eq!(r.value["pinned"], false);
+    assert!(rig
+        .diag
+        .borrow()
+        .iter()
+        .any(|l| l.contains("taken from the home on first use")));
     assert!(r.value["requestEnvelope"].is_object());
     let request = r.value["request"].as_str().unwrap().to_string();
     let key = rig
@@ -255,6 +264,7 @@ fn an_agent_joins_writes_repeats_and_proposes() {
         .cli(&[
             "join",
             BASE,
+            "--accept-unpinned",
             "--label",
             "Assistant",
             "--ask",
@@ -389,6 +399,7 @@ fn an_agent_joins_writes_repeats_and_proposes() {
     let join2 = [
         "join",
         BASE,
+        "--accept-unpinned",
         "--label",
         "Suggester",
         "--ask",
@@ -465,10 +476,18 @@ fn a_rate_limited_home_is_left_alone_until_it_says() {
     let mut env = rig.env();
     env.transport = Box::new(Limited);
     let a = args::parse(
-        &["join", BASE, "--label", "A", "--ask", "reading.books:read"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect::<Vec<_>>(),
+        &[
+            "join",
+            BASE,
+            "--accept-unpinned",
+            "--label",
+            "A",
+            "--ask",
+            "reading.books:read",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>(),
     )
     .unwrap();
     let e = run(&mut env, &a).unwrap_err();
@@ -490,7 +509,17 @@ impl Rig {
     /// A member `name` joined with `access`, approved on the device.
     fn joined(&self, name: &str, access: &str) {
         let ask = format!("{NS}:{access}");
-        let join = ["join", BASE, "--label", name, "--ask", &ask, "--as", name];
+        let join = [
+            "join",
+            BASE,
+            "--accept-unpinned",
+            "--label",
+            name,
+            "--ask",
+            &ask,
+            "--as",
+            name,
+        ];
         let r = self.cli(&join).unwrap();
         assert_eq!(r.exit, 3, "{}", r.value);
         self.later(10 * SEC);
@@ -650,6 +679,7 @@ fn child_signs_then_dies() {
         clock: Box::new(move || now),
         sleep: Box::new(|_| {}),
         diag: Box::new(|_| {}),
+        confirm: None,
     };
     let d = colophon_cli::dir::select_member(std::path::Path::new(&root), Some("killed")).unwrap();
     let mut s = colophon_cli::host::Session::open(&env, d).unwrap();
@@ -821,6 +851,7 @@ fn no_refusal_from_the_core_or_the_home_exits_zero() {
             vec![
                 "join",
                 BASE,
+                "--accept-unpinned",
                 "--label",
                 "strict",
                 "--ask",
@@ -899,4 +930,79 @@ fn a_write_the_home_refuses_is_not_reported_published() {
     ]);
     assert_eq!(ok["published"], true);
     assert_eq!(rig.home_ops().len(), 1);
+}
+
+#[test]
+fn a_bare_home_url_is_trusted_only_when_the_person_accepts() {
+    let rig = Rig::new();
+    let bare = [
+        "join",
+        BASE,
+        "--label",
+        "Tofu",
+        "--ask",
+        "reading.books:read",
+    ];
+    // No terminal and no --accept-unpinned: refused, and nothing is created.
+    let e = rig.cli(&bare).unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    assert!(rig.ok(&["status"])["members"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // The fingerprint was shown first.
+    assert!(rig
+        .diag
+        .borrow()
+        .iter()
+        .any(|l| l.starts_with("The home names account ")));
+    // Asked on a terminal: no is no, yes goes on.
+    for (answer, joined) in [(false, false), (true, true)] {
+        let a = args::parse(&bare.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        let mut env = rig.env();
+        env.confirm = Some(Box::new(move |_| answer));
+        let r = run(&mut env, &a);
+        assert_eq!(r.is_ok(), joined, "{answer}");
+    }
+    let r = rig.ok(&["status"]);
+    assert_eq!(r["members"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn an_invite_pins_the_account_and_needs_no_confirmation() {
+    let rig = Rig::new();
+    let (account, seq, head) = {
+        let w = rig.world.borrow();
+        let (seq, head) = w.f.account.head();
+        (w.f.account.id().as_str().to_string(), seq, head)
+    };
+    let invite = json!({"home": BASE, "account": account, "seq": seq, "head": head}).to_string();
+    let r = rig
+        .cli(&[
+            "join",
+            &invite,
+            "--label",
+            "Pinned",
+            "--ask",
+            "reading.books:read",
+        ])
+        .unwrap();
+    assert_eq!(r.exit, 3, "{}", r.value);
+    assert_eq!(r.value["pinned"], true);
+    assert!(!rig.diag.borrow().iter().any(|l| l.contains("first use")));
+    // An invite naming another account is refused before anything is made.
+    let other = json!({"home": BASE, "account": "e".repeat(64), "seq": seq, "head": head});
+    let e = rig
+        .cli(&[
+            "join",
+            &other.to_string(),
+            "--label",
+            "Other",
+            "--ask",
+            "reading.books:read",
+            "--as",
+            "other",
+        ])
+        .unwrap_err();
+    assert_eq!(e.reason(), "fork");
 }

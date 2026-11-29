@@ -50,6 +50,8 @@ pub struct Env {
     pub sleep: Box<dyn FnMut(u64)>,
     /// A diagnostic line for a person (standard error).
     pub diag: Box<dyn FnMut(&str)>,
+    /// Ask the person a yes-or-no question on the terminal; none when there is no terminal.
+    pub confirm: Option<Box<dyn FnMut(&str) -> bool>>,
 }
 
 impl Env {
