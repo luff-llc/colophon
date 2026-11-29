@@ -50,24 +50,87 @@ describe('the now-playing adapter', () => {
     expect(broken.core.named('open_failed')[0]?.args).toEqual([false, 'Error: no store']);
   });
 
-  test('a step\'s effects are carried out in order: the pause before the next command is submitted, every command\'s result reported', async () => {
+  test('effects are finished in order: each command is awaited, its result is the next input, and nothing passes it', async () => {
     const core = new FakeCore();
     const order: string[] = [];
-    core.respond = i => i.name === 'cell_event' ? { effects: [fx.pause({ kind: 'passed', to: { id: OTHER, isThisDevice: false } }), fx.cell(7, { command: 'publish', id: 'x', payload: 'eA==' }),
-      fx.cell(8, { command: 'pass', to: OTHER, snapshot: 'eA==' }), fx.passFailed(OTHER, 'nope'), fx.otherState(OTHER), fx.availability({ kind: 'available' })] } : undefined;
+    core.respond = i => i.name === 'cell_event' && i.args[0] === '{"event":"askReceived"}'
+      ? { effects: [fx.pause({ kind: 'passed', to: { id: OTHER, isThisDevice: false } }), fx.cell(7, { command: 'publish', id: 'x', payload: 'eA==' }),
+        fx.cell(8, { command: 'pass', to: OTHER, snapshot: 'eA==' }), fx.passFailed(OTHER, 'nope'), fx.otherState(OTHER), fx.availability({ kind: 'available' })] } : undefined;
     const r = await rig({}, { core });
     r.host.auto = false;
     r.session.on(e => order.push(`${e.type}@${r.host.commands.length}`));
     r.host.report({ type: 'session', event: { event: 'askReceived' }, json: '{"event":"askReceived"}' });
     await settle();
-    expect(order).toEqual(['pause@0', 'passFailed@2', 'otherState@2', 'availabilityChanged@2']);
-    expect(r.host.commands.map(c => [c.name, c.command])).toEqual([['publish', { command: 'publish', id: 'x', payload: 'eA==' }], ['pass', { command: 'pass', to: OTHER, snapshot: 'eA==' }]]);
-    // Results go back as they come, each with its own command's ID and the host's code.
-    r.host.commands[1]!.reject(Object.assign(new Error('refused'), { code: 'session:notAsked' }));
+    // The pause, then the publish, and nothing after it until the publish has finished.
+    expect([order, r.host.commands.map(c => c.name)]).toEqual([['pause@0'], ['publish']]);
+    // Inputs that arrive meanwhile wait behind the step being carried out.
+    r.host.report({ type: 'step', view: VIEW });
+    r.session.update({ episode: 'ep-1', show: 'show-1', positionMs: 1, playing: true });
+    await settle();
+    expect(core.names.filter(n => n === 'cell_view' || n === 'update' || n === 'command_result')).toEqual([]);
     r.host.commands[0]!.resolve();
     await settle();
-    expect(core.named('command_result').map(i => i.args)).toEqual([[8, 'session:notAsked'], [7, undefined]]);
-    expect(r.events.map(e => e.type)).toEqual(['pause', 'passFailed', 'otherState', 'availabilityChanged']);
+    expect(r.host.commands.map(c => c.name)).toEqual(['publish', 'pass']);
+    r.host.commands[1]!.reject(Object.assign(new Error('refused'), { code: 'session:notAsked' }));
+    await settle();
+    expect(order).toEqual(['pause@0', 'passFailed@2', 'otherState@2', 'availabilityChanged@2']);
+    // The step's command results come first, in order, then what was queued, in its order.
+    const names = core.inputs.slice(core.inputs.findIndex(i => i.name === 'cell_event')).map(i => i.name === 'command_result' ? `result:${String(i.args[0])}:${String(i.args[1])}` : i.name);
+    expect(names).toEqual(['cell_event', 'result:7:undefined', 'result:8:session:notAsked', 'cell_view', 'update']);
+  });
+
+  test('a request answered play after a slow publish is answered only once the publish has finished', async () => {
+    const core = new FakeCore();
+    core.respond = i => i.name === 'request_playback'
+      ? { effects: [fx.cell(1, { command: 'publish', id: 'x', payload: 'eA==' }), fx.resolved(1, { kind: 'play' })], request: 1n } : undefined;
+    const r = await rig({}, { core });
+    r.host.auto = false;
+    let answered = false;
+    const outcome = r.session.requestPlayback().then(o => { answered = true; return o; });
+    await settle();
+    expect([answered, r.host.commands.length]).toEqual([false, 1]);
+    r.host.commands[0]!.resolve();
+    expect(await outcome).toEqual({ kind: 'play' });
+    expect(core.names.indexOf('command_result')).toBeGreaterThan(core.names.indexOf('request_playback'));
+  });
+
+  test('once the machine closes, queued inputs never reach it, and what their callers await is settled', async () => {
+    const core = new FakeCore();
+    core.respond = i => i.name === 'cell_event' ? { effects: [fx.pause({ kind: 'ended' }), fx.close()] } : undefined;
+    const r = await rig({}, { core });
+    let asked: Promise<unknown> | undefined;
+    r.session.on(e => {
+      if (e.type !== 'pause') return;
+      // From inside the pause: both are queued behind the step that closes.
+      r.session.update({ episode: 'ep-1', show: 'show-1', positionMs: 1, playing: false });
+      asked = r.session.requestPlayback();
+    });
+    r.host.report({ type: 'session', event: { event: 'x' }, json: '{}' });
+    await settle();
+    expect(core.names.filter(n => n === 'update' || n === 'request_playback')).toEqual([]);
+    expect(await asked).toEqual({ kind: 'playLocally', reason: { kind: 'closed' } });
+  });
+
+  test('a provider that never answers is let go at the deadline; one that calls back into the session runs after its answer', async () => {
+    const core = new FakeCore();
+    core.respond = i => i.name === 'cell_event' ? { effects: [fx.pause({ kind: 'ended' }), fx.read(4, 10_500)] } : undefined;
+    const r = await rig({ positionProvider: () => new Promise(() => {}) }, { core });
+    r.host.report({ type: 'session', event: { event: 'askReceived' }, json: '{}' });
+    r.host.report({ type: 'step', view: VIEW });
+    await settle();
+    expect(core.named('cell_view').length).toBe(0);
+    await r.clock.advance(500);
+    // Nothing answers for the reading; the queued input goes on.
+    expect([core.inputs.some(i => i.name.startsWith('position_')), core.named('cell_view').length]).toEqual([false, 1]);
+    // Re-entrant: the provider reports an update; its own answer comes first.
+    const c2 = new FakeCore();
+    c2.respond = i => i.name === 'cell_event' ? { effects: [fx.pause({ kind: 'ended' }), fx.read(5, 99_999)] } : undefined;
+    let session: { update(p: { episode: string; show: string; positionMs: number; playing: boolean }): void } | undefined;
+    const r2 = await rig({ positionProvider: () => { session?.update({ episode: 'ep-1', show: 'show-1', positionMs: 9, playing: false }); return { episode: 'ep-1', show: 'show-1', positionMs: 9, playing: false }; } }, { core: c2 });
+    session = r2.session;
+    r2.host.report({ type: 'session', event: { event: 'askReceived' }, json: '{}' });
+    await settle();
+    expect(c2.names.slice(-2)).toEqual(['position_read', 'update']);
   });
 
   test('an app call made from an event listener runs after the step being carried out (one serial queue)', async () => {
