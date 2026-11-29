@@ -457,12 +457,13 @@ The JavaScript tests sit beside the hosts' in `js/test06` and in the browser pag
 `scripts/test-js.sh` runs them all.
 
 - `now-playing-anchor.test.ts` replays every case of `conformance/0.6-sessions/now-playing-anchor.json` (8
-  encodings, 2 presence encodings, 65 decode verdicts of which 9 are valid, 36 translations, signed 64-bit extremes
-  included), plus re-stamping, pausing, and values refused when made. It needs no wasm module. Run: all pass.
+  encodings, 2 presence encodings, 80 decode verdicts of which 9 are valid and 15 have two faults at once, 36
+  translations, signed 64-bit extremes included), plus re-stamping, pausing, and values refused when made. It needs no wasm module. Run: all pass.
 - `now-playing-kit.test.ts`: the session against a scripted core and a manual clock, without the wasm module: the
   order pause, read, publish, pass; provider timeout, empty, invalid and throwing readings; a seek during the pass not
   published; never; ask and take with a re-stamped anchor; take of a free cell; lapse and take, projected and capped;
-  two callers, an aborted signal and an already aborted one; the default and configured deadline; a pass after
+  two callers, an aborted signal and an already aborted one; a request during a pass waiting for it (then asking the
+  new holder, or playing as holder after a refused pass, or answered when the session closes); the default and configured deadline; a pass after
   cancellation; a pass after `playLocally`; one pause per displacement; a refused pass; close and leave; the
   republish and presence cadence and the 59 s bound; pings; timers held back (a hidden tab) and the overdue
   republish on the next frame; re-measuring after a freeze; the stream down; a failed and a superseded cell; a
@@ -474,17 +475,18 @@ The JavaScript tests sit beside the hosts' in `js/test06` and in the browser pag
 - `now-playing-journey.test.ts`: two members over a real home (`relay/server.js` on Bun with the home module), real
   WebSockets and the system clock; B's request, A's pause, B's start at A's exact stopped position, A following B,
   and A's anchor arriving at B as its canonical bytes. Not yet run.
-- The browser page (`js/test05/browser/now-playing.ts`, in headless Chrome through `js/test05/run-browser.ts`): the
-  session with its claim in IndexedDB, a handoff at the exact position, a second instance of the app on the same
+- The browser page (`js/test05/browser/now-playing.ts`, in headless Chrome through `js/test05/run-browser.ts`): two
+  real tabs of one app on the same account and IndexedDB claim store (the tab opened second owns the cell, the first
+  pauses once and can still play locally); then the session with its claim in IndexedDB, a handoff at the exact position, a second instance of the app on the same
   database superseding the first (which pauses once and can still play locally), and the `pagehide` hook. The second
   instance opens its own IndexedDB connection in the same page: the same origin's database and the same transactions
-  as a second tab, without a second tab. Not yet run.
+  as a second tab. Not yet run.
 
 Cross-language agreement rests on the shared vector file (both kits replay it) and on the canonical bytes: the
 anchors the JavaScript kit publishes are checked against the file's encodings. No journey yet mixes a Swift and a
 JavaScript member.
 
 Not verified: any browser other than headless Chrome; a hidden, frozen, cached or discarded page (throttling and
-freezing are described from the engines' documented behaviour, not measured); a real second tab; autoplay refusals
+freezing are described from the engines' documented behaviour, not measured); autoplay refusals
 and the Media Session integration (documented only); real audio; a network between devices; clocks that drift or
 stop during sleep.

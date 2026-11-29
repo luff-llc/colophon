@@ -39,7 +39,7 @@ describe('the now-playing vectors', () => {
     expect(vectors.rules.errorOrder).toEqual([...NOW_PLAYING_ERROR_ORDER]);
     expect(vectors.rules.maximumBytes).toBe(MAXIMUM_BYTES);
     const counts = [vectors.encode.length, vectors.presence.length, vectors.decode.length, vectors.translate.length];
-    expect(counts).toEqual([8, 2, 65, 36]);
+    expect(counts).toEqual([8, 2, 80, 36]);
   });
 
   test('every anchor encodes to its canonical text and reads back', () => {
