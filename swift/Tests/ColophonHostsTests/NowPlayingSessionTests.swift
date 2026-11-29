@@ -748,10 +748,9 @@ import ColophonSession
         let a = try await player(w, w.first, "A", label: "Kitchen iPad")
         try await play(a, from: 0)
         await eventually { a.session.idleForTests }
-        // A burst the main actor has not taken yet, a caller behind it, then close in the same turn.
-        for i in 0..<200 { a.session.streamChanged(live: i % 2 == 0) }
+        // A caller, then a burst the main actor has not taken yet, then close in the same turn.
         let asking = request(a)
-        await Task.yield()
+        for i in 0..<200 { a.session.streamChanged(live: i % 2 == 0) }
         a.session.close()
         #expect(a.session.admittedForTests == 0, "everything admitted was consumed or dropped")
         let outcome = await asking.value
