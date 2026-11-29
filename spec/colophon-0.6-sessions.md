@@ -528,13 +528,15 @@ object; an unknown field; a missing field; a field of the wrong type; an integer
 breaks the rule above; not canonical. Within one check fields are taken in canonical order. A member
 that receives an anchor it refuses keeps the state the core gives it but does not translate it.
 
-**Translation.** With `offset` this member's offset to the publisher (§S7; zero when it is the
-publisher), `error` that offset's error bound, `sampleAge` the time on this member's clock since the
-sample the offset came from, and `limit` the longest projection (below), all in integer milliseconds:
+**Translation.** With `now` this member's clock, `offset` its offset to the publisher (§S7; zero when it
+is the publisher), `error` that offset's error bound, `sampleAge` the time on this member's clock since
+the sample the offset came from, and `limit` the longest projection (below), all in integer
+milliseconds. These inputs are signed 64-bit integers (an offset is, §S7); before anything else `now`,
+`error`, `sampleAge` and `limit` are clamped to 0 … 2^53−1 and `offset` to ±(2^53−1), so every value
+below is exact in any language that computes the products exactly:
 
-- `age = now + offset − at`, computed exactly after clamping `offset` to ±(2^53−1), then clamped to
-  ±(2^53−1). Negative `now`, `error`, `sampleAge` and `limit` count as 0.
-- A paused anchor projects to `positionMs`.
+- `age = now + offset − at`, computed exactly, then clamped to ±(2^53−1).
+- A paused anchor projects to `positionMs`, with `elapsed` 0, never capped.
 - A playing anchor projects to `positionMs + floor(ratePermille × elapsed / 1000)`, where
   `elapsed = min(max(age, 0), limit)`, the product formed exactly (it may exceed 2^53−1) and the sum
   saturating at 2^53−1. Elapsed time below zero (an offset whose error exceeds the anchor's true age,
@@ -547,7 +549,9 @@ sample the offset came from, and `limit` the longest projection (below), all in 
   playing and reachable publishes at least every 60 s and is heard within `holderTimeoutMs`.
 - A member that has measured no offset to the publisher does not project: it uses `positionMs`.
 
-`conformance/0.6-sessions/now-playing-anchor.json` gives cases for both, with the expected verdict or result.
+`conformance/0.6-sessions/now-playing-anchor.json` gives cases for both, with the expected verdict or
+result. Its translation inputs are JSON numbers when within ±(2^53−1) and decimal strings beyond, so that
+a reader whose numbers are binary64 reads every input exactly; every result is within ±(2^53−1).
 
 **Whose clock.** The publisher of an anchor is the holder that sent it as a `msg`. The state that comes
 with a `pass` (the snapshot, and the `state` at `seq` 0 of a passed claim) is on the clock of the passer
@@ -571,7 +575,17 @@ anchor so that it can supply it when it joins or takes after a restart. A device
 device that passes MUST pause before sending `pass`; it publishes its stopped position with
 `playing: false` as a final `msg` and puts the same anchor in the `pass` snapshot, and the new holder starts
 from that position exactly. A device that takes starts from its projected position. A device that becomes
-holder without its application having asked (a restarted holder retaking, or a pass that arrives after the
-application stopped waiting for it) starts no playback: it publishes its own anchor if the state is its own,
-and otherwise the state it received, paused at its projected position. Only the holder writes passive
+holder without its application waiting for it (a restarted holder retaking, or a pass or take after the
+application stopped waiting) starts no playback: it publishes its own anchor if the state is its own, or
+if its application was told to play locally while it waited (below); otherwise it publishes the state it
+received, paused at its projected position. A holder answers an `ask` with `pass` or `decline` without
+waiting for a person: nothing in 0.6 holds an ask open.
+
+**Two players.** A member is never prevented from playing locally (§S0 rule 1). An application whose wait
+for the holder ends without a pass, a take or a decline (its own deadline, a carrier that goes down, a
+cell that fails) MAY play locally, and then two devices play: this one, and a holder that did not answer
+or cannot be reached. This is the accepted outcome, and it ends through the role: the asker's want stays
+pending, so when the holder passes, or lapses to the asker and the asker takes (§S5), the asker becomes
+holder and publishes its own anchor, and the former holder yields and pauses. While the holder stays
+reachable without answering, it remains holder and the asker plays locally without holding. Only the holder writes passive
 `episode.position` progress; deliberate seeks and every other record are unaffected.
