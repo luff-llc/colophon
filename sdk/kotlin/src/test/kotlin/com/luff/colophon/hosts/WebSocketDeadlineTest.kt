@@ -191,4 +191,89 @@ class WebSocketDeadlineTest {
             }
         } finally { javax.net.ssl.SSLContext.setDefault(original) }
     }
+
+    @Test(timeout = 30_000) fun hungLookupsHoldTheirPlacesOnlyForTheQuarantine() {
+        val clock = JumpClock()
+        val forever = CountDownLatch(1)
+        val resolver = HostResolver { host, _, _ ->
+            if (host == "stuck.test") while (true) try { forever.await(); break } catch (_: InterruptedException) {}
+            listOf(InetAddress.getByName("127.0.0.1"))
+        }
+        val lookup = BoundedLookup(resolver, clock)
+        try {
+            repeat(BoundedLookup.MAX_OUTSTANDING) { assertFailsWith<java.io.IOException> { lookup.resolve("stuck.test", 50, ResolveCancellation()) } }
+            assertEquals(BoundedLookup.MAX_OUTSTANDING, lookup.inFlight)
+            val refused = assertFailsWith<java.io.IOException> { lookup.resolve("ok.test", 1_000, ResolveCancellation()) }
+            assertTrue(refused.message!!.contains("outstanding"), refused.message)
+            clock.jump(BoundedLookup.QUARANTINE_MS - 1)
+            assertFailsWith<java.io.IOException> { lookup.resolve("ok.test", 1_000, ResolveCancellation()) }
+            // Past the quarantine the hung calls no longer hold their places, though they never returned.
+            clock.jump(1)
+            assertEquals(0, lookup.inFlight)
+            assertEquals(listOf(InetAddress.getByName("127.0.0.1")), lookup.resolve("ok.test", 1_000, ResolveCancellation()))
+        } finally { forever.countDown() }
+    }
+
+    private fun withTestTrust(body: (TestCertificates.Issued) -> Unit) {
+        val ca = TestCertificates.authority("Colophon Test CA")
+        val original = javax.net.ssl.SSLContext.getDefault()
+        javax.net.ssl.SSLContext.setDefault(TestCertificates.trusting(ca.certificate))
+        try { body(ca) } finally { javax.net.ssl.SSLContext.setDefault(original) }
+    }
+
+    @Test(timeout = 60_000) fun theAddressListIsCappedAndALiveAddressInsideTheCapIsReached() = withTestTrust { ca ->
+        val dead = InetAddress.getByName("::1") // nothing listens there: refused at once
+        val live = InetAddress.getByName("127.0.0.1")
+        for ((position, opens) in listOf(7 to true, 8 to false)) {
+            TlsPeer(TestCertificates.serverContext(TestCertificates.leaf(ca, listOf("home.test")), ca.certificate)).use { peer ->
+                val list = List(20) { if (it == position) live else dead }
+                val reports = Reports()
+                val socket = ColophonWebSocketFactory.resolvingForTests({ _, _, _ -> list }, connectTimeoutMs = 2_000).open("wss://home.test:${peer.port}/stream", reports)
+                if (opens) assertTrue(reports.opened.await(15, TimeUnit.SECONDS), "the live address at $position was reached: ${reports.snapshot()}")
+                else { assertTrue(reports.awaitEnd(15_000)); assertEquals(listOf("closed:null"), reports.snapshot(), "an address past the cap of 8 is not tried") }
+                socket.close(1000)
+            }
+        }
+    }
+
+    @Test(timeout = 30_000) fun literalsAreNeverResolved() = withTestTrust { ca ->
+        val calls = AtomicInteger()
+        val counting = HostResolver { _, _, _ -> calls.incrementAndGet(); listOf(InetAddress.getByName("127.0.0.1")) }
+        TlsPeer(TestCertificates.serverContext(TestCertificates.leaf(ca, listOf(), listOf(byteArrayOf(127, 0, 0, 1))), ca.certificate)).use { peer ->
+            val reports = Reports()
+            val s = ColophonWebSocketFactory.resolvingForTests(counting).open("wss://127.0.0.1:${peer.port}/stream", reports)
+            assertTrue(reports.opened.await(10, TimeUnit.SECONDS), "${reports.snapshot()}")
+            s.close(1000)
+        }
+        val v6 = Reports()
+        ColophonWebSocketFactory.resolvingForTests(counting).open("wss://[::1]:1/stream", v6)
+        assertTrue(v6.awaitEnd(10_000))
+        assertEquals(0, calls.get(), "an IPv4 or bracketed IPv6 literal reached the resolver")
+    }
+
+    @Test(timeout = 30_000) fun aCloseDuringTheAddressLoopStopsIt() {
+        fun readers() = Thread.getAllStackTraces().keys.count { it.name == "colophon-websocket" && it.isAlive }
+        val before = readers()
+        val silent = HostResolver { _, _, _ -> List(8) { InetAddress.getByName("192.0.2.${it + 1}") } }
+        val socket = ColophonWebSocketFactory.resolvingForTests(silent, connectTimeoutMs = 5_000).open("wss://home.test:443/stream", Reports())
+        Thread.sleep(300)
+        val t0 = System.nanoTime()
+        socket.close(1000)
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 500, "close returns at once")
+        val end = System.currentTimeMillis() + 3_000
+        while (readers() > before) { check(System.currentTimeMillis() < end) { "the address loop went on after the close" }; Thread.sleep(10) }
+    }
+
+    @Test(timeout = 60_000) fun socketsOfFailedAttemptsAreClosed() {
+        val os = java.lang.management.ManagementFactory.getOperatingSystemMXBean() as? com.sun.management.UnixOperatingSystemMXBean ?: return
+        val refused = HostResolver { _, _, _ -> List(6) { InetAddress.getByName("::1") } }
+        val factory = ColophonWebSocketFactory.resolvingForTests(refused, connectTimeoutMs = 2_000)
+        repeat(3) { val r = Reports(); factory.open("wss://home.test:1/stream", r); r.awaitEnd(10_000) }
+        System.gc(); Thread.sleep(200)
+        val before = os.openFileDescriptorCount
+        repeat(40) { val r = Reports(); factory.open("wss://home.test:1/stream", r); assertTrue(r.awaitEnd(10_000)) }
+        Thread.sleep(300)
+        val grown = os.openFileDescriptorCount - before
+        assertTrue(grown < 24, "240 failed attempts left $grown descriptors open")
+    }
 }

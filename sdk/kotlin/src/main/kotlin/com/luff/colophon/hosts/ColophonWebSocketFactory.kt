@@ -53,7 +53,7 @@ class ColophonWebSocketFactory private constructor(private val settings: SocketS
      * (on Android give the hosts' sleep-counting clock, as `AndroidHosts` does).
      */
     @JvmOverloads constructor(connectTimeoutMs: Int = 30_000, clock: HostClock = SystemHostClock) :
-        this(SocketSettings(connectTimeoutMs, plaintextLoopback = false, lookup = BoundedLookup(systemResolver), clock = clock))
+        this(SocketSettings(connectTimeoutMs, plaintextLoopback = false, lookup = BoundedLookup(systemResolver, clock), clock = clock))
 
     override fun open(url: String, handlers: SocketHandlers): HostSocket {
         val target = Target.parse(url, settings.plaintextLoopback)
@@ -98,7 +98,7 @@ class ColophonWebSocketFactory private constructor(private val settings: SocketS
 
         /** The platform wiring: the release client with the platform's clock and resolver (sdk/android). */
         @JvmSynthetic internal fun forPlatform(clock: HostClock, resolver: HostResolver): ColophonWebSocketFactory =
-            ColophonWebSocketFactory(SocketSettings(30_000, plaintextLoopback = false, lookup = BoundedLookup(resolver), clock = clock))
+            ColophonWebSocketFactory(SocketSettings(30_000, plaintextLoopback = false, lookup = BoundedLookup(resolver, clock), clock = clock))
 
         /**
          * Tests only: a factory that also accepts `ws` to a loopback IP literal (127.0.0.0/8 or ::1, connected to as
@@ -107,11 +107,11 @@ class ColophonWebSocketFactory private constructor(private val settings: SocketS
          * call it, and no public constructor or member sets the option.
          */
         @JvmSynthetic internal fun allowingLoopbackForTests(connectTimeoutMs: Int = 30_000, clock: HostClock = SystemHostClock): ColophonWebSocketFactory =
-            ColophonWebSocketFactory(SocketSettings(connectTimeoutMs, plaintextLoopback = true, lookup = BoundedLookup(systemResolver), clock = clock))
+            ColophonWebSocketFactory(SocketSettings(connectTimeoutMs, plaintextLoopback = true, lookup = BoundedLookup(systemResolver, clock), clock = clock))
 
         /** Tests only: `wss` exactly as in a release, with host names resolved by `resolver` (verification is unchanged). */
         @JvmSynthetic internal fun resolvingForTests(resolver: HostResolver, clock: HostClock = SystemHostClock, connectTimeoutMs: Int = 30_000): ColophonWebSocketFactory =
-            ColophonWebSocketFactory(SocketSettings(connectTimeoutMs, plaintextLoopback = false, lookup = BoundedLookup(resolver), clock = clock))
+            ColophonWebSocketFactory(SocketSettings(connectTimeoutMs, plaintextLoopback = false, lookup = BoundedLookup(resolver, clock), clock = clock))
 
         /** Whether this runtime is Android (its default `HostnameVerifier` is then the one `HttpsURLConnection` applies). */
         internal val onAndroid: Boolean = System.getProperty("java.vm.vendor")?.contains("Android", ignoreCase = true) == true ||
@@ -242,17 +242,19 @@ private class WebSocketConnection(
     private fun left(): Long = synchronized(lock) { if (dropped) 0L else (try { core.deadline() } catch (_: Exception) { null })?.let { it - now() } ?: 0L }
 
     /**
-     * Connects to the first of `addresses` (in the resolver's order) that answers, trying them in turn under the one
-     * upgrade deadline: each gets at most the connect timeout and at most an equal share of the time left, so an
-     * unreachable preferred address (an IPv6 route that drops packets) cannot use up the deadline of the others. TLS and
-     * the upgrade happen only on the socket that connected.
+     * Connects to the first of `addresses` (the first [MAX_ADDRESSES] in the resolver's order) that answers, trying them
+     * in turn under the one upgrade deadline: each gets an equal share of the time left, at least [MIN_ATTEMPT_MS] (or
+     * all that is left, if less) and at most the connect timeout, so an unreachable preferred address (an IPv6 route that
+     * drops packets) cannot use up the deadline of the others and no attempt gets too little time to connect. A socket
+     * whose attempt failed is closed. TLS and the upgrade happen only on the socket that connected.
      */
-    private fun connect(addresses: List<InetAddress>): Socket {
+    private fun connect(resolved: List<InetAddress>): Socket {
+        val addresses = resolved.take(MAX_ADDRESSES)
         var last: IOException? = null
         for ((i, address) in addresses.withIndex()) {
             val left = left()
             if (left <= 0) break
-            val share = (left / (addresses.size - i)).coerceAtLeast(1).coerceAtMost(settings.connectTimeoutMs.toLong()).toInt()
+            val share = (left / (addresses.size - i)).coerceAtLeast(minOf(MIN_ATTEMPT_MS, left)).coerceAtMost(settings.connectTimeoutMs.toLong()).toInt()
             val raw = Socket()
             socket = raw
             if (dropped) { raw.close(); throw IOException("the connection was dropped") }
@@ -265,6 +267,13 @@ private class WebSocketConnection(
             }
         }
         throw last ?: IOException("no address could be connected to in time")
+    }
+
+    private companion object {
+        /** The most resolved addresses tried for one connection. */
+        const val MAX_ADDRESSES = 8
+        /** The least time one connect attempt is given (unless less is left of the deadline). */
+        const val MIN_ATTEMPT_MS = 250L
     }
 
     private fun read(input: InputStream) {

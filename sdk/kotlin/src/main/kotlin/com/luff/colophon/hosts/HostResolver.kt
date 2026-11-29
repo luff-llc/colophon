@@ -39,30 +39,43 @@ internal val systemResolver = HostResolver { host, _, _ -> InetAddress.getAllByN
 /**
  * One factory's name lookups, bounded whatever the resolver does. Each lookup runs on its own daemon thread and the
  * connection waits for it at most its timeout (what is left of the upgrade deadline) or until it is cancelled; then the
- * connection goes on without it. A resolver call that does not return (the JVM's `InetAddress` on a stalled DNS
- * server cannot be cancelled) is abandoned: its thread is forgotten and frees its place when the call returns. At most
- * [MAX_OUTSTANDING] calls per factory may be outstanding at once (abandoned or in progress); a lookup is refused only
- * while that many are, and the factory recovers as they return. Android's `DnsResolver` honours cancellation, so its
- * calls return, and free their place, as soon as the connection is dropped.
+ * connection goes on without it. At most [MAX_OUTSTANDING] lookups may hold a place at once; a lookup is refused only
+ * while that many do. A place is freed when its resolver call returns, or, for a call that never returns, once it has
+ * been held for [QUARANTINE_MS] on the host clock: so the bound is a rate, at most four threads newly abandoned per
+ * quarantine window, and the factory always recovers. That trades a slow, bounded thread leak under a permanently
+ * broken system resolver (the JVM's `InetAddress` cannot be cancelled) for availability. Android is unaffected: its
+ * `DnsResolver` honours cancellation, so its calls return, and free their place, as soon as a connection is dropped.
  */
-internal class BoundedLookup(private val inner: HostResolver, private val maxOutstanding: Int = MAX_OUTSTANDING) {
+internal class BoundedLookup(
+    private val inner: HostResolver,
+    private val clock: HostClock = SystemHostClock,
+    private val maxOutstanding: Int = MAX_OUTSTANDING,
+    private val quarantineMs: Long = QUARANTINE_MS,
+) {
+    private class Place(val since: Long) { var freed = false }
     private val lock = Any()
-    private var outstanding = 0
+    private val places = ArrayList<Place>()
 
-    /** Resolver calls that have not returned (tests). */
-    val inFlight: Int get() = synchronized(lock) { outstanding }
+    /** Places held now: calls that have not returned and are not yet past their quarantine (tests). */
+    val inFlight: Int get() = synchronized(lock) { prune(); places.size }
+
+    private fun prune() {
+        val now = clock.monoMs()
+        places.removeAll { it.freed || now - it.since >= quarantineMs }
+    }
 
     fun resolve(host: String, timeoutMs: Long, cancellation: ResolveCancellation): List<InetAddress> {
         if (timeoutMs <= 0) throw IOException("no time is left to resolve the name")
         if (cancellation.isCancelled) throw IOException("the name lookup was cancelled")
-        synchronized(lock) {
-            if (outstanding >= maxOutstanding) throw IOException("too many name lookups are still outstanding")
-            outstanding++
+        val place = synchronized(lock) {
+            prune()
+            if (places.size >= maxOutstanding) throw IOException("too many name lookups are still outstanding")
+            Place(clock.monoMs()).also { places.add(it) }
         }
         val result = CompletableFuture<List<InetAddress>>()
         val freed = AtomicBoolean(false)
-        // The place is freed exactly once, when the resolver call returns, however the wait for it ended.
-        val free = { if (freed.compareAndSet(false, true)) synchronized(lock) { outstanding-- } }
+        // The place is freed once, when the resolver call returns, however the wait for it ended.
+        val free = { if (freed.compareAndSet(false, true)) synchronized(lock) { place.freed = true; places.remove(place) } }
         val worker = Thread({
             try { result.complete(inner.resolve(host, timeoutMs, cancellation)) } catch (t: Throwable) { result.completeExceptionally(t) } finally { free() }
         }, "colophon-websocket-resolve").apply { isDaemon = true }
@@ -86,7 +99,9 @@ internal class BoundedLookup(private val inner: HostResolver, private val maxOut
     }
 
     companion object {
-        /** The most resolver calls one factory may have outstanding; past it a lookup is refused until one returns. */
+        /** The most lookups that may hold a place at once; past it a lookup is refused until one is freed. */
         const val MAX_OUTSTANDING = 4
+        /** How long a lookup that never returns holds its place (on the host clock): five minutes. */
+        const val QUARANTINE_MS = 5 * 60_000L
     }
 }
