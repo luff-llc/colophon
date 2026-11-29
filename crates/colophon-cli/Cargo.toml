@@ -15,6 +15,11 @@ path = "src/lib.rs"
 name = "colophon"
 path = "src/main.rs"
 
+[features]
+# Crash points for the tests (`Session::call_until`): never part of a shipped build. The tests
+# enable it through the dev-dependency on this crate below.
+test-hooks = []
+
 [dependencies]
 colophon-core = { path = "../colophon-core", version = "=0.6.0-dev" }
 serde.workspace = true
@@ -27,6 +32,7 @@ getrandom = { version = "=0.4.3", default-features = false }
 ureq = { version = "=3.5.2", default-features = false, features = ["native-tls-no-default"] }
 
 [dev-dependencies]
+colophon-cli = { path = ".", features = ["test-hooks"] }
 # The core's own test host and simulated home (crates/colophon-core/tests/v05_engine_support).
 p256.workspace = true
 sha2.workspace = true
