@@ -7831,7 +7831,8 @@ public protocol NowPlayingCoreProtocol: AnyObject, Sendable {
     
     /**
      * The user pressed Play here. The step's `request` is the request's ID; its outcome is a
-     * `Resolved` effect, in this step or a later one.
+     * `Resolved` effect, in this step or a later one. Without an ID (the counter is spent) the
+     * outcome is this step's `RequestRefused` effect.
      */
     func requestPlayback(nowMs: UInt64) throws  -> NowPlayingStep
     
@@ -8187,7 +8188,8 @@ open func positionRead(read: UInt64, playback: NowPlayingPlayback, nowMs: UInt64
     
     /**
      * The user pressed Play here. The step's `request` is the request's ID; its outcome is a
-     * `Resolved` effect, in this step or a later one.
+     * `Resolved` effect, in this step or a later one. Without an ID (the counter is spent) the
+     * outcome is this step's `RequestRefused` effect.
      */
 open func requestPlayback(nowMs: UInt64)throws  -> NowPlayingStep  {
     return try  FfiConverterTypeNowPlayingStep_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -24296,6 +24298,7 @@ public enum NowPlayingEffectKind: Equatable, Hashable {
     case pausePlayer
     case readPosition
     case resolved
+    case requestRefused
     case passFailed
     case otherState
     case availabilityChanged
@@ -24330,15 +24333,17 @@ public struct FfiConverterTypeNowPlayingEffectKind: FfiConverterRustBuffer {
         
         case 4: return .resolved
         
-        case 5: return .passFailed
+        case 5: return .requestRefused
         
-        case 6: return .otherState
+        case 6: return .passFailed
         
-        case 7: return .availabilityChanged
+        case 7: return .otherState
         
-        case 8: return .stateChanged
+        case 8: return .availabilityChanged
         
-        case 9: return .closeCell
+        case 9: return .stateChanged
+        
+        case 10: return .closeCell
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -24364,24 +24369,28 @@ public struct FfiConverterTypeNowPlayingEffectKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(4))
         
         
-        case .passFailed:
+        case .requestRefused:
             writeInt(&buf, Int32(5))
         
         
-        case .otherState:
+        case .passFailed:
             writeInt(&buf, Int32(6))
         
         
-        case .availabilityChanged:
+        case .otherState:
             writeInt(&buf, Int32(7))
         
         
-        case .stateChanged:
+        case .availabilityChanged:
             writeInt(&buf, Int32(8))
         
         
-        case .closeCell:
+        case .stateChanged:
             writeInt(&buf, Int32(9))
+        
+        
+        case .closeCell:
+            writeInt(&buf, Int32(10))
         
         }
     }
@@ -32084,7 +32093,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_nowplayingcore_position_read() != 61636) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_nowplayingcore_request_playback() != 13658) {
+    if (uniffi_colophon_ffi_checksum_method_nowplayingcore_request_playback() != 61440) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_nowplayingcore_resumed() != 40146) {
