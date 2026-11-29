@@ -1,0 +1,35 @@
+[package]
+name = "colophon-cli"
+description = "The colophon command: an agent member of a Colophon account, over a home"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# `File::try_lock` (one writer per member) is stable from 1.89.
+rust-version = "1.89"
+
+[lib]
+name = "colophon_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "colophon"
+path = "src/main.rs"
+
+[dependencies]
+colophon-core = { path = "../colophon-core", version = "=0.6.0-dev" }
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+zeroize.workspace = true
+# Host entropy for keys, nonces and request IDs.
+getrandom = { version = "=0.4.3", default-features = false }
+# A small blocking HTTP client; TLS through the platform's stack (native-tls), no rustls.
+ureq = { version = "=3.5.2", default-features = false, features = ["native-tls-no-default"] }
+
+[dev-dependencies]
+# The core's own test host and simulated home (crates/colophon-core/tests/v05_engine_support).
+p256.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true
