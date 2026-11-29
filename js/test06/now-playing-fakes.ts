@@ -1,10 +1,8 @@
-// Fakes for the now-playing kit's unit tests that need no wasm module: a manual clock, and a scripted cell that records
-// every command the kit admits and lets the test play the core's part (its events and its state).
-import type { CellEvent, CellState, Claim } from '../src/hosts/cell.js';
-import type { CellHostOptions } from '../src/hosts/cell-host.js';
-import type { HostClock } from '../src/hosts/clock.js';
-import type { StoredClaim } from '../src/hosts/claim-store.js';
-import { NowPlayingSession, type NowPlayingCell, type NowPlayingEvent, type NowPlayingOptions } from '../src/listening/index.js';
+// Fakes for the now-playing adapter's tests: a manual clock, a fake machine that records every input it is given and
+// answers with steps the test scripts, and a fake cell host whose reports the test sends and whose commands it settles.
+import { glue } from '../src/session/index.js';
+import type { CellHostEvent, CellHostOptions, CellViewValue, HostClock } from '../src/hosts/index.js';
+import { NowPlayingSession, type NowPlayingEvent, type NowPlayingOptions } from '../src/listening/index.js';
 
 /** Lets promise callbacks and queued microtasks run. */
 export async function settle(rounds = 40): Promise<void> { for (let i = 0; i < rounds; i++) await Promise.resolve(); }
@@ -40,82 +38,124 @@ export class ManualClock implements HostClock {
   get pending(): number { return this.timers.length; }
 }
 
-export interface Command { name: string; to?: string; payload?: Uint8Array; state?: Uint8Array; at: number }
+const K = glue.NowPlayingEffectKind;
+/** An effect as the machine gives it (plain values, as `plain()` makes them). */
+export interface FakeEffect { kind: glue.NowPlayingEffectKind; json: string; commandId?: bigint; command?: string; commandJson?: string; member?: string; bytes: Uint8Array; request?: bigint; read?: bigint; deadlineMs?: bigint }
+export interface FakeStep { effects: FakeEffect[]; request?: bigint; nextDeadline?: bigint }
+const effect = (kind: glue.NowPlayingEffectKind, json: Record<string, unknown>, extra: Partial<FakeEffect> = {}): FakeEffect => ({ kind, json: JSON.stringify(json), bytes: new Uint8Array(), ...extra });
+export const fx = {
+  cell: (id: number, command: Record<string, unknown> & { command: string }): FakeEffect =>
+    effect(K.Cell, { effect: 'cell', id, command }, { commandId: BigInt(id), command: command.command, commandJson: JSON.stringify(command) }),
+  pause: (reason: Record<string, unknown>): FakeEffect => effect(K.PausePlayer, { effect: 'pausePlayer', reason }),
+  read: (read: number, deadline: number): FakeEffect => effect(K.ReadPosition, { effect: 'readPosition', read, deadlineMs: deadline }, { read: BigInt(read), deadlineMs: BigInt(deadline) }),
+  resolved: (request: number, outcome: Record<string, unknown>): FakeEffect => effect(K.Resolved, { effect: 'resolved', request, outcome }, { request: BigInt(request) }),
+  passFailed: (to: string, reason: string): FakeEffect => effect(K.PassFailed, { effect: 'passFailed', to: { id: to, isThisDevice: false }, reason }),
+  otherState: (from: string): FakeEffect => effect(K.OtherState, { effect: 'otherState', from: { id: from, isThisDevice: false } }),
+  availability: (availability: Record<string, unknown>): FakeEffect => effect(K.AvailabilityChanged, { effect: 'availabilityChanged', availability }),
+  state: (): FakeEffect => effect(K.StateChanged, { effect: 'stateChanged' }),
+  close: (): FakeEffect => effect(K.CloseCell, { effect: 'closeCell' }),
+};
 
-/** A cell whose core the test plays. Commands resolve at once unless `refuse` names them. */
-export class ScriptedCell implements NowPlayingCell {
-  state: CellState = Object.freeze({ joined: true, isHolder: false, gated: false, seq: 0, entitled: true, canWrite: true });
-  readonly commands: Command[] = [];
-  refuse = new Map<string, Error>();
-  closed = false;
-  left = false;
-  private readonly hostListeners = new Set<(event: { type: string; reason?: unknown }) => void>();
-  private readonly eventListeners = new Set<(event: CellEvent) => void>();
-  private readonly stateListeners = new Set<(state: CellState) => void>();
-  constructor(private readonly clock: HostClock) {}
-  readonly host = { on: (l: (event: { type: string; reason?: unknown }) => void) => { this.hostListeners.add(l); return () => { this.hostListeners.delete(l); }; } };
-  events(l: (event: CellEvent) => void): () => void { this.eventListeners.add(l); return () => { this.eventListeners.delete(l); }; }
-  subscribe(l: (state: CellState) => void): () => void { this.stateListeners.add(l); return () => { this.stateListeners.delete(l); }; }
-  private run(command: Omit<Command, 'at'>): Promise<void> {
-    this.commands.push({ ...command, at: this.clock.monoMs() });
-    const refused = this.refuse.get(command.name);
-    return refused ? Promise.reject(refused) : Promise.resolve();
-  }
-  take(state?: Uint8Array): Promise<void> { return this.run(state ? { name: 'take', state } : { name: 'take' }); }
-  ask(): Promise<void> { return this.run({ name: 'ask' }); }
-  pass(to: string, snapshot: Uint8Array): Promise<void> { return this.run({ name: 'pass', to, payload: snapshot }); }
-  decline(to: string): Promise<void> { return this.run({ name: 'decline', to }); }
-  async publish(payload: Uint8Array): Promise<unknown> { await this.run({ name: 'publish', payload }); return new Uint8Array(16); }
-  presence(payload: Uint8Array): Promise<void> { return this.run({ name: 'presence', payload }); }
-  ping(to: string): Promise<void> { return this.run({ name: 'ping', to }); }
-  async leave(): Promise<void> { await this.run({ name: 'leave' }); this.left = true; this.close(); }
-  close(): void { this.closed = true; }
+/** One input as the fake machine received it: its name and its arguments, the record ones read into plain values. */
+export interface Input { name: string; args: unknown[] }
+const readRecord = (v: unknown): unknown => {
+  if (v instanceof glue.NowPlayingCellView) return { holder: v.holder, isHolder: v.is_holder, gated: v.gated, entitled: v.entitled, canWrite: v.can_write };
+  if (v instanceof glue.NowPlayingPlayback) return { episode: v.episode, show: v.show, positionMs: Number(v.position_ms), ratePermille: Number(v.rate_permille), playing: v.playing };
+  if (typeof v === 'bigint') return Number(v);
+  return v;
+};
 
-  // The core's part
-  set(change: Partial<CellState>): void {
-    this.state = Object.freeze({ ...this.state, ...change });
-    for (const l of [...this.stateListeners]) l(this.state);
+/** A machine that records its inputs (except `now`) and answers with what `respond` gives (no effects by default). */
+export class FakeCore {
+  readonly inputs: Input[] = [];
+  state: Record<string, unknown> = { availability: { kind: 'unavailable', reason: { kind: 'starting' } }, isHolder: false, gated: false, holderLapsed: false, requesting: false, writesPassiveProgress: true };
+  anchor: Uint8Array | undefined;
+  retry = false;
+  nextRequest = 1;
+  /** The step for an input; `undefined` is a step with no effects. */
+  respond: (input: Input) => FakeStep | undefined = () => undefined;
+  /** Thrown by `update`, once. */
+  updateError: unknown;
+  private step(name: string, ...args: unknown[]): FakeStep {
+    // The last argument of every step call is `now`; it is recorded apart.
+    const input: Input = { name, args: args.slice(0, -1).map(readRecord) };
+    this.inputs.push(input);
+    const s = this.respond(input) ?? { effects: [] };
+    return name === 'request_playback' && s.request === undefined ? { ...s, request: BigInt(this.nextRequest++) } : s;
   }
-  emit(event: CellEvent): void { for (const l of [...this.eventListeners]) l(event); }
-  hostEvent(event: { type: string; reason?: unknown }): void { for (const l of [...this.hostListeners]) l(event); }
-  /** This member holds `claim` (its core says so) and the event says how it got there. */
-  becomeHolder(claim: Claim, snapshot: Uint8Array, via: 'pass' | 'take' | 'renew'): void {
-    this.set({ isHolder: true, holder: claim.holder, claim, state: snapshot });
-    this.emit({ event: 'becameHolder', claim, snapshot, via });
+  opened(...a: unknown[]): FakeStep { return this.step('opened', ...a); }
+  open_failed(...a: unknown[]): FakeStep { return this.step('open_failed', ...a); }
+  cell_view(...a: unknown[]): FakeStep { return this.step('cell_view', ...a); }
+  cell_event(...a: unknown[]): FakeStep { return this.step('cell_event', ...a); }
+  cell_failed(...a: unknown[]): FakeStep { return this.step('cell_failed', ...a); }
+  command_result(...a: unknown[]): FakeStep { return this.step('command_result', ...a); }
+  stream(...a: unknown[]): FakeStep { return this.step('stream', ...a); }
+  update(...a: unknown[]): FakeStep {
+    if (this.updateError !== undefined) { const e = this.updateError; this.updateError = undefined; throw e; }
+    return this.step('update', ...a);
   }
-  /** Another member holds `claim` now. */
-  follow(claim: Claim, state?: Uint8Array): void {
-    this.set({ isHolder: false, holder: claim.holder, claim, ...(state ? { state } : {}) });
-    this.emit({ event: 'holderChanged', claim });
-  }
-  named(name: string): Command[] { return this.commands.filter(c => c.name === name); }
-  get published(): string[] { return this.named('publish').map(c => new TextDecoder().decode(c.payload)); }
+  request_playback(...a: unknown[]): FakeStep { return this.step('request_playback', ...a); }
+  cancel_request(...a: unknown[]): FakeStep { return this.step('cancel_request', ...a); }
+  position_read(...a: unknown[]): FakeStep { return this.step('position_read', ...a); }
+  position_nothing_loaded(...a: unknown[]): FakeStep { return this.step('position_nothing_loaded', ...a); }
+  position_failed(...a: unknown[]): FakeStep { return this.step('position_failed', ...a); }
+  tick(...a: unknown[]): FakeStep { return this.step('tick', ...a); }
+  resumed(...a: unknown[]): FakeStep { return this.step('resumed', ...a); }
+  leave(...a: unknown[]): FakeStep { return this.step('leave', ...a); }
+  close(...a: unknown[]): FakeStep { return this.step('close', ...a); }
+  set_handoff_policy(p: glue.NowPlayingHandoffPolicy): void { this.inputs.push({ name: 'set_handoff_policy', args: [p] }); }
+  set_position_provider(p: boolean): void { this.inputs.push({ name: 'set_position_provider', args: [p] }); }
+  state_json(): string { return JSON.stringify(this.state); }
+  local_anchor(): Uint8Array | undefined { return this.anchor; }
+  can_retry(): boolean { return this.retry; }
+  named(name: string): Input[] { return this.inputs.filter(i => i.name === name); }
+  get names(): string[] { return this.inputs.map(i => i.name); }
 }
 
-/** One device under test: its session, its scripted cell, its events. */
-export interface Rig { session: NowPlayingSession; cell: ScriptedCell; clock: ManualClock; events: NowPlayingEvent[]; pauses: NowPlayingEvent[] }
+/** A cell host whose reports the test sends (`report`) and whose commands it settles (`settleCommand`). */
+export class FakeHost {
+  readonly commands: { name: string; command: Record<string, unknown>; resolve(): void; reject(error: unknown): void }[] = [];
+  closed = 0;
+  /** Commands settle at once (true) or when the test settles them. */
+  auto = true;
+  constructor(readonly listener: (event: CellHostEvent) => void) {}
+  command(name: string, command: Record<string, unknown>): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.commands.push({ name, command, resolve, reject });
+      if (this.auto) resolve();
+    });
+  }
+  close(): void { this.closed++; }
+  report(event: CellHostEvent): void { this.listener(event); }
+  joined(view: CellViewValue = VIEW, persisted?: string, state?: Uint8Array): void {
+    this.report({ type: 'joined', view, ...(persisted !== undefined ? { persisted } : {}), ...(state ? { state } : {}) });
+  }
+}
+export const VIEW: CellViewValue = { isHolder: false, gated: false, entitled: true, canWrite: true };
 
 export const ME = 'a'.repeat(64);
 export const OTHER = 'b'.repeat(64);
-export const FAST = JSON.stringify({ beatMs: 400, holderTimeoutMs: 1_500, askTimeoutMs: 300, presenceTimeoutMs: 1_500 });
 
-export async function rig(options: Partial<NowPlayingOptions> = {}, extra: { stored?: StoredClaim; joinError?: unknown; streamLive?: boolean; cellState?: Partial<CellState>; clock?: ManualClock; listen?: boolean } = {}): Promise<Rig> {
-  const clock = extra.clock ?? new ManualClock();
-  const cell = new ScriptedCell(clock);
-  if (extra.cellState) cell.set(extra.cellState);
-  const store = { load: async () => extra.stored, fence: async () => extra.stored?.fence, save: async () => 'stored' as const };
+export interface Rig { session: NowPlayingSession; core: FakeCore; hosts: FakeHost[]; host: FakeHost; clock: ManualClock; events: NowPlayingEvent[] }
+
+/** A session over a fake machine and fake hosts; `join` (default) makes the first host report its join. */
+export async function rig(options: Partial<NowPlayingOptions> = {}, extra: { join?: boolean; openError?: unknown; makeError?: unknown; core?: FakeCore; listen?: boolean } = {}): Promise<Rig> {
+  const clock = new ManualClock();
+  const core = extra.core ?? new FakeCore();
+  const hosts: FakeHost[] = [];
   const session = await NowPlayingSession.openWith({
-    member: ME, clock, streamLive: extra.streamLive ?? true,
-    options: { label: 'Kitchen iPad', cellPolicy: FAST, ...options },
-    make: () => ({ store } as unknown as CellHostOptions),
-    join: async () => { if (extra.joinError !== undefined) throw extra.joinError; return cell; },
+    member: ME, clock, streamLive: true, options: { label: 'Kitchen iPad', ...options },
+    make: () => { if (extra.makeError !== undefined) throw extra.makeError; return {} as CellHostOptions; },
+    core: () => core as unknown as ReturnType<NonNullable<Parameters<typeof NowPlayingSession.openWith>[0]['core']>>,
+    openHost: async (_o, listener) => {
+      if (extra.openError !== undefined) throw extra.openError;
+      const h = new FakeHost(listener); hosts.push(h);
+      if (extra.join !== false) h.joined();
+      return h;
+    },
   });
   const events: NowPlayingEvent[] = [];
-  const pauses: NowPlayingEvent[] = [];
-  if (extra.listen !== false) session.on(e => { events.push(e); if (e.type === 'pause') pauses.push(e); });
+  if (extra.listen !== false) session.on(e => events.push(e));
   await settle();
-  return { session, cell, clock, events, pauses };
+  return { session, core, hosts, get host() { return hosts[hosts.length - 1] as FakeHost; }, clock, events };
 }
-
-export const claim = (term: number, holder: string, via?: string): Claim => via ? { term, rank: 1, holder, via } : { term, rank: 0, holder };
-export const text = (b: Uint8Array | undefined): string => new TextDecoder().decode(b);
