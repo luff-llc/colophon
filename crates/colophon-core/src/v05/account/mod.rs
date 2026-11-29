@@ -120,7 +120,7 @@
 //! | `begin_layout` | gone in 0.5: a `/5` account is at layout 2 from genesis (§11.8) |
 //! | `members`, `me` | [`Account::members`], [`Account::me`], [`Account::controllers`] |
 //! | `tools`, `begin_call` | [`Account::tools`]; calls: [`Account::begin_link`], [`Account::begin_call`] (§12) |
-//! | (new) tool calls | [`Account::begin_tool_call`], [`Account::finish_tool_call`], [`Account::tool_receipts`] |
+//! | (new) tool calls | [`Account::begin_tool_call`], [`Account::finish_tool_call`]; the member-local request ledger: [`Account::tool_ledger`], [`Account::restore_tool_ledger`], [`Account::settle_tool_calls`], [`Account::release_tool_call`], [`Account::prune_tool_receipts`] |
 //! | `ledger` | [`Account::ledger`] |
 //! | `begin_blob`, `open_blob_chunk`, `read_blob_chunk`, `NativeBlobWriter` | [`engine::Engine::begin_blob`](crate::v05::engine::Engine::begin_blob), [`read_blob`](crate::v05::engine::Engine::read_blob) (E6) |
 //! | `NativeEngine::*`, `RecordSource`, `verify_batch`, `records_at`, `update_versions` | [`engine::Engine`](crate::v05::engine::Engine) (E6) |
@@ -159,7 +159,10 @@ pub use read::{
     ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
     ProposalInfo, RemovalFollowUp, SeenActivation,
 };
-pub use tool_call::{CallResult, PendingToolCall, ToolCall, ToolFinished, ToolReceipt};
+pub use tool_call::{
+    CallResult, PendingToolCall, ToolCall, ToolFinished, ToolLedgerEntry, ToolLedgerState,
+    ToolRelease, MAX_LEDGER_ENTRIES, MAX_TOOL_INPUT_BYTES,
+};
 pub use unlock::{EpochAgreement, EpochSecret, SlotOption};
 
 use crate::v05::calls::AccountView;
@@ -435,11 +438,9 @@ pub struct Account {
     /// Local memory for display only (§17.5): the verified seq at which each pending
     /// transition was first held. Never an input to a verdict.
     first_seen: BTreeMap<String, u64>,
-    /// Member-local receipts of finished tool calls, by request ID (`tool_call.rs`). Never an
-    /// input to a verdict.
-    tool_receipts: BTreeMap<String, ToolReceipt>,
-    /// Request IDs in the order their receipts were kept.
-    receipt_order: std::collections::VecDeque<String>,
+    /// The member-local request ledger of tool calls, by request ID: reservations of calls in
+    /// flight and receipts of finished ones (`tool_call.rs`). Never an input to a verdict.
+    tool_ledger: BTreeMap<String, ToolLedgerEntry>,
 }
 
 impl std::fmt::Debug for Account {
@@ -830,8 +831,7 @@ impl Account {
             scope,
             d,
             first_seen: BTreeMap::new(),
-            tool_receipts: BTreeMap::new(),
-            receipt_order: Default::default(),
+            tool_ledger: BTreeMap::new(),
         };
         a.note_pending();
         Ok(a)

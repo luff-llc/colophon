@@ -1784,6 +1784,10 @@ fn call_tool(
             let sigs = host.sign(p.steps());
             Outcome::success(a.finish_tool_call(p, sigs).unwrap().result)
         }
+        Outcome::Success {
+            value: ToolCall::InFlight { .. },
+            ..
+        } => panic!("a call in flight"),
         Outcome::Failure { ok, reason, detail } => Outcome::Failure { ok, reason, detail },
     }
 }
@@ -1905,7 +1909,7 @@ fn a_tool_call_reads_writes_and_proposes() {
 
 #[test]
 fn a_tool_call_is_refused_before_signing_with_the_merge_reason() {
-    let (mut f, a) = books_member("agent", books_terms("write", Some(&["addBook"])));
+    let (mut f, mut a) = books_member("agent", books_terms("write", Some(&["addBook"])));
     let mut reason = |tool: &str, input: Value| {
         let seed = f.host.fresh();
         match a.begin_tool_call(tool, input, None, seed).unwrap() {
@@ -1916,7 +1920,10 @@ fn a_tool_call_is_refused_before_signing_with_the_merge_reason() {
     assert_eq!(reason(ADD_BOOK, json!({"id": "b1"})), "invalidPayload");
     assert_eq!(reason(ADD_BOOK, json!("not an object")), "invalidPayload");
     assert_eq!(
-        reason("reading.books__setPlan", json!({"id": "b1", "status": "reading"})),
+        reason(
+            "reading.books__setPlan",
+            json!({"id": "b1", "status": "reading"})
+        ),
         "outOfScope",
         "a kind the grant excludes"
     );
@@ -1975,7 +1982,13 @@ fn a_repeated_request_returns_its_first_outcome() {
     // The same request ID with other input, or for another tool, is a conflict.
     let other = json!({"id": "b2", "title": "Emma", "creator": "Jane Austen"});
     assert_eq!(
-        refused(call_tool(&mut a, &mut f.host, ADD_BOOK, other, Some("req-1"))),
+        refused(call_tool(
+            &mut a,
+            &mut f.host,
+            ADD_BOOK,
+            other,
+            Some("req-1")
+        )),
         "conflict"
     );
     assert_eq!(
@@ -1998,23 +2011,17 @@ fn a_repeated_request_returns_its_first_outcome() {
     ));
     assert_ne!(again, first);
     // The receipts survive a reopen when the host keeps them with its replica.
-    let receipts = a.tool_receipts();
+    let receipts = a.tool_ledger();
     assert_eq!(receipts.len(), 2);
-    assert_eq!(receipts[0].result, first);
-    let mut b = Account::open(
-        a.objects().clone(),
-        a.records().to_vec(),
-        None,
-        a.identity().clone(),
-        a.now_ms(),
-    )
-    .unwrap();
-    let steps = b.begin_unlock_epochs();
-    let results = f.host.answer_epochs(a.identity().id(), steps);
-    b.finish_unlock_epochs(results).unwrap();
-    b.restore_tool_receipts(receipts);
+    assert_eq!(receipt_of(&receipts[0]), Some(&first));
+    let mut b = reopen(&f, &a, a.records().to_vec());
+    let settled = b.restore_tool_ledger(receipts).unwrap();
+    assert!(settled.is_empty(), "nothing was in flight");
     let seed = f.host.fresh();
-    match b.begin_tool_call(ADD_BOOK, book, Some("req-1"), seed).unwrap() {
+    match b
+        .begin_tool_call(ADD_BOOK, book, Some("req-1"), seed)
+        .unwrap()
+    {
         colophon_core::model::Outcome::Success {
             value: ToolCall::Done(r),
             ..
@@ -2032,6 +2039,532 @@ fn a_repeated_request_returns_its_first_outcome() {
         "invalidPayload",
         "a request ID is printable ASCII without spaces"
     );
+}
+
+/// The member's session reopened over `records` (the host's replica after a restart).
+fn reopen(f: &Fixture, a: &Account, records: Vec<HeldRecord>) -> Account {
+    let mut b = Account::open(
+        a.objects().clone(),
+        records,
+        None,
+        a.identity().clone(),
+        a.now_ms(),
+    )
+    .unwrap();
+    let steps = b.begin_unlock_epochs();
+    let results = f.host.answer_epochs(a.identity().id(), steps);
+    b.finish_unlock_epochs(results).unwrap();
+    b
+}
+
+fn receipt_of(e: &ToolLedgerEntry) -> Option<&CallResult> {
+    match &e.state {
+        ToolLedgerState::Finished { result, .. } => Some(result),
+        ToolLedgerState::InFlight { .. } => None,
+    }
+}
+
+fn begin(
+    a: &mut Account,
+    host: &mut Host,
+    tool: &str,
+    input: Value,
+    request_id: Option<&str>,
+) -> colophon_core::model::Outcome<ToolCall> {
+    let seed = host.fresh();
+    a.begin_tool_call(tool, input, request_id, seed).unwrap()
+}
+
+fn to_sign(o: colophon_core::model::Outcome<ToolCall>) -> PendingToolCall {
+    match o {
+        colophon_core::model::Outcome::Success {
+            value: ToolCall::Sign(p),
+            ..
+        } => p,
+        other => panic!("expected a record to sign: {other:?}"),
+    }
+}
+
+fn book(id: &str) -> Value {
+    json!({"id": id, "title": "Dune", "creator": "Frank Herbert"})
+}
+
+#[test]
+fn a_request_in_flight_is_not_prepared_twice() {
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    let p = to_sign(begin(
+        &mut a,
+        &mut f.host,
+        ADD_BOOK,
+        book("b1"),
+        Some("req-1"),
+    ));
+    // The reservation is in the ledger before anything is signed.
+    let ledger = a.tool_ledger();
+    assert_eq!(ledger.len(), 1);
+    assert!(
+        matches!(&ledger[0].state, ToolLedgerState::InFlight { operation, .. } if operation == p.operation()),
+        "{ledger:?}"
+    );
+    // The same request again while the first is in flight: nothing is prepared.
+    match begin(&mut a, &mut f.host, ADD_BOOK, book("b1"), Some("req-1")) {
+        colophon_core::model::Outcome::Success {
+            value: ToolCall::InFlight { operation },
+            ..
+        } => assert_eq!(operation, p.operation()),
+        other => panic!("{other:?}"),
+    }
+    // The same ID with other input is a conflict, in flight or not.
+    match begin(&mut a, &mut f.host, ADD_BOOK, book("b2"), Some("req-1")) {
+        colophon_core::model::Outcome::Failure { reason, .. } => assert_eq!(reason, "conflict"),
+        other => panic!("{other:?}"),
+    }
+    let records = a.records().len();
+    let sigs = f.host.sign(p.steps());
+    let done = a.finish_tool_call(p, sigs).unwrap();
+    assert_eq!(done.finished.records.len(), 1);
+    assert_eq!(a.records().len(), records + 1);
+    // The reservation became the receipt in the same change.
+    let ledger = a.tool_ledger();
+    assert_eq!(receipt_of(&ledger[0]), Some(&done.result));
+    match begin(&mut a, &mut f.host, ADD_BOOK, book("b1"), Some("req-1")) {
+        colophon_core::model::Outcome::Success {
+            value: ToolCall::Done(r),
+            ..
+        } => assert_eq!(r, done.result),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(a.records().len(), records + 1, "the repeat signs nothing");
+}
+
+#[test]
+fn a_tool_call_prepared_on_a_moved_chain_tip_is_refused_at_finish() {
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    // Two calls prepared before either finishes share the member's chain tip.
+    let first = to_sign(begin(
+        &mut a,
+        &mut f.host,
+        ADD_BOOK,
+        book("b1"),
+        Some("req-a"),
+    ));
+    let second = to_sign(begin(
+        &mut a,
+        &mut f.host,
+        ADD_BOOK,
+        book("b2"),
+        Some("req-b"),
+    ));
+    let unnamed = to_sign(begin(&mut a, &mut f.host, ADD_BOOK, book("b3"), None));
+    let sigs = f.host.sign(first.steps());
+    a.finish_tool_call(first, sigs).unwrap();
+    let records = a.records().len();
+    for p in [second, unnamed] {
+        let sigs = f.host.sign(p.steps());
+        let refused = a.finish_tool_call(p, sigs).unwrap_err();
+        assert_eq!(refused, Failure::Refused(Reason::Fork));
+    }
+    assert_eq!(a.records().len(), records, "no record forks the chain");
+    // The refused call kept no receipt and no reservation: it can be asked again.
+    let ledger = a.tool_ledger();
+    assert_eq!(ledger.len(), 1);
+    assert_eq!(ledger[0].request_id, "req-a");
+    let again = to_sign(begin(
+        &mut a,
+        &mut f.host,
+        ADD_BOOK,
+        book("b2"),
+        Some("req-b"),
+    ));
+    let sigs = f.host.sign(again.steps());
+    a.finish_tool_call(again, sigs).unwrap();
+    assert_eq!(a.records().len(), records + 1);
+}
+
+#[test]
+fn characterise_plain_writes_prepared_on_one_tip() {
+    // Characterisation of the lower-level write path, which the tool-call fix leaves as it is:
+    // two writes prepared from one chain tip both finish, and the member's chain then has two
+    // maximal heads, so the next write is refused `fork` (§11.2: a writer MUST stop).
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    let seed = f.host.fresh();
+    let one = a
+        .begin_write("reading.books", "addBook", book("b1"), Level::Write, seed)
+        .unwrap()
+        .unwrap();
+    let seed = f.host.fresh();
+    let two = a
+        .begin_write("reading.books", "addBook", book("b2"), Level::Write, seed)
+        .unwrap()
+        .unwrap();
+    run(&mut a, &f.host, one);
+    run(&mut a, &f.host, two);
+    let seed = f.host.fresh();
+    let next = a.begin_write("reading.books", "addBook", book("b3"), Level::Write, seed);
+    assert!(
+        matches!(next, Err(Failure::Refused(Reason::Fork))),
+        "{next:?}"
+    );
+}
+
+#[test]
+fn a_reservation_restored_without_its_receipt_is_settled_or_released() {
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    let before = a.records().to_vec();
+    let p = to_sign(begin(
+        &mut a,
+        &mut f.host,
+        ADD_BOOK,
+        book("b1"),
+        Some("req-c"),
+    ));
+    // What the host saved before signing.
+    let saved = a.tool_ledger();
+    let sigs = f.host.sign(p.steps());
+    let done = a.finish_tool_call(p, sigs).unwrap();
+    // The host crashed after storing the record but before saving the ledger again: the
+    // record is in the replica, so the reservation is settled into the receipt.
+    let mut b = reopen(&f, &a, a.records().to_vec());
+    assert_eq!(
+        b.restore_tool_ledger(saved.clone()).unwrap(),
+        vec!["req-c".to_string()]
+    );
+    match begin(&mut b, &mut f.host, ADD_BOOK, book("b1"), Some("req-c")) {
+        colophon_core::model::Outcome::Success {
+            value: ToolCall::Done(r),
+            ..
+        } => assert_eq!(r, done.result),
+        other => panic!("{other:?}"),
+    }
+    // The host crashed after signing and before storing: the record is absent.
+    let mut c = reopen(&f, &a, before.clone());
+    assert!(c.restore_tool_ledger(saved.clone()).unwrap().is_empty());
+    assert!(matches!(
+        begin(&mut c, &mut f.host, ADD_BOOK, book("b1"), Some("req-c")),
+        colophon_core::model::Outcome::Success {
+            value: ToolCall::InFlight { .. },
+            ..
+        }
+    ));
+    // Once the host has synced its own records and still lacks it, it releases the
+    // reservation, and the call is prepared again with a new operation ID.
+    assert_eq!(c.release_tool_call("req-c"), ToolRelease::Released);
+    assert_eq!(c.release_tool_call("req-c"), ToolRelease::NotInFlight);
+    let again = to_sign(begin(
+        &mut c,
+        &mut f.host,
+        ADD_BOOK,
+        book("b1"),
+        Some("req-c"),
+    ));
+    let sigs = f.host.sign(again.steps());
+    let redone = c.finish_tool_call(again, sigs).unwrap();
+    assert_ne!(redone.result, done.result);
+    // A release of a reservation whose record is held settles it instead.
+    let mut d = reopen(&f, &a, before);
+    d.restore_tool_ledger(saved).unwrap();
+    d.merge(
+        Incoming {
+            objects: Objects::default(),
+            records: done.finished.records.clone(),
+        },
+        d.now_ms(),
+    )
+    .unwrap();
+    assert_eq!(
+        d.release_tool_call("req-c"),
+        ToolRelease::Finished(done.result.clone())
+    );
+}
+
+/// A well-formed receipt for `request_id` (the operation ID is synthetic).
+fn synthetic_receipt(request_id: &str, n: usize, finished_ms: i64) -> ToolLedgerEntry {
+    ToolLedgerEntry {
+        request_id: request_id.to_string(),
+        digest: digest(request_id.as_bytes()),
+        state: ToolLedgerState::Finished {
+            result: CallResult::Written {
+                namespace: "reading.books".into(),
+                operation: format!("{n:032x}"),
+            },
+            finished_ms,
+        },
+    }
+}
+
+#[test]
+fn a_full_ledger_refuses_new_request_ids_until_the_host_prunes() {
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    let first = answered(call_tool(
+        &mut a,
+        &mut f.host,
+        ADD_BOOK,
+        book("b1"),
+        Some("real-1"),
+    ));
+    let old: Vec<ToolLedgerEntry> = (1..MAX_LEDGER_ENTRIES)
+        .map(|n| synthetic_receipt(&format!("old-{n}"), n, 0))
+        .collect();
+    a.restore_tool_ledger(old).unwrap();
+    assert_eq!(a.tool_ledger().len(), MAX_LEDGER_ENTRIES);
+    // Nothing is evicted: a new request ID is refused, and every held ID still answers.
+    assert_eq!(
+        refused(call_tool(
+            &mut a,
+            &mut f.host,
+            ADD_BOOK,
+            book("b2"),
+            Some("new-1")
+        )),
+        "unavailable"
+    );
+    assert_eq!(
+        answered(call_tool(
+            &mut a,
+            &mut f.host,
+            ADD_BOOK,
+            book("b1"),
+            Some("real-1")
+        )),
+        first
+    );
+    assert_eq!(a.tool_ledger().len(), MAX_LEDGER_ENTRIES);
+    // A call without a request ID needs no room.
+    let r = answered(call_tool(&mut a, &mut f.host, ADD_BOOK, book("b3"), None));
+    assert!(matches!(r, CallResult::Written { .. }));
+    // A restore past the bound is refused whole.
+    let more = vec![synthetic_receipt("over", 0, 0)];
+    assert!(a.restore_tool_ledger(more).is_err());
+    // The host prunes what it no longer needs; receipts kept since are not touched.
+    assert_eq!(a.prune_tool_receipts(1), MAX_LEDGER_ENTRIES - 1);
+    assert_eq!(a.tool_ledger().len(), 1);
+    let r = answered(call_tool(
+        &mut a,
+        &mut f.host,
+        ADD_BOOK,
+        book("b2"),
+        Some("new-1"),
+    ));
+    assert!(matches!(r, CallResult::Written { .. }));
+    assert_eq!(
+        answered(call_tool(
+            &mut a,
+            &mut f.host,
+            ADD_BOOK,
+            book("b1"),
+            Some("real-1")
+        )),
+        first
+    );
+}
+
+#[test]
+fn a_forged_or_garbled_ledger_is_refused_whole() {
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    let first = answered(call_tool(
+        &mut a,
+        &mut f.host,
+        ADD_BOOK,
+        book("b1"),
+        Some("real-1"),
+    ));
+    let good = synthetic_receipt("fine", 1, 0);
+    let me = a.identity().id().to_string();
+    let in_flight = |path: String, operation: &str| ToolLedgerEntry {
+        request_id: "flight".into(),
+        digest: digest(b"flight"),
+        state: ToolLedgerState::InFlight {
+            namespace: "reading.books".into(),
+            effect: colophon_core::domain::Effect::Write,
+            operation: operation.into(),
+            path,
+        },
+    };
+    let op = format!("{:032x}", 7);
+    let mut bad: Vec<ToolLedgerEntry> = Vec::new();
+    let mut e = good.clone();
+    e.request_id = "bad id".into();
+    bad.push(e);
+    let mut e = good.clone();
+    e.digest = "ABC".into();
+    bad.push(e);
+    let mut e = good.clone();
+    e.state = ToolLedgerState::Finished {
+        result: CallResult::Read { value: json!({}) },
+        finished_ms: 0,
+    };
+    bad.push(e);
+    let mut e = good.clone();
+    e.state = ToolLedgerState::Finished {
+        result: CallResult::Written {
+            namespace: "nowhere".into(),
+            operation: op.clone(),
+        },
+        finished_ms: 0,
+    };
+    bad.push(e);
+    // A reservation for another member's chain, or with a path that is not its operation's.
+    bad.push(in_flight(
+        format!(
+            "ops/{}/reading.books/000000000001-{op}.json",
+            "0".repeat(32)
+        ),
+        &op,
+    ));
+    bad.push(in_flight(
+        format!(
+            "ops/{me}/reading.books/000000000001-{}.json",
+            "1".repeat(32)
+        ),
+        &op,
+    ));
+    bad.push(in_flight(
+        format!("ops/{me}/reading.books/1-{op}.json"),
+        &op,
+    ));
+    let mut e = in_flight(
+        format!("ops/{me}/reading.books/000000000001-{op}.json"),
+        &op,
+    );
+    e.state = match e.state {
+        ToolLedgerState::InFlight {
+            namespace,
+            operation,
+            path,
+            ..
+        } => ToolLedgerState::InFlight {
+            namespace,
+            effect: colophon_core::domain::Effect::Read,
+            operation,
+            path,
+        },
+        other => other,
+    };
+    bad.push(e);
+    let before = a.tool_ledger();
+    for e in bad {
+        assert!(
+            a.restore_tool_ledger(vec![good.clone(), e.clone()])
+                .is_err(),
+            "{e:?}"
+        );
+        assert_eq!(
+            a.tool_ledger(),
+            before,
+            "nothing is taken from a refused ledger"
+        );
+    }
+    assert!(a
+        .restore_tool_ledger(vec![good.clone(), good.clone()])
+        .is_err());
+    assert_eq!(a.tool_ledger(), before);
+    // Garbled stored bytes do not parse into an entry at all.
+    let garbled: std::result::Result<ToolLedgerEntry, _> = serde_json::from_value(json!({
+        "requestId": "x", "digest": "0".repeat(64), "state": "nothing"
+    }));
+    assert!(garbled.is_err());
+    // A well-formed entry for a request ID already held does not replace it.
+    let mut shadow = synthetic_receipt("real-1", 9, 0);
+    shadow.digest = before[0].digest.clone();
+    a.restore_tool_ledger(vec![shadow]).unwrap();
+    assert_eq!(
+        answered(call_tool(
+            &mut a,
+            &mut f.host,
+            ADD_BOOK,
+            book("b1"),
+            Some("real-1")
+        )),
+        first
+    );
+    // The ledger's stored form round-trips.
+    let wire = serde_json::to_value(a.tool_ledger()).unwrap();
+    let back: Vec<ToolLedgerEntry> = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(back, a.tool_ledger());
+    assert_eq!(wire[0]["state"], "finished", "{wire}");
+}
+
+/// An object nested `depth` containers deep (the outer object counts).
+fn nested(depth: usize) -> Value {
+    let mut v = json!([]);
+    for _ in 2..depth {
+        v = json!([v]);
+    }
+    json!({"id": "b1", "title": "Dune", "creator": "Frank Herbert", "extra": v})
+}
+
+#[test]
+fn an_oversized_or_deep_input_is_refused_before_anything_is_reserved() {
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    let records = a.records().len();
+    let huge = json!({
+        "id": "b1", "title": "x".repeat(MAX_TOOL_INPUT_BYTES), "creator": "Frank Herbert"
+    });
+    for (input, why) in [
+        (nested(65), "65 deep"),
+        (nested(1_000), "1,000 deep"),
+        (huge, "too large"),
+    ] {
+        for tool in [ADD_BOOK, "reading.books__books"] {
+            let seed = f.host.fresh();
+            match a
+                .begin_tool_call(tool, input.clone(), Some("deep"), seed)
+                .unwrap()
+            {
+                colophon_core::model::Outcome::Failure { reason, .. } => {
+                    assert_eq!(reason, "invalidPayload", "{tool}: {why}")
+                }
+                other => panic!("{tool}: {why}: {other:?}"),
+            }
+        }
+    }
+    assert!(a.tool_ledger().is_empty());
+    assert_eq!(a.records().len(), records);
+    // Depth 64 passes the bound (the schema still decides what the domain accepts).
+    let seed = f.host.fresh();
+    let at_bound = a.begin_tool_call(ADD_BOOK, nested(64), None, seed);
+    assert!(
+        !matches!(&at_bound, Ok(colophon_core::model::Outcome::Failure { detail, .. }) if detail.contains("64 levels")),
+        "{at_bound:?}"
+    );
+}
+
+#[test]
+fn every_listed_tool_name_resolves_to_one_tool() {
+    let (_f, d) = books_member("device", books_terms("write", None));
+    let names: Vec<String> = d.tools().into_iter().map(|t| t.name).collect();
+    let unique: BTreeSet<&String> = names.iter().collect();
+    assert_eq!(unique.len(), names.len(), "{names:?}");
+}
+
+#[test]
+fn characterise_an_agent_accepting_its_own_proposal_through_begin_resolution() {
+    // Characterisation only: the tool surface does not offer `colophon.accept` to agents, but
+    // the lower-level `begin_resolution` lets an agent with `write` access accept a proposal it
+    // made itself, including one of a kind the domain keeps propose-only for agents. Whether
+    // that should change is an open decision; this test pins today's behaviour.
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    let note = json!({"id": "n1", "text": "A better line"});
+    let CallResult::Proposed { proposal, .. } = answered(call_tool(
+        &mut a,
+        &mut f.host,
+        "reading.books__editNote",
+        note,
+        None,
+    )) else {
+        panic!("editNote is propose-only for agents")
+    };
+    let seed = f.host.fresh();
+    let action = a
+        .begin_resolution("reading.books", true, &[proposal.clone()], seed)
+        .unwrap();
+    run(&mut a, &f.host, action);
+    let state = a
+        .proposals("reading.books")
+        .into_iter()
+        .find(|p| p.id == proposal)
+        .map(|p| p.state);
+    assert_eq!(state.as_deref(), Some("accepted"));
 }
 
 // ---------------------------------------------------------------------------------------------
