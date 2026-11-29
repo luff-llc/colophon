@@ -249,6 +249,7 @@ dependencies = [
  "colophon-core",
  "getrandom",
  "p256",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
