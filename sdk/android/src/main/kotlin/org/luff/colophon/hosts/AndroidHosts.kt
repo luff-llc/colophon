@@ -31,8 +31,12 @@ import kotlinx.coroutines.sync.withLock
  * ```
  */
 object AndroidHosts {
-    /** The socket factory the Android hosts use (`wss` only, the platform's TLS and trust). */
-    @JvmStatic fun socketFactory(): SocketFactory = ColophonWebSocketFactory()
+    /**
+     * The socket factory the Android hosts use: `wss` only, the platform's TLS and trust, every deadline on
+     * [AndroidHostClock], and names resolved by the platform's `DnsResolver` within the upgrade deadline and cancelled
+     * with the connection.
+     */
+    @JvmStatic fun socketFactory(): SocketFactory = ColophonWebSocketFactory.forPlatform(AndroidHostClock, AndroidDnsResolver)
     /** The clock the Android hosts use. */
     @JvmStatic val clock: HostClock get() = AndroidHostClock
 

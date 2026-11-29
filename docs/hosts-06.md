@@ -581,8 +581,17 @@ none), sets the endpoint identification algorithm to `HTTPS` so the handshake fa
 URL's host (an `SSLSocket` does not check the name by itself), reads that setting back after the handshake and requires
 a completed session, and on Android also requires the platform's default `HostnameVerifier` (the one
 `HttpsURLConnection` applies) to accept it. There is no parameter or member for a trust manager, a socket factory or a
-hostname verifier. Name resolution has no timeout of its own on the platform: the core's upgrade deadline reports the
-failure and drops the socket, and the resolving thread ends when the resolver returns.
+hostname verifier.
+
+**Name lookups and the clock.** A host name is resolved within what is left of the core's upgrade deadline, and the
+lookup is cancelled when the connection is dropped. On Android `AndroidHosts` gives the adapter the platform's
+`DnsResolver` (asynchronous and cancellable). The JVM's `InetAddress` can be neither bounded nor cancelled, so every
+lookup goes through one bounded slot per factory: one lookup at a time, each answered within its time or failed, and
+while a resolver call has not returned every new attempt fails at once; a resolver that never returns holds at most
+one thread per factory, never one per reconnect. Every deadline is timed on the factory's `HostClock`, which on Android
+is the hosts' sleep-counting `AndroidHostClock`, so time spent asleep counts against the upgrade, idle, write and close
+deadlines as it does for the core. The core's client is made from the URL itself, not from a target record, so the
+`Host` header and request target it sends are always the parse of the URL the adapter connects to.
 
 **`wss` only, and the tests-only loopback mode.** The core parses the URL (`ws` or `wss`, a host, a port, a path and
 query; no user information, fragment or character a request line cannot carry); the adapter refuses every target that
@@ -688,8 +697,7 @@ and reconnects through its own steps; the endpoint, on the sleep-counting clock,
 and then retakes or yields (§S6). An app that plays in the background runs a foreground service (media playback), which
 keeps the process and its network; it should pass or release the role before it stops playing. It calls
 `HomeStreamHost.retryNow()` on entering the foreground and on a network change, and keeps its poll timer while `polling`
-is true. The WebSocket adapter's own deadlines are on `System.nanoTime()`, which on Android stops in deep sleep: they
-measure awake time, and after a sleep the socket is normally found dead by the platform first.
+is true. The WebSocket adapter's deadlines are on the same sleep-counting clock.
 
 **`AndroidHosts`.** The wiring an app needs, from a restored session, with nothing that hands out the engine, an
 endpoint or a signer: `streamHost(session, home?)` (the session's own transport for tickets, `ColophonWebSocketFactory`,
@@ -717,6 +725,11 @@ every Kotlin test. The 0.6 host tests are `com.luff.colophon.hosts.*`:
 - `WebSocketProtocolTest` (3), against a scripted server on loopback: a whole connection through the adapter and the
   core (the upgrade, fragmented text with a ping between, three masked sends each ending once, the server's close
   answered with its code), a refusal with its status, headers and body, and the URL policy the adapter enforces.
+- `WebSocketDeadlineTest` (4), with a clock that moves only when the test jumps it: a connection stalled after TCP
+  accept, in TLS, in the response head, and idle when open stays up in real time and ends when the clock passes the
+  core's deadline; a blocked write ends at the write deadline with every send ending once; an unanswered close drops
+  the socket at the close deadline; a resolver that never returns is entered once over 20 attempts, each close returns
+  at once, and no reading thread is left waiting.
 - `WebSocketTlsTest` (4), against a TLS server in the test with certificates made in the test and the test CA as the
   process's default trust: a certificate for the name accepted with the name in SNI, and one for an IP literal; refused
   before any request is sent: another name, a wildcard for another domain, a name certificate for an address URL and the

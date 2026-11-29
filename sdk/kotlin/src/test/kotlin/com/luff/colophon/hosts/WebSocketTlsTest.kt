@@ -20,7 +20,7 @@ class WebSocketTlsTest {
     private var original: SSLContext? = null
     private val ca = TestCertificates.authority("Colophon Test CA")
     private val stranger = TestCertificates.authority("Untrusted CA")
-    private val loopback: (String) -> InetAddress = { InetAddress.getByName("127.0.0.1") }
+    private val loopback = com.luff.colophon.hosts.HostResolver { _, _, _ -> InetAddress.getByName("127.0.0.1") }
 
     @Before fun trustTheTestAuthority() { original = SSLContext.getDefault(); SSLContext.setDefault(TestCertificates.trusting(ca.certificate)) }
     @After fun restore() { original?.let { SSLContext.setDefault(it) } }

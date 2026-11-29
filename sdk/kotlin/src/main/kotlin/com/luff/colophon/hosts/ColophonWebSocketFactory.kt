@@ -13,10 +13,6 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.SecureRandom
 import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.ScheduledThreadPoolExecutor
-import java.util.concurrent.ThreadFactory
-import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
@@ -43,15 +39,21 @@ import javax.net.ssl.SSLSocket
  *   reads to the core), a sending thread (it performs the core's writes in order and reports each), and the shared
  *   deadline thread (it calls the core's `tick` when the core asks). Every call into the core and the handling of its
  *   effects happen under one lock, so effects are carried out in the order the core gave them; the handlers are
- *   called under it and must not block. Name resolution has no timeout of its own on the platform: the core's upgrade
- *   deadline reports the failure and drops the socket, and the resolving thread ends when the resolver returns.
+ *   called under it and must not block. Every deadline is timed on the factory's [HostClock]. A host name is resolved
+ *   within what is left of the upgrade deadline and the lookup is cancelled when the connection is dropped; lookups
+ *   are bounded per factory (one at a time), so a resolver that never returns cannot leave a thread behind per attempt
+ *   (on Android `AndroidHosts` gives the platform's cancellable `DnsResolver`).
  *
  * [HostSocket.send] never blocks on the network, and each send's `done` is called exactly once (the core reports one
  * outcome per send).
  */
 class ColophonWebSocketFactory private constructor(private val settings: SocketSettings) : SocketFactory {
-    /** The release client. `connectTimeoutMs` bounds the TCP connect; every protocol limit is the core's. */
-    @JvmOverloads constructor(connectTimeoutMs: Int = 30_000) : this(SocketSettings(connectTimeoutMs, plaintextLoopback = false, resolve = null))
+    /**
+     * The release client. `connectTimeoutMs` bounds the TCP connect; every protocol limit is the core's, timed on `clock`
+     * (on Android give the hosts' sleep-counting clock, as `AndroidHosts` does).
+     */
+    @JvmOverloads constructor(connectTimeoutMs: Int = 30_000, clock: HostClock = SystemHostClock) :
+        this(SocketSettings(connectTimeoutMs, plaintextLoopback = false, lookup = BoundedLookup(systemResolver), clock = clock))
 
     override fun open(url: String, handlers: SocketHandlers): HostSocket {
         val target = Target.parse(url, settings.plaintextLoopback)
@@ -62,7 +64,7 @@ class ColophonWebSocketFactory private constructor(private val settings: SocketS
      * Where a URL points: the core's parse of it, and whether it may be connected to. Made only by [parse]: its constructor
      * is private and `parse` is synthetic, so no code outside this module can make a plain-text target.
      */
-    internal class Target private constructor(internal val core: com.luff.colophon.WebSocketTarget) {
+    internal class Target private constructor(internal val core: com.luff.colophon.WebSocketTarget, internal val url: String) {
         val tls: Boolean get() = core.secure
         val host: String get() = core.host
         val port: Int get() = core.port.toInt()
@@ -74,7 +76,7 @@ class ColophonWebSocketFactory private constructor(private val settings: SocketS
             @JvmSynthetic fun parse(url: String, plaintextLoopback: Boolean): Target {
                 val t = try { websocketTarget(url) } catch (_: Exception) { throw IllegalArgumentException("the stream URL is not a wss URL") }
                 if (!t.secure && !(plaintextLoopback && isLoopbackLiteral(t.host))) throw IllegalArgumentException("only wss stream URLs are allowed")
-                return Target(t)
+                return Target(t, url)
             }
 
             /** A loopback IP literal: 127.0.0.0/8 in dotted decimal, or ::1. Never a name (nothing is resolved). */
@@ -93,9 +95,10 @@ class ColophonWebSocketFactory private constructor(private val settings: SocketS
         /** The largest message either side may send: the core's limit, the stream's WebSocket message bound. */
         @JvmStatic val MAX_MESSAGE_BYTES: Int get() = websocketDefaultConfig().maxMessage.toInt()
         internal val random = SecureRandom()
-        /** One daemon thread for every connection's deadlines. */
-        internal val deadlines = ScheduledThreadPoolExecutor(1, ThreadFactory { r -> Thread(r, "colophon-websocket-deadline").apply { isDaemon = true } })
-            .apply { removeOnCancelPolicy = true }
+
+        /** The platform wiring: the release client with the platform's clock and resolver (sdk/android). */
+        @JvmSynthetic internal fun forPlatform(clock: HostClock, resolver: HostResolver): ColophonWebSocketFactory =
+            ColophonWebSocketFactory(SocketSettings(30_000, plaintextLoopback = false, lookup = BoundedLookup(resolver), clock = clock))
 
         /**
          * Tests only: a factory that also accepts `ws` to a loopback IP literal (127.0.0.0/8 or ::1, connected to as
@@ -103,12 +106,12 @@ class ColophonWebSocketFactory private constructor(private val settings: SocketS
          * exactly as by the public constructor. Internal and synthetic: neither Kotlin outside this module nor Java can
          * call it, and no public constructor or member sets the option.
          */
-        @JvmSynthetic internal fun allowingLoopbackForTests(connectTimeoutMs: Int = 30_000, resolve: ((String) -> InetAddress)? = null): ColophonWebSocketFactory =
-            ColophonWebSocketFactory(SocketSettings(connectTimeoutMs, plaintextLoopback = true, resolve = resolve))
+        @JvmSynthetic internal fun allowingLoopbackForTests(connectTimeoutMs: Int = 30_000, clock: HostClock = SystemHostClock): ColophonWebSocketFactory =
+            ColophonWebSocketFactory(SocketSettings(connectTimeoutMs, plaintextLoopback = true, lookup = BoundedLookup(systemResolver), clock = clock))
 
-        /** Tests only: `wss` exactly as in a release, with host names resolved by `resolve` (verification is unchanged). */
-        @JvmSynthetic internal fun resolvingForTests(resolve: (String) -> InetAddress): ColophonWebSocketFactory =
-            ColophonWebSocketFactory(SocketSettings(30_000, plaintextLoopback = false, resolve = resolve))
+        /** Tests only: `wss` exactly as in a release, with host names resolved by `resolver` (verification is unchanged). */
+        @JvmSynthetic internal fun resolvingForTests(resolver: HostResolver, clock: HostClock = SystemHostClock): ColophonWebSocketFactory =
+            ColophonWebSocketFactory(SocketSettings(30_000, plaintextLoopback = false, lookup = BoundedLookup(resolver), clock = clock))
 
         /** Whether this runtime is Android (its default `HostnameVerifier` is then the one `HttpsURLConnection` applies). */
         internal val onAndroid: Boolean = System.getProperty("java.vm.vendor")?.contains("Android", ignoreCase = true) == true ||
@@ -121,8 +124,10 @@ private class SocketSettings(
     val connectTimeoutMs: Int,
     /** Tests only: also allow `ws` to a loopback IP literal. No public constructor sets it. */
     val plaintextLoopback: Boolean,
-    /** Tests only: how a host name is resolved (null: the system's resolver). Never changes what is verified. */
-    val resolve: ((String) -> InetAddress)?,
+    /** This factory's name lookups, bounded (one at a time, each within the upgrade deadline, cancelled on drop). */
+    val lookup: BoundedLookup,
+    /** The monotonic clock of every deadline. */
+    val clock: HostClock,
 ) {
     init { require(connectTimeoutMs > 0) { "the connect timeout is positive" } }
 }
@@ -138,7 +143,9 @@ private class WebSocketConnection(
 ) : HostSocket {
     /** Guards every call into the core and the handling of its effects. */
     private val lock = Any()
-    private val core = WebSocketClient(target.core, ByteArray(32).also { ColophonWebSocketFactory.random.nextBytes(it) }, now(), websocketDefaultConfig())
+    private val core = WebSocketClient(target.url, ByteArray(32).also { ColophonWebSocketFactory.random.nextBytes(it) }, settings.clock.monoMs(), websocketDefaultConfig())
+    /** Cancels the name lookup when the connection is dropped. */
+    private val lookup = ResolveCancellation()
     /** The caller closed: nothing more is reported (the core reports nothing more either). */
     private var closedByCaller = false
     /** The core asked for the socket to be dropped. */
@@ -148,9 +155,9 @@ private class WebSocketConnection(
     private val stop = 0uL to ByteArray(0)
     /** Each send's `done`, until the core reports its outcome. */
     private val done = HashMap<ULong, (Boolean) -> Unit>()
-    private var timer: ScheduledFuture<*>? = null
+    private var timer: (() -> Unit)? = null
 
-    private fun now(): Long = System.nanoTime() / 1_000_000
+    private fun now(): Long = settings.clock.monoMs()
 
     fun start() {
         synchronized(lock) { arm() }
@@ -185,18 +192,20 @@ private class WebSocketConnection(
 
     /** The timer at the core's next deadline. */
     private fun arm() {
-        timer?.cancel(false)
+        timer?.invoke()
         timer = null
         if (dropped) return
         val at = try { core.deadline() } catch (_: Exception) { null } ?: return
-        timer = ColophonWebSocketFactory.deadlines.schedule({ step { core.tick(it) } }, (at - now()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
+        timer = settings.clock.setTimer((at - now()).coerceAtLeast(0)) { step { core.tick(it) } }
     }
 
     /** Drops the socket and stops the sending thread. Under the lock. */
     private fun drop() {
         if (dropped) return
         dropped = true
-        timer?.cancel(false)
+        timer?.invoke()
+        timer = null
+        lookup.cancel()
         try { socket?.close() } catch (_: Exception) {}
         writes.add(stop)
         // Sends the core has not reported (it reports every one before it asks for the drop) end as not sent.
@@ -209,8 +218,11 @@ private class WebSocketConnection(
 
     private fun run() {
         try {
-            val address = if (!target.tls || ColophonWebSocketFactory.Target.isIpLiteral(target.host)) InetAddress.getByName(target.host)
-                else (settings.resolve ?: { h -> InetAddress.getByName(h) })(target.host)
+            // A literal is not resolved. A name is, within what is left of the core's upgrade deadline.
+            val address = if (!target.tls || ColophonWebSocketFactory.Target.isIpLiteral(target.host)) InetAddress.getByName(target.host) else {
+                val left = synchronized(lock) { if (dropped) 0L else (try { core.deadline() } catch (_: Exception) { null })?.let { it - now() } ?: 0L }
+                settings.lookup.resolve(target.host, left, lookup)
+            }
             val raw = Socket()
             socket = raw
             if (dropped) { raw.close(); return }

@@ -116,8 +116,11 @@ class SqliteClaimStore private constructor(
             return open(File(context.noBackupFilesDir, FILE_NAME), name, busyTimeoutMs)
         }
 
-        /** The store for `name` in the database `file`, made if it does not exist. Throws when the file is not this store's. */
-        suspend fun open(file: File, name: String, busyTimeoutMs: Int = DEFAULT_BUSY_TIMEOUT_MS): SqliteClaimStore = withContext(Dispatchers.IO) {
+        /**
+         * The store for `name` in the database `file`, made if it does not exist. Throws when the file is not this store's.
+         * Internal: an app always opens the store in `noBackupFilesDir` through `open(context, name)`; tests use a file.
+         */
+        internal suspend fun open(file: File, name: String, busyTimeoutMs: Int = DEFAULT_BUSY_TIMEOUT_MS): SqliteClaimStore = withContext(Dispatchers.IO) {
             require(busyTimeoutMs > 0) { "the busy timeout is positive" }
             val writer = connection(file)
             try {

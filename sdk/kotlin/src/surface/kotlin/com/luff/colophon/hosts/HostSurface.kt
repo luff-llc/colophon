@@ -114,14 +114,16 @@ class HostSurface(
 
     /**
      * Ways to reach the WebSocket client's plain-text mode from Java: a public, non-synthetic constructor or method of the
-     * factory and its companion that takes anything but timeouts, its test entry points unless synthetic, the target's
+     * factory and its companion that takes anything but a timeout and a clock, its test entry points unless synthetic, the target's
      * constructor or parser unless hidden, and its settings or connection classes if public. Empty when there is none.
      */
     fun plaintextPaths(): List<String> {
         val out = ArrayList<String>()
         val factory = classes.single { it.name == "com.luff.colophon.hosts.ColophonWebSocketFactory" }
         for (k in factory.declaredConstructors) {
-            if (!k.isSynthetic && visible(k.modifiers) && k.parameterTypes.any { it != Int::class.javaPrimitiveType }) out.add("ColophonWebSocketFactory.<init>(${k.parameterTypes.joinToString { it.simpleName }})")
+            if (!k.isSynthetic && visible(k.modifiers) && k.parameterTypes.any { it != Int::class.javaPrimitiveType && it.name != "com.luff.colophon.hosts.HostClock" }) {
+                out.add("ColophonWebSocketFactory.<init>(${k.parameterTypes.joinToString { it.simpleName }})")
+            }
         }
         val companion = classes.single { it.name == "com.luff.colophon.hosts.ColophonWebSocketFactory\$Companion" }
         for (m in companion.declaredMethods) {

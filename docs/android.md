@@ -353,6 +353,12 @@ val cell = AndroidHosts.joinCell(context, session, stream, "listening.podcasts",
 
 The app keeps its poll timer while `stream.polling` is true, and opens cells only after the user's first unlock since
 boot (`UserManager.isUserUnlocked`, or `ACTION_USER_UNLOCKED`). Their instrumented tests pass on an API 36 arm64 emulator
-(hosts-06.md §7.5); what is not verified on physical devices (Doze, process death, Direct Boot on a locked device,
-OEM TLS and SQLite) is in §7.6. `scripts/test-android-hosts.sh` builds the library for
+(hosts-06.md §7.5), with what is not verified in §7.6. Not tested anywhere yet:
+
+* a user-installed CA and an app's network security configuration (pins, per-domain anchors) on the stream's TLS;
+* Direct Boot: the claim store's refusal before the first unlock, on a locked device;
+* restore: a backup restored onto a device (the store lives in `noBackupFilesDir`, so none should bring a claim back);
+* process death while a save is in flight, and durability across power loss;
+* a physical device's deep sleep and Doze (the clock's slicing is tested with a source that jumps, the adapter's
+  deadlines with a clock the test moves; the emulator does not suspend its CPU). `scripts/test-android-hosts.sh` builds the library for
 one ABI and runs the instrumented tests against the reference relay on the host machine.

@@ -175,7 +175,8 @@ class SqliteClaimStoreTest {
     }
 
     @Test fun anObjectAddedAfterOpenFailsTheNextReadAndWrite() = runBlocking {
-        for (sql in listOf("CREATE TRIGGER wipe AFTER UPDATE ON colophon_claims BEGIN DELETE FROM colophon_claims; END", "CREATE VIEW v AS SELECT 1", "CREATE TABLE t (x)")) {
+        for (sql in listOf("CREATE TRIGGER wipe AFTER UPDATE ON colophon_claims BEGIN DELETE FROM colophon_claims; END", "CREATE VIEW v AS SELECT 1", "CREATE TABLE t (x)",
+                           "CREATE INDEX i ON colophon_claims (seq)")) {
             SQLiteDatabase.deleteDatabase(file)
             SqliteClaimStore.open(file, cell).use { store ->
                 assertEquals(SaveResult.STORED, store.save(StoredClaim("a", Fence(1, 0)), null))
@@ -185,7 +186,12 @@ class SqliteClaimStoreTest {
                 refuses("fence under $sql") { store.fence() }
             }
             // Nothing was written under it.
-            raw(*(if (sql.contains("TRIGGER")) arrayOf("DROP TRIGGER wipe") else if (sql.contains("VIEW")) arrayOf("DROP VIEW v") else arrayOf("DROP TABLE t")))
+            raw(when {
+                sql.contains("TRIGGER") -> "DROP TRIGGER wipe"
+                sql.contains("VIEW") -> "DROP VIEW v"
+                sql.contains("INDEX") -> "DROP INDEX i"
+                else -> "DROP TABLE t"
+            })
             SqliteClaimStore.open(file, cell).use { assertEquals(StoredClaim("a", Fence(1, 0)), it.load()) }
         }
     }
