@@ -63,28 +63,67 @@ and those become tools for a browser, a terminal and an MCP client alike. The JS
 
 ```rust
 pub fn begin_tool_call(&mut self, tool: &str, input: Value, request_id: Option<&str>, seed: Seed)
-    -> Result<Outcome<ToolCall>>;          // Read(value) | Sign{pending, effect} | Repeat(result)
-pub fn finish_tool_call(&mut self, pending: Pending, signatures: Signatures) -> Result<CallResult>;
+    -> Result<Outcome<ToolCall>>;      // Done(result) | Sign(pending) | InFlight { operation }
+pub fn finish_tool_call(&mut self, pending: PendingToolCall, signatures: Signatures)
+    -> Result<ToolFinished>;           // the records to store and publish, and the result
 
 pub enum CallResult {
-    Read(Value),                       // the query's answer
-    Written { operation: OperationId, view: Value },
-    Proposed { proposal: OperationId },// awaiting colophon.accept / colophon.decline
+    Read { value: Value },                          // the query's answer
+    Written { namespace: String, operation: OperationId },
+    Proposed { namespace: String, proposal: OperationId }, // awaiting colophon.accept / decline
 }
+
+// The member-local request ledger, persisted by the host beside the replica.
+pub fn tool_ledger(&self) -> Vec<ToolLedgerEntry>;
+pub fn restore_tool_ledger(&mut self, entries: Vec<ToolLedgerEntry>) -> Result<Vec<String>>;
+pub fn settle_tool_calls(&mut self) -> Vec<String>;
+pub fn release_tool_call(&mut self, request_id: &str) -> ToolRelease;
+pub fn prune_tool_receipts(&mut self, before_ms: i64) -> usize;
 ```
 
 The core holds no keys, so a call that signs is a begin and a finish, like every other write.
 
-- The name resolves to exactly one of: a named query or an operation kind. Resolving proposals
-  (`colophon.accept`, `colophon.decline`) is not offered to agents.
+- The name resolves to exactly one of: a named query or an operation kind. Should a domain ever
+  use one name for both, the query wins, and the tool list shows only the query. Resolving
+  proposals (`colophon.accept`, `colophon.decline`) is not offered to agents.
+- Input is bounded before it is hashed or validated: its canonical encoding is at most the
+  largest payload a `/5` header can carry, and it nests at most 64 containers deep. Past either,
+  the call is refused `invalidPayload`.
 - Input is validated against the spec before anything is signed. A refusal carries the same
   reason codes a merge would give (`outOfScope`, `invalidPayload`, `budget…`), so an agent learns
   why without writing a record.
 - `request_id` makes a call repeatable. The member keeps a local ledger of request IDs, each with
-  a digest of the tool and input and the first outcome; the host persists it beside the replica.
-  A retry with the same ID and input returns the first outcome without signing again. The same ID
-  with different input is refused `conflict`. Operation IDs and nonces stay random: deriving
-  them from a request ID would reuse a nonce if a first attempt was signed but never stored.
+  a digest of the tool and input and either a reservation (prepared, not finished) or a receipt
+  (finished). Only a finished write or proposal has a receipt; a refusal or a failed finish is
+  not stored, so the same call can be asked again. Reads keep nothing.
+  - The digest is SHA-256 of the core's canonical JSON of `{"input","tool"}`: object keys sorted
+    recursively by their UTF-8 bytes, no insignificant whitespace, numbers as serde_json writes
+    them, and strings exactly as given (not Unicode-normalised). Inputs that differ only in key
+    order are the same call; inputs that differ in a string's normalisation are not.
+  - `begin_tool_call` reserves a new request ID for the record it prepares. The host saves the
+    ledger **before** it signs. While the reservation stands, the same ID with the same input is
+    answered `InFlight` and nothing is prepared; the same ID with different input is refused
+    `conflict`, reserved or finished.
+  - `finish_tool_call` turns the reservation into a receipt in the same state change that yields
+    the record. The host stores the record and the ledger together, then publishes. A retry with
+    the same ID and input then returns the receipt without signing again.
+  - After a crash or a restore, a reservation whose record the replica holds is settled into a
+    receipt. One whose record is absent stays reserved until the host has synced this member's
+    own records from the home and still does not find it; the host then releases it and the call
+    can be prepared again. A receipt is never written before the record is signed and finished.
+- A call prepared on a chain tip that has moved by the time it finishes (another of the member's
+  records finished first) is refused `fork` at finish and yields no record, so two calls in
+  flight do not fork the member's author chain. A host still signs one call per member and
+  namespace at a time, as §11.2 requires of every writer.
+- The ledger holds at most 4,096 request IDs. At capacity a new request ID is refused
+  `unavailable` and nothing is evicted; held IDs are still answered and calls without an ID are
+  unaffected. The host decides how long receipts are kept and prunes them. **At-most-once holds
+  only for request IDs still in the ledger.**
+- Trust model: the ledger is the member's own local state, kept by the host process that also
+  holds the key. Restoring an older ledger, or tampering by that process, can suppress a call or
+  let it run twice. The ledger protects against retries, not against a hostile host.
+- Operation IDs and nonces stay random: deriving them from a request ID would reuse a nonce if a
+  first attempt was signed but never stored.
 - Request IDs are one mechanism for every domain. Domains do not add their own command ID
   fields. The ledger is local to one member on one machine; a receipt that other devices can
   verify would be part of the signed record, which is a spec revision.
@@ -100,16 +139,18 @@ sits beside the kinds it governs:
 fn agent_policy(&self, kind: &str) -> AgentPolicy; // Allowed | ProposeOnly | Withheld
 ```
 
-- `Withheld`: never offered to an agent or server, whatever the grant (today's protected kinds:
-  deletions of a person's records, `setCopyLoan`, `reviewProposal`).
-- `ProposeOnly`: an agent can only ever propose this kind, even under a `write` grant. Suggested
+- `Withheld`: not offered to an agent or server on the tool surface, whatever the grant (today's
+  protected kinds: deletions of a person's records, `setCopyLoan`, `reviewProposal`).
+- `ProposeOnly`: offered and dispatched only as a proposal, even under a `write` grant. Suggested
   for edits that overwrite a person's own words.
 - `Allowed`: governed by the grant alone.
 
-Agent policy governs what the tool list offers and what `call` will sign. It is not an admission
-rule: 0.5 admission checks terms, not this policy, so a member that signs a record through the
-lower-level write path is bound by its grant and by today's protected kinds only. Making the
-policy an admission rule is a spec revision (open question 6).
+Agent policy is enforced in two places: the tool list and the tool-call dispatcher. It governs
+what the list offers and what `call` will sign. It is not an admission rule, and verifiers do not
+enforce it: 0.5 admission checks terms, not this policy, so a member that signs a record through
+the lower-level write path is bound by its grant and by today's protected kinds only. The
+security boundary today is the grant. Making the policy an admission rule is a spec revision
+(open question 6).
 
 A kind a module does not name is `Withheld`. A domain opts each kind in, so a kind added later
 (a restore, an import, a checkpoint) does not reach agents by default. The existing domains list
