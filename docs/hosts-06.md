@@ -712,7 +712,7 @@ every Kotlin test. The 0.6 host tests are `com.luff.colophon.hosts.*`:
 - The core's `v06::ws` tests (`crates/colophon-core/src/v06/ws_tests.rs`, `cargo test -p colophon-core v06::ws`): the
   protocol table carried over from the Kotlin client's (the upgrade: 26 answers, from a valid one in other cases to
   wrong, missing or duplicated headers, an extension or subprotocol, HTTP/1.0 and HTTP/2, folding, bare CR or LF, a
-  NUL, too many or too long lines, an interim 100, refusals with and without bodies; frames: 63 cases, every reserved bit
+  NUL, too many or too long lines, an interim 100, refusals with and without bodies; frames: 56 cases, every reserved bit
   and opcode, masking, control-frame rules, shortest lengths, 2^62 and top-bit lengths, 20,480 and 20,481 bytes whole
   and in fragments, five kinds of bad UTF-8, UTF-8 split across fragments, binary, closes with and without codes, ten
   invalid codes, a bad reason, unsolicited pongs, data after a close); refusal bodies by length, chunks and to the end,

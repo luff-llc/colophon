@@ -87,6 +87,7 @@ pub struct WsTarget {
     pub secure: bool,
     /// The host as the URL names it, without brackets for an IPv6 literal.
     pub host: String,
+    /// The port (the scheme's own when the URL names none).
     pub port: u16,
     /// The `Host` header: the host, and the port when it is not the scheme's own.
     pub host_header: String,
@@ -216,7 +217,9 @@ impl WsFailure {
 /// A refused upgrade: what the server answered instead of 101.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WsRefusal {
+    /// The HTTP status.
     pub status: u16,
+    /// The headers, in order, names as sent.
     pub headers: Vec<(String, String)>,
     /// Up to [`WsConfig::max_refusal_body`] bytes; empty when larger, malformed or cut off.
     pub body: Vec<u8>,
@@ -227,7 +230,12 @@ pub struct WsRefusal {
 pub enum WsEffect {
     /// Write `bytes` to the connection, after every earlier `Write`, then report `written(id)`
     /// or `write_failed(id)`.
-    Write { id: u64, bytes: Vec<u8> },
+    Write {
+        /// Names the write in `written` and `write_failed`.
+        id: u64,
+        /// The bytes, a whole frame or the upgrade request.
+        bytes: Vec<u8>,
+    },
     /// The upgrade succeeded.
     Opened,
     /// One whole text message.
@@ -236,10 +244,20 @@ pub enum WsEffect {
     Refused(WsRefusal),
     /// The connection ended: the server's close code (`None`: it gave none, or there was no close
     /// frame) and, when it did not end by a close from the server, why.
-    Ended { code: Option<u16>, failure: Option<WsFailure> },
+    Ended {
+        /// The server's close code, if it closed with one.
+        code: Option<u16>,
+        /// Why, when the server did not end it with a close frame.
+        failure: Option<WsFailure>,
+    },
     /// The one outcome of the send `id` (from [`WsClient::send_text`]): written to the connection
     /// or not (the connection ended first, or the write failed or timed out).
-    Sent { id: u64, ok: bool },
+    Sent {
+        /// The send's id.
+        id: u64,
+        /// Whether it was written to the connection.
+        ok: bool,
+    },
     /// Drop the connection now. Nothing more is to be written.
     CloseSocket,
 }
@@ -247,10 +265,20 @@ pub enum WsEffect {
 /// Why [`WsClient::send_text`] did not take a message (nothing was queued; it is loss).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WsSendError {
+    /// The connection is not open, or a close is under way.
     NotOpen,
+    /// The message is larger than [`WsConfig::max_message`].
     TooLarge,
+    /// [`WsConfig::max_pending_writes`] writes are outstanding.
     QueueFull,
 }
+
+/// Response headers as read: names as sent, values trimmed.
+type Headers = Vec<(String, String)>;
+/// A whole frame out of the reader: opcode, FIN, payload.
+type Frame = (u8, bool, Vec<u8>);
+/// A protocol violation: the close code and what was wrong.
+type Violation = (u16, &'static str);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -297,7 +325,7 @@ pub struct WsClient {
     started: i64,
     /// The head of the answer, then (while reading a refusal) its body bytes.
     head: Vec<u8>,
-    refusal: Option<(u16, Vec<(String, String)>, BodyMode)>,
+    refusal: Option<(u16, Headers, BodyMode)>,
     /// Frame bytes received and not yet parsed.
     rx: Vec<u8>,
     /// The text message being assembled from fragments, and when its first fragment arrived.
@@ -742,7 +770,7 @@ impl WsClient {
 
     /// One whole frame out of `rx`, or none yet. Every check that its header allows is made
     /// before its payload is awaited, so no claimed length is ever buffered towards.
-    fn next_frame(&mut self) -> Result<Option<(u8, bool, Vec<u8>)>, (u16, &'static str)> {
+    fn next_frame(&mut self) -> Result<Option<Frame>, Violation> {
         let rx = &self.rx;
         if rx.len() < 2 {
             return Ok(None);
@@ -991,7 +1019,7 @@ pub fn is_valid_close_code(code: u16) -> bool {
 }
 
 /// The status line and headers of a head (without its final CRLF), strictly.
-fn parse_head(head: &[u8]) -> Result<(&'static str, u16, Vec<(String, String)>), &'static str> {
+fn parse_head(head: &[u8]) -> Result<(&'static str, u16, Headers), &'static str> {
     let text: String = head.iter().map(|&b| b as char).collect();
     let mut lines = text.split("\r\n");
     let status = lines.next().ok_or("the status line is malformed")?;

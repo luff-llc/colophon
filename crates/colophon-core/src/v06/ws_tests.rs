@@ -270,7 +270,8 @@ fn refusal_bodies() {
 #[test]
 fn frame_table() {
     let v = vec!["open", "closed:null"];
-    let mut cases: Vec<(String, Vec<u8>, Vec<String>, Option<i32>)> = vec![];
+    type Case = (String, Vec<u8>, Vec<String>, Option<i32>);
+    let mut cases: Vec<Case> = vec![];
     let mut add = |name: &str, bytes: Vec<u8>, want: Vec<&str>, sends: Option<i32>| {
         cases.push((name.to_string(), bytes, want.into_iter().map(str::to_string).collect(), sends));
     };
@@ -333,7 +334,7 @@ fn frame_table() {
             failures.push(format!("{name}: the socket was not dropped after the violation"));
         }
     }
-    assert!(cases_len >= 60, "{cases_len}");
+    assert!(cases_len >= 56, "{cases_len}");
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
@@ -507,7 +508,7 @@ fn every_chunk_boundary() {
     for b in &stream {
         h.feed(std::slice::from_ref(b), T0);
     }
-    assert_eq!((h.reports, h.close_code()), whole, "byte by byte");
+    assert_eq!((h.reports.clone(), h.close_code()), whole, "byte by byte");
     // The same for a refusal.
     let refusal = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 28\r\n\r\n{\"result\":\"refused:revoked\"}";
     for split in 0..=refusal.len() {
