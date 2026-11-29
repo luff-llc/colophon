@@ -1,11 +1,10 @@
 import Foundation
 
-/// What the playing device does when another device asks to take over playback (docs/now-playing.md §4).
+/// What the playing device does when another device asks to take over playback (docs/now-playing.md §4). Both answer
+/// at once.
 public enum NowPlayingHandoffPolicy: String, Sendable, Hashable, CaseIterable {
     /// Pass at once: pause here and hand over the exact position. The default.
     case automatic
-    /// Report the ask (`NowPlayingEvent.askReceived`); the app calls `pass(to:)` or `decline(_:)`.
-    case prompt
     /// Decline every ask.
     case never
 }
@@ -26,8 +25,7 @@ public struct NowPlayingOptions: Sendable {
     /// How long `requestPlayback()` waits for the holder before it answers `playLocally(.noAnswer, …)`. The default
     /// (nil) is the cell policy's `holderTimeoutMs` + 2 × `askTimeoutMs` (18 s with the default policy): every outcome
     /// the core decides on its own (a pass, a decline, a take after the ask timed out or after the holder lapsed) has
-    /// happened by then, so what is left is a holder that is live but not answering (a person who has not decided
-    /// under `prompt`).
+    /// happened by then, so what is left is a holder that is reachable but whose app does not answer.
     public var requestTimeoutMs: Int64?
     /// How often this device measures its clock offset to a holder it follows.
     public var pingMs: Int64 = 30_000
@@ -92,8 +90,6 @@ public struct NowPlayingState: Sendable, Hashable {
     public var localAnchor: NowPlayingAnchor?
     /// A `requestPlayback()` is waiting for the holder.
     public var requesting = false
-    /// Asks waiting for the app's answer (`prompt` policy).
-    public var asks: [NowPlayingMember] = []
     /// Whether this device should write passive `episode.position` progress (§S12: only the holder does; a device
     /// that cannot reach the others keeps writing its own).
     public var writesPassiveProgress: Bool { isHolder || availability != .available }
@@ -155,8 +151,6 @@ public enum NowPlayingEvent: Sendable, Hashable {
     /// Pause the audio engine now. Sent exactly once each time this device stops holding the role, before any frame
     /// that hands the role over leaves the device.
     case pause(NowPlayingPauseReason)
-    /// (`prompt`) Another device asks to take over: call `pass(to:)` or `decline(_:)`.
-    case askReceived(NowPlayingMember)
     /// A pass this device began was refused by the core (`reason` as the core spells it); it still holds the role,
     /// paused at the position it was going to pass.
     case passFailed(to: NowPlayingMember, reason: String)

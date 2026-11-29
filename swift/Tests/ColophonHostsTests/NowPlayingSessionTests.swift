@@ -67,12 +67,12 @@ import ColophonSession
         return World(clock: ManualClock(), carrier: LoopCarrier(), first: first, second: second)
     }
     func player(_ w: World, _ device: Device, _ name: String, label: String, policy: NowPlayingHandoffPolicy = .automatic,
-                store: (any ClaimStore)? = nil, restored: NowPlayingAnchor? = nil, live: Bool = true,
+                store: (any ClaimStore)? = nil, restored: NowPlayingAnchor? = nil, live: Bool = true, cellPolicy: String? = nil,
                 configure: (inout NowPlayingOptions) -> Void = { _ in }) async throws -> Player {
         let account = try device.account()
         let store = store ?? MemoryClaimStore()
         var options = NowPlayingOptions(label: label, handoffPolicy: policy, restoredAnchor: restored)
-        options.cellPolicy = try fastPolicy()
+        options.cellPolicy = try cellPolicy ?? fastPolicy()
         configure(&options)
         let log = Log<CellHostEvent>()
         let carrier = w.carrier
@@ -94,6 +94,26 @@ import ColophonSession
         await settle()
     }
     func request(_ p: Player) -> Task<NowPlayingRequestOutcome, Never> { Task { await p.session.requestPlayback() } }
+    /// The fast policy with beats every 100 ms, under `askTimeoutMs` (300): an asker that keeps hearing a holder that does
+    /// not answer keeps asking instead of taking (§S5).
+    func chattyPolicy() throws -> String {
+        var p = try #require(try JSONSerialization.jsonObject(with: Data(try fastPolicy().utf8)) as? [String: Any])
+        p["beatMs"] = 100
+        return json(p)
+    }
+    /// A holder `a` that is reachable but whose app does not answer asks, and `b` following it, under `chattyPolicy`.
+    func silentHolder(_ w: World, configureB: (inout NowPlayingOptions) -> Void = { _ in }, storeB: (any ClaimStore)? = nil,
+                      from position: Int64 = 0) async throws -> (a: Player, b: Player) {
+        let policy = try chattyPolicy()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad", cellPolicy: policy)
+        let b = try await player(w, w.second, "B", label: "Car", store: storeB, cellPolicy: policy, configure: configureB)
+        a.session.ignoresAsksForTests = true
+        try await play(a, from: position)
+        await eventually { b.session.state.holder?.id == a.id }
+        return (a, b)
+    }
+    /// Whether `p`'s core has reported an ask.
+    func asked(_ p: Player) -> Bool { p.log.all.contains { shape($0) == "event:askReceived" } }
     func close(_ players: Player...) async { for p in players { p.session.close() }; await settle() }
 
     // MARK: Ask and pass
@@ -125,41 +145,13 @@ import ColophonSession
         await close(a, b)
     }
 
-    @Test func withPromptTheHolderDecidesItDeclinesOnceAndPassesTheNextAsk() async throws {
-        let w = try await world()
-        let a = try await player(w, w.first, "A", label: "Kitchen iPad", policy: .prompt), b = try await player(w, w.second, "B", label: "Car")
-        try await play(a, from: 10_000)
-        await eventually { b.session.state.holder?.id == a.id }
-        let first = request(b)
-        await eventually("A is asked") { a.events.contains { if case .askReceived(let m) = $0 { m.id == b.id } else { false } } }
-        #expect(a.session.state.asks.map(\.id) == [b.id] && b.session.state.requesting)
-        a.session.decline(b.id)
-        let o = await first.value
-        guard case .declined(let by) = o else { Issue.record("B was not declined: \(o); A heard \(a.events); A's host \(a.log.all.map(shape).suffix(30)); B's host \(b.log.all.map(shape).suffix(30))"); return }
-        #expect(by.id == a.id && by.label == "Kitchen iPad")
-        #expect(a.holds && a.pauses.isEmpty && a.session.state.asks.isEmpty)
-        // The asker does not take after a decline, even once its ask has timed out.
-        await w.clock.advance(1_000)
-        #expect(a.holds && !b.holds)
-
-        await w.clock.advance(1_000)
-        let second = request(b)
-        await eventually("A is asked again") { a.session.state.asks.map(\.id) == [b.id] }
-        #expect(a.session.pass(to: b.id))
-        guard case .play(let start?) = await second.value else { Issue.record("B did not get the pass"); return }
-        #expect(start.positionMs == 12_000 && start.source == .passed(from: a.id))
-        #expect(a.pauses.count == 1 && !a.holds && b.holds)
-        #expect(!a.session.pass(to: b.id), "no second pass")
-        await close(a, b)
-    }
-
     @Test func withNeverEveryAskIsDeclined() async throws {
         let w = try await world()
         let a = try await player(w, w.first, "A", label: "Kitchen iPad", policy: .never), b = try await player(w, w.second, "B", label: "Car")
         try await play(a, from: 0)
         await eventually { b.session.state.holder?.id == a.id }
         guard case .declined = await request(b).value else { Issue.record("B was not declined"); return }
-        #expect(a.holds && a.pauses.isEmpty && !a.events.contains { if case .askReceived = $0 { true } else { false } })
+        #expect(a.holds && a.pauses.isEmpty && b.pauses.isEmpty && !b.holds)
         await close(a, b)
     }
 
@@ -299,16 +291,14 @@ import ColophonSession
 
     @Test func aPassTheCoreRefusesLeavesTheHolderPausedAndHoldingAndSaysSo() async throws {
         let w = try await world()
-        let a = try await player(w, w.first, "A", label: "Kitchen iPad", policy: .prompt), b = try await player(w, w.second, "B", label: "Car")
-        try await play(a, from: 10_000)
-        await eventually { b.session.state.holder?.id == a.id }
+        let (a, b) = try await silentHolder(w, from: 10_000)
         let asking = request(b)
-        await eventually("A is asked") { a.session.state.asks.map(\.id) == [b.id] }
+        await eventually("A is asked") { asked(a) }
         // B leaves before A answers: its ask is gone from A's core, which refuses the pass.
         await b.session.leave()
         _ = await asking.value
         await settle()
-        #expect(a.session.pass(to: b.id))
+        #expect(a.session.passForTests(to: b.id))
         await eventually("A hears the refusal") { a.events.contains { if case .passFailed = $0 { true } else { false } } }
         #expect(a.pauses.count == 1 && a.holds)
         #expect(a.session.state.localAnchor?.playing == false && a.session.state.localAnchor?.positionMs == 10_000)
@@ -359,15 +349,13 @@ import ColophonSession
         await close(b)
     }
 
-    @Test func closingWhileAnAskIsWaitingPausesOnceAndClearsTheAsk() async throws {
+    @Test func closingWhileAnAskIsUnansweredPausesOnce() async throws {
         let w = try await world()
-        let a = try await player(w, w.first, "A", label: "Kitchen iPad", policy: .prompt), b = try await player(w, w.second, "B", label: "Car")
-        try await play(a, from: 0)
-        await eventually { b.session.state.holder?.id == a.id }
+        let (a, b) = try await silentHolder(w)
         let asking = request(b)
-        await eventually { a.session.state.asks.map(\.id) == [b.id] }
+        await eventually { asked(a) }
         a.session.close()
-        #expect(a.pauses == [.ended] && a.session.state.asks.isEmpty && !a.session.pass(to: b.id))
+        #expect(a.pauses == [.ended] && !a.session.passForTests(to: b.id))
         // B's request ends too: A lapses, and B takes.
         await w.clock.advance(2_000)
         guard case .play = await asking.value else { Issue.record("B did not take"); return }
@@ -377,11 +365,9 @@ import ColophonSession
 
     @Test func closingWhileRequestingAnswersEveryWaitingCaller() async throws {
         let w = try await world()
-        let a = try await player(w, w.first, "A", label: "Kitchen iPad", policy: .prompt), b = try await player(w, w.second, "B", label: "Car")
-        try await play(a, from: 0)
-        await eventually { b.session.state.holder?.id == a.id }
+        let (a, b) = try await silentHolder(w)
         let first = request(b), second = request(b)
-        await eventually { a.session.state.asks.map(\.id) == [b.id] }
+        await eventually { asked(a) && b.session.state.requesting }
         b.session.close()
         for r in [first, second] { guard case .playLocally(.closed, _) = await r.value else { Issue.record("a caller still waits"); return } }
         #expect(b.pauses.isEmpty && !b.session.state.requesting)
@@ -390,11 +376,9 @@ import ColophonSession
 
     @Test func cancellingTheCallersTaskAnswersCancelledForThatCallerOnly() async throws {
         let w = try await world()
-        let a = try await player(w, w.first, "A", label: "Kitchen iPad", policy: .prompt), b = try await player(w, w.second, "B", label: "Car")
-        try await play(a, from: 0)
-        await eventually { b.session.state.holder?.id == a.id }
+        let (a, b) = try await silentHolder(w)
         let first = request(b), second = request(b)
-        await eventually { a.session.state.asks.map(\.id) == [b.id] && b.session.state.requesting }
+        await eventually { asked(a) && b.session.state.requesting }
         first.cancel()
         guard case .cancelled = await first.value else { Issue.record("the cancelled caller was not answered"); return }
         #expect(b.session.state.requesting)
@@ -404,51 +388,48 @@ import ColophonSession
             return await b.session.requestPlayback()
         }
         guard case .cancelled = await early.value else { Issue.record("an already cancelled caller waited"); return }
-        #expect(a.session.pass(to: b.id))
+        #expect(a.session.passForTests(to: b.id))
         guard case .play = await second.value else { Issue.record("the other caller did not get the pass"); return }
         await close(a, b)
     }
 
-    @Test func aHolderThatNeverAnswersEndsTheRequestAtItsDeadline() async throws {
+    @Test func aHolderThatNeverAnswersEndsTheRequestAtItsDeadlineWithoutDisplacingIt() async throws {
         let w = try await world()
-        let a = try await player(w, w.first, "A", label: "Kitchen iPad", policy: .prompt), b = try await player(w, w.second, "B", label: "Car")
-        try await play(a, from: 0)
-        await eventually { b.session.state.holder?.id == a.id }
+        let (a, b) = try await silentHolder(w)
         let asking = request(b)
-        await eventually { a.session.state.asks.map(\.id) == [b.id] }
-        // The fast policy: holderTimeoutMs 1,500 + 2 × askTimeoutMs 300 = 2,100 ms.
+        await eventually { asked(a) }
+        // holderTimeoutMs 1,500 + 2 × askTimeoutMs 300 = 2,100 ms; the holder keeps being heard, so B never takes.
         await w.clock.advance(2_000)
-        #expect(b.session.state.requesting)
+        #expect(b.session.state.requesting && !b.holds)
         await w.clock.advance(200)
-        guard case .playLocally(.noAnswer, let start?) = await asking.value else { Issue.record("B still waits"); return }
+        let o = await asking.value
+        guard case .playLocally(.noAnswer, let start?) = o else { Issue.record("B: \(o)"); return }
         #expect(start.anchor.episode == "ep-1" && a.holds && !b.holds && a.pauses.isEmpty)
+        // The accepted fail-safe: both play until frames settle it. Nothing else changes while A stays reachable.
+        await w.clock.advance(3_000)
+        #expect(a.holds && !b.holds && a.pauses.isEmpty && b.pauses.isEmpty)
         await close(a, b)
     }
 
     @Test func theDeadlineIsConfigurable() async throws {
         let w = try await world()
-        let a = try await player(w, w.first, "A", label: "Kitchen iPad", policy: .prompt)
-        let b = try await player(w, w.second, "B", label: "Car") { $0.requestTimeoutMs = 500 }
-        try await play(a, from: 0)
-        await eventually { b.session.state.holder?.id == a.id }
+        let (a, b) = try await silentHolder(w) { $0.requestTimeoutMs = 500 }
         let asking = request(b)
-        await eventually { a.session.state.asks.map(\.id) == [b.id] }
+        await eventually { asked(a) }
         await w.clock.advance(600)
-        let o = await asking.value; guard case .playLocally(.noAnswer, _) = o else { Issue.record("B: \(o)"); return }
+        let o = await asking.value
+        guard case .playLocally(.noAnswer, _) = o else { Issue.record("B: \(o)"); return }
         await close(a, b)
     }
 
     @Test func aCellThatFailsDuringARequestAnswersPlayLocally() async throws {
         let w = try await world()
         let store = TestStore(clock: w.clock)
-        let a = try await player(w, w.first, "A", label: "Kitchen iPad", policy: .prompt)
-        let b = try await player(w, w.second, "B", label: "Car", store: store)
-        try await play(a, from: 0)
-        await eventually { b.session.state.holder?.id == a.id }
+        let (a, b) = try await silentHolder(w, storeB: store)
         let asking = request(b)
-        await eventually { a.session.state.asks.map(\.id) == [b.id] }
+        await eventually { asked(a) }
         store.set { $0.fenceFailures = 100 }
-        await w.clock.advance(400 * 4)
+        await w.clock.advance(100 * 4)
         guard case .playLocally(.cellFailed("store"), _) = await asking.value else { Issue.record("B still waits"); return }
         #expect(b.pauses.isEmpty)
         await close(a, b)
@@ -456,21 +437,38 @@ import ColophonSession
 
     @Test func aPassAfterTheRequestWasCancelledLeavesThisDevicePausedAtThePassedPosition() async throws {
         let w = try await world()
-        let a = try await player(w, w.first, "A", label: "Kitchen iPad", policy: .prompt), b = try await player(w, w.second, "B", label: "Car")
-        try await play(a, from: 20_000)
-        await eventually { b.session.state.holder?.id == a.id }
+        let (a, b) = try await silentHolder(w, from: 20_000)
         let asking = request(b)
-        await eventually { a.session.state.asks.map(\.id) == [b.id] }
+        await eventually { asked(a) }
         b.session.cancelRequest()
         guard case .cancelled = await asking.value else { Issue.record("not cancelled"); return }
         // B's user plays something else locally meanwhile.
         try b.session.update(episode: "ep-9", show: "show-1", positionMs: 5, playing: true)
         await w.clock.advance(100)
-        #expect(a.session.pass(to: b.id))
+        #expect(a.session.passForTests(to: b.id))
         await eventually("B holds") { b.holds }
         let mine = try #require(b.session.state.localAnchor)
         #expect(mine.episode == "ep-1" && mine.positionMs == 20_100 && !mine.playing)
         await eventually { a.session.state.lastAnchor == mine }
+        await close(a, b)
+    }
+
+    @Test func anAskerToldToPlayLocallyThatLaterHoldsPublishesItsOwnPlaybackAndTheOldHolderPauses() async throws {
+        let w = try await world()
+        let (a, b) = try await silentHolder(w, from: 20_000)
+        let asking = request(b)
+        await eventually { asked(a) }
+        await w.clock.advance(2_200)
+        guard case .playLocally(.noAnswer, _) = await asking.value else { Issue.record("B still waits"); return }
+        // Two devices play: A as holder, B locally.
+        try b.session.update(episode: "ep-9", show: "show-1", positionMs: 5, playing: true)
+        // A's app answers late; B's ask is still pending in its core.
+        #expect(a.session.passForTests(to: b.id))
+        await eventually("B holds") { b.holds }
+        let mine = try #require(b.session.state.localAnchor)
+        #expect(mine.episode == "ep-9" && mine.playing)
+        await eventually("A follows B's own playback") { a.session.state.lastAnchor?.episode == "ep-9" }
+        #expect(a.pauses.count == 1 && !a.holds && b.pauses.isEmpty)
         await close(a, b)
     }
 

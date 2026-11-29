@@ -19,14 +19,12 @@ swift.enum.case NowPlayingCodingError.syntax: case syntax
 swift.enum.case NowPlayingCodingError.tooLarge: case tooLarge
 swift.enum.case NowPlayingCodingError.unknownField: case unknownField
 swift.enum.case NowPlayingCodingError.wrongType: case wrongType
-swift.enum.case NowPlayingEvent.askReceived(_:): case askReceived(NowPlayingMember)
 swift.enum.case NowPlayingEvent.availabilityChanged(_:): case availabilityChanged(NowPlayingAvailability)
 swift.enum.case NowPlayingEvent.otherState(_:from:): case otherState(NowPlayingAnchor?, from: NowPlayingMember)
 swift.enum.case NowPlayingEvent.passFailed(to:reason:): case passFailed(to: NowPlayingMember, reason: String)
 swift.enum.case NowPlayingEvent.pause(_:): case pause(NowPlayingPauseReason)
 swift.enum.case NowPlayingHandoffPolicy.automatic: case automatic
 swift.enum.case NowPlayingHandoffPolicy.never: case never
-swift.enum.case NowPlayingHandoffPolicy.prompt: case prompt
 swift.enum.case NowPlayingPauseReason.displaced(by:): case displaced(by: NowPlayingMember?)
 swift.enum.case NowPlayingPauseReason.ended: case ended
 swift.enum.case NowPlayingPauseReason.failed(_:): case failed(String)
@@ -61,9 +59,7 @@ swift.method NowPlayingAnchor.projected(nowMs:clock:maximumProjectionMs:): func 
 swift.method NowPlayingAnchor.restamped(nowMs:clock:maximumProjectionMs:): func restamped(nowMs: Int64, clock: NowPlayingClockOffset = .local, maximumProjectionMs: Int64) -> NowPlayingAnchor
 swift.method NowPlayingSession.cancelRequest(): @MainActor func cancelRequest()
 swift.method NowPlayingSession.close(): @MainActor func close()
-swift.method NowPlayingSession.decline(_:): @MainActor func decline(_ member: String)
 swift.method NowPlayingSession.leave(): @MainActor func leave() async
-swift.method NowPlayingSession.pass(to:): @discardableResult @MainActor func pass(to member: String) -> Bool
 swift.method NowPlayingSession.requestPlayback(): @MainActor func requestPlayback() async -> NowPlayingRequestOutcome
 swift.method NowPlayingSession.retry(): @MainActor func retry() async
 swift.method NowPlayingSession.update(episode:show:positionMs:ratePermille:playing:): @MainActor func update(episode: String, show: String, positionMs: Int64, ratePermille: Int64 = 1_000, playing: Bool) throws(NowPlayingCodingError)
@@ -104,7 +100,6 @@ swift.property NowPlayingStart.positionMs: var positionMs: Int64 { get }
 swift.property NowPlayingStart.projection: let projection: NowPlayingProjection?
 swift.property NowPlayingStart.publisher: let publisher: String?
 swift.property NowPlayingStart.source: let source: Source
-swift.property NowPlayingState.asks: var asks: [NowPlayingMember]
 swift.property NowPlayingState.availability: var availability: NowPlayingAvailability
 swift.property NowPlayingState.gated: var gated: Bool
 swift.property NowPlayingState.holder: var holder: NowPlayingMember?

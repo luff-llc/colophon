@@ -119,13 +119,12 @@ integers (`--check` verifies the file is current).
 | Call | What it does |
 | --- | --- |
 | `NowPlayingSession.open(session:stream:claimsDatabase:options:)` | Joins the cell (also `open(account:…)`). |
-| `state` (`NowPlayingState`, observable) | `availability`; `holder` (member ID, its presence label, whether it is this device); `isHolder`; `gated`; `holderLapsed`; `lastAnchor` (the holder's); `localAnchor` (this device's); `requesting`; `asks` (prompt); `writesPassiveProgress`. |
+| `state` (`NowPlayingState`, observable) | `availability`; `holder` (member ID, its presence label, whether it is this device); `isHolder`; `gated`; `holderLapsed`; `lastAnchor` (the holder's); `localAnchor` (this device's); `requesting`; `writesPassiveProgress`. |
 | `update(episode:show:positionMs:ratePermille:playing:)` | Reports this device's playback on play, pause, seek, rate change and episode change, and after a stall. Stamped with this device's clock. The holder publishes it at once, and re-publishes while playing every `republishMs` (30 s; §S12 requires at most 60 s). Any other device only keeps it. Never blocked. |
 | `requestPlayback() async -> NowPlayingRequestOutcome` | The user pressed Play here. `play(start)`, `playLocally(reason, start)`, `declined(by:)` or `cancelled`. Cancelling the calling task answers `cancelled` for that caller; after `requestTimeoutMs` it answers `playLocally(.noAnswer, …)`. |
 | `cancelRequest()` | Stops waiting for the holder: every waiting caller gets `cancelled` (§4.1). |
-| `pass(to:)`, `decline(_:)` | The `prompt` policy's answers. |
-| `onEvent` | `pause(reason)`, `askReceived(member)`, `passFailed(to:reason:)`, `otherState(anchor, from:)`, `availabilityChanged`. |
-| `handoffPolicy` | `automatic` (default), `prompt` or `never`; it may be changed at any time. |
+| `onEvent` | `pause(reason)`, `passFailed(to:reason:)`, `otherState(anchor, from:)`, `availabilityChanged`. |
+| `handoffPolicy` | `automatic` (default) or `never`; it may be changed at any time. Both answer an ask at once. |
 | `leave()`, `close()`, `retry()` | Release the role and leave; stop as a process that ends would; open again after a failure. Both `leave()` and `close()` first, synchronously and once, tell a holder to pause (`pause(.ended)`), abandon a pass under way, clear the role and answer every waiting request (`playLocally(.closed, …)`). |
 
 ### 4.1 What `requestPlayback()` does
@@ -145,19 +144,28 @@ integers (`--check` verifies the file is current).
 keep waiting). After `requestTimeoutMs` every waiting caller gets `playLocally(.noAnswer, …)`. The default is the
 cell policy's `holderTimeoutMs` + 2 × `askTimeoutMs` (18 s with the default policy): by then the core has done
 everything it does on its own (taken after the ask timed out with no holder frame, or after the holder lapsed, which
-takes at most `holderTimeoutMs`, with a resent ask in between), so what remains is a holder that is live and not
-answering, typically a person who has not decided under `prompt`. A cell that fails while a request waits answers
-`playLocally(.cellFailed(…), …)`.
+takes at most `holderTimeoutMs`, with a resent ask in between), so what remains is a holder that is reachable but
+whose app does not answer (a defect, or an app that stopped processing events). A cell that fails while a request
+waits answers `playLocally(.cellFailed(…), …)`.
+
+**Two devices playing, the accepted fail-safe.** Local playback is never blocked, so a request that ends in
+`playLocally` (the deadline, the stream going down, the cell failing) can leave two devices playing: this one locally,
+and a holder that is still playing but did not answer, or that this device cannot reach. This is the stated cost of
+§S0 rule 1, not an error. It resolves through the role: this device's ask stays pending in its core, so if the
+holder later passes, or lapses to this device (§S5 lets it take), this device becomes holder and publishes its own
+playback as it is (not the state it received), and the former holder yields and gets its `pause` event. While the
+holder stays reachable and answers nothing, it stays holder and this device keeps playing locally; it is never shown
+as holder, and it does not write passive progress (it is not holder, and handoff is available).
 
 When this device becomes holder this way, the kit publishes `playing: true` at the start position before it returns
 `play(start)`; the app starts its engine there and calls `update` if the engine ends up elsewhere. If the stream
 goes down while waiting, the request answers `playLocally(.streamDown, …)` at once.
 
-An ask cannot be withdrawn: after `cancelRequest()` (or `playLocally` while waiting), a pass that still arrives
-makes this device holder without a request. Only the app starts playback, so the kit publishes the state it
-received, paused at its position (the passed stopped anchor, exactly), whatever this device was playing locally
-meanwhile; the app may then call `requestPlayback()` to play it. The one exception is a restarted holder that
-retakes with its own kept anchor, which it publishes as it is.
+An ask cannot be withdrawn: after `cancelRequest()`, a pass that still arrives makes this device holder without a
+request. Only the app starts playback, so the kit publishes the state it received, paused at its position (the
+passed stopped anchor, exactly), whatever this device was playing locally meanwhile; the app may then call
+`requestPlayback()` to play it. Two cases publish this device's own anchor as it is instead: a request that ended in
+`playLocally` (above), and a restarted holder that retakes with its own kept anchor.
 
 ### 4.2 The holder's side
 
@@ -168,12 +176,12 @@ When another device asks:
   of that final anchor and `pass` with it as the snapshot. The commands leave in that order, so the app has paused
   before any frame that hands over the role leaves the device (§S12: a device that passes MUST pause before sending
   `pass`). The stopped position is exact only as far as the last `update` is: report stalls and seeks.
-- `prompt`: `askReceived(member)` once per waiting asker; `pass(to:)` runs the same sequence, `decline(_:)` declines.
-  An asker that hears no holder frame for `askTimeoutMs` takes (§S5), and a holder sends one only every `beatMs`,
-  which is longer; so while an ask waits for the person, the holder re-publishes its anchor (re-stamped, the same
-  trajectory) every half `askTimeoutMs`, and the asker keeps asking. The asker's request deadline (§4.1) bounds the
-  wait.
-- `never`: every ask is declined.
+- `never`: every ask is declined at once.
+
+A policy that asks the person on the playing device is not in 0.6. It needs the holder to hold an ask open while
+someone decides, and the protocol does not yet express that: an asker that hears no holder frame for `askTimeoutMs`
+takes (§S5), a holder sends one only every `beatMs`, and nothing says when an unanswered ask ends. Filling the gap
+with application frames would make the cell's state carry liveness; it waits for the core to support a pending ask.
 
 If the core refuses a pass that began (`passFailed`), this device still holds the role, paused at the position it
 was going to pass.
@@ -188,7 +196,6 @@ was going to pass.
 | `pause(.passed(to:))` | Pause now, synchronously, inside the handler. Another device continues from the exact stopped position. |
 | `pause(.displaced(by:))` | Pause now. Another device took over (after this one lapsed to it, or a greater claim won). |
 | `pause(.superseded)`, `pause(.failed)` | Pause now. Another instance of the app holds the cell's store, or the cell failed; `state.availability` says which, and `retry()` reopens a failed cell. Local playback is not blocked: the user may press Play again (`playLocally`). |
-| `askReceived(member)` | (`prompt`) Ask the user; then `pass(to:)` or `decline(_:)`. |
 | `otherState(anchor, from:)` | Optional: offer "resume where `from.label` stopped" (a displaced holder's last anchor, or a pass that came after this device took; §S5, G11). |
 | `availabilityChanged` | Update the UI. Never stop audio because of it. |
 
@@ -237,16 +244,17 @@ home module):
   §2 and §3 in Python with exact integers (`--check` verifies it is current).
 - `NowPlayingSessionTests`, over real endpoints of two members, an in-memory carrier and a manual clock (the
   fast policy): ask then automatic pass, the stopped position exact and the pause delivered before the pass left;
-  prompt, decline (no take after the ask times out) and a later pass; never; a lapsed holder taken over from its
+  never (declined at once); a lapsed holder taken over from its
   last anchor, projected exactly, and an anchor beyond the limit capped; a restarted holder gated then retaking
   with its kept anchor; a restarted holder that was taken over yielding and told to pause once; both devices
   pressing Play at once (one holder, the other paused once); a seek and rate change racing the ask at nine
   interleavings (B always starts from exactly the anchor A stopped at, A publishes nothing after its final anchor,
   one pause); a pass the core refuses (`passFailed`, still holding, paused); the pause once per loss across three
-  handoffs; closing and leaving while holding, while an ask waits and while requesting (one `pause(.ended)`, every
-  caller answered); a cancelled caller task, before and while waiting; the request deadline, default and
-  configured; a cell failing during a request; a pass after a cancelled request (paused at the passed position
-  although the app was playing something else); a member without the namespace (`notEntitled`); the stream down
+  handoffs; closing and leaving while holding, while an ask is unanswered and while requesting (one
+  `pause(.ended)`, every caller answered); a cancelled caller task, before and while waiting; the request deadline,
+  default and configured, with a holder that is heard but does not answer (not displaced; both play); a cell failing
+  during a request; a pass after a cancelled request (paused at the passed position although the app was playing
+  something else); a pass after `playLocally` (this device publishes its own playback and the former holder pauses); a member without the namespace (`notEntitled`); the stream down
   (handoff unavailable, local playback going on, nobody told to pause); a cell whose store fails (one pause,
   `playLocally`); a second instance superseding the first; a cell that cannot be joined.
 - `NowPlayingEndToEndTests`: two members over a real home (`relay/server.js` on Bun with the home module) and
@@ -256,6 +264,8 @@ home module):
   6.8–16.3 ms (B's start waits for its SQLite claim write); position error against A's stopped position 0 ms every
   time, so B starts 7–15 ms behind where A would have been had it kept playing at 1.25×; while following, B's
   projection of A's position was 0–1 ms from A's own, within the 2 ms bound it reported.
+- `CarrierTimeoutTests`: a cell host whose carrier never returns from a send (counted unsent; `leave()` still ends
+  the host), from a detach (`close()` still ends it) or from an attach (the open fails with `timeout`).
 - `swift/HostsClient` compiles a player's setup from the public API only, and `scripts/check-swift-hosts-api.py`
   checks that no symbol `ColophonListeningKit` declares is SPI or names or relates to the engine, an endpoint, the
   stream client, an account view, the host access or the cell host, and that its now-playing surface is exactly the

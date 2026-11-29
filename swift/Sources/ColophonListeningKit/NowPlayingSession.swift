@@ -62,6 +62,8 @@ import ColophonHosts
     /// of this table, on the main actor, so none is resumed twice or left behind.
     @ObservationIgnored private var waiting: [UUID: CheckedContinuation<NowPlayingRequestOutcome, Never>] = [:]
     @ObservationIgnored private var requestDeadline: HostTimer?
+    /// The last request answered `playLocally` while its ask was still pending in the core.
+    @ObservationIgnored private var playingLocally = false
     /// The state supplied with this device's pending take (a re-stamped anchor on this device's clock).
     @ObservationIgnored private var takeState: Data?
     /// The member whose clock `state.lastAnchor` is on.
@@ -326,18 +328,10 @@ import ColophonHosts
         resolve(.cancelled)
     }
 
-    /// (`prompt`) Passes the role to `member`, whose ask is waiting: pauses here (the `pause` event), then hands over the
-    /// exact stopped position. False when this device no longer holds the role or that ask is not waiting.
-    @discardableResult public func pass(to member: String) -> Bool {
-        guard state.asks.contains(where: { $0.id == member }) else { return false }
-        return passTo(member)
-    }
-    /// (`prompt`) Declines `member`'s ask.
-    public func decline(_ member: String) {
-        state.asks.removeAll { $0.id == member }
-        send("decline", ["to": member])
-        refresh()
-    }
+    /// For tests: asks are heard but not answered (a holder that is reachable but whose app does not answer), and the
+    /// pass a test then makes by hand.
+    @ObservationIgnored var ignoresAsksForTests = false
+    @discardableResult func passForTests(to member: String) -> Bool { passTo(member) }
 
     // MARK: Inputs (on the main actor, in order)
 
@@ -375,19 +369,23 @@ import ColophonHosts
             if let anchor { state.lastAnchor = anchor; lastAnchorClock = publisher }
             holdsRole = true
             passingTo = nil
-            state.asks = []
             takeState = nil
             if !waiting.isEmpty {
+                playingLocally = false
                 let source: NowPlayingStart.Source = via == "pass" ? .passed(from: claim.via ?? "") : .taken(from: followed)
                 let start = anchor.map { makeStart(of: $0, publisher: publisher, source: source) }
                 startPlaying(start)
                 resolve(.play(start))
             } else {
-                // Not asked for here (a restarted holder retaking, a pass or take after the request was cancelled or
-                // timed out). Only the app starts playback: publish the cell's state paused at its position, unless it is
-                // this device's own anchor (a restarted holder retaking with what it kept), which stays as it is.
+                // Not asked for here: a restarted holder retaking, or a pass or take after the request ended. Only the app
+                // starts playback. If the request ended by telling the app to play here (`playLocally`), or the state is
+                // this device's own anchor (a restarted holder retaking with what it kept), publish this device's
+                // anchor as it is: the previous holder then yields and is told to pause. Otherwise publish the cell's
+                // state paused at its position.
                 let mine = local.withLock { $0 }
-                if let anchor, let mine, anchor == mine {
+                let wasPlayingLocally = playingLocally
+                playingLocally = false
+                if let mine, wasPlayingLocally || anchor == mine {
                     publish(mine.restamped(nowMs: clock.monoMs(), maximumProjectionMs: maximumProjectionMs))
                 } else if let anchor {
                     let s = makeStart(of: anchor, publisher: publisher, source: .local)
@@ -410,18 +408,12 @@ import ColophonHosts
                 if followed != h { followed = h; ping(h) }
             }
         case .askReceived(let from):
-            guard holdsRole, passingTo == nil else { return }
+            guard holdsRole, passingTo == nil, !ignoresAsksForTests else { return }
+            // Every policy answers at once. A policy that asks the person (and so holds an ask open) needs the core to
+            // keep an accepted ask alive with timely holder frames and to expire it; it returns as another case here.
             switch handoffPolicy {
             case .automatic: passTo(from)
             case .never: send("decline", ["to": from])
-            case .prompt:
-                guard !state.asks.contains(where: { $0.id == from }) else { return }
-                let asker = memberValue(from)
-                state.asks.append(asker)
-                // An asker that hears no holder frame for askTimeoutMs takes (§S5): while a person decides, the holder
-                // keeps re-publishing its anchor (every half askTimeoutMs, `arm`) so that the asker waits and asks again.
-                holdAsker()
-                emit(.askReceived(asker))
             }
         case .declined(let from):
             takeState = nil
@@ -469,7 +461,6 @@ import ColophonHosts
         let final = (local.withLock { $0 } ?? state.lastAnchor)?.paused(nowMs: now, maximumProjectionMs: maximumProjectionMs)
         if let final { setLocal(final) }
         passingTo = to
-        state.asks = []
         holdsRole = false
         emit(.pause(.passed(to: memberValue(to))))
         let snapshot = final?.encoded ?? Data()
@@ -488,7 +479,6 @@ import ColophonHosts
     }
     /// Once per loss of the role: the app pauses.
     private func loseRole(_ reason: NowPlayingPauseReason) {
-        state.asks = []
         guard holdsRole else { return }
         holdsRole = false
         if let mine = local.withLock({ $0 }), mine.playing { setLocal(mine.paused(nowMs: clock.monoMs(), maximumProjectionMs: maximumProjectionMs)) }
@@ -543,6 +533,10 @@ import ColophonHosts
         if let onEvent { onEvent(event) } else if undelivered.count < 64 { undelivered.append(event) }
     }
     private func resolve(_ outcome: NowPlayingRequestOutcome) {
+        // A request that ended by telling the app to play here: if this device later becomes holder anyway (its ask was
+        // answered or the holder lapsed), what it publishes is its own playback, and the other device is told to pause.
+        if !waiting.isEmpty, case .playLocally = outcome { playingLocally = true }
+        if case .cancelled = outcome { playingLocally = false }
         let all = waiting
         waiting = [:]
         requestDeadline?.cancel(); requestDeadline = nil
@@ -600,19 +594,12 @@ import ColophonHosts
         var due = lastPresence + presenceMs
         if holdsRole, passingTo == nil, local.withLock({ $0?.playing }) == true { due = min(due, lastPublished + republishMs) }
         if let h = cell?.state.holder, h != member { due = min(due, (lastPing[h] ?? now) + max(1_000, options.pingMs)) }
-        if holdsRole, !state.asks.isEmpty { due = min(due, lastPublished + max(1, askTimeoutMs / 2)) }
         let inputs = inputs
         timer = clock.schedule(after: max(0, due - now)) { inputs.yield(.tick) }
-    }
-    /// While an ask waits for the app's answer: a holder frame now (the anchor, re-stamped), so the asker keeps waiting.
-    private func holdAsker() {
-        guard holdsRole, passingTo == nil, let anchor = local.withLock({ $0 }) ?? state.lastAnchor else { return }
-        publish(anchor.restamped(nowMs: clock.monoMs(), maximumProjectionMs: maximumProjectionMs))
     }
     private func tick() {
         guard cell != nil, failure == nil else { return }
         let now = clock.monoMs()
-        if !state.asks.isEmpty, now - lastPublished >= max(1, askTimeoutMs / 2) { holdAsker() }
         if now - lastPresence >= presenceMs { sendPresence() }
         if holdsRole, passingTo == nil, let mine = local.withLock({ $0 }), mine.playing, now - lastPublished >= republishMs {
             publish(mine.restamped(nowMs: now, maximumProjectionMs: maximumProjectionMs))
@@ -628,7 +615,6 @@ import ColophonHosts
         next.gated = holdsRole && (cs?.gated ?? false)
         next.holder = cs?.holder.map(memberValue)
         next.availability = unavailable.map { .unavailable($0) } ?? .available
-        if next.asks.contains(where: { $0.label == nil }) { next.asks = next.asks.map { memberValue($0.id) } }
         let changed = next.availability != state.availability
         if next != state { state = next }
         if changed { emit(.availabilityChanged(next.availability)) }
