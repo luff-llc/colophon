@@ -481,14 +481,18 @@ fn parse_call(c: &mut Cursor, read_only: bool) -> CliResult<Command> {
 pub fn read_input(input: &Input) -> CliResult<Value> {
     let text = match input {
         Input::Empty => return Ok(json!({})),
-        Input::Inline(s) => s.clone(),
-        Input::Stdin => {
-            let mut s = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin().take_limit(), &mut s)?;
-            s
+        Input::Inline(s) => {
+            if s.len() as u64 > MAX_INPUT {
+                return Err(too_large());
+            }
+            s.clone()
         }
-        Input::File(p) => std::fs::read_to_string(p)
-            .map_err(|e| CliError::local(format!("cannot read {p}: {e}")))?,
+        Input::Stdin => read_limited(std::io::stdin().lock(), MAX_INPUT)?,
+        Input::File(p) => {
+            let f = std::fs::File::open(p)
+                .map_err(|e| CliError::local(format!("cannot read {p}: {e}")))?;
+            read_limited(f, MAX_INPUT)?
+        }
     };
     let v: Value = serde_json::from_str(&text)
         .map_err(|e| CliError::Usage(format!("the input is not JSON: {e}")))?;
@@ -498,18 +502,22 @@ pub fn read_input(input: &Input) -> CliResult<Value> {
     Ok(v)
 }
 
-/// The most input read from standard input.
-const MAX_INPUT: u64 = 1 << 20;
+/// The most input text read: the core's bound on a call's canonical input, with room for the
+/// whitespace a person or program may add. Longer input is refused, never cut short.
+pub const MAX_INPUT: u64 = 2 * colophon_core::v05::account::MAX_TOOL_INPUT_BYTES as u64;
 
-trait TakeLimit {
-    fn take_limit(self) -> std::io::Take<Self>
-    where
-        Self: Sized;
+fn too_large() -> CliError {
+    CliError::Usage(format!("the input is larger than {MAX_INPUT} bytes"))
 }
-impl<R: std::io::Read> TakeLimit for R {
-    fn take_limit(self) -> std::io::Take<Self> {
-        self.take(MAX_INPUT)
+
+/// Read at most `limit` bytes of UTF-8 from `r`; more than that is refused before any parsing.
+pub fn read_limited(r: impl std::io::Read, limit: u64) -> CliResult<String> {
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut r.take(limit + 1), &mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
     }
+    String::from_utf8(bytes).map_err(|_| CliError::Usage("the input is not UTF-8".into()))
 }
 
 #[cfg(test)]
@@ -726,6 +734,22 @@ mod tests {
         );
         assert!(p(&["--as"]).is_err());
         assert!(p(&["frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn input_past_its_limit_is_refused_not_cut_short() {
+        let limit = 8;
+        assert_eq!(read_limited(&b"{\"a\":1}"[..], limit).unwrap(), "{\"a\":1}");
+        let e = read_limited(&b"{\"a\":123}"[..], limit).unwrap_err();
+        assert!(e.detail().contains("larger"), "{e}");
+        // A file past the real limit is refused before it is parsed.
+        let f = std::env::temp_dir().join(format!("colophon-cli-big-{}", std::process::id()));
+        std::fs::write(&f, vec![b' '; MAX_INPUT as usize + 1]).unwrap();
+        let e = read_input(&Input::File(f.to_string_lossy().into())).unwrap_err();
+        assert!(e.detail().contains("larger"), "{e}");
+        std::fs::remove_file(f).unwrap();
+        let big = " ".repeat(MAX_INPUT as usize + 1);
+        assert!(read_input(&Input::Inline(big)).is_err());
     }
 
     #[test]
