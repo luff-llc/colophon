@@ -534,12 +534,14 @@ impl Rig {
     }
     fn ledger_on_disk(&self, name: &str) -> Vec<Value> {
         let d = colophon_cli::dir::select_member(&self.root, Some(name)).unwrap();
-        let s: Value = serde_json::from_slice(&std::fs::read(d.state()).unwrap()).unwrap();
+        let s: Value =
+            serde_json::from_slice(&std::fs::read(d.path.join("state.json")).unwrap()).unwrap();
         s["ledger"].as_array().cloned().unwrap_or_default()
     }
     fn replica_ops(&self, name: &str) -> usize {
         let d = colophon_cli::dir::select_member(&self.root, Some(name)).unwrap();
-        colophon_cli::dir::Replica::new(d.replica())
+        colophon_cli::dir::Replica::open(&d)
+            .unwrap()
             .listing()
             .unwrap()
             .iter()

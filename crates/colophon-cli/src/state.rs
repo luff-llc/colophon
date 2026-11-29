@@ -8,7 +8,7 @@
 //!
 //! Order everywhere: records go to the replica first, then [`commit`], then anything is
 //! published to a home.
-use crate::dir::{read_private, write_atomic, MemberDir};
+use crate::dir::{MemberDir, KEY_FILE, MEMBER_FILE, STATE_FILE};
 use crate::error::{CliError, CliResult};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::account::ToolLedgerEntry;
@@ -69,7 +69,11 @@ impl KeyFile {
     }
     /// Read the key file; refused unless only this user can read it.
     pub fn load(dir: &MemberDir) -> CliResult<Self> {
-        let mut raw = Zeroizing::new(read_private(&dir.key())?);
+        let mut raw = Zeroizing::new(
+            dir.open(false)?
+                .read(KEY_FILE, 4_096)?
+                .ok_or_else(|| CliError::local("this member has no key"))?,
+        );
         let mut parsed: KeyJson =
             serde_json::from_slice(&raw).map_err(|_| CliError::local("the key file is damaged"))?;
         raw.zeroize();
@@ -86,9 +90,6 @@ impl KeyFile {
     }
     /// Write the key file, mode 0600. It is written once; an existing one is never replaced.
     pub fn create(&self, dir: &MemberDir) -> CliResult<()> {
-        if dir.key().exists() {
-            return Err(CliError::local("this member already has a key"));
-        }
         let mut text = Zeroizing::new(
             serde_json::to_vec(&KeyJson {
                 format: KEY_FORMAT.into(),
@@ -97,7 +98,7 @@ impl KeyFile {
             })
             .map_err(|e| CliError::local(e.to_string()))?,
         );
-        let r = write_atomic(&dir.key(), &text, 0o600);
+        let r = dir.open(true).and_then(|d| d.create_new(KEY_FILE, &text));
         text.zeroize();
         r
     }
@@ -186,8 +187,10 @@ impl MemberFile {
     }
     /// Read `member.json`.
     pub fn load(dir: &MemberDir) -> CliResult<Self> {
-        let bytes = std::fs::read(dir.member())
-            .map_err(|e| CliError::local(format!("cannot read member.json: {e}")))?;
+        let bytes = dir
+            .open(false)?
+            .read(MEMBER_FILE, 1 << 20)?
+            .ok_or_else(|| CliError::local("member.json is missing"))?;
         let m: Self = serde_json::from_slice(&bytes)
             .map_err(|_| CliError::local("member.json is damaged"))?;
         if m.format != MEMBER_FORMAT || m.account != dir.account || m.name != dir.name {
@@ -198,7 +201,7 @@ impl MemberFile {
     /// Write `member.json`.
     pub fn store(&self, dir: &MemberDir) -> CliResult<()> {
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| CliError::local(e.to_string()))?;
-        write_atomic(&dir.member(), &bytes, 0o600)
+        dir.open(true)?.write_atomic(MEMBER_FILE, &bytes)
     }
 }
 
@@ -257,8 +260,8 @@ pub struct StateFile {
 
 /// Read the state file; none yet is an empty state.
 pub fn load(dir: &MemberDir) -> CliResult<StateFile> {
-    match std::fs::read(dir.state()) {
-        Ok(bytes) => {
+    match dir.open(false)?.read(STATE_FILE, 1 << 30)? {
+        Some(bytes) => {
             let s: StateFile = serde_json::from_slice(&bytes)
                 .map_err(|_| CliError::local("state.json is damaged"))?;
             if s.format != STATE_FORMAT {
@@ -266,11 +269,10 @@ pub fn load(dir: &MemberDir) -> CliResult<StateFile> {
             }
             Ok(s)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StateFile {
+        None => Ok(StateFile {
             format: STATE_FORMAT.into(),
             ..Default::default()
         }),
-        Err(e) => Err(e.into()),
     }
 }
 
@@ -279,21 +281,21 @@ pub fn commit(dir: &MemberDir, state: &StateFile) -> CliResult<()> {
     let mut s = state.clone();
     s.format = STATE_FORMAT.into();
     let bytes = serde_json::to_vec(&s).map_err(|e| CliError::local(e.to_string()))?;
-    write_atomic(&dir.state(), &bytes, 0o600)
+    dir.open(true)?.write_atomic(STATE_FILE, &bytes)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::dir::{private_dir, MemberDir};
+    use crate::dir::MemberDir;
     use colophon_core::v05::account::{CallResult, ToolLedgerState};
 
     #[test]
     fn keys_round_trip_privately_and_are_never_replaced() {
         let root = std::env::temp_dir().join(format!("colophon-cli-keys-{}", std::process::id()));
         let d = MemberDir::new(&root, &"a".repeat(64), "k").unwrap();
-        private_dir(&d.path).unwrap();
+        d.open(true).unwrap();
         let k = KeyFile::generate().unwrap();
         assert_ne!(*k.seed, *k.seal);
         assert_eq!(format!("{k:?}"), "KeyFile(..)");
@@ -309,7 +311,7 @@ mod tests {
     fn state_and_ledger_are_written_together() {
         let root = std::env::temp_dir().join(format!("colophon-cli-state-{}", std::process::id()));
         let d = MemberDir::new(&root, &"b".repeat(64), "s").unwrap();
-        private_dir(&d.path).unwrap();
+        d.open(true).unwrap();
         let empty = load(&d).unwrap();
         assert!(empty.ledger.is_empty() && empty.saved.is_none());
         let mut s = empty;

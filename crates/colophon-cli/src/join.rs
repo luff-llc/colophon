@@ -8,7 +8,7 @@
 //! `asOf`, and is joined only once [`verify_at_head`] accepts a history that grants it from
 //! exactly its own request. Running `join` again resumes the same request.
 use crate::args::{terms_for, Ask};
-use crate::dir::{list_members, name_from_label, private_dir, MemberDir};
+use crate::dir::{list_members, name_from_label, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::host::{fresh, identity_of, sign_steps, Env, Session};
 use crate::state::{KeyFile, MemberFile};
@@ -304,7 +304,7 @@ fn start(
     }
     let account_id = AccountId::parse(&account)?;
     let dir = MemberDir::new(&env.root, &account, name)?;
-    private_dir(&dir.path)?;
+    dir.open(true)?;
     let _held = crate::dir::lock(&dir)?;
     if dir.exists() {
         return Err(CliError::local(format!(
@@ -385,7 +385,7 @@ fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
         ) {
             Ok(AtHead::NotAdmitted) => return Ok(None),
             Ok(AtHead::Admitted(files)) => {
-                crate::dir::Replica::new(dir.replica()).store(&files)?;
+                crate::dir::Replica::open(dir)?.store(&files)?;
                 member.joined = true;
                 member.store(dir)?;
                 drop(held);

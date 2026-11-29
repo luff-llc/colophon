@@ -302,9 +302,7 @@ fn leave(env: &mut Env, wanted: Option<&str>, yes: bool) -> CliResult<Reply> {
         }
     }
     // Overwrite the key before unlinking it: a copy on disk is the member.
-    if let Ok(meta) = std::fs::metadata(d.key()) {
-        let _ = std::fs::write(d.key(), vec![0u8; meta.len() as usize]);
-    }
+    d.open(false)?.shred(crate::dir::KEY_FILE)?;
     std::fs::remove_dir_all(&d.path)?;
     if let Some(parent) = d.path.parent() {
         let _ = std::fs::remove_dir(parent);

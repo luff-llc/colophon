@@ -3,16 +3,29 @@
 //! - `key.json` (mode 0600): the 32-byte seed the member's software identity is expanded from
 //!   (§7.5) and the key that seals the replica's saved state;
 //! - `member.json`: the request this member made and where it stands;
-//! - `state.json`: the sealed engine state and the tool-receipt ledger, written together;
+//! - `state.json`: the sealed engine state and the request ledger, written together;
 //! - `replica/`: the verified objects and records, at their store paths;
 //! - `lock`: held with an exclusive file lock for as long as a process acts as the member.
 //!
-//! The root is `COLOPHON_HOME`, or `~/.colophon`. Directories are created mode 0700.
+//! The root is `COLOPHON_HOME`, or `~/.colophon`.
+//!
+//! **Confinement.** The root is opened once by its path (a symbolic link there is the person's
+//! own choice) and must be a directory this user owns that no group or other user can reach.
+//! Everything below it is reached from directory descriptors: each directory and file is opened
+//! relative to its parent's descriptor with `O_NOFOLLOW`, so a symbolic link anywhere below the
+//! root is refused, and every check (type, owner, mode) is made on the descriptor that is then
+//! read or written. Directories are created mode 0700 and must stay private to this user; the
+//! key file must be mode 0600. Writes go to a fresh sibling (`O_CREAT|O_EXCL`), are synchronised
+//! and renamed into place, and the directory is synchronised; the key file is linked into place
+//! so an existing key is never replaced.
 use crate::error::{CliError, CliResult};
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::io::Errno;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The members' root: `COLOPHON_HOME`, else `~/.colophon`.
 pub fn default_root() -> CliResult<PathBuf> {
@@ -55,13 +68,268 @@ pub fn name_from_label(label: &str) -> String {
     }
 }
 
-/// Create a directory (and its parents) private to this user.
-pub fn private_dir(path: &Path) -> CliResult<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .map_err(|e| CliError::local(format!("cannot create {}: {e}", path.display())))
+/// Lower-case hex.
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn os_error(what: &str, e: Errno) -> CliError {
+    if e == Errno::LOOP || e == Errno::NOTDIR {
+        CliError::local(format!(
+            "{what} is a symbolic link or not a directory: refused"
+        ))
+    } else {
+        CliError::local(format!("{what}: {e}"))
+    }
+}
+
+/// An opened directory that is this user's and private to them.
+#[derive(Debug)]
+pub struct Dir {
+    fd: OwnedFd,
+    what: String,
+}
+
+const PRIVATE_DIR: u32 = 0o700;
+const PRIVATE_FILE: u32 = 0o600;
+
+/// The descriptor's type, owner and mode bits, checked: a directory or a regular file as
+/// `dir` asks, owned by this user, and reachable by nobody else.
+fn check_private(fd: impl AsFd, dir: bool, what: &str) -> CliResult<u64> {
+    let st = rustix::fs::fstat(fd).map_err(|e| os_error(what, e))?;
+    let kind = FileType::from_raw_mode(st.st_mode as _);
+    let want = if dir {
+        FileType::Directory
+    } else {
+        FileType::RegularFile
+    };
+    if kind != want {
+        return Err(CliError::local(format!(
+            "{what} is not a {}",
+            if dir { "directory" } else { "file" }
+        )));
+    }
+    if st.st_uid != rustix::process::getuid().as_raw() {
+        return Err(CliError::local(format!(
+            "{what} belongs to another user: refused"
+        )));
+    }
+    if (st.st_mode as u32) & 0o077 != 0 {
+        return Err(CliError::local(format!(
+            "{what} can be reached by other users; it must be mode {:o}",
+            if dir { PRIVATE_DIR } else { PRIVATE_FILE }
+        )));
+    }
+    Ok(st.st_size as u64)
+}
+
+/// One path component: not empty, `.` or `..`, and with no `/` or NUL.
+fn component(name: &str) -> CliResult<&str> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+        return Err(CliError::local(format!("not a file name: {name}")));
+    }
+    Ok(name)
+}
+
+impl Dir {
+    /// The root, by its path: created mode 0700 if it does not exist, and refused unless it is
+    /// a directory this user owns that no one else can reach.
+    pub fn root(path: &Path) -> CliResult<Self> {
+        let what = path.display().to_string();
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let fd = match rustix::fs::open(path, flags, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(PRIVATE_DIR)
+                    .create(path)
+                    .map_err(|e| CliError::local(format!("cannot create {what}: {e}")))?;
+                if let Some(parent) = path.parent() {
+                    if let Ok(p) = File::open(parent) {
+                        p.sync_all()
+                            .map_err(|e| CliError::local(format!("cannot sync {what}: {e}")))?;
+                    }
+                }
+                rustix::fs::open(path, flags, Mode::empty()).map_err(|e| os_error(&what, e))?
+            }
+            Err(e) => return Err(os_error(&what, e)),
+        };
+        check_private(&fd, true, &what)?;
+        Ok(Self { fd, what })
+    }
+
+    /// A subdirectory, never through a symbolic link; created mode 0700 (and the creation
+    /// synchronised) when `create` and it does not exist.
+    pub fn sub(&self, name: &str, create: bool) -> CliResult<Self> {
+        let name = component(name)?;
+        let what = format!("{}/{name}", self.what);
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = match rustix::fs::openat(&self.fd, name, flags, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) if create => {
+                match rustix::fs::mkdirat(&self.fd, name, Mode::from_raw_mode(PRIVATE_DIR as _)) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(e) => return Err(os_error(&what, e)),
+                }
+                self.sync()?;
+                rustix::fs::openat(&self.fd, name, flags, Mode::empty())
+                    .map_err(|e| os_error(&what, e))?
+            }
+            Err(e) => return Err(os_error(&what, e)),
+        };
+        check_private(&fd, true, &what)?;
+        Ok(Self { fd, what })
+    }
+
+    /// Whether `name` names an entry here (not following a symbolic link).
+    pub fn has(&self, name: &str) -> bool {
+        rustix::fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW).is_ok()
+    }
+
+    /// The bytes of the regular file `name`, or none when there is none; at most `max` bytes.
+    /// The file is opened without following a symbolic link, and checked and read through the
+    /// same descriptor.
+    pub fn read(&self, name: &str, max: u64) -> CliResult<Option<Vec<u8>>> {
+        let name = component(name)?;
+        let what = format!("{}/{name}", self.what);
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = match rustix::fs::openat(&self.fd, name, flags, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(e) => return Err(os_error(&what, e)),
+        };
+        let size = check_private(&fd, false, &what)?;
+        if size > max {
+            return Err(CliError::local(format!("{what} is too large")));
+        }
+        let mut bytes = Vec::with_capacity(size as usize);
+        File::from(fd)
+            .take(max + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| CliError::local(format!("cannot read {what}: {e}")))?;
+        if bytes.len() as u64 > max {
+            return Err(CliError::local(format!("{what} is too large")));
+        }
+        Ok(Some(bytes))
+    }
+
+    /// Synchronise this directory; a failure is an error.
+    fn sync(&self) -> CliResult<()> {
+        rustix::fs::fsync(&self.fd).map_err(|e| os_error(&format!("syncing {}", self.what), e))
+    }
+
+    /// A fresh sibling holding `bytes`, synchronised: its name.
+    fn stage(&self, name: &str, bytes: &[u8]) -> CliResult<String> {
+        let mut nonce = [0u8; 8];
+        crate::host::fill_random(&mut nonce)?;
+        let tmp = format!(".{name}.{}.tmp", hex(&nonce));
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = rustix::fs::openat(
+            &self.fd,
+            tmp.as_str(),
+            flags,
+            Mode::from_raw_mode(PRIVATE_FILE as _),
+        )
+        .map_err(|e| os_error(&format!("{}/{tmp}", self.what), e))?;
+        let mut f = File::from(fd);
+        let written = f.write_all(bytes).and_then(|()| f.sync_all());
+        if let Err(e) = written {
+            let _ = rustix::fs::unlinkat(&self.fd, tmp.as_str(), AtFlags::empty());
+            return Err(CliError::local(format!(
+                "cannot write {}/{name}: {e}",
+                self.what
+            )));
+        }
+        Ok(tmp)
+    }
+
+    /// Replace `name` with `bytes`, all or nothing.
+    pub fn write_atomic(&self, name: &str, bytes: &[u8]) -> CliResult<()> {
+        let name = component(name)?;
+        let tmp = self.stage(name, bytes)?;
+        if let Err(e) = rustix::fs::renameat(&self.fd, tmp.as_str(), &self.fd, name) {
+            let _ = rustix::fs::unlinkat(&self.fd, tmp.as_str(), AtFlags::empty());
+            return Err(os_error(&format!("{}/{name}", self.what), e));
+        }
+        self.sync()
+    }
+
+    /// Create `name` holding `bytes`, all or nothing, and never over an existing entry.
+    pub fn create_new(&self, name: &str, bytes: &[u8]) -> CliResult<()> {
+        let name = component(name)?;
+        let tmp = self.stage(name, bytes)?;
+        let linked = rustix::fs::linkat(&self.fd, tmp.as_str(), &self.fd, name, AtFlags::empty());
+        let _ = rustix::fs::unlinkat(&self.fd, tmp.as_str(), AtFlags::empty());
+        match linked {
+            Ok(()) => self.sync(),
+            Err(Errno::EXIST) => Err(CliError::local(format!(
+                "{}/{name} already exists",
+                self.what
+            ))),
+            Err(e) => Err(os_error(&format!("{}/{name}", self.what), e)),
+        }
+    }
+
+    /// Overwrite the regular file `name` with zeros, then remove it.
+    pub fn shred(&self, name: &str) -> CliResult<()> {
+        let name = component(name)?;
+        let flags = OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        if let Ok(fd) = rustix::fs::openat(&self.fd, name, flags, Mode::empty()) {
+            let size = check_private(&fd, false, name).unwrap_or(0);
+            let mut f = File::from(fd);
+            let _ = f
+                .write_all(&vec![0u8; size as usize])
+                .and_then(|()| f.sync_all());
+        }
+        match rustix::fs::unlinkat(&self.fd, name, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => Ok(()),
+            Err(e) => Err(os_error(name, e)),
+        }
+    }
+
+    /// The entries here with their types (not following symbolic links); hidden entries are
+    /// left out.
+    fn entries(&self) -> CliResult<Vec<(String, FileType)>> {
+        // A new open of this directory, not a duplicate: a duplicate shares the read position,
+        // and a second listing would start at the end.
+        let mut d = rustix::fs::Dir::new(self.reopen()?).map_err(|e| os_error(&self.what, e))?;
+        let mut out = Vec::new();
+        while let Some(entry) = d.read() {
+            let entry = entry.map_err(|e| os_error(&self.what, e))?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let kind = match entry.file_type() {
+                FileType::Unknown => {
+                    rustix::fs::statat(&self.fd, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+                        .map(|st| FileType::from_raw_mode(st.st_mode as _))
+                        .unwrap_or(FileType::Unknown)
+                }
+                k => k,
+            };
+            out.push((name, kind));
+        }
+        Ok(out)
+    }
+
+    /// Take the exclusive lock file `name`, without waiting.
+    fn lock(&self, name: &str) -> CliResult<File> {
+        let what = format!("{}/{name}", self.what);
+        let flags = OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = rustix::fs::openat(
+            &self.fd,
+            name,
+            flags,
+            Mode::from_raw_mode(PRIVATE_FILE as _),
+        )
+        .map_err(|e| os_error(&what, e))?;
+        check_private(&fd, false, &what)?;
+        Ok(File::from(fd))
+    }
 }
 
 /// One member's directory.
@@ -69,6 +337,8 @@ pub fn private_dir(path: &Path) -> CliResult<()> {
 pub struct MemberDir {
     /// `<root>/<account>/<name>`.
     pub path: PathBuf,
+    /// The root.
+    pub root: PathBuf,
     /// The account's 64-hex ID.
     pub account: String,
     /// The member's name.
@@ -88,56 +358,58 @@ impl MemberDir {
         }
         Ok(Self {
             path: root.join(account).join(name),
+            root: root.to_path_buf(),
             account: account.into(),
             name: name.into(),
         })
     }
-    /// The key file.
-    pub fn key(&self) -> PathBuf {
-        self.path.join("key.json")
-    }
-    /// The member file.
-    pub fn member(&self) -> PathBuf {
-        self.path.join("member.json")
-    }
-    /// The state file (sealed engine state and the receipt ledger).
-    pub fn state(&self) -> PathBuf {
-        self.path.join("state.json")
-    }
-    /// The replica.
-    pub fn replica(&self) -> PathBuf {
-        self.path.join("replica")
-    }
-    /// The lock file.
-    pub fn lock_path(&self) -> PathBuf {
-        self.path.join("lock")
+    /// Open the member's directory through the root, refusing symbolic links and directories
+    /// another user can reach; created when `create`.
+    pub fn open(&self, create: bool) -> CliResult<Dir> {
+        Dir::root(&self.root)?
+            .sub(&self.account, create)?
+            .sub(&self.name, create)
     }
     /// Whether a member is kept here.
     pub fn exists(&self) -> bool {
-        self.member().is_file()
+        self.open(false).is_ok_and(|d| d.has(MEMBER_FILE))
     }
 }
 
-/// Every member under `root`, as `(account, name)`, sorted.
+/// The member file's name.
+pub const MEMBER_FILE: &str = "member.json";
+/// The key file's name.
+pub const KEY_FILE: &str = "key.json";
+/// The state file's name.
+pub const STATE_FILE: &str = "state.json";
+
+/// Every member under `root`, as `(account, name)`, sorted. A member directory that is a
+/// symbolic link is listed, so that opening it is refused with a reason rather than ignored.
 pub fn list_members(root: &Path) -> CliResult<Vec<MemberDir>> {
     let mut out = Vec::new();
-    let Ok(accounts) = fs::read_dir(root) else {
+    if !root.exists() {
         return Ok(out);
-    };
-    for a in accounts.flatten() {
-        let account = a.file_name().to_string_lossy().to_string();
-        if !colophon_core::v05::encoding::is_lower_hex(&account, 64) {
+    }
+    let r = Dir::root(root)?;
+    for (account, kind) in r.entries()? {
+        if !colophon_core::v05::encoding::is_lower_hex(&account, 64) || kind != FileType::Directory
+        {
             continue;
         }
-        let Ok(members) = fs::read_dir(a.path()) else {
+        let Ok(a) = r.sub(&account, false) else {
             continue;
         };
-        for m in members.flatten() {
-            let name = m.file_name().to_string_lossy().to_string();
-            if let Ok(d) = MemberDir::new(root, &account, &name) {
-                if d.exists() {
-                    out.push(d);
-                }
+        for (name, kind) in a.entries()? {
+            let Ok(d) = MemberDir::new(root, &account, &name) else {
+                continue;
+            };
+            let listed = match kind {
+                FileType::Symlink => true,
+                FileType::Directory => a.sub(&name, false).is_ok_and(|m| m.has(MEMBER_FILE)),
+                _ => false,
+            };
+            if listed {
+                out.push(d);
             }
         }
     }
@@ -187,13 +459,7 @@ pub struct MemberLock {
 /// Take the member's lock without waiting: a second process acting as the same member is
 /// refused rather than queued behind the first.
 pub fn lock(dir: &MemberDir) -> CliResult<MemberLock> {
-    private_dir(&dir.path)?;
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(dir.lock_path())?;
+    let file = dir.open(true)?.lock("lock")?;
     match file.try_lock() {
         Ok(()) => Ok(MemberLock { _file: file }),
         Err(std::fs::TryLockError::WouldBlock) => Err(CliError::local(format!(
@@ -202,61 +468,6 @@ pub fn lock(dir: &MemberDir) -> CliResult<MemberLock> {
         ))),
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
-}
-
-/// Write `bytes` to `path` all or nothing: a synchronised sibling, renamed into place, then the
-/// directory synchronised. `mode` is the new file's permission bits.
-pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> CliResult<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| CliError::local("a file needs a directory"))?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| CliError::local("a file needs a name"))?
-        .to_string_lossy();
-    let mut nonce = [0u8; 8];
-    crate::host::fill_random(&mut nonce)?;
-    let tmp = parent.join(format!(".{name}.{}.tmp", hex(&nonce)));
-    let result = (|| -> std::io::Result<()> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        fs::rename(&tmp, path)?;
-        if let Ok(d) = File::open(parent) {
-            let _ = d.sync_all();
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result.map_err(|e| CliError::local(format!("cannot write {}: {e}", path.display())))
-}
-
-/// Read a file that must not be readable by anyone but this user (the key file): refused when
-/// its mode lets the group or others read or write it.
-pub fn read_private(path: &Path) -> CliResult<Vec<u8>> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| CliError::local(format!("cannot read {}: {e}", path.display())))?;
-    if !meta.is_file() {
-        return Err(CliError::local(format!("{} is not a file", path.display())));
-    }
-    if meta.permissions().mode() & 0o077 != 0 {
-        return Err(CliError::local(format!(
-            "{} is readable by others; it must be mode 0600",
-            path.display()
-        )));
-    }
-    Ok(fs::read(path)?)
-}
-
-/// Lower-case hex.
-pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// Whether `path` is a relative store path that stays inside the replica.
@@ -275,38 +486,56 @@ fn replaceable(path: &str) -> bool {
     path.starts_with("state/") || path.starts_with("heads/") || path.starts_with("records/heads/")
 }
 
-/// The replica: the record store the engine reads, as files at their store paths.
+/// The replica: the record store the engine reads, as files at their store paths, reached only
+/// through the member directory's descriptor.
 #[derive(Debug, Clone)]
 pub struct Replica {
-    root: PathBuf,
+    dir: Arc<Dir>,
 }
 
 impl Replica {
-    /// The replica at `root`.
-    pub fn new(root: PathBuf) -> Self {
-        Self { root }
+    /// The replica of `member`, created if absent.
+    pub fn open(member: &MemberDir) -> CliResult<Self> {
+        Ok(Self {
+            dir: Arc::new(member.open(true)?.sub("replica", true)?),
+        })
     }
     /// Every stored path, sorted; hidden and temporary files are not listed.
     pub fn listing(&self) -> CliResult<Vec<String>> {
         let mut out = Vec::new();
-        if self.root.is_dir() {
-            walk(&self.root, "", &mut out)?;
-        }
+        walk(&self.dir, "", &mut out)?;
         out.sort();
         Ok(out)
     }
-    fn file(&self, path: &str) -> CliResult<PathBuf> {
+    /// The directory holding `path`'s file, and the file's name.
+    fn parent_of(&self, path: &str, create: bool) -> CliResult<(Dir, String)> {
         if !valid_store_path(path) {
             return Err(CliError::local(format!("not a store path: {path}")));
         }
-        Ok(self.root.join(path))
+        let mut parts: Vec<&str> = path.split('/').collect();
+        let file = parts.pop().unwrap_or_default().to_string();
+        let mut d = self.dir.sub_self()?;
+        for p in parts {
+            d = d.sub(p, create)?;
+        }
+        Ok((d, file))
+    }
+    fn read_path(&self, path: &str) -> CliResult<Option<Vec<u8>>> {
+        let (d, file) = match self.parent_of(path, false) {
+            Ok(x) => x,
+            Err(_) if !valid_store_path(path) => {
+                return Err(CliError::local(format!("not a store path: {path}")))
+            }
+            Err(_) => return Ok(None),
+        };
+        d.read(&file, colophon_core::v05::engine::MAX_RECORD as u64)
     }
     /// Store verified bytes at their paths, each all or nothing. An immutable path that holds
     /// other bytes is refused, never replaced.
     pub fn store(&self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
         for (path, bytes) in stores {
-            let file = self.file(path)?;
-            if let Ok(old) = fs::read(&file) {
+            let (d, file) = self.parent_of(path, true)?;
+            if let Some(old) = d.read(&file, colophon_core::v05::engine::MAX_RECORD as u64)? {
                 if &old == bytes {
                     continue;
                 }
@@ -316,33 +545,40 @@ impl Replica {
                     )));
                 }
             }
-            if let Some(parent) = file.parent() {
-                private_dir(parent)?;
-            }
-            write_atomic(&file, bytes, 0o600)?;
+            d.write_atomic(&file, bytes)?;
         }
         Ok(())
     }
 }
 
-fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) -> CliResult<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') {
-            continue;
-        }
-        let kind = entry.file_type()?;
+impl Dir {
+    /// Another descriptor for this directory.
+    fn sub_self(&self) -> CliResult<Self> {
+        Ok(Self {
+            fd: self.reopen()?,
+            what: self.what.clone(),
+        })
+    }
+
+    /// This directory opened again through its own descriptor.
+    fn reopen(&self) -> CliResult<OwnedFd> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        rustix::fs::openat(&self.fd, ".", flags, Mode::empty()).map_err(|e| os_error(&self.what, e))
+    }
+}
+
+fn walk(dir: &Dir, prefix: &str, out: &mut Vec<String>) -> CliResult<()> {
+    for (name, kind) in dir.entries()? {
         let path = format!("{prefix}{name}");
-        if kind.is_symlink() {
-            return Err(CliError::local(format!(
-                "a symbolic link in the replica: {path}"
-            )));
-        }
-        if kind.is_dir() {
-            walk(&entry.path(), &format!("{path}/"), out)?;
-        } else if kind.is_file() {
-            out.push(path);
+        match kind {
+            FileType::Directory => walk(&dir.sub(&name, false)?, &format!("{path}/"), out)?,
+            FileType::RegularFile => out.push(path),
+            FileType::Symlink => {
+                return Err(CliError::local(format!(
+                    "a symbolic link in the replica: {path}"
+                )))
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -350,26 +586,16 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) -> CliResult<()> {
 
 impl colophon_core::v05::engine::RecordSource for Replica {
     fn read(&self, path: &str) -> colophon_core::Result<Vec<u8>> {
-        let file = self
-            .file(path)
-            .map_err(|e| colophon_core::Error(e.to_string()))?;
-        let meta = fs::symlink_metadata(&file)
-            .map_err(|_| colophon_core::Error(format!("missing {path}")))?;
-        if !meta.is_file() {
-            return Err(colophon_core::Error(format!("not a file: {path}")));
+        match self.read_path(path) {
+            Ok(Some(b)) => Ok(b),
+            Ok(None) => Err(colophon_core::Error(format!("missing {path}"))),
+            Err(e) => Err(colophon_core::Error(e.to_string())),
         }
-        if meta.len() > colophon_core::v05::engine::MAX_RECORD as u64 {
-            return Err(colophon_core::Error(format!("too large: {path}")));
-        }
-        fs::read(&file).map_err(|_| colophon_core::Error(format!("unreadable {path}")))
     }
     fn read_blob(&self, path: &str) -> colophon_core::Result<colophon_core::blobs::BlobRead> {
-        let Ok(file) = self.file(path) else {
-            return Ok(colophon_core::blobs::BlobRead::Missing);
-        };
-        Ok(match fs::read(file) {
-            Ok(b) => colophon_core::blobs::BlobRead::Available(b),
-            Err(_) => colophon_core::blobs::BlobRead::Missing,
+        Ok(match self.read_path(path) {
+            Ok(Some(b)) => colophon_core::blobs::BlobRead::Available(b),
+            _ => colophon_core::blobs::BlobRead::Missing,
         })
     }
 }
@@ -378,12 +604,14 @@ impl colophon_core::v05::engine::RecordSource for Replica {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     pub(crate) fn scratch(name: &str) -> PathBuf {
         let mut n = [0u8; 6];
         crate::host::fill_random(&mut n).unwrap();
         let d = std::env::temp_dir().join(format!("colophon-cli-{name}-{}", hex(&n)));
-        fs::create_dir_all(&d).unwrap();
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
         d
     }
 
@@ -429,34 +657,78 @@ mod tests {
         assert!(again.detail().contains("in use"), "{again}");
         drop(held);
         lock(&d).unwrap();
-        let mode = fs::metadata(&d.path).unwrap().permissions().mode() & 0o777;
+        let mode = std::fs::metadata(&d.path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
-        fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn private_files_are_written_whole_and_checked() {
         let root = scratch("private");
+        let d = Dir::root(&root).unwrap();
+        d.create_new("key.json", b"secret").unwrap();
+        assert!(
+            d.create_new("key.json", b"other").is_err(),
+            "never replaced"
+        );
         let f = root.join("key.json");
-        write_atomic(&f, b"secret", 0o600).unwrap();
         assert_eq!(
-            fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        assert_eq!(read_private(&f).unwrap(), b"secret");
-        fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(read_private(&f).is_err(), "a readable key file is refused");
+        assert_eq!(d.read("key.json", 64).unwrap().unwrap(), b"secret");
+        assert!(d.read("key.json", 3).is_err(), "bounded");
+        d.write_atomic("state.json", b"one").unwrap();
+        d.write_atomic("state.json", b"two").unwrap();
+        assert_eq!(d.read("state.json", 64).unwrap().unwrap(), b"two");
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            d.read("key.json", 64).is_err(),
+            "a readable key file is refused"
+        );
         // No temporary file is left behind.
-        let left: Vec<_> = fs::read_dir(&root).unwrap().flatten().collect();
-        assert_eq!(left.len(), 1);
-        fs::remove_dir_all(root).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().collect();
+        assert_eq!(left.len(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn symbolic_links_and_shared_directories_are_refused() {
+        let root = scratch("links");
+        let d = MemberDir::new(&root, ACCT, "m").unwrap();
+        let m = d.open(true).unwrap();
+        // A key file that is a link to a file elsewhere.
+        let elsewhere = scratch("elsewhere");
+        std::fs::write(elsewhere.join("key.json"), b"{}").unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("key.json"), d.path.join("key.json")).unwrap();
+        let e = m.read("key.json", 64).unwrap_err();
+        assert!(e.detail().contains("symbolic link"), "{e}");
+        // A member directory that is a link to another directory.
+        let other = MemberDir::new(&root, ACCT, "linked").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &other.path).unwrap();
+        let e = other.open(false).unwrap_err();
+        assert!(e.detail().contains("symbolic link"), "{e}");
+        assert!(lock(&other).is_err());
+        assert!(list_members(&root).unwrap().iter().all(|x| x.name != "m"));
+        // An account directory, then the root, that others can reach.
+        std::fs::set_permissions(root.join(ACCT), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let e = d.open(false).unwrap_err();
+        assert!(e.detail().contains("other users"), "{e}");
+        std::fs::set_permissions(root.join(ACCT), std::fs::Permissions::from_mode(0o700)).unwrap();
+        d.open(false).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(d.open(false).is_err(), "a group-reachable root");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(elsewhere).unwrap();
     }
 
     #[test]
     fn the_replica_never_replaces_an_immutable_record() {
         use colophon_core::v05::engine::RecordSource;
         let root = scratch("replica");
-        let r = Replica::new(root.join("replica"));
+        let m = MemberDir::new(&root, ACCT, "r").unwrap();
+        let r = Replica::open(&m).unwrap();
         r.store(&[("authority/00000001.json".into(), b"one".to_vec())])
             .unwrap();
         r.store(&[("authority/00000001.json".into(), b"one".to_vec())])
@@ -473,7 +745,12 @@ mod tests {
         );
         assert_eq!(r.read("state/x.json").unwrap(), b"b");
         assert!(r.read("../x").is_err());
-        fs::remove_dir_all(root).unwrap();
+        assert!(r.read("ops/missing.json").is_err());
+        // A link placed inside the replica is refused, not followed.
+        std::os::unix::fs::symlink("/etc", m.path.join("replica/ops")).unwrap();
+        assert!(r.listing().is_err());
+        assert!(r.read("ops/passwd").is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -484,8 +761,10 @@ mod tests {
         let other = "f".repeat(64);
         for (acct, name) in [(ACCT, "a"), (ACCT, "b"), (other.as_str(), "a")] {
             let d = MemberDir::new(&root, acct, name).unwrap();
-            private_dir(&d.path).unwrap();
-            fs::write(d.member(), b"{}").unwrap();
+            d.open(true)
+                .unwrap()
+                .write_atomic(MEMBER_FILE, b"{}")
+                .unwrap();
         }
         assert_eq!(select_member(&root, Some("b")).unwrap().name, "b");
         assert!(select_member(&root, Some("a")).is_err(), "two accounts");
@@ -493,6 +772,6 @@ mod tests {
         assert!(select_member(&root, None).is_err(), "three members");
         assert_eq!(select_member(&root, Some("c")).unwrap_err().exit_code(), 3);
         assert_eq!(list_members(&root).unwrap().len(), 3);
-        fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

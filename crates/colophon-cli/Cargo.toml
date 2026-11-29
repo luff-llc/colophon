@@ -28,6 +28,9 @@ base64.workspace = true
 zeroize.workspace = true
 # Host entropy for keys, nonces and request IDs.
 getrandom = { version = "=0.4.3", default-features = false }
+# Descriptor-relative, symlink-refusing file access for the member directory (safe wrappers
+# over openat and friends; already in the workspace's lock).
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
 # A small blocking HTTP client; TLS through the platform's stack (native-tls), no rustls.
 ureq = { version = "=3.5.2", default-features = false, features = ["native-tls-no-default"] }
 

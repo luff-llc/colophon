@@ -145,7 +145,7 @@ impl Session {
             return Err(CliError::local("the key file is not this member's"));
         }
         let state = state::load(&dir)?;
-        let replica = Replica::new(dir.replica());
+        let replica = Replica::open(&dir)?;
         let listing = replica.listing()?;
         let mut options = EngineOptions::new(&member.account, *key.seal);
         options.namespaces = member.namespaces.clone();
