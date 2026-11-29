@@ -229,18 +229,39 @@ impl Session {
         input: Value,
         request_id: Option<&str>,
     ) -> CliResult<CallResult> {
-        self.call_until(tool, input, request_id, Interrupt::None)
+        self.call_steps(tool, input, request_id, &mut |_| Ok(()))
     }
 
     /// [`Session::call`], stopping at `at` as a crash there would: for tests of what a restart
-    /// finds on disk.
-    #[doc(hidden)]
+    /// finds on disk. Built only with the `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
     pub fn call_until(
         &mut self,
         tool: &str,
         input: Value,
         request_id: Option<&str>,
         at: Interrupt,
+    ) -> CliResult<CallResult> {
+        self.call_steps(tool, input, request_id, &mut |step| match (at, step) {
+            (Interrupt::AfterReserve, CallStep::Reserved) => {
+                Err(CliError::local("interrupted after the reservation"))
+            }
+            // A kill between signing and storing: no destructor or later step runs.
+            (Interrupt::AbortAfterSign, CallStep::Signed) => std::process::exit(137),
+            (Interrupt::AfterStore, CallStep::Stored) => {
+                Err(CliError::local("interrupted after the record was stored"))
+            }
+            _ => Ok(()),
+        })
+    }
+
+    /// The call, telling `at` each point a crash could fall between.
+    fn call_steps(
+        &mut self,
+        tool: &str,
+        input: Value,
+        request_id: Option<&str>,
+        at: &mut dyn FnMut(CallStep) -> CliResult<()>,
     ) -> CliResult<CallResult> {
         let seed = fresh()?;
         let pending = match self.engine.begin_tool_call(tool, input, request_id, seed)? {
@@ -272,20 +293,13 @@ impl Session {
         if pending.request_id().is_some() {
             self.commit_ledger()?;
         }
-        if at == Interrupt::AfterReserve {
-            return Err(CliError::local("interrupted after the reservation"));
-        }
+        at(CallStep::Reserved)?;
         let signatures = sign_steps(&self.identity, pending.steps())?;
         let (written, result) = self.engine.finish_tool_call(pending, signatures)?;
-        if at == Interrupt::AbortAfterSign {
-            // A kill between signing and storing: no destructor or later step runs.
-            std::process::exit(137);
-        }
+        at(CallStep::Signed)?;
         // 2. The record, then the ledger with it; publication is the caller's, after.
         self.replica.store(&written.stores)?;
-        if at == Interrupt::AfterStore {
-            return Err(CliError::local("interrupted after the record was stored"));
-        }
+        at(CallStep::Stored)?;
         self.persist()?;
         Ok(result)
     }
@@ -489,12 +503,21 @@ pub fn receipt_days() -> u32 {
 /// The default receipt retention.
 pub const DEFAULT_RECEIPT_DAYS: u32 = 30;
 
-/// Where [`Session::call_until`] stops.
-#[doc(hidden)]
+/// The points of a call between which a crash can fall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallStep {
+    /// The reservation is committed; nothing is signed.
+    Reserved,
+    /// The record is signed and finished; nothing is stored.
+    Signed,
+    /// The record is stored; the ledger is not committed with it yet.
+    Stored,
+}
+
+/// Where `Session::call_until` stops (the `test-hooks` feature).
+#[cfg(feature = "test-hooks")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interrupt {
-    /// Run to the end.
-    None,
     /// After the reservation is committed, before signing.
     AfterReserve,
     /// After the record is stored, before the ledger is committed with it.
