@@ -1443,6 +1443,149 @@ impl<S: RecordSource> Engine<S> {
     }
 
     // -----------------------------------------------------------------------------------------
+    // Tool calls (docs/agent-access.md §3.2) through the engine, so a host's stores stay in step.
+
+    /// Begin a tool call through the account ([`Account::begin_tool_call`]). An operation is
+    /// held to what [`Engine::begin_write`] requires (a loaded, not stopped engine whose replica
+    /// covers the grant's budget scope) before anything is reserved, and retains live heads the
+    /// same way.
+    pub fn begin_tool_call(
+        &mut self,
+        tool: &str,
+        input: Value,
+        request_id: Option<&str>,
+        seed: [u8; 32],
+    ) -> Result<Outcome<crate::v05::account::ToolCall>> {
+        use crate::v05::account::ToolCall;
+        self.check_ready()?;
+        let namespace = tool
+            .split_once("__")
+            .map(|(ns, k)| (ns.to_string(), k.to_string()));
+        let operation = namespace.as_ref().is_some_and(|(ns, k)| {
+            crate::domain::module(ns).is_some_and(|m| m.operations().iter().any(|s| s.name == *k))
+        });
+        if operation {
+            self.account.refuse_if_stopped()?;
+            if let Some(d) = self.partial_budget_denial() {
+                return Ok(Outcome::failure(d));
+            }
+        }
+        let payload = input.clone();
+        let r = self
+            .account
+            .begin_tool_call(tool, input, request_id, seed)?;
+        if let Outcome::Success {
+            value: ToolCall::Sign(p),
+            ..
+        } = &r
+        {
+            let retain = match &namespace {
+                Some((ns, _)) => self.heads_to_retain(ns, &payload),
+                None => Ok(Vec::new()),
+            };
+            let retain = match retain {
+                Ok(r) => r,
+                Err(e) => {
+                    // Nothing was signed: the reservation goes with the call.
+                    if let Some(id) = p.request_id() {
+                        let id = id.to_string();
+                        self.account.release_tool_call(&id);
+                    }
+                    return Err(e);
+                }
+            };
+            *self
+                .retain
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = retain;
+        }
+        Ok(r)
+    }
+
+    /// Finish a tool call ([`Account::finish_tool_call`]): the stores to keep, as a write
+    /// returns them, and the answer.
+    pub fn finish_tool_call(
+        &mut self,
+        pending: crate::v05::account::PendingToolCall,
+        signatures: Vec<SignatureResult>,
+    ) -> Result<(Written, crate::v05::account::CallResult)> {
+        self.check_ready()?;
+        let retained = std::mem::take(
+            &mut *self
+                .retain
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let done = self.account.finish_tool_call(pending, signatures)?;
+        let held = self.hold_retained(retained)?;
+        let mut written = self.written_of(done.finished);
+        if !held.is_empty() {
+            written.stores = held.into_iter().chain(written.stores).collect();
+        }
+        Ok((written, done.result))
+    }
+
+    /// Take back the request ledger a host kept ([`Account::restore_tool_ledger`]); the request
+    /// IDs settled from the replica.
+    pub fn restore_tool_ledger(
+        &mut self,
+        entries: Vec<crate::v05::account::ToolLedgerEntry>,
+    ) -> Result<Vec<String>> {
+        self.account.restore_tool_ledger(entries)
+    }
+
+    /// Settle reservations whose records are now held ([`Account::settle_tool_calls`]).
+    pub fn settle_tool_calls(&mut self) -> Vec<String> {
+        self.account.settle_tool_calls()
+    }
+
+    /// Release a reservation whose record is absent ([`Account::release_tool_call`]).
+    pub fn release_tool_call(&mut self, request_id: &str) -> crate::v05::account::ToolRelease {
+        self.account.release_tool_call(request_id)
+    }
+
+    /// Forget receipts kept before `before_ms` ([`Account::prune_tool_receipts`]).
+    pub fn prune_tool_receipts(&mut self, before_ms: i64) -> usize {
+        self.account.prune_tool_receipts(before_ms)
+    }
+
+    /// Merge live heads retained for a write and hold them as read: their stores.
+    fn hold_retained(
+        &mut self,
+        retained: Vec<(String, Vec<u8>)>,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
+        if retained.is_empty() {
+            return Ok(Vec::new());
+        }
+        let now = self.account.now_ms();
+        self.account.merge(
+            Incoming {
+                objects: Objects::default(),
+                records: retained
+                    .iter()
+                    .map(|(p, b)| HeldRecord {
+                        path: p.clone(),
+                        bytes: b.clone(),
+                    })
+                    .collect(),
+            },
+            now,
+        )?;
+        for (p, b) in &retained {
+            self.ix.have.insert(
+                p.clone(),
+                Have {
+                    sha: sha(b),
+                    version: None,
+                },
+            );
+            self.ix.listing.insert(p.clone());
+            self.ix.unread.remove(p);
+        }
+        Ok(retained)
+    }
+
+    // -----------------------------------------------------------------------------------------
     // Forwards to the account the engine owns: a session needs no second object over the same
     // stores. Each applies its result to the engine's own state (what it stores is held as read,
     // the counters move), so nothing is fed back through `apply_paths`.
