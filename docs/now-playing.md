@@ -315,25 +315,37 @@ ends, the restart rules, translation, presence and offset measurement) is the ma
 runs. The adapter decides nothing. It owns what a page must: the `SessionCellHost` and `HomeStreamHost` of
 [hosts-06.md](hosts-06.md), one timer, the position provider, per-caller cancellation, and the page life cycle.
 
-**The adapter loop.** Every call into the machine runs on one serial queue, one at a time and never inside another.
+**The adapter loop.** Every call into the machine goes through one serial pump, one at a time and never inside
+another, and each step's effects are **finished** in order before the next input reaches the machine.
 
-- *Inputs.* The cell host, opened with `reportSteps`, reports each endpoint step's view (`step`), then that step's events (`session`, with the
-  event's JSON exactly as the core gave it); the adapter delivers them as `cell_view` and `cell_event`, in that order.
-  The open's own join is reported as `joined` (with the view, the stored claim the endpoint was made from and its
-  state) and delivered as `opened`; nothing earlier is delivered. The host's failures go in as `cell_failed`, the
-  stream's status as `stream`, and the app's calls, the provider's answers, the timer, `checkNow` and `resumed` as the
-  inputs of the same names.
-- *Effects, in order.* `Cell`: the command JSON goes to the cell host after every earlier one, and how it ended goes
-  back as `command_result`, whatever it was. `PausePlayer`: the `pause` event, delivered synchronously before the next
-  effect. `ReadPosition`: the provider is called; its reading, `undefined`, or a failure goes back whenever it comes
-  (the machine stops waiting at its deadline on its own). `Resolved`: the caller with that request ID is answered.
-  `PassFailed`, `OtherState`, `AvailabilityChanged`: events. `StateChanged`: `state` is read from `state_json()` and
-  subscribers are told. `CloseCell`: the cell host is closed (after its last write, when the app called `leave()`, so
-  the release's `bye` goes out) and the timer is cancelled.
+- *Inputs.* The cell host, opened with `reportSteps`, reports each endpoint step's view (`step`), then that step's
+  events (`session`, with the event's JSON exactly as the core gave it, this member's own messages included); the
+  adapter delivers them as `cell_view` and `cell_event`, in that order. The open's own join is reported as `joined`
+  (with the view, the stored claim the endpoint was made from and its state) and delivered as `opened`; nothing
+  earlier is delivered. The host's failures go in as `cell_failed`, the stream's status as `stream`, and the app's
+  calls (provider and policy changes included), the provider's answers, the timer, `checkNow` and `resumed` as the
+  inputs of the same names. The events' JSON carries application state (payloads, snapshots): it is passed on, never
+  logged.
+- *Effects, finished in order.* `Cell`: the command JSON goes to the cell host and is awaited; how it ended is the
+  machine's next input (`command_result`, for every command, success included), ahead of anything queued meanwhile.
+  `ReadPosition`: the provider is called and awaited until the effect's `deadline_ms`; its reading, `undefined` or a
+  failure is the next input; a provider that has not answered by then is let go (a later answer is ignored, and the
+  machine counts a timeout at its next `tick`). `PausePlayer`: the `pause` event, synchronously. `Resolved` and
+  `RequestRefused`: that caller is answered. `PassFailed`, `OtherState`, `AvailabilityChanged`: events.
+  `StateChanged`: `state` is read from `state_json()` and subscribers are told. `CloseCell`: the timer is cancelled,
+  queued inputs are dropped (what their callers await is settled: a request answers `playLocally` with reason
+  `closed`), and the cell host is closed (after `leave()`, once its last write completes, so the release's `bye` goes
+  out). Every effect of a step is carried out, those after `CloseCell` included.
+  So a request answered `play` after the start was published is answered only once that publish has finished, and a
+  pass is never issued ahead of the publish and the event that confirms it, which arrive as inputs in their turn.
+- *One exception.* `close()` while an effect is being awaited does not wait for it: the page is ending. The cell host
+  closes first (the awaited command ends as `closed`), and the machine's `close` runs at once; the machine accepts
+  nothing after.
 - *Timer.* One, armed after every step for its `next_deadline`. Any frame the cell host sends or receives while that
   deadline has passed also runs `tick` (a hidden page's timers are throttled, its socket is not).
 - An app call made from inside an event listener (`update` from a `pause` handler, say) runs after the step being
-  carried out.
+  carried out. The first input when the pump is idle runs synchronously, so `update` can throw a refusal and `close`
+  delivers its `pause` inside the call; `state` follows once the step's effects have finished.
 
 ### 10.1 Setting it up
 
@@ -399,7 +411,8 @@ number that is not a non-negative safe integer as `outOfRange`, before the machi
 | `positionProvider` | A function returning `{episode, show, positionMs, ratePermille?, playing}`, or a promise of one, or `undefined` when nothing is loaded; called after the pause, when the machine asks. The machine waits at most `positionTimeoutMs`. A provider that throws or rejects, or a reading outside the format, counts as an invalid reading. |
 | `on(listener)` | Events: `{type: 'pause', reason}`, `{type: 'passFailed', to, reason}`, `{type: 'otherState', anchor?, from}`, `{type: 'availabilityChanged', availability}`. Returns the function that removes the listener. |
 | `handoffPolicy` | `'automatic'` (default) or `'never'`, changeable at any time. There is no asking policy in 0.6 (§4.2). |
-| `leave()`, `close()`, `retry()` | As in Swift. `leave()` resolves when the machine has closed the cell; `close()` stops at once; both clear the timer. |
+| `leave()`, `close()`, `retry()` | As in Swift. `leave()` resolves, once the machine has closed the cell, to `{kind: 'released'}` (the release was written and its `bye` sent), `{kind: 'closedBeforeWritten', reason: 'timedOut' \| 'ended'}` (the host closed at its write deadline, or had failed, before the release was durable: the others then see this device lapse) or `{kind: 'closed'}`; `close()` stops at once; both clear the timer. |
+| `NowPlayingTabLease` | The cross-tab player lease (§10.5): `acquire()`, `held`, `onLost(listener)`, `release()`, `close()`; `NowPlayingTabLease.forMember(member)`. |
 | `checkNow()`, `resumed()` | The machine's `tick` and `resumed`: what is due runs now; after `resumed` the offsets are measured again before a start is projected (§10.5). |
 | `attachNowPlayingLifecycle(session, stream, options?)` | Wires the page's life cycle events (§10.5); returns the function that removes the listeners. |
 
@@ -467,11 +480,34 @@ generation by compare-and-set when it opens, so the newest tab owns the cell; th
 per beat) finds another instance's fence and its cell fails as `superseded`: it gets one `pause` (`superseded`) and
 `availability` `cellFailed` with reason `superseded`, and its user can still play locally. Show "Playing in another
 tab" and let the user choose: "Play here" calls `retry()`, which takes the cell back the same way. Never retry
-automatically on `superseded`, or two tabs take the cell from each other in turn. Until the older tab's next fence
-check (within one beat, or later in a throttled hidden tab) both may act; the fence, not the tabs, decides. A
-`BroadcastChannel` between the tabs can make the hand-over look instant (tell the other tab to pause its media
-element and show which tab plays), but it is an optimisation for the interface only: correctness comes from the
-fenced store, and neither the adapter nor the machine depends on a channel.
+automatically on `superseded`, or two tabs take the cell from each other in turn. The fence, not the tabs, decides
+which cell acts; but it is checked once a beat, later in a throttled hidden tab and never in a frozen one, so on its
+own it would leave both tabs' audio playing until then.
+
+**The player lease.** So that only one tab of a device plays, `NowPlayingTabLease` (in `browser.ts`, not in the core)
+is an exclusive lease for one device identity (`NowPlayingTabLease.forMember(member)`): a tab plays only while it
+holds it. Call `await lease.acquire()` before starting audio (before `requestPlayback()`, or before playing locally),
+and pause the media element in `lease.onLost(...)` (then report it with `update`). With Web Locks it is an exclusive
+lock, and a `BroadcastChannel` carries the notice:
+
+1. The newcomer asks the holding tab. The holder's `onLost` listeners run (it pauses), it releases the lock, and it
+   answers; only then does the newcomer hold the lease and play.
+2. A holder that does not answer within `ackMs` (500 ms by default: a frozen or unresponsive tab) has its lock
+   stolen. The newcomer plays; the old tab's lock request fails, and its `onLost` listeners run as soon as that
+   failure is delivered: the first task after whatever the tab was running when it stalled or froze.
+
+Without Web Locks the same exchange runs over the channel alone (a tab that did not answer is taken over after `ackMs`
+and learns it when it reads the channel); with neither, the lease assumes one tab. A `release()` lets another tab
+take the lease without asking.
+
+**What remains for a frozen tab.** Script does not run in a frozen page, so no page code can pause its audio: a frozen
+tab learns of the hand-over only when it is resumed, and pauses then. The guarantee therefore rests on the browser:
+Chromium does not freeze (or discard) a page that is playing audio, so a tab that is actually playing stays live and
+answers the lease within `ackMs`; a tab that is frozen is, by that rule, not playing. If an engine did freeze a page
+with an active media element, its audio could continue until it is resumed; the lease bounds what the newcomer
+waits for, not what a frozen page does. In the tests, DevTools' `Page.setWebLifecycleState('frozen')` did not stop a
+headless Chrome tab that held a Web Lock from answering, so the browser case uses an unresponsive tab (its thread held
+for 2 s) for the take-over.
 
 **Page life cycle hooks.** `attachNowPlayingLifecycle(session, stream)` listens for:
 
