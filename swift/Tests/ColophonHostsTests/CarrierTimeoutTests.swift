@@ -52,9 +52,12 @@ import ColophonSession
         let unsent = log.all.compactMap { if case .unsent(let kind, "carrier", _) = $0 { kind } else { nil } }
         #expect(unsent.contains("take") && unsent.contains("state"))
         // leave: the release is stored, its bye cannot be sent, the detach never returns: the host still ends.
-        let leaving = Task { try await host.leave() }
+        let left = OSAllocatedUnfairLockBox(false)
+        let leaving = Task { try await host.leave(); left.set(true) }
+        // The host ends once its detach is abandoned (one more carrier bound after it closed): advance until leave returns.
         for _ in 0..<20 {
-            if await host.state == .closed { break }
+            await settle()
+            if left.get() { break }
             await clock.advance(1_000)
         }
         try await leaving.value

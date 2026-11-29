@@ -38,11 +38,11 @@ import ColophonHosts
     }
     /// Reads the player when the core asks (`ReadPosition`, after the pause that ends the role).
     @ObservationIgnored public var positionProvider: NowPlayingPositionProvider? {
-        didSet { try? core?.setPositionProvider(present: positionProvider != nil) }
+        didSet { let present = positionProvider != nil; configure { try $0.setPositionProvider(present: present) } }
     }
     /// What this device does when another device asks (it may be changed at any time).
     @ObservationIgnored public var handoffPolicy: NowPlayingHandoffPolicy {
-        didSet { try? core?.setHandoffPolicy(policy: handoffPolicy == .automatic ? .automatic : .never) }
+        didSet { let p: ColophonKit.NowPlayingHandoffPolicy = handoffPolicy == .automatic ? .automatic : .never; configure { try $0.setHandoffPolicy(policy: p) } }
     }
     /// This device's member ID.
     public nonisolated let member: String
@@ -236,6 +236,8 @@ import ColophonHosts
         case leave(CheckedContinuation<Void, Never>)
         case retry(CheckedContinuation<Void, Never>)
         case join(CheckedContinuation<Void, Never>)
+        /// A setting the core is told of in its turn.
+        case configure((ColophonKit.NowPlayingCore) throws -> Void)
     }
     @ObservationIgnored private var queue: [Work] = []
     /// The loop is carrying out work (and may be awaiting a command or a reading).
@@ -243,6 +245,10 @@ import ColophonHosts
     @ObservationIgnored private var closing = false
     private var idle: Bool { !running && queue.isEmpty }
 
+    private func configure(_ f: @escaping (ColophonKit.NowPlayingCore) throws -> Void) {
+        guard core != nil, !closing else { return }
+        enqueue(.configure(f))
+    }
     private func call(_ f: @escaping (ColophonKit.NowPlayingCore, UInt64) throws -> NowPlayingStep) {
         guard core != nil, !closing else { return }
         enqueue(.call(f))
@@ -274,7 +280,14 @@ import ColophonHosts
         case .request(let caller):
             guard callers[caller] != nil else { return }
             let step = guarded { try core.requestPlayback(nowMs: now) }
-            guard let id = step?.request else { resolveCaller(caller, .playLocally(.couldNotJoin("the request was refused"), nil)); return }
+            guard let id = step?.request else {
+                // No ID: the core answers this caller with the step's `RequestRefused` effect.
+                let refused = step?.effects.first { $0.kind == .requestRefused }
+                let json = refused.flatMap { NowPlayingCoreJSON.object($0.json) } ?? [:]
+                resolveCaller(caller, refused == nil ? .playLocally(.exhausted, nil) : NowPlayingCoreJSON.outcome(json["outcome"]))
+                await carry(step)
+                return
+            }
             requestOf[caller] = id
             await carry(step)
         case .cancel(let caller):
@@ -290,6 +303,7 @@ import ColophonHosts
         case .join(let c):
             await openCell()
             c.resume()
+        case .configure(let f): try? f(core)
         }
     }
     /// Work that will not run because the session is closing: its caller is answered.
@@ -395,6 +409,7 @@ import ColophonHosts
         case .availabilityChanged: emit(.availabilityChanged(NowPlayingCoreJSON.availability(json["availability"])))
         case .stateChanged: render()
         case .closeCell: closeCell()
+        case .requestRefused: break
         }
     }
     /// A `Cell` effect's command, run to its end on the cell host: nil, or the host's error code. `leave` is the host's

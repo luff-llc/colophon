@@ -7,12 +7,25 @@ The cell's logic is written once, in the Rust core, as a sans-IO machine (`NowPl
 adapter over it. The contract between them is [now-playing-core.md](now-playing-core.md).
 
 A podcast player calls this layer to say "this device is playing episode E at position P", and gets, on
-another device, "continue from exactly there" while the first device is told to pause. It lives in
-`ColophonListeningKit` as `NowPlayingSession`, a thin, main-actor layer over `CellSession`. The core still
-decides everything a session decides (who holds the cell, when a take is allowed, when a restarted holder
-retakes); this layer adds only what §S12 leaves to the application: the anchor and its translation, when to
-publish, what the holder does with an ask, and one clear pause event each time the device stops being the
-player.
+another device, "continue from exactly there" while the first device is told to pause. In Swift it lives in
+`ColophonListeningKit` as `NowPlayingSession`, a main-actor adapter over the core's `NowPlayingCore` and a
+`SessionCellHost`:
+
+- It delivers every input the contract lists: the endpoint's view after each step (the cell host's
+  `CellHostEvent.stepped`, which it turns on with `CellHostOptions.reportsSteps`), each event (this member's own
+  messages included), the cell host's failure, the stream's status, every command's result, the player's readings,
+  provider and policy changes, its timer, and the app's calls.
+- It carries out the core's effects strictly in order and finishes each before the next: a `Cell` command is awaited
+  on the cell host and its result goes to the core next, ahead of anything queued (the host's reports of that
+  command's own step, such as the `message` event confirming a publish, follow it); a `ReadPosition` waits for the
+  app's provider until the core's deadline at most, and a provider that has not answered by then is let go.
+  Everything else (the app's calls, the host's reports, the timer) waits its turn in one queue, so no call into the
+  core overlaps another or crosses an awaited effect, and the binding's `nowPlaying:busy` refusal cannot occur.
+- After `close()` or the core's `CloseCell`, queued work is dropped (its callers answered) and nothing more reaches
+  the core.
+
+It decides nothing about the role: the anchor's codec and translation, the pass, how a request ends, presence and
+republishing are the core's.
 
 ## 1. Setting it up
 
@@ -38,9 +51,10 @@ player.onEvent = { event in /* §5 */ }
   `state.availability` says why and local playback goes on; `retry()` tries again.
 - **Events set late are not lost.** Events that happen before `onEvent` is set (a restarted holder that yields at
   once, for example) are kept and delivered, in order, when it is set.
-- **Keep the last anchor.** §S12 says a device SHOULD keep its last anchor. Save `state.localAnchor` (for example
-  its `encoded` bytes) when it changes and pass it back as `restoredAnchor`, as it is now: paused unless audio is
-  in fact playing. A device that restarts holding the cell retakes it with that anchor.
+- **Keep the last anchor.** §S12 says a device SHOULD keep its last anchor. Save `state.localAnchor?.encoded` (the
+  core's canonical bytes, known for this device's own anchor) when it changes, and pass
+  `NowPlayingAnchor(decoding:)` of them back as `restoredAnchor`. A device that restarts holding the cell retakes it
+  with that anchor.
 
 ## 2. The anchor and presence
 
@@ -67,16 +81,17 @@ Presence is `{"label":…,"playing":…}`, canonical, with `label` under the sam
 join, when its playing state changes, when it first hears a member, and every third of `presenceTimeoutMs`, so it
 does not expire.
 
-**Reading is strict.** `NowPlayingAnchor(decoding:)` and `NowPlayingPresence(decoding:)` accept only the canonical
-bytes. Anything else is one `NowPlayingCodingError`, the first of these checks that fails: `tooLarge` (refused
+**Reading is strict.** The core's reader (`NowPlayingAnchor(decoding:)` in Swift; `nowPlayingDecodePresence` in the
+binding) accepts only the canonical bytes. Anything else is one `NowPlayingCodingError`, the first of these checks that fails: `tooLarge` (refused
 before parsing), `syntax` (not one JSON value in valid UTF-8, a lone surrogate escape, nesting beyond 64, anything
 after the value), `duplicateField` (at any depth), `notObject`, `unknownField`, `missingField`, `wrongType`,
 `outOfRange`, `badText`, `notCanonical`. Within a check, fields go in canonical order.
 
 ## 3. Translation
 
-The holder publishes on its own clock; every other device translates. `anchor.projected(nowMs:clock:maximumProjectionMs:)`
-computes §S12's projection in integers, so that every language gets the same millisecond:
+The holder publishes on its own clock; every other device translates. The core computes §S12's projection in
+integers (the binding exposes it as `nowPlayingProjection` for display), so that every language gets the same
+millisecond:
 
 - `ageMs = now + offset − at`, exact, clamped to ±(2^53 − 1) (the offset is first clamped to the same range);
 - a paused anchor gives `positionMs`, with `elapsedMs` 0 and `errorBoundMs` 0;
@@ -129,6 +144,7 @@ integers (`--check` verifies the file is current).
 | `positionProvider` | Reads the player at a handover (§4.2); `state.lastStop` says whether its reading was used. |
 | `onEvent` | `pause(reason)`, `passFailed(to:reason:)`, `otherState(anchor, from:)`, `availabilityChanged`. |
 | `handoffPolicy` | `automatic` (default) or `never`; it may be changed at any time. Both answer an ask at once. |
+| `resumed()` | The app came back from a suspension or sleep: offsets are measured again before a start is projected. Call it with `HomeStreamHost.retryNow()` on entering the foreground. |
 | `leave()`, `close()`, `retry()` | Release the role and leave; stop as a process that ends would; open again after a failure. Both `leave()` and `close()` first, synchronously and once, tell a holder to pause (`pause(.ended)`), abandon a pass under way, clear the role and answer every waiting request (`playLocally(.closed, …)`). |
 
 ### 4.1 What `requestPlayback()` does
@@ -265,39 +281,28 @@ large `presenceTimeoutMs` cannot delay a republish.
 ## 8. What was run
 
 `scripts/test-swift-hosts.sh` runs these with the hosts' suites (macOS, a macOS slice of this tree's Rust core and
-home module):
+home module). The cell's rules are tested in the core (`docs/now-playing-core.md` §10); the Swift suites test the
+adapter and the shipped library.
 
 - `NowPlayingAnchorTests`: every case of `conformance/0.6-sessions/now-playing-anchor.json` (8 encodings,
-  2 presence encodings, 80 decode verdicts of which 9 are valid, 15 of them inputs with two faults at once, 36 translations, including drift extremes, negative and signed 64-bit
-  extreme inputs, and a capped projection with its bound) and the re-stamp and pause
-  helpers. The file is written by `scripts/generate-now-playing-vectors.py`, an independent implementation of
-  §2 and §3 in Python with exact integers (`--check` verifies it is current).
-- `NowPlayingSessionTests`, over real endpoints of two members, an in-memory carrier and a manual clock (the
-  fast policy): ask then automatic pass, the stopped position exact and the pause delivered before the pass left;
-  never (declined at once); a lapsed holder taken over from its
-  last anchor, projected exactly, and an anchor beyond the limit capped; a restarted holder gated then retaking
-  with its kept anchor; a restarted holder that was taken over yielding and told to pause once; both devices
-  pressing Play at once (one holder, the other paused once); a seek and rate change racing the ask at nine
-  interleavings (B always starts from exactly the anchor A stopped at, A publishes nothing after its final anchor,
-  one pause); a pass the core refuses (`passFailed`, still holding, paused); the pause once per loss across three
-  handoffs; closing and leaving while holding, while an ask is unanswered and while requesting (one
-  `pause(.ended)`, every caller answered); a cancelled caller task, before and while waiting; the request deadline,
-  default and configured, with a holder that is heard but does not answer (not displaced; both play); a cell failing
-  during a request; a pass after a cancelled request (paused at the passed position although the app was playing
-  something else); a pass after `playLocally` (this device publishes its own playback and the former holder pauses); a member without the namespace (`notEntitled`); the stream down
-  (handoff unavailable, local playback going on, nobody told to pause); a cell whose store fails (one pause,
-  `playLocally`); a second instance superseding the first; a cell that cannot be joined.
-- `NowPlayingEndToEndTests`: two members over a real home (`relay/server.js` on Bun with the home module) and
-  real `URLSessionWebSocketTask`s, SQLite claim stores and the system clock. A plays at 1.25×; B follows A's
-  anchor and measures its offset; B's user presses Play; A is told to pause, B starts from A's exact stopped
-  position, and A then follows B. Measured on one Mac: over five runs, B's request to A's pause event 1.2–4.3 ms, to B's start
-  6.8–16.3 ms (B's start waits for its SQLite claim write); position error against A's stopped position 0 ms every
-  time, so B starts 7–15 ms behind where A would have been had it kept playing at 1.25×; while following, B's
-  projection of A's position was 0–1 ms from A's own, within the 2 ms bound it reported.
-- In `NowPlayingSessionTests`, the player read at the handover: its reading is the final anchor, taken once and after
-  the pause; a provider slower than its timeout and one with nothing loaded falling back to the last update, as
-  `state.lastStop` reports; a 2× rate with a 20 s old update passing the player's position, not the projection;
-  `leave()` leaving the player's stopped position behind. The end-to-end handoff reads A's simulated player.
+  2 presence encodings, 80 decode verdicts with the 15 two-fault cases, 36 translations) through the binding's
+  `nowPlayingDecodeAnchor`, `nowPlayingDecodePresence` and `nowPlayingProjection`, and the kit's
+  `NowPlayingAnchor(decoding:)` over them: the shipped library agrees with the shared file.
+- `NowPlayingSessionTests`: the adapter over the real core and real endpoints of two members, an in-memory carrier
+  and a manual clock (the fast policy). Effects carried out in order (the pause before the pass leaves the device; a
+  request answered `play` only after its `publish` has completed, with every send held until the test lets it go);
+  the player read through the provider after the pause, a slow, empty, never-returning and re-entrant provider; per
+  caller bookkeeping (a task cancelled before it starts sends nothing; a cancelled caller alone gets `cancelled`;
+  close answers the rest); nothing reaching the core after `close()`, including an `update` made from the pause
+  handler; and, as integration through the adapter, the journeys the core also tests: ask and pass from the exact
+  position, never, lapse and take projected and capped, restarted holders, both devices pressing Play, seeks racing
+  the ask, refused passes, close and leave, the stream down, failed and superseded cells, a cell that cannot be
+  joined, read-only and not entitled members.
+- `NowPlayingEndToEndTests`: two members over a real home (`relay/server.js` on Bun with the home module) and real
+  `URLSessionWebSocketTask`s, SQLite claim stores and the system clock. A plays at 1.25×; B's user presses Play; A
+  is told to pause, its simulated player is read, and B starts from exactly that reading, then plays on while A
+  follows. Measured on one Mac: B's request to A's pause event 1.7–2.0 ms, to B's start 10.5–12.8 ms; position error
+  against A's stopped reading 0 ms.
 - `CarrierTimeoutTests`: a cell host whose carrier never returns from a send (counted unsent; `leave()` still ends
   the host), from a detach (`close()` still ends it) or from an attach (the open fails with `timeout`).
 - `swift/HostsClient` compiles a player's setup from the public API only, and `scripts/check-swift-hosts-api.py`

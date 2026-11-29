@@ -40,6 +40,7 @@ import ColophonSession
         // A plays: nobody holds the cell, so A takes it; then its audio starts at 1,234,567 ms, 1.25×.
         guard case .play = await npA.requestPlayback() else { Issue.record("A did not take the free cell"); return }
         try npA.update(episode: "ep-1", show: "show-1", positionMs: 1_234_567, ratePermille: 1_250, playing: true)
+        try await a.when("A's update is in its state") { npA.state.localAnchor?.playing == true }
         let playing = try #require(npA.state.localAnchor)
         // A's player: its true position is the anchor's trajectory until it is told to pause, then it stops there.
         func trajectory(_ at: Int64) -> Int64 { playing.positionMs + playing.ratePermille * max(0, at - playing.at) / 1_000 }

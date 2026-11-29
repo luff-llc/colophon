@@ -36,7 +36,7 @@ swift.enum.case NowPlayingPositionSource.Fallback.invalidReading: case invalidRe
 swift.enum.case NowPlayingPositionSource.Fallback.noProvider: case noProvider
 swift.enum.case NowPlayingPositionSource.Fallback.nothingLoaded: case nothingLoaded
 swift.enum.case NowPlayingPositionSource.Fallback.timedOut: case timedOut
-swift.enum.case NowPlayingPositionSource.lastUpdate(_:): case lastUpdate(NowPlayingPositionSource.Fallback)
+swift.enum.case NowPlayingPositionSource.lastUpdate(_:): case lastUpdate(Fallback)
 swift.enum.case NowPlayingPositionSource.player: case player
 swift.enum.case NowPlayingRequestOutcome.cancelled: case cancelled
 swift.enum.case NowPlayingRequestOutcome.declined(by:): case declined(by: NowPlayingMember)
@@ -49,39 +49,34 @@ swift.enum.case NowPlayingStart.Source.taken(from:): case taken(from: String?)
 swift.enum.case NowPlayingUnavailable.cellFailed(_:): case cellFailed(String)
 swift.enum.case NowPlayingUnavailable.closed: case closed
 swift.enum.case NowPlayingUnavailable.couldNotJoin(_:): case couldNotJoin(String)
+swift.enum.case NowPlayingUnavailable.exhausted: case exhausted
 swift.enum.case NowPlayingUnavailable.noAnswer: case noAnswer
 swift.enum.case NowPlayingUnavailable.notEntitled: case notEntitled
 swift.enum.case NowPlayingUnavailable.readOnly: case readOnly
 swift.enum.case NowPlayingUnavailable.starting: case starting
 swift.enum.case NowPlayingUnavailable.streamDown: case streamDown
+swift.enum.case NowPlayingUnavailable.tooManyRequests: case tooManyRequests
+swift.func.op NowPlayingAnchor.==(_:_:): static func == (a: NowPlayingAnchor, b: NowPlayingAnchor) -> Bool
 swift.init NowPlayingAnchor.init(decoding:): init(decoding data: Data) throws(NowPlayingCodingError)
-swift.init NowPlayingAnchor.init(episode:show:positionMs:ratePermille:playing:at:): init(episode: String, show: String, positionMs: Int64, ratePermille: Int64, playing: Bool, at: Int64) throws(NowPlayingCodingError)
-swift.init NowPlayingClockOffset.init(offsetMs:errorMs:sampleAgeMs:): init(offsetMs: Int64, errorMs: Int64, sampleAgeMs: Int64)
 swift.init NowPlayingCodingError.init(rawValue:): init?(rawValue: String)
 swift.init NowPlayingHandoffPolicy.init(rawValue:): init?(rawValue: String)
 swift.init NowPlayingOptions.init(label:handoffPolicy:restoredAnchor:): init(label: String, handoffPolicy: NowPlayingHandoffPolicy = .automatic, restoredAnchor: NowPlayingAnchor? = nil)
 swift.init NowPlayingPlayback.init(episode:show:positionMs:ratePermille:playing:): init(episode: String, show: String, positionMs: Int64, ratePermille: Int64 = 1_000, playing: Bool)
-swift.init NowPlayingPresence.init(decoding:): init(decoding data: Data) throws(NowPlayingCodingError)
-swift.init NowPlayingPresence.init(label:playing:): init(label: String, playing: Bool) throws(NowPlayingCodingError)
-swift.method NowPlayingAnchor.paused(nowMs:maximumProjectionMs:): func paused(nowMs: Int64, maximumProjectionMs: Int64) -> NowPlayingAnchor
-swift.method NowPlayingAnchor.projected(nowMs:clock:maximumProjectionMs:): func projected(nowMs: Int64, clock: NowPlayingClockOffset = .local, maximumProjectionMs: Int64) -> NowPlayingProjection
-swift.method NowPlayingAnchor.restamped(nowMs:clock:maximumProjectionMs:): func restamped(nowMs: Int64, clock: NowPlayingClockOffset = .local, maximumProjectionMs: Int64) -> NowPlayingAnchor
+swift.method NowPlayingAnchor.hash(into:): func hash(into h: inout Hasher)
 swift.method NowPlayingSession.cancelRequest(): @MainActor func cancelRequest()
 swift.method NowPlayingSession.close(): @MainActor func close()
 swift.method NowPlayingSession.leave(): @MainActor func leave() async
 swift.method NowPlayingSession.requestPlayback(): @MainActor func requestPlayback() async -> NowPlayingRequestOutcome
+swift.method NowPlayingSession.resumed(): @MainActor func resumed()
 swift.method NowPlayingSession.retry(): @MainActor func retry() async
 swift.method NowPlayingSession.update(episode:show:positionMs:ratePermille:playing:): @MainActor func update(episode: String, show: String, positionMs: Int64, ratePermille: Int64 = 1_000, playing: Bool) throws(NowPlayingCodingError)
 swift.property NowPlayingAnchor.at: let at: Int64
-swift.property NowPlayingAnchor.encoded: var encoded: Data { get }
+swift.property NowPlayingAnchor.encoded: let encoded: Data?
 swift.property NowPlayingAnchor.episode: let episode: String
 swift.property NowPlayingAnchor.playing: let playing: Bool
 swift.property NowPlayingAnchor.positionMs: let positionMs: Int64
 swift.property NowPlayingAnchor.ratePermille: let ratePermille: Int64
 swift.property NowPlayingAnchor.show: let show: String
-swift.property NowPlayingClockOffset.errorMs: var errorMs: Int64
-swift.property NowPlayingClockOffset.offsetMs: var offsetMs: Int64
-swift.property NowPlayingClockOffset.sampleAgeMs: var sampleAgeMs: Int64
 swift.property NowPlayingMember.id: let id: String
 swift.property NowPlayingMember.isThisDevice: let isThisDevice: Bool
 swift.property NowPlayingMember.label: let label: String?
@@ -99,21 +94,18 @@ swift.property NowPlayingPlayback.playing: var playing: Bool
 swift.property NowPlayingPlayback.positionMs: var positionMs: Int64
 swift.property NowPlayingPlayback.ratePermille: var ratePermille: Int64
 swift.property NowPlayingPlayback.show: var show: String
-swift.property NowPlayingPresence.encoded: var encoded: Data { get }
-swift.property NowPlayingPresence.label: let label: String
-swift.property NowPlayingPresence.playing: let playing: Bool
 swift.property NowPlayingProjection.ageMs: let ageMs: Int64
 swift.property NowPlayingProjection.capped: let capped: Bool
 swift.property NowPlayingProjection.elapsedMs: let elapsedMs: Int64
 swift.property NowPlayingProjection.errorBoundMs: let errorBoundMs: Int64
 swift.property NowPlayingProjection.positionMs: let positionMs: Int64
-swift.property NowPlayingSession.handoffPolicy: @MainActor var handoffPolicy: NowPlayingHandoffPolicy
+swift.property NowPlayingSession.handoffPolicy: @MainActor var handoffPolicy: NowPlayingHandoffPolicy { get set }
 swift.property NowPlayingSession.member: nonisolated let member: String
 swift.property NowPlayingSession.onEvent: @MainActor var onEvent: (@MainActor (NowPlayingEvent) -> Void)? { get set }
-swift.property NowPlayingSession.positionProvider: @MainActor var positionProvider: NowPlayingPositionProvider?
+swift.property NowPlayingSession.positionProvider: @MainActor var positionProvider: NowPlayingPositionProvider? { get set }
 swift.property NowPlayingSession.state: @MainActor var state: NowPlayingState { get set }
 swift.property NowPlayingStart.anchor: let anchor: NowPlayingAnchor
-swift.property NowPlayingStart.positionMs: var positionMs: Int64 { get }
+swift.property NowPlayingStart.positionMs: let positionMs: Int64
 swift.property NowPlayingStart.projection: let projection: NowPlayingProjection?
 swift.property NowPlayingStart.publisher: let publisher: String?
 swift.property NowPlayingStart.source: let source: Source
@@ -126,22 +118,16 @@ swift.property NowPlayingState.lastAnchor: var lastAnchor: NowPlayingAnchor?
 swift.property NowPlayingState.lastStop: var lastStop: NowPlayingPositionSource?
 swift.property NowPlayingState.localAnchor: var localAnchor: NowPlayingAnchor?
 swift.property NowPlayingState.requesting: var requesting: Bool
-swift.property NowPlayingState.writesPassiveProgress: var writesPassiveProgress: Bool { get }
+swift.property NowPlayingState.writesPassiveProgress: var writesPassiveProgress: Bool
 swift.struct NowPlayingAnchor: struct NowPlayingAnchor
-swift.struct NowPlayingClockOffset: struct NowPlayingClockOffset
 swift.struct NowPlayingMember: struct NowPlayingMember
 swift.struct NowPlayingOptions: struct NowPlayingOptions
 swift.struct NowPlayingPlayback: struct NowPlayingPlayback
-swift.struct NowPlayingPresence: struct NowPlayingPresence
 swift.struct NowPlayingProjection: struct NowPlayingProjection
 swift.struct NowPlayingStart: struct NowPlayingStart
 swift.struct NowPlayingState: struct NowPlayingState
-swift.type.method NowPlayingAnchor.defaultMaximumProjectionMs(holderTimeoutMs:): static func defaultMaximumProjectionMs(holderTimeoutMs: Int64 = 15_000) -> Int64
 swift.type.method NowPlayingSession.open(account:stream:claimsDatabase:options:): @MainActor static func open(account: ColophonHostAccount, stream: HomeStreamHost, claimsDatabase: URL, options: NowPlayingOptions) async -> NowPlayingSession
 swift.type.method NowPlayingSession.open(session:stream:claimsDatabase:options:): @MainActor static func open(session: ColophonSession, stream: HomeStreamHost, claimsDatabase: URL, options: NowPlayingOptions) async -> NowPlayingSession
-swift.type.property NowPlayingAnchor.maximumBytes: static let maximumBytes: Int
-swift.type.property NowPlayingAnchor.maximumInteger: static let maximumInteger: Int64
-swift.type.property NowPlayingClockOffset.local: static let local: NowPlayingClockOffset
 swift.type.property NowPlayingSession.cellName: nonisolated static let cellName: String
 swift.type.property NowPlayingSession.namespace: nonisolated static let namespace: String
 swift.type.property NowPlayingSession.storeName: nonisolated static let storeName: String

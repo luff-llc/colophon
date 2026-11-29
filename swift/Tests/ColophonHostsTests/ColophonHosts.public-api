@@ -55,6 +55,7 @@ swift.enum.case CellHostEvent.rebuilt(reason:): case rebuilt(reason: RebuildReas
 swift.enum.case CellHostEvent.sent(kind:frame:): case sent(kind: String, frame: String)
 swift.enum.case CellHostEvent.session(event:json:): case session(event: String, json: String)
 swift.enum.case CellHostEvent.stale: case stale
+swift.enum.case CellHostEvent.stepped(_:): case stepped(CellState)
 swift.enum.case CellHostEvent.unsent(kind:reason:frame:): case unsent(kind: String, reason: String, frame: String?)
 swift.enum.case ClaimStoreError.badFence: case badFence
 swift.enum.case ClaimStoreError.storage(_:): case storage(String)
@@ -224,6 +225,7 @@ swift.property CellHostOptions.persistRetryMs: var persistRetryMs: Int64
 swift.property CellHostOptions.persistTimeoutMs: var persistTimeoutMs: Int64
 swift.property CellHostOptions.policy: var policy: String?
 swift.property CellHostOptions.random: var random: @Sendable (Int) -> Data
+swift.property CellHostOptions.reportsSteps: var reportsSteps: Bool
 swift.property CellHostOptions.state: var state: @Sendable () -> Data?
 swift.property CellHostOptions.store: var store: any ClaimStore
 swift.property CellSession.host: let host: SessionCellHost
