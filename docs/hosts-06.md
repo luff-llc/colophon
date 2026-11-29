@@ -598,6 +598,8 @@ and its parser synthetic. The public constructor takes only a connect timeout. `
 does not compile. Reflection, or a class an embedder places in the SDK's own package, can reach any library's internals;
 that is outside what the SDK can prevent, and even then the mode only reaches the device's own loopback interface. The
 core's `WebSocketClient` is public in the bindings, but it performs no I/O: it cannot open a connection, plain or not.
+The wasm build exports `WebSocketClient` too, only because both binding crates are held to one surface-name list; it is
+not a browser transport (a browser uses its own `WebSocket`).
 
 **JVM: `JdkWebSocketFactory`** (`java.net.http.WebSocket`, Java 11; the module targets 17). Fragments are joined and a
 message is bounded (64 KiB, the core's own bound). A refused upgrade is reported with its status and headers through
