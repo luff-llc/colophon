@@ -551,15 +551,16 @@ The JavaScript tests sit beside the hosts' in `js/test06` and in the browser pag
   cannot be joined. Run: all pass.
 - `now-playing-journey.test.ts`: two members over a real home (`relay/server.js` on Bun with the home module), real
   WebSockets and the system clock. Run: passes. Over five runs on one Mac, with the machine's gated handover (the
-  stopped anchor published, and the pass issued only on that publish's result): B's request to A's pause event
-  2.3–2.6 ms, to B's start 9.7–10.8 ms; position error against A's stopped position 0 ms every time, so B starts
-  9–11 ms behind where A would have been at 1.25x; while following, B's projection of A was 0–2 ms from A's own,
-  within the 8–10 ms bound it reported. A's anchor reached B's core as the bytes the machine made.
+  stopped anchor published, and the pass issued only once the endpoint's own message confirms that publish): B's
+  request to A's pause event 2.1–7.7 ms, to B's start 9.1–21.3 ms (three runs at 9–10 ms, two at 21 ms); position
+  error against A's stopped position 0 ms every time, so B starts 8–18 ms behind where A would have been at 1.25x;
+  while following, B's projection of A was 0–1 ms from A's own, within the 8–9 ms bound it reported. A's anchor reached B's core as the bytes the machine made.
 - The browser page (`js/test05/browser/now-playing.ts`, in headless Chrome through `js/test05/run-browser.ts`): two
   real tabs of one app on the same account and IndexedDB claim store (the tab opened second owns the cell; the first
   pauses once and can still play locally); then the session with its claim in IndexedDB, a handoff at the exact
-  position, a second instance on the same database superseding the first, and the `pagehide` hook. Run: all pass
-  (with the rest of the page's 11 cases). When the second tab opened, the first was hidden; it was superseded and
+  position, a second instance on the same database superseding the first, and the `pagehide` hook; and the player
+  lease between two real tabs (a hidden holder pausing before the hand-over, an unresponsive one taken over after
+  `ackMs` and pausing when it ran again). Run: all pass (12 cases on the page). When the second tab opened, the first was hidden; it was superseded and
   paused within about 3 s (2.7 s on the last run).
 
 Every platform runs the same machine, so cross-language agreement no longer rests on two implementations agreeing;
