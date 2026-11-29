@@ -155,6 +155,10 @@ colophon leave                  # drop the key and replica; ask a device to revo
 colophon mcp                    # serve the same tools over stdio (tools/list, tools/call)
 ```
 
+- **Invites.** `join` accepts a home address or an invite as a plain string or file; it does not
+  depend on any app's join link.
+- **Polling** respects the home's rate limits: it backs off on refusal and uses batch reads where
+  the home offers them. Development and tests run against a staging home, never a production one.
 - **Joining** follows §9.1 exactly. `join` creates the key, sends the membership request and shows
   a pairing code; a person approves on a device, where they see the label, the terms asked for and
   the expiry, and may narrow them. The CLI cannot approve itself and there is no path that joins
@@ -181,6 +185,26 @@ has enrolled for that purpose, and never holds a key for the account. Tool names
 and outcomes are identical to the CLI's because both sit on the core dispatcher. The relay's own
 protocol is outside this document.
 
+### 5.2 Through a five-verb door
+
+Some agent connections offer a small fixed set of verbs for every source (`sources`, `find`,
+`read`, `add`, `ask`), where a source contributes nouns and never new verbs. A Colophon account
+presents itself through such a door as a projection of the same tool list, not a second
+vocabulary. Each tool spec carries the door verb it answers to:
+
+| Door verb | Colophon tools |
+| --- | --- |
+| `sources` | The namespaces the caller's terms cover, with access level and expiry. |
+| `find` | Paged queries (`books`, `items`, …). |
+| `read` | Single-object queries (`book`, `note`, …) and blob reads. |
+| `add` | Kinds that create an object (`addBook`, `capture`, `addNote`, `recommend`, …). |
+| `ask` | Request kinds (§3.3 rule 3), where the caller is entitled to ask. |
+
+Kinds that change existing state (`setPlan`, `setState`, `editBook`) have no verb among the five.
+They are reachable by direct membership, and through a door only once it offers an action verb.
+A door holds no right: effects, policy and refusals are decided by the core exactly as for the
+CLI.
+
 ## 6. Terms an agent is given
 
 The approval screen offers three plain levels per namespace, mapping onto §10:
@@ -203,11 +227,12 @@ The approval screen offers three plain levels per namespace, mapping onto §10:
 
 ## 7. Using it from an app's catalog
 
-An app that supports agents says so in its feature catalog: each feature names the tool or tools
-that reach it on the `agent` surface, the same way it names the screens that reach it on a phone.
+An app that supports agents says so in its feature catalog: `agent` is a platform alongside the
+phone and the desktop, and each feature names the tool or tools that reach it there, the same way
+it names the screens that reach it on a phone.
 The parity gate then checks two things: every catalogued agent tool exists in the pinned Colophon
 with the stated effect, and no domain kind is reachable by agents without a catalog entry. The
-agent surface is reviewed like a platform, not discovered after the fact.
+agent path is reviewed like any other platform, not discovered after the fact.
 
 ## 8. Domain vocabularies
 
