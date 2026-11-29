@@ -131,6 +131,7 @@ fn spec(name: &str, description: &str, required: &[&str], fields: Vec<(&str, Val
         name: name.into(),
         description: description.into(),
         input_schema: object(required, &fields),
+        effect: None,
     }
 }
 pub(super) fn operations() -> Vec<Spec> {

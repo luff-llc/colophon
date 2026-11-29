@@ -197,6 +197,6 @@ pub(super) fn operations() -> Vec<Spec> {
             "resolveNote"=>"Resolve exactly the observed head and sorted alternative revisions",
             "deleteNote"=>"Permanently tombstone a note",
             _=>"App/device confirmed copy-loan action with a signer-scoped request receipt",
-        }.into(),input_schema:json!({"type":"object","required":required,"properties":properties,"additionalProperties":true,"x-colophon-books-kind":kind,"x-colophon-member-kinds":if kind=="setCopyLoan" {json!(["app","device"])}else{json!(["app","device","agent","server"])}})}
+        }.into(),input_schema:json!({"type":"object","required":required,"properties":properties,"additionalProperties":true,"x-colophon-books-kind":kind,"x-colophon-member-kinds":if kind=="setCopyLoan" {json!(["app","device"])}else{json!(["app","device","agent","server"])}}),effect:None}
     }).collect()
 }

@@ -168,6 +168,26 @@ impl DomainModule for ReadingBooks {
             ("book", "books")
         }
     }
+    fn agent_policies(&self) -> &'static [(&'static str, crate::domain::AgentPolicy)] {
+        use crate::domain::AgentPolicy::{Allowed, ProposeOnly, Withheld};
+        // docs/agent-access.md §8.1: edits that replace a person's words are proposed;
+        // deletions and loans stay with the person.
+        &[
+            ("addBook", Allowed),
+            ("editBook", Allowed),
+            ("setPlan", Allowed),
+            ("position", Allowed),
+            ("addNote", Allowed),
+            ("editNote", ProposeOnly),
+            ("resolveNote", ProposeOnly),
+            ("deleteBook", Withheld),
+            ("deleteNote", Withheld),
+            ("setCopyLoan", Withheld),
+        ]
+    }
+    fn role_fenced(&self, kind: &str) -> bool {
+        kind == "setCopyLoan"
+    }
     fn operations(&self) -> Vec<Spec> {
         specs::operations()
     }
