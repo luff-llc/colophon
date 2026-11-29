@@ -140,6 +140,10 @@ pub fn source_id(manifest: &Value) -> Result<String> {
         manifest["metadata"]["digest"]
     ]))?))
 }
+/// Check the saved-source manifest schema, media constraints and content-derived identity.
+pub fn verify_source_manifest(manifest: &Value) -> Result<()> {
+    validate::manifest(manifest)
+}
 /// Content-derived image candidate identity, binding occurrence, source, index and exact URL.
 pub fn image_candidate_id(candidate: &Value) -> Result<String> {
     Ok(hash(&crate::records::canonical(&json!([

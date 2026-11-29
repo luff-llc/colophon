@@ -565,6 +565,9 @@ fn:account_webauthn_prf_input
 fn:now_playing_decode_anchor
 fn:now_playing_decode_presence
 fn:now_playing_projection
+fn:saved_image_candidate_id
+fn:saved_source_id
+fn:saved_verify_source_manifest
 fn:session_clock_sample
 fn:session_default_policy
 fn:session_validate_policy

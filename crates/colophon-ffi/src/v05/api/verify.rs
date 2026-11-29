@@ -3,6 +3,7 @@ use super::convert as cv;
 use super::fault::AccountError;
 use super::types::*;
 use super::{guard, Cell};
+use colophon_core::domains::saved;
 use colophon_core::v05::account::{finish_request, prepare_request, request_info};
 use colophon_core::v05::history::{swift, verify_history, Persisted, Stop};
 use colophon_core::v05::ids::{key_id, AccountId};
@@ -86,6 +87,26 @@ fn request_info_of(r: colophon_core::v05::account::AccessRequest) -> RequestInfo
         member: r.member,
         label: r.label,
         terms_json: r.terms.to_string(),
+    }
+}
+
+free_fn! {
+    /// Compute the canonical reading.saved identity from a source manifest.
+    pub fn saved_source_id(manifest_json: String) -> Result<String, AccountError> {
+        guard(|| Ok(saved::source_id(&json(&manifest_json, "source manifest")?)?))
+    }
+
+    /// Compute the canonical reading.saved identity for an image candidate.
+    pub fn saved_image_candidate_id(candidate_json: String) -> Result<String, AccountError> {
+        guard(|| Ok(saved::image_candidate_id(&json(&candidate_json, "image candidate")?)?))
+    }
+
+    /// Check the source manifest's structure and identity. Blob bytes are verified by the host.
+    pub fn saved_verify_source_manifest(manifest_json: String) -> Result<(), AccountError> {
+        guard(|| {
+            let manifest = json(&manifest_json, "source manifest")?;
+            saved::verify_source_manifest(&manifest).map_err(|e| AccountError::bad(e.0))
+        })
     }
 }
 
