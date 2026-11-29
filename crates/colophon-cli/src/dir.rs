@@ -237,13 +237,45 @@ impl Dir {
         let mut f = File::from(fd);
         let written = f.write_all(bytes).and_then(|()| f.sync_all());
         if let Err(e) = written {
-            let _ = rustix::fs::unlinkat(&self.fd, tmp.as_str(), AtFlags::empty());
+            let left = self.unstage(&tmp);
             return Err(CliError::local(format!(
-                "cannot write {}/{name}: {e}",
+                "cannot write {}/{name}: {e}{left}",
                 self.what
             )));
         }
         Ok(tmp)
+    }
+
+    /// Remove a staged file: nothing on success, else words saying it was left behind.
+    fn unstage(&self, tmp: &str) -> String {
+        match rustix::fs::unlinkat(&self.fd, tmp, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => String::new(),
+            Err(e) => format!(
+                "; the staged file {}/{tmp} could not be removed: {e}",
+                self.what
+            ),
+        }
+    }
+
+    /// Remove staged files a crashed process left here (they may hold a copy of a secret).
+    /// Called with the member's lock held, so no other writer is staging.
+    fn sweep_staged(&self) -> CliResult<()> {
+        let mut d = rustix::fs::Dir::new(self.reopen()?).map_err(|e| os_error(&self.what, e))?;
+        let mut stale = Vec::new();
+        while let Some(entry) = d.read() {
+            let entry = entry.map_err(|e| os_error(&self.what, e))?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') && name.ends_with(".tmp") {
+                stale.push(name);
+            }
+        }
+        for tmp in stale {
+            let left = self.unstage(&tmp);
+            if !left.is_empty() {
+                return Err(CliError::local(left.trim_start_matches("; ").to_string()));
+            }
+        }
+        Ok(())
     }
 
     /// Replace `name` with `bytes`, all or nothing.
@@ -251,8 +283,9 @@ impl Dir {
         let name = component(name)?;
         let tmp = self.stage(name, bytes)?;
         if let Err(e) = rustix::fs::renameat(&self.fd, tmp.as_str(), &self.fd, name) {
-            let _ = rustix::fs::unlinkat(&self.fd, tmp.as_str(), AtFlags::empty());
-            return Err(os_error(&format!("{}/{name}", self.what), e));
+            let left = self.unstage(&tmp);
+            let e = os_error(&format!("{}/{name}", self.what), e);
+            return Err(CliError::local(format!("{}{left}", e.detail())));
         }
         self.sync()
     }
@@ -262,7 +295,10 @@ impl Dir {
         let name = component(name)?;
         let tmp = self.stage(name, bytes)?;
         let linked = rustix::fs::linkat(&self.fd, tmp.as_str(), &self.fd, name, AtFlags::empty());
-        let _ = rustix::fs::unlinkat(&self.fd, tmp.as_str(), AtFlags::empty());
+        let left = self.unstage(&tmp);
+        if !left.is_empty() {
+            return Err(CliError::local(left.trim_start_matches("; ").to_string()));
+        }
         match linked {
             Ok(()) => self.sync(),
             Err(Errno::EXIST) => Err(CliError::local(format!(
@@ -459,9 +495,13 @@ pub struct MemberLock {
 /// Take the member's lock without waiting: a second process acting as the same member is
 /// refused rather than queued behind the first.
 pub fn lock(dir: &MemberDir) -> CliResult<MemberLock> {
-    let file = dir.open(true)?.lock("lock")?;
+    let d = dir.open(true)?;
+    let file = d.lock("lock")?;
     match file.try_lock() {
-        Ok(()) => Ok(MemberLock { _file: file }),
+        Ok(()) => {
+            d.sweep_staged()?;
+            Ok(MemberLock { _file: file })
+        }
         Err(std::fs::TryLockError::WouldBlock) => Err(CliError::local(format!(
             "member `{}` is in use by another colophon process",
             dir.name
@@ -689,6 +729,31 @@ mod tests {
         // No temporary file is left behind.
         let left: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().collect();
         assert_eq!(left.len(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn staged_files_a_crash_left_are_removed_when_the_member_is_next_locked() {
+        let root = scratch("stale");
+        let d = MemberDir::new(&root, ACCT, "s").unwrap();
+        let m = d.open(true).unwrap();
+        m.create_new("key.json", b"secret").unwrap();
+        // A crash between staging and linking leaves the secret in a hidden sibling.
+        std::fs::write(d.path.join(".key.json.0011223344556677.tmp"), b"secret").unwrap();
+        std::fs::set_permissions(
+            d.path.join(".key.json.0011223344556677.tmp"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        drop(lock(&d).unwrap());
+        let left: Vec<String> = std::fs::read_dir(&d.path)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(d.path.join("key.json").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
