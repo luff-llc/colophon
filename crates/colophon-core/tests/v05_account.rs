@@ -1905,7 +1905,7 @@ fn a_tool_call_reads_writes_and_proposes() {
 
 #[test]
 fn a_tool_call_is_refused_before_signing_with_the_merge_reason() {
-    let (mut f, mut a) = books_member("agent", books_terms("write", Some(&["addBook"])));
+    let (mut f, a) = books_member("agent", books_terms("write", Some(&["addBook"])));
     let mut reason = |tool: &str, input: Value| {
         let seed = f.host.fresh();
         match a.begin_tool_call(tool, input, None, seed).unwrap() {
