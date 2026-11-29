@@ -311,28 +311,38 @@ code.
 
 **Reference.** How any record points at a record in another namespace:
 `{namespace, kind, id, revision?, locator?}`. A reference gives no right; following it needs a
-grant for that namespace. `locator` is the place inside the thing (a page, a passage, a time).
+grant for that namespace. `locator` is the place inside the thing:
+`{source?, page?, passage?, offsetUTF16?, length?, time?}`. Where a thing has several captured
+versions, `source` names the version the anchor was made against; an anchor without it is
+meaningless once the thing is captured again.
 
-**Note.** `{ref, about:Reference, text, quote?, location?, created, revision, writtenBy}`, where
-`text` is Markdown and `writtenBy` is the signer's member kind and label. Every domain that holds
+**Note.** `{ref, about:Reference, text?, quote?, tags, created, revision, conflict, writtenBy}`.
+`text` is Markdown; a highlight is a `quote` with no `text`. `ref` is the stable identity (a
+thread, where a domain keeps revisions) and `revision` its current head; `conflict` is true when
+there are concurrent heads, rather than one being picked silently. `writtenBy` is the signer's
+member ID, kind and label. Resolved and deleted notes are left out unless asked for. Every domain that holds
 notes answers `notes(about?, since?, cursor?, limit?)` with this row: book notes in
 `reading.books`, annotations in `reading.saved`, cells in `notes`.
 
 - A note lives where it was written. A notes app shows notes from other namespaces by query, not
   by copy, when the person has both.
-- Moving a note into a notebook is a new cell whose `source` is a Reference to the original, so
-  the link back survives and nothing is re-signed as someone else's.
+- Moving a note into a notebook is a new cell whose `source` is a Reference to the original and
+  carries the original's `writtenBy`, so the link back survives and a note written by AI still
+  says so after the move.
 - A domain's note kinds accept `about` only for objects in their own namespace. Notes about
   nothing in particular belong to `notes`.
 
 **Reading.** One entry of reading history:
-`{about:Reference, title, creator?, medium:book|article|document|audio, status, started?,
-finished?, fraction?, at}`. `status` uses one vocabulary: `planned`, `reading`, `paused`,
+`{about:Reference, title, creator?, medium:book|article|document|audio, status, added, started?,
+finished?, fraction?, position?:Locator, at}`. `status` uses one vocabulary: `planned`, `reading`, `paused`,
 `finished`, `doneEnough`, `abandoned`. Each domain maps its own states onto it (a saved item's
 `inProgress` is `reading`; a book's `wantToRead` is `planned`) and keeps its own richer state for
 its own app. Every domain that tracks reading answers
 `history(status?, since?, until?, cursor?, limit?)` with this row, newest first. Rereads are
-separate entries.
+separate entries. `added` is when the thing entered the library, so "saved and never started" is
+answerable. `fraction` is given only where the domain knows the length; it is never guessed, and
+`position` always carries the raw place. Whether something is kept or archived is not a reading
+status and stays in the domain's own queries.
 
 These three are read shapes. They add no kinds and change no stored record, so a domain adopts
 them by adding queries. Through a five-verb door they are the nouns `note` and `reading`.
