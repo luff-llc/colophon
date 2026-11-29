@@ -27,7 +27,7 @@ import ColophonSession
         let (first, _) = try await LocalAccount.pair()
         var options = CellHostOptions(source: try first.account(), carrier: Nowhere(), namespace: listening, cell: nowPlaying, store: store)
         options.clock = clock; options.policy = try Self.policy()
-        return try await SessionCellHost.open(options) { log?.append($0) }
+        return try await SessionCellHost.open(options) { if case .stepped = $0 { return }; log?.append($0) }
     }
     /// The hosts still acting once every fence check has had a beat to look.
     func survivors(_ clock: ManualClock, _ hosts: [SessionCellHost]) async -> [SessionCellHost] {

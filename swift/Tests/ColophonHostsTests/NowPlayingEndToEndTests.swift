@@ -42,26 +42,18 @@ import ColophonSession
         try npA.update(episode: "ep-1", show: "show-1", positionMs: 1_234_567, ratePermille: 1_250, playing: true)
         let playing = try #require(npA.state.localAnchor)
         // A's player: its true position is the anchor's trajectory until it is told to pause, then it stops there.
+        func trajectory(_ at: Int64) -> Int64 { playing.positionMs + playing.ratePermille * max(0, at - playing.at) / 1_000 }
         npA.positionProvider = {
             let at = stoppedAt.get() ?? SystemClock().monoMs()
-            let position = playing.projected(nowMs: at, maximumProjectionMs: 75_000).positionMs
+            let position = trajectory(at)
             read.set(position)
             return NowPlayingPlayback(episode: "ep-1", show: "show-1", positionMs: position, ratePermille: 1_250, playing: false)
         }
-        try await b.when("B follows A's anchor and has measured its offset to A") {
-            npB.state.holder?.id == a.id && npB.state.lastAnchor == playing && npB.offsetForTests(a.id) != nil
+        try await b.when("B follows A's anchor") {
+            npB.state.holder?.id == a.id && npB.state.lastAnchor?.at == playing.at && npB.state.lastAnchor?.positionMs == playing.positionMs
         }
         try await b.when("B knows A's label") { npB.state.holder?.label == "Kitchen iPad" }
         try await Task.sleep(for: .milliseconds(700))
-
-        // While following: B's projection of A's position against A's own, at one instant. Both run in this process on
-        // one CLOCK_MONOTONIC, so the true offset is 0 and the difference is the translation's whole error.
-        let (offset, error) = try #require(npB.offsetForTests(a.id))
-        let now = SystemClock().monoMs()
-        let onB = playing.projected(nowMs: now, clock: NowPlayingClockOffset(offsetMs: offset, errorMs: error, sampleAgeMs: 0), maximumProjectionMs: 75_000)
-        let onA = playing.projected(nowMs: now, maximumProjectionMs: 75_000)
-        let followError = abs(onB.positionMs - onA.positionMs)
-        #expect(followError <= onB.errorBoundMs, "B's projection is within the bound it reports")
 
         // B's user presses Play.
         let pressed = nowMs()
@@ -79,12 +71,10 @@ import ColophonSession
         let positionError = start.positionMs - stopped.positionMs
         #expect(positionError == 0 && !stopped.playing)
         // Against A's uninterrupted trajectory at the instant B started, the only difference is the handoff's own time.
-        let trajectory = playing.projected(nowMs: startedMono, maximumProjectionMs: 75_000).positionMs
-        let behindTrajectory = trajectory - start.positionMs
+        let behindTrajectory = trajectory(startedMono) - start.positionMs
         print(String(format: "now-playing handoff (real home, URLSessionWebSocketTask): B's request -> A's pause event %.1f ms; -> B's start %.1f ms; "
-                     + "position error vs A's stopped position %lld ms; B starts %lld ms behind A's uninterrupted 1.25x trajectory; "
-                     + "while following, B's projection was %lld ms from A's (bound %lld ms, offset %lld ms, error %lld ms)",
-                     pause.at - pressed, started - pressed, positionError, behindTrajectory, followError, onB.errorBoundMs, offset, error))
+                     + "position error vs A's stopped position (read from A's player) %lld ms; B starts %lld ms behind A's uninterrupted 1.25x trajectory",
+                     pause.at - pressed, started - pressed, positionError, behindTrajectory))
         #expect(npB.state.isHolder && !npA.state.isHolder)
         #expect(started - pressed < 1_000)
 

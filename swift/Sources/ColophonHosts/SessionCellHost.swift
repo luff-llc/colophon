@@ -22,6 +22,9 @@ public enum KeptInput: String, Sendable { case frame, tick, link }
 
 /// What a cell host reports. Session events and sent frames carry application state: show them, never log them.
 public enum CellHostEvent: Sendable {
+    /// The endpoint ran one step (an input or a command): what this member sees of the cell after it. Reported before
+    /// the step's own effects (its sends, events and persists), so a listener has the view a step's events belong to.
+    case stepped(CellState)
     /// An `Event` effect: the event's tag and the core's event JSON.
     case session(event: String, json: String)
     /// A frame was handed to the carrier (`frame` is the sealed text, `kind` its plaintext kind).
@@ -524,6 +527,7 @@ public actor SessionCellHost: StreamCell {
 
     /// Carries out a step's effects in order, reports its drops and discards, and arms the timer from it.
     private func handle(_ step: SessionStep) async {
+        if let e = endpoint, let view = CellState(endpoint: e) { emit(.stepped(view)) }
         for effect in step.effects {
             switch effect.kind {
             case .send:

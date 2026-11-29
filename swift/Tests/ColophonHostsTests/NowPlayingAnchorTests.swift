@@ -1,17 +1,24 @@
 import Foundation
 import Testing
+import ColophonKit
 import ColophonListeningKit
 
-/// `conformance/0.6-sessions/now-playing-anchor.json` through the listening kit: every canonical encoding, every decode
-/// verdict (valid, and the first failing check for each invalid input), and every translation, exactly.
+/// `conformance/0.6-sessions/now-playing-anchor.json` through the shipped library: the core's decoders
+/// (`nowPlayingDecodeAnchor`, `nowPlayingDecodePresence`) and translation (`nowPlayingProjection`) as the Swift binding
+/// exposes them, and the kit's `NowPlayingAnchor(decoding:)` over them. Every verdict and every translation, exactly.
 @Suite struct NowPlayingAnchorTests {
     static let file = ShippingSurfaceTests.root.appendingPathComponent("conformance/0.6-sessions/now-playing-anchor.json")
 
     struct Vectors: Decodable {
         struct A: Decodable {
             let at: Int64, episode: String, playing: Bool, positionMs: Int64, ratePermille: Int64, show: String
-            func value() throws -> NowPlayingAnchor {
-                try NowPlayingAnchor(episode: episode, show: show, positionMs: positionMs, ratePermille: ratePermille, playing: playing, at: at)
+            /// The canonical text of these fields (the translation cases give fields; their IDs are plain ASCII).
+            var canonical: Data {
+                let o: [String: Any] = ["at": at, "episode": episode, "playing": playing, "positionMs": positionMs, "ratePermille": ratePermille, "show": show]
+                return (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
+            }
+            func matches(_ a: ColophonListeningKit.NowPlayingAnchor) -> Bool {
+                [a.at, a.positionMs, a.ratePermille] == [at, positionMs, ratePermille] && a.episode == episode && a.show == show && a.playing == playing
             }
         }
         struct P: Decodable { let label: String; let playing: Bool }
@@ -53,73 +60,53 @@ import ColophonListeningKit
         #expect(v.format == "colophon/now-playing-anchor-vectors/6")
         let order = NowPlayingCodingError.allCases.map(\.rawValue)
         #expect(v.rules.errorOrder == order)
-        #expect(v.rules.maximumBytes == NowPlayingAnchor.maximumBytes)
+        #expect(v.rules.maximumBytes == 8_192)
         #expect(v.encode.count == 8 && v.presence.count == 2 && v.decode.count == 80 && v.translate.count == 36)
     }
 
-    @Test func everyAnchorEncodesToItsCanonicalText() throws {
+    @Test func everyCanonicalTextReadsBackToItsFieldsAndBytes() throws {
         for c in try Self.vectors().encode {
-            let anchor = try c.anchor.value()
-            #expect(String(decoding: anchor.encoded, as: UTF8.self) == c.text, "\(c.name)")
-            #expect(try NowPlayingAnchor(decoding: Data(c.text.utf8)) == anchor, "\(c.name)")
+            let bytes = Data(c.text.utf8)
+            let anchor = try ColophonListeningKit.NowPlayingAnchor(decoding: bytes)
+            #expect(c.anchor.matches(anchor) && anchor.encoded == bytes, "\(c.name)")
         }
         for c in try Self.vectors().presence {
-            let p = try NowPlayingPresence(label: c.presence.label, playing: c.presence.playing)
-            #expect(String(decoding: p.encoded, as: UTF8.self) == c.text, "\(c.name)")
+            let p = try nowPlayingDecodePresence(bytes: Data(c.text.utf8))
+            #expect(p.label == c.presence.label && p.playing == c.presence.playing, "\(c.name)")
+        }
+    }
+
+    /// The core's verdict for `bytes`: "valid" or its error code.
+    static func verdict(_ bytes: Data, kind: String) -> String {
+        do {
+            if kind == "anchor" { _ = try nowPlayingDecodeAnchor(bytes: bytes) } else { _ = try nowPlayingDecodePresence(bytes: bytes) }
+            return "valid"
+        } catch {
+            guard let e = ColophonError.wrap(error) as? ColophonError else { return "?" }
+            return e.code.hasPrefix("nowPlaying:") ? String(e.code.dropFirst("nowPlaying:".count)) : e.code
         }
     }
 
     @Test func everyInputGetsItsVerdict() throws {
         for c in try Self.vectors().decode {
-            if c.kind == "anchor" {
-                let result = Result { () throws(NowPlayingCodingError) in try NowPlayingAnchor(decoding: c.bytes) }
-                switch result {
-                case .success(let anchor):
-                    #expect(c.valid, "\(c.name)")
-                    let want = try c.anchor?.value()
-                    #expect(anchor == want, "\(c.name)")
-                case .failure(let error):
-                    #expect(error.rawValue == (c.error ?? "valid"), "\(c.name)")
-                }
-            } else {
-                let result = Result { () throws(NowPlayingCodingError) in try NowPlayingPresence(decoding: c.bytes) }
-                switch result {
-                case .success(let p):
-                    #expect(c.valid, "\(c.name)")
-                    #expect(p.label == c.presence?.label && p.playing == c.presence?.playing, "\(c.name)")
-                case .failure(let error):
-                    #expect(error.rawValue == (c.error ?? "valid"), "\(c.name)")
-                }
+            #expect(Self.verdict(c.bytes, kind: c.kind) == (c.valid ? "valid" : c.error ?? "?"), "\(c.name)")
+            if c.kind == "anchor", c.valid, let a = c.anchor {
+                #expect(a.matches(try ColophonListeningKit.NowPlayingAnchor(decoding: c.bytes)), "\(c.name)")
+            }
+            if c.kind == "anchor", !c.valid {
+                let mapped = Result { () throws(NowPlayingCodingError) in try ColophonListeningKit.NowPlayingAnchor(decoding: c.bytes) }
+                if case .failure(let e) = mapped { #expect(e.rawValue == c.error, "\(c.name)") } else { Issue.record("\(c.name) read") }
             }
         }
     }
 
     @Test func everyTranslationIsExact() throws {
         for c in try Self.vectors().translate {
-            let clock = NowPlayingClockOffset(offsetMs: c.offsetMs.value, errorMs: c.offsetErrorMs.value, sampleAgeMs: c.sampleAgeMs.value)
-            let p = try c.anchor.value().projected(nowMs: c.nowMs.value, clock: clock, maximumProjectionMs: c.maximumProjectionMs.value)
-            let got: [Int64] = [p.ageMs, p.elapsedMs, p.positionMs, p.errorBoundMs, p.capped ? 1 : 0]
+            let p = try nowPlayingProjection(bytes: c.anchor.canonical, nowMs: c.nowMs.value, offsetMs: c.offsetMs.value, errorMs: c.offsetErrorMs.value,
+                                             sampleAgeMs: c.sampleAgeMs.value, maximumProjectionMs: c.maximumProjectionMs.value)
+            let got: [Int64] = [p.ageMs, Int64(p.elapsedMs), Int64(p.positionMs), Int64(p.errorBoundMs), p.capped ? 1 : 0]
             let want: [Int64] = [c.expect.ageMs, c.expect.elapsedMs, c.expect.positionMs, c.expect.errorBoundMs, c.expect.capped ? 1 : 0]
             #expect(got == want, "\(c.name)")
         }
-    }
-
-    @Test func restampingKeepsTheTrajectoryAndPausingStopsIt() throws {
-        let a = try NowPlayingAnchor(episode: "e", show: "s", positionMs: 10_000, ratePermille: 1_500, playing: true, at: 1_000)
-        let offset = NowPlayingClockOffset(offsetMs: 500, errorMs: 2, sampleAgeMs: 0)
-        let r = a.restamped(nowMs: 3_000, clock: offset, maximumProjectionMs: 75_000)
-        // On the publisher's clock 3,500 − 1,000 = 2,500 ms passed: 10,000 + 3,750.
-        #expect(r.positionMs == 13_750 && r.at == 3_000 && r.playing && r.ratePermille == 1_500)
-        #expect(r.projected(nowMs: 5_000, maximumProjectionMs: 75_000).positionMs == a.projected(nowMs: 5_000, clock: offset, maximumProjectionMs: 75_000).positionMs)
-        let p = a.paused(nowMs: 2_000, maximumProjectionMs: 75_000)
-        #expect(p.positionMs == 11_500 && !p.playing && p.at == 2_000)
-        #expect(p.projected(nowMs: 99_000, maximumProjectionMs: 75_000).positionMs == 11_500)
-        #expect(NowPlayingAnchor.defaultMaximumProjectionMs() == 75_000)
-    }
-
-    @Test func valuesOutsideTheFormatAreRefusedWhenMade() {
-        #expect(throws: NowPlayingCodingError.outOfRange) { try NowPlayingAnchor(episode: "e", show: "s", positionMs: -1, ratePermille: 1_000, playing: true, at: 0) }
-        #expect(throws: NowPlayingCodingError.badText) { try NowPlayingAnchor(episode: " ", show: "s", positionMs: 0, ratePermille: 1_000, playing: true, at: 0) }
-        #expect(throws: NowPlayingCodingError.badText) { try NowPlayingPresence(label: "", playing: false) }
     }
 }

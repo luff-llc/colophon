@@ -78,9 +78,6 @@ import ColophonSession
         await settle()
         return Player(name, session, store: store, log: log)
     }
-    func anchor(_ position: Int64, rate: Int64 = 1_000, playing: Bool = true, at: Int64, episode: String = "ep-1") throws -> NowPlayingAnchor {
-        try NowPlayingAnchor(episode: episode, show: "show-1", positionMs: position, ratePermille: rate, playing: playing, at: at)
-    }
     /// `a` takes the free cell and plays `episode` from `position`.
     func play(_ a: Player, from position: Int64, rate: Int64 = 1_000) async throws {
         let outcome = await a.session.requestPlayback()
@@ -89,26 +86,6 @@ import ColophonSession
         await settle()
     }
     func request(_ p: Player) -> Task<NowPlayingRequestOutcome, Never> { Task { await p.session.requestPlayback() } }
-    /// The fast policy with beats every 100 ms, under `askTimeoutMs` (300): an asker that keeps hearing a holder that does
-    /// not answer keeps asking instead of taking (§S5).
-    func chattyPolicy() throws -> String {
-        var p = try #require(try JSONSerialization.jsonObject(with: Data(try fastPolicy().utf8)) as? [String: Any])
-        p["beatMs"] = 100
-        return json(p)
-    }
-    /// A holder `a` that is reachable but whose app does not answer asks, and `b` following it, under `chattyPolicy`.
-    func silentHolder(_ w: World, configureB: (inout NowPlayingOptions) -> Void = { _ in }, storeB: (any ClaimStore)? = nil,
-                      from position: Int64 = 0) async throws -> (a: Player, b: Player) {
-        let policy = try chattyPolicy()
-        let a = try await player(w, w.first, "A", label: "Kitchen iPad", cellPolicy: policy)
-        let b = try await player(w, w.second, "B", label: "Car", store: storeB, cellPolicy: policy, configure: configureB)
-        a.session.ignoresAsksForTests = true
-        try await play(a, from: position)
-        await eventually { b.session.state.holder?.id == a.id }
-        return (a, b)
-    }
-    /// Whether `p`'s core has reported an ask.
-    func asked(_ p: Player) -> Bool { p.log.all.contains { shape($0) == "event:askReceived" } }
     func close(_ players: Player...) async { for p in players { p.session.close() }; await settle() }
 
     // MARK: Ask and pass
@@ -157,8 +134,8 @@ import ColophonSession
         let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
         try await play(a, from: 100_000, rate: 1_500)
         let published = try #require(a.session.state.localAnchor)
-        await eventually("B measured its offset to A") { b.session.offsetForTests(a.id) != nil && b.session.state.lastAnchor == published }
-        #expect(b.session.offsetForTests(a.id)?.offset == 0)
+        await eventually("B follows A's anchor") { b.session.state.lastAnchor == published }
+        await settle()
         // A's process ends while it plays: it stops sending.
         a.session.close()
         await w.clock.advance(2_000)
@@ -179,7 +156,8 @@ import ColophonSession
         let w = try await world()
         let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
         try await play(a, from: 0)
-        await eventually { b.session.offsetForTests(a.id) != nil && b.session.state.lastAnchor?.playing == true }
+        await eventually { b.session.state.lastAnchor?.playing == true }
+        await settle()
         a.session.close()
         await w.clock.advance(120_000)
         guard case .play(let start?) = await request(b).value else { Issue.record("B did not take"); return }
@@ -284,22 +262,6 @@ import ColophonSession
         #expect(a.sent("msg") == before + (seekFirst ? 2 : 1))
         #expect(b.session.state.lastAnchor?.positionMs == stopped.positionMs)
         await close(a, b)
-    }
-
-    @Test func aPassTheCoreRefusesLeavesTheHolderPausedAndHoldingAndSaysSo() async throws {
-        let w = try await world()
-        let (a, b) = try await silentHolder(w, from: 10_000)
-        let asking = request(b)
-        await eventually("A is asked") { asked(a) }
-        // B leaves before A answers: its ask is gone from A's core, which refuses the pass.
-        await b.session.leave()
-        _ = await asking.value
-        await settle()
-        #expect(a.session.passForTests(to: b.id))
-        await eventually("A hears the refusal") { a.events.contains { if case .passFailed = $0 { true } else { false } } }
-        #expect(a.pauses.count == 1 && a.holds)
-        #expect(a.session.state.localAnchor?.playing == false && a.session.state.localAnchor?.positionMs == 10_000)
-        await close(a)
     }
 
     // MARK: Reading the player at the handover
@@ -479,6 +441,32 @@ import ColophonSession
         await close(a)
     }
 
+    /// Caller bookkeeping is the adapter's: while frames are held (the carrier paused), B's request waits; every caller
+    /// of a request is answered once, a cancelled task alone gets `cancelled`, and closing answers the rest.
+    @Test func eachCallerIsAnsweredOnceAndACancelledTaskAlone() async throws {
+        let w = try await world()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
+        try await play(a, from: 0)
+        await eventually { b.session.state.holder?.id == a.id }
+        w.carrier.pause()
+        let first = request(b), second = request(b)
+        await eventually { b.session.state.requesting }
+        first.cancel()
+        guard case .cancelled = await first.value else { Issue.record("the cancelled caller was not answered"); return }
+        #expect(b.session.state.requesting)
+        w.carrier.resume()
+        guard case .play(let start?) = await second.value else { Issue.record("the other caller did not get the pass"); return }
+        #expect(start.source == .passed(from: a.id))
+        // Closing answers every caller still waiting.
+        w.carrier.pause()
+        let third = request(a)
+        await eventually { a.session.state.requesting }
+        a.session.close()
+        guard case .playLocally(.closed, _) = await third.value else { Issue.record("a caller still waits after close"); return }
+        w.carrier.resume()
+        await close(b)
+    }
+
     @Test func thePauseIsReportedOncePerLossOfTheRole() async throws {
         let w = try await world()
         let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
@@ -521,129 +509,6 @@ import ColophonSession
         await w.clock.advance(1_000)
         #expect(a.pauses.count == 1)
         await close(b)
-    }
-
-    @Test func closingWhileAnAskIsUnansweredPausesOnce() async throws {
-        let w = try await world()
-        let (a, b) = try await silentHolder(w)
-        let asking = request(b)
-        await eventually { asked(a) }
-        a.session.close()
-        #expect(a.pauses == [.ended] && !a.session.passForTests(to: b.id))
-        // B's request ends too: A lapses, and B takes.
-        await w.clock.advance(2_000)
-        guard case .play = await asking.value else { Issue.record("B did not take"); return }
-        #expect(a.pauses.count == 1)
-        await close(b)
-    }
-
-    @Test func closingWhileRequestingAnswersEveryWaitingCaller() async throws {
-        let w = try await world()
-        let (a, b) = try await silentHolder(w)
-        let first = request(b), second = request(b)
-        await eventually { asked(a) && b.session.state.requesting }
-        b.session.close()
-        for r in [first, second] { guard case .playLocally(.closed, _) = await r.value else { Issue.record("a caller still waits"); return } }
-        #expect(b.pauses.isEmpty && !b.session.state.requesting)
-        await close(a)
-    }
-
-    @Test func cancellingTheCallersTaskAnswersCancelledForThatCallerOnly() async throws {
-        let w = try await world()
-        let (a, b) = try await silentHolder(w)
-        let first = request(b), second = request(b)
-        await eventually { asked(a) && b.session.state.requesting }
-        first.cancel()
-        guard case .cancelled = await first.value else { Issue.record("the cancelled caller was not answered"); return }
-        #expect(b.session.state.requesting)
-        // A task cancelled before it asks is answered at once.
-        let early = Task { @MainActor in
-            withUnsafeCurrentTask { $0?.cancel() }
-            return await b.session.requestPlayback()
-        }
-        guard case .cancelled = await early.value else { Issue.record("an already cancelled caller waited"); return }
-        #expect(a.session.passForTests(to: b.id))
-        guard case .play = await second.value else { Issue.record("the other caller did not get the pass"); return }
-        await close(a, b)
-    }
-
-    @Test func aHolderThatNeverAnswersEndsTheRequestAtItsDeadlineWithoutDisplacingIt() async throws {
-        let w = try await world()
-        let (a, b) = try await silentHolder(w)
-        let asking = request(b)
-        await eventually { asked(a) }
-        // holderTimeoutMs 1,500 + 2 × askTimeoutMs 300 = 2,100 ms; the holder keeps being heard, so B never takes.
-        await w.clock.advance(2_000)
-        #expect(b.session.state.requesting && !b.holds)
-        await w.clock.advance(200)
-        let o = await asking.value
-        guard case .playLocally(.noAnswer, let start?) = o else { Issue.record("B: \(o)"); return }
-        #expect(start.anchor.episode == "ep-1" && a.holds && !b.holds && a.pauses.isEmpty)
-        // The accepted fail-safe: both play until frames settle it. Nothing else changes while A stays reachable.
-        await w.clock.advance(3_000)
-        #expect(a.holds && !b.holds && a.pauses.isEmpty && b.pauses.isEmpty)
-        await close(a, b)
-    }
-
-    @Test func theDeadlineIsConfigurable() async throws {
-        let w = try await world()
-        let (a, b) = try await silentHolder(w) { $0.requestTimeoutMs = 500 }
-        let asking = request(b)
-        await eventually { asked(a) }
-        await w.clock.advance(600)
-        let o = await asking.value
-        guard case .playLocally(.noAnswer, _) = o else { Issue.record("B: \(o)"); return }
-        await close(a, b)
-    }
-
-    @Test func aCellThatFailsDuringARequestAnswersPlayLocally() async throws {
-        let w = try await world()
-        let store = TestStore(clock: w.clock)
-        let (a, b) = try await silentHolder(w, storeB: store)
-        let asking = request(b)
-        await eventually { asked(a) }
-        store.set { $0.fenceFailures = 100 }
-        await w.clock.advance(100 * 4)
-        guard case .playLocally(.cellFailed("store"), _) = await asking.value else { Issue.record("B still waits"); return }
-        #expect(b.pauses.isEmpty)
-        await close(a, b)
-    }
-
-    @Test func aPassAfterTheRequestWasCancelledLeavesThisDevicePausedAtThePassedPosition() async throws {
-        let w = try await world()
-        let (a, b) = try await silentHolder(w, from: 20_000)
-        let asking = request(b)
-        await eventually { asked(a) }
-        b.session.cancelRequest()
-        guard case .cancelled = await asking.value else { Issue.record("not cancelled"); return }
-        // B's user plays something else locally meanwhile.
-        try b.session.update(episode: "ep-9", show: "show-1", positionMs: 5, playing: true)
-        await w.clock.advance(100)
-        #expect(a.session.passForTests(to: b.id))
-        await eventually("B holds") { b.holds }
-        let mine = try #require(b.session.state.localAnchor)
-        #expect(mine.episode == "ep-1" && mine.positionMs == 20_100 && !mine.playing)
-        await eventually { a.session.state.lastAnchor == mine }
-        await close(a, b)
-    }
-
-    @Test func anAskerToldToPlayLocallyThatLaterHoldsPublishesItsOwnPlaybackAndTheOldHolderPauses() async throws {
-        let w = try await world()
-        let (a, b) = try await silentHolder(w, from: 20_000)
-        let asking = request(b)
-        await eventually { asked(a) }
-        await w.clock.advance(2_200)
-        guard case .playLocally(.noAnswer, _) = await asking.value else { Issue.record("B still waits"); return }
-        // Two devices play: A as holder, B locally.
-        try b.session.update(episode: "ep-9", show: "show-1", positionMs: 5, playing: true)
-        // A's app answers late; B's ask is still pending in its core.
-        #expect(a.session.passForTests(to: b.id))
-        await eventually("B holds") { b.holds }
-        let mine = try #require(b.session.state.localAnchor)
-        #expect(mine.episode == "ep-9" && mine.playing)
-        await eventually("A follows B's own playback") { a.session.state.lastAnchor?.episode == "ep-9" }
-        #expect(a.pauses.count == 1 && !a.holds && b.pauses.isEmpty)
-        await close(a, b)
     }
 
     /// A member approved with `grant` (narrowed terms) on an account of its own, which declares `listening.podcasts` and

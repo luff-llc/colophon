@@ -131,7 +131,7 @@ public struct NowPlayingState: Sendable, Hashable {
     public var lastStop: NowPlayingPositionSource?
     /// Whether this device should write passive `episode.position` progress (§S12: only the holder does; a device
     /// that cannot reach the others keeps writing its own).
-    public var writesPassiveProgress: Bool { isHolder || availability != .available }
+    public var writesPassiveProgress = false
 }
 
 /// Where to start playback, and what that position rests on.
@@ -155,7 +155,7 @@ public struct NowPlayingStart: Sendable, Hashable {
     /// `positionMs` is the anchor's own position, not projected).
     public let projection: NowPlayingProjection?
     /// The position to start from now.
-    public var positionMs: Int64 { projection?.positionMs ?? anchor.positionMs }
+    public let positionMs: Int64
 }
 
 /// What `requestPlayback()` decided.

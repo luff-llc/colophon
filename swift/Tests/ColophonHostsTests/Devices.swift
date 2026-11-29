@@ -120,6 +120,7 @@ final class FlakyKey: HostAccount {
 /// A short name for an event, for comparing orders.
 func shape(_ e: CellHostEvent) -> String {
     switch e {
+    case .stepped: "stepped"
     case .session(let name, _): "event:\(name)"
     case .sent(let kind, _): "sent:\(kind)"
     case .persist(let phase, _, _): "persist:\(phase.rawValue)"
