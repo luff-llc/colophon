@@ -453,6 +453,32 @@ import ColophonSession
         await close(a, b)
     }
 
+    /// A request made while a pass is in flight, where the core then refuses the pass: this device still holds, so the
+    /// request answers as for a holder, with no ask.
+    @Test func aRequestDuringAPassTheCoreRefusesAnswersAsTheHolderWithoutAsking() async throws {
+        let w = try await world()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")
+        try await play(a, from: 5_000)
+        await eventually { b.session.state.holder?.id == a.id }
+        let fake = FakePlayer()
+        fake.slow = true
+        fake.reading = NowPlayingPlayback(episode: "ep-1", show: "show-1", positionMs: 8_000, playing: false)
+        provide(a, fake)
+        let bAsking = request(b)
+        await eventually("A is reading its player, mid-pass") { fake.gate != nil }
+        let aAsking = request(a)
+        // B leaves before A's pass is sent: A's core no longer has its ask and refuses the pass.
+        await b.session.leave()
+        _ = await bAsking.value
+        await settle()
+        fake.gate?.resume()
+        guard case .play(let start?) = await aAsking.value else { Issue.record("A's request did not answer as the holder"); return }
+        #expect(start.source == .held && start.positionMs == 8_000)
+        #expect(a.events.contains { if case .passFailed = $0 { true } else { false } })
+        #expect(a.holds && a.sent("ask") == 0 && a.pauses.count == 1)
+        await close(a)
+    }
+
     @Test func thePauseIsReportedOncePerLossOfTheRole() async throws {
         let w = try await world()
         let a = try await player(w, w.first, "A", label: "Kitchen iPad"), b = try await player(w, w.second, "B", label: "Car")

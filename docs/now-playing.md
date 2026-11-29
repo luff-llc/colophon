@@ -132,9 +132,14 @@ integers (`--check` verifies the file is current).
 
 - **Already cancelled:** a request whose task (or, in JavaScript, whose abort signal) is already cancelled answers
   `cancelled` at once and puts nothing on the wire: no `ask`, no `take`.
-- **While this device is passing:** from the moment a pass begins (the `pause` is delivered) until it settles (the
-  role has moved, the core refused the pass, or the pass was abandoned), a request on this device waits; then it
-  proceeds by the rules below as a device that does not hold the role. It never asks itself.
+- **While this device is passing:** from the moment a pass begins (the `pause` is delivered) until it settles, a
+  request on this device waits, and it never asks itself. It then goes on by how the pass settled:
+  - the role moved (the pass took effect, or the asker took meanwhile): as a device that does not hold the role,
+    asking the new holder;
+  - the core refused the pass (`passFailed`): this device still holds the role, so the request answers as for a
+    holder, `play` from this device's own (stopped) position, with no ask;
+  - the pass was abandoned because the cell ended (closed, left or failed) or the request's task was cancelled:
+    `playLocally` with the reason (`closed`, `cellFailed`), or `cancelled`.
 
 - **Handoff unavailable** (the stream is not live, the cell failed or could not be joined, the member is not
   entitled or may only read): `playLocally` at once, with the best start this device knows. The cell is not
