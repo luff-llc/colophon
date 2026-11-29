@@ -17,8 +17,8 @@ use colophon_core::v06::ws as cw;
 const MAX_CHUNK: usize = 1 << 20;
 
 record! {
-    /// Where a `ws`/`wss` URL points (`websocket_target`). `host_header` and `request_target` are
-    /// what the upgrade sends; a release host connects only when `secure` is true.
+    /// Where a `ws`/`wss` URL points (`websocket_target`): what the host connects to (a release host
+    /// connects only when `secure` is true). The client is made from the URL, not from this record.
     pub struct WebSocketTarget {
         pub secure: bool,
         pub host: String,
@@ -150,18 +150,13 @@ pub struct WebSocketClient {
 }
 
 impl WebSocketClient {
-    fn new_inner(target: WebSocketTarget, random: Vec<u8>, now_ms: i64, config: WebSocketConfig) -> R<Self> {
+    /// The client is made from the URL itself, never from a target the host could have changed: the `Host` and request
+    /// target it sends are the parse of the same URL the host connects to (`websocket_target`).
+    fn new_inner(url: String, random: Vec<u8>, now_ms: i64, config: WebSocketConfig) -> R<Self> {
         guard(|| {
             let seed: [u8; 32] = random.as_slice().try_into().map_err(|_| AccountError::bound("a WebSocket client takes exactly 32 random bytes"))?;
-            if target.host_header.is_empty() || target.host_header.len() > 300 || target.request_target.len() > 8 * 1024 || target.port == 0 || target.port > 65_535 {
-                return Err(AccountError::bound("a WebSocket target is out of range"));
-            }
-            // The target is taken again from its URL form, so the request carries only what the
-            // parser accepts (no line break or other control character can reach the request).
-            let scheme = if target.secure { "wss" } else { "ws" };
-            let parsed = cw::WsTarget::parse(&format!("{scheme}://{}{}", target.host_header, target.request_target))
-                .map_err(|e| AccountError::bad(e.0))?;
-            Ok(Self { c: Cell::new(cw::WsClient::new(&parsed, seed, now_ms, config_in(config)?)) })
+            let target = cw::WsTarget::parse(&url).map_err(|e| AccountError::bad(e.0))?;
+            Ok(Self { c: Cell::new(cw::WsClient::new(&target, seed, now_ms, config_in(config)?)) })
         })
     }
 }
@@ -224,19 +219,19 @@ impl WebSocketClient {
 #[cfg(feature = "native05")]
 #[uniffi::export]
 impl WebSocketClient {
-    /// A client for `target` (from `websocket_target`), opened at `now_ms`, with 32 bytes from the
-    /// host's CSPRNG.
+    /// A client for the stream URL `url` (the host connects to `websocket_target(url)`), opened at `now_ms`,
+    /// with 32 bytes from the host's CSPRNG.
     #[uniffi::constructor]
-    pub fn new(target: WebSocketTarget, random: Vec<u8>, now_ms: i64, config: WebSocketConfig) -> Result<std::sync::Arc<Self>, AccountError> {
-        Self::new_inner(target, random, now_ms, config).map(std::sync::Arc::new)
+    pub fn new(url: String, random: Vec<u8>, now_ms: i64, config: WebSocketConfig) -> Result<std::sync::Arc<Self>, AccountError> {
+        Self::new_inner(url, random, now_ms, config).map(std::sync::Arc::new)
     }
 }
 #[cfg(feature = "web05")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 impl WebSocketClient {
-    /// A client for `target`, opened at `now_ms`, with 32 random bytes.
+    /// A client for the stream URL `url`, opened at `now_ms`, with 32 random bytes.
     #[wasm_bindgen::prelude::wasm_bindgen(constructor)]
-    pub fn new(target: WebSocketTarget, random: Vec<u8>, now_ms: i64, config: WebSocketConfig) -> Result<WebSocketClient, AccountError> {
-        Self::new_inner(target, random, now_ms, config)
+    pub fn new(url: String, random: Vec<u8>, now_ms: i64, config: WebSocketConfig) -> Result<WebSocketClient, AccountError> {
+        Self::new_inner(url, random, now_ms, config)
     }
 }

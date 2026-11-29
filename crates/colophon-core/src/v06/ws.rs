@@ -1037,7 +1037,8 @@ fn parse_head(head: &[u8]) -> Result<(&'static str, u16, Headers), &'static str>
     };
     let rest = &status[9..];
     let code = rest.get(..3).ok_or("the status line is malformed")?;
-    if !code.bytes().all(|b| b.is_ascii_digit()) || !(rest.len() == 3 || rest.as_bytes()[3] == b' ') {
+    // `HTTP/1.1 SP status SP reason`: the space after the status is required, the reason may be empty.
+    if !code.bytes().all(|b| b.is_ascii_digit()) || rest.len() < 4 || rest.as_bytes()[3] != b' ' {
         return Err("the status line is malformed");
     }
     if rest.chars().skip(4).any(|c| (c as u32) < 0x20 && c != '\t' || c as u32 == 0x7f) {
