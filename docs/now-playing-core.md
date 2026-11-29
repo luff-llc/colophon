@@ -64,12 +64,12 @@ last one given is taken as the last one.
 | `cell_view(view, now)` | After **every** endpoint step, before that step's events. `view` is the endpoint's `holder`, `is_holder`, `gated`, `entitled` and `can_write`. |
 | `cell_event(event_json, now)` | Each `Event` effect of the step, in order, exactly as the endpoint gave it. |
 | `cell_failed(reason, now)` | The cell host stopped acting: `superseded` (another instance holds the store), `store`, `rebuild`. |
-| `command_result(command_id, failure, now)` | Each `Cell` effect's command finished; `failure` is the cell host's error code, or none. Report every one. |
+| `command_result(command_id, failure, now)` | Each `Cell` effect's command finished; `failure` is the cell host's error code, or none. Report every one, success included: a pass is issued only after its stopped anchor's `publish` is reported as succeeded, and a holder's leave closes only on its result. |
 | `stream(live, now)` | The carrier's state changed. |
 | `update(playback, now)` | The application's playback changed: play, pause, seek, rate change, episode change, after a stall. |
 | `request_playback(now)` | The user pressed Play. The step's `request` identifies the outcome. |
 | `cancel_request(request, now)` | One caller stopped waiting (`Some(id)`), or the application cancels every request (`None`). |
-| `position_read(read, playback, now)`, `position_nothing_loaded(read, now)`, `position_failed(read, now)` | The answer to a `ReadPosition` effect, whenever it comes. A late answer changes nothing. |
+| `position_read(read, playback, now)`, `position_nothing_loaded(read, now)`, `position_failed(read, now)` | The answer to a `ReadPosition` effect, whenever it comes. An answer given at or after its `deadline_ms` counts as a timeout (the last update is used), whether or not `tick` ran first; an answer to an earlier reading changes nothing. An `update` made while the reading is outstanding replaces the fallback: a timeout uses the newest report. |
 | `tick(now)` | At `next_deadline` (within 250 ms of it). Calling it at any other moment only runs what is overdue, so a host whose timers are throttled may also call it whenever the cell host sends or receives a frame. |
 | `resumed(now)` | After a freeze, a suspension or sleep: offsets are measured again before a start is projected. |
 | `set_handoff_policy`, `set_position_provider` | When the application changes them. |
@@ -89,7 +89,7 @@ The adapter carries out a step's effects in the order given and finishes one bef
 | `PausePlayer { reason }` | Pause the audio engine now, synchronously, before anything else. Exactly one is given each time this device stops holding the role (passed, displaced, superseded, failed, ended). |
 | `ReadPosition { read, deadline_ms }` | Read the player (it has just been paused) and answer with `position_read` / `position_nothing_loaded` / `position_failed`. Do not wait past `deadline_ms`; the machine stops waiting there by itself at the next `tick`. |
 | `Resolved { request, outcome }` | Answer that caller: `play` (start at `start.positionMs`; the machine already published `playing: true` there), `playLocally` (play here anyway; handoff is unavailable for `reason`), `declined`, `cancelled`. |
-| `PassFailed { to, reason }` | Optional: show it. This device still holds the role, paused. |
+| `PassFailed { to, reason }` | Optional: show it. The ask was not passed and this device still holds the role (paused, if a `PausePlayer` was given). `reason` is the core's refusal (the core refused the pass), the cell host's error code (the stopped anchor's publish failed; the ask was declined), or `noStoppedAnchor` (no stopped anchor could be formed; the ask was declined, and without a provider no pause was given). |
 | `OtherState { anchor, from }` | Optional: offer "resume where `from` stopped". |
 | `AvailabilityChanged` | Update the interface. Never stop audio because of it. |
 | `StateChanged` | Read `state_json()` and render it; keep `local_anchor()`. |
@@ -98,8 +98,14 @@ The adapter carries out a step's effects in the order given and finishes one bef
 The orders that §S12 requires are already in the effect list, so carrying the effects out in order is enough:
 
 - **The pass.** `PausePlayer(passed)`, then `ReadPosition`; then, with the reading, `Cell(publish)` of the stopped
-  anchor (`playing: false`), `Cell(pass)` with the same bytes, `Cell(presence)`. The player has paused before any
-  frame that hands the role over is submitted, and the position passed is the player's own, read after it stopped.
+  anchor (`playing: false`) **alone**; then, in the step of that publish's successful `command_result`, `Cell(pass)`
+  with the same bytes and `Cell(presence)`. The machine enforces this: no pass is issued before its stopped anchor has
+  been published, and a pass always carries a canonical stopped anchor. If the publish fails, there is no pass: the
+  ask is declined (`Cell(decline)`) and `PassFailed` says why. If no stopped anchor can be formed (nothing reported
+  and the reading is empty, failed or absent), there is no pass either: `Cell(decline)` and `PassFailed
+  (noStoppedAnchor)`. At every step of the handover (the reading, the publish result) the machine checks the latest
+  view: once `cell_view` says this device no longer holds, the pass is abandoned at once and nothing more is issued
+  for it. In every case the one `PausePlayer` already given is the only one.
 - **Leaving as holder.** `PausePlayer(ended)`, every waiting request answered (`playLocally`, `closed`),
   `ReadPosition`; then `Cell(publish)` of the stopped anchor and `Cell(leave)`; after that command's
   `command_result`, `CloseCell`.
@@ -110,6 +116,10 @@ lastStop?, writesPassiveProgress}`, the shape of `NowPlayingState` in [now-playi
 Write passive `episode.position` progress only while `writesPassiveProgress`.
 
 ## 5. The adapter loop
+
+**One serialised loop.** The adapter makes one call at a time and carries a step's effects out before the next call.
+The binding enforces it: a call made while another runs on the same machine, from any thread, is refused with
+`nowPlaying:busy` (from inside one, `reentered`) and changes nothing.
 
 ```text
 start:
@@ -182,10 +192,12 @@ decide:
 | --- | --- | --- | --- |
 | `cancelRequest()` while a request waits for a pass to settle | not cancelled; it proceeds when the pass settles | cancelled | cancelled (§4.1: every waiting caller) |
 | A request made during `leave()`, before it completes | proceeds and can ask | `playLocally(closed)` | `playLocally(closed)` |
-| Handoff unavailable while a pass is in flight | waits for the pass, then answers | answers at once | answers at once (§4.1 "at once"; §S0 rule 1) |
 | The cell fails during a pass | requests wait until the player's reading returns | the pass settles at once | settles at once |
 | Becoming holder while a pass is in flight | waiters wait for the reading | waiters go on at once | go on at once |
 | An offset never measured to the current holder | first measurement at `pingMs` after arming | the same | due at once (the holder changed without a `holderChanged`, or after `resumed`) |
+| A request while a pass is in flight and handoff is unavailable | waits for the pass | answers at once | waits for the pass (its outcome decides whether this device still holds anything); a closing or leaving machine answers `closed` at once |
+| A holder with no anchor at all asked to pass | passes an empty snapshot | the same | declines; `PassFailed(noStoppedAnchor)` |
+| "Its own state" | field equality with the last report | the same | provenance: the bytes this device supplied (join or take) |
 | The provider throws | not expressible | `invalidReading` | `position_failed` → `invalidReading` |
 
 Both kits also reset "played locally" when `cancelRequest()` is called with nothing waiting; the machine keeps that.
@@ -195,15 +207,25 @@ Both kits also reset "played locally" when `cancelRequest()` is called with noth
 - **`maxPayload`.** Anchors and presence are judged against 8,192 bytes, the default and the most any policy may
   declare.
 - **"A device that becomes holder without its application waiting for it … publishes its own anchor if the state is
-  its own."** Its own means: equal, field for field, to the anchor this device last reported (a restarted holder's
-  kept anchor), or the request ended in `playLocally`. It is then published re-stamped on this clock, paused or playing
-  as it was.
+  its own."** Its own is a matter of provenance, not of equal values: the state is the bytes this device itself
+  supplied to the core, with its join (a restarted holder's kept anchor) or with its take, and no other member's state
+  has replaced it since; or the request ended in `playLocally`. This device's anchor is then published re-stamped on
+  this clock, paused or playing as it was. A received state that happens to equal this device's anchor is received.
 - **The republish cadence.** "At least every 60 s, counted on its own clock including the delay of its timers": the
   machine republishes every `republishMs` (default 30 s, at most 59 s), so a timer up to a second late still meets it.
-- **A pass whose snapshot cannot be made** (no update and no reading). The pass carries an empty snapshot; the new
-  holder then has no anchor to start from and answers `play` without a start.
+- **A pass whose stopped anchor cannot be made** (no update and no usable reading). There is no pass: the holder
+  declines the ask (§S5) and keeps the role. §S12 now says a pass always carries a canonical stopped anchor.
+- **The first offset.** A member that starts following a holder measures its offset to it at once (§S12 now says
+  so), then every `pingMs`.
 - **Presence.** Sent on opening, when the carrier comes back, when this device starts or stops playing as holder,
   when a member is first heard, and every third of `presenceTimeoutMs` (at least 1 s).
+
+**Bounds.** At most `MAX_WAITING_REQUESTS` (16) requests wait at once, for the holder and for a pass together; one
+beyond them is answered `playLocally` with reason `tooManyRequests` at once. Labels, offsets and pings are kept for at
+most `MAX_TRACKED_MEMBERS` (256) members, never dropping the holder's. Request, command, reading and message counters
+are checked and never reuse a value: a spent request counter answers `playLocally` (`exhausted`) under request ID 0
+(never issued); a spent command or message counter fails the machine closed as `cellFailed` with reason `exhausted`
+(the holder pauses once, waiting requests play locally, nothing more is issued).
 
 ## 10. Tests
 
@@ -217,7 +239,12 @@ In `crates/colophon-core/tests`:
   request, a pass after `playLocally`, displacement, a refused pass, close and leave, the cadences, re-measuring
   after a freeze, the stream down, failed and superseded cells, restarted holders, not entitled and read-only), and
   property tests over random inputs: exactly one pause per loss of the role, never two outstanding asks, every request
-  answered once.
+  answered once, no pass without a canonical stopped anchor. Also: an update after the pause becoming the timeout's
+  fallback; a reading at the deadline counted as a timeout before any tick; a view that loses the role mid-handover
+  (while reading, and between the publish and its result); a failed publish blocking the pass; no pass without a
+  stopped anchor on any path; the request bound; spent counters; the per-member bounds; a request during a pass
+  waiting while the stream is down; a received state equal to this device's anchor not taken as its own. Each of
+  these was checked to fail with its rule removed from the machine.
 - `v06_now_playing_endpoints.rs`: the machine against two real endpoints in process (handoff by ask and pass from the
   exact stopped position, lapse and take with the returning holder pausing once, a restarted holder gated then
   retaking with its kept anchor, both devices pressing Play together).
@@ -225,4 +252,4 @@ In `crates/colophon-core/tests`:
 In `crates/colophon-ffi/tests/v06_bindings.rs`: `NowPlayingCore` is `Send + Sync`, its effects carry the endpoint's
 command JSON, strict event decoding and typed coding errors.
 
-Run on macOS (aarch64, Rust 1.99.1): all pass (vectors 6, machine 31, endpoints 4, bindings 7, both surface-name checks), with the rest of `colophon-core`'s suite, clippy with `-D warnings` for the core, the UniFFI crate and the wasm32 build, and wasm-bindgen 0.2.130 over the wasm32 release build.
+Run on macOS (aarch64, Rust 1.99.1): all pass (vectors 6, machine 41, endpoints 4, bindings 7, both surface-name checks), with the rest of `colophon-core`'s suite, clippy with `-D warnings` for the core, the UniFFI crate and the wasm32 build, and wasm-bindgen 0.2.130 over the wasm32 release build.

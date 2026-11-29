@@ -562,7 +562,8 @@ a new holder publishes an anchor on its own clock as soon as it holds. Any other
 attribute is treated as on the clock of the claim's holder.
 
 **Publishing.** The holder publishes an anchor on play, pause, seek, rate change and episode change, and
-while playing at least every 60 s, counted on its own clock including the delay of its timers. Each member
+while playing at least every 60 s, counted on its own clock including the delay of its timers. A member that starts
+following a holder measures its clock offset to it (§S7) at once. Each member
 sends its presence on joining, when it starts or stops playing as holder, when it first hears from a
 member, and at least every third of `presenceTimeoutMs`. Presence payload: the canonical JSON of exactly
 `{"label":…,"playing":…}`, `label` text as above and `playing` a boolean, read under the same rules:
@@ -575,9 +576,12 @@ member, and at least every third of `presenceTimeoutMs`. Presence payload: the c
 anchor so that it can supply it when it joins or takes after a restart. A device that yields MUST pause. A
 device that passes MUST pause before sending `pass`; it publishes its stopped position with
 `playing: false` as a final `msg` and puts the same anchor in the `pass` snapshot, and the new holder starts
-from that position exactly. A device that takes starts from its projected position. A device that becomes
+from that position exactly. A pass always carries a canonical stopped anchor, and is sent only once that final
+`msg` has been ordered: a holder that cannot form a stopped anchor, or whose final `msg` fails, does not pass; it
+answers the ask with `decline` and keeps the role. A device that takes starts from its projected position. A device that becomes
 holder without its application waiting for it (a restarted holder retaking, or a pass or take after the
-application stopped waiting) starts no playback: it publishes its own anchor if the state is its own, or
+application stopped waiting) starts no playback: it publishes its own anchor if the state is its own (the state it supplied itself with its join or its take,
+not replaced since by another member's state; a received state is never its own, whatever its value), or
 if its application was told to play locally while it waited (below); otherwise it publishes the state it
 received, paused at its projected position. A holder answers an `ask` with `pass` or `decline` without
 waiting for a person: nothing in 0.6 holds an ask open.

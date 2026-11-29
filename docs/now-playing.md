@@ -136,8 +136,11 @@ integers (`--check` verifies the file is current).
 - **Already cancelled:** a request whose task (or, in JavaScript, whose abort signal) is already cancelled answers
   `cancelled` at once and puts nothing on the wire: no `ask`, no `take`.
 - **While this device is passing:** from the moment a pass begins (the `pause` is delivered) until it settles (the
-  role has moved, the core refused the pass, or the pass was abandoned), a request on this device waits; then it
-  proceeds by the rules below as a device that does not hold the role. It never asks itself.
+  role has moved, the core refused the pass, or the pass was abandoned), a request on this device waits, even if
+  handoff becomes unavailable meanwhile (the pass decides whether this device still holds anything); then it proceeds
+  by the rules below as a device that does not hold the role. It never asks itself. A device that is closing or
+  leaving answers `playLocally(closed)` at once.
+- **Too many waiting:** a request beyond the 16 already waiting answers `playLocally(tooManyRequests)` at once.
 
 - **Handoff unavailable** (the stream is not live, the cell failed or could not be joined, the member is not
   entitled or may only read): `playLocally` at once, with the best start this device knows. The cell is not
