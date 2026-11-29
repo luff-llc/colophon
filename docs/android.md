@@ -339,7 +339,7 @@ The Android library carries the 0.6 home stream and session cells (`com.luff.col
 
 | Piece | What it is |
 | --- | --- |
-| `ColophonWebSocketFactory` | The stream's socket: the SDK's own RFC 6455 client (shared with the JVM module) over the platform's sockets and TLS. `wss` only; the platform's trust (and the app's network security configuration) with the host name checked as `HttpsURLConnection` checks it. No dependency. |
+| `ColophonWebSocketFactory` | The stream's socket: the core's RFC 6455 client (`WebSocketClient`, sans-IO, in Rust) driven over the platform's sockets and TLS by a thin adapter shared with the JVM module. `wss` only; the platform's trust (and the app's network security configuration) with the host name checked as `HttpsURLConnection` checks it. No dependency. |
 | `SqliteClaimStore` | The durable claim store on the platform's SQLite: one `BEGIN IMMEDIATE` compare-and-set, WAL with `synchronous = FULL`, a configured writer and reader whose settings are read back, exactly its own schema, reads that take no lock. Kept in `noBackupFilesDir`; it refuses to open before the user's first unlock. |
 | `AndroidHostClock` | Monotonic time from `SystemClock.elapsedRealtime()`, which counts deep sleep; timers due on that clock. |
 | `AndroidHosts` | The wiring in one place: `streamHost(session)`, `claimStore(context, namespace, cell)` and `joinCell(context, session, stream, namespace, cell, policy, state)`. |

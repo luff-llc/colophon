@@ -35,7 +35,7 @@ class WebSocketOnDeviceTest {
     private fun tls(leaf: TestCertificates.Issued, issuer: TestCertificates.Issued): Pair<List<String>, List<String>> =
         TlsPeer(TestCertificates.serverContext(leaf, issuer.certificate)).use { peer ->
             val reports = Reports()
-            val socket = ColophonWebSocketFactory.resolvingForTests(loopback, handshakeTimeoutMs = 5_000).open("wss://home.test:${peer.port}/stream?ticket=SECRET", reports)
+            val socket = ColophonWebSocketFactory.resolvingForTests(loopback).open("wss://home.test:${peer.port}/stream?ticket=SECRET", reports)
             if (!reports.opened.await(8, TimeUnit.SECONDS)) assertTrue(reports.awaitEnd(8_000))
             socket.close(1000)
             peer.done.await(5, TimeUnit.SECONDS)
@@ -55,7 +55,7 @@ class WebSocketOnDeviceTest {
     }
 
     @Test fun framesAndRefusals() {
-        val factory = ColophonWebSocketFactory.allowingLoopbackForTests(handshakeTimeoutMs = 2_000, idleTimeoutMs = 2_000, closeTimeoutMs = 500)
+        val factory = ColophonWebSocketFactory.allowingLoopbackForTests()
         fun run(script: (PeerConnection) -> Unit): Pair<Reports, PeerConnection?> = ScriptedPeer(script).use { peer ->
             val reports = Reports()
             factory.open(peer.url(), reports)

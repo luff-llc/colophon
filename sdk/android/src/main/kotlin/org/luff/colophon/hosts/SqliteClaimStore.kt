@@ -7,7 +7,6 @@ import com.luff.colophon.hosts.ClaimStore
 import com.luff.colophon.hosts.Fence
 import com.luff.colophon.hosts.SaveResult
 import com.luff.colophon.hosts.StoredClaim
-import com.luff.colophon.hosts.WebSocketProtocol
 import com.luff.colophon.hosts.compareAndSet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -228,7 +227,7 @@ class SqliteClaimStore private constructor(
             if (!Fence.isValid(generation) || !Fence.isValid(seq)) throw ClaimStoreException("the stored claim's fence is out of range")
             val claim = if (c.getString(7) == "null") null else {
                 val bytes = c.getBlob(10) ?: throw ClaimStoreException("the stored claim could not be read")
-                if (!WebSocketProtocol.isUtf8(bytes)) throw ClaimStoreException("the stored claim is not UTF-8")
+                if (!isUtf8(bytes)) throw ClaimStoreException("the stored claim is not UTF-8")
                 String(bytes, Charsets.UTF_8)
             }
             if (c.moveToNext()) throw ClaimStoreException("more than one claim is stored under one name")
@@ -281,4 +280,26 @@ class SqliteClaimStore private constructor(
     internal fun inject(readsFail: Boolean = false, failBeforeCommit: Boolean = false) { this.readsFail = readsFail; this.failBeforeCommit = failBeforeCommit }
 
     override fun close() { writer.close(); reader.close() }
+}
+
+/** Whether `bytes` is well-formed UTF-8 (no overlong form, no surrogate, nothing above U+10FFFF, nothing cut off). */
+private fun isUtf8(bytes: ByteArray): Boolean {
+    var i = 0
+    val n = bytes.size
+    fun cont(k: Int, lo: Int = 0x80, hi: Int = 0xBF): Boolean = k < n && (bytes[k].toInt() and 0xFF) in lo..hi
+    while (i < n) {
+        val b = bytes[i].toInt() and 0xFF
+        i += when {
+            b < 0x80 -> 1
+            b in 0xC2..0xDF -> if (cont(i + 1)) 2 else return false
+            b == 0xE0 -> if (cont(i + 1, 0xA0) && cont(i + 2)) 3 else return false
+            b in 0xE1..0xEC || b in 0xEE..0xEF -> if (cont(i + 1) && cont(i + 2)) 3 else return false
+            b == 0xED -> if (cont(i + 1, 0x80, 0x9F) && cont(i + 2)) 3 else return false
+            b == 0xF0 -> if (cont(i + 1, 0x90) && cont(i + 2) && cont(i + 3)) 4 else return false
+            b in 0xF1..0xF3 -> if (cont(i + 1) && cont(i + 2) && cont(i + 3)) 4 else return false
+            b == 0xF4 -> if (cont(i + 1, 0x80, 0x8F) && cont(i + 2) && cont(i + 3)) 4 else return false
+            else -> return false
+        }
+    }
+    return true
 }

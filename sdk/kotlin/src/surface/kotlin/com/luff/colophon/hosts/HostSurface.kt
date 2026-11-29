@@ -131,7 +131,7 @@ class HostSurface(
         for (k in target.declaredConstructors) if (!k.isSynthetic && visible(k.modifiers)) out.add("Target.<init> is reachable")
         val targetCompanion = classes.single { it.name == "com.luff.colophon.hosts.ColophonWebSocketFactory\$Target\$Companion" }
         for (m in targetCompanion.declaredMethods) if (m.name.startsWith("parse") && !m.isSynthetic) out.add("Target.parse is not synthetic")
-        for (name in listOf("com.luff.colophon.hosts.WebSocketConfig", "com.luff.colophon.hosts.WebSocketConnection")) {
+        for (name in listOf("com.luff.colophon.hosts.SocketSettings", "com.luff.colophon.hosts.WebSocketConnection")) {
             val c = classes.singleOrNull { it.name == name } ?: run { out.add("$name was not found"); null } ?: continue
             // Private to its file in Kotlin: a class that is not public, so code outside its package cannot name it.
             if (Modifier.isPublic(c.modifiers) || Modifier.isProtected(c.modifiers)) out.add("$name is public")

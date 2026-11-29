@@ -28,7 +28,7 @@ class WebSocketTlsTest {
     private class Outcome(val reports: List<String>, val sni: List<String>, val upgraded: Boolean, val serverError: String?)
 
     private fun connect(leaf: TestCertificates.Issued, issuer: TestCertificates.Issued, url: (Int) -> String,
-                        factory: ColophonWebSocketFactory = ColophonWebSocketFactory.resolvingForTests(loopback, handshakeTimeoutMs = 5_000)): Outcome {
+                        factory: ColophonWebSocketFactory = ColophonWebSocketFactory.resolvingForTests(loopback)): Outcome {
         TlsPeer(TestCertificates.serverContext(leaf, issuer.certificate)).use { peer ->
             val reports = Reports()
             val socket = factory.open(url(peer.port), reports)
