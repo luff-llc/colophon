@@ -54,35 +54,23 @@ import javax.net.ssl.SSLSocket
  * Each connection has one reading thread and, once open, one sending thread. [HostSocket.send] never blocks on the
  * network: it queues the message (at most 256 at a time) and reports, once, whether it was written to the connection.
  */
-class ColophonWebSocketFactory private constructor(private val config: Config) : SocketFactory {
+class ColophonWebSocketFactory private constructor(private val config: WebSocketConfig) : SocketFactory {
     @JvmOverloads constructor(
         connectTimeoutMs: Int = 30_000,
         handshakeTimeoutMs: Int = 30_000,
         idleTimeoutMs: Int = 120_000,
-    ) : this(Config(connectTimeoutMs, handshakeTimeoutMs, idleTimeoutMs, CLOSE_TIMEOUT_MS, plaintextLoopback = false, resolve = null))
-
-    internal class Config(
-        val connectTimeoutMs: Int,
-        val handshakeTimeoutMs: Int,
-        val idleTimeoutMs: Int,
-        val closeTimeoutMs: Int,
-        /** Tests only: also allow `ws` to a loopback IP literal. No public constructor sets it. */
-        val plaintextLoopback: Boolean,
-        /** Tests only: how a host name is resolved (null: the system's resolver). Never changes what is verified. */
-        val resolve: ((String) -> InetAddress)?,
-    ) {
-        init {
-            require(connectTimeoutMs > 0 && handshakeTimeoutMs > 0 && idleTimeoutMs > 0 && closeTimeoutMs > 0) { "timeouts are positive" }
-        }
-    }
+    ) : this(WebSocketConfig(connectTimeoutMs, handshakeTimeoutMs, idleTimeoutMs, CLOSE_TIMEOUT_MS, plaintextLoopback = false, resolve = null))
 
     override fun open(url: String, handlers: SocketHandlers): HostSocket {
         val target = Target.parse(url, config.plaintextLoopback)
         return WebSocketConnection(target, handlers, config).also { it.start() }
     }
 
-    /** Where a URL points, once it passed the scheme and shape rules. */
-    internal class Target(val tls: Boolean, val host: String, val port: Int, val requestTarget: String) {
+    /**
+     * Where a URL points, once it passed the scheme and shape rules. Made only by [parse]: its constructor is private
+     * and `parse` is synthetic, so no code outside this module can make a plain-text target.
+     */
+    internal class Target private constructor(val tls: Boolean, val host: String, val port: Int, val requestTarget: String) {
         /** The `Host` header: the host, and the port when it is not the scheme's own. */
         val hostHeader: String get() {
             val h = if (host.contains(':')) "[$host]" else host
@@ -90,7 +78,7 @@ class ColophonWebSocketFactory private constructor(private val config: Config) :
         }
         companion object {
             /** Refuses (with a message that does not contain the URL) anything but `wss`, or loopback `ws` when allowed. */
-            fun parse(url: String, plaintextLoopback: Boolean): Target {
+            @JvmSynthetic fun parse(url: String, plaintextLoopback: Boolean): Target {
                 val uri = try { URI(url) } catch (_: Exception) { throw IllegalArgumentException("the stream URL is not a URL") }
                 val scheme = uri.scheme?.lowercase() ?: throw IllegalArgumentException("the stream URL has no scheme")
                 if (uri.rawUserInfo != null || uri.rawFragment != null) throw IllegalArgumentException("the stream URL has user information or a fragment")
@@ -141,15 +129,31 @@ class ColophonWebSocketFactory private constructor(private val config: Config) :
         @JvmSynthetic internal fun allowingLoopbackForTests(
             connectTimeoutMs: Int = 30_000, handshakeTimeoutMs: Int = 30_000, idleTimeoutMs: Int = 120_000,
             closeTimeoutMs: Int = CLOSE_TIMEOUT_MS, resolve: ((String) -> InetAddress)? = null,
-        ): ColophonWebSocketFactory = ColophonWebSocketFactory(Config(connectTimeoutMs, handshakeTimeoutMs, idleTimeoutMs, closeTimeoutMs, plaintextLoopback = true, resolve = resolve))
+        ): ColophonWebSocketFactory = ColophonWebSocketFactory(WebSocketConfig(connectTimeoutMs, handshakeTimeoutMs, idleTimeoutMs, closeTimeoutMs, plaintextLoopback = true, resolve = resolve))
 
         /** Tests only: `wss` exactly as in a release, with host names resolved by `resolve` (verification is unchanged). */
         @JvmSynthetic internal fun resolvingForTests(resolve: (String) -> InetAddress, handshakeTimeoutMs: Int = 30_000): ColophonWebSocketFactory =
-            ColophonWebSocketFactory(Config(30_000, handshakeTimeoutMs, 120_000, CLOSE_TIMEOUT_MS, plaintextLoopback = false, resolve = resolve))
+            ColophonWebSocketFactory(WebSocketConfig(30_000, handshakeTimeoutMs, 120_000, CLOSE_TIMEOUT_MS, plaintextLoopback = false, resolve = resolve))
 
         /** Whether this runtime is Android (its default `HostnameVerifier` is then the one `HttpsURLConnection` applies). */
         internal val onAndroid: Boolean = System.getProperty("java.vm.vendor")?.contains("Android", ignoreCase = true) == true ||
             System.getProperty("java.vendor")?.contains("Android", ignoreCase = true) == true
+    }
+}
+
+/** A factory's settings. Private to this file: only the factory's constructors make one. */
+private class WebSocketConfig(
+    val connectTimeoutMs: Int,
+    val handshakeTimeoutMs: Int,
+    val idleTimeoutMs: Int,
+    val closeTimeoutMs: Int,
+    /** Tests only: also allow `ws` to a loopback IP literal. No public constructor sets it. */
+    val plaintextLoopback: Boolean,
+    /** Tests only: how a host name is resolved (null: the system's resolver). Never changes what is verified. */
+    val resolve: ((String) -> InetAddress)?,
+) {
+    init {
+        require(connectTimeoutMs > 0 && handshakeTimeoutMs > 0 && idleTimeoutMs > 0 && closeTimeoutMs > 0) { "timeouts are positive" }
     }
 }
 
@@ -264,10 +268,10 @@ internal class ResponseHead(val version: String, val status: Int, val headers: L
  * frames in order. Reports reach `handlers` from the reading thread (and the deadline thread), in order: `open` once,
  * messages, then exactly one of `refused` or `closed`; none after [close] was called.
  */
-internal class WebSocketConnection(
+private class WebSocketConnection(
     private val target: ColophonWebSocketFactory.Target,
     private val handlers: SocketHandlers,
-    private val config: ColophonWebSocketFactory.Config,
+    private val config: WebSocketConfig,
 ) : HostSocket {
     private class Outgoing(val bytes: ByteArray, done: ((Boolean) -> Unit)?, val isClose: Boolean = false) {
         private val reported = AtomicBoolean(false)
