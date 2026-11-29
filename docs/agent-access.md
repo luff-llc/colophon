@@ -235,6 +235,8 @@ The approval screen offers three plain levels per namespace, mapping onto §10:
   device may approve it in one step, seeing what the agent wrote since the last approval. A person
   may choose a longer period for a named agent. Renewal reuses §9's request and grant; it needs a
   host rule, not a new record kind. *(Open: whether a standing agent may be granted no expiry.)*
+- **Retries.** The CLI keeps request receipts for 30 days by default and prunes older ones;
+  the period is a setting. At-most-once holds for a request ID only while its receipt is kept.
 - **Budget.** `writes` bounds how much an agent can add between approvals. `status` reports what
   is left; the refusal is `budget…`, exit code 2.
 - **Revocation** is the existing removal. `leave` asks for it; a device can do it unasked.
@@ -299,6 +301,42 @@ Provisional, from the domain's owners; names follow the proposed kinds in
 
 The domain also needs request and response kinds (rule 3), specified in its own document.
 
+### 8.3 Shapes shared across domains
+
+Domains stay separate namespaces with separate grants, so a person can use one app without the
+others. What they share is the shape of the things people carry between apps. A tool that returns
+one of these shapes returns the same fields in every domain, so an agent, or another app, reads a
+book's notes and an article's notes, or a year of books and a year of articles, with one piece of
+code.
+
+**Reference.** How any record points at a record in another namespace:
+`{namespace, kind, id, revision?, locator?}`. A reference gives no right; following it needs a
+grant for that namespace. `locator` is the place inside the thing (a page, a passage, a time).
+
+**Note.** `{ref, about:Reference, text, quote?, location?, created, revision, writtenBy}`, where
+`text` is Markdown and `writtenBy` is the signer's member kind and label. Every domain that holds
+notes answers `notes(about?, since?, cursor?, limit?)` with this row: book notes in
+`reading.books`, annotations in `reading.saved`, cells in `notes`.
+
+- A note lives where it was written. A notes app shows notes from other namespaces by query, not
+  by copy, when the person has both.
+- Moving a note into a notebook is a new cell whose `source` is a Reference to the original, so
+  the link back survives and nothing is re-signed as someone else's.
+- A domain's note kinds accept `about` only for objects in their own namespace. Notes about
+  nothing in particular belong to `notes`.
+
+**Reading.** One entry of reading history:
+`{about:Reference, title, creator?, medium:book|article|document|audio, status, started?,
+finished?, fraction?, at}`. `status` uses one vocabulary: `planned`, `reading`, `paused`,
+`finished`, `doneEnough`, `abandoned`. Each domain maps its own states onto it (a saved item's
+`inProgress` is `reading`; a book's `wantToRead` is `planned`) and keeps its own richer state for
+its own app. Every domain that tracks reading answers
+`history(status?, since?, until?, cursor?, limit?)` with this row, newest first. Rereads are
+separate entries.
+
+These three are read shapes. They add no kinds and change no stored record, so a domain adopts
+them by adding queries. Through a five-verb door they are the nouns `note` and `reading`.
+
 ## 9. Order of work
 
 1. **Core:** `effect` on specs, `agent_policy` on modules, `call` with request IDs, conformance
@@ -324,7 +362,8 @@ earlier records are not signed as an agent's.
 2. Should `ProposeOnly` be overridable per agent by the person, or fixed by the domain?
 3. Does a home-side agent (one that runs where the home runs) remain an `agent` member with a
    software key, or does it wait for the `server` kind's custody modes?
-4. May a membership be approved through a signed approval made elsewhere (a work board the
+4. *(Decided: an agent with `write` and `colophon.accept` for a kind may accept its own
+   proposal, as 0.5 allows.)* May a membership be approved through a signed approval made elsewhere (a work board the
    person already uses to approve agent work) rather than a pairing code shown on a device? §9.1
    requires a confirmed pairing for every grant, so this would need either a pairing step inside
    that flow or a spec change.
