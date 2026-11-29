@@ -188,8 +188,8 @@ public actor SessionCellHost: StreamCell {
     private var closeAfterWrite = false
     /// Resolved when the host ends (closed or failed).
     private nonisolated let ended = OneShot<Void>()
-    /// Set by `abort()`: no further frame is handed to the carrier.
-    private nonisolated let aborted = OSAllocatedUnfairLock(initialState: false)
+    /// Closed by `abort()`: the carrier hands no further frame of this host to its transport.
+    private nonisolated let fence = SendFence()
     private var inJob = false
     /// Commands a job settled: their callers resume after the job's events were reported.
     private var settled: [(OneShot<Result<Void, CellCommandFailure>>, Result<Void, CellCommandFailure>)] = []
@@ -356,7 +356,7 @@ public actor SessionCellHost: StreamCell {
     /// told its state machine that a command failed (a command timeout) and must not let that command's frames escape
     /// late.
     public nonisolated func abort() {
-        aborted.withLock { $0 = true }
+        fence.close()
         close()
     }
     /// Ends this member's part: `leave` (a holder releases the role), then closes, which drops the endpoint and its key.
@@ -550,10 +550,8 @@ public actor SessionCellHost: StreamCell {
             case .send:
                 let frame = String(decoding: effect.bytes, as: UTF8.self)
                 let kind = effect.frameKind ?? ""
-                let carrier = carrier, aborted = aborted
-                let sent = aborted.withLock({ $0 }) ? false : await bounded(false) {
-                    await carrier.sendSession(frame, fenced: { aborted.withLock { $0 } })
-                }
+                let carrier = carrier, fence = fence
+                let sent = !fence.isOpen ? false : await bounded(false) { await carrier.sendSession(frame, fence: fence) }
                 emit(sent ? .sent(kind: kind, frame: frame) : .unsent(kind: kind, reason: "carrier", frame: frame))
             case .event:
                 emit(.session(event: effect.event ?? "unknown", json: effect.eventJson ?? "{}"))

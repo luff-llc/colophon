@@ -21,6 +21,7 @@ import ColophonSession
         func attach(_ cell: any StreamCell) async throws { cell.linkUp() }
         func detach(_ cell: any StreamCell) async {}
         func sendSession(_ frame: String) async -> Bool { true }
+        func sendSession(_ frame: String, fence: SendFence) async -> Bool { fence.ifOpen { true } ?? false }
         func onPass(_ listener: @escaping @Sendable () -> Void) async -> ListenerToken? { nil }
     }
     func open(_ store: any ClaimStore, _ clock: ManualClock, log: Log<CellHostEvent>? = nil) async throws -> SessionCellHost {

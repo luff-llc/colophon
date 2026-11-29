@@ -21,13 +21,15 @@ another device, "continue from exactly there" while the first device is told to 
   app's provider until the core's deadline at most, and a provider that has not answered by then is let go.
   Everything else (the app's calls, the host's reports, the timer) waits its turn in one queue, so no call into the
   core overlaps another or crosses an awaited effect, and the binding's `nowPlaying:busy` refusal cannot occur.
-- What the cell host, the stream and the timer report from other threads goes into one locked ingress, bounded
-  together with the session's own queue at 1,024 inputs; one more is refused, emits `overloaded`, and closes the
-  session as `close()` does. Each host report is tagged with the host's generation; once that host is dropped (a
+- One counter under one lock covers everything admitted and not yet consumed: what the cell host, the stream and the
+  timer report from other threads, the session's queue, and the answers to awaited effects. Admission increments it,
+  consumption decrements it, and moving a report into the queue does not change it; at 1,024 an input is refused,
+  `overloaded` is emitted, and the session closes as `close()` does. Each host report is tagged with the host's generation; once that host is dropped (a
   command timed out, a retry), its reports never reach the core.
 - A cell command is awaited at most `commandTimeoutMs` (30 s). Then the cell host is aborted
-  (`SessionCellHost.abort()`): every frame it has not yet handed to its carrier is refused, so the timed-out
-  command's frames cannot go out late, and the core is told the command timed out, then that the cell failed
+  (`SessionCellHost.abort()`): it closes the host's `SendFence`, whose lock the carrier holds while it hands a frame
+  to its transport (for `HomeStreamHost`, the call to the socket), so once `abort()` returns no frame of that host
+  is handed on and the timed-out command's frames cannot go out late, and the core is told the command timed out, then that the cell failed
   (`commandTimeout`). What cannot be recalled is a frame the carrier had already taken (for the home stream, handed
   to the socket). Each such frame is valid under the session rules and its effect on the others is bounded, because
   this device has already failed closed and told its player to pause:

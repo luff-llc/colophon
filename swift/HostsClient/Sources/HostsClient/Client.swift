@@ -9,6 +9,7 @@ public struct Nowhere: CellCarrier {
     public func attach(_ cell: any StreamCell) async throws { cell.linkUp() }
     public func detach(_ cell: any StreamCell) async {}
     public func sendSession(_ frame: String) async -> Bool { false }
+    public func sendSession(_ frame: String, fence: SendFence) async -> Bool { false }
     public func onPass(_ listener: @escaping @Sendable () -> Void) async -> ListenerToken? { nil }
 }
 

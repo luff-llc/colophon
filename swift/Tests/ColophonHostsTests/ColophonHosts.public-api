@@ -2,6 +2,7 @@ swift.class CellSession: final class CellSession
 swift.class HomeStreamHost: actor HomeStreamHost
 swift.class MemoryClaimStore: final class MemoryClaimStore
 swift.class SQLiteClaimStore: final class SQLiteClaimStore
+swift.class SendFence: final class SendFence
 swift.class SessionCellHost: actor SessionCellHost
 swift.enum Base64: enum Base64
 swift.enum CellEvent: enum CellEvent
@@ -125,6 +126,7 @@ swift.init KeptInput.init(rawValue:): init?(rawValue: String)
 swift.init MemoryClaimStore.init(_:): init(_ initial: StoredClaim? = nil)
 swift.init RebuildReason.init(rawValue:): init?(rawValue: String)
 swift.init SQLiteClaimStore.init(path:name:busyTimeout:): init(path: URL, name: String, busyTimeout: Duration = .seconds(5)) async throws
+swift.init SendFence.init(): init()
 swift.init SessionCellHost.Phase.init(rawValue:): init?(rawValue: String)
 swift.init SocketHandlers.init(open:message:refused:closed:): init(open: @escaping @Sendable () -> Void, message: @escaping @Sendable (String) -> Void, refused: @escaping @Sendable (HttpAnswer) -> Void, closed: @escaping @Sendable (UInt32?) -> Void)
 swift.init StoredClaim.init(claim:fence:): init(claim: String?, fence: Fence)
@@ -134,7 +136,7 @@ swift.method CellCarrier.attach(_:): func attach(_ cell: any StreamCell) async t
 swift.method CellCarrier.detach(_:): func detach(_ cell: any StreamCell) async
 swift.method CellCarrier.onPass(_:): func onPass(_ listener: @escaping @Sendable () -> Void) async -> ListenerToken?
 swift.method CellCarrier.sendSession(_:): func sendSession(_ frame: String) async -> Bool
-swift.method CellCarrier.sendSession(_:fenced:): func sendSession(_ frame: String, fenced: @escaping @Sendable () -> Bool) async -> Bool
+swift.method CellCarrier.sendSession(_:fence:): func sendSession(_ frame: String, fence: SendFence) async -> Bool
 swift.method CellCommand.value(): func value() async throws
 swift.method CellHostError.Code.hash(into:): func hash(into hasher: inout Hasher)
 swift.method CellHostEvent.PersistPhase.hash(into:): func hash(into hasher: inout Hasher)
@@ -166,7 +168,7 @@ swift.method HomeStreamHost.onPass(_:): func onPass(_ listener: @escaping @Senda
 swift.method HomeStreamHost.preconditionIsolated(_:file:line:): @backDeployed(before: macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0) nonisolated func preconditionIsolated(_ message: @autoclosure () -> String = String(), file: StaticString = #fileID, line: UInt = #line)
 swift.method HomeStreamHost.retryNow(): nonisolated func retryNow()
 swift.method HomeStreamHost.sendSession(_:): func sendSession(_ frame: String) -> Bool
-swift.method HomeStreamHost.sendSession(_:fenced:): func sendSession(_ frame: String, fenced: @escaping @Sendable () -> Bool) -> Bool
+swift.method HomeStreamHost.sendSession(_:fence:): func sendSession(_ frame: String, fence: SendFence) -> Bool
 swift.method HomeStreamHost.start(): nonisolated func start()
 swift.method HomeStreamHost.stop(): nonisolated func stop()
 swift.method HomeStreamHost.withSerialExecutor(_:): nonisolated func withSerialExecutor<T, E>(_ operation: (any SerialExecutor) throws(E) -> T) throws(E) -> T where E : Error, T : ~Copyable
@@ -186,6 +188,8 @@ swift.method RebuildReason.hash(into:): func hash(into hasher: inout Hasher)
 swift.method SQLiteClaimStore.fence(): func fence() async throws -> Fence?
 swift.method SQLiteClaimStore.load(): func load() async throws -> StoredClaim?
 swift.method SQLiteClaimStore.save(_:expected:): func save(_ record: StoredClaim, expected: Fence?) async throws -> SaveOutcome
+swift.method SendFence.close(): func close()
+swift.method SendFence.ifOpen(_:): func ifOpen<T>(_ body: () -> T) -> T? where T : Sendable
 swift.method SessionCellHost.Phase.hash(into:): func hash(into hasher: inout Hasher)
 swift.method SessionCellHost.abort(): nonisolated func abort()
 swift.method SessionCellHost.accountChanged(): nonisolated func accountChanged()
@@ -262,6 +266,7 @@ swift.property HostError.localizedDescription: var localizedDescription: String 
 swift.property KeptInput.hashValue: var hashValue: Int { get }
 swift.property RebuildReason.hashValue: var hashValue: Int { get }
 swift.property SQLiteClaimStore.name: let name: String
+swift.property SendFence.isOpen: var isOpen: Bool { get }
 swift.property SessionCellHost.Phase.hashValue: var hashValue: Int { get }
 swift.property SessionCellHost.Stats.calls: var calls: Int
 swift.property SessionCellHost.Stats.drops: var drops: Int

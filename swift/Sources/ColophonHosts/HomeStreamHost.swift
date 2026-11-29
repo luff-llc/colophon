@@ -21,19 +21,28 @@ public protocol CellCarrier: Sendable {
     func detach(_ cell: any StreamCell) async
     /// Sends one sealed frame verbatim; false when it could not be sent now (loss, to the session).
     func sendSession(_ frame: String) async -> Bool
-    /// The same, unless `fenced()` is true at the moment the frame would be handed to the transport: a cell host that
-    /// was aborted while this call waited (for the carrier's own queue, say) gets false, and nothing is sent.
-    func sendSession(_ frame: String, fenced: @escaping @Sendable () -> Bool) async -> Bool
+    /// The same, through `fence`: the carrier hands the frame to its transport only inside `fence.ifOpen`, as the last
+    /// synchronous step, so once the fence's owner has closed it no frame of that owner reaches the transport. There
+    /// is no default: every carrier states where its last refusal point is.
+    func sendSession(_ frame: String, fence: SendFence) async -> Bool
     /// Calls `listener` after every exchange pass the carrier ran (a `HomeStreamHost`'s `Wake`); returns what stops it.
     func onPass(_ listener: @escaping @Sendable () -> Void) async -> ListenerToken?
 }
 
-extension CellCarrier {
-    /// Checks the fence, then sends: right only for a carrier whose `sendSession(_:)` hands the frame on at once.
-    public func sendSession(_ frame: String, fenced: @escaping @Sendable () -> Bool) async -> Bool {
-        if fenced() { return false }
-        return await sendSession(frame)
+/// A fence a cell host owns and closes when it is aborted. `ifOpen` runs its body (a synchronous handoff of a frame to
+/// a transport) under the fence's lock, and `close()` takes the same lock: once `close()` has returned, no body runs,
+/// and a body that was running when `close()` was called has finished. What a body already handed on (bytes given to
+/// a socket) cannot be recalled.
+public final class SendFence: Sendable {
+    private let open = OSAllocatedUnfairLock(initialState: true)
+    public init() {}
+    /// Runs `body` while the fence is open, as one critical section with `close()`; nil once it is closed.
+    public func ifOpen<T: Sendable>(_ body: () -> T) -> T? {
+        open.withLockUnchecked { isOpen in isOpen ? body() : nil }
     }
+    /// Closes the fence. When it returns, no `ifOpen` body is running or will run.
+    public func close() { open.withLock { $0 = false } }
+    public var isOpen: Bool { open.withLock { $0 } }
 }
 
 /// Returned by `on(_:)` and `onPass(_:)`; `cancel()` removes the listener.
@@ -221,11 +230,11 @@ public actor HomeStreamHost: CellCarrier {
         guard live, socket != nil else { return false }
         return sendClient { try $0.sessionFrame(frame: frame, id: nil) }
     }
-    /// `sendSession(_:)`, unless `fenced()` is true when this actor runs the call: the frame is then never handed to the
-    /// socket.
-    public func sendSession(_ frame: String, fenced: @escaping @Sendable () -> Bool) -> Bool {
-        if fenced() { return false }
-        return sendSession(frame)
+    /// `sendSession(_:)` through `fence`: building the frame's message and handing it to the socket (`HostSocket.send`,
+    /// synchronous) happen inside `fence.ifOpen`, the last refusal point; a closed fence sends nothing.
+    public func sendSession(_ frame: String, fence: SendFence) -> Bool {
+        guard live, socket != nil else { return false }
+        return fence.ifOpen { sendClient { try $0.sessionFrame(frame: frame, id: nil) } } ?? false
     }
     @discardableResult private func sendClient(_ build: (HomeStream) throws -> String) -> Bool {
         guard let socket, let client, let text = try? build(client) else { return false }

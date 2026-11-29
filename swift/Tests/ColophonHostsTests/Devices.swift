@@ -97,6 +97,11 @@ final class LoopCarrier: Sendable {
         func attach(_ cell: any StreamCell) async throws { mine.withLock { $0 = ObjectIdentifier(cell) }; loop.add(cell); cell.linkUp() }
         func detach(_ cell: any StreamCell) async { loop.remove(cell) }
         func sendSession(_ frame: String) async -> Bool { loop.send(frame, from: mine.withLock { $0 }); return true }
+        /// The handoff to the loop is the last refusal point: it runs inside the fence.
+        func sendSession(_ frame: String, fence: SendFence) async -> Bool {
+            let from = mine.withLock { $0 }
+            return fence.ifOpen { loop.send(frame, from: from); return true } ?? false
+        }
         func onPass(_ listener: @escaping @Sendable () -> Void) async -> ListenerToken? { nil }
     }
 }

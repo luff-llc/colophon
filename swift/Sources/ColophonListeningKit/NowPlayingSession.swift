@@ -120,6 +120,7 @@ import ColophonHosts
     var idleForTests: Bool { idle }
     var staleDroppedForTests: Int { staleDropped }
     var ingressHighWaterForTests: Int { inputs.highWater }
+    var admittedForTests: Int { inputs.load }
 
     private init(member: String, clock: any HostClock, streamLive: Bool, options: NowPlayingOptions,
                  make: @escaping @Sendable () async throws -> CellHostOptions) {
@@ -154,13 +155,12 @@ import ColophonHosts
     /// Moves what producers left into the work queue, in order. An input of a host that has since been dropped (an
     /// older generation) is discarded; an ingress that refused an input (it was full) is overload.
     private func pullIngress() {
-        let (items, refused) = inputs.take(queued: queue.count + next.count)
+        let (items, refused) = inputs.take()
         for (generation, input) in items {
-            if case .host = input, generation != hostGeneration { staleDropped += 1; continue }
-            enqueue(.input(input, generation))
+            if case .host = input, generation != hostGeneration { staleDropped += 1; inputs.consumed(); continue }
+            enqueue(.input(input, generation), admitted: true)
         }
         if refused { overloaded() }
-        inputs.setQueued(queue.count + next.count)
     }
 
     private static func randomSeed() -> Data {
@@ -285,20 +285,27 @@ import ColophonHosts
     /// The most inputs that may wait behind the effect being carried out; one more closes the session (`overloaded`).
     nonisolated static let maximumQueued = 1_024
 
-    private func enqueue(_ work: Work) {
+    /// Queues one piece of work: admitted here (counted with everything else waiting), or already admitted (an input
+    /// moved from the ingress).
+    private func enqueue(_ work: Work, admitted: Bool = false) {
         if closing {
+            if admitted { inputs.consumed() }
             settle(work)
             return
         }
-        if queue.count + inputs.pending >= Self.maximumQueued {
+        if !admitted, !inputs.admit() {
             // Inputs pile up behind an effect that does not finish: fail closed, saying so, instead of growing or dropping.
             settle(work)
             overloaded()
             return
         }
         queue.append(work)
-        inputs.setQueued(queue.count + next.count)
         start()
+    }
+    /// The answer to an awaited effect: it runs next, ahead of everything queued, and counts toward the same bound.
+    private func answer(_ work: Work) {
+        guard !closing else { return }
+        if inputs.admit() { next.append(work) } else { overloaded() }
     }
     private func start() {
         guard !running else { return }
@@ -318,7 +325,7 @@ import ColophonHosts
         while !closing {
             let work: Work
             if !next.isEmpty { work = next.removeFirst() } else if !queue.isEmpty { work = queue.removeFirst() } else { break }
-            inputs.setQueued(queue.count + next.count)
+            inputs.consumed()
             await perform(work)
         }
         running = false
@@ -369,8 +376,10 @@ import ColophonHosts
         }
     }
     private func dropQueue() {
-        let dropped = queue
+        let dropped = next + queue
+        next = []
         queue = []
+        inputs.consumed(dropped.count)
         for work in dropped { settle(work) }
     }
     /// One core call. A refusal of the calling rule (`nowPlaying:busy`, `reentered`) is a defect of this adapter.
@@ -453,13 +462,13 @@ import ColophonHosts
             switch await run(effect) {
             case .interrupted: return
             case .done(let failure):
-                next.append(.call { try $0.commandResult(commandId: id, failure: failure, nowMs: $1) })
+                answer(.call { try $0.commandResult(commandId: id, failure: failure, nowMs: $1) })
             case .timedOut:
                 // A command the host never settled: the host is closed, so it cannot run it late; the core is told the
                 // command failed, then that the cell failed.
                 dropHost()
-                next.append(.call { try $0.commandResult(commandId: id, failure: "timeout", nowMs: $1) })
-                next.append(.call { try $0.cellFailed(reason: "commandTimeout", nowMs: $1) })
+                answer(.call { try $0.commandResult(commandId: id, failure: "timeout", nowMs: $1) })
+                answer(.call { try $0.cellFailed(reason: "commandTimeout", nowMs: $1) })
             }
         case .pausePlayer: emit(.pause(NowPlayingCoreJSON.pauseReason(json["reason"])))
         case .readPosition:
@@ -512,7 +521,7 @@ import ColophonHosts
     /// late answer is ignored), and the core falls back by itself at its deadline.
     private func read(_ read: UInt64, deadline: UInt64?) async {
         guard let provider = positionProvider else {
-            next.append(.call { try $0.positionFailed(read: read, nowMs: $1) }); return
+            answer(.call { try $0.positionFailed(read: read, nowMs: $1) }); return
         }
         let wait = max(0, Int64(clamping: deadline ?? 0) - clock.monoMs())
         let once = ResumeOnce<NowPlayingPlayback??>()
@@ -530,12 +539,12 @@ import ColophonHosts
         guard !closing else { return }
         switch reading {
         case .none: return
-        case .some(.none): next.append(.call { try $0.positionNothingLoaded(read: read, nowMs: $1) })
+        case .some(.none): answer(.call { try $0.positionNothingLoaded(read: read, nowMs: $1) })
         case .some(.some(let p)):
-            guard p.positionMs >= 0, p.ratePermille >= 0 else { next.append(.call { try $0.positionFailed(read: read, nowMs: $1) }); return }
+            guard p.positionMs >= 0, p.ratePermille >= 0 else { answer(.call { try $0.positionFailed(read: read, nowMs: $1) }); return }
             let value = NowPlayingCorePlayback(episode: p.episode, show: p.show, positionMs: UInt64(p.positionMs),
                                                         ratePermille: UInt64(p.ratePermille), playing: p.playing)
-            next.append(.call { try $0.positionRead(read: read, playback: value, nowMs: $1) })
+            answer(.call { try $0.positionRead(read: read, playback: value, nowMs: $1) })
         }
     }
 
@@ -632,20 +641,29 @@ private final class ResumeOnce<Value: Sendable>: Sendable {
     func resume(_ value: Value) { state.withLock { s in let c = s; s = nil; return c }?.resume(returning: value) }
 }
 
-/// The session's ingress: what the cell host, the stream and the timer report, from any thread, in order, each tagged
-/// with the host generation current when it was reported. It holds at most `limit` inputs together with the work the
-/// session has queued; one more is refused and makes the session close as overloaded. One wake at a time asks the main
-/// actor to take what is there.
+/// The session's admission and ingress. One counter under one lock covers everything admitted and not yet consumed:
+/// what the cell host, the stream and the timer report from any thread (waiting here), and the work the session has
+/// queued on the main actor (its queue and the answers to awaited effects). Admission increments it, consumption
+/// decrements it, and moving an input from here to the session's queue changes nothing; nothing is admitted beyond
+/// `limit`, and a refused input makes the session close as overloaded. Each report is tagged with the host
+/// generation current when it was reported. One wake at a time asks the main actor to take what waits here.
 final class Ingress: Sendable {
     private struct State {
         var items: [(UInt64, NowPlayingIngressInput)] = []
-        var queued = 0
+        /// Admitted and not yet consumed, wherever it waits.
+        var load = 0
+        var highWater = 0
         var generation: UInt64 = 0
         var refused = false
         var scheduled = false
         var closed = false
         var wake: (@Sendable () -> Void)?
-        var highWater = 0
+        mutating func admit(_ limit: Int) -> Bool {
+            guard load < limit else { refused = true; return false }
+            load += 1
+            highWater = max(highWater, load)
+            return true
+        }
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
     let limit: Int
@@ -654,33 +672,34 @@ final class Ingress: Sendable {
         get { state.withLock { $0.wake } }
         set { state.withLock { $0.wake = newValue } }
     }
-    /// What waits here now; the most that ever waited (tests).
-    var pending: Int { state.withLock { $0.items.count } }
+    /// Admitted and not yet consumed; the most that ever was (tests).
+    var load: Int { state.withLock { $0.load } }
     var highWater: Int { state.withLock { $0.highWater } }
     func setGeneration(_ g: UInt64) { state.withLock { $0.generation = g } }
-    func setQueued(_ n: Int) { state.withLock { $0.queued = n } }
     func close() { state.withLock { $0.closed = true; $0.items = []; $0.wake = nil } }
-    /// Leaves one input, tagged with `generation` (default: the current one). Refused when full: the session closes.
+    /// Admits one report from outside the main actor, tagged with `generation` (default: the current one), or refuses it
+    /// (full: the session closes as overloaded).
     func push(_ input: NowPlayingIngressInput, generation: UInt64? = nil) {
         let wake: (@Sendable () -> Void)? = state.withLock { s in
             if s.closed { return nil }
-            if s.items.count + s.queued >= limit {
-                s.refused = true
-            } else {
-                s.items.append((generation ?? s.generation, input))
-                s.highWater = max(s.highWater, s.items.count)
-            }
+            if s.admit(limit) { s.items.append((generation ?? s.generation, input)) }
             if s.scheduled { return nil }
             s.scheduled = true
             return s.wake
         }
         wake?()
     }
-    /// Everything waiting, and whether an input was refused since the last take.
-    func take(queued: Int) -> ([(UInt64, NowPlayingIngressInput)], Bool) {
+    /// Admits one piece of the session's own work (the main actor's), or refuses it.
+    func admit() -> Bool {
+        state.withLock { s in s.closed ? false : s.admit(limit) }
+    }
+    /// `n` admitted items were consumed (carried out, or dropped).
+    func consumed(_ n: Int = 1) { state.withLock { $0.load = max(0, $0.load - n) } }
+    /// Everything waiting here (still counted: it is admitted, not consumed), and whether an input was refused since.
+    func take() -> ([(UInt64, NowPlayingIngressInput)], Bool) {
         state.withLock { s in
             let items = s.items, refused = s.refused
-            s.items = []; s.refused = false; s.scheduled = false; s.queued = queued + items.count
+            s.items = []; s.refused = false; s.scheduled = false
             return (items, refused)
         }
     }

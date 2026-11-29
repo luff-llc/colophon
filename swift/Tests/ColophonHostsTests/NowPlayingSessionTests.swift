@@ -493,11 +493,10 @@ import ColophonSession
             func attach(_ cell: any StreamCell) async throws { try await inner.attach(cell) }
             func detach(_ cell: any StreamCell) async { await inner.detach(cell) }
             func sendSession(_ frame: String) async -> Bool { await gate.wait(); return await inner.sendSession(frame) }
-            /// Like a carrier with a queue of its own: the fence is checked when the frame would be handed on.
-            func sendSession(_ frame: String, fenced: @escaping @Sendable () -> Bool) async -> Bool {
+            /// Like a carrier with a queue of its own: the inner carrier hands the frame on inside the fence.
+            func sendSession(_ frame: String, fence: SendFence) async -> Bool {
                 await gate.wait()
-                if fenced() { return false }
-                return await inner.sendSession(frame)
+                return await inner.sendSession(frame, fence: fence)
             }
             func onPass(_ listener: @escaping @Sendable () -> Void) async -> ListenerToken? { await inner.onPass(listener) }
         }
@@ -717,6 +716,29 @@ import ColophonSession
         #expect(a.session.ingressHighWaterForTests <= NowPlayingSession.maximumQueued, "the ingress never held more than its limit")
         await eventually { a.events.contains { if case .overloaded = $0 { true } else { false } } }
         #expect(a.pauses == [.ended] && a.session.state.availability == .unavailable(.closed))
+    }
+
+    /// Many producers push at once while the session's loop is blocked on a command: what is admitted and not yet
+    /// consumed (the ingress, the queue and the answers together) never exceeds the limit.
+    @Test func concurrentProducersAgainstABlockedConsumerNeverExceedTheLimit() async throws {
+        let w = try await world()
+        let gate = SendGate()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad", gate: gate)
+        try await play(a, from: 0)
+        gate.close()
+        try a.session.update(episode: "ep-1", show: "show-1", positionMs: 1_000, playing: true)
+        await eventually { gate.held > 0 }
+        let session = a.session
+        await withTaskGroup(of: Void.self) { group in
+            for p in 0..<8 {
+                group.addTask { for i in 0..<400 { session.streamChanged(live: (i + p) % 2 == 0) } }
+            }
+        }
+        await settle()
+        #expect(a.session.ingressHighWaterForTests <= NowPlayingSession.maximumQueued, "admitted minus consumed stayed within the limit")
+        #expect(a.events.contains { if case .overloaded = $0 { true } else { false } })
+        gate.open()
+        await close(a)
     }
 
     @Test func theEffectsAfterCloseCellAreCarriedOut() async throws {

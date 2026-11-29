@@ -27,6 +27,10 @@ import ColophonSession
             if hangs.withLock({ $0.send }) { await forever(); return false }
             return await inner.sendSession(frame)
         }
+        func sendSession(_ frame: String, fence: SendFence) async -> Bool {
+            if hangs.withLock({ $0.send }) { await forever(); return false }
+            return await inner.sendSession(frame, fence: fence)
+        }
         func onPass(_ listener: @escaping @Sendable () -> Void) async -> ListenerToken? { nil }
     }
 
@@ -88,5 +92,49 @@ import ColophonSession
         } catch let e as CellHostError {
             #expect(e.code == .timeout)
         }
+    }
+
+    /// A carrier that pauses between the fence check and the handoff, and records a handoff that happened after
+    /// `abort()` returned.
+    final class Racing: CellCarrier {
+        let abortReturned = OSAllocatedUnfairLock(initialState: false)
+        let lateHandoffs = OSAllocatedUnfairLock(initialState: 0)
+        let handoffs = OSAllocatedUnfairLock(initialState: 0)
+        func attach(_ cell: any StreamCell) async throws { cell.linkUp() }
+        func detach(_ cell: any StreamCell) async {}
+        func sendSession(_ frame: String) async -> Bool { true }
+        func onPass(_ listener: @escaping @Sendable () -> Void) async -> ListenerToken? { nil }
+        func sendSession(_ frame: String, fence: SendFence) async -> Bool {
+            fence.ifOpen {
+                usleep(200)
+                if abortReturned.withLock({ $0 }) { lateHandoffs.withLock { $0 += 1 } }
+                handoffs.withLock { $0 += 1 }
+                return true
+            } ?? false
+        }
+    }
+
+    /// `abort()` racing sends, many times: after it returns, no frame is ever handed to the transport.
+    @Test func noFrameIsHandedOnAfterAbortReturns() async throws {
+        let (first, _) = try await NowPlayingSessionTests.Pair.get()
+        let account = try first.account()
+        var handed = 0
+        for round in 0..<30 {
+            let racing = Racing()
+            var o = CellHostOptions(source: account, carrier: racing, namespace: listening, cell: nowPlaying, store: MemoryClaimStore())
+            o.carrierTimeoutMs = 10_000
+            let host = try await SessionCellHost.open(o)
+            for i in 0..<8 { _ = host.submit("presence", json: json(["command": "presence", "payload": b64("{\"n\":\(i)}")])) }
+            let delay = UInt32((round * 137) % 1_600)
+            await Task.detached {
+                usleep(delay)
+                host.abort()
+                racing.abortReturned.withLock { $0 = true }
+            }.value
+            try? await Task.sleep(for: .milliseconds(5))
+            #expect(racing.lateHandoffs.withLock { $0 } == 0, "round \(round): a frame was handed on after abort() returned")
+            handed += racing.handoffs.withLock { $0 }
+        }
+        #expect(handed > 0, "the races sent something before their aborts")
     }
 }
