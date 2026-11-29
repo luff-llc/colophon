@@ -308,17 +308,41 @@ implementation yet. The JavaScript kit is §10.
 
 ## 10. JavaScript
 
-The JavaScript kit is `@colophon/core/listening` (`js/src/listening`). It behaves as the Swift kit does, replays the
-same vector file, and has the same shape as far as the language allows: `NowPlayingSession` over the 0.6
-`CellSession` and `HomeStreamHost` of [hosts-06.md](hosts-06.md), one ordered input queue, commands admitted to the
-cell host in the order the app's calls make them, and local playback never blocked.
+The JavaScript kit is `@colophon/core/listening` (`js/src/listening`). Its `NowPlayingSession` is an adapter over the
+core's now-playing machine, `NowPlayingCore` in the wasm module ([now-playing-core.md](now-playing-core.md)): every
+rule of this document (when to publish, what a holder does with an ask, the pass and leave sequences, how a request
+ends, the restart rules, translation, presence and offset measurement) is the machine's, the same code every platform
+runs. The adapter decides nothing. It owns what a page must: the `SessionCellHost` and `HomeStreamHost` of
+[hosts-06.md](hosts-06.md), one timer, the position provider, per-caller cancellation, and the page life cycle.
+
+**The adapter loop.** Every call into the machine runs on one serial queue, one at a time and never inside another.
+
+- *Inputs.* The cell host, opened with `reportSteps`, reports each endpoint step's view (`step`), then that step's events (`session`, with the
+  event's JSON exactly as the core gave it); the adapter delivers them as `cell_view` and `cell_event`, in that order.
+  The open's own join is reported as `joined` (with the view, the stored claim the endpoint was made from and its
+  state) and delivered as `opened`; nothing earlier is delivered. The host's failures go in as `cell_failed`, the
+  stream's status as `stream`, and the app's calls, the provider's answers, the timer, `checkNow` and `resumed` as the
+  inputs of the same names.
+- *Effects, in order.* `Cell`: the command JSON goes to the cell host after every earlier one, and how it ended goes
+  back as `command_result`, whatever it was. `PausePlayer`: the `pause` event, delivered synchronously before the next
+  effect. `ReadPosition`: the provider is called; its reading, `undefined`, or a failure goes back whenever it comes
+  (the machine stops waiting at its deadline on its own). `Resolved`: the caller with that request ID is answered.
+  `PassFailed`, `OtherState`, `AvailabilityChanged`: events. `StateChanged`: `state` is read from `state_json()` and
+  subscribers are told. `CloseCell`: the cell host is closed (after its last write, when the app called `leave()`, so
+  the release's `bye` goes out) and the timer is cancelled.
+- *Timer.* One, armed after every step for its `next_deadline`. Any frame the cell host sends or receives while that
+  deadline has passed also runs `tick` (a hidden page's timers are throttled, its socket is not).
+- An app call made from inside an event listener (`update` from a `pause` handler, say) runs after the step being
+  carried out.
 
 ### 10.1 Setting it up
 
 ```js
 import { accountOf, HomeStreamHost, privateClaimStore, transportOf } from '@colophon/core/hosts';
 import { IndexedDBPrivateStore } from '@colophon/core/session';
-import { attachNowPlayingLifecycle, NowPlayingAnchor, NowPlayingSession } from '@colophon/core/listening';
+import { attachNowPlayingLifecycle, NowPlayingSession } from '@colophon/core/listening';
+
+await init(); // the wasm module (`@colophon/core/session`), once per page
 
 const stream = new HomeStreamHost({ account: accountOf(session), home: home.id, transport: transportOf(session, home.id) });
 stream.start();
@@ -327,7 +351,7 @@ const player = await NowPlayingSession.open({
   stream,
   // The same database and record name in every tab of the app.
   store: privateClaimStore(new IndexedDBPrivateStore('my-player-claims'), NowPlayingSession.storeName),
-  options: { label: 'Firefox on the laptop', restoredAnchor: saved && NowPlayingAnchor.decode(saved) },
+  options: { label: 'Firefox on the laptop', restoredAnchor: saved }, // bytes from keptAnchor(), or undefined
 });
 player.on(event => { /* §10.4 */ });
 player.subscribe(state => { /* render */ });
@@ -338,26 +362,28 @@ attachNowPlayingLifecycle(player, stream);
   `update` is one `readwrite` transaction: a compare-and-set against every connection of the origin, in this tab or
   another. `MemoryClaimStore` is for tests; a claim that does not survive a reload lets a reloaded page act as holder
   of a claim it no longer knows.
-- **`open` never rejects.** If the cell cannot be joined, `state.availability` says why and local playback goes on;
-  `retry()` tries again. A member without a `records` entry for `listening.podcasts` is `notEntitled`.
+- **`open` rejects only for a label or kept anchor the core refuses** (`NowPlayingCodingError`). If the cell cannot be
+  joined, `state.availability` says why and local playback goes on; `retry()` tries again when the machine allows it.
+  A member without a `records` entry for `listening.podcasts` is `notEntitled`.
 - **Events are kept until there is a listener.** Events that happen before the first `on` listener is added (a
   reloaded holder that yields at once, say) are delivered to it, in order, when it is added.
-- **Keep the last anchor.** Save `state.localAnchor.encode()` (the canonical bytes) when it changes, in the page's
-  own storage, and pass it back as `restoredAnchor`, paused unless audio is in fact playing.
+- **Keep the last anchor.** Save `player.keptAnchor()` (the canonical bytes the machine made) when `state` changes, in
+  the page's own storage, and pass it back as `restoredAnchor`.
 
 ### 10.2 Positions, times and the anchor in JavaScript
 
 Every value §S12 defines lies within 0 … 2^53 − 1, so positions, rates and clock readings are `number`, always safe
-integers: `NowPlayingAnchor` fields, `NowPlayingStart.positionMs`, every field of `NowPlayingProjection`, and
-`update`'s arguments. A value that is not a safe integer in range is refused (`outOfRange`), as is a string holding a
-lone surrogate (`badText`: it has no UTF-8 form). The translation inputs are signed 64-bit values, so
-`anchor.projected(nowMs, {offsetMs, errorMs, sampleAgeMs}, maximumProjectionMs)` takes each as a `number` or a
-`bigint`, clamps as §S12 says, and computes in `BigInt`: `ratePermille × elapsed` can exceed 2^53. The vector file's
-inputs beyond ±(2^53 − 1) are decimal strings; the replay passes them as `BigInt(text)`.
+integers: an anchor's fields, `NowPlayingStart.positionMs`, every field of a projection, and `update`'s arguments. The
+machine's own values are `u64` and cross the wasm boundary as `bigint`; the adapter converts them, and refuses a
+number that is not a non-negative safe integer as `outOfRange`, before the machine sees it.
 
-- `new NowPlayingAnchor(fields)`, `anchor.encode()` (canonical bytes), `anchor.text`, `NowPlayingAnchor.decode(bytes)`
-  (strict; throws `NowPlayingCodingError` whose `code` is the first failing check of §2), `tryDecode`, `equals`,
-  `projected`, `restamped`, `paused`; `NowPlayingPresence` likewise; `defaultMaximumProjectionMs(holderTimeoutMs)`.
+- An anchor (`state.lastAnchor`, `state.localAnchor`, `start.anchor`) is plain data: `{at, episode, playing,
+  positionMs, ratePermille, show}`. Applications never build one: the machine makes them from `update` and from the
+  player's readings.
+- For display: `decodeNowPlayingAnchor(bytes)` and `decodeNowPlayingPresence(bytes)` (strict; throw
+  `NowPlayingCodingError` whose `code` is the first failing check of §2) and `nowPlayingProjection(bytes, nowMs,
+  {offsetMs, errorMs, sampleAgeMs}, maximumProjectionMs)`, whose inputs are signed 64-bit (`number` or `bigint`), all
+  the core's; `sameAnchor(a, b)`; `defaultMaximumProjectionMs(holderTimeoutMs)`.
 - The clock is `performance.now()`, floored: monotonic for the life of the page, starting near zero at each load.
 
 ### 10.3 The API
@@ -366,14 +392,15 @@ inputs beyond ±(2^53 − 1) are decimal strings; the replay passes them as `Big
 | --- | --- |
 | `NowPlayingSession.open({account, stream, store, options, clock?})` | Joins the cell. `openWith({member, options, make, …})` takes any carrier, store and clock (tests, custom carriers). |
 | `state`, `subscribe(listener)` | A frozen `NowPlayingState`: `availability` (`{kind: 'available'}` or `{kind: 'unavailable', reason}`), `holder` (`id`, `label`, `isThisDevice`), `isHolder`, `gated`, `holderLapsed`, `lastAnchor`, `localAnchor`, `requesting`, `lastStop`, `writesPassiveProgress`. |
-| `update({episode, show, positionMs, ratePermille?, playing})` | As in Swift (§4): stamped with this page's clock; the holder publishes at once and re-publishes every `republishMs` while playing. Throws `NowPlayingCodingError` for a value outside the format. |
+| `update({episode, show, positionMs, ratePermille?, playing})` | As in Swift (§4): stamped with this page's clock; the holder publishes at once and re-publishes every `republishMs` while playing. Throws `NowPlayingCodingError` for a value the core refuses (called from inside an event listener it runs after the current step, and a refused value changes nothing). |
+| `keptAnchor()` | This device's anchor as canonical bytes, to keep and pass back as `restoredAnchor`. |
 | `requestPlayback({signal?})` | Resolves to `{kind: 'play', start?}`, `{kind: 'playLocally', reason, start?}`, `{kind: 'declined', by}` or `{kind: 'cancelled'}`, as §4.1 describes. Aborting `signal` answers `cancelled` for that caller alone; an already aborted signal answers at once without touching the cell. After `requestTimeoutMs` every waiting caller gets `playLocally` with reason `noAnswer`. |
 | `cancelRequest()` | Every waiting caller gets `cancelled`; the ask cannot be withdrawn (§4.1). |
-| `positionProvider` | A function returning `{episode, show, positionMs, ratePermille?, playing}`, or a promise of one, or `undefined` when nothing is loaded; called after the pause, bounded by `positionTimeoutMs`. A provider that throws or rejects counts as an invalid reading. |
+| `positionProvider` | A function returning `{episode, show, positionMs, ratePermille?, playing}`, or a promise of one, or `undefined` when nothing is loaded; called after the pause, when the machine asks. The machine waits at most `positionTimeoutMs`. A provider that throws or rejects, or a reading outside the format, counts as an invalid reading. |
 | `on(listener)` | Events: `{type: 'pause', reason}`, `{type: 'passFailed', to, reason}`, `{type: 'otherState', anchor?, from}`, `{type: 'availabilityChanged', availability}`. Returns the function that removes the listener. |
 | `handoffPolicy` | `'automatic'` (default) or `'never'`, changeable at any time. There is no asking policy in 0.6 (§4.2). |
-| `leave()`, `close()`, `retry()` | As in Swift. `close()` also clears every timer the session set. |
-| `checkNow()`, `resumed()` | Run the due housekeeping now; `resumed()` also drops and re-measures the clock offsets (§10.5). |
+| `leave()`, `close()`, `retry()` | As in Swift. `leave()` resolves when the machine has closed the cell; `close()` stops at once; both clear the timer. |
+| `checkNow()`, `resumed()` | The machine's `tick` and `resumed`: what is due runs now; after `resumed` the offsets are measured again before a start is projected (§10.5). |
 | `attachNowPlayingLifecycle(session, stream, options?)` | Wires the page's life cycle events (§10.5); returns the function that removes the listeners. |
 
 Options are those of §4 as plain fields: `label`, `handoffPolicy`, `restoredAnchor`, `maximumProjectionMs`,
@@ -414,24 +441,25 @@ after several minutes hidden it may align chained timers to once a minute); page
 generally exempt, a muted or paused one is not. What that does:
 
 - *The republish cadence.* §S12 asks a playing holder to publish at least every 60 s, counted including the delay of
-  its timers. A playing page is normally exempt. In case it is not, the kit does not rely on its timer alone: it also
-  runs any overdue housekeeping (republish, presence, offset measurement) whenever the cell host sends or receives a
-  frame, and the socket's messages are delivered to a hidden page without that throttling. Other members' presence
+  its timers. A playing page is normally exempt. In case it is not, the adapter does not rely on its timer alone: when
+  the machine's deadline has passed, any frame the cell host sends or receives also runs the machine's `tick`, which
+  runs only what is overdue (republish, presence, offset measurement); the socket's messages are delivered to a hidden
+  page without that throttling. Other members' presence
   arrives at least every third of `presenceTimeoutMs` (5 s by default), so a playing holder that hears anyone
   republishes on time. `checkNow()` (called by the life cycle hook when the page becomes visible) runs it at once.
 - *The host's own timers.* The cell host's beat, the core's tick and the per-beat fence check use the same timers. A
   throttled holder may beat late, so other members may see it lapse and take: it then yields and is told to pause, as
   for any lapse. A hidden page that is not playing has nothing to lose by this. The fence check runs less often, so a
   second tab is noticed later (below). §S11 G5 asks a host to deliver a timer within 250 ms; a hidden page cannot
-  promise that, and the kit invents no frames to hide it.
+  promise that, and neither the adapter nor the machine invents frames to hide it.
 
 **Frozen, cached or discarded pages.** A page may be frozen (Page Lifecycle `freeze`), kept in the back/forward cache,
 or discarded. Nothing runs while it is frozen, and its socket may be closed. On `resume`, or `pageshow` with
 `persisted`, the hook calls `stream.retryNow()`, so the stream reconnects at once; the stream host takes its cells'
 links down and up; a holder that was out of contact is gated and then retakes or yields (§S6); if another device took
-over meanwhile, the page yields and gets `pause` (`displaced`). The hook also calls `resumed()`: `performance.now()`
-may have stopped while the page or the device slept, so the offsets measured before are dropped and measured again,
-and until they are a start is not projected (§S12: no projection without a measured offset). A discarded page loads
+over meanwhile, the page yields and gets `pause` (`displaced`). The hook also calls `resumed()`, the machine's input of
+that name: `performance.now()` may have stopped while the page or the device slept, so the machine measures its
+offsets again, and until it has a start is not projected (§S12: no projection without a measured offset). A discarded page loads
 again from scratch: it opens with its saved `restoredAnchor`, and the restart rules apply.
 
 **Two tabs of the same app.** Every tab opens the same IndexedDB claim store. Each instance takes the next fence
@@ -443,7 +471,7 @@ automatically on `superseded`, or two tabs take the cell from each other in turn
 check (within one beat, or later in a throttled hidden tab) both may act; the fence, not the tabs, decides. A
 `BroadcastChannel` between the tabs can make the hand-over look instant (tell the other tab to pause its media
 element and show which tab plays), but it is an optimisation for the interface only: correctness comes from the
-fenced store, and the kit does not depend on a channel.
+fenced store, and neither the adapter nor the machine depends on a channel.
 
 **Page life cycle hooks.** `attachNowPlayingLifecycle(session, stream)` listens for:
 
@@ -460,36 +488,45 @@ A page that wants to give the role up deliberately (a "Stop playing here" action
 ### 10.6 What was run and what was not
 
 The JavaScript tests sit beside the hosts' in `js/test06` and in the browser page of `js/test05/browser`, and
-`scripts/test-js.sh` runs them all.
+`scripts/test-js.sh` runs them all. The rules themselves are tested once, in the core's suite
+([now-playing-core.md](now-playing-core.md) §10); these test the shipped module and the adapter.
 
-- `now-playing-anchor.test.ts` replays every case of `conformance/0.6-sessions/now-playing-anchor.json` (8
-  encodings, 2 presence encodings, 80 decode verdicts of which 9 are valid and 15 have two faults at once, 36
-  translations, signed 64-bit extremes included), plus re-stamping, pausing, and values refused when made. It needs no wasm module. Run: all pass.
-- `now-playing-kit.test.ts`: the session against a scripted core and a manual clock, without the wasm module: the
-  order pause, read, publish, pass; provider timeout, empty, invalid and throwing readings; a seek during the pass not
-  published; never; ask and take with a re-stamped anchor; take of a free cell; lapse and take, projected and capped;
-  two callers, an aborted signal and an already aborted one; a request during a pass waiting for it (then asking the
-  new holder, or playing as holder after a refused pass, or answered when the session closes); the default and configured deadline; a pass after
-  cancellation; a pass after `playLocally`; one pause per displacement; a refused pass; close and leave; the
-  republish and presence cadence and the 59 s bound; pings; timers held back (a hidden tab) and the overdue
-  republish on the next frame; re-measuring after a freeze; the stream down; a failed and a superseded cell; a
-  reloaded holder, displaced or retaking; not entitled, read-only and a cell that cannot be joined; the life cycle
-  hooks. It also checks that the bytes the kit publishes for §S12's example are the vector file's encoding. Run: all
-  pass.
-- `now-playing-session.test.ts`: the Swift kit's `NowPlayingSessionTests`, case for case, over real endpoints of two
-  members (the core in wasm), an in-memory carrier and a manual clock. Not yet run.
+- `now-playing-anchor.test.ts` replays every case of `conformance/0.6-sessions/now-playing-anchor.json` through the
+  shipped wasm module: the machine's own bytes for each of the 8 anchor encodings (its `update`, stamped at the
+  anchor's `at`) and for the presence it sends, the 2 presence encodings read back, 80 decode verdicts of which 9 are
+  valid and 15 have two faults at once, and 36 translations, signed 64-bit extremes included. Run: all pass.
+- `now-playing-kit.test.ts`: the adapter against a fake machine and a fake cell host: nothing before the open's join
+  is delivered, then `opened`, then each step's view before its events, with the events' JSON unchanged; a join
+  reported before the open returns is delivered once the host is in hand; open failures; effects in order (the
+  pause before the next command is submitted, every command's result reported with its own ID and the host's code);
+  an app call from a listener running after the step; every kind of provider answer; request IDs, per-caller
+  cancellation and an already aborted signal; the timer from `next_deadline` and the overdue tick on a frame;
+  `update` refusals; `StateChanged`; `CloseCell` (host closed, timer cleared, nothing more delivered); events kept
+  for the first listener; `retry` only when the machine allows it, and an old host's reports ignored; the life cycle
+  hooks. Run: all pass.
+- `now-playing-session.test.ts`: the adapter and the real machine over real endpoints of two members (the core in
+  wasm), an in-memory carrier and a manual clock: ask and automatic pass from the exact stopped position with one
+  pause before the pass left; never; lapse and take, projected and capped; a restarted holder gated then retaking
+  with its kept bytes, and one taken over yielding once; both pressing Play; a seek racing the ask at nine
+  interleavings; the player read after the pause (exact, 2x, slow, empty); leave; a request during a pass; one pause
+  per loss across three handoffs; close; with a bare cell as a holder that never answers: closing while requesting,
+  per-caller cancellation, the default and configured deadline, a failing cell, a pass after cancellation and after
+  `playLocally`; read-only and not-entitled members; the stream down; a failed and a superseded cell; a cell that
+  cannot be joined. Run: all pass.
 - `now-playing-journey.test.ts`: two members over a real home (`relay/server.js` on Bun with the home module), real
-  WebSockets and the system clock; B's request, A's pause, B's start at A's exact stopped position, A following B,
-  and A's anchor arriving at B as its canonical bytes. Not yet run.
+  WebSockets and the system clock. Run: passes. Over five runs on one Mac: B's request to A's pause event 4.6–7.4 ms,
+  to B's start 16.1–17.9 ms; position error against A's stopped position 0 ms every time, so B starts 11–16 ms behind
+  where A would have been at 1.25x; while following, B's projection of A was 0–1 ms from A's own, within the 8 ms
+  bound it reported. A's anchor reached B's core as the bytes the machine made.
 - The browser page (`js/test05/browser/now-playing.ts`, in headless Chrome through `js/test05/run-browser.ts`): two
-  real tabs of one app on the same account and IndexedDB claim store (the tab opened second owns the cell, the first
-  pauses once and can still play locally); then the session with its claim in IndexedDB, a handoff at the exact position, a second instance of the app on the same
-  database superseding the first (which pauses once and can still play locally), and the `pagehide` hook. The second
-  instance opens its own IndexedDB connection in the same page: the same origin's database and the same transactions
-  as a second tab. Not yet run.
+  real tabs of one app on the same account and IndexedDB claim store (the tab opened second owns the cell; the first
+  pauses once and can still play locally); then the session with its claim in IndexedDB, a handoff at the exact
+  position, a second instance on the same database superseding the first, and the `pagehide` hook. Run: all pass
+  (with the rest of the page's 11 cases). When the second tab opened, the first was hidden; it was superseded and
+  paused within about 3 s.
 
-Cross-language agreement rests on the shared vector file (both kits replay it) and on the canonical bytes: the
-anchors the JavaScript kit publishes are checked against the file's encodings. No journey yet mixes a Swift and a
+Every platform runs the same machine, so cross-language agreement no longer rests on two implementations agreeing;
+the replay shows that the module JavaScript ships gives the shared file's answers. No journey yet mixes a Swift and a
 JavaScript member.
 
 Not verified: any browser other than headless Chrome; a hidden, frozen, cached or discarded page (throttling and
