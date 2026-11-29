@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn surrogate_pairs_decode_and_lone_ones_do_not() {
-        assert_eq!(parse(br#""🎧""#), Ok(Value::String("\u{1f3a7}".into())));
+        assert_eq!(parse(br#""\ud83c\udfa7""#), Ok(Value::String("\u{1f3a7}".into())));
         assert_eq!(parse(br#""\ud800""#), Err(Failure::Syntax));
         assert_eq!(parse(br#""\udc00""#), Err(Failure::Syntax));
     }

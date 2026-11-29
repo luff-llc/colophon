@@ -77,11 +77,6 @@ impl Rig {
         e.extend(self.m.cell_event(ev, self.now));
         e
     }
-    fn set(&mut self, f: impl FnOnce(&mut CellView)) {
-        f(&mut self.view);
-        let e = self.m.cell_view(self.view.clone(), self.now);
-        self.keep(e);
-    }
     /// Advance the clock, ticking at every deadline on the way.
     fn advance(&mut self, ms: u64) -> Vec<Effect> {
         let until = self.now + ms;
