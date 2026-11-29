@@ -58,8 +58,9 @@ import ColophonHosts
     @ObservationIgnored private let make: @Sendable () async throws -> CellHostOptions
     /// The bytes the endpoint joins with (`local_anchor()`), read by the cell host from its own queue.
     @ObservationIgnored private let joinState: OSAllocatedUnfairLock<Data?>
-    @ObservationIgnored private let inputs: AsyncStream<Input>.Continuation
-    @ObservationIgnored private var loop: Task<Void, Never>?
+    /// Where the cell host, the stream and the timer leave their inputs, from any thread: bounded, tagged with the host
+    /// generation they belong to.
+    @ObservationIgnored private let inputs: Ingress
     @ObservationIgnored private var host: SessionCellHost?
     @ObservationIgnored private var streamToken: ListenerToken?
     @ObservationIgnored private var timer: HostTimer?
@@ -95,10 +96,10 @@ import ColophonHosts
         }
         let inputs = s.inputs
         s.streamToken = stream.on { event in
-            if case .status(let status) = event { inputs.yield(.stream(status.kind == .live)) }
+            if case .status(let status) = event { inputs.push(.stream(status.kind == .live)) }
         }
         // A status that changed between reading `live` and listening is read again.
-        inputs.yield(.stream(await stream.live))
+        inputs.push(.stream(await stream.live))
         await s.join()
         return s
     }
@@ -111,12 +112,14 @@ import ColophonHosts
         return s
     }
     /// For tests: the stream's state changed.
-    func streamChanged(live: Bool) { inputs.yield(.stream(live)) }
+    nonisolated func streamChanged(live: Bool) { inputs.push(.stream(live)) }
     /// For tests: the cell host; the deadline the timer is armed for and the core's own; whether the loop is idle.
     var hostForTests: SessionCellHost? { host }
     var armedDeadlineForTests: UInt64? { armed }
     var coreDeadlineForTests: UInt64? { (try? core?.nextDeadline()) ?? nil }
     var idleForTests: Bool { idle }
+    var staleDroppedForTests: Int { staleDropped }
+    var ingressHighWaterForTests: Int { inputs.highWater }
 
     private init(member: String, clock: any HostClock, streamLive: Bool, options: NowPlayingOptions,
                  make: @escaping @Sendable () async throws -> CellHostOptions) {
@@ -141,17 +144,24 @@ import ColophonHosts
         core = made
         coreError = failure
         joinState = OSAllocatedUnfairLock(initialState: (try? made?.localAnchor()) ?? nil)
-        let (stream, continuation) = AsyncStream<Input>.makeStream()
-        inputs = continuation
-        loop = Task { @MainActor [weak self] in
-            for await input in stream {
-                guard let self else { return }
-                self.enqueue(.input(input))
-            }
-        }
+        inputs = Ingress(limit: Self.maximumQueued)
         render()
+        let inputs = inputs
+        inputs.wake = { [weak self] in Task { @MainActor [weak self] in self?.pullIngress() } }
     }
-    deinit { inputs.finish() }
+    deinit { inputs.close() }
+
+    /// Moves what producers left into the work queue, in order. An input of a host that has since been dropped (an
+    /// older generation) is discarded; an ingress that refused an input (it was full) is overload.
+    private func pullIngress() {
+        let (items, refused) = inputs.take(queued: queue.count + next.count)
+        for (generation, input) in items {
+            if case .host = input, generation != hostGeneration { staleDropped += 1; continue }
+            enqueue(.input(input, generation))
+        }
+        if refused { overloaded() }
+        inputs.setQueued(queue.count + next.count)
+    }
 
     private static func randomSeed() -> Data {
         var bytes = Data(count: 16)
@@ -232,14 +242,9 @@ import ColophonHosts
 
     // MARK: The loop: one piece of work at a time, each step's effects finished in order
 
-    private enum Input: Sendable {
-        /// From the cell host, in its order: a step's view, then that step's events; its failure.
-        case host(CellHostEvent)
-        case stream(Bool)
-        case tick(UInt64)
-    }
+    private typealias Input = NowPlayingIngressInput
     private enum Work {
-        case input(Input)
+        case input(Input, UInt64)
         /// An application call into the core, made when its turn comes.
         case call((ColophonKit.NowPlayingCore, UInt64) throws -> NowPlayingStep)
         /// A step the core already returned (an idle `update`), carried out in its turn.
@@ -259,6 +264,9 @@ import ColophonHosts
     @ObservationIgnored private var interrupt: (() -> Void)?
     @ObservationIgnored private var overflowed = false
     @ObservationIgnored private var armed: UInt64?
+    /// The generation of the current cell host; inputs tagged with another are discarded.
+    @ObservationIgnored private var hostGeneration: UInt64 = 0
+    @ObservationIgnored private var staleDropped = 0
     /// How long a cell command is awaited before the host is closed and the core told `commandTimeout`.
     @ObservationIgnored private var commandTimeoutMs: Int64 = 30_000
     /// The loop is carrying out work (and may be awaiting a command or a reading).
@@ -282,13 +290,14 @@ import ColophonHosts
             settle(work)
             return
         }
-        if queue.count >= Self.maximumQueued {
+        if queue.count + inputs.pending >= Self.maximumQueued {
             // Inputs pile up behind an effect that does not finish: fail closed, saying so, instead of growing or dropping.
             settle(work)
             overloaded()
             return
         }
         queue.append(work)
+        inputs.setQueued(queue.count + next.count)
         start()
     }
     private func start() {
@@ -309,6 +318,7 @@ import ColophonHosts
         while !closing {
             let work: Work
             if !next.isEmpty { work = next.removeFirst() } else if !queue.isEmpty { work = queue.removeFirst() } else { break }
+            inputs.setQueued(queue.count + next.count)
             await perform(work)
         }
         running = false
@@ -316,7 +326,10 @@ import ColophonHosts
     private func perform(_ work: Work) async {
         guard let core else { settle(work); return }
         switch work {
-        case .input(let input): await carry(step(for: input, core))
+        case .input(let input, let generation):
+            // A host input queued before its host was dropped (a command timed out, a retry) never reaches the core.
+            if case .host = input, generation != hostGeneration { staleDropped += 1; return }
+            await carry(step(for: input, core))
         case .call(let f): await carry(guarded { try f(core, now) })
         case .carry(let step): await carry(step)
         case .request(let caller):
@@ -398,7 +411,10 @@ import ColophonHosts
             let joinState = joinState
             o.state = { joinState.withLock { $0 } }
             let inputs = inputs
-            let opened = try await SessionCellHost.open(o) { inputs.yield(.host($0)) }
+            hostGeneration &+= 1
+            let generation = hostGeneration
+            inputs.setGeneration(generation)
+            let opened = try await SessionCellHost.open(o) { inputs.push(.host($0), generation: generation) }
             if closing { opened.close(); return }
             host = opened
             let view = opened.snapshot
@@ -556,7 +572,7 @@ import ColophonHosts
         timerToken &+= 1
         guard let due, !cellClosed else { return }
         let token = timerToken, inputs = inputs
-        timer = clock.schedule(after: max(0, Int64(clamping: due) - clock.monoMs())) { inputs.yield(.tick(token)) }
+        timer = clock.schedule(after: max(0, Int64(clamping: due) - clock.monoMs())) { inputs.push(.tick(token)) }
     }
     /// A `CloseCell` effect: the cell host ends, the timer stops, queued work is dropped (its callers answered).
     private func closeCell() {
@@ -578,7 +594,7 @@ import ColophonHosts
         closeCell()
         for (caller, _) in callers { resolveCaller(caller, .playLocally(.closed, nil)) }
         streamToken?.cancel(); streamToken = nil
-        inputs.finish()
+        inputs.close()
     }
     /// An effect of `close`, carried out at once. A command or reading after the close is not started.
     private func performNow(_ effect: NowPlayingEffect) {
@@ -599,8 +615,12 @@ import ColophonHosts
         leaving = []
         for c in all { c.resume() }
     }
+    /// The cell host ends at once: it is aborted, so no frame it has not yet handed to its carrier is sent, and its
+    /// generation ends, so nothing it reported meanwhile reaches the core.
     private func dropHost() {
-        host?.close()
+        hostGeneration &+= 1
+        inputs.setGeneration(hostGeneration)
+        host?.abort()
         host = nil
     }
 }
@@ -610,4 +630,66 @@ private final class ResumeOnce<Value: Sendable>: Sendable {
     private let state = OSAllocatedUnfairLock<CheckedContinuation<Value, Never>?>(initialState: nil)
     func set(_ c: CheckedContinuation<Value, Never>) { state.withLock { $0 = c } }
     func resume(_ value: Value) { state.withLock { s in let c = s; s = nil; return c }?.resume(returning: value) }
+}
+
+/// The session's ingress: what the cell host, the stream and the timer report, from any thread, in order, each tagged
+/// with the host generation current when it was reported. It holds at most `limit` inputs together with the work the
+/// session has queued; one more is refused and makes the session close as overloaded. One wake at a time asks the main
+/// actor to take what is there.
+final class Ingress: Sendable {
+    private struct State {
+        var items: [(UInt64, NowPlayingIngressInput)] = []
+        var queued = 0
+        var generation: UInt64 = 0
+        var refused = false
+        var scheduled = false
+        var closed = false
+        var wake: (@Sendable () -> Void)?
+        var highWater = 0
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    let limit: Int
+    init(limit: Int) { self.limit = limit }
+    var wake: (@Sendable () -> Void)? {
+        get { state.withLock { $0.wake } }
+        set { state.withLock { $0.wake = newValue } }
+    }
+    /// What waits here now; the most that ever waited (tests).
+    var pending: Int { state.withLock { $0.items.count } }
+    var highWater: Int { state.withLock { $0.highWater } }
+    func setGeneration(_ g: UInt64) { state.withLock { $0.generation = g } }
+    func setQueued(_ n: Int) { state.withLock { $0.queued = n } }
+    func close() { state.withLock { $0.closed = true; $0.items = []; $0.wake = nil } }
+    /// Leaves one input, tagged with `generation` (default: the current one). Refused when full: the session closes.
+    func push(_ input: NowPlayingIngressInput, generation: UInt64? = nil) {
+        let wake: (@Sendable () -> Void)? = state.withLock { s in
+            if s.closed { return nil }
+            if s.items.count + s.queued >= limit {
+                s.refused = true
+            } else {
+                s.items.append((generation ?? s.generation, input))
+                s.highWater = max(s.highWater, s.items.count)
+            }
+            if s.scheduled { return nil }
+            s.scheduled = true
+            return s.wake
+        }
+        wake?()
+    }
+    /// Everything waiting, and whether an input was refused since the last take.
+    func take(queued: Int) -> ([(UInt64, NowPlayingIngressInput)], Bool) {
+        state.withLock { s in
+            let items = s.items, refused = s.refused
+            s.items = []; s.refused = false; s.scheduled = false; s.queued = queued + items.count
+            return (items, refused)
+        }
+    }
+}
+
+/// One input from outside the main actor: the cell host's report, the stream's state, or the timer.
+enum NowPlayingIngressInput: Sendable {
+    /// From the cell host, in its order: a step's view, then that step's events; its failure.
+    case host(CellHostEvent)
+    case stream(Bool)
+    case tick(UInt64)
 }

@@ -134,6 +134,7 @@ swift.method CellCarrier.attach(_:): func attach(_ cell: any StreamCell) async t
 swift.method CellCarrier.detach(_:): func detach(_ cell: any StreamCell) async
 swift.method CellCarrier.onPass(_:): func onPass(_ listener: @escaping @Sendable () -> Void) async -> ListenerToken?
 swift.method CellCarrier.sendSession(_:): func sendSession(_ frame: String) async -> Bool
+swift.method CellCarrier.sendSession(_:fenced:): func sendSession(_ frame: String, fenced: @escaping @Sendable () -> Bool) async -> Bool
 swift.method CellCommand.value(): func value() async throws
 swift.method CellHostError.Code.hash(into:): func hash(into hasher: inout Hasher)
 swift.method CellHostEvent.PersistPhase.hash(into:): func hash(into hasher: inout Hasher)
@@ -165,6 +166,7 @@ swift.method HomeStreamHost.onPass(_:): func onPass(_ listener: @escaping @Senda
 swift.method HomeStreamHost.preconditionIsolated(_:file:line:): @backDeployed(before: macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0) nonisolated func preconditionIsolated(_ message: @autoclosure () -> String = String(), file: StaticString = #fileID, line: UInt = #line)
 swift.method HomeStreamHost.retryNow(): nonisolated func retryNow()
 swift.method HomeStreamHost.sendSession(_:): func sendSession(_ frame: String) -> Bool
+swift.method HomeStreamHost.sendSession(_:fenced:): func sendSession(_ frame: String, fenced: @escaping @Sendable () -> Bool) -> Bool
 swift.method HomeStreamHost.start(): nonisolated func start()
 swift.method HomeStreamHost.stop(): nonisolated func stop()
 swift.method HomeStreamHost.withSerialExecutor(_:): nonisolated func withSerialExecutor<T, E>(_ operation: (any SerialExecutor) throws(E) -> T) throws(E) -> T where E : Error, T : ~Copyable
@@ -185,6 +187,7 @@ swift.method SQLiteClaimStore.fence(): func fence() async throws -> Fence?
 swift.method SQLiteClaimStore.load(): func load() async throws -> StoredClaim?
 swift.method SQLiteClaimStore.save(_:expected:): func save(_ record: StoredClaim, expected: Fence?) async throws -> SaveOutcome
 swift.method SessionCellHost.Phase.hash(into:): func hash(into hasher: inout Hasher)
+swift.method SessionCellHost.abort(): nonisolated func abort()
 swift.method SessionCellHost.accountChanged(): nonisolated func accountChanged()
 swift.method SessionCellHost.assertIsolated(_:file:line:): @backDeployed(before: macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0) nonisolated func assertIsolated(_ message: @autoclosure () -> String = String(), file: StaticString = #fileID, line: UInt = #line)
 swift.method SessionCellHost.assumeIsolated(_:file:line:): nonisolated func assumeIsolated<T>(_ operation: (isolated Self) throws -> T, file: StaticString = #fileID, line: UInt = #line) rethrows -> T where T : Sendable

@@ -493,6 +493,12 @@ import ColophonSession
             func attach(_ cell: any StreamCell) async throws { try await inner.attach(cell) }
             func detach(_ cell: any StreamCell) async { await inner.detach(cell) }
             func sendSession(_ frame: String) async -> Bool { await gate.wait(); return await inner.sendSession(frame) }
+            /// Like a carrier with a queue of its own: the fence is checked when the frame would be handed on.
+            func sendSession(_ frame: String, fenced: @escaping @Sendable () -> Bool) async -> Bool {
+                await gate.wait()
+                if fenced() { return false }
+                return await inner.sendSession(frame)
+            }
             func onPass(_ listener: @escaping @Sendable () -> Void) async -> ListenerToken? { await inner.onPass(listener) }
         }
     }
@@ -602,21 +608,52 @@ import ColophonSession
         await close(a)
     }
 
-    @Test func aCommandThatNeverEndsTimesOutClosesTheHostAndFailsTheCell() async throws {
+    /// The stopped anchor's publish never ends: at `commandTimeoutMs` the core is told the command timed out (so the
+    /// pass fails, `passFailed(timeout)`) and then that the cell failed; the host is aborted, so the held frame, when
+    /// its carrier opens, transmits nothing; and what the host reported before the timeout never reaches the core.
+    @Test func aCommandThatNeverEndsTimesOutAbortsTheHostAndFailsTheCell() async throws {
         let w = try await world()
         let gate = SendGate()
         let a = try await player(w, w.first, "A", label: "Kitchen iPad", gate: gate) { $0.commandTimeoutMs = 500 }
+        let b = try await player(w, w.second, "B", label: "Car")
         try await play(a, from: 0)
+        await eventually { b.session.state.holder?.id == a.id }
+        let host = try #require(a.session.hostForTests)
         gate.close()
-        // The holder's publish: the endpoint's step sends at once, and the send never returns.
-        try a.session.update(episode: "ep-1", show: "show-1", positionMs: 1_000, playing: true)
-        await eventually { gate.held > 0 }
+        _ = request(b)
+        await eventually("A's stopped-anchor publish is held") { gate.held > 0 }
+        let carriedBefore = w.carrier.carried(from: host).count
         await w.clock.advance(600)
         await eventually { a.session.state.availability == .unavailable(.cellFailed("commandTimeout")) }
-        #expect(a.pauses == [.failed("commandTimeout")])
-        #expect(a.session.hostForTests == nil)
+        #expect(a.events.contains { if case .passFailed(_, "timeout") = $0 { true } else { false } })
+        // The pass failed (A still held, paused), then the cell failed: the role is lost once, with its own pause.
+        #expect(a.session.hostForTests == nil && a.pauses.last == .failed("commandTimeout"))
+        // The held send opens after the timeout: the aborted host hands nothing to the carrier.
         gate.open()
-        await close(a)
+        await settle()
+        #expect(w.carrier.carried(from: host).count == carriedBefore)
+        await close(a, b)
+    }
+
+    /// A command held behind a write that never completes times out, while the host goes on reporting frames from B:
+    /// those reports, queued behind the awaited command, belong to the dropped host and never reach the core.
+    @Test func aHostReportQueuedBeforeATimeoutIsDropped() async throws {
+        let w = try await world()
+        let store = TestStore(clock: w.clock)
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad", store: store) { $0.commandTimeoutMs = 500 }
+        let b = try await player(w, w.second, "B", label: "Car")
+        try await play(a, from: 0)
+        await eventually { b.session.state.holder?.id == a.id }
+        // The pass's claim write is held: the next command waits behind it, and the host keeps receiving B's frames.
+        store.set { $0.hold = true }
+        _ = request(b)
+        await eventually("A's pass write is held") { store.heldWrites > 0 }
+        await w.clock.advance(400)
+        await w.clock.advance(200)
+        await eventually { a.session.state.availability == .unavailable(.cellFailed("commandTimeout")) }
+        #expect(a.session.staleDroppedForTests > 0, "the host's reports from before the timeout were dropped")
+        store.release()
+        await close(a, b)
     }
 
     @Test func closeDuringACommandAnswersAtOnceAndItsLateCompletionIsIgnored() async throws {
@@ -625,14 +662,19 @@ import ColophonSession
         let a = try await player(w, w.first, "A", label: "Kitchen iPad", gate: gate)
         try await play(a, from: 0)
         gate.close()
-        try a.session.update(episode: "ep-1", show: "show-1", positionMs: 1_000, playing: true)
-        await eventually { gate.held > 0 }
+        // A holder's request: the start's publish is awaited (its send is held), and the caller waits for it.
+        let asking = request(a)
+        await eventually { gate.held > 0 && a.session.state.isHolder }
+        let answered = OSAllocatedUnfairLockBox<NowPlayingRequestOutcome?>(nil)
+        Task { @MainActor in answered.set(await asking.value) }
+        await settle()
+        #expect(answered.get() == nil, "the caller waits for the publish")
         a.session.close()
-        #expect(a.pauses == [.ended] && a.session.state.availability == .unavailable(.closed))
-        let late = await a.session.requestPlayback()
-        guard case .playLocally(.closed, _) = late else { Issue.record("\(late)"); return }
+        await settle()
+        // Before the held work is released: the caller is answered, the loop idle, the session closed.
+        guard case .playLocally(.closed, _)? = answered.get() else { Issue.record("the caller still waits: \(String(describing: answered.get()))"); return }
+        #expect(a.session.idleForTests && a.pauses == [.ended] && a.session.state.availability == .unavailable(.closed))
         let state = a.session.state
-        // The held command completes late: nothing reaches the closed core (no defect is reported; the state stays).
         gate.open()
         await settle()
         await w.clock.advance(1_000)
@@ -654,12 +696,27 @@ import ColophonSession
         _ = request(b)
         await eventually("A reads its player") { reading.get() }
         a.session.close()
-        #expect(a.session.state.availability == .unavailable(.closed) && a.pauses.count == 1)
+        await settle()
+        // Before the provider is released: the loop is idle and the session closed.
+        #expect(a.session.idleForTests && a.session.state.availability == .unavailable(.closed) && a.pauses.count == 1)
         // The provider answers late: ignored.
         release.get()?.resume()
         await settle()
         #expect(a.session.idleForTests && a.session.state.localAnchor?.positionMs != 9_999)
         await close(b)
+    }
+
+    /// Producers fill the ingress while the main actor is busy: beyond the limit an input is refused, and the session
+    /// closes as overloaded once the main actor takes what is there.
+    @Test func anIngressThatFillsWhileTheMainActorIsBusyClosesTheSession() async throws {
+        let w = try await world()
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad")
+        try await play(a, from: 0)
+        // One synchronous burst: the main actor does not run the session's loop in between.
+        for i in 0..<(NowPlayingSession.maximumQueued + 16) { a.session.streamChanged(live: i % 2 == 0) }
+        #expect(a.session.ingressHighWaterForTests <= NowPlayingSession.maximumQueued, "the ingress never held more than its limit")
+        await eventually { a.events.contains { if case .overloaded = $0 { true } else { false } } }
+        #expect(a.pauses == [.ended] && a.session.state.availability == .unavailable(.closed))
     }
 
     @Test func theEffectsAfterCloseCellAreCarriedOut() async throws {

@@ -188,6 +188,8 @@ public actor SessionCellHost: StreamCell {
     private var closeAfterWrite = false
     /// Resolved when the host ends (closed or failed).
     private nonisolated let ended = OneShot<Void>()
+    /// Set by `abort()`: no further frame is handed to the carrier.
+    private nonisolated let aborted = OSAllocatedUnfairLock(initialState: false)
     private var inJob = false
     /// Commands a job settled: their callers resume after the job's events were reported.
     private var settled: [(OneShot<Result<Void, CellCommandFailure>>, Result<Void, CellCommandFailure>)] = []
@@ -347,6 +349,15 @@ public actor SessionCellHost: StreamCell {
         let why = CellHostError(.closed, "the cell host is closed")
         gate.withLock { g in if g.over == nil { g.over = why } }
         jobs.yield(.close)
+    }
+    /// Stops at once and fences every frame not yet handed to the carrier: like `close()`, and in addition a send that
+    /// is still waiting (for the carrier, or behind the job in progress) is refused, so nothing of this host is
+    /// transmitted after this call returns, except bytes the carrier had already taken. For an owner that has already
+    /// told its state machine that a command failed (a command timeout) and must not let that command's frames escape
+    /// late.
+    public nonisolated func abort() {
+        aborted.withLock { $0 = true }
+        close()
     }
     /// Ends this member's part: `leave` (a holder releases the role), then closes, which drops the endpoint and its key.
     /// A holder's release is persisted before its `bye` is sent (sessions §S5), so the host closes only once that write
@@ -539,8 +550,10 @@ public actor SessionCellHost: StreamCell {
             case .send:
                 let frame = String(decoding: effect.bytes, as: UTF8.self)
                 let kind = effect.frameKind ?? ""
-                let carrier = carrier
-                let sent = await bounded(false) { await carrier.sendSession(frame) }
+                let carrier = carrier, aborted = aborted
+                let sent = aborted.withLock({ $0 }) ? false : await bounded(false) {
+                    await carrier.sendSession(frame, fenced: { aborted.withLock { $0 } })
+                }
                 emit(sent ? .sent(kind: kind, frame: frame) : .unsent(kind: kind, reason: "carrier", frame: frame))
             case .event:
                 emit(.session(event: effect.event ?? "unknown", json: effect.eventJson ?? "{}"))

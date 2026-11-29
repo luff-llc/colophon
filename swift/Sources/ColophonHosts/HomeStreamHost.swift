@@ -21,8 +21,19 @@ public protocol CellCarrier: Sendable {
     func detach(_ cell: any StreamCell) async
     /// Sends one sealed frame verbatim; false when it could not be sent now (loss, to the session).
     func sendSession(_ frame: String) async -> Bool
+    /// The same, unless `fenced()` is true at the moment the frame would be handed to the transport: a cell host that
+    /// was aborted while this call waited (for the carrier's own queue, say) gets false, and nothing is sent.
+    func sendSession(_ frame: String, fenced: @escaping @Sendable () -> Bool) async -> Bool
     /// Calls `listener` after every exchange pass the carrier ran (a `HomeStreamHost`'s `Wake`); returns what stops it.
     func onPass(_ listener: @escaping @Sendable () -> Void) async -> ListenerToken?
+}
+
+extension CellCarrier {
+    /// Checks the fence, then sends: right only for a carrier whose `sendSession(_:)` hands the frame on at once.
+    public func sendSession(_ frame: String, fenced: @escaping @Sendable () -> Bool) async -> Bool {
+        if fenced() { return false }
+        return await sendSession(frame)
+    }
 }
 
 /// Returned by `on(_:)` and `onPass(_:)`; `cancel()` removes the listener.
@@ -209,6 +220,12 @@ public actor HomeStreamHost: CellCarrier {
     public func sendSession(_ frame: String) -> Bool {
         guard live, socket != nil else { return false }
         return sendClient { try $0.sessionFrame(frame: frame, id: nil) }
+    }
+    /// `sendSession(_:)`, unless `fenced()` is true when this actor runs the call: the frame is then never handed to the
+    /// socket.
+    public func sendSession(_ frame: String, fenced: @escaping @Sendable () -> Bool) -> Bool {
+        if fenced() { return false }
+        return sendSession(frame)
     }
     @discardableResult private func sendClient(_ build: (HomeStream) throws -> String) -> Bool {
         guard let socket, let client, let text = try? build(client) else { return false }

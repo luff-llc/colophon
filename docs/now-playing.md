@@ -21,9 +21,24 @@ another device, "continue from exactly there" while the first device is told to 
   app's provider until the core's deadline at most, and a provider that has not answered by then is let go.
   Everything else (the app's calls, the host's reports, the timer) waits its turn in one queue, so no call into the
   core overlaps another or crosses an awaited effect, and the binding's `nowPlaying:busy` refusal cannot occur.
-- The queue holds at most 1,024 inputs; one more emits `overloaded` and closes the session as `close()` does. A cell
-  command is awaited at most `commandTimeoutMs` (30 s): then the cell host is closed, so the command cannot run late,
-  and the core is told the command timed out and the cell failed (`commandTimeout`).
+- What the cell host, the stream and the timer report from other threads goes into one locked ingress, bounded
+  together with the session's own queue at 1,024 inputs; one more is refused, emits `overloaded`, and closes the
+  session as `close()` does. Each host report is tagged with the host's generation; once that host is dropped (a
+  command timed out, a retry), its reports never reach the core.
+- A cell command is awaited at most `commandTimeoutMs` (30 s). Then the cell host is aborted
+  (`SessionCellHost.abort()`): every frame it has not yet handed to its carrier is refused, so the timed-out
+  command's frames cannot go out late, and the core is told the command timed out, then that the cell failed
+  (`commandTimeout`). What cannot be recalled is a frame the carrier had already taken (for the home stream, handed
+  to the socket). Each such frame is valid under the session rules and its effect on the others is bounded, because
+  this device has already failed closed and told its player to pause:
+  - `publish`: the others may show that anchor until the next holder's frames; it changes no claim.
+  - `pass`: the asker becomes holder from exactly that stopped anchor, which is what it asked for.
+  - `take`: the others accept this device as holder; it sends nothing more, so it lapses to them after
+    `holderTimeoutMs` and one of them takes.
+  - `ask`: the holder may pause and pass to this device, which no longer answers; the pass lapses the same way, and
+    the user can press Play on the former holder again.
+  - `decline`: the asker is declined and may ask again.
+  - `leave` (`bye`): releases the role, which this device meant to do.
 - `close()` does not wait for an awaited command or reading: it closes the cell host, ends the wait at once, closes the
   core, answers every waiting caller, and ignores whatever completes late. After `close()` or the core's `CloseCell`,
   the rest of the step's effects are still carried out (the core reports its final state and availability after
