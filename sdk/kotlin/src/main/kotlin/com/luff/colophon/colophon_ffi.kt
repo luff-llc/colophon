@@ -925,6 +925,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_websocket_default_config(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_websocket_target(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_hostaction_advance_create(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_hostaction_finish(
@@ -1571,6 +1575,24 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountrequest_step(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_websocketclient_connected(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_websocketclient_deadline(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_websocketclient_eof(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_websocketclient_received(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_websocketclient_send_close(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_websocketclient_send_text(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_websocketclient_tick(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_websocketclient_write_failed(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_websocketclient_written(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_constructor_nativelibrary_open(
     ): Int
     external fun uniffi_colophon_ffi_checksum_constructor_nativecheckpointopening_new(
@@ -1620,6 +1642,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_constructor_swiftsuccessorcreation_begin(
     ): Int
     external fun uniffi_colophon_ffi_checksum_constructor_accountrequest_prepare(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_constructor_websocketclient_new(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_keyprovider_signing_public_key(
     ): Int
@@ -2487,6 +2511,30 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountrequest_step(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_clone_websocketclient(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_free_websocketclient(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_colophon_ffi_fn_constructor_websocketclient_new(`target`: RustBuffer.ByValue,`random`: RustBuffer.ByValue,`nowMs`: Long,`config`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_method_websocketclient_connected(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_websocketclient_deadline(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_websocketclient_eof(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_websocketclient_received(`ptr`: Long,`bytes`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_websocketclient_send_close(`ptr`: Long,`code`: Int,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_websocketclient_send_text(`ptr`: Long,`text`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_websocketclient_tick(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_websocketclient_write_failed(`ptr`: Long,`id`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_websocketclient_written(`ptr`: Long,`id`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_init_callback_vtable_keyprovider(`vtable`: UniffiVTableCallbackInterfaceKeyProvider,
     ): Unit
     external fun uniffi_colophon_ffi_fn_init_callback_vtable_blobsource(`vtable`: UniffiVTableCallbackInterfaceBlobSource,
@@ -2568,6 +2616,10 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_func_account_webauthn_check(`descriptor`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`derSignature`: RustBuffer.ByValue,`authenticatorData`: RustBuffer.ByValue,`clientData`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_webauthn_prf_input(`salt`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_websocket_default_config(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_websocket_target(`url`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun ffi_colophon_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2791,6 +2843,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input() and 0xFFFF) != 20595) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_websocket_default_config() and 0xFFFF) != 22133) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_websocket_target() and 0xFFFF) != 47128) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_hostaction_advance_create() and 0xFFFF) != 19521) {
@@ -3762,6 +3820,33 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountrequest_step() and 0xFFFF) != 26769) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_connected() and 0xFFFF) != 52102) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_deadline() and 0xFFFF) != 16677) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_eof() and 0xFFFF) != 25145) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_received() and 0xFFFF) != 21253) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_send_close() and 0xFFFF) != 49912) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_send_text() and 0xFFFF) != 22520) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_tick() and 0xFFFF) != 41972) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_write_failed() and 0xFFFF) != 41539) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_written() and 0xFFFF) != 25006) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_constructor_nativelibrary_open() and 0xFFFF) != 13014) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3835,6 +3920,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_constructor_accountrequest_prepare() and 0xFFFF) != 20808) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_constructor_websocketclient_new() and 0xFFFF) != 12451) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_keyprovider_signing_public_key() and 0xFFFF) != 846) {
@@ -19312,6 +19400,485 @@ public object FfiConverterTypeSwiftSuccessorCreation: FfiConverter<SwiftSuccesso
 }
 
 
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * One client connection's protocol. Calls are serialized: a second thread waits for the first.
+ */
+public interface WebSocketClientInterface {
+    
+    /**
+     * The host connected (TCP, and TLS for a secure target): the upgrade request is written.
+     */
+    fun `connected`(`nowMs`: kotlin.Long): List<WebSocketEffect>
+    
+    /**
+     * When to call `tick` next (monotonic ms), if ever.
+     */
+    fun `deadline`(): kotlin.Long?
+    
+    /**
+     * The connection ended from the other side, or a read failed.
+     */
+    fun `eof`(`nowMs`: kotlin.Long): List<WebSocketEffect>
+    
+    /**
+     * Bytes arrived (any chunk, at most 1 MiB).
+     */
+    fun `received`(`bytes`: kotlin.ByteArray, `nowMs`: kotlin.Long): List<WebSocketEffect>
+    
+    /**
+     * The application closes with `code` (one a client may not send is sent as 1000); nothing is
+     * reported afterwards but send outcomes. (Not `close`: the generated objects already have one.)
+     */
+    fun `sendClose`(`code`: kotlin.UInt, `nowMs`: kotlin.Long): List<WebSocketEffect>
+    
+    /**
+     * Sends one text message: the effects start with its `Write`, whose `id` names the send; its
+     * outcome comes later as one `Sent`. Refused (an error, nothing queued) when the connection
+     * is not open, the message is larger than the limit, or too many writes are outstanding.
+     */
+    fun `sendText`(`text`: kotlin.String, `nowMs`: kotlin.Long): List<WebSocketEffect>
+    
+    /**
+     * Enforces every deadline due at `now_ms`.
+     */
+    fun `tick`(`nowMs`: kotlin.Long): List<WebSocketEffect>
+    
+    /**
+     * The write `id` failed.
+     */
+    fun `writeFailed`(`id`: kotlin.ULong, `nowMs`: kotlin.Long): List<WebSocketEffect>
+    
+    /**
+     * The write `id` was written whole.
+     */
+    fun `written`(`id`: kotlin.ULong, `nowMs`: kotlin.Long): List<WebSocketEffect>
+    
+    companion object
+}
+
+/**
+ * One client connection's protocol. Calls are serialized: a second thread waits for the first.
+ */
+open class WebSocketClient: Disposable, AutoCloseable, WebSocketClientInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+    /**
+     * A client for `target` (from `websocket_target`), opened at `now_ms`, with 32 bytes from the
+     * host's CSPRNG.
+     */
+    constructor(`target`: WebSocketTarget, `random`: kotlin.ByteArray, `nowMs`: kotlin.Long, `config`: WebSocketConfig) :
+        this(UniffiWithHandle, 
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_constructor_websocketclient_new(
+    
+        
+        FfiConverterTypeWebSocketTarget.lower(`target`),
+        FfiConverterByteArray.lower(`random`),
+        FfiConverterLong.lower(`nowMs`),
+        FfiConverterTypeWebSocketConfig.lower(`config`),_status)
+}
+    )
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_colophon_ffi_fn_free_websocketclient(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_colophon_ffi_fn_clone_websocketclient(handle, status)
+        }
+    }
+
+    
+    /**
+     * The host connected (TCP, and TLS for a secure target): the upgrade request is written.
+     */
+    @Throws(AccountException::class)override fun `connected`(`nowMs`: kotlin.Long): List<WebSocketEffect> {
+            return FfiConverterSequenceTypeWebSocketEffect.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_websocketclient_connected(
+        it,
+        
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * When to call `tick` next (monotonic ms), if ever.
+     */
+    @Throws(AccountException::class)override fun `deadline`(): kotlin.Long? {
+            return FfiConverterOptionalLong.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_websocketclient_deadline(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The connection ended from the other side, or a read failed.
+     */
+    @Throws(AccountException::class)override fun `eof`(`nowMs`: kotlin.Long): List<WebSocketEffect> {
+            return FfiConverterSequenceTypeWebSocketEffect.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_websocketclient_eof(
+        it,
+        
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Bytes arrived (any chunk, at most 1 MiB).
+     */
+    @Throws(AccountException::class)override fun `received`(`bytes`: kotlin.ByteArray, `nowMs`: kotlin.Long): List<WebSocketEffect> {
+            return FfiConverterSequenceTypeWebSocketEffect.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_websocketclient_received(
+        it,
+        
+        FfiConverterByteArray.lower(`bytes`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The application closes with `code` (one a client may not send is sent as 1000); nothing is
+     * reported afterwards but send outcomes. (Not `close`: the generated objects already have one.)
+     */
+    @Throws(AccountException::class)override fun `sendClose`(`code`: kotlin.UInt, `nowMs`: kotlin.Long): List<WebSocketEffect> {
+            return FfiConverterSequenceTypeWebSocketEffect.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_websocketclient_send_close(
+        it,
+        
+        FfiConverterUInt.lower(`code`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Sends one text message: the effects start with its `Write`, whose `id` names the send; its
+     * outcome comes later as one `Sent`. Refused (an error, nothing queued) when the connection
+     * is not open, the message is larger than the limit, or too many writes are outstanding.
+     */
+    @Throws(AccountException::class)override fun `sendText`(`text`: kotlin.String, `nowMs`: kotlin.Long): List<WebSocketEffect> {
+            return FfiConverterSequenceTypeWebSocketEffect.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_websocketclient_send_text(
+        it,
+        
+        FfiConverterString.lower(`text`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Enforces every deadline due at `now_ms`.
+     */
+    @Throws(AccountException::class)override fun `tick`(`nowMs`: kotlin.Long): List<WebSocketEffect> {
+            return FfiConverterSequenceTypeWebSocketEffect.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_websocketclient_tick(
+        it,
+        
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The write `id` failed.
+     */
+    @Throws(AccountException::class)override fun `writeFailed`(`id`: kotlin.ULong, `nowMs`: kotlin.Long): List<WebSocketEffect> {
+            return FfiConverterSequenceTypeWebSocketEffect.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_websocketclient_write_failed(
+        it,
+        
+        FfiConverterULong.lower(`id`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The write `id` was written whole.
+     */
+    @Throws(AccountException::class)override fun `written`(`id`: kotlin.ULong, `nowMs`: kotlin.Long): List<WebSocketEffect> {
+            return FfiConverterSequenceTypeWebSocketEffect.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_websocketclient_written(
+        it,
+        
+        FfiConverterULong.lower(`id`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWebSocketClient: FfiConverter<WebSocketClient, Long> {
+    override fun lower(value: WebSocketClient): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): WebSocketClient {
+        return WebSocketClient(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): WebSocketClient {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: WebSocketClient) = 8UL
+
+    override fun write(value: WebSocketClient, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
 
 data class AccessRequest (
     val `id`: kotlin.String
@@ -27021,6 +27588,209 @@ public object FfiConverterTypeVerifyProgress: FfiConverterRustBuffer<VerifyProgr
 
 
 /**
+ * A client's limits (`websocket_default_config` gives the stream's).
+ */
+data class WebSocketConfig (
+    val `maxMessage`: kotlin.UInt
+    , 
+    val `maxRefusalBody`: kotlin.UInt
+    , 
+    val `upgradeMs`: kotlin.Long
+    , 
+    val `idleMs`: kotlin.Long
+    , 
+    val `writeMs`: kotlin.Long
+    , 
+    val `closeMs`: kotlin.Long
+    , 
+    val `messageMs`: kotlin.Long
+    , 
+    val `maxPendingWrites`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWebSocketConfig: FfiConverterRustBuffer<WebSocketConfig> {
+    override fun read(buf: ByteBuffer): WebSocketConfig {
+        return WebSocketConfig(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WebSocketConfig) = (
+            FfiConverterUInt.allocationSize(value.`maxMessage`) +
+            FfiConverterUInt.allocationSize(value.`maxRefusalBody`) +
+            FfiConverterLong.allocationSize(value.`upgradeMs`) +
+            FfiConverterLong.allocationSize(value.`idleMs`) +
+            FfiConverterLong.allocationSize(value.`writeMs`) +
+            FfiConverterLong.allocationSize(value.`closeMs`) +
+            FfiConverterLong.allocationSize(value.`messageMs`) +
+            FfiConverterUInt.allocationSize(value.`maxPendingWrites`)
+    )
+
+    override fun write(value: WebSocketConfig, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`maxMessage`, buf)
+            FfiConverterUInt.write(value.`maxRefusalBody`, buf)
+            FfiConverterLong.write(value.`upgradeMs`, buf)
+            FfiConverterLong.write(value.`idleMs`, buf)
+            FfiConverterLong.write(value.`writeMs`, buf)
+            FfiConverterLong.write(value.`closeMs`, buf)
+            FfiConverterLong.write(value.`messageMs`, buf)
+            FfiConverterUInt.write(value.`maxPendingWrites`, buf)
+    }
+}
+
+
+
+/**
+ * One effect, in order. `Write`: `id` and `bytes` (write after every earlier one, then
+ * report `written` or `write_failed` with `id`). `Message`: `text`. `Refused`: `answer`
+ * (status, headers, body capped). `Ended`: `code` (the server's close code, or none) and
+ * `failure` (why, when the server did not close it). `Sent`: `id` and `ok`, the one outcome
+ * of that send. `CloseSocket`: drop the connection.
+ */
+data class WebSocketEffect (
+    val `kind`: WebSocketEffectKind
+    , 
+    val `id`: kotlin.ULong?
+    , 
+    val `bytes`: kotlin.ByteArray?
+    , 
+    val `text`: kotlin.String?
+    , 
+    val `answer`: HttpAnswer?
+    , 
+    val `code`: kotlin.UInt?
+    , 
+    val `failure`: kotlin.String?
+    , 
+    val `ok`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWebSocketEffect: FfiConverterRustBuffer<WebSocketEffect> {
+    override fun read(buf: ByteBuffer): WebSocketEffect {
+        return WebSocketEffect(
+            FfiConverterTypeWebSocketEffectKind.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalByteArray.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeHttpAnswer.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WebSocketEffect) = (
+            FfiConverterTypeWebSocketEffectKind.allocationSize(value.`kind`) +
+            FfiConverterOptionalULong.allocationSize(value.`id`) +
+            FfiConverterOptionalByteArray.allocationSize(value.`bytes`) +
+            FfiConverterOptionalString.allocationSize(value.`text`) +
+            FfiConverterOptionalTypeHttpAnswer.allocationSize(value.`answer`) +
+            FfiConverterOptionalUInt.allocationSize(value.`code`) +
+            FfiConverterOptionalString.allocationSize(value.`failure`) +
+            FfiConverterBoolean.allocationSize(value.`ok`)
+    )
+
+    override fun write(value: WebSocketEffect, buf: ByteBuffer) {
+            FfiConverterTypeWebSocketEffectKind.write(value.`kind`, buf)
+            FfiConverterOptionalULong.write(value.`id`, buf)
+            FfiConverterOptionalByteArray.write(value.`bytes`, buf)
+            FfiConverterOptionalString.write(value.`text`, buf)
+            FfiConverterOptionalTypeHttpAnswer.write(value.`answer`, buf)
+            FfiConverterOptionalUInt.write(value.`code`, buf)
+            FfiConverterOptionalString.write(value.`failure`, buf)
+            FfiConverterBoolean.write(value.`ok`, buf)
+    }
+}
+
+
+
+/**
+ * Where a `ws`/`wss` URL points (`websocket_target`). `host_header` and `request_target` are
+ * what the upgrade sends; a release host connects only when `secure` is true.
+ */
+data class WebSocketTarget (
+    val `secure`: kotlin.Boolean
+    , 
+    val `host`: kotlin.String
+    , 
+    val `port`: kotlin.UInt
+    , 
+    val `hostHeader`: kotlin.String
+    , 
+    val `requestTarget`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWebSocketTarget: FfiConverterRustBuffer<WebSocketTarget> {
+    override fun read(buf: ByteBuffer): WebSocketTarget {
+        return WebSocketTarget(
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WebSocketTarget) = (
+            FfiConverterBoolean.allocationSize(value.`secure`) +
+            FfiConverterString.allocationSize(value.`host`) +
+            FfiConverterUInt.allocationSize(value.`port`) +
+            FfiConverterString.allocationSize(value.`hostHeader`) +
+            FfiConverterString.allocationSize(value.`requestTarget`)
+    )
+
+    override fun write(value: WebSocketTarget, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`secure`, buf)
+            FfiConverterString.write(value.`host`, buf)
+            FfiConverterUInt.write(value.`port`, buf)
+            FfiConverterString.write(value.`hostHeader`, buf)
+            FfiConverterString.write(value.`requestTarget`, buf)
+    }
+}
+
+
+
+/**
  * How `account_webauthn_check` judges a signature. `kind` selects the fields used:
  * `rule`, `verification`, `sign_controller` for Authority; `origins`, `uv_required` for
  * Call; `uv_required` for SwiftPredecessor.
@@ -30626,6 +31396,48 @@ public object FfiConverterTypeViewOutcome : FfiConverterRustBuffer<ViewOutcome>{
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
+ * What an effect asks of the host, or tells it.
+ */
+
+enum class WebSocketEffectKind {
+    
+    WRITE,
+    OPENED,
+    MESSAGE,
+    REFUSED,
+    ENDED,
+    SENT,
+    CLOSE_SOCKET;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWebSocketEffectKind: FfiConverterRustBuffer<WebSocketEffectKind> {
+    override fun read(buf: ByteBuffer) = try {
+        WebSocketEffectKind.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: WebSocketEffectKind) = 4UL
+
+    override fun write(value: WebSocketEffectKind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
     }
 }
 
@@ -34372,6 +35184,34 @@ public object FfiConverterSequenceTypeUnlockSecret: FfiConverterRustBuffer<List<
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeWebSocketEffect: FfiConverterRustBuffer<List<WebSocketEffect>> {
+    override fun read(buf: ByteBuffer): List<WebSocketEffect> {
+        val len = buf.getInt()
+        return List<WebSocketEffect>(len) {
+            FfiConverterTypeWebSocketEffect.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<WebSocketEffect>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeWebSocketEffect.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<WebSocketEffect>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeWebSocketEffect.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeWritten: FfiConverterRustBuffer<List<Written>> {
     override fun read(buf: ByteBuffer): List<Written> {
         val len = buf.getInt()
@@ -35275,6 +36115,35 @@ public object FfiConverterMapStringByteArray: FfiConverterRustBuffer<Map<kotlin.
     
         
         FfiConverterByteArray.lower(`salt`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The stream's WebSocket limits (core `WsConfig::default`).
+         */ fun `websocketDefaultConfig`(): WebSocketConfig {
+            return FfiConverterTypeWebSocketConfig.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_websocket_default_config(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * Parses a stream URL into a WebSocket target, or refuses it (the error names the rule, never
+         * the URL).
+         */
+    @Throws(AccountException::class) fun `websocketTarget`(`url`: kotlin.String): WebSocketTarget {
+            return FfiConverterTypeWebSocketTarget.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_websocket_target(
+    
+        
+        FfiConverterString.lower(`url`),_status)
 }
     )
     }
