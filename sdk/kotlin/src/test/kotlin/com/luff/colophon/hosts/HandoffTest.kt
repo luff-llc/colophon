@@ -1,19 +1,26 @@
 package com.luff.colophon.hosts
 
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.Parameterized
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
  * The flagship behaviour of 0.6, end to end through the Kotlin hosts: two members of one account, each with its own
- * stream host over a real WebSocket (`java.net.http`) to a real home, hand a `now-playing` cell over. A plays and
+ * stream host over a real WebSocket (the JDK's `java.net.http` client and the SDK's own, [Transport]) to a real home, hand a `now-playing` cell over. A plays and
  * publishes its anchor; B's "play" asks, A's application pauses and passes its stopped position, B continues from it,
  * and A, no longer holder, sends no holder frame (js/test06/handoff.test.ts). What is real and what is not is in [World].
  */
-class HandoffTest {
+@RunWith(Parameterized::class)
+class HandoffTest(private val transport: Transport) {
+    companion object {
+        /** Each journey runs over the JDK's WebSocket client and over the SDK's own. */
+        @JvmStatic @Parameterized.Parameters(name = "{0}") fun transports() = Transport.values().toList()
+    }
     private val holderFrames = setOf("state", "beat", "msg", "refuse", "pass", "decline")
 
-    @Test(timeout = 180_000) fun handoffBetweenTwoLiveDevicesContinuesFromTheHoldersLastState() = World.make().use { w ->
+    @Test(timeout = 180_000) fun handoffBetweenTwoLiveDevicesContinuesFromTheHoldersLastState() = World.make(transport).use { w ->
         val a = w.a; val b = w.b
         a.startStream(); b.startStream()
         a.whenTrue("A's stream is live") { a.stream.live }
@@ -56,7 +63,7 @@ class HandoffTest {
         val held = b.until<CellEvent.BecameHolder>(pressed)
         val seen = a.until<CellEvent.Yielded>(pressed)
         val toHolding = held.first - pressed; val toObserved = seen.first - pressed
-        println("handoff (default policy, real home over java.net.http WebSocket): B's play (ask) -> A observes it is no longer holder ${"%.1f".format(toObserved)} ms; -> B holding ${"%.1f".format(toHolding)} ms")
+        println("handoff (default policy, real home over the $transport WebSocket client): B's play (ask) -> A observes it is no longer holder ${"%.1f".format(toObserved)} ms; -> B holding ${"%.1f".format(toHolding)} ms")
 
         // B starts from exactly A's last state: A's stopped position, which B now plays on from.
         assertEquals("pass", held.second.via)

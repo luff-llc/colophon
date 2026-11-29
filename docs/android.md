@@ -333,6 +333,32 @@ See [session contracts](session.md) for the shared lifecycle rules and
 
 ## The 0.6 hosts
 
-The 0.6 home stream and session cells for Kotlin (`com.luff.colophon.hosts`) are JVM-only in this release and
-described in [hosts-06.md](hosts-06.md) §7. The Android library excludes them: they arrive on Android in a later change,
-with a durable claim store, a WebSocket transport and a clock that counts sleep, built and run on devices (§7.4 there).
+The Android library carries the 0.6 home stream and session cells (`com.luff.colophon.hosts`, described in
+[hosts-06.md](hosts-06.md) §7) together with what Android needs to run them (§7.4 there), all in
+`org.luff.colophon.hosts`:
+
+| Piece | What it is |
+| --- | --- |
+| `ColophonWebSocketFactory` | The stream's socket: the core's RFC 6455 client (`WebSocketClient`, sans-IO, in Rust) driven over the platform's sockets and TLS by a thin adapter shared with the JVM module. `wss` only; the platform's trust (and the app's network security configuration) with the host name checked as `HttpsURLConnection` checks it. No dependency. |
+| `SqliteClaimStore` | The durable claim store on the platform's SQLite: one `BEGIN IMMEDIATE` compare-and-set, WAL with `synchronous = FULL`, a configured writer and reader whose settings are read back, exactly its own schema, reads that take no lock. Kept in `noBackupFilesDir`; it refuses to open before the user's first unlock. |
+| `AndroidHostClock` | Monotonic time from `SystemClock.elapsedRealtime()`, which counts deep sleep; timers due on that clock. |
+| `AndroidHosts` | The wiring in one place: `streamHost(session)`, `claimStore(context, namespace, cell)` and `joinCell(context, session, stream, namespace, cell, policy, state)`. |
+
+```kotlin
+val stream = AndroidHosts.streamHost(session)                 // the session's home
+stream.start()
+val cell = AndroidHosts.joinCell(context, session, stream, "listening.podcasts", "now-playing", state = { anchor })
+// In onStart (foreground) and on a network change: stream.retryNow()
+```
+
+The app keeps its poll timer while `stream.polling` is true, and opens cells only after the user's first unlock since
+boot (`UserManager.isUserUnlocked`, or `ACTION_USER_UNLOCKED`). Their instrumented tests pass on an API 36 arm64 emulator
+(hosts-06.md §7.5), with what is not verified in §7.6. Not tested anywhere yet:
+
+* a user-installed CA and an app's network security configuration (pins, per-domain anchors) on the stream's TLS;
+* Direct Boot: the claim store's refusal before the first unlock, on a locked device;
+* restore: a backup restored onto a device (the store lives in `noBackupFilesDir`, so none should bring a claim back);
+* process death while a save is in flight, and durability across power loss;
+* a physical device's deep sleep and Doze (the clock's slicing is tested with a source that jumps, the adapter's
+  deadlines with a clock the test moves; the emulator does not suspend its CPU). `scripts/test-android-hosts.sh` builds the library for
+one ABI and runs the instrumented tests against the reference relay on the host machine.

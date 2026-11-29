@@ -5,7 +5,8 @@
 //! `session::keys`); the frame envelope, sealing, signatures and the receiver checks (§S3,
 //! `session::wire`, `session::codec`); and the façade the bindings call
 //! (`session::endpoint`). `bridge` is the carrier layer's bridging (§S9), which makes every
-//! connected group of members fully reachable. Where the reference reading departs from the
+//! connected group of members fully reachable. `ws` is the sans-IO WebSocket client the platforms'
+//! stream sockets drive (RFC 6455; `docs/hosts-06.md` §7.3). Where the reference reading departs from the
 //! draft text, see `docs/colophon-0.6-sessions-findings.md`; the wire is described in
 //! `docs/colophon-0.6-sessions-wire.md`. `now_playing` is the §S12 cell
 //! (`listening.podcasts/now-playing`): its codec, its translation and the player's state
@@ -14,3 +15,4 @@
 pub mod bridge;
 pub mod now_playing;
 pub mod session;
+pub mod ws;

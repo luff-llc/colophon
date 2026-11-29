@@ -10747,6 +10747,306 @@ public func FfiConverterTypeSwiftSuccessorCreation_lower(_ value: SwiftSuccessor
 
 
 
+
+
+/**
+ * One client connection's protocol. Calls are serialized: a second thread waits for the first.
+ */
+public protocol WebSocketClientProtocol: AnyObject, Sendable {
+    
+    /**
+     * The host connected (TCP, and TLS for a secure target): the upgrade request is written.
+     */
+    func connected(nowMs: Int64) throws  -> [WebSocketEffect]
+    
+    /**
+     * When to call `tick` next (monotonic ms), if ever.
+     */
+    func deadline() throws  -> Int64?
+    
+    /**
+     * The connection ended from the other side, or a read failed.
+     */
+    func eof(nowMs: Int64) throws  -> [WebSocketEffect]
+    
+    /**
+     * Bytes arrived (any chunk, at most 1 MiB).
+     */
+    func received(bytes: Data, nowMs: Int64) throws  -> [WebSocketEffect]
+    
+    /**
+     * The application closes with `code` (one a client may not send is sent as 1000); nothing is
+     * reported afterwards but send outcomes. (Not `close`: the generated objects already have one.)
+     */
+    func sendClose(code: UInt32, nowMs: Int64) throws  -> [WebSocketEffect]
+    
+    /**
+     * Sends one text message: the effects start with its `Write`, whose `id` names the send; its
+     * outcome comes later as one `Sent`. Refused (an error, nothing queued) when the connection
+     * is not open, the message is larger than the limit, or too many writes are outstanding.
+     */
+    func sendText(text: String, nowMs: Int64) throws  -> [WebSocketEffect]
+    
+    /**
+     * Enforces every deadline due at `now_ms`.
+     */
+    func tick(nowMs: Int64) throws  -> [WebSocketEffect]
+    
+    /**
+     * The write `id` failed.
+     */
+    func writeFailed(id: UInt64, nowMs: Int64) throws  -> [WebSocketEffect]
+    
+    /**
+     * The write `id` was written whole.
+     */
+    func written(id: UInt64, nowMs: Int64) throws  -> [WebSocketEffect]
+    
+}
+/**
+ * One client connection's protocol. Calls are serialized: a second thread waits for the first.
+ */
+open class WebSocketClient: WebSocketClientProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_colophon_ffi_fn_clone_websocketclient(self.handle, $0) }
+    }
+    /**
+     * A client for the stream URL `url` (the host connects to `websocket_target(url)`), opened at `now_ms`,
+     * with 32 bytes from the host's CSPRNG.
+     */
+public convenience init(url: String, random: Data, nowMs: Int64, config: WebSocketConfig)throws  {
+    let handle =
+        try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_constructor_websocketclient_new(
+        FfiConverterString.lower(url),
+        FfiConverterData.lower(random),
+        FfiConverterInt64.lower(nowMs),
+        FfiConverterTypeWebSocketConfig_lower(config),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_colophon_ffi_fn_free_websocketclient(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * The host connected (TCP, and TLS for a secure target): the upgrade request is written.
+     */
+open func connected(nowMs: Int64)throws  -> [WebSocketEffect]  {
+    return try  FfiConverterSequenceTypeWebSocketEffect.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_websocketclient_connected(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * When to call `tick` next (monotonic ms), if ever.
+     */
+open func deadline()throws  -> Int64?  {
+    return try  FfiConverterOptionInt64.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_websocketclient_deadline(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The connection ended from the other side, or a read failed.
+     */
+open func eof(nowMs: Int64)throws  -> [WebSocketEffect]  {
+    return try  FfiConverterSequenceTypeWebSocketEffect.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_websocketclient_eof(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Bytes arrived (any chunk, at most 1 MiB).
+     */
+open func received(bytes: Data, nowMs: Int64)throws  -> [WebSocketEffect]  {
+    return try  FfiConverterSequenceTypeWebSocketEffect.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_websocketclient_received(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(bytes),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The application closes with `code` (one a client may not send is sent as 1000); nothing is
+     * reported afterwards but send outcomes. (Not `close`: the generated objects already have one.)
+     */
+open func sendClose(code: UInt32, nowMs: Int64)throws  -> [WebSocketEffect]  {
+    return try  FfiConverterSequenceTypeWebSocketEffect.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_websocketclient_send_close(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(code),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Sends one text message: the effects start with its `Write`, whose `id` names the send; its
+     * outcome comes later as one `Sent`. Refused (an error, nothing queued) when the connection
+     * is not open, the message is larger than the limit, or too many writes are outstanding.
+     */
+open func sendText(text: String, nowMs: Int64)throws  -> [WebSocketEffect]  {
+    return try  FfiConverterSequenceTypeWebSocketEffect.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_websocketclient_send_text(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Enforces every deadline due at `now_ms`.
+     */
+open func tick(nowMs: Int64)throws  -> [WebSocketEffect]  {
+    return try  FfiConverterSequenceTypeWebSocketEffect.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_websocketclient_tick(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The write `id` failed.
+     */
+open func writeFailed(id: UInt64, nowMs: Int64)throws  -> [WebSocketEffect]  {
+    return try  FfiConverterSequenceTypeWebSocketEffect.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_websocketclient_write_failed(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(id),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The write `id` was written whole.
+     */
+open func written(id: UInt64, nowMs: Int64)throws  -> [WebSocketEffect]  {
+    return try  FfiConverterSequenceTypeWebSocketEffect.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_websocketclient_written(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(id),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebSocketClient: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = WebSocketClient
+
+    public static func lift(_ handle: UInt64) throws -> WebSocketClient {
+        return WebSocketClient(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: WebSocketClient) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebSocketClient {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: WebSocketClient, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebSocketClient_lift(_ handle: UInt64) throws -> WebSocketClient {
+    return try FfiConverterTypeWebSocketClient.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebSocketClient_lower(_ value: WebSocketClient) -> UInt64 {
+    return FfiConverterTypeWebSocketClient.lower(value)
+}
+
+
+
+
 public struct AccessRequest: Equatable, Hashable {
     public let id: String
     public let label: String
@@ -20940,6 +21240,242 @@ public func FfiConverterTypeVerifyProgress_lower(_ value: VerifyProgress) -> Rus
 
 
 /**
+ * A client's limits (`websocket_default_config` gives the stream's).
+ */
+public struct WebSocketConfig: Equatable, Hashable {
+    public let maxMessage: UInt32
+    public let maxRefusalBody: UInt32
+    public let upgradeMs: Int64
+    public let idleMs: Int64
+    public let writeMs: Int64
+    public let closeMs: Int64
+    public let messageMs: Int64
+    public let maxPendingWrites: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(maxMessage: UInt32, maxRefusalBody: UInt32, upgradeMs: Int64, idleMs: Int64, writeMs: Int64, closeMs: Int64, messageMs: Int64, maxPendingWrites: UInt32) {
+        self.maxMessage = maxMessage
+        self.maxRefusalBody = maxRefusalBody
+        self.upgradeMs = upgradeMs
+        self.idleMs = idleMs
+        self.writeMs = writeMs
+        self.closeMs = closeMs
+        self.messageMs = messageMs
+        self.maxPendingWrites = maxPendingWrites
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WebSocketConfig: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebSocketConfig: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebSocketConfig {
+        return
+            try WebSocketConfig(
+                maxMessage: FfiConverterUInt32.read(from: &buf), 
+                maxRefusalBody: FfiConverterUInt32.read(from: &buf), 
+                upgradeMs: FfiConverterInt64.read(from: &buf), 
+                idleMs: FfiConverterInt64.read(from: &buf), 
+                writeMs: FfiConverterInt64.read(from: &buf), 
+                closeMs: FfiConverterInt64.read(from: &buf), 
+                messageMs: FfiConverterInt64.read(from: &buf), 
+                maxPendingWrites: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WebSocketConfig, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.maxMessage, into: &buf)
+        FfiConverterUInt32.write(value.maxRefusalBody, into: &buf)
+        FfiConverterInt64.write(value.upgradeMs, into: &buf)
+        FfiConverterInt64.write(value.idleMs, into: &buf)
+        FfiConverterInt64.write(value.writeMs, into: &buf)
+        FfiConverterInt64.write(value.closeMs, into: &buf)
+        FfiConverterInt64.write(value.messageMs, into: &buf)
+        FfiConverterUInt32.write(value.maxPendingWrites, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebSocketConfig_lift(_ buf: RustBuffer) throws -> WebSocketConfig {
+    return try FfiConverterTypeWebSocketConfig.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebSocketConfig_lower(_ value: WebSocketConfig) -> RustBuffer {
+    return FfiConverterTypeWebSocketConfig.lower(value)
+}
+
+
+/**
+ * One effect, in order. `Write`: `id` and `bytes` (write after every earlier one, then
+ * report `written` or `write_failed` with `id`). `Message`: `text`. `Refused`: `answer`
+ * (status, headers, body capped). `Ended`: `code` (the server's close code, or none) and
+ * `failure` (why, when the server did not close it). `Sent`: `id` and `ok`, the one outcome
+ * of that send. `CloseSocket`: drop the connection.
+ */
+public struct WebSocketEffect: Equatable, Hashable {
+    public let kind: WebSocketEffectKind
+    public let id: UInt64?
+    public let bytes: Data?
+    public let text: String?
+    public let answer: HttpAnswer?
+    public let code: UInt32?
+    public let failure: String?
+    public let ok: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: WebSocketEffectKind, id: UInt64?, bytes: Data?, text: String?, answer: HttpAnswer?, code: UInt32?, failure: String?, ok: Bool) {
+        self.kind = kind
+        self.id = id
+        self.bytes = bytes
+        self.text = text
+        self.answer = answer
+        self.code = code
+        self.failure = failure
+        self.ok = ok
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WebSocketEffect: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebSocketEffect: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebSocketEffect {
+        return
+            try WebSocketEffect(
+                kind: FfiConverterTypeWebSocketEffectKind.read(from: &buf), 
+                id: FfiConverterOptionUInt64.read(from: &buf), 
+                bytes: FfiConverterOptionData.read(from: &buf), 
+                text: FfiConverterOptionString.read(from: &buf), 
+                answer: FfiConverterOptionTypeHttpAnswer.read(from: &buf), 
+                code: FfiConverterOptionUInt32.read(from: &buf), 
+                failure: FfiConverterOptionString.read(from: &buf), 
+                ok: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WebSocketEffect, into buf: inout [UInt8]) {
+        FfiConverterTypeWebSocketEffectKind.write(value.kind, into: &buf)
+        FfiConverterOptionUInt64.write(value.id, into: &buf)
+        FfiConverterOptionData.write(value.bytes, into: &buf)
+        FfiConverterOptionString.write(value.text, into: &buf)
+        FfiConverterOptionTypeHttpAnswer.write(value.answer, into: &buf)
+        FfiConverterOptionUInt32.write(value.code, into: &buf)
+        FfiConverterOptionString.write(value.failure, into: &buf)
+        FfiConverterBool.write(value.ok, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebSocketEffect_lift(_ buf: RustBuffer) throws -> WebSocketEffect {
+    return try FfiConverterTypeWebSocketEffect.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebSocketEffect_lower(_ value: WebSocketEffect) -> RustBuffer {
+    return FfiConverterTypeWebSocketEffect.lower(value)
+}
+
+
+/**
+ * Where a `ws`/`wss` URL points (`websocket_target`): what the host connects to (a release host
+ * connects only when `secure` is true). The client is made from the URL, not from this record.
+ */
+public struct WebSocketTarget: Equatable, Hashable {
+    public let secure: Bool
+    public let host: String
+    public let port: UInt32
+    public let hostHeader: String
+    public let requestTarget: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(secure: Bool, host: String, port: UInt32, hostHeader: String, requestTarget: String) {
+        self.secure = secure
+        self.host = host
+        self.port = port
+        self.hostHeader = hostHeader
+        self.requestTarget = requestTarget
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WebSocketTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebSocketTarget: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebSocketTarget {
+        return
+            try WebSocketTarget(
+                secure: FfiConverterBool.read(from: &buf), 
+                host: FfiConverterString.read(from: &buf), 
+                port: FfiConverterUInt32.read(from: &buf), 
+                hostHeader: FfiConverterString.read(from: &buf), 
+                requestTarget: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WebSocketTarget, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.secure, into: &buf)
+        FfiConverterString.write(value.host, into: &buf)
+        FfiConverterUInt32.write(value.port, into: &buf)
+        FfiConverterString.write(value.hostHeader, into: &buf)
+        FfiConverterString.write(value.requestTarget, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebSocketTarget_lift(_ buf: RustBuffer) throws -> WebSocketTarget {
+    return try FfiConverterTypeWebSocketTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebSocketTarget_lower(_ value: WebSocketTarget) -> RustBuffer {
+    return FfiConverterTypeWebSocketTarget.lower(value)
+}
+
+
+/**
  * How `account_webauthn_check` judges a signature. `kind` selects the fields used:
  * `rule`, `verification`, `sign_controller` for Authority; `origins`, `uv_required` for
  * Call; `uv_required` for SwiftPredecessor.
@@ -26672,6 +27208,110 @@ public func FfiConverterTypeViewOutcome_lower(_ value: ViewOutcome) -> RustBuffe
 
 
 /**
+ * What an effect asks of the host, or tells it.
+ */
+
+public enum WebSocketEffectKind: Equatable, Hashable {
+    
+    case write
+    case opened
+    case message
+    case refused
+    case ended
+    case sent
+    case closeSocket
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WebSocketEffectKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebSocketEffectKind: FfiConverterRustBuffer {
+    typealias SwiftType = WebSocketEffectKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebSocketEffectKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .write
+        
+        case 2: return .opened
+        
+        case 3: return .message
+        
+        case 4: return .refused
+        
+        case 5: return .ended
+        
+        case 6: return .sent
+        
+        case 7: return .closeSocket
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WebSocketEffectKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .write:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .opened:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .message:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .refused:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .ended:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .sent:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .closeSocket:
+            writeInt(&buf, Int32(7))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebSocketEffectKind_lift(_ buf: RustBuffer) throws -> WebSocketEffectKind {
+    return try FfiConverterTypeWebSocketEffectKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebSocketEffectKind_lower(_ value: WebSocketEffectKind) -> RustBuffer {
+    return FfiConverterTypeWebSocketEffectKind.lower(value)
+}
+
+
+
+/**
  * Whether a write may be levelled as a write or a proposal.
  */
 
@@ -30456,6 +31096,31 @@ fileprivate struct FfiConverterSequenceTypeUnlockSecret: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeWebSocketEffect: FfiConverterRustBuffer {
+    typealias SwiftType = [WebSocketEffect]
+
+    public static func write(_ value: [WebSocketEffect], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWebSocketEffect.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WebSocketEffect] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WebSocketEffect]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWebSocketEffect.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeWritten: FfiConverterRustBuffer {
     typealias SwiftType = [Written]
 
@@ -31213,6 +31878,28 @@ public func accountWebauthnPrfInput(salt: Data)throws  -> Data  {
     )
 })
 }
+/**
+ * The stream's WebSocket limits (core `WsConfig::default`).
+ */
+public func websocketDefaultConfig() -> WebSocketConfig  {
+    return try!  FfiConverterTypeWebSocketConfig_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_websocket_default_config(uniffiCallStatus
+    )
+})
+}
+/**
+ * Parses a stream URL into a WebSocket target, or refuses it (the error names the rule, never
+ * the URL).
+ */
+public func websocketTarget(url: String)throws  -> WebSocketTarget  {
+    return try  FfiConverterTypeWebSocketTarget_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_websocket_target(
+        FfiConverterString.lower(url),uniffiCallStatus
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -31341,6 +32028,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input() != 20595) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_websocket_default_config() != 22133) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_websocket_target() != 47128) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_hostaction_advance_create() != 19521) {
@@ -32387,6 +33080,33 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountrequest_step() != 26769) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_websocketclient_connected() != 52102) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_websocketclient_deadline() != 16677) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_websocketclient_eof() != 25145) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_websocketclient_received() != 21253) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_websocketclient_send_close() != 49912) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_websocketclient_send_text() != 22520) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_websocketclient_tick() != 41972) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_websocketclient_write_failed() != 41539) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_websocketclient_written() != 25006) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_constructor_nativelibrary_open() != 13014) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -32463,6 +33183,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_constructor_accountrequest_prepare() != 20808) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_constructor_websocketclient_new() != 30115) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_keyprovider_signing_public_key() != 846) {
