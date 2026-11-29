@@ -1263,6 +1263,35 @@ fn updates_do_not_lift_a_failed_publishs_latch() {
     assert_eq!(r.pauses().len(), 2, "the cooldown (1,500 ms) lifts it");
 }
 
+
+#[test]
+fn a_full_latch_table_never_evicts_and_declines_unseen_askers_without_a_pause() {
+    let mut r = Rig::with(|o| o.position_provider = true);
+    r.request();
+    r.become_holder(taken(1), Vec::new(), Via::Take);
+    let asker = |k: usize| format!("a{k:05}");
+    // Fill the table: every asker's handover fails (nothing to pass), one pause each.
+    for k in 0..MAX_TRACKED_MEMBERS {
+        r.event(Event::AskReceived { from: asker(k) });
+        r.read(Reading::NothingLoaded);
+    }
+    let pauses = r.pauses().len();
+    assert_eq!(pauses, MAX_TRACKED_MEMBERS);
+    let reads = r.reads().len();
+    // The first latched asker is still latched, and an unseen one is declined the same way.
+    r.event(Event::AskReceived { from: asker(0) });
+    r.event(Event::AskReceived { from: "zzzz".into() });
+    assert_eq!((r.pauses().len(), r.reads().len()), (pauses, reads));
+    assert!(matches!(r.named("decline")[..], [.., CellCommand::Decline { to: a }, CellCommand::Decline { to: z }] if *a == asker(0) && z == "zzzz"));
+    // Once the latches expire, both are served.
+    r.advance(1_500);
+    r.event(Event::AskReceived { from: "zzzz".into() });
+    assert_eq!(r.pauses().len(), pauses + 1);
+    r.read(Reading::NothingLoaded);
+    r.event(Event::AskReceived { from: asker(0) });
+    assert_eq!(r.pauses().len(), pauses + 2);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Properties over random inputs.
 

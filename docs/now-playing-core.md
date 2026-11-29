@@ -121,7 +121,8 @@ The orders that §S12 requires are already in the effect list, so carrying the e
   the next `update`, a `set_position_provider`, or `holderTimeoutMs` on the machine's clock; a failed, refused or
   unconfirmed stopped publish latches until `holderTimeoutMs` only, so routine updates do not reopen it. Other askers
   are served as usual, so the worst case is one pause per distinct asker per `holderTimeoutMs`. The table is bounded
-  by `MAX_TRACKED_MEMBERS`. A pass the core refuses does not latch.
+  by `MAX_TRACKED_MEMBERS` and never evicts an unexpired latch: while it is full, an asker not in it is declined
+  the same way, without a pause, until a latch expires. A pass the core refuses does not latch.
 - **No resume.** After any `PassFailed` the machine does not tell the player to resume: this device holds the role,
   paused, with its stopped anchor as `localAnchor`. The application resumes by calling `request_playback`
   (answered `play` from that anchor) or by playing and calling `update`.

@@ -1055,7 +1055,14 @@ impl NowPlaying {
                     return;
                 }
                 // A failed handover to this asker: decline it at once, without a pause, until
-                // its latch lifts. Any other asker is served.
+                // its latch lifts. Any other asker is served, unless the table is full of unexpired
+                // latches: then an asker not in it is declined the same way until a slot expires
+                // (a latch is never evicted early).
+                self.latches.retain(|_, (t, _)| now < *t);
+                if !self.latches.contains_key(&from) && self.latches.len() >= MAX_TRACKED_MEMBERS {
+                    self.send(CellCommand::Decline { to: from });
+                    return;
+                }
                 match self.latches.get(&from) {
                     Some((until, _)) if now < *until => {
                         self.send(CellCommand::Decline { to: from });
@@ -1339,7 +1346,11 @@ impl NowPlaying {
         let until = self.now.saturating_add(self.t.latch_ms);
         let now = self.now;
         self.latches.retain(|_, (t, _)| now < *t);
-        bounded_insert(&mut self.latches, to.to_owned(), (until, class), None);
+        // Never evict an unexpired latch: when the table is full, this asker is not added (and
+        // any asker not in a full table is declined without a handover until a slot expires).
+        if self.latches.contains_key(to) || self.latches.len() < MAX_TRACKED_MEMBERS {
+            self.latches.insert(to.to_owned(), (until, class));
+        }
         let to = self.member(to);
         self.out.push(Effect::PassFailed {
             to,
