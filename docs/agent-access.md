@@ -53,15 +53,18 @@ and those become tools for a browser, a terminal and an MCP client alike. The JS
 ```
 
 - `effect` is `read` for a query, `write` when the member may write the kind, and `propose` when
-  the member holds `propose` access (or `write` restricted by `kinds` that exclude it but
-  `propose` on the namespace). A kind the role fence withholds is not listed.
+  the member holds `propose` access or the domain makes the kind `ProposeOnly`. Terms hold one
+  entry per namespace, so `kinds` limits both levels. A kind the grant's `kinds` excludes, or the
+  domain withholds, is not listed.
 - A tool the grant does not cover is absent rather than listed and refused, as today.
 - The list is a pure function of the account state and the member, so it is conformance-testable.
 
 ### 3.2 `call`
 
 ```rust
-pub fn call(&mut self, tool: &str, input: Value, request: RequestId) -> Result<Outcome<CallResult>>;
+pub fn begin_tool_call(&mut self, tool: &str, input: Value, request_id: Option<&str>, seed: Seed)
+    -> Result<Outcome<ToolCall>>;          // Read(value) | Sign{pending, effect} | Repeat(result)
+pub fn finish_tool_call(&mut self, pending: Pending, signatures: Signatures) -> Result<CallResult>;
 
 pub enum CallResult {
     Read(Value),                       // the query's answer
@@ -70,18 +73,21 @@ pub enum CallResult {
 }
 ```
 
-- The name resolves to exactly one of: a named query, an operation kind, or the resolution kinds
-  `colophon.accept` / `colophon.decline` for a member who may resolve.
+The core holds no keys, so a call that signs is a begin and a finish, like every other write.
+
+- The name resolves to exactly one of: a named query or an operation kind. Resolving proposals
+  (`colophon.accept`, `colophon.decline`) is not offered to agents.
 - Input is validated against the spec before anything is signed. A refusal carries the same
   reason codes a merge would give (`outOfScope`, `invalidPayload`, `budget…`), so an agent learns
   why without writing a record.
-- `request` makes a call repeatable: the operation ID is derived from the member, the tool and
-  the request ID, and a retry with the same ID and input returns the first outcome. The same ID
-  with different input is refused. A harness that crashes mid-call can safely run it again.
-- Request IDs and the receipt a retry returns are one mechanism for every domain. Domains do not
-  add their own command ID fields. Making the receipt part of the signed record, rather than the
-  member's local state, is a contract change: it needs a spec revision and a security review
-  before it is relied on across devices.
+- `request_id` makes a call repeatable. The member keeps a local ledger of request IDs, each with
+  a digest of the tool and input and the first outcome; the host persists it beside the replica.
+  A retry with the same ID and input returns the first outcome without signing again. The same ID
+  with different input is refused `duplicateID`. Operation IDs and nonces stay random: deriving
+  them from a request ID would reuse a nonce if a first attempt was signed but never stored.
+- Request IDs are one mechanism for every domain. Domains do not add their own command ID
+  fields. The ledger is local to one member on one machine; a receipt that other devices can
+  verify would be part of the signed record, which is a spec revision.
 - A write under `propose` access becomes a proposal record (§11.6). It is never folded until a
   device or app accepts it, and it is attributed to the agent with `acceptedBy` when it is.
 
@@ -99,6 +105,11 @@ fn agent_policy(&self, kind: &str) -> AgentPolicy; // Allowed | ProposeOnly | Wi
 - `ProposeOnly`: an agent can only ever propose this kind, even under a `write` grant. Suggested
   for edits that overwrite a person's own words.
 - `Allowed`: governed by the grant alone.
+
+Agent policy governs what the tool list offers and what `call` will sign. It is not an admission
+rule: 0.5 admission checks terms, not this policy, so a member that signs a record through the
+lower-level write path is bound by its grant and by today's protected kinds only. Making the
+policy an admission rule is a spec revision (open question 6).
 
 A kind a module does not name is `Withheld`. A domain opts each kind in, so a kind added later
 (a restore, an import, a checkpoint) does not reach agents by default. The existing domains list
@@ -320,3 +331,5 @@ earlier records are not signed as an agent's.
 5. How are proposals surfaced to the person when no app for that namespace is installed?
    Suggested: any app holding the namespace, or the home's web surface, can resolve them, and an
    unresolved proposal expires visibly rather than waiting forever.
+6. Should agent policy become an admission rule, so a withheld kind signed by an agent is refused
+   by every reader, rather than a rule of the tool surface?
