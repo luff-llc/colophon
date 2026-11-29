@@ -157,6 +157,8 @@ pub struct Joined {
     pub value: Value,
     /// Still waiting for a person to approve.
     pub awaiting: bool,
+    /// Joined, and the sync after it failed: the command fails with it.
+    pub failed: Option<CliError>,
 }
 
 /// `join`: start or resume.
@@ -202,10 +204,7 @@ pub fn join(
     if member.joined {
         let mut s = Session::open(env, dir)?;
         let synced = s.sync(env);
-        return Ok(Joined {
-            value: joined_json(&s, synced.err()),
-            awaiting: false,
-        });
+        return Ok(joined(&s, synced.err()));
     }
     let started = env.now();
     let mut interval = POLL_FIRST_MS;
@@ -214,10 +213,7 @@ pub fn join(
         match admit(env, &dir)? {
             Some(mut session) => {
                 let synced = session.sync(env);
-                return Ok(Joined {
-                    value: joined_json(&session, synced.err()),
-                    awaiting: false,
-                });
+                return Ok(joined(&session, synced.err()));
             }
             None => {
                 let elapsed = (env.now() - started).max(0) as u64;
@@ -225,6 +221,7 @@ pub fn join(
                     return Ok(Joined {
                         value: awaiting_json(&member)?,
                         awaiting: true,
+                        failed: None,
                     });
                 }
                 if !shown {
@@ -518,9 +515,9 @@ pub fn awaiting_text(m: &MemberFile) -> String {
     )
 }
 
-fn joined_json(s: &Session, sync_error: Option<CliError>) -> Value {
+fn joined(s: &Session, sync_error: Option<CliError>) -> Joined {
     let mut v = json!({
-        "ok": true,
+        "ok": sync_error.is_none(),
         "joined": true,
         "member": s.member.name,
         "memberId": s.id(),
@@ -528,10 +525,14 @@ fn joined_json(s: &Session, sync_error: Option<CliError>) -> Value {
         "home": s.member.home,
         "standing": s.state.standing,
     });
-    if let Some(e) = sync_error {
+    if let Some(e) = &sync_error {
         v["sync"] = e.to_json();
     }
-    v
+    Joined {
+        value: v,
+        awaiting: false,
+        failed: sync_error,
+    }
 }
 
 #[cfg(test)]
