@@ -118,6 +118,8 @@ export class FakeHost {
   closed = 0;
   /** Commands settle at once (true) or when the test settles them. */
   auto = true;
+  /** The host's own bound on a command (none: the adapter's default). */
+  commandTimeoutMs?: number;
   constructor(readonly listener: (event: CellHostEvent) => void) {}
   command(name: string, command: Record<string, unknown>): Promise<void> {
     return new Promise<void>((resolve, reject) => {

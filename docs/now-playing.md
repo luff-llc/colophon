@@ -338,6 +338,12 @@ another, and each step's effects are **finished** in order before the next input
   out). Every effect of a step is carried out, those after `CloseCell` included.
   So a request answered `play` after the start was published is answered only once that publish has finished, and a
   pass is never issued ahead of the publish and the event that confirms it, which arrive as inputs in their turn.
+- *Bounds.* A command is awaited at most for the cell host's own bound (`commandTimeoutMs`: its write attempts and
+  their deadlines, after which the host refuses every held command anyway; 30 s for a host that gives none). A
+  command still unsettled then is failed: the host is closed so it cannot run the command late, and the machine is
+  told `command_result` (`timeout`), then `cell_failed` (`commandTimeout`). At most `MAX_QUEUED_INPUTS` (1,024) inputs
+  wait behind an effect; one more is an `overloaded` event and the session closes as `close()` does, rather than
+  growing without bound or dropping inputs silently.
 - *One exception.* `close()` while an effect is being awaited does not wait for it: the page is ending. The cell host
   closes first (the awaited command ends as `closed`), and the machine's `close` runs at once; the machine accepts
   nothing after.
@@ -412,7 +418,6 @@ number that is not a non-negative safe integer as `outOfRange`, before the machi
 | `on(listener)` | Events: `{type: 'pause', reason}`, `{type: 'passFailed', to, reason}`, `{type: 'otherState', anchor?, from}`, `{type: 'availabilityChanged', availability}`. Returns the function that removes the listener. |
 | `handoffPolicy` | `'automatic'` (default) or `'never'`, changeable at any time. There is no asking policy in 0.6 (§4.2). |
 | `leave()`, `close()`, `retry()` | As in Swift. `leave()` resolves, once the machine has closed the cell, to `{kind: 'released'}` (the release was written and its `bye` sent), `{kind: 'closedBeforeWritten', reason: 'timedOut' \| 'ended'}` (the host closed at its write deadline, or had failed, before the release was durable: the others then see this device lapse) or `{kind: 'closed'}`; `close()` stops at once; both clear the timer. |
-| `NowPlayingTabLease` | The cross-tab player lease (§10.5): `acquire()`, `held`, `onLost(listener)`, `release()`, `close()`; `NowPlayingTabLease.forMember(member)`. |
 | `checkNow()`, `resumed()` | The machine's `tick` and `resumed`: what is due runs now; after `resumed` the offsets are measured again before a start is projected (§10.5). |
 | `attachNowPlayingLifecycle(session, stream, options?)` | Wires the page's life cycle events (§10.5); returns the function that removes the listeners. |
 
@@ -476,38 +481,27 @@ offsets again, and until it has a start is not projected (§S12: no projection w
 again from scratch: it opens with its saved `restoredAnchor`, and the restart rules apply.
 
 **Two tabs of the same app.** Every tab opens the same IndexedDB claim store. Each instance takes the next fence
-generation by compare-and-set when it opens, so the newest tab owns the cell; the older tab's fence check (one read
-per beat) finds another instance's fence and its cell fails as `superseded`: it gets one `pause` (`superseded`) and
-`availability` `cellFailed` with reason `superseded`, and its user can still play locally. Show "Playing in another
-tab" and let the user choose: "Play here" calls `retry()`, which takes the cell back the same way. Never retry
-automatically on `superseded`, or two tabs take the cell from each other in turn. The fence, not the tabs, decides
-which cell acts; but it is checked once a beat, later in a throttled hidden tab and never in a frozen one, so on its
-own it would leave both tabs' audio playing until then.
+generation by compare-and-set when it opens, so the newest tab owns the cell; the older tab's fence check finds
+another instance's fence and its cell fails as `superseded`: it gets one `pause` (`superseded`) and `availability`
+`cellFailed` with reason `superseded`, and its user can still play locally. Show "Playing in another tab" and let the
+user choose: "Play here" calls `retry()`, which takes the cell back the same way. Never retry automatically on
+`superseded`, or two tabs take the cell from each other in turn.
 
-**The player lease.** So that only one tab of a device plays, `NowPlayingTabLease` (in `browser.ts`, not in the core)
-is an exclusive lease for one device identity (`NowPlayingTabLease.forMember(member)`): a tab plays only while it
-holds it. Call `await lease.acquire()` before starting audio (before `requestPlayback()`, or before playing locally),
-and pause the media element in `lease.onLost(...)` (then report it with `update`). With Web Locks it is an exclusive
-lock, and a `BroadcastChannel` carries the notice:
+**The limit: both tabs may play until the older tab's next fence check.** The cell host reads the stored fence once
+per beat (`beatMs`, 5 s by default) and fails the cell as `superseded` on the first read that finds another
+instance's fence; a read that fails or does not answer within its beat counts as a miss, and after
+`fenceCheckMisses` (3) consecutive misses the cell fails closed (`store`). So, after a second tab opens:
 
-1. The newcomer asks the holding tab. The holder's `onLost` listeners run (it pauses), it releases the lock, and it
-   answers; only then does the newcomer hold the lease and play.
-2. A holder that does not answer within `ackMs` (500 ms by default: a frozen or unresponsive tab) has its lock
-   stolen. The newcomer plays; the old tab's lock request fails, and its `onLost` listeners run as soon as that
-   failure is delivered: the first task after whatever the tab was running when it stalled or froze.
+- a live older tab is told to pause within one beat (5 s by default) of the newcomer's open;
+- a hidden older tab whose timers the browser throttles is told when its next beat timer runs: at most about a
+  second later in Chromium, and up to about a minute once the page has been hidden for several minutes;
+- a frozen page runs no code at all, so it learns nothing until it is resumed, and is told at its first beat after
+  that. Browsers do not freeze (or discard) a page that is playing audio, so a frozen tab is not the one playing.
 
-Without Web Locks the same exchange runs over the channel alone (a tab that did not answer is taken over after `ackMs`
-and learns it when it reads the channel); with neither, the lease assumes one tab. A `release()` lets another tab
-take the lease without asking.
-
-**What remains for a frozen tab.** Script does not run in a frozen page, so no page code can pause its audio: a frozen
-tab learns of the hand-over only when it is resumed, and pauses then. The guarantee therefore rests on the browser:
-Chromium does not freeze (or discard) a page that is playing audio, so a tab that is actually playing stays live and
-answers the lease within `ackMs`; a tab that is frozen is, by that rule, not playing. If an engine did freeze a page
-with an active media element, its audio could continue until it is resumed; the lease bounds what the newcomer
-waits for, not what a frozen page does. In the tests, DevTools' `Page.setWebLifecycleState('frozen')` did not stop a
-headless Chrome tab that held a Web Lock from answering, so the browser case uses an unresponsive tab (its thread held
-for 2 s) for the take-over.
+Until then both tabs may play: the newcomer, and an older tab whose audio element the page has not paused. Which cell
+acts is never in doubt (the fence decides it, and the core's frames from the superseded instance stop), but the audio
+of the older tab is the page's, and it stops only when that tab hears. A cross-tab player lease that hands over
+immediately between live tabs is future work.
 
 **Page life cycle hooks.** `attachNowPlayingLifecycle(session, stream)` listens for:
 
@@ -536,7 +530,9 @@ The JavaScript tests sit beside the hosts' in `js/test06` and in the browser pag
   reported before the open returns is delivered once the host is in hand; open failures; effects in order (the
   pause before the next command is submitted, every command's result reported with its own ID and the host's code);
   an app call from a listener running after the step; every kind of provider answer; request IDs, per-caller
-  cancellation and an already aborted signal; the timer from `next_deadline` and the overdue tick on a frame;
+  cancellation and an already aborted signal; a command the host never settles (failed at the host's bound) and
+  inputs piling up behind it (`overloaded`, then closed); a slow publish before `Resolved`; queued inputs after close;
+  never-answering and re-entrant providers; the timer from `next_deadline` and the overdue tick on a frame;
   `update` refusals; `StateChanged`; `CloseCell` (host closed, timer cleared, nothing more delivered); events kept
   for the first listener; `retry` only when the machine allows it, and an old host's reports ignored; the life cycle
   hooks. Run: all pass.
@@ -558,9 +554,8 @@ The JavaScript tests sit beside the hosts' in `js/test06` and in the browser pag
 - The browser page (`js/test05/browser/now-playing.ts`, in headless Chrome through `js/test05/run-browser.ts`): two
   real tabs of one app on the same account and IndexedDB claim store (the tab opened second owns the cell; the first
   pauses once and can still play locally); then the session with its claim in IndexedDB, a handoff at the exact
-  position, a second instance on the same database superseding the first, and the `pagehide` hook; and the player
-  lease between two real tabs (a hidden holder pausing before the hand-over, an unresponsive one taken over after
-  `ackMs` and pausing when it ran again). Run: all pass (12 cases on the page). When the second tab opened, the first was hidden; it was superseded and
+  position, a second instance on the same database superseding the first, and the `pagehide` hook. Run: all pass
+  (11 cases on the page). When the second tab opened, the first was hidden; it was superseded and
   paused within about 3 s (2.7 s on the last run).
 
 Every platform runs the same machine, so cross-language agreement no longer rests on two implementations agreeing;

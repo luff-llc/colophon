@@ -33,10 +33,6 @@ let setAuthenticator: (prf: boolean) => Promise<void> = async () => {};
 // A second tab of the page's origin (a real tab, not a second connection in one page), opened and closed on request.
 let openTab: (path: string) => Promise<string> = async () => { throw new Error('the browser is not running'); };
 let closeTab: (id: string) => Promise<void> = async () => {};
-// One DevTools command to an opened tab (its own target), such as freezing it (Page.setWebLifecycleState).
-let tabCommand: (id: string, method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>> = async () => { throw new Error('the browser is not running'); };
-// One DevTools command to the test page itself (bringing it to the front hides the other tabs).
-let pageCommand: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>> = async () => { throw new Error('the browser is not running'); };
 const json = (value: unknown, status = 200): Response => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 // The core takes only `https://<host>` (no port) as a web origin, and WebAuthn needs a secure context. So the page is
 // served over TLS with a certificate made for this run (thrown away with the run), and Chrome is told that
@@ -64,8 +60,6 @@ const server = Bun.serve({
           case 'authenticator': await setAuthenticator(body.prf === true); return json({});
           case 'redirect-target-hits': return json({ hits: redirectTargetHits });
           case 'tab': return json({ id: await openTab(String(body.path ?? '/')) });
-          case 'tab-lifecycle': return json(await tabCommand(String(body.id ?? ''), 'Page.setWebLifecycleState', { state: body.state === 'frozen' ? 'frozen' : 'active' }));
-          case 'front': return json(await pageCommand('Page.bringToFront', {}));
           case 'log': console.log(`  [tab] ${String(body.line ?? '').slice(0, 2000)}`); return json({});
           case 'tab-close': await closeTab(String(body.id ?? '')); return json({});
         }
@@ -103,39 +97,11 @@ try {
   const target = await (await fetch(`http://127.0.0.1:${devtools}/json/new?about:blank`, { method: 'PUT' })).json() as { webSocketDebuggerUrl: string };
   openTab = async path => {
     if (!path.startsWith('/')) throw new Error('a tab opens a path of this origin');
-    const tab = await (await fetch(`http://127.0.0.1:${devtools}/json/new?${origin}${path}`, { method: 'PUT' })).json() as { id: string; url?: string; webSocketDebuggerUrl?: string };
+    const tab = await (await fetch(`http://127.0.0.1:${devtools}/json/new?${origin}${path}`, { method: 'PUT' })).json() as { id: string; url?: string };
     console.log(`  [harness] opened a tab at ${tab.url ?? '?'}`);
-    if (tab.webSocketDebuggerUrl) tabSockets.set(tab.id, tab.webSocketDebuggerUrl);
     return tab.id;
   };
-  const tabSockets = new Map<string, string>();
-  // One DevTools session per tab, kept open: a page's lifecycle override (a freeze) lasts only as long as its session.
-  const tabSessions = new Map<string, { ws: WebSocket; next: number; waiting: Map<number, (m: { result?: Record<string, unknown>; error?: { message: string } }) => void> }>();
-  tabCommand = async (id, method, params) => {
-    let session = tabSessions.get(id);
-    if (!session) {
-      const url = tabSockets.get(id);
-      if (!url) throw new Error(`no tab ${id}`);
-      const ws = new WebSocket(url);
-      await new Promise<void>((resolve, reject) => { ws.onopen = () => resolve(); ws.onerror = () => reject(new Error('tab DevTools socket failed')); });
-      const opened = { ws, next: 1, waiting: new Map<number, (m: { result?: Record<string, unknown>; error?: { message: string } }) => void>() };
-      ws.onmessage = event => {
-        const m = JSON.parse(String(event.data)) as { id?: number; result?: Record<string, unknown>; error?: { message: string } };
-        if (m.id !== undefined) { opened.waiting.get(m.id)?.(m); opened.waiting.delete(m.id); }
-      };
-      tabSessions.set(id, opened);
-      session = opened;
-    }
-    const s = session;
-    const n = s.next++;
-    return new Promise<Record<string, unknown>>((resolve, reject) => {
-      s.waiting.set(n, m => { if (m.error) reject(new Error(m.error.message)); else resolve(m.result ?? {}); });
-      s.ws.send(JSON.stringify({ id: n, method, params }));
-    });
-  };
-  const closeTabSession = (id: string): void => { const t = tabSessions.get(id); tabSessions.delete(id); try { t?.ws.close(); } catch { /* closed */ } };
-  pageCommand = (method, params) => send(method, params);
-  closeTab = async id => { closeTabSession(id); if (/^[A-Za-z0-9]+$/.test(id)) await fetch(`http://127.0.0.1:${devtools}/json/close/${id}`); };
+  closeTab = async id => { if (/^[A-Za-z0-9]+$/.test(id)) await fetch(`http://127.0.0.1:${devtools}/json/close/${id}`); };
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = () => reject(new Error('DevTools socket failed')); });
   let next = 1;

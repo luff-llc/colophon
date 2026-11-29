@@ -271,6 +271,12 @@ export class SessionCellHost implements StreamCell {
   get writePending(): boolean { return this.writing !== undefined; }
   /** The claim the store last confirmed, as JSON. */
   get storedClaim(): string | undefined { return this.lastStored; }
+  /**
+   * The longest an admitted command can take before this host settles it: a command held behind a write waits at most
+   * for that write's attempts (each bounded by `persistTimeoutMs`, with `persistRetryMs` between), after which the cell
+   * fails and every held command is refused.
+   */
+  get commandTimeoutMs(): number { return this.persistAttempts * (this.persistTimeoutMs + this.persistRetryMs) + this.persistTimeoutMs; }
   /** `opening`, `open`, `rebuilding`, `failed` or `closed`. */
   get state(): Phase { return this.phase; }
 
