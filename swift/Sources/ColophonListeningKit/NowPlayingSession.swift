@@ -24,8 +24,12 @@ import ColophonHosts
     /// The claim store's record name for this cell (one SQLite file may hold several cells).
     public nonisolated static let storeName = "listening.podcasts/now-playing"
 
-    /// What the app can show (the core's state).
+    /// What the app can show (the core's state). It is eventual: it changes when the core's step that changed it is
+    /// carried out, after the call that caused it returns. The player itself is the immediate truth of what plays here.
     public private(set) var state = NowPlayingState()
+    /// This device's anchor as canonical bytes: keep it, and pass it back as `NowPlayingOptions.restoredAnchor` after a
+    /// restart.
+    public var keptAnchor: Data? { (try? core?.localAnchor()) ?? nil }
     /// Called with every event, on the main actor, in order. `pause` is called before the role is handed over. Events
     /// that happen before it is set are kept and delivered, in order, when it is set.
     @ObservationIgnored public var onEvent: (@MainActor (NowPlayingEvent) -> Void)? {
@@ -42,7 +46,7 @@ import ColophonHosts
     }
     /// What this device does when another device asks (it may be changed at any time).
     @ObservationIgnored public var handoffPolicy: NowPlayingHandoffPolicy {
-        didSet { let p: ColophonKit.NowPlayingHandoffPolicy = handoffPolicy == .automatic ? .automatic : .never; configure { try $0.setHandoffPolicy(policy: p) } }
+        didSet { let p: NowPlayingCoreHandoffPolicy = handoffPolicy == .automatic ? .automatic : .never; configure { try $0.setHandoffPolicy(policy: p) } }
     }
     /// This device's member ID.
     public nonisolated let member: String
@@ -108,17 +112,21 @@ import ColophonHosts
     }
     /// For tests: the stream's state changed.
     func streamChanged(live: Bool) { inputs.yield(.stream(live)) }
-    /// For tests: the cell host.
+    /// For tests: the cell host; the deadline the timer is armed for and the core's own; whether the loop is idle.
     var hostForTests: SessionCellHost? { host }
+    var armedDeadlineForTests: UInt64? { armed }
+    var coreDeadlineForTests: UInt64? { (try? core?.nextDeadline()) ?? nil }
+    var idleForTests: Bool { idle }
 
     private init(member: String, clock: any HostClock, streamLive: Bool, options: NowPlayingOptions,
                  make: @escaping @Sendable () async throws -> CellHostOptions) {
         self.member = member; self.clock = clock; self.make = make
         cellPolicy = options.cellPolicy
+        commandTimeoutMs = max(1, options.commandTimeoutMs)
         handoffPolicy = options.handoffPolicy
         positionProvider = options.positionProvider
         func u(_ v: Int64?) -> UInt64? { v.map { UInt64(max(0, $0)) } }
-        let coreOptions = ColophonKit.NowPlayingOptions(
+        let coreOptions = NowPlayingCoreOptions(
             label: options.label, handoffPolicy: options.handoffPolicy == .automatic ? .automatic : .never,
             positionProvider: options.positionProvider != nil, streamLive: streamLive,
             maximumProjectionMs: u(options.maximumProjectionMs), republishMs: u(options.republishMs),
@@ -128,7 +136,7 @@ import ColophonHosts
         var failure: String?
         do {
             made = try ColophonKit.NowPlayingCore(member: member, policyJson: policy, options: coreOptions,
-                                                  restoredAnchor: options.restoredAnchor?.encoded, idSeed: Self.randomSeed())
+                                                  restoredAnchor: options.restoredAnchor, idSeed: Self.randomSeed())
         } catch { failure = String(describing: error) }
         core = made
         coreError = failure
@@ -167,13 +175,18 @@ import ColophonHosts
     }
     /// Stops at once, as a process that ends would: the stored claim is what the next start begins from. A holder is
     /// told to pause; every waiting caller is answered; queued inputs are dropped and nothing more reaches the core.
+    ///
+    /// An effect being awaited (a cell command, a reading) is not waited for: the cell host is closed first, the wait
+    /// ends at once, and whatever completes late is ignored; the core closes now.
     public func close() {
         guard !closing else { return }
         closing = true
-        // Whatever the loop awaits (a command, a reading) ends: the cell host closes now.
-        host?.close()
+        dropHost()
+        let stop = interrupt
+        interrupt = nil
+        stop?()
         dropQueue()
-        if !running { finishClose() }
+        finishClose()
     }
     /// The app resumed after a suspension or sleep: offsets are measured again before a start is projected. Call it on
     /// entering the foreground, with `HomeStreamHost.retryNow()`.
@@ -184,7 +197,7 @@ import ColophonHosts
     /// is thrown; while it is carrying out earlier work the update waits its turn, and a refusal then changes nothing.
     public func update(episode: String, show: String, positionMs: Int64, ratePermille: Int64 = 1_000, playing: Bool) throws(NowPlayingCodingError) {
         guard positionMs >= 0, ratePermille >= 0 else { throw .outOfRange }
-        let playback = ColophonKit.NowPlayingPlayback(episode: episode, show: show, positionMs: UInt64(positionMs),
+        let playback = NowPlayingCorePlayback(episode: episode, show: show, positionMs: UInt64(positionMs),
                                                        ratePermille: UInt64(ratePermille), playing: playing)
         guard let core, !closing else { return }
         if idle {
@@ -240,6 +253,14 @@ import ColophonHosts
         case configure((ColophonKit.NowPlayingCore) throws -> Void)
     }
     @ObservationIgnored private var queue: [Work] = []
+    /// Answers to awaited effects, run before anything queued.
+    @ObservationIgnored private var next: [Work] = []
+    /// Ends the effect being awaited (a command, a reading) at once: `close()` calls it.
+    @ObservationIgnored private var interrupt: (() -> Void)?
+    @ObservationIgnored private var overflowed = false
+    @ObservationIgnored private var armed: UInt64?
+    /// How long a cell command is awaited before the host is closed and the core told `commandTimeout`.
+    @ObservationIgnored private var commandTimeoutMs: Int64 = 30_000
     /// The loop is carrying out work (and may be awaiting a command or a reading).
     @ObservationIgnored private var running = false
     @ObservationIgnored private var closing = false
@@ -253,23 +274,44 @@ import ColophonHosts
         guard core != nil, !closing else { return }
         enqueue(.call(f))
     }
+    /// The most inputs that may wait behind the effect being carried out; one more closes the session (`overloaded`).
+    nonisolated static let maximumQueued = 1_024
+
     private func enqueue(_ work: Work) {
         if closing {
             settle(work)
             return
         }
+        if queue.count >= Self.maximumQueued {
+            // Inputs pile up behind an effect that does not finish: fail closed, saying so, instead of growing or dropping.
+            settle(work)
+            overloaded()
+            return
+        }
         queue.append(work)
+        start()
+    }
+    private func start() {
         guard !running else { return }
         running = true
         Task { @MainActor [weak self] in await self?.drain() }
     }
+    /// The queue overflowed: the app is told (`overloaded`), and the session closes as `close()` does.
+    private func overloaded() {
+        guard !overflowed else { return }
+        overflowed = true
+        emit(.overloaded(queued: queue.count))
+        close()
+    }
+    /// Runs work one piece at a time. The answer to an awaited effect (a command's result, a reading) runs next, ahead
+    /// of everything queued meanwhile.
     private func drain() async {
-        while !queue.isEmpty, !closing {
-            let work = queue.removeFirst()
+        while !closing {
+            let work: Work
+            if !next.isEmpty { work = next.removeFirst() } else if !queue.isEmpty { work = queue.removeFirst() } else { break }
             await perform(work)
         }
         running = false
-        if closing { finishClose() }
     }
     private func perform(_ work: Work) async {
         guard let core else { settle(work); return }
@@ -296,7 +338,6 @@ import ColophonHosts
         case .leave(let c):
             leaving.append(c)
             await carry(guarded { try core.leave(nowMs: now) })
-            if cellClosed { resumeLeaving() }
         case .retry(let c):
             if (try? core.canRetry()) == true { dropHost(); await openCell() }
             c.resume()
@@ -377,15 +418,14 @@ import ColophonHosts
     @ObservationIgnored private var callers: [UUID: CheckedContinuation<NowPlayingRequestOutcome, Never>] = [:]
     @ObservationIgnored private var requestOf: [UUID: UInt64] = [:]
 
-    /// Carries out a step's effects in the order given, each finished before the next starts: a command is awaited
-    /// and its result goes to the core next, ahead of anything queued, and that result's own step is carried out before
-    /// the rest of this one. Then the timer is armed for the step's deadline.
+    /// Carries out a step's effects in the order given, each finished before the next: a command is awaited, and so is
+    /// the player's reading (up to its deadline); the answer is queued first, to run after this step. Every effect of the
+    /// step is carried out, those after `CloseCell` included (the core reports its final state and availability after
+    /// closing), but once the cell has closed no command or reading is started and nothing more reaches the core. Then
+    /// the timer is armed for this step's deadline, the latest the core gave (answers run after).
     private func carry(_ step: NowPlayingStep?) async {
         guard let step else { return }
-        for effect in step.effects {
-            if cellClosed { break }
-            await perform(effect)
-        }
+        for effect in step.effects { await perform(effect) }
         arm(step.nextDeadline)
     }
     private func perform(_ effect: NowPlayingEffect) async {
@@ -393,11 +433,22 @@ import ColophonHosts
         let unknown = NowPlayingMember(id: effect.member ?? "", label: nil, isThisDevice: false)
         switch effect.kind {
         case .cell:
-            guard let id = effect.commandId, let core else { return }
-            let failure = await run(effect)
-            await carry(guarded { try core.commandResult(commandId: id, failure: failure, nowMs: now) })
+            guard let id = effect.commandId, !cellClosed, !closing else { return }
+            switch await run(effect) {
+            case .interrupted: return
+            case .done(let failure):
+                next.append(.call { try $0.commandResult(commandId: id, failure: failure, nowMs: $1) })
+            case .timedOut:
+                // A command the host never settled: the host is closed, so it cannot run it late; the core is told the
+                // command failed, then that the cell failed.
+                dropHost()
+                next.append(.call { try $0.commandResult(commandId: id, failure: "timeout", nowMs: $1) })
+                next.append(.call { try $0.cellFailed(reason: "commandTimeout", nowMs: $1) })
+            }
         case .pausePlayer: emit(.pause(NowPlayingCoreJSON.pauseReason(json["reason"])))
-        case .readPosition: await read(effect.read ?? 0, deadline: effect.deadlineMs)
+        case .readPosition:
+            guard !cellClosed, !closing else { return }
+            await read(effect.read ?? 0, deadline: effect.deadlineMs)
         case .resolved:
             let outcome = NowPlayingCoreJSON.outcome(json["outcome"])
             if let id = effect.request { for (caller, r) in requestOf where r == id { resolveCaller(caller, outcome) } }
@@ -412,52 +463,63 @@ import ColophonHosts
         case .requestRefused: break
         }
     }
-    /// A `Cell` effect's command, run to its end on the cell host: nil, or the host's error code. `leave` is the host's
-    /// own `leave()`, which closes only once the release is stored and its `bye` sent.
-    private func run(_ effect: NowPlayingEffect) async -> String? {
-        guard let host, let json = effect.commandJson, let name = effect.command else { return CellHostError.Code.closed.rawValue }
-        do {
-            if name == "leave" { try await host.leave() } else { try await host.command(name, json: json) }
-            return nil
-        } catch { return Self.code(error) }
+
+    private enum Ended: Sendable { case done(String?), timedOut, interrupted }
+    /// A `Cell` effect's command, run on the cell host and awaited at most `commandTimeoutMs`, or until `close()`
+    /// interrupts it. `leave` is the host's own `leave()`, which closes only once the release is stored and its `bye`
+    /// sent (itself bounded).
+    private func run(_ effect: NowPlayingEffect) async -> Ended {
+        guard let host, let json = effect.commandJson, let name = effect.command else { return .done(CellHostError.Code.closed.rawValue) }
+        let once = ResumeOnce<Ended>()
+        let ended = await withCheckedContinuation { (c: CheckedContinuation<Ended, Never>) in
+            once.set(c)
+            let timer = clock.schedule(after: commandTimeoutMs) { once.resume(.timedOut) }
+            interrupt = { timer.cancel(); once.resume(.interrupted) }
+            Task {
+                do {
+                    if name == "leave" { try await host.leave() } else { try await host.command(name, json: json) }
+                    timer.cancel(); once.resume(.done(nil))
+                } catch { timer.cancel(); once.resume(.done(Self.code(error))) }
+            }
+        }
+        interrupt = nil
+        // Whatever completes after `close()` is ignored.
+        return closing ? .interrupted : ended
     }
     private static func code(_ error: any Error) -> String {
         if let e = error as? CellHostError { return e.code.rawValue }
         if let e = ColophonError.wrap(error) as? ColophonError { return e.code }
         return String(describing: type(of: error))
     }
-    /// A `ReadPosition` effect: the app's provider, on the main actor, waited for until `deadline` at most. An answer in
-    /// time goes to the core next; a provider that has not answered by then is let go (its late answer is ignored), and
-    /// the core falls back by itself at its deadline.
+    /// A `ReadPosition` effect: the app's provider, on the main actor, waited for until `deadline` at most (or until
+    /// `close()`). An answer in time is queued to run next; a provider that has not answered by then is let go (its
+    /// late answer is ignored), and the core falls back by itself at its deadline.
     private func read(_ read: UInt64, deadline: UInt64?) async {
-        guard let core else { return }
         guard let provider = positionProvider else {
-            await carry(guarded { try core.positionFailed(read: read, nowMs: now) }); return
+            next.append(.call { try $0.positionFailed(read: read, nowMs: $1) }); return
         }
         let wait = max(0, Int64(clamping: deadline ?? 0) - clock.monoMs())
-        let reading: NowPlayingPlayback?? = await Self.first(within: wait, clock: clock) { await provider() }
+        let once = ResumeOnce<NowPlayingPlayback??>()
+        let reading = await withCheckedContinuation { (c: CheckedContinuation<NowPlayingPlayback??, Never>) in
+            once.set(c)
+            let timer = clock.schedule(after: wait) { once.resume(.none) }
+            interrupt = { timer.cancel(); once.resume(.none) }
+            Task { @MainActor in
+                let v = await provider()
+                timer.cancel()
+                once.resume(.some(v))
+            }
+        }
+        interrupt = nil
+        guard !closing else { return }
         switch reading {
         case .none: return
-        case .some(.none): await carry(guarded { try core.positionNothingLoaded(read: read, nowMs: now) })
+        case .some(.none): next.append(.call { try $0.positionNothingLoaded(read: read, nowMs: $1) })
         case .some(.some(let p)):
-            guard p.positionMs >= 0, p.ratePermille >= 0 else { await carry(guarded { try core.positionFailed(read: read, nowMs: now) }); return }
-            let value = ColophonKit.NowPlayingPlayback(episode: p.episode, show: p.show, positionMs: UInt64(p.positionMs),
+            guard p.positionMs >= 0, p.ratePermille >= 0 else { next.append(.call { try $0.positionFailed(read: read, nowMs: $1) }); return }
+            let value = NowPlayingCorePlayback(episode: p.episode, show: p.show, positionMs: UInt64(p.positionMs),
                                                         ratePermille: UInt64(p.ratePermille), playing: p.playing)
-            await carry(guarded { try core.positionRead(read: read, playback: value, nowMs: now) })
-        }
-    }
-    /// `body`'s answer, or nil when `ms` passes first (then `body` is let go, still running).
-    private static func first<T: Sendable>(within ms: Int64, clock: any HostClock,
-                                           _ body: @escaping @MainActor @Sendable () async -> T) async -> T? {
-        let once = ResumeOnce<T?>()
-        return await withCheckedContinuation { (c: CheckedContinuation<T?, Never>) in
-            once.set(c)
-            let timer = clock.schedule(after: ms) { once.resume(nil) }
-            Task { @MainActor in
-                let v = await body()
-                timer.cancel()
-                once.resume(v)
-            }
+            next.append(.call { try $0.positionRead(read: read, playback: value, nowMs: $1) })
         }
     }
 
@@ -489,6 +551,7 @@ import ColophonHosts
         if let onEvent { onEvent(event) } else if undelivered.count < 64 { undelivered.append(event) }
     }
     private func arm(_ due: UInt64?) {
+        armed = due
         timer?.cancel(); timer = nil
         timerToken &+= 1
         guard let due, !cellClosed else { return }
@@ -502,24 +565,22 @@ import ColophonHosts
         timer?.cancel(); timer = nil
         dropHost()
         dropQueue()
+        resumeLeaving()
         render()
     }
-    /// `close()` once nothing is running: the core closes (a holder is told to pause, waiting requests answered), the
-    /// cell host ends, and the loop stops.
+    /// `close()`: the core closes now (it is not in a call: the loop is suspended or idle) and its effects are carried
+    /// out at once (a pause, answers, its final state; none is awaited); every caller still waiting is answered; the
+    /// loop stops.
     private func finishClose() {
-        if let core, !cellClosed {
-            // The core's own close: its effects are pause, answers and CloseCell, none awaited.
-            if let step = guarded({ try core.close(nowMs: now) }) {
-                for effect in step.effects where effect.kind != .cell { performNow(effect) }
-            }
+        if let core, !cellClosed, let step = guarded({ try core.close(nowMs: now) }) {
+            for effect in step.effects { performNow(effect) }
         }
         closeCell()
         for (caller, _) in callers { resolveCaller(caller, .playLocally(.closed, nil)) }
-        resumeLeaving()
         streamToken?.cancel(); streamToken = nil
         inputs.finish()
     }
-    /// The effects of `close`, carried out at once (none awaits).
+    /// An effect of `close`, carried out at once. A command or reading after the close is not started.
     private func performNow(_ effect: NowPlayingEffect) {
         let json = NowPlayingCoreJSON.object(effect.json) ?? [:]
         switch effect.kind {
@@ -529,6 +590,7 @@ import ColophonHosts
             if let id = effect.request { for (caller, r) in requestOf where r == id { resolveCaller(caller, outcome) } }
         case .availabilityChanged: emit(.availabilityChanged(NowPlayingCoreJSON.availability(json["availability"])))
         case .stateChanged: render()
+        case .closeCell: cellClosed = true
         default: break
         }
     }

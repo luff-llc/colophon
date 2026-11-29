@@ -47,10 +47,11 @@ public struct NowPlayingOptions: Sendable {
     /// This device's name for other devices ("Kitchen iPad"), sent as its presence.
     public var label: String
     public var handoffPolicy: NowPlayingHandoffPolicy
-    /// The anchor the app kept from its last run (§S12: a device SHOULD keep its last anchor), as it is now: paused
-    /// unless audio is in fact playing. A restarted holder retakes the cell with it.
-    public var restoredAnchor: NowPlayingAnchor?
-    /// How far a playing anchor is projected at most (default `NowPlayingAnchor.defaultMaximumProjectionMs`).
+    /// The anchor the app kept from its last run (§S12: a device SHOULD keep its last anchor): the canonical bytes
+    /// `NowPlayingSession.keptAnchor` gave. A restarted holder retakes the cell with it. Bytes that are not a canonical
+    /// anchor make the session unavailable (`couldNotJoin`), never silently ignored.
+    public var restoredAnchor: Data?
+    /// How far a playing anchor is projected at most (default 60 s + the policy's `holderTimeoutMs`).
     public var maximumProjectionMs: Int64?
     /// How often the holder re-publishes its anchor while playing. §S12 requires at least every 60 s: values are kept
     /// within 1 … 59 s.
@@ -68,7 +69,9 @@ public struct NowPlayingOptions: Sendable {
     public var pingMs: Int64 = 30_000
     /// The cell policy as JSON (internal: every member of the cell uses the same one; the default policy otherwise).
     var cellPolicy: String?
-    public init(label: String, handoffPolicy: NowPlayingHandoffPolicy = .automatic, restoredAnchor: NowPlayingAnchor? = nil) {
+    /// How long a cell command is awaited before the host is closed and the core told `commandTimeout` (internal).
+    var commandTimeoutMs: Int64 = 30_000
+    public init(label: String, handoffPolicy: NowPlayingHandoffPolicy = .automatic, restoredAnchor: Data? = nil) {
         self.label = label; self.handoffPolicy = handoffPolicy; self.restoredAnchor = restoredAnchor
     }
 }
@@ -202,4 +205,7 @@ public enum NowPlayingEvent: Sendable, Hashable {
     case otherState(NowPlayingAnchor?, from: NowPlayingMember)
     /// Handoff became available or unavailable.
     case availabilityChanged(NowPlayingAvailability)
+    /// More than 1,024 inputs waited behind an effect that did not finish: the session closed itself, as `close()`
+    /// does (a holder was told to pause; every caller was answered).
+    case overloaded(queued: Int)
 }

@@ -17,7 +17,7 @@ import ColophonListeningKit
                 let o: [String: Any] = ["at": at, "episode": episode, "playing": playing, "positionMs": positionMs, "ratePermille": ratePermille, "show": show]
                 return (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
             }
-            func matches(_ a: ColophonListeningKit.NowPlayingAnchor) -> Bool {
+            func matches(_ a: NowPlayingAnchor) -> Bool {
                 [a.at, a.positionMs, a.ratePermille] == [at, positionMs, ratePermille] && a.episode == episode && a.show == show && a.playing == playing
             }
         }
@@ -67,7 +67,7 @@ import ColophonListeningKit
     @Test func everyCanonicalTextReadsBackToItsFieldsAndBytes() throws {
         for c in try Self.vectors().encode {
             let bytes = Data(c.text.utf8)
-            let anchor = try ColophonListeningKit.NowPlayingAnchor(decoding: bytes)
+            let anchor = try NowPlayingAnchor(decoding: bytes)
             #expect(c.anchor.matches(anchor) && anchor.encoded == bytes, "\(c.name)")
         }
         for c in try Self.vectors().presence {
@@ -91,10 +91,10 @@ import ColophonListeningKit
         for c in try Self.vectors().decode {
             #expect(Self.verdict(c.bytes, kind: c.kind) == (c.valid ? "valid" : c.error ?? "?"), "\(c.name)")
             if c.kind == "anchor", c.valid, let a = c.anchor {
-                #expect(a.matches(try ColophonListeningKit.NowPlayingAnchor(decoding: c.bytes)), "\(c.name)")
+                #expect(a.matches(try NowPlayingAnchor(decoding: c.bytes)), "\(c.name)")
             }
             if c.kind == "anchor", !c.valid {
-                let mapped = Result { () throws(NowPlayingCodingError) in try ColophonListeningKit.NowPlayingAnchor(decoding: c.bytes) }
+                let mapped = Result { () throws(NowPlayingCodingError) in try NowPlayingAnchor(decoding: c.bytes) }
                 if case .failure(let e) = mapped { #expect(e.rawValue == c.error, "\(c.name)") } else { Issue.record("\(c.name) read") }
             }
         }

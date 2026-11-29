@@ -23,6 +23,7 @@ swift.enum.case NowPlayingCodingError.unknownField: case unknownField
 swift.enum.case NowPlayingCodingError.wrongType: case wrongType
 swift.enum.case NowPlayingEvent.availabilityChanged(_:): case availabilityChanged(NowPlayingAvailability)
 swift.enum.case NowPlayingEvent.otherState(_:from:): case otherState(NowPlayingAnchor?, from: NowPlayingMember)
+swift.enum.case NowPlayingEvent.overloaded(queued:): case overloaded(queued: Int)
 swift.enum.case NowPlayingEvent.passFailed(to:reason:): case passFailed(to: NowPlayingMember, reason: String)
 swift.enum.case NowPlayingEvent.pause(_:): case pause(NowPlayingPauseReason)
 swift.enum.case NowPlayingHandoffPolicy.automatic: case automatic
@@ -60,7 +61,7 @@ swift.func.op NowPlayingAnchor.==(_:_:): static func == (a: NowPlayingAnchor, b:
 swift.init NowPlayingAnchor.init(decoding:): init(decoding data: Data) throws(NowPlayingCodingError)
 swift.init NowPlayingCodingError.init(rawValue:): init?(rawValue: String)
 swift.init NowPlayingHandoffPolicy.init(rawValue:): init?(rawValue: String)
-swift.init NowPlayingOptions.init(label:handoffPolicy:restoredAnchor:): init(label: String, handoffPolicy: NowPlayingHandoffPolicy = .automatic, restoredAnchor: NowPlayingAnchor? = nil)
+swift.init NowPlayingOptions.init(label:handoffPolicy:restoredAnchor:): init(label: String, handoffPolicy: NowPlayingHandoffPolicy = .automatic, restoredAnchor: Data? = nil)
 swift.init NowPlayingPlayback.init(episode:show:positionMs:ratePermille:playing:): init(episode: String, show: String, positionMs: Int64, ratePermille: Int64 = 1_000, playing: Bool)
 swift.method NowPlayingAnchor.hash(into:): func hash(into h: inout Hasher)
 swift.method NowPlayingSession.cancelRequest(): @MainActor func cancelRequest()
@@ -88,7 +89,7 @@ swift.property NowPlayingOptions.positionProvider: var positionProvider: NowPlay
 swift.property NowPlayingOptions.positionTimeoutMs: var positionTimeoutMs: Int64?
 swift.property NowPlayingOptions.republishMs: var republishMs: Int64
 swift.property NowPlayingOptions.requestTimeoutMs: var requestTimeoutMs: Int64?
-swift.property NowPlayingOptions.restoredAnchor: var restoredAnchor: NowPlayingAnchor?
+swift.property NowPlayingOptions.restoredAnchor: var restoredAnchor: Data?
 swift.property NowPlayingPlayback.episode: var episode: String
 swift.property NowPlayingPlayback.playing: var playing: Bool
 swift.property NowPlayingPlayback.positionMs: var positionMs: Int64
@@ -100,6 +101,7 @@ swift.property NowPlayingProjection.elapsedMs: let elapsedMs: Int64
 swift.property NowPlayingProjection.errorBoundMs: let errorBoundMs: Int64
 swift.property NowPlayingProjection.positionMs: let positionMs: Int64
 swift.property NowPlayingSession.handoffPolicy: @MainActor var handoffPolicy: NowPlayingHandoffPolicy { get set }
+swift.property NowPlayingSession.keptAnchor: @MainActor var keptAnchor: Data? { get }
 swift.property NowPlayingSession.member: nonisolated let member: String
 swift.property NowPlayingSession.onEvent: @MainActor var onEvent: (@MainActor (NowPlayingEvent) -> Void)? { get set }
 swift.property NowPlayingSession.positionProvider: @MainActor var positionProvider: NowPlayingPositionProvider? { get set }

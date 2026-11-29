@@ -21,8 +21,14 @@ another device, "continue from exactly there" while the first device is told to 
   app's provider until the core's deadline at most, and a provider that has not answered by then is let go.
   Everything else (the app's calls, the host's reports, the timer) waits its turn in one queue, so no call into the
   core overlaps another or crosses an awaited effect, and the binding's `nowPlaying:busy` refusal cannot occur.
-- After `close()` or the core's `CloseCell`, queued work is dropped (its callers answered) and nothing more reaches
-  the core.
+- The queue holds at most 1,024 inputs; one more emits `overloaded` and closes the session as `close()` does. A cell
+  command is awaited at most `commandTimeoutMs` (30 s): then the cell host is closed, so the command cannot run late,
+  and the core is told the command timed out and the cell failed (`commandTimeout`).
+- `close()` does not wait for an awaited command or reading: it closes the cell host, ends the wait at once, closes the
+  core, answers every waiting caller, and ignores whatever completes late. After `close()` or the core's `CloseCell`,
+  the rest of the step's effects are still carried out (the core reports its final state and availability after
+  closing), but no command or reading is started and nothing more reaches the core. The timer is armed for the latest
+  deadline the core gave.
 
 It decides nothing about the role: the anchor's codec and translation, the pass, how a request ends, presence and
 republishing are the core's.
@@ -51,10 +57,12 @@ player.onEvent = { event in /* §5 */ }
   `state.availability` says why and local playback goes on; `retry()` tries again.
 - **Events set late are not lost.** Events that happen before `onEvent` is set (a restarted holder that yields at
   once, for example) are kept and delivered, in order, when it is set.
-- **Keep the last anchor.** §S12 says a device SHOULD keep its last anchor. Save `state.localAnchor?.encoded` (the
-  core's canonical bytes, known for this device's own anchor) when it changes, and pass
-  `NowPlayingAnchor(decoding:)` of them back as `restoredAnchor`. A device that restarts holding the cell retakes it
-  with that anchor.
+- **Keep the last anchor.** §S12 says a device SHOULD keep its last anchor. Save `player.keptAnchor` (the core's
+  canonical bytes) when the state changes, and pass them back as `NowPlayingOptions(restoredAnchor:)`. Bytes that are
+  not a canonical anchor make the session unavailable (`couldNotJoin`); they are never silently dropped. A device
+  that restarts holding the cell retakes it with that anchor.
+- **`state` is eventual.** It changes when the core's step that changed it has been carried out, after the call that
+  caused it returns. The player is the immediate truth of what plays here.
 
 ## 2. The anchor and presence
 
@@ -142,7 +150,8 @@ integers (`--check` verifies the file is current).
 | `requestPlayback() async -> NowPlayingRequestOutcome` | The user pressed Play here. `play(start)`, `playLocally(reason, start)`, `declined(by:)` or `cancelled`. Cancelling the calling task answers `cancelled` for that caller; after `requestTimeoutMs` it answers `playLocally(.noAnswer, …)`. |
 | `cancelRequest()` | Stops waiting for the holder: every waiting caller gets `cancelled` (§4.1). |
 | `positionProvider` | Reads the player at a handover (§4.2); `state.lastStop` says whether its reading was used. |
-| `onEvent` | `pause(reason)`, `passFailed(to:reason:)`, `otherState(anchor, from:)`, `availabilityChanged`. |
+| `onEvent` | `pause(reason)`, `passFailed(to:reason:)`, `otherState(anchor, from:)`, `availabilityChanged`, `overloaded(queued:)`. |
+| `keptAnchor` | This device's anchor as canonical bytes, to pass back as `restoredAnchor` after a restart. |
 | `handoffPolicy` | `automatic` (default) or `never`; it may be changed at any time. Both answer an ask at once. |
 | `resumed()` | The app came back from a suspension or sleep: offsets are measured again before a start is projected. Call it with `HomeStreamHost.retryNow()` on entering the foreground. |
 | `leave()`, `close()`, `retry()` | Release the role and leave; stop as a process that ends would; open again after a failure. Both `leave()` and `close()` first, synchronously and once, tell a holder to pause (`pause(.ended)`), abandon a pass under way, clear the role and answer every waiting request (`playLocally(.closed, …)`). |

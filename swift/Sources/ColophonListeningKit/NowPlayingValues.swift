@@ -33,11 +33,11 @@ public struct NowPlayingAnchor: Sendable, Hashable {
 
     /// Reads an anchor from exactly its canonical bytes (the core's strict reader).
     public init(decoding data: Data) throws(NowPlayingCodingError) {
-        let a: ColophonKit.NowPlayingAnchor
+        let a: NowPlayingCoreAnchor
         do { a = try nowPlayingDecodeAnchor(bytes: data) } catch { throw NowPlayingCodingError(error) ?? .syntax }
         self.init(a, encoded: data)
     }
-    init(_ a: ColophonKit.NowPlayingAnchor, encoded: Data?) {
+    init(_ a: NowPlayingCoreAnchor, encoded: Data?) {
         episode = a.episode; show = a.show; positionMs = Int64(a.positionMs); ratePermille = Int64(a.ratePermille)
         playing = a.playing; at = Int64(a.at); self.encoded = encoded
     }

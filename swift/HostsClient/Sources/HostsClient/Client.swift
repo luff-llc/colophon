@@ -31,3 +31,10 @@ public struct Nowhere: CellCarrier {
     await NowPlayingSession.open(session: session, stream: stream, claimsDatabase: database, options: NowPlayingOptions(label: "Kitchen iPad"))
 }
 
+
+/// An app that imports the listening kit and the session module names the kit's types unqualified: the core's
+/// binding records carry a `Core` infix, so nothing collides (compiled, not run).
+public func describe(_ anchor: NowPlayingAnchor?, policy: NowPlayingHandoffPolicy, playback: NowPlayingPlayback?,
+                     options: NowPlayingOptions, projection: NowPlayingProjection?) -> String {
+    "\(anchor?.episode ?? "-") \(policy.rawValue) \(playback?.positionMs ?? 0) \(options.label) \(projection?.positionMs ?? 0)"
+}
