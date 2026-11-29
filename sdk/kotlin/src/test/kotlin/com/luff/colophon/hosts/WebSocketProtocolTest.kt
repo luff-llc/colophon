@@ -226,6 +226,32 @@ class WebSocketProtocolTest {
         assertEquals("home.test:8443", ColophonWebSocketFactory.Target.parse("wss://home.test:8443/s", false).hostHeader)
     }
 
+    /** A peer that stops reading (a half-open connection) blocks a write; its deadline drops the connection and every send ends once. */
+    @Test(timeout = 60_000) fun aWriteThePeerDoesNotTakeEndsAtTheWriteTimeout() {
+        val slow = ColophonWebSocketFactory.allowingLoopbackForTests(handshakeTimeoutMs = 2_000, idleTimeoutMs = 30_000, closeTimeoutMs = 500, writeTimeoutMs = 700)
+        val release = java.util.concurrent.CountDownLatch(1)
+        ScriptedPeer { c -> c.socket.receiveBufferSize = 4096; up(c); release.await(30, TimeUnit.SECONDS) }.use { peer ->
+            val reports = Reports()
+            val socket = slow.open(peer.url(), reports)
+            assertTrue(reports.opened.await(5, TimeUnit.SECONDS))
+            val outcomes = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+            var i = 0
+            val t0 = System.nanoTime()
+            while (!reports.ended.await(0, TimeUnit.MILLISECONDS) && i < 2_000) {
+                val k = i++
+                try { socket.send("w".repeat(20_000)) { outcomes.merge(k, 1, Int::plus) } } catch (_: IllegalStateException) { outcomes.merge(k, 1, Int::plus); Thread.sleep(20) }
+            }
+            assertTrue(reports.awaitEnd(10_000), "the blocked write ended the connection")
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            assertEquals(listOf("open", "closed:null"), reports.snapshot())
+            val end = System.currentTimeMillis() + 5_000
+            while ((0 until i).any { outcomes[it] == null }) { check(System.currentTimeMillis() < end) { "a send has no outcome" }; Thread.sleep(5) }
+            assertEquals(listOf(), (0 until i).filter { outcomes[it] != 1 })
+            println("colophon socket: a peer that stopped reading ended the connection after $ms ms (write timeout 700 ms), $i sends each ended once")
+            release.countDown()
+        }
+    }
+
     @Test(timeout = 60_000) fun eachSendEndsExactlyOnceWhenThePeerDropsTheConnection() {
         val opened = java.util.concurrent.CountDownLatch(1)
         ScriptedPeer { c -> up(c); opened.await(10, TimeUnit.SECONDS); Thread.sleep(20); c.socket.setSoLinger(true, 0) }.use { peer ->

@@ -49,17 +49,20 @@ import javax.net.ssl.SSLSocket
  *   A server frame that breaks RFC 6455 fails the connection with the matching close code ([FrameReader]).
  * - **Timeouts.** Resolving, connecting, TLS and the upgrade must finish within `connectTimeoutMs` +
  *   `handshakeTimeoutMs`; an open connection that receives nothing for `idleTimeoutMs` is ended (the home pings every
- *   20 s, so a healthy one never is); a close handshake waits at most 5 s for the server.
+ *   20 s, so a healthy one never is); a frame whose write the peer does not take within 30 s ends it (a half-open
+ *   connection); a close handshake waits at most 5 s for the server.
  *
- * Each connection has one reading thread and, once open, one sending thread. [HostSocket.send] never blocks on the
+ * Each connection has one reading thread and, once open, one sending thread; every report reaches `handlers` from one
+ * of them (or the deadline thread) under one lock, so the handlers must not block. [HostSocket.send] never blocks on the
  * network: it queues the message (at most 256 at a time) and reports, once, whether it was written to the connection.
+ * At most one pong is queued however many pings arrive.
  */
 class ColophonWebSocketFactory private constructor(private val config: WebSocketConfig) : SocketFactory {
     @JvmOverloads constructor(
         connectTimeoutMs: Int = 30_000,
         handshakeTimeoutMs: Int = 30_000,
         idleTimeoutMs: Int = 120_000,
-    ) : this(WebSocketConfig(connectTimeoutMs, handshakeTimeoutMs, idleTimeoutMs, CLOSE_TIMEOUT_MS, plaintextLoopback = false, resolve = null))
+    ) : this(WebSocketConfig(connectTimeoutMs, handshakeTimeoutMs, idleTimeoutMs, CLOSE_TIMEOUT_MS, WRITE_TIMEOUT_MS, plaintextLoopback = false, resolve = null))
 
     override fun open(url: String, handlers: SocketHandlers): HostSocket {
         val target = Target.parse(url, config.plaintextLoopback)
@@ -115,6 +118,7 @@ class ColophonWebSocketFactory private constructor(private val config: WebSocket
         /** The refused answer's body is kept up to this many bytes (a home's refusal is a small JSON object). */
         internal const val MAX_REFUSAL_BODY = 8 * 1024
         internal const val CLOSE_TIMEOUT_MS = 5_000
+        internal const val WRITE_TIMEOUT_MS = 30_000
         internal val random = SecureRandom()
         /** Deadlines: the upgrade's, and the close handshake's. One daemon thread for every connection. */
         internal val deadlines = ScheduledThreadPoolExecutor(1, ThreadFactory { r -> Thread(r, "colophon-websocket-deadline").apply { isDaemon = true } })
@@ -128,12 +132,12 @@ class ColophonWebSocketFactory private constructor(private val config: WebSocket
          */
         @JvmSynthetic internal fun allowingLoopbackForTests(
             connectTimeoutMs: Int = 30_000, handshakeTimeoutMs: Int = 30_000, idleTimeoutMs: Int = 120_000,
-            closeTimeoutMs: Int = CLOSE_TIMEOUT_MS, resolve: ((String) -> InetAddress)? = null,
-        ): ColophonWebSocketFactory = ColophonWebSocketFactory(WebSocketConfig(connectTimeoutMs, handshakeTimeoutMs, idleTimeoutMs, closeTimeoutMs, plaintextLoopback = true, resolve = resolve))
+            closeTimeoutMs: Int = CLOSE_TIMEOUT_MS, resolve: ((String) -> InetAddress)? = null, writeTimeoutMs: Int = WRITE_TIMEOUT_MS,
+        ): ColophonWebSocketFactory = ColophonWebSocketFactory(WebSocketConfig(connectTimeoutMs, handshakeTimeoutMs, idleTimeoutMs, closeTimeoutMs, writeTimeoutMs, plaintextLoopback = true, resolve = resolve))
 
         /** Tests only: `wss` exactly as in a release, with host names resolved by `resolve` (verification is unchanged). */
         @JvmSynthetic internal fun resolvingForTests(resolve: (String) -> InetAddress, handshakeTimeoutMs: Int = 30_000): ColophonWebSocketFactory =
-            ColophonWebSocketFactory(WebSocketConfig(30_000, handshakeTimeoutMs, 120_000, CLOSE_TIMEOUT_MS, plaintextLoopback = false, resolve = resolve))
+            ColophonWebSocketFactory(WebSocketConfig(30_000, handshakeTimeoutMs, 120_000, CLOSE_TIMEOUT_MS, WRITE_TIMEOUT_MS, plaintextLoopback = false, resolve = resolve))
 
         /** Whether this runtime is Android (its default `HostnameVerifier` is then the one `HttpsURLConnection` applies). */
         internal val onAndroid: Boolean = System.getProperty("java.vm.vendor")?.contains("Android", ignoreCase = true) == true ||
@@ -147,13 +151,15 @@ private class WebSocketConfig(
     val handshakeTimeoutMs: Int,
     val idleTimeoutMs: Int,
     val closeTimeoutMs: Int,
+    /** How long one frame's write may take before the connection is dropped. */
+    val writeTimeoutMs: Int,
     /** Tests only: also allow `ws` to a loopback IP literal. No public constructor sets it. */
     val plaintextLoopback: Boolean,
     /** Tests only: how a host name is resolved (null: the system's resolver). Never changes what is verified. */
     val resolve: ((String) -> InetAddress)?,
 ) {
     init {
-        require(connectTimeoutMs > 0 && handshakeTimeoutMs > 0 && idleTimeoutMs > 0 && closeTimeoutMs > 0) { "timeouts are positive" }
+        require(connectTimeoutMs > 0 && handshakeTimeoutMs > 0 && idleTimeoutMs > 0 && closeTimeoutMs > 0 && writeTimeoutMs > 0) { "timeouts are positive" }
     }
 }
 
@@ -273,7 +279,8 @@ private class WebSocketConnection(
     private val handlers: SocketHandlers,
     private val config: WebSocketConfig,
 ) : HostSocket {
-    private class Outgoing(val bytes: ByteArray, done: ((Boolean) -> Unit)?, val isClose: Boolean = false) {
+    /** A frame to write; a pong's bytes are made when it is written, from the latest ping (null `bytes`). */
+    private class Outgoing(val bytes: ByteArray?, done: ((Boolean) -> Unit)?, val isClose: Boolean = false) {
         private val reported = AtomicBoolean(false)
         private val done = done
         /** Calls `done` once, whatever the outcome. */
@@ -296,6 +303,13 @@ private class WebSocketConnection(
     /** A close frame was queued; nothing else is queued after it. */
     private var closeQueued = false
     @Volatile private var closeWritten = false
+    /** Counted down once the close frame is written or the connection is torn down. */
+    private val closeDone = java.util.concurrent.CountDownLatch(1)
+    /** The sending thread was started (else teardown reports what is queued itself). Guarded by `sendLock`. */
+    private var writerStarted = false
+    /** A pong is queued and not yet written; later pings only replace its payload (RFC 6455 §5.5.3). */
+    private var pongQueued = false
+    private var pongPayload = ByteArray(0)
     private val stop = Outgoing(ByteArray(0), null)
     @Volatile private var handshakeDeadline: ScheduledFuture<*>? = null
 
@@ -360,7 +374,11 @@ private class WebSocketConnection(
                 opened = true
                 try { handlers.open() } catch (_: Throwable) {}
             }
-            Thread({ write() }, "colophon-websocket-send").apply { isDaemon = true }.start()
+            synchronized(sendLock) {
+                if (!accepting) return
+                writerStarted = true
+                Thread({ write() }, "colophon-websocket-send").apply { isDaemon = true }.start()
+            }
             read(FrameReader(input, ColophonWebSocketFactory.MAX_MESSAGE_BYTES), s)
         } catch (v: WebSocketViolation) {
             end(null)
@@ -370,12 +388,11 @@ private class WebSocketConnection(
             // idle timeout, or the connection ending without a close frame: a transport failure.
             end(null)
         } finally {
-            if (!queueClosePending()) teardown()
+            // The reading thread ends only once the connection is over (the close handshake done or abandoned at its
+            // deadline, a failure, an idle timeout, the end): it drops the connection. Idempotent.
+            teardown()
         }
     }
-
-    /** Whether a close frame is still being written: the close handshake's deadline tears the connection down then. */
-    private fun queueClosePending(): Boolean = synchronized(sendLock) { closeQueued && !closeWritten && accepting }
 
     private fun tls(sock: Socket): SSLSocket {
         val ssl = SSLContext.getDefault().socketFactory.createSocket(sock, target.host, target.port, true) as SSLSocket
@@ -416,7 +433,7 @@ private class WebSocketConnection(
             }
             when (event) {
                 is WebSocketEvent.Text -> if (!closeQueuedNow()) deliver(event.text)
-                is WebSocketEvent.Ping -> control(WebSocketProtocol.PONG, event.payload)
+                is WebSocketEvent.Ping -> pong(event.payload)
                 is WebSocketEvent.Pong -> {}
                 is WebSocketEvent.Close -> {
                     end(event.code)
@@ -434,11 +451,8 @@ private class WebSocketConnection(
 
     private fun closeQueuedNow(): Boolean = synchronized(sendLock) { closeQueued }
 
-    /** Waits (bounded) until the sending thread wrote the close frame or stopped. */
-    private fun awaitCloseWritten() {
-        val end = System.nanoTime() + config.closeTimeoutMs * 1_000_000L
-        while (!closeWritten && !torn.get() && System.nanoTime() < end) Thread.sleep(2)
-    }
+    /** Waits, at most the close timeout, until the sending thread wrote the close frame or the connection was dropped. */
+    private fun awaitCloseWritten() { closeDone.await(config.closeTimeoutMs.toLong(), TimeUnit.MILLISECONDS) }
     /** Reads (and ignores) until the server ends the connection, for at most the close timeout. */
     private fun drainUntilEnd(s: Socket) {
         try {
@@ -459,10 +473,14 @@ private class WebSocketConnection(
 
     // MARK: Sending
 
-    private fun control(opcode: Int, payload: ByteArray) {
+    /** Answers a ping. At most one pong is queued: a flood of pings cannot grow the queue. */
+    private fun pong(payload: ByteArray) {
         synchronized(sendLock) {
             if (!accepting || closeQueued) return
-            queue.offerFirst(Outgoing(WebSocketProtocol.frame(opcode, payload, ColophonWebSocketFactory.random), null))
+            pongPayload = payload
+            if (pongQueued) return
+            pongQueued = true
+            queue.offerFirst(Outgoing(null, null))
         }
     }
     /** Queues the one close frame of this connection (first: ahead of queued messages). False if one was already queued. */
@@ -492,12 +510,18 @@ private class WebSocketConnection(
                 val item = queue.take()
                 if (item === stop) break
                 if (closeWritten) { item.finish(false); continue }
+                val bytes = item.bytes ?: synchronized(sendLock) { pongQueued = false; WebSocketProtocol.frame(WebSocketProtocol.PONG, pongPayload, ColophonWebSocketFactory.random) }
                 current = item
-                out.write(item.bytes)
-                out.flush()
+                // A write the peer does not take (a full window on a half-open connection) blocks: its deadline drops the
+                // connection, which ends the write with an error and every queued message as not sent.
+                val deadline = ColophonWebSocketFactory.deadlines.schedule({ end(null); teardown() }, config.writeTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                try {
+                    out.write(bytes)
+                    out.flush()
+                } finally { deadline.cancel(false) }
                 current = null
                 item.finish(true)
-                if (item.isClose) closeWritten = true
+                if (item.isClose) { closeWritten = true; closeDone.countDown() }
             }
         } catch (_: Throwable) {
             // The message being written did not reach the connection (or not whole): it is reported as not sent.
@@ -526,12 +550,14 @@ private class WebSocketConnection(
         if (!torn.compareAndSet(false, true)) return
         handshakeDeadline?.cancel(false)
         try { raw?.close() } catch (_: Exception) {}
-        synchronized(sendLock) {
+        val started = synchronized(sendLock) {
             accepting = false
             queue.offerLast(stop)
+            writerStarted
         }
+        closeDone.countDown()
         // The sending thread may never have started: report what is left.
-        if (output == null) while (true) { val rest = queue.poll() ?: break; rest.finish(false) }
+        if (!started) while (true) { val rest = queue.poll() ?: break; rest.finish(false) }
     }
 
     private companion object { const val MAX_QUEUED = 256 }
