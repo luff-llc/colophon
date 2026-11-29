@@ -220,4 +220,28 @@ mod tests {
         assert_eq!(home_result(&r(403, vec![], "nope")), None);
         assert_eq!(host_of("https://h.example/v1/x?y"), "https://h.example");
     }
+
+    #[test]
+    fn a_home_that_does_not_speak_tls_is_not_trusted() {
+        // A local listener answering in plain HTTP on an https URL: the handshake fails and
+        // nothing of its answer is taken. (A certificate the platform rejects needs a TLS
+        // server, which this crate has no dependency to stand up.)
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut conn, _)) = listener.accept() {
+                use std::io::Write;
+                let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+            }
+        });
+        let mut t = HttpTransport::new(false);
+        let r = t.send(&HttpRequest {
+            method: Method::Get,
+            url: format!("https://127.0.0.1:{port}/head"),
+            headers: vec![],
+            body: vec![],
+        });
+        assert!(r.is_err(), "{:?}", r.map(|x| x.status));
+        let _ = server.join();
+    }
 }
