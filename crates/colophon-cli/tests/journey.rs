@@ -1011,3 +1011,85 @@ fn an_invite_pins_the_account_and_needs_no_confirmation() {
         .unwrap_err();
     assert_eq!(e.reason(), "fork");
 }
+
+/// The simulated home, answering 404 to requests that match.
+struct NotFound(SimTransport, Method, &'static str);
+impl Transport for NotFound {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        if req.method == self.1 && req.url.contains(self.2) {
+            return Ok(Response {
+                status: 404,
+                headers: vec![],
+                body: b"{}".to_vec(),
+            });
+        }
+        self.0.send(req)
+    }
+}
+
+impl Rig {
+    fn sim_transport(&self) -> SimTransport {
+        SimTransport {
+            world: self.world.clone(),
+            clock: self.clock.clone(),
+            sent: self.sent.clone(),
+        }
+    }
+    fn run_with(&self, t: Box<dyn Transport>, argv: &[&str]) -> CliResult<Reply> {
+        let a = args::parse(&argv.iter().map(|s| s.to_string()).collect::<Vec<_>>())?;
+        let mut env = self.env();
+        env.transport = t;
+        run(&mut env, &a)
+    }
+}
+
+#[test]
+fn a_record_the_home_answers_404_to_is_not_published() {
+    let rig = Rig::new();
+    rig.joined("lost", "write");
+    rig.later(5 * SEC);
+    let call = [
+        "--as",
+        "lost",
+        "call",
+        "reading.books__addBook",
+        "--input",
+        r#"{"id":"b1","title":"Dune","creator":"Frank Herbert"}"#,
+        "--request-id",
+        "r-1",
+    ];
+    let put_404 = Box::new(NotFound(rig.sim_transport(), Method::Put, "/records/ops/"));
+    let r = rig.run_with(put_404, &call).unwrap();
+    assert_eq!(r.value["published"], false, "{}", r.value);
+    assert_ne!(r.exit, 0);
+    assert!(rig.home_ops().is_empty());
+}
+
+#[test]
+fn a_listed_record_the_home_then_does_not_serve_fails_the_sync() {
+    let rig = Rig::new();
+    rig.joined("reader", "read");
+    rig.joined("writer", "write");
+    rig.later(5 * SEC);
+    rig.ok(&[
+        "--as",
+        "writer",
+        "call",
+        "reading.books__addBook",
+        "--input",
+        r#"{"id":"b1","title":"Dune","creator":"Frank Herbert"}"#,
+    ]);
+    assert_eq!(rig.home_ops().len(), 1);
+    // The home lists the writer's record and answers 404 when it is read, one path at a time.
+    rig.world.borrow_mut().sim.batch = false;
+    rig.later(5 * SEC);
+    let missing = Box::new(NotFound(rig.sim_transport(), Method::Get, "/records/ops/"));
+    let e = match rig.run_with(missing, &["--as", "reader", "sync"]) {
+        Ok(r) => panic!("the sync succeeded: {}", r.value),
+        Err(e) => e,
+    };
+    assert_ne!(e.exit_code(), 0, "{e}");
+    // An honest answer afterwards completes it.
+    rig.later(5 * SEC);
+    rig.ok(&["--as", "reader", "sync"]);
+}
