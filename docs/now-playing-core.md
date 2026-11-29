@@ -21,6 +21,8 @@ role.
 | `NowPlaying` | the machine |
 | `NowPlayingCore`, `now_playing_decode_anchor`, `now_playing_decode_presence`, `now_playing_projection` | the shipped surface ([bindings-05.md](bindings-05.md) §10) |
 
+The binding records an app-facing kit also defines carry a `Core` infix in Rust, Swift and Kotlin (`NowPlayingCoreAnchor`, `NowPlayingCoreOptions`, `NowPlayingCorePlayback`, `NowPlayingCoreHandoffPolicy`, `NowPlayingCoreProjection`), so a module that re-exports the bindings never collides with the kit's own types; the wasm module keeps the plain names (`NowPlayingAnchor`, …), which live in the glue's namespace.
+
 Applications never build anchors: the machine makes them from `update` and from the player's readings. The decode
 and projection helpers exist so that an application can show a value it kept or received.
 

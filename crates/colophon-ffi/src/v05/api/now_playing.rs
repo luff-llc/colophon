@@ -24,21 +24,21 @@ use serde_json::Value;
 /// codec as `tooLarge`; a far larger argument is refused before it is copied).
 const MAX_VALUE_ARG: usize = 1 << 16;
 
-cenum! {
+cenum! { js = "NowPlayingHandoffPolicy";
     /// What the holder does with an ask. Both answer at once; 0.6 has no policy that asks.
-    pub enum NowPlayingHandoffPolicy { Automatic, Never }
+    pub enum NowPlayingCoreHandoffPolicy { Automatic, Never }
 }
 cenum! {
     /// What a `NowPlayingEffect` asks of the adapter.
     pub enum NowPlayingEffectKind { Cell, PausePlayer, ReadPosition, Resolved, RequestRefused, PassFailed, OtherState, AvailabilityChanged, StateChanged, CloseCell }
 }
-record! {
+record! { js = "NowPlayingOptions";
     /// How the machine is set up (`docs/now-playing-core.md` §2). `label` is this device's
     /// name for the others; `position_provider` whether the adapter can read the player;
     /// `stream_live` the carrier's state at construction. Absent durations take the defaults.
-    pub struct NowPlayingOptions {
+    pub struct NowPlayingCoreOptions {
         pub label: String,
-        pub handoff_policy: NowPlayingHandoffPolicy,
+        pub handoff_policy: NowPlayingCoreHandoffPolicy,
         pub position_provider: bool,
         pub stream_live: bool,
         pub maximum_projection_ms: Option<u64>,
@@ -48,9 +48,9 @@ record! {
         pub ping_ms: Option<u64>,
     }
 }
-record! {
+record! { js = "NowPlayingPlayback";
     /// This device's playback (`update`) or the player's reading (`position_read`).
-    pub struct NowPlayingPlayback {
+    pub struct NowPlayingCorePlayback {
         pub episode: String,
         pub show: String,
         pub position_ms: u64,
@@ -99,9 +99,9 @@ record! {
         pub next_deadline: Option<u64>,
     }
 }
-record! {
+record! { js = "NowPlayingAnchor";
     /// A decoded anchor (§S12), for display.
-    pub struct NowPlayingAnchor {
+    pub struct NowPlayingCoreAnchor {
         pub at: u64,
         pub episode: String,
         pub playing: bool,
@@ -117,9 +117,9 @@ record! {
         pub playing: bool,
     }
 }
-record! {
+record! { js = "NowPlayingProjection";
     /// §S12's translation of an anchor to this clock.
-    pub struct NowPlayingProjection {
+    pub struct NowPlayingCoreProjection {
         pub position_ms: u64,
         pub age_ms: i64,
         pub elapsed_ms: u64,
@@ -145,7 +145,7 @@ fn anchor_in(b: &[u8]) -> R<np::Anchor> {
     bytes_ok(b, MAX_VALUE_ARG, "a now-playing anchor")?;
     np::Anchor::decode(b).map_err(coding)
 }
-fn playback_in(p: NowPlayingPlayback) -> np::Playback {
+fn playback_in(p: NowPlayingCorePlayback) -> np::Playback {
     np::Playback {
         episode: p.episode,
         show: p.show,
@@ -163,10 +163,10 @@ fn view_in(v: NowPlayingCellView) -> np::CellView {
         can_write: v.can_write,
     }
 }
-fn policy_in(p: NowPlayingHandoffPolicy) -> np::HandoffPolicy {
+fn policy_in(p: NowPlayingCoreHandoffPolicy) -> np::HandoffPolicy {
     match p {
-        NowPlayingHandoffPolicy::Automatic => np::HandoffPolicy::Automatic,
-        NowPlayingHandoffPolicy::Never => np::HandoffPolicy::Never,
+        NowPlayingCoreHandoffPolicy::Automatic => np::HandoffPolicy::Automatic,
+        NowPlayingCoreHandoffPolicy::Never => np::HandoffPolicy::Never,
     }
 }
 fn effect_out(e: np::Effect) -> R<NowPlayingEffect> {
@@ -241,7 +241,7 @@ impl NowPlayingCore {
     fn new_inner(
         member: String,
         policy_json: String,
-        options: NowPlayingOptions,
+        options: NowPlayingCoreOptions,
         restored_anchor: Option<Vec<u8>>,
         id_seed: Vec<u8>,
     ) -> R<Self> {
@@ -356,7 +356,7 @@ impl NowPlayingCore {
     }
     /// This device's playback changed. A value outside the anchor's format is
     /// `nowPlaying:<code>` and changes nothing.
-    pub fn update(&self, playback: NowPlayingPlayback, now_ms: u64) -> Result<NowPlayingStep, AccountError> {
+    pub fn update(&self, playback: NowPlayingCorePlayback, now_ms: u64) -> Result<NowPlayingStep, AccountError> {
         let p = playback_in(playback);
         self.step(|m| m.update(&p, now_ms).map(|e| (None, e)).map_err(coding))
     }
@@ -377,7 +377,7 @@ impl NowPlayingCore {
     pub fn position_read(
         &self,
         read: u64,
-        playback: NowPlayingPlayback,
+        playback: NowPlayingCorePlayback,
         now_ms: u64,
     ) -> Result<NowPlayingStep, AccountError> {
         let p = playback_in(playback);
@@ -408,7 +408,7 @@ impl NowPlayingCore {
         self.plain(|m| m.close(now_ms))
     }
     /// What this device does with an ask, from now on.
-    pub fn set_handoff_policy(&self, policy: NowPlayingHandoffPolicy) -> Result<(), AccountError> {
+    pub fn set_handoff_policy(&self, policy: NowPlayingCoreHandoffPolicy) -> Result<(), AccountError> {
         guard(|| {
             self.s.lock_now(busy)?.set_handoff_policy(policy_in(policy));
             Ok(())
@@ -459,7 +459,7 @@ impl NowPlayingCore {
     pub fn new(
         member: String,
         policy_json: String,
-        options: NowPlayingOptions,
+        options: NowPlayingCoreOptions,
         restored_anchor: Option<Vec<u8>>,
         id_seed: Vec<u8>,
     ) -> Result<std::sync::Arc<Self>, AccountError> {
@@ -474,7 +474,7 @@ impl NowPlayingCore {
     pub fn new(
         member: String,
         policy_json: String,
-        options: NowPlayingOptions,
+        options: NowPlayingCoreOptions,
         restored_anchor: Option<Vec<u8>>,
         id_seed: Vec<u8>,
     ) -> Result<NowPlayingCore, AccountError> {
@@ -486,10 +486,10 @@ impl NowPlayingCore {
 /// first failing check of §S12 otherwise.
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
-pub fn now_playing_decode_anchor(bytes: Vec<u8>) -> Result<NowPlayingAnchor, AccountError> {
+pub fn now_playing_decode_anchor(bytes: Vec<u8>) -> Result<NowPlayingCoreAnchor, AccountError> {
     guard(|| {
         let a = anchor_in(&bytes)?;
-        Ok(NowPlayingAnchor {
+        Ok(NowPlayingCoreAnchor {
             at: a.at(),
             episode: a.episode().to_owned(),
             playing: a.playing(),
@@ -525,7 +525,7 @@ pub fn now_playing_projection(
     error_ms: i64,
     sample_age_ms: i64,
     maximum_projection_ms: i64,
-) -> Result<NowPlayingProjection, AccountError> {
+) -> Result<NowPlayingCoreProjection, AccountError> {
     guard(|| {
         let a = anchor_in(&bytes)?;
         let p = a.projected(
@@ -537,7 +537,7 @@ pub fn now_playing_projection(
             },
             maximum_projection_ms,
         );
-        Ok(NowPlayingProjection {
+        Ok(NowPlayingCoreProjection {
             position_ms: p.position_ms,
             age_ms: p.age_ms,
             elapsed_ms: p.elapsed_ms,
