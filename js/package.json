@@ -24,6 +24,26 @@
     "./listening": {
       "types": "./dist/listening/index.d.ts",
       "import": "./dist/listening/index.js"
+    },
+    "./books": {
+      "types": "./dist/books/index.d.ts",
+      "import": "./dist/books/index.js"
+    },
+    "./podcasts": {
+      "types": "./dist/podcasts/index.d.ts",
+      "import": "./dist/podcasts/index.js"
+    },
+    "./saved": {
+      "types": "./dist/saved/index.d.ts",
+      "import": "./dist/saved/index.js"
+    },
+    "./notes": {
+      "types": "./dist/notes/index.d.ts",
+      "import": "./dist/notes/index.js"
+    },
+    "./saved/core": {
+      "types": "./dist/saved/core.d.ts",
+      "import": "./dist/saved/core.js"
     }
   },
   "files": [
@@ -33,7 +53,8 @@
     "build": "bash scripts/build.sh",
     "test": "node scripts/key-security.mjs && node scripts/smoke.mjs",
     "test:session": "bash ../scripts/test-js.sh",
-    "test:hosts": "bash scripts/test-hosts.sh"
+    "test:hosts": "bash scripts/test-hosts.sh",
+    "test:domains": "bun test test/domain-kits.test.ts"
   },
   "engines": {
     "node": ">=24"
