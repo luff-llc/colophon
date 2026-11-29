@@ -111,7 +111,10 @@ impl Rig {
     fn advance(&mut self, ms: u64) -> Vec<Effect> {
         let until = self.now + ms;
         let mut all = Vec::new();
+        let mut ticks = 0;
         while let Some(d) = self.m.next_deadline().filter(|d| *d <= until) {
+            ticks += 1;
+            assert!(ticks < 100_000, "a deadline that a tick never clears: {d}");
             self.now = self.now.max(d);
             let e = self.m.tick(self.now);
             all.extend(self.keep(e));
