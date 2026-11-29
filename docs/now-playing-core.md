@@ -225,4 +225,4 @@ In `crates/colophon-core/tests`:
 In `crates/colophon-ffi/tests/v06_bindings.rs`: `NowPlayingCore` is `Send + Sync`, its effects carry the endpoint's
 command JSON, strict event decoding and typed coding errors.
 
-None of these has been run yet.
+Run on macOS (aarch64, Rust 1.99.1): all pass (vectors 6, machine 31, endpoints 4, bindings 7, both surface-name checks), with the rest of `colophon-core`'s suite, clippy with `-D warnings` for the core, the UniFFI crate and the wasm32 build, and wasm-bindgen 0.2.130 over the wasm32 release build.
