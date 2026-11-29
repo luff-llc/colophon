@@ -37,6 +37,9 @@ pub fn fresh() -> CliResult<[u8; 32]> {
     Ok(b)
 }
 
+/// Asks the person a yes-or-no question and returns the answer.
+pub type Confirm = Box<dyn FnMut(&str) -> bool>;
+
 /// What a command runs with: where members are kept, the network, the clock, a way to wait and
 /// a place for diagnostics. Tests replace each.
 pub struct Env {
@@ -51,7 +54,7 @@ pub struct Env {
     /// A diagnostic line for a person (standard error).
     pub diag: Box<dyn FnMut(&str)>,
     /// Ask the person a yes-or-no question on the terminal; none when there is no terminal.
-    pub confirm: Option<Box<dyn FnMut(&str) -> bool>>,
+    pub confirm: Option<Confirm>,
 }
 
 impl Env {

@@ -750,6 +750,9 @@ fn a_kill_between_signing_and_storing_writes_once() {
     assert_eq!(rig.replica_ops("killed"), 1, "and in the replica");
 }
 
+/// What a home answers: a name, a status, headers and a body.
+type HomeAnswer = (&'static str, u16, Vec<(String, String)>, &'static str);
+
 /// A home that answers every request the same way.
 struct Fixed(u16, Vec<(String, String)>, &'static str);
 impl Transport for Fixed {
@@ -816,7 +819,7 @@ fn no_refusal_from_the_core_or_the_home_exits_zero() {
     }
     // The home's refusals and failures, for every command that reaches it.
     let wait = || vec![("Retry-After".to_string(), "1".to_string())];
-    let homes: Vec<(&str, u16, Vec<(String, String)>, &'static str)> = vec![
+    let homes: Vec<HomeAnswer> = vec![
         (
             "403 revoked",
             403,
