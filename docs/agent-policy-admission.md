@@ -1,6 +1,27 @@
 # Agent policy as an admission rule
 
-**Status:** proposal for security design review, 2026-11-29. Not implemented, and not spec text.
+**Status:** first draft, 2026-11-29, reviewed and **not sound as written**. Not implemented, and
+not spec text. The aim stands; the mechanism below does not deliver it. Known defects, kept here
+so the next draft starts from them:
+
+- **Stale authority (§6, attack 6).** 0.5 puts no freshness bound on which authority a record
+  cites, so an agent can keep citing pre-boundary authority and be judged by the old rule. A real
+  migration fence is needed.
+- **Tables (§4, attack 8).** The reducer schema identifier is a local cache generation, not
+  authenticated account state. Tables must be bound to a protocol or layout version, and any
+  added kind or changed default is another boundary.
+- **Upgrade door (§6).** The boundary must be a finalised layout raise through the existing
+  transition rules, not a new field or entry.
+- **`policy` map (§2.1).** Terms are immutable after a grant, so loosening an existing grant in
+  one step is not possible as described; who may authorise it is undefined.
+- **Accepts and imports (§3).** `colophon.accept` needs a protocol-level exception from the
+  tables; device and app keys, and imports, bypass the fence by design and that trust boundary
+  must be stated.
+- **Refusals (§5, attack 9).** Refolding can turn an agent's own later record into
+  `budgetSpent`; the chain-protection claim is overstated.
+
+Until a sound design exists, the protection that ships is narrow grants by default
+([agent access](agent-access.md) §6).
 It builds on [agent access](agent-access.md) §3.3, where agent policy is a rule of the tool
 surface only.
 

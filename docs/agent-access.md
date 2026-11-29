@@ -230,6 +230,27 @@ The approval screen offers three plain levels per namespace, mapping onto §10:
 | Suggest | `propose` | The agent's changes wait for the person. |
 | Write | `write`, usually with `kinds` | The agent's changes apply at once, marked as written by AI. |
 
+**Narrow grants by default (proposed for 0.6.0).** Verifiers enforce a grant's `kinds` today;
+they do not enforce agent policy (§3.3). So the tooling asks for, and approvers grant, only the
+kinds the level needs:
+
+- `--ask <namespace>:write` requests `write` with `kinds` set to the domain's `Allowed` kinds,
+  never the whole namespace. A withheld kind signed by that agent, by any program, is then
+  refused `outOfScope` by every reader, with no change to the protocol.
+- `--ask <namespace>:propose` requests `propose` with `kinds` set to the `Allowed` and
+  `ProposeOnly` kinds.
+- Terms hold one entry per namespace, so one grant cannot write some kinds and only propose
+  others. An agent given Write does not get the `ProposeOnly` kinds at all; a person who wants
+  both approves Suggest, or names the extra kinds deliberately.
+- `--kinds` narrows further. Asking for a kind outside the default set is possible and is shown
+  to the approver as an exception, kind by kind.
+- An app's approval screen applies the same defaults when it builds the grant, and shows the
+  kinds behind each level on request. It warns before granting a namespace without `kinds`.
+
+This protects against the tooling's own mistakes and against an agent that bypasses the CLI. It
+does not protect against a grant a person deliberately made broad. Enforcing agent policy in
+verifiers is a separate, larger change ([proposal](agent-policy-admission.md)).
+
 - **Expiry.** The default stays 7 days. A long-running assistant needs renewal that is not a
   re-pairing: before expiry the agent files a renewal request under its existing key, and any
   device may approve it in one step, seeing what the agent wrote since the last approval. A person
