@@ -86,9 +86,11 @@ The core holds no keys, so a call that signs is a begin and a finish, like every
 - The name resolves to exactly one of: a named query or an operation kind. Should a domain ever
   use one name for both, the query wins, and the tool list shows only the query. Resolving
   proposals (`colophon.accept`, `colophon.decline`) is not offered to agents.
-- Input is bounded before it is hashed or validated: its canonical encoding is at most the
-  largest payload a `/5` header can carry, and it nests at most 64 containers deep. Past either,
-  the call is refused `invalidPayload`.
+- Input is bounded before it is hashed or validated, by what the record it becomes can carry:
+  its canonical encoding is at most the largest payload that fits a record once wrapped in the
+  plaintext, sealed and carried as base64 in the header and the record (about 9 MiB), and it
+  nests at most 63 containers deep, since the plaintext object adds one. Past either, the call
+  is refused `invalidPayload`; within both, the record never fails later for size or depth.
 - Input is validated against the spec before anything is signed. A refusal carries the same
   reason codes a merge would give (`outOfScope`, `invalidPayload`, `budget…`), so an agent learns
   why without writing a record.

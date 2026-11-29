@@ -161,7 +161,7 @@ pub use read::{
 };
 pub use tool_call::{
     CallResult, PendingToolCall, ToolCall, ToolFinished, ToolLedgerEntry, ToolLedgerState,
-    ToolRelease, MAX_LEDGER_ENTRIES, MAX_TOOL_INPUT_BYTES,
+    ToolRelease, MAX_LEDGER_ENTRIES, MAX_TOOL_INPUT_BYTES, MAX_TOOL_INPUT_DEPTH,
 };
 pub use unlock::{EpochAgreement, EpochSecret, SlotOption};
 
