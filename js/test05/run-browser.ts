@@ -60,6 +60,7 @@ const server = Bun.serve({
           case 'authenticator': await setAuthenticator(body.prf === true); return json({});
           case 'redirect-target-hits': return json({ hits: redirectTargetHits });
           case 'tab': return json({ id: await openTab(String(body.path ?? '/')) });
+          case 'log': console.log(`  [tab] ${String(body.line ?? '').slice(0, 2000)}`); return json({});
           case 'tab-close': await closeTab(String(body.id ?? '')); return json({});
         }
       } catch (error) { return json({ error: String(error) }, 500); }
@@ -96,7 +97,8 @@ try {
   const target = await (await fetch(`http://127.0.0.1:${devtools}/json/new?about:blank`, { method: 'PUT' })).json() as { webSocketDebuggerUrl: string };
   openTab = async path => {
     if (!path.startsWith('/')) throw new Error('a tab opens a path of this origin');
-    const tab = await (await fetch(`http://127.0.0.1:${devtools}/json/new?${origin}${path}`, { method: 'PUT' })).json() as { id: string };
+    const tab = await (await fetch(`http://127.0.0.1:${devtools}/json/new?${origin}${path}`, { method: 'PUT' })).json() as { id: string; url?: string };
+    console.log(`  [harness] opened a tab at ${tab.url ?? '?'}`);
     return tab.id;
   };
   closeTab = async id => { if (/^[A-Za-z0-9]+$/.test(id)) await fetch(`http://127.0.0.1:${devtools}/json/close/${id}`); };

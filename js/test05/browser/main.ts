@@ -216,5 +216,6 @@ async function main(): Promise<void> {
 }
 
 // The same page opened as a second tab by the now-playing case runs only that tab's part.
-if (new URLSearchParams(location.search).get('role') === NOW_PLAYING_TAB) void nowPlayingSecondTab(location.search);
+const role = new URLSearchParams(location.search).get('role') ?? '';
+if (role.startsWith(`${NOW_PLAYING_TAB}.`)) void nowPlayingSecondTab(role.slice(NOW_PLAYING_TAB.length + 1));
 else main().catch(error => { failures.push('main'); log(`FAIL main: ${error instanceof Error ? error.stack ?? error.message : String(error)}`); }).finally(() => { report.done = true; });

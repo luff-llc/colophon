@@ -54,12 +54,17 @@ const openInTab = async (session: ColophonSession, tag: string, label: string): 
 
 /**
  * The second tab: it restores the same account from the same databases, opens the cell over the same claim store,
- * reports to the first tab over a BroadcastChannel (only to report; the store decides), and closes when told.
+ * reports to the first tab over a BroadcastChannel (only to report; the store decides), and closes when told. Its tag
+ * rides in its one query parameter (`role=now-playing-tab.<tag>`): the DevTools endpoint that opens the tab takes the
+ * URL as its whole query and keeps neither a second parameter nor a fragment.
  */
-export async function nowPlayingSecondTab(search: string): Promise<void> {
-  const tag = new URLSearchParams(search).get('tag') ?? '';
+export async function nowPlayingSecondTab(tag: string): Promise<void> {
   const channel = new BroadcastChannel(`colophon-np-${tag}`);
-  const say = (message: Record<string, unknown>): void => channel.postMessage({ ...message, visibility: document.visibilityState });
+  const say = (message: Record<string, unknown>): void => {
+    channel.postMessage({ ...message, visibility: document.visibilityState });
+    void fetch('/control/log', { method: 'POST', body: JSON.stringify({ line: JSON.stringify(message) }) }).catch(() => {});
+  };
+  say({ started: true, tag });
   try {
     await init('/colophon_wasm_bg.wasm');
     const device = await browserDevice(tag);
@@ -97,7 +102,7 @@ export async function nowPlayingCases(run: (name: string, body: () => Promise<vo
       await until('the first tab is available', () => s.state.availability.kind === 'available');
       equal((await s.requestPlayback()).kind, 'play', 'the first tab takes the free cell');
       s.update({ episode: 'ep-1', show: 'show-1', positionMs: 1_000, playing: true });
-      tab = (await control<{ id: string }>('tab', { path: `/?role=${NOW_PLAYING_TAB}&tag=${tag}` })).id;
+      tab = (await control<{ id: string }>('tab', { path: `/?role=${NOW_PLAYING_TAB}.${tag}` })).id;
       await until('the second tab reports', () => heard.some(m => m.available === true || m.error !== undefined), 30_000);
       const report = heard.find(m => m.available === true || m.error !== undefined);
       assert(report?.available === true, () => `the second tab opened the cell: ${JSON.stringify(report)}`);

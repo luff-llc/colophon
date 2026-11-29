@@ -15563,7 +15563,9 @@ public object FfiConverterTypeNativeLibrary: FfiConverter<NativeLibrary, Long> {
 
 
 /**
- * One device's now-playing machine. Calls are serialized (a second thread waits). It holds no
+ * One device's now-playing machine. Calls never interleave: a call made while another runs (on
+ * any thread, or from inside one) is refused with `nowPlaying:busy` (or `reentered`) and changes
+ * nothing; the adapter runs one serialised loop. It holds no
  * endpoint: the adapter delivers the endpoint's view (`cell_view`) and events (`cell_event`)
  * after each endpoint step, and submits each `Cell` effect's `command_json` to the cell host.
  */
@@ -15702,7 +15704,9 @@ public interface NowPlayingCoreInterface {
 }
 
 /**
- * One device's now-playing machine. Calls are serialized (a second thread waits). It holds no
+ * One device's now-playing machine. Calls never interleave: a call made while another runs (on
+ * any thread, or from inside one) is refused with `nowPlaying:busy` (or `reentered`) and changes
+ * nothing; the adapter runs one serialised loop. It holds no
  * endpoint: the adapter delivers the endpoint's view (`cell_view`) and events (`cell_event`)
  * after each endpoint step, and submits each `Cell` effect's `command_json` to the cell host.
  */

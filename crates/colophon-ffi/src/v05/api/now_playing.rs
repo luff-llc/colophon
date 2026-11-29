@@ -128,6 +128,13 @@ record! {
     }
 }
 
+/// Another call is running on this machine: the adapter runs one serialised loop.
+fn busy() -> AccountError {
+    AccountError::Reentered {
+        code: "nowPlaying:busy".into(),
+        detail: "another call on this now-playing machine is running: run one serialised loop".into(),
+    }
+}
 fn coding(e: np::CodingError) -> AccountError {
     AccountError::Malformed {
         code: format!("nowPlaying:{}", e.code()),
@@ -219,7 +226,9 @@ fn effect_out(e: np::Effect) -> R<NowPlayingEffect> {
     Ok(o)
 }
 
-/// One device's now-playing machine. Calls are serialized (a second thread waits). It holds no
+/// One device's now-playing machine. Calls never interleave: a call made while another runs (on
+/// any thread, or from inside one) is refused with `nowPlaying:busy` (or `reentered`) and changes
+/// nothing; the adapter runs one serialised loop. It holds no
 /// endpoint: the adapter delivers the endpoint's view (`cell_view`) and events (`cell_event`)
 /// after each endpoint step, and submits each `Cell` effect's `command_json` to the cell host.
 #[cfg_attr(feature = "native05", derive(uniffi::Object))]
@@ -264,7 +273,7 @@ impl NowPlayingCore {
     /// Run `f` on the machine and package what it returned.
     fn step(&self, f: impl FnOnce(&mut np::NowPlaying) -> R<(Option<u64>, Vec<np::Effect>)>) -> R<NowPlayingStep> {
         guard(|| {
-            let mut m = self.s.lock()?;
+            let mut m = self.s.lock_now(busy)?;
             let (request, effects) = f(&mut m)?;
             let effects = effects.into_iter().map(effect_out).collect::<R<Vec<_>>>()?;
             Ok(NowPlayingStep {
@@ -399,41 +408,41 @@ impl NowPlayingCore {
     /// What this device does with an ask, from now on.
     pub fn set_handoff_policy(&self, policy: NowPlayingHandoffPolicy) -> Result<(), AccountError> {
         guard(|| {
-            self.s.lock()?.set_handoff_policy(policy_in(policy));
+            self.s.lock_now(busy)?.set_handoff_policy(policy_in(policy));
             Ok(())
         })
     }
     /// Whether the adapter can read the player, from now on.
     pub fn set_position_provider(&self, present: bool) -> Result<(), AccountError> {
         guard(|| {
-            self.s.lock()?.set_position_provider(present);
+            self.s.lock_now(busy)?.set_position_provider(present);
             Ok(())
         })
     }
     /// The state the application shows, as JSON (`docs/now-playing-core.md` §4).
     pub fn state_json(&self) -> Result<String, AccountError> {
-        guard(|| json_out!(&self.s.lock()?.state()))
+        guard(|| json_out!(&self.s.lock_now(busy)?.state()))
     }
     /// This device's anchor as canonical bytes (keep it; pass it back as `restored_anchor`), and
     /// the state to join the endpoint with.
     pub fn local_anchor(&self) -> Result<Option<Vec<u8>>, AccountError> {
-        guard(|| Ok(self.s.lock()?.join_state()))
+        guard(|| Ok(self.s.lock_now(busy)?.join_state()))
     }
     /// Whether this device is the account's player.
     pub fn is_holder(&self) -> Result<bool, AccountError> {
-        guard(|| Ok(self.s.lock()?.state().is_holder))
+        guard(|| Ok(self.s.lock_now(busy)?.state().is_holder))
     }
     /// When to call `tick` next (monotonic ms), if ever.
     pub fn next_deadline(&self) -> Result<Option<u64>, AccountError> {
-        guard(|| Ok(self.s.lock()?.next_deadline()))
+        guard(|| Ok(self.s.lock_now(busy)?.next_deadline()))
     }
     /// Whether the cell may be opened again (after a failure or a failed open).
     pub fn can_retry(&self) -> Result<bool, AccountError> {
-        guard(|| Ok(self.s.lock()?.can_retry()))
+        guard(|| Ok(self.s.lock_now(busy)?.can_retry()))
     }
     /// Whether the machine is closed.
     pub fn closed(&self) -> Result<bool, AccountError> {
-        guard(|| Ok(self.s.lock()?.closed()))
+        guard(|| Ok(self.s.lock_now(busy)?.closed()))
     }
 }
 #[cfg(feature = "native05")]

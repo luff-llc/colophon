@@ -250,6 +250,30 @@ impl<T> Cell<T> {
             busy: Some(busy),
         }
     }
+    /// The lock if it is free now: a call from the thread that holds it is `Reentered`
+    /// (`reentered`), and a call while another thread holds it is refused with `busy()` instead
+    /// of waiting, so two calls never interleave and none is queued behind another.
+    pub(crate) fn lock_now(&self, busy: impl FnOnce() -> AccountError) -> Result<Held<'_, T>, AccountError> {
+        use std::sync::TryLockError;
+        let me = THREAD.with(|t| *t);
+        if self.owner.load(Ordering::Acquire) == me {
+            return Err(AccountError::reentered());
+        }
+        let g = match self.m.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::Poisoned(_)) => {
+                return Err(AccountError::internal(
+                    "an earlier call panicked; discard this object and open a new one",
+                ))
+            }
+            Err(TryLockError::WouldBlock) => return Err(busy()),
+        };
+        self.owner.store(me, Ordering::Release);
+        Ok(Held {
+            g,
+            flag: &self.owner,
+        })
+    }
     pub(crate) fn lock(&self) -> Result<Held<'_, T>, AccountError> {
         use std::sync::TryLockError;
         let me = THREAD.with(|t| *t);

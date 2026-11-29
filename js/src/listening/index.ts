@@ -1,14 +1,16 @@
 /**
- * The `listening.podcasts/now-playing` cell for web players (sessions §S12, docs/now-playing.md §10): the anchor and
- * its exact translation, and `NowPlayingSession`, which lets a player hand playback to another device of the same
- * account and take it back, at the exact position.
+ * The `listening.podcasts/now-playing` cell for web players (sessions §S12, docs/now-playing.md §10): an adapter over
+ * the core's now-playing machine (`NowPlayingCore` in the wasm module, docs/now-playing-core.md) that lets a player
+ * hand playback to another device of the same account and take it back, at the exact position.
  */
 export {
-  clampClock, defaultMaximumProjectionMs, isValidText, LOCAL_CLOCK, MAXIMUM_BYTES, MAXIMUM_INTEGER, NOW_PLAYING_ERROR_ORDER, NowPlayingAnchor,
-  NowPlayingCodingError, NowPlayingPresence,
-  type NowPlayingAnchorFields, type NowPlayingClockOffset, type NowPlayingCodingErrorCode, type NowPlayingProjection,
+  decodeNowPlayingAnchor, decodeNowPlayingPresence, defaultMaximumProjectionMs, LOCAL_CLOCK, NOW_PLAYING_ERROR_ORDER, NowPlayingCodingError,
+  nowPlayingProjection, sameAnchor,
+  type NowPlayingAnchor, type NowPlayingClockOffset, type NowPlayingCodingErrorCode, type NowPlayingPresence, type NowPlayingProjection,
 } from './anchor.js';
-export { NowPlayingSession, type NowPlayingCell, type NowPlayingOpenParams, type NowPlayingOpenWithParams, type NowPlayingStream } from './session.js';
+export {
+  NowPlayingSession, type NowPlayingCoreLike, type NowPlayingHost, type NowPlayingOpenParams, type NowPlayingOpenWithParams, type NowPlayingStream,
+} from './session.js';
 export type {
   NowPlayingAvailability, NowPlayingEvent, NowPlayingHandoffPolicy, NowPlayingMember, NowPlayingOptions, NowPlayingPauseReason, NowPlayingPlayback,
   NowPlayingPositionProvider, NowPlayingPositionSource, NowPlayingRequestOutcome, NowPlayingStart, NowPlayingState, NowPlayingUnavailable,

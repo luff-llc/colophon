@@ -6,7 +6,8 @@ import { glue, HomeTransportError, MemoryMedium, plain, type Home, type HomeTran
 import { authorityOnly, settle, untilApproved } from '../test05/journey.ts';
 import { BunRelayHost } from '../test05/relay-bun.ts';
 import { approveByScan, assert, Device, equal, RelayHome } from '../test05/support.ts';
-import { NowPlayingAnchor } from '../src/listening/index.js';
+import { decodeNowPlayingAnchor } from '../src/listening/index.js';
+import { anchorBytes } from './now-playing-bytes.ts';
 import { TestStore } from './fakes.ts';
 
 export const NAMESPACE = 'listening.podcasts';
@@ -121,10 +122,10 @@ export async function world(host: BunRelayHost): Promise<{ relay: RelayHome; a: 
 
 /** The `now-playing` anchor (sessions §S12). */
 export interface Anchor { episode: string; show: string; positionMs: number; ratePermille: number; playing: boolean; at: number }
-/** The anchor's canonical bytes (§S12), through the listening kit's encoder: what a real player publishes. */
-export const anchor = (a: Anchor): Uint8Array => new NowPlayingAnchor(a).encode();
+/** The anchor's canonical bytes (§S12), made by the core: what a real player publishes. */
+export const anchor = (a: Anchor): Uint8Array => anchorBytes(a);
 /** The anchor in `bytes`, read as strictly as a §S12 reader does (refused bytes throw). */
-export const readAnchor = (bytes: Uint8Array | undefined): Anchor | undefined => bytes ? NowPlayingAnchor.decode(bytes).fields() : undefined;
+export const readAnchor = (bytes: Uint8Array | undefined): Anchor | undefined => bytes ? { ...decodeNowPlayingAnchor(bytes) } : undefined;
 /** A member's projected position (§S12): `offset` is the holder's clock minus this member's (0 for the holder itself). */
 export const project = (a: Anchor, now: number, offset: number): number => a.playing ? a.positionMs + Math.floor(a.ratePermille * (now + offset - a.at) / 1000) : a.positionMs;
 

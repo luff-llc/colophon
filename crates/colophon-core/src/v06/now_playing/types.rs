@@ -171,6 +171,10 @@ pub enum Unavailable {
     Closed,
     /// The holder did not answer within the request deadline.
     NoAnswer,
+    /// Too many requests are waiting already (`MAX_WAITING_REQUESTS`).
+    TooManyRequests,
+    /// The machine's request counter is spent (it never reuses an ID).
+    Exhausted,
 }
 
 /// Whether handoff is available.
@@ -467,11 +471,13 @@ pub enum Effect {
         /// How.
         outcome: Outcome,
     },
-    /// A pass this device began was refused by the core: it still holds the role, paused.
+    /// An ask was not passed: the core refused the pass, the stopped anchor's publish failed
+    /// (the ask was declined), or no stopped anchor could be formed (`noStoppedAnchor`; the ask
+    /// was declined). This device still holds the role, paused if a pause was given.
     PassFailed {
         /// The asker.
         to: Member,
-        /// The core's reason.
+        /// The core's reason, the cell host's error code, or `noStoppedAnchor`.
         reason: String,
     },
     /// Another device's state this device did not start from (a displaced holder's last anchor,

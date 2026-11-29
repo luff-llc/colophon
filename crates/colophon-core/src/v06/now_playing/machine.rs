@@ -59,9 +59,36 @@ enum Tracked {
     Take,
     Pass,
     Leave,
+    /// The stopped anchor of a pass: the pass is issued only once it succeeds.
+    StoppedPublish,
 }
 /// At most this many command IDs are remembered for `command_result`.
 const MAX_TRACKED: usize = 64;
+/// At most this many playback requests wait at once (for the holder or for a pass); a request
+/// beyond them is answered `playLocally` (`tooManyRequests`) at once.
+pub const MAX_WAITING_REQUESTS: usize = 16;
+/// At most this many members are tracked for labels, clock offsets and pings (the most members
+/// one cell serves in 0.6); beyond it the oldest entry that is not the holder's is dropped.
+pub const MAX_TRACKED_MEMBERS: usize = 256;
+/// The reason a pass is not made when no stopped anchor can be formed.
+pub const NO_STOPPED_ANCHOR: &str = "noStoppedAnchor";
+
+/// Take the next value of a counter: never reused, and none once it is spent.
+fn bump(counter: &mut u64) -> Option<u64> {
+    let v = *counter;
+    *counter = counter.checked_add(1)?;
+    Some(v)
+}
+/// Insert into a per-member map without growing past [`MAX_TRACKED_MEMBERS`].
+fn bounded_insert<V>(map: &mut BTreeMap<MemberId, V>, key: MemberId, value: V, keep: Option<&str>) {
+    if !map.contains_key(&key) && map.len() >= MAX_TRACKED_MEMBERS {
+        let victim = map.keys().find(|k| Some(k.as_str()) != keep).cloned();
+        if let Some(v) = victim {
+            map.remove(&v);
+        }
+    }
+    map.insert(key, value);
+}
 
 /// One device's view of `listening.podcasts/now-playing`: who plays, what it plays, and what
 /// this device's player must do.
@@ -102,6 +129,9 @@ pub struct NowPlaying {
     holds: bool,
     /// The asker of the pass in flight.
     passing: Option<MemberId>,
+    /// The stopped anchor's publish of the pass in flight, awaiting its result: its command ID
+    /// and the snapshot the pass will carry.
+    pass_publish: Option<(u64, Vec<u8>)>,
     read: Option<PendingRead>,
     /// Requests waiting for the holder.
     waiting: Vec<u64>,
@@ -114,6 +144,9 @@ pub struct NowPlaying {
     playing_locally: bool,
     /// The state given with this device's pending take.
     take_state: Option<Vec<u8>>,
+    /// The state bytes this device itself supplied to the core (with its join or its take),
+    /// until the core reports another member's state: what makes a state "its own" (§S12).
+    supplied: Option<Vec<u8>>,
 
     local: Option<Anchor>,
     last_anchor: Option<Anchor>,
@@ -187,6 +220,7 @@ impl NowPlaying {
             stream_live: options.stream_live,
             holds: false,
             passing: None,
+            pass_publish: None,
             read: None,
             waiting: Vec::new(),
             pass_waiters: Vec::new(),
@@ -194,6 +228,7 @@ impl NowPlaying {
             request_deadline: None,
             playing_locally: false,
             take_state: None,
+            supplied: None,
             local: options.restored_anchor,
             last_anchor: None,
             last_anchor_clock: None,
@@ -294,6 +329,8 @@ impl NowPlaying {
         self.cell_open = true;
         self.failure = None;
         self.view = cell.view;
+        // The adapter joined with `join_state`: that state is this device's own.
+        self.supplied = self.join_state();
         // A device restarting as the holder of its persisted claim holds the role from the start
         // (§S6): if it has yielded already, it is told to pause.
         let restored = cell
@@ -356,6 +393,11 @@ impl NowPlaying {
         self.enter(now);
         if !self.closed {
             self.view = view;
+            // The authoritative view says the role is gone: a pass in flight is abandoned (its
+            // pause was already given; nothing more is sent for it).
+            if self.passing.is_some() && !self.view.is_holder {
+                self.clear_pass();
+            }
         }
         self.finish()
     }
@@ -375,6 +417,9 @@ impl NowPlaying {
             let kind = self.tracked.remove(i).map(|(_, k)| k);
             match (kind, failure) {
                 (Some(Tracked::Leave), _) => self.do_close(),
+                (Some(Tracked::StoppedPublish), failure) if !self.closed => {
+                    self.stopped_published(id, failure);
+                }
                 (Some(Tracked::Pass), Some(reason)) if !self.closed => {
                     if let Some(to) = self.passing.clone() {
                         self.pass_refused(&to, reason);
@@ -427,6 +472,11 @@ impl NowPlaying {
         self.enter(now);
         let was_playing = self.local.as_ref().map(Anchor::playing);
         self.local = Some(anchor.clone());
+        // While the player is being read after a pause, the newest report is the fallback.
+        if let Some(r) = self.read.as_mut() {
+            r.last_update = Some(anchor.clone());
+            r.paused_at = at;
+        }
         if self.holds && self.passing.is_none() {
             self.publish(anchor);
         }
@@ -439,15 +489,24 @@ impl NowPlaying {
     /// [`Effect::Resolved`] (in these effects when it is known at once).
     pub fn request_playback(&mut self, now: u64) -> (u64, Vec<Effect>) {
         self.enter(now);
-        let id = self.next_request;
-        self.next_request += 1;
-        if let Some(reason) = self.unavailable() {
+        let Some(id) = bump(&mut self.next_request) else {
+            // The request counter is spent: answered at once, under an ID never issued.
+            let o = self.play_locally(Unavailable::Exhausted);
+            self.answer(0, o);
+            return (0, self.finish());
+        };
+        if self.waiting.len() + self.pass_waiters.len() >= MAX_WAITING_REQUESTS {
+            let o = self.play_locally(Unavailable::TooManyRequests);
+            self.answer(id, o);
+        } else if self.passing.is_some() && !self.closed && !self.leaving {
+            // A pass in flight: this device no longer plays but its core may still hold. The
+            // request waits for the pass to settle, whatever else is unavailable meanwhile (the
+            // pass decides whether this device still holds anything), and never asks this device
+            // itself.
+            self.pass_waiters.push(id);
+        } else if let Some(reason) = self.unavailable() {
             let o = self.play_locally(reason);
             self.answer(id, o);
-        } else if self.passing.is_some() {
-            // A pass in flight: this device no longer plays but its core may still hold. The
-            // request waits for the pass to settle and never asks this device itself.
-            self.pass_waiters.push(id);
         } else {
             self.start_request(id);
         }
@@ -485,7 +544,11 @@ impl NowPlaying {
         self.enter(now);
         if self.read.as_ref().is_some_and(|r| r.id == read) {
             if let Some(r) = self.read.take() {
+                let late = self.now >= r.deadline;
                 let got = match reading {
+                    // At or after the deadline a reading is a timeout, whether or not a tick
+                    // came first.
+                    _ if late => Got::Fallback(Fallback::TimedOut),
                     Reading::Player(p) => Got::Player(p),
                     Reading::NothingLoaded => Got::Fallback(Fallback::NothingLoaded),
                     Reading::Failed => Got::Fallback(Fallback::InvalidReading),
@@ -657,17 +720,38 @@ impl NowPlaying {
     fn answer(&mut self, request: u64, outcome: Outcome) {
         self.out.push(Effect::Resolved { request, outcome });
     }
-    fn next_id(&mut self) -> Id {
+    /// A message id never used before by this machine, or none once the counter is spent.
+    fn next_id(&mut self) -> Option<Id> {
         use sha2::{Digest, Sha256};
+        let n = bump(&mut self.next_publish)?;
         let mut h = Sha256::new();
         h.update(b"colophon/now-playing-id\n");
         h.update(self.id_seed);
-        h.update(self.next_publish.to_be_bytes());
-        self.next_publish = self.next_publish.wrapping_add(1);
+        h.update(n.to_be_bytes());
         let d = h.finalize();
         let mut id = [0u8; 16];
         id.copy_from_slice(&d[..16]);
-        Id(id)
+        Some(Id(id))
+    }
+    /// A counter is spent: the machine fails closed, as a failed cell does.
+    fn exhausted(&mut self) {
+        if self.failure.is_some() {
+            return;
+        }
+        let reason = "exhausted".to_owned();
+        self.failure = Some(Unavailable::CellFailed { reason: reason.clone() });
+        self.clear_pass();
+        self.lose_role(PauseReason::Failed { reason: reason.clone() });
+        let o = self.play_locally(Unavailable::CellFailed { reason });
+        self.resolve(o);
+    }
+    /// Test support: start every counter at `next`, to reach exhaustion.
+    #[doc(hidden)]
+    pub fn set_counters_for_tests(&mut self, next: u64) {
+        self.next_publish = next;
+        self.next_command = next;
+        self.next_request = next;
+        self.next_read = next;
     }
 
     fn run_due(&mut self) {
@@ -743,6 +827,7 @@ impl NowPlaying {
             .best(StartSource::Local)
             .map(|s| s.anchor.at_position(s.position_ms, now));
         self.take_state = restamped.map(|a| a.encode());
+        self.supplied = self.take_state.clone();
         self.waiting.push(id);
         let state = self.take_state.clone().map(Bytes);
         if self.view.holder.is_none() {
@@ -819,9 +904,16 @@ impl NowPlaying {
             Event::BecameHolder { claim, snapshot, via } => {
                 self.holder_lapsed = false;
                 let anchor = Anchor::decode(&snapshot.0).ok();
+                // Provenance, not equality: the state is this device's own only when it is the
+                // state this device supplied (with its join or its take) and no other member's
+                // state has replaced it since.
+                let own_state = via != Via::Pass
+                    && !snapshot.0.is_empty()
+                    && self.supplied.as_deref() == Some(&snapshot.0[..]);
+                self.supplied = None;
                 let publisher = if via == Via::Pass {
                     claim.via.clone()
-                } else if self.take_state.as_deref() == Some(&snapshot.0[..]) {
+                } else if own_state {
                     Some(self.me.clone())
                 } else {
                     self.last_anchor_clock.clone()
@@ -854,10 +946,7 @@ impl NowPlaying {
                     // published paused at its position.
                     let was_playing_locally = std::mem::take(&mut self.playing_locally);
                     let mine = self.local.clone();
-                    let own = match (&mine, &anchor) {
-                        (Some(m), a) => was_playing_locally || a.as_ref() == Some(m),
-                        (None, _) => false,
-                    };
+                    let own = mine.is_some() && (was_playing_locally || own_state);
                     if let (true, Some(m)) = (own, &mine) {
                         let a = m.restamped(now, ClockOffset::LOCAL, self.t.maximum_projection_ms);
                         self.publish(a);
@@ -909,6 +998,9 @@ impl NowPlaying {
             }
             Event::Message { claim, payload, .. } => {
                 self.holder_lapsed = false;
+                if claim.holder != self.me {
+                    self.supplied = None;
+                }
                 if let Ok(a) = Anchor::decode(&payload.0) {
                     self.set_last(a, Some(claim.holder.clone()));
                 }
@@ -918,6 +1010,9 @@ impl NowPlaying {
             }
             Event::Snapshot { claim, seq, snapshot } => {
                 self.holder_lapsed = false;
+                if claim.holder != self.me || claim.rank == 1 {
+                    self.supplied = None;
+                }
                 if let Ok(a) = Anchor::decode(&snapshot.0) {
                     // A passed claim's first state is the passer's stopped anchor, on the
                     // passer's clock (§S12 "Whose clock").
@@ -935,7 +1030,8 @@ impl NowPlaying {
                     .and_then(|p| Presence::decode(&p.0).ok())
                     .map(|p| p.label().to_owned());
                 let heard = label.is_some();
-                self.labels.insert(member, label);
+                let keep = self.view.holder.clone();
+                bounded_insert(&mut self.labels, member, label, keep.as_deref());
                 // A member heard for the first time may have joined after this device's last
                 // presence: answer it once.
                 if !known && heard {
@@ -949,14 +1045,13 @@ impl NowPlaying {
                     .get(&peer)
                     .is_some_and(|o| o.offset == offset && o.error == error);
                 if !same {
-                    self.offsets.insert(
-                        peer,
-                        Offset {
-                            offset,
-                            error,
-                            since: now,
-                        },
-                    );
+                    let keep = self.view.holder.clone();
+                    let o = Offset {
+                        offset,
+                        error,
+                        since: now,
+                    };
+                    bounded_insert(&mut self.offsets, peer, o, keep.as_deref());
                 }
             }
             Event::LatePass { from, snapshot, .. } | Event::Displaced { from, snapshot, .. } => {
@@ -993,6 +1088,12 @@ impl NowPlaying {
         }
         let paused_at = self.now;
         let last_update = self.local.clone().or_else(|| self.last_anchor.clone());
+        if !self.provider && last_update.is_none() {
+            // No stopped anchor can be formed: a pass always carries one, so there is no pass.
+            // The ask is declined at once and this device keeps the role (it never paused).
+            self.decline_unpassable(to, NO_STOPPED_ANCHOR);
+            return;
+        }
         self.passing = Some(to.to_owned());
         self.holds = false;
         let to_member = self.member(to);
@@ -1002,15 +1103,16 @@ impl NowPlaying {
         self.begin_read(ReadPurpose::Pass(to.to_owned()), paused_at, last_update);
     }
     fn begin_read(&mut self, purpose: ReadPurpose, paused_at: u64, last_update: Option<Anchor>) {
+        let id = if self.provider { bump(&mut self.next_read) } else { None };
         let r = PendingRead {
-            id: self.next_read,
+            id: id.unwrap_or(0),
             deadline: self.now.saturating_add(self.t.position_timeout_ms),
             purpose,
             paused_at,
             last_update,
         };
-        self.next_read += 1;
-        if self.provider {
+        // A spent reading counter reads nothing: the last update is used, as without a provider.
+        if id.is_some() {
             self.out.push(Effect::ReadPosition {
                 read: r.id,
                 deadline_ms: r.deadline,
@@ -1058,15 +1160,28 @@ impl NowPlaying {
                 {
                     return;
                 }
-                let snapshot = stopped.as_ref().map(Anchor::encode).unwrap_or_default();
-                if let Some(s) = stopped {
-                    self.publish(s);
+                // The authoritative view: the role is already gone, so the pass is abandoned.
+                if !self.view.is_holder {
+                    self.clear_pass();
+                    return;
                 }
-                self.send(CellCommand::Pass {
-                    to,
-                    snapshot: Bytes(snapshot),
-                });
-                self.send_presence();
+                let Some(s) = stopped else {
+                    // No stopped anchor: never an empty pass. Decline and keep the role, paused.
+                    self.clear_pass();
+                    self.holds = true;
+                    self.decline_unpassable(&to, NO_STOPPED_ANCHOR);
+                    return;
+                };
+                // The stopped anchor is published alone; the pass follows only once that
+                // publish has succeeded (`command_result`).
+                let snapshot = s.encode();
+                match self.publish_tracked(s, true) {
+                    Some(id) => self.pass_publish = Some((id, snapshot)),
+                    None => {
+                        // Not issued (a spent counter): the machine has failed closed already.
+                        self.clear_pass();
+                    }
+                }
             }
             ReadPurpose::Leave => {
                 if self.closed {
@@ -1078,6 +1193,48 @@ impl NowPlaying {
                 self.send_leave();
             }
         }
+    }
+    /// The stopped anchor of the pass in flight was published (or not): pass, or keep the role.
+    fn stopped_published(&mut self, id: u64, failure: Option<&str>) {
+        let Some((pid, snapshot)) = self.pass_publish.take() else {
+            return;
+        };
+        if pid != id {
+            self.pass_publish = Some((pid, snapshot));
+            return;
+        }
+        let Some(to) = self.passing.clone() else {
+            return;
+        };
+        if !self.cell_open || self.failure.is_some() || !self.view.is_holder {
+            self.clear_pass();
+            return;
+        }
+        match failure {
+            None => {
+                self.send(CellCommand::Pass {
+                    to,
+                    snapshot: Bytes(snapshot),
+                });
+                self.send_presence();
+            }
+            Some(reason) => {
+                // Without its stopped anchor published, the pass is not made: the ask is
+                // declined and this device keeps the role, paused.
+                self.clear_pass();
+                self.holds = true;
+                self.decline_unpassable(&to, reason);
+            }
+        }
+    }
+    /// An ask that cannot be passed: decline it (§S5) and report why.
+    fn decline_unpassable(&mut self, to: &str, reason: &str) {
+        self.send(CellCommand::Decline { to: to.to_owned() });
+        let to = self.member(to);
+        self.out.push(Effect::PassFailed {
+            to,
+            reason: reason.to_owned(),
+        });
     }
     fn pass_refused(&mut self, to: &str, reason: &str) {
         self.clear_pass();
@@ -1092,6 +1249,10 @@ impl NowPlaying {
     }
     /// The pass in flight settled (it took effect, was refused or was abandoned).
     fn clear_pass(&mut self) {
+        self.pass_publish = None;
+        if matches!(self.read.as_ref().map(|r| &r.purpose), Some(ReadPurpose::Pass(_))) {
+            self.read = None;
+        }
         if self.passing.take().is_some() && !self.pass_waiters.is_empty() {
             self.settle_waiters = true;
         }
@@ -1122,9 +1283,6 @@ impl NowPlaying {
     /// (one pause), and waiting requests answer.
     fn end(&mut self) {
         self.clear_pass();
-        if matches!(self.read.as_ref().map(|r| &r.purpose), Some(ReadPurpose::Pass(_))) {
-            self.read = None;
-        }
         self.lose_role(PauseReason::Ended);
         let o = self.play_locally(Unavailable::Closed);
         self.resolve(o);
@@ -1144,17 +1302,28 @@ impl NowPlaying {
     // --- Sending --------------------------------------------------------------------------------
 
     fn publish(&mut self, anchor: Anchor) {
+        let _ = self.publish_tracked(anchor, false);
+    }
+    /// Publish an anchor; a pass's `stopped` anchor has its result tracked. Returns the
+    /// command ID.
+    fn publish_tracked(&mut self, anchor: Anchor, stopped: bool) -> Option<u64> {
         if !self.cell_open || self.failure.is_some() {
-            return;
+            return None;
         }
-        let id = self.next_id();
-        self.send(CellCommand::Publish {
+        let Some(id) = self.next_id() else {
+            self.exhausted();
+            return None;
+        };
+        let command = CellCommand::Publish {
             id,
             payload: Bytes(anchor.encode()),
-        });
+        };
+        let track = stopped.then_some(Tracked::StoppedPublish);
+        let issued = self.push_cell(command, track)?;
         self.last_published = Some(self.now);
         let me = self.me.clone();
         self.set_last(anchor, Some(me));
+        Some(issued)
     }
     fn send_presence(&mut self) {
         if !self.cell_open || self.failure.is_some() {
@@ -1174,11 +1343,12 @@ impl NowPlaying {
             return;
         }
         self.send(CellCommand::Ping { to: to.to_owned() });
-        self.last_ping.insert(to.to_owned(), self.now);
+        let keep = self.view.holder.clone();
+        bounded_insert(&mut self.last_ping, to.to_owned(), self.now, keep.as_deref());
     }
     fn send_leave(&mut self) {
         if self.cell_open {
-            self.push_cell(CellCommand::Leave);
+            let _ = self.push_cell(CellCommand::Leave, None);
         }
     }
     /// Issue a command now, after every earlier one.
@@ -1186,24 +1356,41 @@ impl NowPlaying {
         if !self.cell_open || self.failure.is_some() {
             return;
         }
-        self.push_cell(command);
+        let _ = self.push_cell(command, None);
     }
-    fn push_cell(&mut self, command: CellCommand) {
-        let id = self.next_command;
-        self.next_command += 1;
-        let tracked = match command {
+    /// Issue a command under a new ID (`tracked` overrides how its result is kept). A spent
+    /// command counter issues nothing and fails the machine closed.
+    fn push_cell(&mut self, command: CellCommand, tracked: Option<Tracked>) -> Option<u64> {
+        let Some(id) = bump(&mut self.next_command) else {
+            self.exhausted();
+            return None;
+        };
+        let tracked = tracked.or(match command {
             CellCommand::Ask => Some(Tracked::Ask),
             CellCommand::Take { .. } => Some(Tracked::Take),
             CellCommand::Pass { .. } => Some(Tracked::Pass),
             CellCommand::Leave => Some(Tracked::Leave),
             _ => None,
-        };
+        });
         if let Some(k) = tracked {
             self.tracked.push_back((id, k));
+            // Forget the oldest results first, but never a handover's.
             while self.tracked.len() > MAX_TRACKED {
-                self.tracked.pop_front();
+                match self
+                    .tracked
+                    .iter()
+                    .position(|(_, k)| !matches!(k, Tracked::StoppedPublish | Tracked::Leave))
+                {
+                    Some(i) => {
+                        self.tracked.remove(i);
+                    }
+                    None => {
+                        self.tracked.pop_front();
+                    }
+                }
             }
         }
         self.out.push(Effect::Cell { id, command });
+        Some(id)
     }
 }

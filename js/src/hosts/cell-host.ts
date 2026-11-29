@@ -51,10 +51,24 @@ export type RebuildReason = 'clockBackwards' | 'wrongView' | 'sessionChanged';
 /** `store`: its writes kept failing; `superseded`: the store holds a newer save (another instance owns the cell). */
 export type FailReason = 'store' | 'rebuild' | 'superseded';
 
+/** The endpoint's view as its getters give it. */
+export interface CellViewValue { holder?: string; isHolder: boolean; gated: boolean; entitled: boolean; canWrite: boolean }
+
 /** What the host reports. Session events carry application state: show them, never log them. */
 export type CellHostEvent =
-  /** An `Event` effect: the core's event JSON, parsed (tagged by `event`). */
-  | { type: 'session'; event: { event: string; [field: string]: unknown } }
+  /**
+   * One endpoint step was carried out: the endpoint's view right after it (with `reportSteps`). Delivered before that
+   * step's `session` events, so a listener sees every step's view, then its events, in order (the now-playing machine
+   * needs exactly that).
+   */
+  | { type: 'step'; view: CellViewValue }
+  /** An `Event` effect: the core's event JSON, parsed (tagged by `event`), and `json`, the text exactly as the core gave it. */
+  | { type: 'session'; event: { event: string; [field: string]: unknown }; json: string }
+  /**
+   * The `join` that `open` sends was run: the endpoint's view and state after it, and `persisted`, the stored claim the
+   * endpoint was made from. Steps before it (the join's own included) are already reflected in `view`.
+   */
+  | { type: 'joined'; view: CellViewValue; persisted?: string; state?: Uint8Array }
   /** A frame was handed to the carrier (`frame` is the sealed text, `kind` its plaintext kind). */
   | { type: 'sent'; kind: string; frame: string }
   /** A frame was not sent: the core could not seal it (`reason` its code), or the carrier was down (`carrier`, with the sealed `frame`). */
@@ -110,6 +124,11 @@ export interface CellHostOptions {
   maxCommands?: number;
   /** Host randomness (default `crypto.getRandomValues`). The session key and the `fresh` seed are new on every start. */
   random?: (length: number) => Uint8Array;
+  /**
+   * Report a `step` (the endpoint's view) after every endpoint step, before its events (default false). The now-playing
+   * adapter needs it. A listener that calls back into the host from every report must not set it: each call is a step.
+   */
+  reportSteps?: boolean;
 }
 
 /** A command the host refused or could not run. */
@@ -140,6 +159,7 @@ export class SessionCellHost implements StreamCell {
   private readonly persistTimeoutMs: number;
   private readonly maxCommands: number;
   private readonly random: (length: number) => Uint8Array;
+  private readonly reportSteps: boolean;
   private readonly listeners = new Set<(event: CellHostEvent) => void>();
   private readonly tickTimer: Deadline;
   private readonly renewTimer: Deadline;
@@ -149,6 +169,10 @@ export class SessionCellHost implements StreamCell {
   private installed: { seq: bigint; digest: string; session: bigint | undefined } | undefined;
   /** The last `persisted_json` whose durable write completed: what a new endpoint starts from. */
   private lastStored: string | undefined;
+  /** The `persisted_json` the current endpoint was made from. */
+  private madeFrom: string | undefined;
+  /** The open's own `join` is to be announced (`joined`) once it has run. */
+  private announceJoin = false;
   /** Settles when the write in progress has ended (stored, or given up); set before any store code runs. */
   private writing: Promise<void> | undefined;
   /** This instance's fencing generation (above what the store held when it opened or rebuilt) and its save count. */
@@ -196,6 +220,7 @@ export class SessionCellHost implements StreamCell {
     this.watchMs = beat;
     this.watchMisses = Math.max(1, options.fenceCheckMisses ?? 3);
     this.random = options.random ?? (n => crypto.getRandomValues(new Uint8Array(n)));
+    this.reportSteps = options.reportSteps ?? false;
     this.tickTimer = new Deadline(this.clock, () => this.enqueue(() => this.whenOpen(() => this.run('tick', (e, engine, clock) => e.tick(engine, clock), 'tick'))));
     this.renewTimer = new Deadline(this.clock, () => this.enqueue(() => this.whenOpen(() => this.renew())));
   }
@@ -224,6 +249,7 @@ export class SessionCellHost implements StreamCell {
       host.stopPassListener = host.carrier.onPass?.(() => host.accountChanged());
       host.armTick(host.endpoint?.next_deadline());
       host.watch();
+      host.announceJoin = true;
       await host.command('join', { command: 'join', state: host.stateValue() });
     } catch (error) {
       host.close();
@@ -325,6 +351,22 @@ export class SessionCellHost implements StreamCell {
   async leave(): Promise<void> {
     try { await this.command('leave', { command: 'leave' }); } finally { this.close(); }
   }
+  /**
+   * Closes once no `Persist` write is in progress (each one acknowledged, or given up), so that what a write held back
+   * (a leaving member's `bye`, sent only once its release is durable) has been sent; it closes anyway after
+   * `persistTimeoutMs`.
+   */
+  async closeWhenWritten(): Promise<void> {
+    const limit = this.timer(this.persistTimeoutMs);
+    let late = false;
+    void limit.done.then(r => { if (r === 'fired') late = true; });
+    try {
+      for (let n = 0; n < 16 && this.writing && !this.over && !late; n++) await Promise.race([this.writing, limit.done]);
+    } finally {
+      limit.cancel();
+      this.close();
+    }
+  }
   /** Stops at once, as a process that ends would: no `leave`; the stored claim is what a restart starts from. */
   close(): void { this.end('closed', new CellHostError('closed', 'the cell host is closed')); }
 
@@ -391,6 +433,7 @@ export class SessionCellHost implements StreamCell {
 
   /** Carries out a step's effects in order, reports its drops and discards, and arms the timer from it. */
   private handle(step: SessionStepValue): void {
+    if (this.reportSteps) { const view = this.viewNow(); if (view) this.emit({ type: 'step', view }); }
     for (const effect of step.effects) {
       switch (effect.kind) {
         case glue.SessionEffectKind.Send: {
@@ -404,7 +447,7 @@ export class SessionCellHost implements StreamCell {
         case glue.SessionEffectKind.Event: {
           let event: { event: string };
           try { event = JSON.parse(effect.eventJson ?? '') as { event: string }; } catch { event = { event: effect.event ?? 'unknown' }; }
-          this.emit({ type: 'session', event });
+          this.emit({ type: 'session', event, json: effect.eventJson ?? JSON.stringify(event) });
           break;
         }
         case glue.SessionEffectKind.Persist:
@@ -602,6 +645,15 @@ export class SessionCellHost implements StreamCell {
       // Not run because the endpoint is being made again (or the host ended): it stays first in line, or was refused.
       if (!ran && this.phase !== 'open') return;
       this.held.shift();
+      if (ran && c.name === 'join' && this.announceJoin) {
+        this.announceJoin = false;
+        const view = this.viewNow();
+        if (view) {
+          let state: string | null = null;
+          try { state = (JSON.parse(this.endpoint?.view_json() ?? '{}') as { state?: string | null }).state ?? null; } catch { state = null; }
+          this.emit({ type: 'joined', view, ...(this.madeFrom !== undefined ? { persisted: this.madeFrom } : {}), ...(state ? { state: unbase64(state) } : {}) });
+        }
+      }
       if (ran) c.resolve(); else c.reject(new CellHostError('notRun', `the ${c.name} command could not be run`));
     }
   }
@@ -659,6 +711,7 @@ export class SessionCellHost implements StreamCell {
       view.free();
     }
     this.endpoint = made;
+    this.madeFrom = this.lastStored;
     const notBefore = this.clock.wallMs() - 60_000;
     const body = made.begin_delegation(BigInt(notBefore), BigInt(notBefore + this.delegationMs));
     const signature = await this.account.signRaw(body);
@@ -721,6 +774,16 @@ export class SessionCellHost implements StreamCell {
         this.drainCommands();
       });
     })();
+  }
+
+  /** The endpoint's view now, or none while there is no endpoint. */
+  private viewNow(): CellViewValue | undefined {
+    const e = this.endpoint;
+    if (!e) return undefined;
+    try {
+      const holder = e.holder();
+      return { ...(holder !== undefined ? { holder } : {}), isHolder: e.is_holder(), gated: e.gated(), entitled: e.entitled(), canWrite: e.can_write() };
+    } catch { return undefined; }
   }
 
   private stateValue(): string | null {
