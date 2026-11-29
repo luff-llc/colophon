@@ -100,6 +100,10 @@ fn agent_policy(&self, kind: &str) -> AgentPolicy; // Allowed | ProposeOnly | Wi
   for edits that overwrite a person's own words.
 - `Allowed`: governed by the grant alone.
 
+A kind a module does not name is `Withheld`. A domain opts each kind in, so a kind added later
+(a restore, an import, a checkpoint) does not reach agents by default. The existing domains list
+their kinds so that what agents can do today does not change.
+
 Two rules for domain authors follow from attribution being signed:
 
 1. **An agent's output is its own kind of record.** A summary, an enrichment or a recommendation is
@@ -309,6 +313,10 @@ earlier records are not signed as an agent's.
 2. Should `ProposeOnly` be overridable per agent by the person, or fixed by the domain?
 3. Does a home-side agent (one that runs where the home runs) remain an `agent` member with a
    software key, or does it wait for the `server` kind's custody modes?
-4. How are proposals surfaced to the person when no app for that namespace is installed?
+4. May a membership be approved through a signed approval made elsewhere (a work board the
+   person already uses to approve agent work) rather than a pairing code shown on a device? §9.1
+   requires a confirmed pairing for every grant, so this would need either a pairing step inside
+   that flow or a spec change.
+5. How are proposals surfaced to the person when no app for that namespace is installed?
    Suggested: any app holding the namespace, or the home's web surface, can resolve them, and an
    unresolved proposal expires visibly rather than waiting forever.
