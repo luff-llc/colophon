@@ -39,6 +39,7 @@ mod sessions;
 mod stream;
 mod successor;
 mod verify;
+mod websocket;
 
 pub use action::AccountAction;
 pub use create::{account_default_policy, AccountCreation};
@@ -59,6 +60,7 @@ pub use stream::{stream_default_config, stream_redact_url, HomeStream};
 pub use successor::SwiftSuccessorCreation;
 pub use types::*;
 pub use verify::*;
+pub use websocket::*;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
