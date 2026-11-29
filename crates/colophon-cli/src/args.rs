@@ -9,11 +9,15 @@ pub const USAGE: &str = "\
 usage: colophon [--json] [--as <member>] <command> [options]
 
 commands:
-  join <home-url-or-invite> --label <label> --ask <namespace>:<read|propose|write> [--kinds a,b]...
-       [--allow-extra-kinds] [--wait] [--timeout <seconds>]
+  join <invite> --label <label> --ask <namespace>:<read|propose|write> [--kinds a,b]...
+       [--allow-extra-kinds] [--wait] [--timeout <seconds>] [--accept-unpinned]
+                      ask to join an account as an agent member; run again to resume.
+                      <invite> is {\"home\",\"account\",\"seq\",\"head\"} from a device of the
+                      account (or a file holding it): recommended, it pins the account.
+                      A bare home URL trusts the home on first use for both: join shows
+                      their fingerprint and asks, or takes --accept-unpinned.
                       write and propose ask only for the kinds the domain offers agents;
                       --kinds narrows them
-                      ask to join an account as an agent member; run again to resume
   status              the members on this machine
   tools               the tools this member may call, with their effects
   call <tool> [--input <json> | --input - | --input @<file>] [--request-id <id>] [--no-sync]
@@ -183,6 +187,8 @@ pub enum Command {
         wait: bool,
         /// The longest wait, in seconds.
         timeout_secs: u64,
+        /// Trust a bare home URL for the account and head without asking.
+        accept_unpinned: bool,
     },
     /// `status`.
     Status,
@@ -373,6 +379,7 @@ fn parse_join(c: &mut Cursor) -> CliResult<Command> {
     let mut asks: Vec<Ask> = Vec::new();
     let mut wait = false;
     let mut timeout_secs = 600;
+    let mut accept_unpinned = false;
     let mut allow_extra = false;
     while let Some(a) = c.next() {
         match a.as_str() {
@@ -405,6 +412,7 @@ fn parse_join(c: &mut Cursor) -> CliResult<Command> {
                 last.kinds = Some(kinds);
             }
             "--wait" => wait = true,
+            "--accept-unpinned" => accept_unpinned = true,
             "--timeout" => {
                 timeout_secs = c
                     .value("--timeout")?
@@ -433,6 +441,7 @@ fn parse_join(c: &mut Cursor) -> CliResult<Command> {
         asks,
         wait,
         timeout_secs,
+        accept_unpinned,
     })
 }
 

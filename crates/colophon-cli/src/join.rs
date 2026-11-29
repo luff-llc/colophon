@@ -29,14 +29,36 @@ use colophon_core::v05::write::format_date;
 use colophon_core::v05::Failure;
 use serde_json::{json, Value};
 
+/// What `join` says when the account and head were not pinned by an invite.
+pub const UNPINNED: &str = "Notice: the account and the head of its history were taken from \
+the home on first use, not from an invite. They are confirmed only by the pairing check on the \
+approving device. An invite from a device of the account pins them: \
+{\"home\",\"account\",\"seq\",\"head\"}.";
+
+/// A short fingerprint of an account and a head of its history, for a person to compare with
+/// what a device of the account shows: the first 16 hex of the account ID, the seq and the first
+/// 16 hex of the head's digest.
+pub fn fingerprint(account: &str, seq: u64, head: &str) -> String {
+    let group = |s: &str| {
+        s.as_bytes()
+            .chunks(4)
+            .take(4)
+            .map(|c| String::from_utf8_lossy(c).into_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    format!("account {} at {} {}", group(account), seq, group(head))
+}
+
 /// Pages of history one admission check reads (2^18 entries at 64 a page).
 const MAX_PAGES: u64 = 4_096;
 /// The first wait between polls, and the longest.
 const POLL_FIRST_MS: u64 = 5_000;
 const POLL_MAX_MS: u64 = 60_000;
 
-/// What the person gave `join`: a home's address, or an invite naming the account and the
-/// head of its history.
+/// What the person gave `join`: an invite naming the home, the account and the head of its
+/// history (the recommended form, which pins them), or a home's address alone (trust on first
+/// use: the account and head come from the home).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invite {
     /// The home's base URL, without a trailing `/`.
@@ -162,6 +184,7 @@ pub struct Joined {
 }
 
 /// `join`: start or resume.
+#[allow(clippy::too_many_arguments)]
 pub fn join(
     env: &mut Env,
     as_name: Option<&str>,
@@ -170,6 +193,7 @@ pub fn join(
     asks: &[Ask],
     wait: bool,
     timeout_secs: u64,
+    accept_unpinned: bool,
 ) -> CliResult<Joined> {
     let invite = parse_invite(invite)?;
     let terms = terms_for(asks)?;
@@ -193,7 +217,7 @@ pub fn join(
             }
             d.clone()
         }
-        [] => start(env, &name, &invite, label, terms)?,
+        [] => start(env, &name, &invite, label, terms, accept_unpinned)?,
         _ => {
             return Err(CliError::Usage(format!(
                 "`{name}` names members of several accounts: pass --as <account>/{name}"
@@ -201,6 +225,9 @@ pub fn join(
         }
     };
     let member = MemberFile::load(&dir)?;
+    if !member.pinned && !existing.is_empty() {
+        env.say(UNPINNED);
+    }
     if member.joined {
         let mut s = Session::open(env, dir)?;
         let synced = s.sync(env);
@@ -242,6 +269,7 @@ fn start(
     invite: &Invite,
     label: &str,
     terms: Value,
+    accept_unpinned: bool,
 ) -> CliResult<MemberDir> {
     let (account, seq, head, _) = fetch_head(env, &invite.home)?;
     if invite.account.as_deref().is_some_and(|a| a != account) {
@@ -250,7 +278,30 @@ fn start(
             "the home serves another account than the invite names",
         ));
     }
+    let pinned = invite.account.is_some() && invite.head.is_some();
     let (seq, head) = invite.head.clone().unwrap_or((seq, head));
+    if !pinned {
+        // Trust on first use: nothing is created until the person accepts what the home named.
+        env.say(UNPINNED);
+        let shown = fingerprint(&account, seq, &head);
+        env.say(&format!("The home names {shown}."));
+        if !accept_unpinned {
+            let asked = format!("Check {shown} on a device of the account. Trust it? [y/N] ");
+            let yes = match env.confirm.as_mut() {
+                Some(ask) => ask(&asked),
+                None => {
+                    return Err(CliError::Usage(
+                        "a bare home URL needs --accept-unpinned when there is no terminal to \
+                         confirm on; an invite from a device pins the account instead"
+                            .into(),
+                    ))
+                }
+            };
+            if !yes {
+                return Err(CliError::Usage("not confirmed: nothing was created".into()));
+            }
+        }
+    }
     let account_id = AccountId::parse(&account)?;
     let dir = MemberDir::new(&env.root, &account, name)?;
     private_dir(&dir.path)?;
@@ -291,6 +342,7 @@ fn start(
         &request.raw,
         now,
     );
+    let member = MemberFile { pinned, ..member };
     member.store(&dir)?;
     Ok(dir)
 }
@@ -468,6 +520,7 @@ fn awaiting_json(m: &MemberFile) -> CliResult<Value> {
         "home": m.home,
         "label": m.label,
         "terms": m.terms,
+        "pinned": m.pinned,
         "exceptions": exceptions(&m.terms),
         "request": STANDARD.encode(&raw),
         "requestEnvelope": serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null),
@@ -519,6 +572,7 @@ fn joined(s: &Session, sync_error: Option<CliError>) -> Joined {
     let mut v = json!({
         "ok": sync_error.is_none(),
         "joined": true,
+        "pinned": s.member.pinned,
         "member": s.member.name,
         "memberId": s.id(),
         "account": s.member.account,

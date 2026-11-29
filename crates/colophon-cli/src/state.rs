@@ -133,6 +133,10 @@ pub struct MemberFile {
     pub joined: bool,
     /// When the request was made.
     pub created_ms: i64,
+    /// The account and head came from an invite. Unpinned, they were taken from the home on
+    /// first use and are confirmed only by the approving device's pairing check.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 impl MemberFile {
@@ -171,6 +175,7 @@ impl MemberFile {
             request: STANDARD.encode(request),
             joined: false,
             created_ms,
+            pinned: false,
         }
     }
     /// The request envelope's bytes.
