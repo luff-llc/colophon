@@ -1723,6 +1723,318 @@ fn a_proposal_folds_once_when_accepted_and_not_before() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Agent tools: the tool list with effects, and the tool-call dispatcher (docs/agent-access.md §3).
+
+fn books_terms(access: &str, kinds: Option<&[&str]>) -> Value {
+    let mut entry = json!({"namespace": "reading.books", "access": access});
+    if let Some(k) = kinds {
+        entry["kinds"] = json!(k);
+    }
+    json!({"records": [entry],
+           "expires": colophon_core::v05::write::format_date(T0 + 7 * 24 * HOUR)})
+}
+
+/// A books account with one member of `kind` holding `terms`, and that member's session.
+fn books_member(kind: &str, terms: Value) -> (Fixture, Account) {
+    let mut f = create(&["reading.books"]);
+    let member = f.host.identity(33);
+    admit(&mut f, &member, "Member", kind, terms.clone(), terms);
+    let s = member_session(&f, &member);
+    (f, s)
+}
+
+/// `name → effect` for the operation tools of `reading.books`.
+fn book_effects(a: &Account) -> BTreeMap<String, String> {
+    a.tools()
+        .into_iter()
+        .filter_map(|t| {
+            let wire = serde_json::to_value(&t).unwrap();
+            let effect = wire["effect"].as_str().unwrap().to_string();
+            let name = t.name.strip_prefix("reading.books__")?.to_string();
+            (effect != "read").then_some((name, effect))
+        })
+        .collect()
+}
+
+fn effects(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+fn call_tool(
+    a: &mut Account,
+    host: &mut Host,
+    tool: &str,
+    input: Value,
+    request_id: Option<&str>,
+) -> colophon_core::model::Outcome<CallResult> {
+    use colophon_core::model::Outcome;
+    let seed = host.fresh();
+    match a.begin_tool_call(tool, input, request_id, seed).unwrap() {
+        Outcome::Success {
+            value: ToolCall::Done(r),
+            ..
+        } => Outcome::success(r),
+        Outcome::Success {
+            value: ToolCall::Sign(p),
+            ..
+        } => {
+            let sigs = host.sign(p.steps());
+            Outcome::success(a.finish_tool_call(p, sigs).unwrap().result)
+        }
+        Outcome::Failure { ok, reason, detail } => Outcome::Failure { ok, reason, detail },
+    }
+}
+
+fn refused(o: colophon_core::model::Outcome<CallResult>) -> String {
+    match o {
+        colophon_core::model::Outcome::Failure { reason, .. } => reason,
+        other => panic!("expected a refusal: {other:?}"),
+    }
+}
+
+fn answered(o: colophon_core::model::Outcome<CallResult>) -> CallResult {
+    match o {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("expected an answer: {other:?}"),
+    }
+}
+
+const ADD_BOOK: &str = "reading.books__addBook";
+
+#[test]
+fn tool_effects_follow_access_kinds_and_the_domain_policy() {
+    // Read: queries only, each with effect read.
+    let (_f, a) = books_member("agent", books_terms("read", None));
+    let tools = a.tools();
+    assert!(!tools.is_empty());
+    assert!(tools
+        .iter()
+        .all(|t| serde_json::to_value(t).unwrap()["effect"] == "read"));
+    assert!(book_effects(&a).is_empty());
+    // Propose: every offered kind proposes; withheld kinds are absent.
+    let (_f, a) = books_member("agent", books_terms("propose", None));
+    let proposed = effects(&[
+        ("addBook", "propose"),
+        ("editBook", "propose"),
+        ("setPlan", "propose"),
+        ("position", "propose"),
+        ("addNote", "propose"),
+        ("editNote", "propose"),
+        ("resolveNote", "propose"),
+    ]);
+    assert_eq!(book_effects(&a), proposed);
+    // Write: allowed kinds write, a person's words are only proposed, deletions are withheld.
+    let (_f, a) = books_member("agent", books_terms("write", None));
+    let written = effects(&[
+        ("addBook", "write"),
+        ("editBook", "write"),
+        ("setPlan", "write"),
+        ("position", "write"),
+        ("addNote", "write"),
+        ("editNote", "propose"),
+        ("resolveNote", "propose"),
+    ]);
+    assert_eq!(book_effects(&a), written);
+    // Write restricted by kinds: kinds the grant excludes are not listed.
+    let (_f, a) = books_member(
+        "agent",
+        books_terms("write", Some(&["addBook", "editNote", "deleteBook"])),
+    );
+    let narrowed = effects(&[("addBook", "write"), ("editNote", "propose")]);
+    assert_eq!(book_effects(&a), narrowed);
+    // A device is governed by its grant alone.
+    let (_f, d) = books_member("device", books_terms("write", None));
+    let all = book_effects(&d);
+    assert_eq!(all.len(), 10, "{all:?}");
+    assert!(all.values().all(|e| e == "write"));
+    let (_f, d) = books_member("device", books_terms("propose", None));
+    assert!(book_effects(&d).values().all(|e| e == "propose"));
+    assert_eq!(book_effects(&d).len(), 10);
+}
+
+#[test]
+fn a_tool_call_reads_writes_and_proposes() {
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    let read = answered(call_tool(
+        &mut a,
+        &mut f.host,
+        "reading.books__books",
+        json!({}),
+        None,
+    ));
+    assert!(matches!(read, CallResult::Read { .. }), "{read:?}");
+    let book = json!({"id": "b1", "title": "Dune", "creator": "Frank Herbert"});
+    let CallResult::Written { operation, .. } =
+        answered(call_tool(&mut a, &mut f.host, ADD_BOOK, book, None))
+    else {
+        panic!("a write under write access")
+    };
+    let view = match a.view("reading.books").unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+    assert!(view
+        .admitted
+        .iter()
+        .any(|o| o.id == operation && o.origin == "ai"));
+    // A propose-only kind becomes a pending proposal, even under a write grant.
+    let edit = json!({"id": "n1", "text": "A better line"});
+    let CallResult::Proposed { proposal, .. } = answered(call_tool(
+        &mut a,
+        &mut f.host,
+        "reading.books__editNote",
+        edit,
+        None,
+    )) else {
+        panic!("editNote is propose-only for agents")
+    };
+    let props = a.proposals("reading.books");
+    assert!(props
+        .iter()
+        .any(|p| p.id == proposal && p.state == "pending"));
+    // Under propose access every write is a proposal.
+    let (mut f, mut p) = books_member("agent", books_terms("propose", None));
+    let book = json!({"id": "b2", "title": "Emma", "creator": "Jane Austen"});
+    let r = answered(call_tool(&mut p, &mut f.host, ADD_BOOK, book, None));
+    assert!(matches!(r, CallResult::Proposed { .. }), "{r:?}");
+    assert_eq!(p.proposals("reading.books").len(), 1);
+}
+
+#[test]
+fn a_tool_call_is_refused_before_signing_with_the_merge_reason() {
+    let (mut f, mut a) = books_member("agent", books_terms("write", Some(&["addBook"])));
+    let mut reason = |tool: &str, input: Value| {
+        let seed = f.host.fresh();
+        match a.begin_tool_call(tool, input, None, seed).unwrap() {
+            colophon_core::model::Outcome::Failure { reason, .. } => reason,
+            other => panic!("{tool}: {other:?}"),
+        }
+    };
+    assert_eq!(reason(ADD_BOOK, json!({"id": "b1"})), "invalidPayload");
+    assert_eq!(reason(ADD_BOOK, json!("not an object")), "invalidPayload");
+    assert_eq!(
+        reason("reading.books__setPlan", json!({"id": "b1", "status": "reading"})),
+        "outOfScope",
+        "a kind the grant excludes"
+    );
+    assert_eq!(reason("reading.books__nothing", json!({})), "unavailable");
+    assert_eq!(reason("notatool", json!({})), "unavailable");
+    assert_eq!(
+        reason("notes__notebooks", json!({})),
+        "notGranted",
+        "a namespace outside the grant"
+    );
+    let (mut f, mut w) = books_member("agent", books_terms("write", None));
+    assert_eq!(
+        refused(call_tool(
+            &mut w,
+            &mut f.host,
+            "reading.books__deleteBook",
+            json!({"id": "b1"}),
+            None
+        )),
+        "outOfScope",
+        "a kind withheld from agents under a full write grant"
+    );
+    let (mut f, mut r) = books_member("agent", books_terms("read", None));
+    let book = json!({"id": "b1", "title": "Dune", "creator": "Frank Herbert"});
+    assert_eq!(
+        refused(call_tool(&mut r, &mut f.host, ADD_BOOK, book, None)),
+        "notGranted"
+    );
+}
+
+#[test]
+fn a_repeated_request_returns_its_first_outcome() {
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    let book = json!({"id": "b1", "title": "Dune", "creator": "Frank Herbert"});
+    let first = answered(call_tool(
+        &mut a,
+        &mut f.host,
+        ADD_BOOK,
+        book.clone(),
+        Some("req-1"),
+    ));
+    let records = a.records().len();
+    // The same request again: the first outcome, and nothing signed.
+    let seed = f.host.fresh();
+    match a
+        .begin_tool_call(ADD_BOOK, book.clone(), Some("req-1"), seed)
+        .unwrap()
+    {
+        colophon_core::model::Outcome::Success {
+            value: ToolCall::Done(r),
+            ..
+        } => assert_eq!(r, first),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(a.records().len(), records);
+    // The same request ID with other input, or for another tool, is a conflict.
+    let other = json!({"id": "b2", "title": "Emma", "creator": "Jane Austen"});
+    assert_eq!(
+        refused(call_tool(&mut a, &mut f.host, ADD_BOOK, other, Some("req-1"))),
+        "conflict"
+    );
+    assert_eq!(
+        refused(call_tool(
+            &mut a,
+            &mut f.host,
+            "reading.books__editBook",
+            book.clone(),
+            Some("req-1")
+        )),
+        "conflict"
+    );
+    // A new request ID writes again.
+    let again = answered(call_tool(
+        &mut a,
+        &mut f.host,
+        ADD_BOOK,
+        json!({"id": "b3", "title": "Ulysses", "creator": "James Joyce"}),
+        Some("req-2"),
+    ));
+    assert_ne!(again, first);
+    // The receipts survive a reopen when the host keeps them with its replica.
+    let receipts = a.tool_receipts();
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(receipts[0].result, first);
+    let mut b = Account::open(
+        a.objects().clone(),
+        a.records().to_vec(),
+        None,
+        a.identity().clone(),
+        a.now_ms(),
+    )
+    .unwrap();
+    let steps = b.begin_unlock_epochs();
+    let results = f.host.answer_epochs(a.identity().id(), steps);
+    b.finish_unlock_epochs(results).unwrap();
+    b.restore_tool_receipts(receipts);
+    let seed = f.host.fresh();
+    match b.begin_tool_call(ADD_BOOK, book, Some("req-1"), seed).unwrap() {
+        colophon_core::model::Outcome::Success {
+            value: ToolCall::Done(r),
+            ..
+        } => assert_eq!(r, first),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        refused(call_tool(
+            &mut b,
+            &mut f.host,
+            ADD_BOOK,
+            json!({"id": "b4", "title": "Mrs Dalloway", "creator": "Virginia Woolf"}),
+            Some("bad id")
+        )),
+        "invalidPayload",
+        "a request ID is printable ASCII without spaces"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
 // Order independence and resume.
 
 /// Everything a long journey produced, as the bytes a store would hold.
