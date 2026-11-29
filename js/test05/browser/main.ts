@@ -7,6 +7,7 @@ import {
 } from '../../src/session/index.js';
 import { privateClaimStore } from '../../src/hosts/index.js';
 import { journey, journeys } from '../journey.ts';
+import { nowPlayingCases } from './now-playing.ts';
 import { admitted, approveByScan, assert, Device, equal, note, RelayHome, sleep, type RelayHost } from '../support.ts';
 
 const lines: string[] = [];
@@ -97,6 +98,8 @@ async function main(): Promise<void> {
     equal(held?.fence.generation, 2, 'the newest fence is held');
     for (const c of clients) await c.close();
   });
+
+  await nowPlayingCases(run);
 
   await run('device keys are non-extractable CryptoKeys that survive a reopen; the sealed-state key is derived, never stored', async () => {
     const store = new WebCryptoKeyStore(`colophon-keys-${crypto.randomUUID()}`);

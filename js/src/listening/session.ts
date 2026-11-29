@@ -93,6 +93,11 @@ const codeOf = (error: unknown): string | undefined => {
   const c = (error as { code?: unknown } | null)?.code;
   return typeof c === 'string' ? c : undefined;
 };
+/** The core's refusal of a member without a `records` entry for the namespace (`denied:notGranted`). */
+const notGranted = (error: unknown): boolean => {
+  const e = error as { code?: unknown; kind?: unknown; reason?: unknown } | null;
+  return codeOf(error) === 'denied:notGranted' || (e?.kind === 'Denied' && e.reason === 'notGranted');
+};
 const FAR_PAST = -Number.MAX_SAFE_INTEGER;
 
 export class NowPlayingSession {
@@ -262,7 +267,7 @@ export class NowPlayingSession {
       this.arm();
     } catch (error) {
       // A member with no `records` entry for the namespace cannot join the cell at all.
-      this.failure = codeOf(error) === 'denied:notGranted' ? { kind: 'notEntitled' } : { kind: 'couldNotJoin', detail: describe(error) };
+      this.failure = notGranted(error) ? { kind: 'notEntitled' } : { kind: 'couldNotJoin', detail: describe(error) };
     } finally {
       this.joining = false;
     }
