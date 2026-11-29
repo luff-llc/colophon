@@ -1185,6 +1185,84 @@ fn a_provider_that_keeps_failing_does_not_pause_the_holder_again() {
     assert_eq!(r.pauses().len(), 2);
 }
 
+
+#[test]
+fn only_this_devices_message_for_the_stopped_anchor_confirms_it() {
+    let mut r = Rig::new();
+    r.holding(5_000, 1_000);
+    let (_, old, old_payload) = r.last_publish();
+    r.hold_publish = true;
+    ask(&mut r);
+    let (_, message, payload) = r.last_publish();
+    // Another member's message with the same id, and this device's earlier message, do not.
+    let e = r.m.cell_event(
+        Event::Message { claim: taken(1), seq: 2, origin: OTHER.into(), id: message, payload: payload.clone() },
+        r.now,
+    );
+    r.keep(e);
+    r.ordered(old, old_payload);
+    assert!(r.named("pass").is_empty());
+    r.ordered(message, payload);
+    assert_eq!(r.named("pass").len(), 1);
+}
+
+#[test]
+fn an_earlier_publishs_refusal_during_the_gate_is_not_the_stopped_anchors() {
+    let mut r = Rig::new();
+    r.holding(5_000, 1_000);
+    r.hold_publish = true;
+    // An update's publish whose outcome is still unknown when the ask comes.
+    r.update(playback(5_500, 1_000, true));
+    ask(&mut r);
+    let (_, message, payload) = r.last_publish();
+    r.event(Event::Rejected { command: "publish".into(), reason: "too-large".into() });
+    assert!(pass_failed(&r).is_empty(), "the refusal was the earlier publish's");
+    r.ordered(message, payload);
+    assert_eq!(r.named("pass").len(), 1);
+}
+
+#[test]
+fn a_failed_handover_latches_only_its_asker() {
+    const HOSTILE: &str = "dddd";
+    let mut r = Rig::new();
+    r.holding(5_000, 1_000);
+    r.hold_publish = true;
+    let refuse = |r: &mut Rig| r.event(Event::Rejected { command: "publish".into(), reason: "seq-exhausted".into() });
+    // The hostile asker's handover fails; it is then declined without a pause.
+    r.event(Event::AskReceived { from: HOSTILE.into() });
+    refuse(&mut r);
+    assert_eq!(r.pauses().len(), 1);
+    r.event(Event::AskReceived { from: HOSTILE.into() });
+    assert_eq!(r.pauses().len(), 1);
+    assert_eq!(r.named("decline").len(), 2);
+    // A legitimate asker in between is served: one pause, and the pass.
+    ask(&mut r);
+    assert_eq!(r.pauses().len(), 2);
+    let (_, message, payload) = r.last_publish();
+    r.ordered(message, payload);
+    assert!(matches!(r.named("pass")[..], [CellCommand::Pass { to, .. }] if to == OTHER));
+}
+
+#[test]
+fn updates_do_not_lift_a_failed_publishs_latch() {
+    let mut r = Rig::new();
+    r.holding(5_000, 1_000);
+    r.hold_publish = true;
+    ask(&mut r);
+    r.event(Event::Rejected { command: "publish".into(), reason: "seq-exhausted".into() });
+    assert_eq!(r.pauses().len(), 1);
+    // The player reports every second; the asker keeps asking: no pause until the cooldown.
+    for k in 1..=4u64 {
+        r.advance(300);
+        r.update(playback(5_000 + k * 300, 1_000, true));
+        ask(&mut r);
+    }
+    assert_eq!(r.pauses().len(), 1);
+    r.advance(300);
+    ask(&mut r);
+    assert_eq!(r.pauses().len(), 2, "the cooldown (1,500 ms) lifts it");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Properties over random inputs.
 

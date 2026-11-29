@@ -104,8 +104,11 @@ The orders that §S12 requires are already in the effect list, so carrying the e
   `id` the publish's message id). Neither a successful `command_result` nor anything else opens the gate, so the
   relative order of the result and the step's events does not matter. The gate closes without a pass, with
   `Cell(decline)` and `PassFailed(reason)`, on whichever comes first: a failed `command_result` for that publish, a
-  `rejected` event for `publish` (no other publish is issued while the gate is open, so it is that one), or no evidence
-  within `askTimeoutMs` (`publishUnconfirmed`). The machine enforces this: a pass always carries a canonical stopped
+  `rejected` event for `publish` that is that publish's, or no evidence within `askTimeoutMs`
+  (`publishUnconfirmed`). A `rejected` event names no command, so the machine attributes it by order: the core handles
+  commands in order, so a refused publish is the oldest of this device's publishes with no outcome yet (confirmed by its
+  `message`, failed by its result, or older than `askTimeoutMs`). The refusal of an earlier update's publish therefore
+  never fails the gate. Only a `message` with this member as `origin` and the stopped anchor's own id confirms it. The machine enforces this: a pass always carries a canonical stopped
   anchor the core has ordered. If no stopped anchor can be formed (nothing reported
   and the reading is empty, failed or absent), there is no pass either: `Cell(decline)` and `PassFailed
   (noStoppedAnchor)`. At every step of the handover (the reading, the publish result) the machine checks the latest
@@ -113,9 +116,12 @@ The orders that §S12 requires are already in the effect list, so carrying the e
   for it. In every case the one `PausePlayer` already given is the only one.
 - **Other askers during a handover** (while the player is read, or the gate is open) are declined at once while this
   endpoint still holds; the same asker again changes nothing.
-- **After a failed handover of this device's own** (`noStoppedAnchor`, a failed, refused or unconfirmed stopped
-  publish) further asks are declined at once, with no `PausePlayer` and no reading, until the next `update`, a
-  `set_position_provider`, or `holderTimeoutMs` on the machine's clock. A pass the core refuses does not latch.
+- **After a failed handover of this device's own** the asker it failed for is latched: its further asks are
+  declined at once, with no `PausePlayer` and no reading. A missing stopped anchor (`noStoppedAnchor`) latches until
+  the next `update`, a `set_position_provider`, or `holderTimeoutMs` on the machine's clock; a failed, refused or
+  unconfirmed stopped publish latches until `holderTimeoutMs` only, so routine updates do not reopen it. Other askers
+  are served as usual, so the worst case is one pause per distinct asker per `holderTimeoutMs`. The table is bounded
+  by `MAX_TRACKED_MEMBERS`. A pass the core refuses does not latch.
 - **No resume.** After any `PassFailed` the machine does not tell the player to resume: this device holds the role,
   paused, with its stopped anchor as `localAnchor`. The application resumes by calling `request_playback`
   (answered `play` from that anchor) or by playing and calling `update`.

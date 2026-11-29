@@ -64,6 +64,19 @@ struct StoppedGate {
     deadline: u64,
 }
 
+/// Why a handover to one asker failed, which decides what lifts its latch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LatchClass {
+    /// No stopped anchor could be formed (no reading, nothing reported): a player update, a
+    /// provider change or the cooldown lifts it.
+    Provider,
+    /// The stopped anchor's publish failed, was refused or was not confirmed: only the cooldown
+    /// lifts it.
+    Publish,
+}
+/// At most this many of this device's publishes are remembered while their outcome is unknown.
+const MAX_OUTSTANDING: usize = 64;
+
 /// What a reading came to.
 enum Got {
     Player(Playback),
@@ -152,10 +165,13 @@ pub struct NowPlaying {
     /// The stopped anchor's publish of the pass in flight, awaiting the evidence that it was
     /// ordered.
     pass_publish: Option<StoppedGate>,
-    /// A handover of this device's own failed (no stopped anchor, its publish failed or was not
-    /// ordered): until then, or until an `update` or a provider change, asks are declined at once,
-    /// without a pause.
-    latched_until: Option<u64>,
+    /// Askers whose handover failed here, until when, and why: their asks are declined at once,
+    /// without a pause, until the latch lifts. Other askers are served.
+    latches: BTreeMap<MemberId, (u64, LatchClass)>,
+    /// This device's publishes whose outcome is not known yet, in issue order: their command
+    /// ID, message id and when they are forgotten. The core handles commands in order, so a
+    /// refused publish is the oldest of them.
+    outstanding: VecDeque<(u64, Id, u64)>,
     read: Option<PendingRead>,
     /// Requests waiting for the holder.
     waiting: Vec<u64>,
@@ -247,7 +263,8 @@ impl NowPlaying {
             holds: false,
             passing: None,
             pass_publish: None,
-            latched_until: None,
+            latches: BTreeMap::new(),
+            outstanding: VecDeque::new(),
             read: None,
             waiting: Vec::new(),
             pass_waiters: Vec::new(),
@@ -443,6 +460,9 @@ impl NowPlaying {
     /// reason). Report every command; only some results change anything.
     pub fn command_result(&mut self, id: u64, failure: Option<&str>, now: u64) -> Vec<Effect> {
         self.enter(now);
+        if failure.is_some() {
+            self.outstanding.retain(|(c, _, _)| *c != id);
+        }
         if let Some(i) = self.tracked.iter().position(|(c, _)| *c == id) {
             let kind = self.tracked.remove(i).map(|(_, k)| k);
             match (kind, failure) {
@@ -506,7 +526,8 @@ impl NowPlaying {
         self.enter(now);
         let was_playing = self.local.as_ref().map(Anchor::playing);
         self.local = Some(anchor.clone());
-        self.latched_until = None;
+        // A new report lifts the latches of a missing stopped anchor, not of a failed publish.
+        self.latches.retain(|_, (_, class)| *class != LatchClass::Provider);
         // While the player is being read after a pause, the newest report is the fallback.
         if let Some(r) = self.read.as_mut() {
             r.last_update = Some(anchor.clone());
@@ -600,7 +621,7 @@ impl NowPlaying {
     /// Whether the adapter can read the player.
     pub fn set_position_provider(&mut self, present: bool) {
         self.provider = present;
-        self.latched_until = None;
+        self.latches.retain(|_, (_, class)| *class != LatchClass::Provider);
     }
     /// Run what is due: the player's deadline, the request deadline, presence, a playing
     /// holder's republish and the clock-offset measurement. Call it at
@@ -1033,12 +1054,18 @@ impl NowPlaying {
                 if !self.holds {
                     return;
                 }
-                // A failed handover of this device's own: decline at once, without a pause.
-                if self.latched_until.is_some_and(|t| now < t) {
-                    self.send(CellCommand::Decline { to: from });
-                    return;
+                // A failed handover to this asker: decline it at once, without a pause, until
+                // its latch lifts. Any other asker is served.
+                match self.latches.get(&from) {
+                    Some((until, _)) if now < *until => {
+                        self.send(CellCommand::Decline { to: from });
+                        return;
+                    }
+                    Some(_) => {
+                        self.latches.remove(&from);
+                    }
+                    None => {}
                 }
-                self.latched_until = None;
                 // Every policy answers at once: nothing in 0.6 holds an ask open (§S12).
                 match self.handoff {
                     HandoffPolicy::Never => self.send(CellCommand::Decline { to: from }),
@@ -1053,11 +1080,11 @@ impl NowPlaying {
             Event::Message { claim, payload, origin, id, .. } => {
                 self.holder_lapsed = false;
                 // The core ordered the pass's stopped anchor: now, and only now, the pass.
-                if claim.holder == self.me
-                    && origin == self.me
-                    && self.pass_publish.as_ref().is_some_and(|g| g.message == id)
-                {
-                    self.gate_opened();
+                if claim.holder == self.me && origin == self.me {
+                    self.outstanding.retain(|(_, m, _)| *m != id);
+                    if self.pass_publish.as_ref().is_some_and(|g| g.message == id) {
+                        self.gate_opened();
+                    }
                 }
                 if claim.holder != self.me {
                     self.supplied = None;
@@ -1121,10 +1148,16 @@ impl NowPlaying {
                 self.out.push(Effect::OtherState { anchor, from });
             }
             Event::Rejected { command, reason } => {
-                // While the stopped anchor's publish waits, no other publish is issued (a holder
-                // passing publishes nothing else), so a refused publish is that one.
-                if command == "publish" && self.pass_publish.is_some() {
-                    self.gate_failed(&reason);
+                // The event names no command: the core handles commands in order, so a refused
+                // publish is the oldest of this device's publishes with no outcome yet. Only when
+                // that is the stopped anchor's does the gate fail.
+                if command == "publish" {
+                    self.outstanding.retain(|(_, _, until)| now < *until);
+                    let refused = self.outstanding.pop_front().map(|(c, _, _)| c);
+                    let gate = self.pass_publish.as_ref().map(|g| g.command);
+                    if gate.is_some() && (refused == gate || refused.is_none()) {
+                        self.gate_failed(&reason);
+                    }
                 }
                 if command == "pass" {
                     if let Some(to) = self.passing.clone() {
@@ -1157,7 +1190,7 @@ impl NowPlaying {
         if !self.provider && last_update.is_none() {
             // No stopped anchor can be formed: a pass always carries one, so there is no pass.
             // The ask is declined at once and this device keeps the role (it never paused).
-            self.decline_unpassable(to, NO_STOPPED_ANCHOR);
+            self.decline_unpassable(to, NO_STOPPED_ANCHOR, LatchClass::Provider);
             return;
         }
         self.passing = Some(to.to_owned());
@@ -1235,7 +1268,7 @@ impl NowPlaying {
                     // No stopped anchor: never an empty pass. Decline and keep the role, paused.
                     self.clear_pass();
                     self.holds = true;
-                    self.decline_unpassable(&to, NO_STOPPED_ANCHOR);
+                    self.decline_unpassable(&to, NO_STOPPED_ANCHOR, LatchClass::Provider);
                     return;
                 };
                 // The stopped anchor is published alone; the pass follows only once the core
@@ -1297,13 +1330,16 @@ impl NowPlaying {
         self.clear_pass();
         if self.cell_open && self.failure.is_none() && self.view.is_holder {
             self.holds = true;
-            self.decline_unpassable(&to, reason);
+            self.decline_unpassable(&to, reason, LatchClass::Publish);
         }
     }
-    /// An ask that cannot be passed: decline it (§S5) and report why.
-    fn decline_unpassable(&mut self, to: &str, reason: &str) {
+    /// An ask that cannot be passed: decline it (§S5), latch that asker, and report why.
+    fn decline_unpassable(&mut self, to: &str, reason: &str, class: LatchClass) {
         self.send(CellCommand::Decline { to: to.to_owned() });
-        self.latched_until = Some(self.now.saturating_add(self.t.latch_ms));
+        let until = self.now.saturating_add(self.t.latch_ms);
+        let now = self.now;
+        self.latches.retain(|_, (t, _)| now < *t);
+        bounded_insert(&mut self.latches, to.to_owned(), (until, class), None);
         let to = self.member(to);
         self.out.push(Effect::PassFailed {
             to,
@@ -1394,6 +1430,11 @@ impl NowPlaying {
         };
         let track = stopped.then_some(Tracked::StoppedPublish);
         let issued = self.push_cell(command, track)?;
+        self.outstanding
+            .push_back((issued, id, self.now.saturating_add(self.t.gate_ms)));
+        while self.outstanding.len() > MAX_OUTSTANDING {
+            self.outstanding.pop_front();
+        }
         self.last_published = Some(self.now);
         let me = self.me.clone();
         self.set_last(anchor, Some(me));

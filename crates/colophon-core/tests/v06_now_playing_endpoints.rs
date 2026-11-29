@@ -31,6 +31,10 @@ struct Flight {
 
 struct World {
     d: Vec<Device>,
+    /// Device 0's cell host holds publishes this long (a slow durable write), and every command
+    /// after them, in order.
+    delay_publish_ms: u64,
+    delayed: VecDeque<(u64, u64, CellCommand)>,
     flights: Vec<Flight>,
     now: u64,
     silent: Vec<bool>,
@@ -84,7 +88,7 @@ impl Device {
 impl World {
     fn new(d: Vec<Device>) -> Self {
         let n = d.len();
-        Self { d, flights: Vec::new(), now: 1_000, silent: vec![false; n] }
+        Self { d, flights: Vec::new(), now: 1_000, silent: vec![false; n], delay_publish_ms: 0, delayed: VecDeque::new() }
     }
     fn post(&mut self, from: usize, step: Step) -> Vec<colophon_core::v06::session::Event> {
         let mut events = Vec::new();
@@ -124,6 +128,11 @@ impl World {
         while let Some(e) = fx.pop_front() {
             match e {
                 Effect::Cell { id, command } => {
+                    let slow = matches!(command, CellCommand::Publish { .. }) && self.delay_publish_ms > 0;
+                    if i == 0 && (slow || !self.delayed.is_empty()) {
+                        self.delayed.push_back((now + self.delay_publish_ms, id, command));
+                        continue;
+                    }
                     let step = self.d[i].ep.command(command.to_core(), clock(now), &epochs());
                     let events = self.post(i, step);
                     let view = view_of(&self.d[i].ep);
@@ -196,6 +205,21 @@ impl World {
         while self.now < until {
             self.now += 10;
             let now = self.now;
+            while self.delayed.front().is_some_and(|(at, _, _)| *at <= now) {
+                if let Some((_, id, command)) = self.delayed.pop_front() {
+                    let step = self.d[0].ep.command(command.to_core(), clock(now), &epochs());
+                    let events = self.post(0, step);
+                    let view = view_of(&self.d[0].ep);
+                    let mut fx: VecDeque<Effect> = self.d[0].np.cell_view(view, now).into();
+                    for ev in events {
+                        fx.extend(self.d[0].np.cell_event(ev, now));
+                    }
+                    fx.extend(self.d[0].np.command_result(id, None, now));
+                    let held = std::mem::replace(&mut self.delay_publish_ms, 0);
+                    self.carry(0, fx);
+                    self.delay_publish_ms = held;
+                }
+            }
             let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.flights).into_iter().partition(|f| f.at <= now);
             self.flights = rest;
             for f in due {
@@ -375,4 +399,20 @@ fn an_asker_is_declined_when_the_holder_has_nothing_to_pass() {
     }
     assert!(world.d[0].np.state().is_holder);
     assert_eq!(world.holder(1).as_deref(), Some(w.a.id.as_str()));
+}
+
+#[test]
+fn a_gate_longer_than_the_askers_timeout_ends_in_one_holder() {
+    let (mut w, _a, b) = a_plays();
+    // a's stopped anchor takes 2 s to be written, longer than askTimeoutMs (1.5 s).
+    w.delay_publish_ms = 2_000;
+    let id = w.request(1);
+    w.run_until(w.now + 20_000);
+    w.delay_publish_ms = 0;
+    w.run_until(w.now + 5_000);
+    assert!(matches!(w.outcome(1, id), Some(Outcome::Play { .. })), "{:?}", w.d[1].outcomes);
+    assert_eq!(w.holder(0).as_deref(), Some(b.as_str()));
+    assert_eq!(w.holder(1).as_deref(), Some(b.as_str()));
+    assert!(w.d[1].np.state().is_holder && !w.d[0].np.state().is_holder);
+    assert_eq!(w.d[0].pauses.len(), 1, "{:?}", w.d[0].pauses);
 }
