@@ -1,7 +1,7 @@
 {
   "name": "@colophon/core",
   "version": "0.6.0-dev",
-  "description": "Colophon for JavaScript: the Rust core in WebAssembly with host-owned WebCrypto keys, and the 0.5 session",
+  "description": "Colophon for JavaScript: the Rust core in WebAssembly with host-owned WebCrypto keys, the 0.5 session, the 0.6 hosts and the now-playing cell",
   "type": "module",
   "license": "Apache-2.0",
   "exports": {
@@ -20,6 +20,10 @@
     "./hosts": {
       "types": "./dist/hosts/index.d.ts",
       "import": "./dist/hosts/index.js"
+    },
+    "./listening": {
+      "types": "./dist/listening/index.d.ts",
+      "import": "./dist/listening/index.js"
     }
   },
   "files": [
