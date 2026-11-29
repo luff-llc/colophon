@@ -592,6 +592,6 @@ pub(super) fn specs() -> Vec<Spec> {
         let mut properties=Map::new();for k in required.split_whitespace().chain(optional.split_whitespace()){
             let schema=match k {"limit"=>json!({"type":"integer","minimum":1,"maximum":if name=="notes"{200}else{100}}),"offset"=>json!({"type":"integer","minimum":0}),"archived"=>json!({"type":"boolean","default":false}),"entry" if name!="proposals"=>json!({"type":["string","null"]}),"status"=>json!({"type":"string","enum":["pending","kept","dismissed"]}),"category"=>json!({"type":"string","enum":["run","proposal","cellConflict","entryConflict","lateEdit"]}),_=>json!({"type":"string"})};properties.insert(k.into(),schema);
         }
-        Spec{name:name.into(),description:description.into(),input_schema:json!({"type":"object","required":required.split_whitespace().collect::<Vec<_>>(),"properties":properties,"additionalProperties":false})}
+        Spec{name:name.into(),description:description.into(),input_schema:json!({"type":"object","required":required.split_whitespace().collect::<Vec<_>>(),"properties":properties,"additionalProperties":false}),effect:None}
     }).collect()
 }
