@@ -5,7 +5,7 @@
 // unloading pagehide.
 import { accountOf, privateClaimStore, type CellCarrier, type StreamCell } from '../../src/hosts/index.js';
 import { ColophonSession, glue, IndexedDBMedium, IndexedDBPrivateStore, init, WebCryptoDeviceSecrets, WebCryptoKeyProvider, WebCryptoKeyStore } from '../../src/session/index.js';
-import { attachNowPlayingLifecycle, NowPlayingSession, NowPlayingTabLease, type NowPlayingEvent } from '../../src/listening/index.js';
+import { attachNowPlayingLifecycle, NowPlayingSession, type NowPlayingEvent } from '../../src/listening/index.js';
 import { approveByScan, assert, Device, equal, sleep } from '../support.ts';
 
 /** Every frame one cell sends reaches every other attached cell, in order, a moment later. */
@@ -81,89 +81,7 @@ export async function nowPlayingSecondTab(tag: string): Promise<void> {
   }
 }
 
-/** The `role` of the page when it is opened as the player-lease case's other tab. */
-export const NOW_PLAYING_LEASE_TAB = 'now-playing-lease';
-/**
- * The other tab of the lease case: it takes the player lease, reports when it holds it and when it loses it, and takes
- * it again when asked. Reports go over their own channel (and to the harness's log).
- */
-export async function nowPlayingLeaseTab(tag: string): Promise<void> {
-  const reports = new BroadcastChannel(`colophon-np-lease-report-${tag}`);
-  const say = (message: Record<string, unknown>): void => {
-    const m = { ...message, visibility: document.visibilityState };
-    reports.postMessage(m);
-    void fetch('/control/log', { method: 'POST', body: JSON.stringify({ line: JSON.stringify(m) }) }).catch(() => {});
-  };
-  const lease = new NowPlayingTabLease({ name: `colophon-np-lease-${tag}` });
-  // Losing the lease is where a player pauses; this tab only says so.
-  lease.onLost(() => say({ lost: true }));
-  reports.onmessage = event => {
-    const m = event.data as { acquire?: boolean; ping?: number; busy?: number };
-    if (m.acquire) void lease.acquire().then(() => say({ holds: true }));
-    if (m.ping !== undefined) say({ pong: m.ping });
-    // Unresponsive: this tab's thread is held, so it runs nothing else meanwhile (as a frozen tab).
-    if (m.busy !== undefined) { const end = performance.now() + m.busy; while (performance.now() < end) { /* held */ } say({ unblocked: true }); }
-  };
-  await lease.acquire();
-  say({ holds: true, locks: typeof navigator.locks?.request === 'function' });
-}
-
 export async function nowPlayingCases(run: (name: string, body: () => Promise<void>) => Promise<void>, control: Control): Promise<void> {
-  await run('the player lease between two real tabs: a hidden holder pauses before the newcomer holds; an unresponsive one is taken over and pauses when it runs again', async () => {
-    const tag = crypto.randomUUID().slice(0, 8);
-    const reports = new BroadcastChannel(`colophon-np-lease-report-${tag}`);
-    const heard: Record<string, unknown>[] = [];
-    reports.onmessage = event => { heard.push(event.data as Record<string, unknown>); };
-    const lease = new NowPlayingTabLease({ name: `colophon-np-lease-${tag}`, ackMs: 500 });
-    let tab: string | undefined;
-    try {
-      tab = (await control<{ id: string }>('tab', { path: `/?role=${NOW_PLAYING_LEASE_TAB}.${tag}` })).id;
-      await until('the other tab holds the lease', () => heard.some(m => m.holds === true), 30_000);
-      assert(heard.find(m => m.holds === true)?.locks === true, 'the browser has Web Locks');
-      // Throttled: this page comes to the front, so the holder is a hidden tab; it is asked, pauses, and lets go first.
-      await control('front');
-      const lostBefore = heard.filter(m => m.lost === true).length;
-      await lease.acquire();
-      const lostAt = heard.filter(m => m.lost === true).length;
-      equal(lostAt, lostBefore + 1, 'the hidden holder paused before this tab held the lease');
-      const holderVisibility = String(heard.filter(m => m.lost === true).at(-1)?.visibility);
-      // The other tab takes the lease back (this one is told and pauses), then it is frozen.
-      let lostHere = 0;
-      lease.onLost(() => { lostHere++; });
-      reports.postMessage({ acquire: true });
-      await until('the other tab holds again', () => heard.filter(m => m.holds === true).length === 2 && lostHere === 1, 15_000);
-      // A frozen tab, if the browser freezes it: DevTools' lifecycle override. Recorded, not relied on: a tab that holds a
-      // Web Lock may not be frozen.
-      await control('tab-lifecycle', { id: tab, state: 'frozen' });
-      await sleep(500);
-      reports.postMessage({ ping: 1 });
-      await sleep(500);
-      const froze = !heard.some(m => m.pong === 1);
-      await control('tab-lifecycle', { id: tab, state: 'active' });
-      await until('the tab answers again', () => heard.some(m => m.pong === 1), 15_000);
-      // Unresponsive (its thread held for 2 s): it cannot answer the lease, which is taken after ackMs.
-      reports.postMessage({ busy: 2_000 });
-      await sleep(100);
-      const blockedAt = heard.length;
-      const started = performance.now();
-      await lease.acquire();
-      const waited = performance.now() - started;
-      assert(waited >= 450, () => `an unresponsive holder cannot answer: this tab waited out ackMs (${Math.round(waited)} ms)`);
-      equal(heard.length, blockedAt, 'nothing came from the unresponsive tab before this tab held the lease');
-      await until('the tab, running again, knows it lost the lease', () => heard.slice(blockedAt).some(m => m.lost === true), 15_000);
-      const after = heard.slice(blockedAt).map(m => m.lost === true ? 'lost' : m.unblocked === true ? 'unblocked' : '?');
-      equal(after.indexOf('lost') >= 0, true, `the old holder paused when it ran again (${after.join(', ')})`);
-      assert(lease.held, 'this tab still holds the lease');
-      console.log(`now-playing lease: hidden holder paused before the hand-over; unresponsive holder taken over after ${Math.round(waited)} ms and paused when it ran again (${after.join(', ')}); DevTools freeze ${froze ? 'stopped' : 'did not stop'} a tab holding the lock; the first holder was ${holderVisibility} when it paused`);
-    } finally {
-      lease.close();
-      reports.close();
-      if (tab !== undefined) await control('tab-close', { id: tab }).catch(() => undefined);
-      // The cases after this one need the page in front (WebAuthn asks for focus).
-      await control('front').catch(() => undefined);
-    }
-  });
-
   await run('now-playing in two real tabs: the tab opened second owns the IndexedDB claim store, and the first is told to pause once', async () => {
     const tag = crypto.randomUUID().slice(0, 8);
     const device = await browserDevice(tag);

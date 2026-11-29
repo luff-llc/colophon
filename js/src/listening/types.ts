@@ -168,7 +168,12 @@ export type NowPlayingEvent =
    */
   | { type: 'otherState'; anchor?: NowPlayingAnchor; from: NowPlayingMember }
   /** Handoff became available or unavailable. */
-  | { type: 'availabilityChanged'; availability: NowPlayingAvailability };
+  | { type: 'availabilityChanged'; availability: NowPlayingAvailability }
+  /**
+   * More inputs were waiting than the adapter keeps (`MAX_QUEUED_INPUTS`) behind an effect that did not finish: the
+   * session closes, as `close()` does (a holder is told to pause; waiting requests answer `playLocally`, `closed`).
+   */
+  | { type: 'overloaded'; queued: number };
 
 /** How `leave()` ended. */
 export type NowPlayingLeaveResult =

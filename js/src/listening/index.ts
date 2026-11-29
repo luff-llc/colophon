@@ -9,13 +9,10 @@ export {
   type NowPlayingAnchor, type NowPlayingClockOffset, type NowPlayingCodingErrorCode, type NowPlayingPresence, type NowPlayingProjection,
 } from './anchor.js';
 export {
-  NowPlayingSession, type NowPlayingCoreLike, type NowPlayingHost, type NowPlayingOpenParams, type NowPlayingOpenWithParams, type NowPlayingStream,
+  MAX_QUEUED_INPUTS, NowPlayingSession, type NowPlayingCoreLike, type NowPlayingHost, type NowPlayingOpenParams, type NowPlayingOpenWithParams, type NowPlayingStream,
 } from './session.js';
 export type {
   NowPlayingAvailability, NowPlayingEvent, NowPlayingHandoffPolicy, NowPlayingLeaveResult, NowPlayingMember, NowPlayingOptions, NowPlayingPauseReason, NowPlayingPlayback,
   NowPlayingPositionProvider, NowPlayingPositionSource, NowPlayingRequestOutcome, NowPlayingStart, NowPlayingState, NowPlayingUnavailable,
 } from './types.js';
-export {
-  attachNowPlayingLifecycle, NowPlayingTabLease, type LifecycleTarget, type NowPlayingLifecycleOptions, type NowPlayingLifecycleStream, type NowPlayingTabLeaseOptions,
-  type TabChannel, type TabLockManager,
-} from './browser.js';
+export { attachNowPlayingLifecycle, type LifecycleTarget, type NowPlayingLifecycleOptions, type NowPlayingLifecycleStream } from './browser.js';

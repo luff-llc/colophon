@@ -60,7 +60,14 @@ export interface NowPlayingHost {
    * `written`, or `timedOut` (closed at its deadline, perhaps before the final write) or `ended` (the host had ended).
    */
   closeWhenWritten?(): Promise<'written' | 'timedOut' | 'ended'>;
+  /** The longest a command may take before the host itself settles it (`SessionCellHost` gives its own bound). */
+  readonly commandTimeoutMs?: number;
 }
+
+/** The most inputs that may wait behind the effect being carried out; one more closes the session (`overloaded`). */
+export const MAX_QUEUED_INPUTS = 1_024;
+/** How long a command is awaited when the host does not say (`commandTimeoutMs`). */
+const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 
 /** `openWith`: any carrier, store and clock (tests, custom carriers). */
 export interface NowPlayingOpenWithParams {
@@ -140,6 +147,7 @@ export class NowPlayingSession {
   /** The caller of a request that got no ID, answered by the step's `RequestRefused`. */
   private refused: ((outcome: NowPlayingRequestOutcome) => void) | undefined;
   private ended = false;
+  private overflowed = false;
   private current: NowPlayingState;
   private readonly stateListeners = new Set<(state: NowPlayingState) => void>();
   private readonly eventListeners = new Set<(event: NowPlayingEvent) => void>();
@@ -371,7 +379,23 @@ export class NowPlayingSession {
   /** Queues one input. `dropped` settles what its caller awaits if the machine closes before the input runs. */
   private enqueue(run: Job['run'], dropped?: () => void): void {
     if (this.ended) { dropped?.(); return; }
+    if (this.jobs.length >= MAX_QUEUED_INPUTS) {
+      // Inputs pile up behind an effect that does not finish: fail closed, saying so, instead of growing or dropping.
+      dropped?.();
+      this.overloaded();
+      return;
+    }
     this.jobs.push(dropped ? { run, dropped } : { run });
+    void this.pump();
+  }
+  /** The input queue overflowed: the app is told (`overloaded`), and the session closes as `close()` does. */
+  private overloaded(): void {
+    if (this.ended || this.overflowed) return;
+    this.overflowed = true;
+    this.emit({ type: 'overloaded', queued: this.jobs.length });
+    if (this.interrupt) { this.close(); return; }
+    // Not waiting on an effect (a burst of calls): the close goes first, past the cap.
+    this.jobs.unshift({ run: () => this.core.close(this.now()) });
     void this.pump();
   }
   /**
@@ -466,11 +490,22 @@ export class NowPlayingSession {
       try { command = JSON.parse(effect.commandJson ?? '') as Record<string, unknown>; } catch { failure = 'malformed'; }
       if (command) {
         const running = host.command(effect.command ?? String(command.command), command);
+        const limit = host.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+        let timedOut = false;
         failure = await new Promise<string | undefined>(resolve => {
-          this.interrupt = () => resolve('closed');
-          running.then(() => resolve(undefined), (error: unknown) => resolve(codeOf(error) ?? describe(error)));
+          const stop = this.clock.setTimer(() => { timedOut = true; resolve('timeout'); }, limit);
+          this.interrupt = () => { stop(); resolve('closed'); };
+          running.then(() => { stop(); resolve(undefined); }, (error: unknown) => { stop(); resolve(codeOf(error) ?? describe(error)); });
         });
         this.interrupt = undefined;
+        if (timedOut && generation === this.generation) {
+          // A command the host never settled: the host is closed, so it cannot run it late; the machine is told the
+          // command failed, then that the cell failed.
+          this.dropHost();
+          this.next.push({ run: () => this.core.command_result(id, 'timeout', this.now()) });
+          this.next.push({ run: () => this.core.cell_failed('commandTimeout', this.now()) });
+          return;
+        }
         if (generation !== this.generation && failure === undefined) failure = 'closed';
       }
     }

@@ -79,6 +79,45 @@ describe('the now-playing adapter', () => {
     expect(names).toEqual(['cell_event', 'result:7:undefined', 'result:8:session:notAsked', 'cell_view', 'update']);
   });
 
+  test('a command the host never settles fails at the host\'s bound: the machine hears the failed command, then the failed cell', async () => {
+    const core = new FakeCore();
+    core.respond = i => i.name === 'cell_event' ? { effects: [fx.cell(3, { command: 'publish', id: 'x', payload: 'eA==' })] } : undefined;
+    const r = await rig({}, { core, join: false });
+    r.host.auto = false;
+    r.host.commandTimeoutMs = 5_000;
+    r.host.joined();
+    await settle();
+    r.host.report({ type: 'session', event: { event: 'x' }, json: '{}' });
+    await settle();
+    r.host.report({ type: 'step', view: VIEW });
+    await r.clock.advance(4_999);
+    expect(core.named('command_result').length).toBe(0);
+    await r.clock.advance(1);
+    const tail = core.inputs.slice(core.inputs.findIndex(i => i.name === 'cell_event')).map(i => [i.name, ...i.args]);
+    expect(tail.slice(0, 3)).toEqual([['cell_event', '{}'], ['command_result', 3, 'timeout'], ['cell_failed', 'commandTimeout']]);
+    // The host was closed, so the late command cannot run; its reports no longer arrive.
+    expect(r.host.closed).toBe(1);
+  });
+
+  test('inputs that pile up behind a command that does not finish: the session says overloaded and closes; then nothing more', async () => {
+    const core = new FakeCore();
+    core.respond = i => i.name === 'cell_event' ? { effects: [fx.cell(3, { command: 'publish', id: 'x', payload: 'eA==' })] }
+      : i.name === 'close' ? { effects: [fx.pause({ kind: 'ended' }), fx.close()] } : undefined;
+    const r = await rig({}, { core });
+    r.host.auto = false;
+    r.host.report({ type: 'session', event: { event: 'x' }, json: '{}' });
+    await settle();
+    for (let n = 0; n < 1_100; n++) r.session.update({ episode: 'ep-1', show: 'show-1', positionMs: n, playing: true });
+    await settle();
+    const overloaded = r.events.filter(e => e.type === 'overloaded');
+    expect(overloaded.length).toBe(1);
+    expect(overloaded[0]?.type === 'overloaded' && overloaded[0].queued).toBe(1_024);
+    expect([core.named('close').length, core.named('update').length, r.events.some(e => e.type === 'pause')]).toEqual([1, 0, true]);
+    expect(await r.session.requestPlayback()).toEqual({ kind: 'playLocally', reason: { kind: 'closed' } });
+    r.session.close();
+    expect(core.named('close').length).toBe(1);
+  });
+
   test('a request answered play after a slow publish is answered only once the publish has finished', async () => {
     const core = new FakeCore();
     core.respond = i => i.name === 'request_playback'
