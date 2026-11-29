@@ -3,6 +3,9 @@
 **Status:** Colophon 0.6, built on the Swift hosts of [hosts-06.md](hosts-06.md) §6. The cell is
 `listening.podcasts/now-playing`, defined in [sessions §S12](../spec/colophon-0.6-sessions.md#s12-cell-listeningpodcastsnow-playing).
 
+The cell's logic is written once, in the Rust core, as a sans-IO machine (`NowPlayingCore`); each kit is an
+adapter over it. The contract between them is [now-playing-core.md](now-playing-core.md).
+
 A podcast player calls this layer to say "this device is playing episode E at position P", and gets, on
 another device, "continue from exactly there" while the first device is told to pause. It lives in
 `ColophonListeningKit` as `NowPlayingSession`, a thin, main-actor layer over `CellSession`. The core still
