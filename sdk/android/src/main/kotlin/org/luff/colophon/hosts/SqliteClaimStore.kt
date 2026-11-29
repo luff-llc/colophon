@@ -40,18 +40,23 @@ class ClaimStoreException(message: String) : IOException(message)
  *   visible to other connections only then (it updates the WAL index after the sync), so no reader sees a fence that
  *   could still be withdrawn, and [SaveResult.STORED] survives a crash or power loss. Android's own default for WAL is
  *   `NORMAL`, under which a commit is visible before it is synced: that is why the mode is set and read back.
- * - **Reads take no lock.** [load] and [fence] run on a second database object, each as one `SELECT` that reads the
- *   schema, the connection's settings and the row in the same snapshot. In WAL a reader neither waits for a writer nor
- *   blocks one, so the per-beat fence check is never queued behind this or another client's write (a write waiting for
- *   its sync, or for another process's lock, would otherwise delay it towards three missed beats and fail the cell). A
- *   read sees the last commit, which in WAL is synced before it is visible.
- * - **Settings are read back.** Both objects open with WAL and `synchronous = FULL` (Android applies them to every
- *   connection it opens). The writing connection, the only one that commits, also sets the busy timeout and
- *   `trusted_schema = OFF`, and every write transaction reads all four back on that connection before it reads the row.
- *   Android pools the reading connections and gives no access to them one by one, so each read reports, in its own
- *   statement, the journal mode, `synchronous` and busy timeout of the connection that ran it, and fails unless they are
- *   WAL, FULL and a positive timeout (Android sets 2.5 s on every connection; a reader in WAL rarely waits). SQLite
- *   ignores an unknown pragma silently, so a setting counts only once it is reported.
+ * - **Reads take no lock.** [load] and [fence] run on the store's own reading connection, each as one `SELECT` that
+ *   reads the schema, the connection's settings and the row in the same snapshot. In WAL a reader neither waits for a
+ *   writer nor blocks one, so the per-beat fence check is never queued behind this or another client's write (a write
+ *   waiting for its sync, or for another process's lock, would otherwise delay it towards three missed beats and fail
+ *   the cell). A read sees the last commit, which in WAL is synced before it is visible.
+ * - **Two connections, each configured and read back.** The writer is a database object opened with WAL and
+ *   `synchronous = FULL`; Android runs its transactions on its primary connection, which is configured inside a
+ *   transaction (busy timeout, `trusted_schema = OFF`) and reads all four settings back in every write transaction. The
+ *   reader is a second database object opened read-only with no journal-mode parameter: Android then keeps exactly one
+ *   connection for it (it pools connections only for a database it runs in WAL itself) and never changes the file's
+ *   journal mode from it, so every statement of the reader runs on that one connection. The store sets its busy
+ *   timeout, `synchronous = FULL` and `trusted_schema = OFF` and reads all four back when it opens, and every read
+ *   reports in its own statement the journal mode, `synchronous` and busy timeout of the connection that ran it and
+ *   fails unless they are WAL, FULL and the configured timeout: a read that ever ran elsewhere would fail, never pass.
+ *   Reads are serialised on one lane. A read blocked longer than the busy timeout (a client holding the file in
+ *   exclusive locking mode, for example) fails, which the host counts as a missed fence check. SQLite ignores an unknown
+ *   pragma silently, so a setting counts only once it is reported.
  * - **Fails closed.** The file holds exactly the claim table and its key's index (SQLite's own `sqlite_` tables, which
  *   no statement can create, are allowed). Any other object (a trigger that could delete or rewrite the row, a view,
  *   another table or index), found at open or in any read or write, is a [ClaimStoreException]. Each read checks every
@@ -121,8 +126,8 @@ class SqliteClaimStore private constructor(
                     verifySchema(writer)
                     writer.setTransactionSuccessful()
                 } finally { writer.endTransaction() }
-                val reader = connection(file)
-                try { held(reader, name, null) } catch (e: Exception) { reader.close(); throw e }
+                val reader = readerConnection(file, busyTimeoutMs)
+                try { held(reader, name, busyTimeoutMs) } catch (e: Exception) { reader.close(); throw e }
                 SqliteClaimStore(writer, reader, name, busyTimeoutMs)
             } catch (e: Exception) {
                 writer.close()
@@ -141,6 +146,26 @@ class SqliteClaimStore private constructor(
                 .setSynchronousMode("FULL")
                 .build()
             return SQLiteDatabase.openDatabase(file, params)
+        }
+
+        /**
+         * The reading connection: read-only and without a journal-mode parameter, so Android opens exactly one connection
+         * for it and leaves the file's journal mode (WAL, set by the writer) alone. Its settings are set and read back here.
+         */
+        private fun readerConnection(file: File, busyTimeoutMs: Int): SQLiteDatabase {
+            val params = SQLiteDatabase.OpenParams.Builder()
+                .addOpenFlags(SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
+                // A synchronous mode keeps Android's legacy compatibility WAL (a pooled mode) off for this object.
+                .setSynchronousMode("FULL")
+                .build()
+            val db = SQLiteDatabase.openDatabase(file, params)
+            try {
+                text(db, "PRAGMA busy_timeout = $busyTimeoutMs")
+                text(db, "PRAGMA synchronous = FULL")
+                text(db, "PRAGMA trusted_schema = OFF")
+                verifySettings(db, busyTimeoutMs)
+            } catch (e: Exception) { db.close(); throw e }
+            return db
         }
 
         /** Sets the writing connection's own settings: Android runs a transaction's statements on its primary connection. */
@@ -184,15 +209,15 @@ class SqliteClaimStore private constructor(
 
         /**
          * The held row for `name`, validated column by column, with the schema and the settings of the connection that
-         * ran the statement: exactly `busyTimeoutMs` on the writer, any positive timeout on a reader (null).
+         * ran the statement, which must be WAL, FULL and exactly `busyTimeoutMs`.
          */
-        private fun held(db: SQLiteDatabase, name: String, busyTimeoutMs: Int?): StoredClaim? = db.rawQuery(READ, arrayOf(name)).use { c ->
+        private fun held(db: SQLiteDatabase, name: String, busyTimeoutMs: Int): StoredClaim? = db.rawQuery(READ, arrayOf(name)).use { c ->
             if (!c.moveToFirst()) throw ClaimStoreException("the claim database could not be read")
             if ((if (c.isNull(0)) "" else c.getString(0)) != EXPECTED.joinToString("\n") || c.getLong(1) != 0L) {
                 throw ClaimStoreException("the claim database holds something other than the claim table")
             }
             val journal = c.getString(2)?.lowercase(); val sync = c.getString(3); val busy = if (c.isNull(4)) -1L else c.getLong(4)
-            if (journal != "wal" || sync != "2" || (if (busyTimeoutMs == null) busy <= 0 else busy != busyTimeoutMs.toLong())) {
+            if (journal != "wal" || sync != "2" || busy != busyTimeoutMs.toLong()) {
                 throw ClaimStoreException("the claim connection reports journal_mode $journal, synchronous $sync, busy_timeout $busy")
             }
             if (c.getLong(11) == 0L) { if (c.moveToNext()) throw ClaimStoreException("the claim database could not be read"); return null }
@@ -216,7 +241,7 @@ class SqliteClaimStore private constructor(
 
     private fun read(): StoredClaim? {
         if (readsFail) throw ClaimStoreException("the claim database could not be read (injected)")
-        return held(reader, name, null)
+        return held(reader, name, busyTimeoutMs)
     }
 
     override suspend fun save(record: StoredClaim, expected: Fence?): SaveResult = withContext(writeLane) {
@@ -247,11 +272,11 @@ class SqliteClaimStore private constructor(
         }
     }
 
-    /** What each connection reports for the settings the store requires (tests). */
-    internal suspend fun connectionSettings(): Map<String, String?> = withContext(writeLane) {
-        writer.beginTransactionNonExclusive()
-        try { settings(writer) } finally { writer.endTransaction() }
-    }
+    /** What the writing and the reading connection report for the settings the store requires (tests). */
+    internal suspend fun connectionSettings(): List<Map<String, String?>> = listOf(
+        withContext(writeLane) { writer.beginTransactionNonExclusive(); try { settings(writer) } finally { writer.endTransaction() } },
+        withContext(readLane) { settings(reader) },
+    )
     /** Faults injected for tests: reads fail, or a save fails after its write and before its commit. */
     internal fun inject(readsFail: Boolean = false, failBeforeCommit: Boolean = false) { this.readsFail = readsFail; this.failBeforeCommit = failBeforeCommit }
 

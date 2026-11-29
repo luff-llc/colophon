@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The instrumented tests' own app: network access to the test relay and to test servers on loopback, and a claim
+     store in a second process for the cross-process race. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:usesCleartextTraffic="true">
+        <provider
+            android:name="org.luff.colophon.hosts.ClaimRaceProvider"
+            android:authorities="${applicationId}.claimrace"
+            android:exported="false"
+            android:process=":claims" />
+    </application>
+</manifest>
