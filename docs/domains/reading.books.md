@@ -123,6 +123,29 @@ shared history; they can be rebuilt. Preserve original dates, unknown statuses, 
 discarded duplicates and malformed records in evidence. Booklist is not an additional opcode:
 an external Booklist export requires the separate adapter and retained source identity.
 
+## Proposed additions for a standalone tracker (2026-11-29)
+
+Proposed, not implemented. A book tracker that people and their agents both write to needs three
+things the ten kinds above cannot say. Agent policy uses the terms in
+[agent access](../agent-access.md) §3.3.
+
+| Kind | Payload | Reducer | Agent policy |
+| --- | --- | --- | --- |
+| `setHolding` | `id; ownership:owned\|borrowed\|library\|service\|none; format:print\|ebook\|audiobook?; via:Text?; expect:Rev?` | Compare the holding head. `via` (≤4 KiB) names a lender, library or service. `none` is "I don't have a copy", not a wish: wanting to read is a plan. Omitted `format`/`via` preserve, explicit null clears. | Allowed |
+| `setShelving` | `id; tags:Text[]?; priority:Int?; expect:Rev?` | Compare the shelving head. Tags trimmed, de-duplicated, ≤64 of ≤256 bytes; `priority` 1–5 or null. Does not touch metadata or plan heads. | Allowed |
+| `recommend` | `id,title,creator:Text; reason:Text; isbn:Text?,catalogKey:Text?; book:ID?` | Create once. A recommendation is its own object, never a book and never a plan. `book` links one already on the shelf. Shown with its signer; an agent's is shown as written by AI. | Allowed |
+| `resolveRecommendation` | `id; outcome:taken\|dismissed; book:ID?; expect:Rev?` | First valid resolution wins. `taken` names the book it became; the app writes `addBook` in the same batch when the book is new. | Withheld |
+
+- "I bought it" is `setHolding` with `owned`; no separate acquire kind.
+- `book(id)` gains `holding?` and `shelving?` with their own heads; `books(…)` gains `ownership?`,
+  `format?` and `tag?` filters and returns `ownership?`, `format?`, `tags`, `priority?`.
+- New queries: `recommendations(state?:open|taken|dismissed, cursor?, limit?)` and
+  `recommendation(id)`.
+- An external tracker's export is imported by an app or device under the `import` term, with the
+  source identity and original row retained as evidence. It is not replayed as an agent's writes:
+  that would sign a person's past notes as written by AI. Shelf names with no equivalent stay in
+  `extensions` and are shown as imported, not mapped to an invented status.
+
 ## Open questions
 
 - Should accepted copy returns become a first-class domain command now, or remain typed extras?
