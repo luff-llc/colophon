@@ -57,7 +57,7 @@ async function pair(clock = new ManualClock(), extra: Partial<CellHostOptions> =
   const stores = { a: new TestStore(undefined, (run, ms) => { clock.setTimer(run, ms); }), b: new TestStore(undefined, (run, ms) => { clock.setTimer(run, ms); }) };
   const logs = { a: [] as CellHostEvent[], b: [] as CellHostEvent[] };
   const open = (device: Device, which: 'a' | 'b'): Promise<SessionCellHost> => SessionCellHost.open({ account: accountOf(device.session), carrier: carrier.for(), namespace: NS, cell: CELL,
-    store: stores[which], clock, ...(which === 'a' ? extra : {}) }, e => logs[which].push(e));
+    store: stores[which], clock, ...(which === 'a' ? extra : {}) }, e => { if (e.type !== 'joined') logs[which].push(e); });
   const a = await open(first, 'a'); const b = await open(second, 'b');
   await settle();
   // No test ever has two saves of one cell in flight.

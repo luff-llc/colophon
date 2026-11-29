@@ -57,8 +57,9 @@ export interface CellViewValue { holder?: string; isHolder: boolean; gated: bool
 /** What the host reports. Session events carry application state: show them, never log them. */
 export type CellHostEvent =
   /**
-   * One endpoint step was carried out: the endpoint's view right after it. Delivered before that step's `session`
-   * events, so a listener sees every step's view, then its events, in order (the now-playing machine needs exactly that).
+   * One endpoint step was carried out: the endpoint's view right after it (with `reportSteps`). Delivered before that
+   * step's `session` events, so a listener sees every step's view, then its events, in order (the now-playing machine
+   * needs exactly that).
    */
   | { type: 'step'; view: CellViewValue }
   /** An `Event` effect: the core's event JSON, parsed (tagged by `event`), and `json`, the text exactly as the core gave it. */
@@ -123,6 +124,11 @@ export interface CellHostOptions {
   maxCommands?: number;
   /** Host randomness (default `crypto.getRandomValues`). The session key and the `fresh` seed are new on every start. */
   random?: (length: number) => Uint8Array;
+  /**
+   * Report a `step` (the endpoint's view) after every endpoint step, before its events (default false). The now-playing
+   * adapter needs it. A listener that calls back into the host from every report must not set it: each call is a step.
+   */
+  reportSteps?: boolean;
 }
 
 /** A command the host refused or could not run. */
@@ -153,6 +159,7 @@ export class SessionCellHost implements StreamCell {
   private readonly persistTimeoutMs: number;
   private readonly maxCommands: number;
   private readonly random: (length: number) => Uint8Array;
+  private readonly reportSteps: boolean;
   private readonly listeners = new Set<(event: CellHostEvent) => void>();
   private readonly tickTimer: Deadline;
   private readonly renewTimer: Deadline;
@@ -213,6 +220,7 @@ export class SessionCellHost implements StreamCell {
     this.watchMs = beat;
     this.watchMisses = Math.max(1, options.fenceCheckMisses ?? 3);
     this.random = options.random ?? (n => crypto.getRandomValues(new Uint8Array(n)));
+    this.reportSteps = options.reportSteps ?? false;
     this.tickTimer = new Deadline(this.clock, () => this.enqueue(() => this.whenOpen(() => this.run('tick', (e, engine, clock) => e.tick(engine, clock), 'tick'))));
     this.renewTimer = new Deadline(this.clock, () => this.enqueue(() => this.whenOpen(() => this.renew())));
   }
@@ -341,19 +349,23 @@ export class SessionCellHost implements StreamCell {
    * endpoint, which wipes its session key.
    */
   async leave(): Promise<void> {
-    try { await this.command('leave', { command: 'leave' }); await this.written(); } finally { this.close(); }
+    try { await this.command('leave', { command: 'leave' }); } finally { this.close(); }
   }
   /**
-   * Resolves when no `Persist` write is in progress (each one acknowledged, or given up), so that what a write held back
-   * (a leaving member's `bye`, sent only once its release is durable) has been sent. Bounded by the host's own write
-   * deadline and attempts; resolves at once when the host has ended.
+   * Closes once no `Persist` write is in progress (each one acknowledged, or given up), so that what a write held back
+   * (a leaving member's `bye`, sent only once its release is durable) has been sent; it closes anyway after
+   * `persistTimeoutMs`.
    */
-  async written(): Promise<void> {
-    for (let n = 0; n < 16 && this.writing && !this.over; n++) await this.writing;
-  }
-  /** Closes once the write in progress has completed (`written`): a holder that left has sent its `bye` first. */
   async closeWhenWritten(): Promise<void> {
-    try { await this.written(); } finally { this.close(); }
+    const limit = this.timer(this.persistTimeoutMs);
+    let late = false;
+    void limit.done.then(r => { if (r === 'fired') late = true; });
+    try {
+      for (let n = 0; n < 16 && this.writing && !this.over && !late; n++) await Promise.race([this.writing, limit.done]);
+    } finally {
+      limit.cancel();
+      this.close();
+    }
   }
   /** Stops at once, as a process that ends would: no `leave`; the stored claim is what a restart starts from. */
   close(): void { this.end('closed', new CellHostError('closed', 'the cell host is closed')); }
@@ -421,8 +433,7 @@ export class SessionCellHost implements StreamCell {
 
   /** Carries out a step's effects in order, reports its drops and discards, and arms the timer from it. */
   private handle(step: SessionStepValue): void {
-    const view = this.viewNow();
-    if (view) this.emit({ type: 'step', view });
+    if (this.reportSteps) { const view = this.viewNow(); if (view) this.emit({ type: 'step', view }); }
     for (const effect of step.effects) {
       switch (effect.kind) {
         case glue.SessionEffectKind.Send: {
