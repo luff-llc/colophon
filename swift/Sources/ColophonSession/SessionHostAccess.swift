@@ -11,7 +11,10 @@ package struct SessionHostAccess: Sendable {
     let worker: SessionWorker
     /// Runs one exchange pass through the session (its own `syncNow`), so passes never overlap with its poll loop.
     let pass: @Sendable () async -> Bool
-    private let cache = OSAllocatedUnfairLock<(ObjectIdentifier, AccountEngine)?>(initialState: nil)
+    /// The engine the handle was taken from, held, with that handle. Holding the engine (not its object identifier) keeps
+    /// the closed engine from being freed while it is the key: a reopened engine allocated at a freed one's address would
+    /// otherwise match it, and every host call would get the closed engine's handle (`locked`) for good.
+    private let cache = OSAllocatedUnfairLock<(ColophonEngine, AccountEngine)?>(initialState: nil)
 
     init(worker: SessionWorker, pass: @escaping @Sendable () async -> Bool) { self.worker = worker; self.pass = pass }
 
@@ -22,10 +25,9 @@ package struct SessionHostAccess: Sendable {
     /// reads the engine's gate, never its lock (docs/bindings-05.md §10).
     package func engine() async throws -> AccountEngine {
         let current = try await worker.requireEngine()
-        let id = ObjectIdentifier(current)
-        if let (held, engine) = cache.withLock({ $0 }), held == id { return engine }
+        if let (held, engine) = cache.withLock({ $0 }), held === current { return engine }
         let engine = try await current.run { $0 }
-        cache.withLock { $0 = (id, engine) }
+        cache.withLock { $0 = (current, engine) }
         return engine
     }
     /// The `colophon.home.stream` call for `home`, signed and judged by the core, as the envelope's bytes.
