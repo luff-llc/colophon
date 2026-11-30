@@ -31879,7 +31879,8 @@ public func accountWebauthnPrfInput(salt: Data)throws  -> Data  {
 })
 }
 /**
- * Compute the canonical reading.saved identity for an image candidate.
+ * Compute the canonical reading.saved identity for an image candidate. A candidate whose
+ * identity fields are missing or of the wrong type is refused as malformed.
  */
 public func savedImageCandidateId(candidateJson: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -31890,7 +31891,8 @@ public func savedImageCandidateId(candidateJson: String)throws  -> String  {
 })
 }
 /**
- * Compute the canonical reading.saved identity from a source manifest.
+ * Compute the canonical reading.saved identity from a source manifest. A manifest whose
+ * identity fields are missing or of the wrong type is refused as malformed.
  */
 public func savedSourceId(manifestJson: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -32062,10 +32064,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input() != 20595) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_saved_image_candidate_id() != 59352) {
+    if (uniffi_colophon_ffi_checksum_func_saved_image_candidate_id() != 62813) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_saved_source_id() != 36014) {
+    if (uniffi_colophon_ffi_checksum_func_saved_source_id() != 50931) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_saved_verify_source_manifest() != 29977) {

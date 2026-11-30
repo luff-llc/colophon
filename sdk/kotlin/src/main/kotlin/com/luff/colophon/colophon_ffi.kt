@@ -2986,10 +2986,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input() and 0xFFFF) != 20595) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_saved_image_candidate_id() and 0xFFFF) != 59352) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_saved_image_candidate_id() and 0xFFFF) != 62813) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_saved_source_id() and 0xFFFF) != 36014) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_saved_source_id() and 0xFFFF) != 50931) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_saved_verify_source_manifest() and 0xFFFF) != 29977) {
@@ -37862,7 +37862,8 @@ public object FfiConverterMapStringByteArray: FfiConverterRustBuffer<Map<kotlin.
     
 
         /**
-         * Compute the canonical reading.saved identity for an image candidate.
+         * Compute the canonical reading.saved identity for an image candidate. A candidate whose
+         * identity fields are missing or of the wrong type is refused as malformed.
          */
     @Throws(AccountException::class) fun `savedImageCandidateId`(`candidateJson`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
@@ -37877,7 +37878,8 @@ public object FfiConverterMapStringByteArray: FfiConverterRustBuffer<Map<kotlin.
     
 
         /**
-         * Compute the canonical reading.saved identity from a source manifest.
+         * Compute the canonical reading.saved identity from a source manifest. A manifest whose
+         * identity fields are missing or of the wrong type is refused as malformed.
          */
     @Throws(AccountException::class) fun `savedSourceId`(`manifestJson`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
