@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { accountOf, CellHostError, sessionFrameText, SessionCellHost, type CellCarrier, type CellHostEvent, type CellHostOptions, type StreamCell } from '../src/hosts/index.js';
 import { init } from '../src/session/index.js';
 import { approveByScan, Device } from '../test05/support.ts';
-import { ManualClock, settle, TestStore } from './fakes.ts';
+import { TICK_RETRY_MS } from '../src/hosts/cell-host.js';
+import { ManualClock, RefusingEngine, settle, TestStore } from './fakes.ts';
 
 const NS = 'listening.podcasts';
 const CELL = 'now-playing';
@@ -66,6 +67,45 @@ async function pair(clock = new ManualClock(), extra: Partial<CellHostOptions> =
 const shape = (e: CellHostEvent): string => e.type === 'session' ? `event:${e.event.event}` : e.type === 'sent' ? `sent:${e.kind}` : e.type === 'persist' ? `persist:${e.phase}` : e.type;
 
 describe('the cell host', () => {
+  /** A holds the cell alone (B has gone), on an account the test can make refuse. */
+  async function aloneHolding() {
+    const engine = new RefusingEngine(accountOf(first.session));
+    const r = await pair(new ManualClock(), { account: engine });
+    await r.a.command('take', { command: 'take', state: btoa('anchor-0') });
+    await settle();
+    expect(r.a.current!.is_holder()).toBe(true);
+    r.b.close(); await settle();
+    return { r, engine };
+  }
+  const beats = (log: CellHostEvent[]): number => log.filter(e => e.type === 'sent' && e.kind === 'beat').length;
+
+  test('a host whose engine refuses every input while the session has it open fails closed within the bound', async () => {
+    const { r, engine } = await aloneHolding();
+    engine.refusing = true;
+    // The default beat is 5 s: the first refused tick comes within one beat, then one retry a second until the third.
+    const bound = 5_000 + 2 * TICK_RETRY_MS + 100;
+    for (let t = 0; t < bound && r.a.state !== 'failed'; t += 100) { await r.clock.advance(100); await settle(1); }
+    expect(r.logs.a.some(e => e.type === 'failed' && e.reason === 'engine')).toBe(true);
+    expect(r.a.current).toBeUndefined();
+    expect(r.carrier.cells.has(r.a)).toBe(false);
+    await expect(r.a.command('ask', { command: 'ask' })).rejects.toBeInstanceOf(CellHostError);
+    r.close();
+  });
+
+  test('a host whose session is locked is suspended, and its tick runs again after the unlock', async () => {
+    const { r, engine } = await aloneHolding();
+    engine.refusing = true; engine.sessionLocked = true;
+    for (let i = 0; i < 30; i++) { await r.clock.advance(1_000); await settle(1); }
+    expect([r.a.state, r.logs.a.some(e => e.type === 'failed')]).toEqual(['open', false]);
+    const before = beats(r.logs.a);
+    // Unlocked, with no frame, command or write to drive it: the retried tick runs the endpoint, and A beats.
+    engine.refusing = false; engine.sessionLocked = false;
+    await r.clock.advance(TICK_RETRY_MS + 100); await settle();
+    expect(beats(r.logs.a)).toBeGreaterThan(before);
+    expect(r.logs.a.some(e => e.type === 'failed')).toBe(false);
+    r.close();
+  });
+
   test('a Persist holds back what follows it until its durable write completes; then it is acknowledged, in order', async () => {
     const r = await pair();
     r.stores.a.hold = true;

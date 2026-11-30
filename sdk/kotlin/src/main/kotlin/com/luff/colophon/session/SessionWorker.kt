@@ -131,7 +131,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     var memberId: String? = null; private set
     private var journal = SessionJournal()
     private var journalLoaded = false
-    private var locked = false
+    @Volatile private var locked = false
     private var revision = 0L
     private var lastRevisions: Map<String, ULong> = mapOf()
     private var lastPhase: SessionPhase = SessionPhase.Opening
@@ -1318,6 +1318,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     // Engine access for blobs
 
     @JvmSynthetic fun requireEngine(): ColophonEngine = engine ?: throw SessionError.NotReady()
+    /** Whether the member engine is open now: not locked, and not being opened or reopened. */
+    @JvmSynthetic fun hasOpenEngine(): Boolean = !locked && engine?.isLocked == false
     @JvmSynthetic fun requireCustody(): KeyCustody = memberCustody ?: throw SessionError.NotReady()
     suspend fun persistStores(stores: List<Store>) = persist(stores)
     suspend fun <T> inGate(body: suspend () -> T): T = gated(body)

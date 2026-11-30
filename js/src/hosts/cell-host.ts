@@ -48,8 +48,12 @@ export interface SessionEffectValue {
 /** Why an endpoint was made again. */
 export type RebuildReason = 'clockBackwards' | 'wrongView' | 'sessionChanged';
 /** Why a cell host stopped acting. */
-/** `store`: its writes kept failing; `superseded`: the store holds a newer save (another instance owns the cell). */
-export type FailReason = 'store' | 'rebuild' | 'superseded';
+/**
+ * `store`: its writes kept failing; `rebuild`: a new endpoint could not be made; `superseded`: the store holds a newer
+ * save (another instance owns the cell); `engine`: the engine refused `fenceCheckMisses` consecutive inputs while the
+ * session had it open, so the host could no longer drive its endpoint.
+ */
+export type FailReason = 'store' | 'rebuild' | 'superseded' | 'engine';
 
 /** The endpoint's view as its getters give it. */
 export interface CellViewValue { holder?: string; isHolder: boolean; gated: boolean; entitled: boolean; canWrite: boolean }
@@ -121,7 +125,10 @@ export interface CellHostOptions {
   persistAttempts?: number;
   /** How long one write may take before it counts as failed (default 10,000 ms); a late success is not acknowledged. */
   persistTimeoutMs?: number;
-  /** Consecutive failed or overdue fence checks (one a beat) after which the cell fails closed (default 3). */
+  /**
+   * Consecutive failed or overdue fence checks (one a beat) after which the cell fails closed (default 3). Also the
+   * number of consecutive inputs the engine may refuse while the session has it open before the cell fails (`engine`).
+   */
   fenceCheckMisses?: number;
   /** The most commands held at once (default 64); one more is refused with `commandQueueFull`. */
   maxCommands?: number;
@@ -144,6 +151,8 @@ type Phase = 'opening' | 'open' | 'rebuilding' | 'failed' | 'closed';
 
 const code = (error: unknown): string => isAccountFault(error) ? error.code : error instanceof Error ? error.name : 'unknown';
 const DAY = 86_400_000;
+/** How long after a tick that could not run the next one is tried. */
+export const TICK_RETRY_MS = 1_000;
 const RENEW_BEFORE = 3_600_000;
 
 export class SessionCellHost implements StreamCell {
@@ -186,6 +195,8 @@ export class SessionCellHost implements StreamCell {
   /** How often it checks that the held fence is still its own (the policy's `beatMs`), and how many misses it bears. */
   private readonly watchMs: number;
   private readonly watchMisses: number;
+  /** Consecutive inputs the engine refused while the session had it open (reset by any call that runs). */
+  private refusals = 0;
   /** Cancels every retry and deadline timer that is waiting (on close and on failure). */
   private readonly waits = new Set<() => void>();
   /** Called once when the host closes or fails. */
@@ -226,7 +237,16 @@ export class SessionCellHost implements StreamCell {
     this.watchMisses = Math.max(1, options.fenceCheckMisses ?? 3);
     this.random = options.random ?? (n => crypto.getRandomValues(new Uint8Array(n)));
     this.reportSteps = options.reportSteps ?? false;
-    this.tickTimer = new Deadline(this.clock, () => this.enqueue(() => this.whenOpen(() => this.run('tick', (e, engine, clock) => e.tick(engine, clock), 'tick'))));
+    this.tickTimer = new Deadline(this.clock, () => this.enqueue(() => this.whenOpen(() => {
+      const ran = this.run('tick', (e, engine, clock) => e.tick(engine, clock), 'tick');
+      // A tick that did not run armed nothing: try again shortly (or at the core's deadline, if later), so a holder
+      // keeps beating once its engine answers again, and one whose engine keeps refusing fails closed.
+      if (!ran && this.phase === 'open' && this.endpoint && this.tickTimer.when === undefined) {
+        let next = 0;
+        try { const d = this.endpoint.next_deadline(); if (d !== undefined) next = Number(d); } catch { /* none */ }
+        this.armTick(BigInt(Math.max(this.clock.monoMs() + TICK_RETRY_MS, next)));
+      }
+    })));
     this.renewTimer = new Deadline(this.clock, () => this.enqueue(() => this.whenOpen(() => this.renew())));
   }
 
@@ -426,13 +446,15 @@ export class SessionCellHost implements StreamCell {
     const e = this.endpoint;
     if (!e || this.phase !== 'open') return false;
     let engine: glue.AccountEngine;
-    try { engine = this.account.engine(); } catch (error) { this.emit({ type: 'error', code: code(error), during }); return false; }
+    try { engine = this.account.engine(); } catch (error) { this.emit({ type: 'error', code: code(error), during }); this.refused(error, during); return false; }
     let step: SessionStepValue;
     try {
       this.stats.calls++;
       step = plain<SessionStepValue>(call(e, engine, this.clockNow()));
+      this.refusals = 0;
     } catch (error) {
       const c = code(error);
+      if (c === 'locked' && input !== undefined) { this.emit({ type: 'error', code: c, during }); this.refused(error, during); return false; }
       if (c === 'session:staleAccount' && again) {
         this.stats.stale++;
         this.emit({ type: 'stale' });
@@ -448,6 +470,18 @@ export class SessionCellHost implements StreamCell {
     if (input && step.queued) { this.stats.queued++; this.emit({ type: 'queued', input }); }
     this.handle(step);
     return true;
+  }
+
+  /**
+   * An input the engine refused (it could not be read, or it answered `locked`). While the session has no open engine
+   * (the application locked it, or it is opening or reopening one) the host is suspended, as a frozen page is: the
+   * input is lost and not counted. While the session has its engine open, a host whose inputs are refused cannot drive
+   * its endpoint, which still believes what it last saw (that it holds the cell, say) and hears nobody: after
+   * `fenceCheckMisses` consecutive refusals the cell fails closed (`engine`), so the application is told once.
+   */
+  private refused(error: unknown, during: string): void {
+    if (!(this.account.engineOpen?.() ?? true) || this.phase !== 'open') return;
+    if (++this.refusals >= this.watchMisses) this.fail('engine', { during, code: code(error) });
   }
 
   /** Carries out a step's effects in order, reports its drops and discards, and arms the timer from it. */

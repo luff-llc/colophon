@@ -30,6 +30,8 @@ package struct SessionHostAccess: Sendable {
         cache.withLock { $0 = (current, engine) }
         return engine
     }
+    /// Whether the session has its member engine open now (false while it is locked, or opening or reopening one).
+    package func engineOpen() async -> Bool { await worker.hasOpenEngine() }
     /// The `colophon.home.stream` call for `home`, signed and judged by the core, as the envelope's bytes.
     package func streamCall(home: String) async throws -> Data { try await worker.streamCall(home: home) }
     /// One ordinary exchange pass with the homes. Throws when it did not finish.

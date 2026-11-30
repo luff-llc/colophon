@@ -170,7 +170,7 @@ integers (`--check` verifies the file is current).
 | `onEvent` | `pause(reason)`, `passFailed(to:reason:)`, `otherState(anchor, from:)`, `availabilityChanged`, `overloaded(queued:)`. |
 | `keptAnchor` | This device's anchor as canonical bytes, to pass back as `restoredAnchor` after a restart. |
 | `handoffPolicy` | `automatic` (default) or `never`; it may be changed at any time. Both answer an ask at once. |
-| `resumed()` | The app came back from a suspension or sleep: offsets are measured again before a start is projected. Call it with `HomeStreamHost.retryNow()` on entering the foreground. |
+| `resumed()` | The app came back from a suspension or sleep, or unlocked its session: offsets are measured again before a start is projected. Call it with `HomeStreamHost.retryNow()` on entering the foreground and after `ColophonSession.unlock()`. While the session is locked the cell host is suspended (docs/hosts-06.md §6b); nothing needs to be called at lock. |
 | `leave()`, `close()`, `retry()` | Release the role and leave; stop as a process that ends would; open again after a failure. Both `leave()` and `close()` first, synchronously and once, tell a holder to pause (`pause(.ended)`), abandon a pass under way, clear the role and answer every waiting request (`playLocally(.closed, …)`). |
 
 ### 4.1 What `requestPlayback()` does
@@ -267,7 +267,7 @@ provider is worth setting. `close()` runs synchronously, as a process that ends 
 | `requestPlayback()` → `declined(by:)` | Do not play; say that `by.label` kept playing. |
 | `pause(.passed(to:))` | Pause now, synchronously, inside the handler. Another device continues from the exact stopped position. |
 | `pause(.displaced(by:))` | Pause now. Another device took over (after this one lapsed to it, or a greater claim won). |
-| `pause(.superseded)`, `pause(.failed)` | Pause now. Another instance of the app holds the cell's store, or the cell failed; `state.availability` says which, and `retry()` reopens a failed cell. Local playback is not blocked: the user may press Play again (`playLocally`). |
+| `pause(.superseded)`, `pause(.failed)` | Pause now. Another instance of the app holds the cell's store, or the cell failed (its store, a rebuild, or `engine`: its engine refused every input while the session had it open); `state.availability` says which, and `retry()` reopens a failed cell. Local playback is not blocked: the user may press Play again (`playLocally`). |
 | `otherState(anchor, from:)` | Optional: offer "resume where `from.label` stopped" (a displaced holder's last anchor, or a pass that came after this device took; §S5, G11). |
 | `availabilityChanged` | Update the UI. Never stop audio because of it. |
 

@@ -61,6 +61,7 @@ swift.enum.case CellHostEvent.unsent(kind:reason:frame:): case unsent(kind: Stri
 swift.enum.case ClaimStoreError.badFence: case badFence
 swift.enum.case ClaimStoreError.storage(_:): case storage(String)
 swift.enum.case ClaimStoreError.unreadable(_:): case unreadable(String)
+swift.enum.case FailReason.engine: case engine
 swift.enum.case FailReason.rebuild: case rebuild
 swift.enum.case FailReason.store: case store
 swift.enum.case FailReason.superseded: case superseded

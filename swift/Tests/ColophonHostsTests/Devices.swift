@@ -122,6 +122,25 @@ final class FlakyKey: HostAccount {
     }
 }
 
+/// A host account whose engine can be made to refuse every call (`locked`), either while the session has it open (a
+/// dead handle: the host cannot drive its endpoint) or as a session the application locked (`sessionLocked`).
+final class RefusingEngine: HostAccount {
+    let inner: SessionHostAccount
+    private let state = OSAllocatedUnfairLock(initialState: (refusing: false, sessionLocked: false))
+    init(_ inner: SessionHostAccount) { self.inner = inner }
+    func refuse(_ refusing: Bool, sessionLocked: Bool = false) { state.withLock { $0 = (refusing, sessionLocked) } }
+    var account: String { inner.account }
+    var member: String { inner.member }
+    func engine() async throws -> AccountEngine {
+        if state.withLock({ $0.refusing }) { throw ColophonError.locked(code: "locked", detail: "this engine was locked or discarded; open a new one") }
+        return try await inner.engine()
+    }
+    func engineOpen() async -> Bool { state.withLock({ $0.sessionLocked }) ? false : await inner.engineOpen() }
+    func streamCall(home: String) async throws -> Data { try await inner.streamCall(home: home) }
+    func exchange() async throws { try await inner.exchange() }
+    func signRaw(_ body: Data) async throws -> Data { try await inner.signRaw(body) }
+}
+
 /// A short name for an event, for comparing orders.
 func shape(_ e: CellHostEvent) -> String {
     switch e {

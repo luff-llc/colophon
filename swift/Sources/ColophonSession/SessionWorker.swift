@@ -2104,6 +2104,11 @@ actor SessionWorker {
     // MARK: Engine access for blobs and tests
 
     func requireEngine() throws -> ColophonEngine { guard let engine else { throw SessionError.notReady }; return engine }
+    /// Whether the member engine is open now: not locked, and not being opened or reopened.
+    func hasOpenEngine() async -> Bool {
+        guard let engine, !locked else { return false }
+        return await !engine.isLocked
+    }
     func requireCustody() throws -> KeyCustody { guard let memberCustody else { throw SessionError.notReady }; return memberCustody }
     func persistStores(_ stores: [Store]) async throws { try await persist(stores) }
     func inGate<T: Sendable>(_ body: () async throws -> T) async throws -> T { try await gated(body) }

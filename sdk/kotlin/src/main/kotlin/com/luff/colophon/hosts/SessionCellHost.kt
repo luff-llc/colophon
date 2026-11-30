@@ -52,8 +52,12 @@ fun HomeStreamHost.carrier(): CellCarrier = object : CellCarrier {
 
 /** Why an endpoint was made again. */
 enum class RebuildReason { CLOCK_BACKWARDS, WRONG_VIEW, SESSION_CHANGED }
-/** Why a cell host stopped acting: its writes kept failing (`STORE`), a rebuild failed, or another instance holds the cell. */
-enum class FailReason { STORE, REBUILD, SUPERSEDED }
+/**
+ * Why a cell host stopped acting: its writes kept failing (`STORE`), a rebuild failed, another instance holds the cell,
+ * or the engine refused `fenceCheckMisses` consecutive inputs while the session had it open (`ENGINE`: the host could no
+ * longer drive its endpoint).
+ */
+enum class FailReason { STORE, REBUILD, SUPERSEDED, ENGINE }
 /** The input kept behind a `Persist`. */
 enum class QueuedInput { FRAME, TICK, LINK }
 enum class PersistPhase { STARTED, STORED, FAILED }
@@ -115,7 +119,10 @@ class CellHostOptions @JvmOverloads constructor(
     val persistAttempts: Int = 20,
     /** How long one write may take before it counts as failed; a late success is not acknowledged. */
     val persistTimeoutMs: Long = 10_000,
-    /** Consecutive failed or overdue fence checks (one a beat) after which the cell fails closed. */
+    /**
+     * Consecutive failed or overdue fence checks (one a beat) after which the cell fails closed. Also the number of
+     * consecutive inputs the engine may refuse while the session has it open before the cell fails (`ENGINE`).
+     */
     val fenceCheckMisses: Int = 3,
     /** The most commands held at once; one more is refused with `COMMAND_QUEUE_FULL`. */
     val maxCommands: Int = 64,
@@ -167,7 +174,18 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val listeners = CopyOnWriteArrayList<(CellHostEvent) -> Unit>()
     private val serial = SerialQueue(dispatcher) { t -> emit(CellHostEvent.Error(codeOf(t), "job")) }
-    private val tickTimer = Deadline(clock, ::enqueue) { whenOpen { drive("tick", QueuedInput.TICK) { e, engine, c -> e.tick(engine, c) } } }
+    private val tickTimer: Deadline = Deadline(clock, ::enqueue) {
+        whenOpen {
+            val ran = drive("tick", QueuedInput.TICK) { e, engine, c -> e.tick(engine, c) }
+            // A tick that did not run armed nothing: try again shortly (or at the core's deadline, if later), so a
+            // holder keeps beating once its engine answers again, and one whose engine keeps refusing fails closed.
+            val e = endpoint
+            if (!ran && phase == Phase.OPEN && e != null && tickTimer.due == null) {
+                val next = try { e.nextDeadline()?.toLong() } catch (_: Exception) { null } ?: 0L
+                armTick(maxOf(clock.monoMs() + TICK_RETRY_MS, next).toULong())
+            }
+        }
+    }
     private val renewTimer = Deadline(clock, ::enqueue) { whenOpen { renew() } }
 
     enum class Phase { OPENING, OPEN, REBUILDING, FAILED, CLOSED }
@@ -186,6 +204,8 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
     private var heldFence: Fence? = null
     private val watchMs: Long = (Json.obj(policy)?.get("beatMs") as? Number)?.toLong()?.takeIf { it > 0 } ?: 5_000
     private val watchMisses = maxOf(1, options.fenceCheckMisses)
+    /** Consecutive inputs the engine refused while the session had it open (reset by any call that runs). */
+    private var refusals = 0
     /** Every retry and deadline timer that is waiting, cancelled on close and on failure. */
     private val waits = LinkedHashSet<Wait>()
     private val admitted = LinkedHashSet<Held>()
@@ -206,6 +226,8 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
 
     companion object {
         private const val RENEW_BEFORE = 3_600_000L
+        /** How long after a tick that could not run the next one is tried. */
+        const val TICK_RETRY_MS = 1_000L
         private fun codeOf(e: Throwable): String = (e as? AccountException)?.code ?: e.javaClass.simpleName
         fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
         fun base64url(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
@@ -365,12 +387,13 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
     private fun drive(during: String, input: QueuedInput?, again: Boolean = true, call: (SessionEndpoint, AccountEngine, SessionClock) -> SessionStep): Boolean {
         val e = endpoint
         if (e == null || phase != Phase.OPEN) return false
-        val engine = try { account.engine() } catch (x: Exception) { emit(CellHostEvent.Error(codeOf(x), during)); return false }
+        val engine = try { account.engine() } catch (x: Exception) { emit(CellHostEvent.Error(codeOf(x), during)); refused(x, during); return false }
         val step = try {
             stats.calls++
-            call(e, engine, clockNow())
+            call(e, engine, clockNow()).also { refusals = 0 }
         } catch (x: Exception) {
             val c = codeOf(x)
+            if (c == "locked" && input != null) { emit(CellHostEvent.Error(c, during)); refused(x, during); return false }
             if (c == "session:staleAccount" && again) {
                 stats.stale++
                 emit(CellHostEvent.Stale)
@@ -386,6 +409,18 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
         if (input != null && step.queued) { stats.queued++; emit(CellHostEvent.Queued(input)) }
         handle(step)
         return true
+    }
+
+    /**
+     * An input the engine refused (it could not be read, or it answered `locked`). While the session has no open engine
+     * (the application locked it, or it is opening or reopening one) the host is suspended, as a stopped process is: the
+     * input is lost and not counted. While the session has its engine open, a host whose inputs are refused cannot drive
+     * its endpoint, which still believes what it last saw (that it holds the cell, say) and hears nobody: after
+     * `fenceCheckMisses` consecutive refusals the cell fails closed (`ENGINE`), so the application is told once.
+     */
+    private fun refused(error: Exception, during: String) {
+        if (!account.engineOpen() || phase != Phase.OPEN) return
+        if (++refusals >= watchMisses) fail(FailReason.ENGINE, error)
     }
 
     /** Carries out a step's effects in order, reports its drops and discards, and arms the timer from it. */

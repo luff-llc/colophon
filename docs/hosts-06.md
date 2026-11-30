@@ -115,6 +115,20 @@ jobs, so nothing a listener, store, socket or timer does can re-enter the endpoi
   `failed`), and it reports `failed` with reason `store`. To the other members it is a member that
   went quiet: its role lapses to them. An application opens a new host once storage works again,
   from the last stored claim, so the restart rules apply.
+- **An engine that refuses every input fails the cell.** An input whose engine cannot be read, or
+  whose call answers `locked`, did not run. The host asks the account whether the session has its
+  member engine open (`HostAccount.engineOpen`: not locked by the application, and not being opened
+  or reopened). If it has, the host cannot drive its endpoint, which still believes what it last saw
+  (that it holds the cell, say) while it hears nobody: after `fenceCheckMisses` (3) consecutive
+  refused inputs the cell fails closed with reason `engine`, so the application is told once (the
+  now-playing kit's `pause(.failed("engine"))`). Any input that runs resets the count. If the session
+  has no open engine (the application locked it), the host is suspended instead, as a suspended app
+  is (§6b): the input is lost and not counted, and nothing fails. A command's own `locked` answer
+  goes to its caller and is not counted.
+- **A tick that could not run is tried again** after 1 s (`tickRetryMs`, or at the core's deadline
+  if that is later), since it armed nothing: a suspended host runs its endpoint again within a second
+  of its engine answering, with no other input, and one whose engine keeps refusing reaches the
+  failure bound within one beat and two retries.
 - A command refused with `session:persistPending` stays first in line and runs when the write
   completes; later commands wait behind it, in order. At most `maxCommands` (64) are held; one more
   is refused at once with `commandQueueFull`, and the order of those accepted never changes. Frames,
@@ -414,6 +428,15 @@ limited time to finish work, not a way to keep a socket open.
   running, so the socket, the ticks and the beat continue, and the playing device receives an `ask` and
   can `pass` from the background. When playback stops the app may be suspended as above; an application
   that passes or releases the role should do so before it stops its audio session.
+- **Locked by the application** (`ColophonSession.lock()`): the hosts cannot reach the engine, and a
+  cell host is suspended exactly as above (its inputs are lost, not counted; its tick is retried every
+  second). The other members see the device go quiet and may take after `askTimeoutMs` or
+  `holderTimeoutMs`. An app that keeps playing while locked is therefore one of two devices playing
+  until it unlocks (the accepted fail-safe); one that does not want that passes or leaves before it
+  locks. Nothing else is required at lock. After `unlock()`, call `HomeStreamHost.retryNow()` and the
+  now-playing session's `resumed()`, as on entering the foreground: the next tick (within a second)
+  or frame runs the endpoint, which hears the member that took and yields. A host that cannot use the
+  engine while the session reports it open fails closed (§3, reason `engine`).
 - **What an app does.** Call `HomeStreamHost.retryNow()` on entering the foreground (and on a network
   change), so the stream reconnects at once instead of waiting out a backoff; keep the existing poll timer
   while `polling` is true. Nothing else is required: the core's steps, not the host, decide when to

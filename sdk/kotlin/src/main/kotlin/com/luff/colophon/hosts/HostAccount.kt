@@ -41,6 +41,12 @@ internal interface HostAccount {
      * Called from a host's serial context: it must not suspend or wait on that context.
      */
     @JvmSynthetic fun engine(): AccountEngine
+    /**
+     * Whether the session has its member engine open now: false while the application has locked the session, and while
+     * it opens or reopens its engine. A cell host suspends while it is false and fails closed when its inputs are
+     * refused while it is true. Called from a host's serial context: it must not suspend.
+     */
+    @JvmSynthetic fun engineOpen(): Boolean = true
     /** The `colophon.home.stream` call for `home`, signed and judged by the core, as the envelope's bytes. */
     @JvmSynthetic suspend fun streamCall(home: String): ByteArray
     /** One ordinary exchange pass with the homes (the stream's `Wake`). */
@@ -61,6 +67,7 @@ private fun sessionAccount(session: ColophonSession): HostAccount {
         override val account = account
         override val member = member
         @JvmSynthetic override fun engine(): AccountEngine = worker.requireEngine().current()
+        @JvmSynthetic override fun engineOpen(): Boolean = worker.hasOpenEngine()
         @JvmSynthetic override suspend fun streamCall(home: String): ByteArray = worker.streamCall(home)
         @JvmSynthetic override suspend fun exchange() { session.syncNow() }
         @JvmSynthetic override suspend fun signRaw(body: ByteArray): ByteArray = worker.configuration.keys.sign(body)

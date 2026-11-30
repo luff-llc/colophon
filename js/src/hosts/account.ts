@@ -17,6 +17,12 @@ export interface HostAccount {
    * reopened engine is seen at once (a locked one throws `Locked`; a reopened one is another engine to an endpoint).
    */
   engine(): glue.AccountEngine;
+  /**
+   * Whether the session has its member engine open now: false while the application has locked the session, and while
+   * it opens or reopens its engine (default true). A cell host suspends while it is false and fails closed when its
+   * inputs are refused while it is true.
+   */
+  engineOpen?(): boolean;
   /** The `colophon.home.stream` call for `home`, signed and judged by the core, as the envelope's bytes. */
   streamCall(home: string, signal?: AbortSignal): Promise<Uint8Array>;
   /** One ordinary exchange pass with the homes (the stream's `Wake`). */
@@ -36,6 +42,7 @@ export function accountOf(session: ColophonSession): HostAccount {
   return {
     account, member,
     engine: () => worker.requireEngine().run(e => e),
+    engineOpen: () => worker.hasOpenEngine(),
     streamCall: (home, signal) => worker.streamCall(home, signal),
     exchange: async signal => { await session.syncNow(signal); },
     signRaw: (body, signal) => worker.configuration.keys.sign(body, signal),

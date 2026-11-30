@@ -567,4 +567,52 @@ class CellHostTest {
         loop.settle()
         if (cell.host.phase != SessionCellHost.Phase.CLOSED) fail("left")
     }
+
+    /** An account whose engine refuses every call (`locked`), while the session has it open or as a locked session. */
+    private class RefusingEngine(private val real: HostAccount) : HostAccount by real {
+        @Volatile var refusing = false
+        @Volatile var sessionLocked = false
+        override fun engine(): com.luff.colophon.AccountEngine =
+            if (refusing) throw com.luff.colophon.AccountException.Locked("locked", "this engine was locked or discarded; open a new one") else real.engine()
+        override fun engineOpen(): Boolean = !sessionLocked && real.engineOpen()
+    }
+    /** A holds the cell alone (B has gone), on an account the test can make refuse. */
+    private fun aloneHolding(): kotlin.Pair<Pair2, RefusingEngine> {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher) }
+        r.await(r.a.command("take", cmd("command" to "take", "state" to b64("anchor-0"))))
+        r.settle()
+        assertTrue(r.a.current!!.isHolder())
+        r.b.close(); r.settle()
+        return r to engine
+    }
+
+    @Test fun aHostWhoseEngineRefusesEveryInputWhileOpenFailsClosedWithinTheBound() {
+        val (r, engine) = aloneHolding()
+        engine.refusing = true
+        // The default beat is 5 s: the first refused tick comes within one beat, then one retry a second until the third.
+        val bound = 5_000 + 2 * SessionCellHost.TICK_RETRY_MS + 100
+        var elapsed = 0L
+        while (elapsed < bound && r.a.phase != SessionCellHost.Phase.FAILED) { r.clock.advance(100, 5); elapsed += 100 }
+        assertTrue(r.la.any { it is CellHostEvent.Failed && it.reason == FailReason.ENGINE })
+        assertNull(r.a.current)
+        assertFalse(r.a in r.carrier.cells)
+        assertEquals(CellHostError.Code.FAILED, failure(r.a.command("ask", cmd("command" to "ask"))))
+        r.close()
+    }
+
+    @Test fun aHostWhoseSessionIsLockedIsSuspendedAndItsTickRunsAgainAfterTheUnlock() {
+        val (r, engine) = aloneHolding()
+        engine.refusing = true; engine.sessionLocked = true
+        repeat(30) { r.clock.advance(1_000, 5) }
+        assertFalse(r.la.any { it is CellHostEvent.Failed })
+        assertEquals(SessionCellHost.Phase.OPEN, r.a.phase)
+        val beats = r.la.count { it is CellHostEvent.Sent && it.kind == "beat" }
+        // Unlocked, with no frame, command or write to drive it: the retried tick runs the endpoint, and A beats.
+        engine.refusing = false; engine.sessionLocked = false
+        r.clock.advance(SessionCellHost.TICK_RETRY_MS + 100, 5)
+        assertTrue(r.la.count { it is CellHostEvent.Sent && it.kind == "beat" } > beats)
+        assertFalse(r.la.any { it is CellHostEvent.Failed })
+        r.close()
+    }
 }
