@@ -23,11 +23,53 @@ signs or hashes is re-encoded canonically (`records::canonical`: sorted keys, un
 length matters is the session workers' payload ceiling, which counts the bytes the platform sent, so Swift's escaped
 slashes count one byte more each.
 
-`conformance/domain-kits/commands.json` holds one command per domain. Each language decodes it into its typed command,
-encodes that again and compares the parsed JSON with the fixture: Swift in `ColophonDomainKitTests` (through the
-generated `*TestDispatch`, before the core accepts the write), Kotlin in `DomainKitTest`, TypeScript in
-`js/test/domain-kits.test.ts`. The TypeScript kits' typed values are the JSON objects themselves, so for TypeScript
-the decoding step is a shape check and encoding is `JSON.stringify`.
+## Shared fixtures
+
+Every language's kit tests read the same files in `conformance/domain-kits`: Swift in `ColophonDomainKitTests`
+(through the generated `*TestDispatch`), Kotlin in `DomainKitTest`, TypeScript in `js/test/domain-kits.test.ts`.
+
+- `commands.json` holds one command per domain. Each language decodes it into its typed command, encodes that again
+  and compares the parsed JSON with the fixture (Swift also has the core accept the write).
+- `values.json` holds query results that each language decodes, encodes again and compares with `normalized` (or with
+  `result` when there is no `normalized`): an untagged union (`reading.saved` `sources`), an optional field given as
+  null and as absent, a page whose `next` is null, the integer 2^53−1, and every query failure in both of its wire
+  forms. Its `rejected` cases must fail with the kit's decoding error: a number too large for a double (`1e400`,
+  which parses as infinity) and an unknown failure in each form. They are JSON text, since a parsed infinity cannot be
+  written back as JSON.
+- `enums.json` (generated) lists every enum's cases. Each case must decode and encode to itself, and an unknown case
+  must fail with the kit's decoding error.
+
+The TypeScript kits' typed values are plain JSON objects, so for TypeScript decoding is a shape check that returns a
+normalised copy and encoding is `JSON.stringify`.
+
+## Optional fields and null
+
+One policy in all three languages: an optional field is omitted when absent, and an explicit `null` decodes as absent
+and is not written again. The exception is a patch field whose type is nullable (Swift and Kotlin
+`DomainNullable`, TypeScript `w.nullable`, and an optional open-JSON field of a command), where `null` is a value
+(for example, clear the ISBN) and is kept. A page's `next` follows the same rule, so a last page has no `next`.
+
+## Query failures
+
+A query either succeeds with a revision and a value or reports one of seven expected failures: `notFound`,
+`deleted`, `notGranted`, `unavailable`, `invalidArgument`, `staleCursor` and `contentTooLarge` (Swift
+`DomainQueryFailure`, Kotlin `DomainQueryFailure`, TypeScript `w.DomainQueryFailure`). The set is closed in all three:
+an unknown failure is a decoding error, not a new case.
+
+## Decoding errors and limits
+
+The decoders consume the core's output, which is already bounded (page limits, preview lengths and the bindings' size
+ceilings), so the kits add no size or depth limits of their own. What they do normalise is the error: Swift throws
+`DecodingError`, Kotlin throws `DomainWireException` (an `IllegalArgumentException`) for a wrong type, a missing
+required field, an unknown enum case or an unknown failure, and TypeScript throws `TypeError`. A duplicate key is not
+something the core writes; if one arrives, Kotlin's parser refuses it and TypeScript keeps the last value
+(`JSON.parse`).
+
+TypeScript also checks what it encodes. Command and query factories run their readers before `JSON.stringify`, so a
+value that `JSON.stringify` would change silently is refused when the command or query is built: `NaN` and the
+infinities (which it writes as `null`), and, inside open JSON and unknown fields, `undefined`, functions, `BigInt`,
+symbols, array holes, cycles and objects that are not plain (`Date`, `Map`, class instances). A record field whose
+value is `undefined` is absent, as `JSON.stringify` would treat it.
 
 ## Integers in TypeScript
 
