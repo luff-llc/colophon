@@ -91,14 +91,22 @@ fn request_info_of(r: colophon_core::v05::account::AccessRequest) -> RequestInfo
 }
 
 free_fn! {
-    /// Compute the canonical reading.saved identity from a source manifest.
+    /// Compute the canonical reading.saved identity from a source manifest. A manifest whose
+    /// identity fields are missing or of the wrong type is refused as malformed.
     pub fn saved_source_id(manifest_json: String) -> Result<String, AccountError> {
-        guard(|| Ok(saved::source_id(&json(&manifest_json, "source manifest")?)?))
+        guard(|| {
+            let manifest = json(&manifest_json, "source manifest")?;
+            saved::source_id(&manifest).map_err(|e| AccountError::bad(e.0))
+        })
     }
 
-    /// Compute the canonical reading.saved identity for an image candidate.
+    /// Compute the canonical reading.saved identity for an image candidate. A candidate whose
+    /// identity fields are missing or of the wrong type is refused as malformed.
     pub fn saved_image_candidate_id(candidate_json: String) -> Result<String, AccountError> {
-        guard(|| Ok(saved::image_candidate_id(&json(&candidate_json, "image candidate")?)?))
+        guard(|| {
+            let candidate = json(&candidate_json, "image candidate")?;
+            saved::image_candidate_id(&candidate).map_err(|e| AccountError::bad(e.0))
+        })
     }
 
     /// Check the source manifest's structure and identity. Blob bytes are verified by the host.

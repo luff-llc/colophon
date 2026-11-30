@@ -186,7 +186,7 @@ fn pick(v: &Value, fields: &[&str]) -> Value {
 fn source(c: &ImportContext, v: &Value) -> Result<Value> {
     let mut m = v.clone();
     validate::manifest(&m).or_else(|_| {
-        m["id"] = json!(source_id(&m)?);
+        m["id"] = json!(source_identity(&m)?);
         validate::manifest(&m)
     })?;
     let _ = c;
