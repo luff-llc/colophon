@@ -18,7 +18,7 @@ class DomainKitTest {
     private fun fixture(path: String) =
         Json.parse(File(System.getProperty("colophon.repo"), "conformance/$path.json").readText())
 
-    @Test fun commandPayloadsMatchSwift() {
+    @Test fun sharedCommandPayloadsRoundTripThroughTypedCommands() {
         val cases = objectFields(fixture("domain-kits/commands"))
         fun payload(ns: String) = objectFields(cases.getValue(ns)).getValue("payload")
         val commands = listOf(

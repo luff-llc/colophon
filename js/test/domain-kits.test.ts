@@ -8,17 +8,28 @@ async function fixture(path: string) {
   return Bun.file(new URL('../../conformance/' + path, import.meta.url)).json();
 }
 
-test('all four command encoders preserve the shared Swift payloads', async () => {
+test('shared command payloads decode into typed commands and re-encode to the same JSON value', async () => {
   const vectors = await fixture('domain-kits/commands.json');
+  // Decode each payload from its own JSON text, so the encoder never sees the fixture's object.
+  const text = (namespace: string) => JSON.parse(JSON.stringify(vectors[namespace].payload));
   const commands = [
-    books.commands.addBook(books.AddBook(vectors[books.namespace].payload)),
-    notes.commands.createNotebook(notes.CreateNotebook(vectors[notes.namespace].payload)),
-    podcasts.commands.follow(podcasts.Follow(vectors[podcasts.namespace].payload)),
-    saved.commands.capture(saved.Capture(vectors[saved.namespace].payload)),
+    books.commands.addBook(books.AddBook(text(books.namespace))),
+    notes.commands.createNotebook(notes.CreateNotebook(text(notes.namespace))),
+    podcasts.commands.follow(podcasts.Follow(text(podcasts.namespace))),
+    saved.commands.capture(saved.Capture(text(saved.namespace))),
   ];
   for (const {namespace, kind, payloadJson} of commands) {
     expect({kind, payload: JSON.parse(payloadJson)}).toEqual(vectors[namespace]);
   }
+  // The decoders check shapes: a wrong type or a missing required field is refused.
+  expect(() => books.AddBook({...text(books.namespace), pages: 'many'})).toThrow(TypeError);
+  expect(() => notes.CreateNotebook({title: 'Notebook'})).toThrow(TypeError);
+  expect(() => saved.Capture({...text(saved.namespace), retention: 'forever'})).toThrow(TypeError);
+});
+
+test('integers beyond the safe range are refused rather than rounded', () => {
+  const page = '{"revision":"r","value":{"rows":[],"total":9007199254740993}}';
+  expect(() => books.queries.books().decode(page)).toThrow(TypeError);
 });
 
 for (const [kit, path] of [
