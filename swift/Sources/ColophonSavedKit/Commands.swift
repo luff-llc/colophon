@@ -42,8 +42,8 @@ public struct Capture: SavedDomainCommand {
         consumption = c.contains(.init("consumption")) ? try c.decode(DomainNullable<CaptureConsumption>.self, forKey: .init("consumption")) : nil
         id = try c.decode(String.self, forKey: .init("id"))
         retention = c.contains(.init("retention")) ? try c.decode(DomainNullable<CaptureRetention>.self, forKey: .init("retention")) : nil
-        title = c.contains(.init("title")) ? try c.decode(String.self, forKey: .init("title")) : nil
-        url = c.contains(.init("url")) ? try c.decode(String.self, forKey: .init("url")) : nil
+        title = try c.decodeIfPresent(String.self, forKey: .init("title"))
+        url = try c.decodeIfPresent(String.self, forKey: .init("url"))
         additionalFields = [:]
         let known: Set<String> = ["consumption", "id", "retention", "title", "url"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -87,11 +87,11 @@ public struct SetState: SavedDomainCommand {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        consumption = c.contains(.init("consumption")) ? try c.decode(CaptureConsumption.self, forKey: .init("consumption")) : nil
+        consumption = try c.decodeIfPresent(CaptureConsumption.self, forKey: .init("consumption"))
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
         id = try c.decode(String.self, forKey: .init("id"))
-        retention = c.contains(.init("retention")) ? try c.decode(CaptureRetention.self, forKey: .init("retention")) : nil
-        state = c.contains(.init("state")) ? try c.decode(SetStateState.self, forKey: .init("state")) : nil
+        retention = try c.decodeIfPresent(CaptureRetention.self, forKey: .init("retention"))
+        state = try c.decodeIfPresent(SetStateState.self, forKey: .init("state"))
         additionalFields = [:]
         let known: Set<String> = ["consumption", "expect", "id", "retention", "state"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -132,13 +132,13 @@ public struct EditMetadata: SavedDomainCommand {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        collection = c.contains(.init("collection")) ? try c.decode(String.self, forKey: .init("collection")) : nil
-        creator = c.contains(.init("creator")) ? try c.decode(String.self, forKey: .init("creator")) : nil
+        collection = try c.decodeIfPresent(String.self, forKey: .init("collection"))
+        creator = try c.decodeIfPresent(String.self, forKey: .init("creator"))
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
         id = try c.decode(String.self, forKey: .init("id"))
-        summary = c.contains(.init("summary")) ? try c.decode(String.self, forKey: .init("summary")) : nil
-        tags = c.contains(.init("tags")) ? try c.decode([String].self, forKey: .init("tags")) : nil
-        title = c.contains(.init("title")) ? try c.decode(String.self, forKey: .init("title")) : nil
+        summary = try c.decodeIfPresent(String.self, forKey: .init("summary"))
+        tags = try c.decodeIfPresent([String].self, forKey: .init("tags"))
+        title = try c.decodeIfPresent(String.self, forKey: .init("title"))
         additionalFields = [:]
         let known: Set<String> = ["collection", "creator", "expect", "id", "summary", "tags", "title"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -293,8 +293,8 @@ public struct RetainSourceManifest: Codable, Hashable, Sendable {
         mediaType = try c.decode(RetainSourceManifestMediaType.self, forKey: .init("mediaType"))
         metadata = try c.decode(RetainSourceManifestMetadata.self, forKey: .init("metadata"))
         origin = try c.decode([String: DomainJSON].self, forKey: .init("origin"))
-        original = c.contains(.init("original")) ? try c.decode(RetainSourceManifestOriginal.self, forKey: .init("original")) : nil
-        pageCount = c.contains(.init("pageCount")) ? try c.decode(Int.self, forKey: .init("pageCount")) : nil
+        original = try c.decodeIfPresent(RetainSourceManifestOriginal.self, forKey: .init("original"))
+        pageCount = try c.decodeIfPresent(Int.self, forKey: .init("pageCount"))
         additionalFields = [:]
         let known: Set<String> = ["capturedAt", "coverage", "extractionVersion", "id", "mediaType", "metadata", "origin", "original", "pageCount"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -339,7 +339,7 @@ public struct RetainSource: SavedDomainCommand {
         id = try c.decode(String.self, forKey: .init("id"))
         item = try c.decode(String.self, forKey: .init("item"))
         manifest = try c.decode(RetainSourceManifest.self, forKey: .init("manifest"))
-        select = c.contains(.init("select")) ? try c.decode(Bool.self, forKey: .init("select")) : nil
+        select = try c.decodeIfPresent(Bool.self, forKey: .init("select"))
         additionalFields = [:]
         let known: Set<String> = ["expect", "id", "item", "manifest", "select"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -878,11 +878,11 @@ public struct RefreshFeedEntriesElement: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         author = try c.decode(String.self, forKey: .init("author"))
         id = try c.decode(String.self, forKey: .init("id"))
-        published = c.contains(.init("published")) ? try c.decode(String.self, forKey: .init("published")) : nil
+        published = try c.decodeIfPresent(String.self, forKey: .init("published"))
         publisherIdentity = try c.decode(String.self, forKey: .init("publisherIdentity"))
         summary = try c.decode(String.self, forKey: .init("summary"))
         title = try c.decode(String.self, forKey: .init("title"))
-        url = c.contains(.init("url")) ? try c.decode(String.self, forKey: .init("url")) : nil
+        url = try c.decodeIfPresent(String.self, forKey: .init("url"))
         additionalFields = [:]
         let known: Set<String> = ["author", "id", "published", "publisherIdentity", "summary", "title", "url"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -958,9 +958,9 @@ public struct RefreshFeed: SavedDomainCommand {
         entries = try c.decode([RefreshFeedEntriesElement].self, forKey: .init("entries"))
         expect = try c.decode(String.self, forKey: .init("expect"))
         id = try c.decode(String.self, forKey: .init("id"))
-        omitted = c.contains(.init("omitted")) ? try c.decode(Int.self, forKey: .init("omitted")) : nil
+        omitted = try c.decodeIfPresent(Int.self, forKey: .init("omitted"))
         response = try c.decode(RefreshFeedResponse.self, forKey: .init("response"))
-        title = c.contains(.init("title")) ? try c.decode(String.self, forKey: .init("title")) : nil
+        title = try c.decodeIfPresent(String.self, forKey: .init("title"))
         additionalFields = [:]
         let known: Set<String> = ["entries", "expect", "id", "omitted", "response", "title"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -1061,20 +1061,20 @@ public struct ReviseViewQuery: Codable, Hashable, Sendable {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        availability = c.contains(.init("availability")) ? try c.decode(ReviseViewQueryAvailability.self, forKey: .init("availability")) : nil
-        collection = c.contains(.init("collection")) ? try c.decode(String.self, forKey: .init("collection")) : nil
-        consumption = c.contains(.init("consumption")) ? try c.decode(CaptureConsumption.self, forKey: .init("consumption")) : nil
-        direction = c.contains(.init("direction")) ? try c.decode(ReviseViewQueryDirection.self, forKey: .init("direction")) : nil
-        includeDeleted = c.contains(.init("includeDeleted")) ? try c.decode(Bool.self, forKey: .init("includeDeleted")) : nil
-        kind = c.contains(.init("kind")) ? try c.decode(ReviseViewQueryKind.self, forKey: .init("kind")) : nil
-        retention = c.contains(.init("retention")) ? try c.decode(CaptureRetention.self, forKey: .init("retention")) : nil
-        search = c.contains(.init("search")) ? try c.decode(String.self, forKey: .init("search")) : nil
-        shelf = c.contains(.init("shelf")) ? try c.decode(ReviseViewQueryShelf.self, forKey: .init("shelf")) : nil
-        sort = c.contains(.init("sort")) ? try c.decode(ReviseViewQuerySort.self, forKey: .init("sort")) : nil
-        source = c.contains(.init("source")) ? try c.decode(String.self, forKey: .init("source")) : nil
-        sourceStatus = c.contains(.init("sourceStatus")) ? try c.decode(ReviseViewQuerySourceStatus.self, forKey: .init("sourceStatus")) : nil
-        tag = c.contains(.init("tag")) ? try c.decode(String.self, forKey: .init("tag")) : nil
-        version = c.contains(.init("version")) ? try c.decode(Int.self, forKey: .init("version")) : nil
+        availability = try c.decodeIfPresent(ReviseViewQueryAvailability.self, forKey: .init("availability"))
+        collection = try c.decodeIfPresent(String.self, forKey: .init("collection"))
+        consumption = try c.decodeIfPresent(CaptureConsumption.self, forKey: .init("consumption"))
+        direction = try c.decodeIfPresent(ReviseViewQueryDirection.self, forKey: .init("direction"))
+        includeDeleted = try c.decodeIfPresent(Bool.self, forKey: .init("includeDeleted"))
+        kind = try c.decodeIfPresent(ReviseViewQueryKind.self, forKey: .init("kind"))
+        retention = try c.decodeIfPresent(CaptureRetention.self, forKey: .init("retention"))
+        search = try c.decodeIfPresent(String.self, forKey: .init("search"))
+        shelf = try c.decodeIfPresent(ReviseViewQueryShelf.self, forKey: .init("shelf"))
+        sort = try c.decodeIfPresent(ReviseViewQuerySort.self, forKey: .init("sort"))
+        source = try c.decodeIfPresent(String.self, forKey: .init("source"))
+        sourceStatus = try c.decodeIfPresent(ReviseViewQuerySourceStatus.self, forKey: .init("sourceStatus"))
+        tag = try c.decodeIfPresent(String.self, forKey: .init("tag"))
+        version = try c.decodeIfPresent(Int.self, forKey: .init("version"))
         additionalFields = [:]
         let known: Set<String> = ["availability", "collection", "consumption", "direction", "includeDeleted", "kind", "retention", "search", "shelf", "sort", "source", "sourceStatus", "tag", "version"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -1176,10 +1176,10 @@ public struct ChangeReview: SavedDomainCommand {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         action = try c.decode(ChangeReviewAction.self, forKey: .init("action"))
-        annotation = c.contains(.init("annotation")) ? try c.decode(String.self, forKey: .init("annotation")) : nil
+        annotation = try c.decodeIfPresent(String.self, forKey: .init("annotation"))
         id = try c.decode(String.self, forKey: .init("id"))
-        thread = c.contains(.init("thread")) ? try c.decode(String.self, forKey: .init("thread")) : nil
-        undoing = c.contains(.init("undoing")) ? try c.decode(String.self, forKey: .init("undoing")) : nil
+        thread = try c.decodeIfPresent(String.self, forKey: .init("thread"))
+        undoing = try c.decodeIfPresent(String.self, forKey: .init("undoing"))
         additionalFields = [:]
         let known: Set<String> = ["action", "annotation", "id", "thread", "undoing"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -1211,8 +1211,8 @@ public struct KeepAnswerClaimsElementCitationsElement: Codable, Hashable, Sendab
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        anchor = c.contains(.init("anchor")) ? try c.decode(ReviseAnnotationAnchor.self, forKey: .init("anchor")) : nil
-        annotation = c.contains(.init("annotation")) ? try c.decode(String.self, forKey: .init("annotation")) : nil
+        anchor = try c.decodeIfPresent(ReviseAnnotationAnchor.self, forKey: .init("anchor"))
+        annotation = try c.decodeIfPresent(String.self, forKey: .init("annotation"))
         source = try c.decode(String.self, forKey: .init("source"))
         additionalFields = [:]
         let known: Set<String> = ["anchor", "annotation", "source"]
@@ -1364,7 +1364,7 @@ public struct ReviseConnectionSource: Codable, Hashable, Sendable {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        annotation = c.contains(.init("annotation")) ? try c.decode(String.self, forKey: .init("annotation")) : nil
+        annotation = try c.decodeIfPresent(String.self, forKey: .init("annotation"))
         item = try c.decode(String.self, forKey: .init("item"))
         source = try c.decode(String.self, forKey: .init("source"))
         additionalFields = [:]
@@ -1471,7 +1471,7 @@ public struct SetMagazineSubscription: SavedDomainCommand {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        accessUntil = c.contains(.init("accessUntil")) ? try c.decode(String.self, forKey: .init("accessUntil")) : nil
+        accessUntil = try c.decodeIfPresent(String.self, forKey: .init("accessUntil"))
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
         id = try c.decode(String.self, forKey: .init("id"))
         plan = try c.decode(SetMagazineSubscriptionPlan.self, forKey: .init("plan"))
@@ -1524,7 +1524,7 @@ public struct RetainSourceMetadataValueVariant1Provenance: Codable, Hashable, Se
         importedAt = try c.decode(String.self, forKey: .init("importedAt"))
         rawExport = try c.decode(RetainSourceManifestOriginal.self, forKey: .init("rawExport"))
         sourceRecordDigest = try c.decode(String.self, forKey: .init("sourceRecordDigest"))
-        sourceSavedAt = c.contains(.init("sourceSavedAt")) ? try c.decode(String.self, forKey: .init("sourceSavedAt")) : nil
+        sourceSavedAt = try c.decodeIfPresent(String.self, forKey: .init("sourceSavedAt"))
         version = try c.decode(Int.self, forKey: .init("version"))
         additionalFields = [:]
         let known: Set<String> = ["documentID", "importedAt", "rawExport", "sourceRecordDigest", "sourceSavedAt", "version"]
@@ -1577,17 +1577,17 @@ public struct RetainSourceMetadataValueVariant1Values: Codable, Hashable, Sendab
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         author = try c.decode(String.self, forKey: .init("author"))
-        category = c.contains(.init("category")) ? try c.decode(String.self, forKey: .init("category")) : nil
-        firstOpened = c.contains(.init("firstOpened")) ? try c.decode(String.self, forKey: .init("firstOpened")) : nil
-        lastOpened = c.contains(.init("lastOpened")) ? try c.decode(String.self, forKey: .init("lastOpened")) : nil
-        published = c.contains(.init("published")) ? try c.decode(String.self, forKey: .init("published")) : nil
-        sourceLocation = c.contains(.init("sourceLocation")) ? try c.decode(String.self, forKey: .init("sourceLocation")) : nil
+        category = try c.decodeIfPresent(String.self, forKey: .init("category"))
+        firstOpened = try c.decodeIfPresent(String.self, forKey: .init("firstOpened"))
+        lastOpened = try c.decodeIfPresent(String.self, forKey: .init("lastOpened"))
+        published = try c.decodeIfPresent(String.self, forKey: .init("published"))
+        sourceLocation = try c.decodeIfPresent(String.self, forKey: .init("sourceLocation"))
         sourceName = try c.decode(String.self, forKey: .init("sourceName"))
         summary = try c.decode(String.self, forKey: .init("summary"))
-        suppliedFraction = c.contains(.init("suppliedFraction")) ? try c.decode(Double.self, forKey: .init("suppliedFraction")) : nil
+        suppliedFraction = try c.decodeIfPresent(Double.self, forKey: .init("suppliedFraction"))
         tags = try c.decode([String].self, forKey: .init("tags"))
         title = try c.decode(String.self, forKey: .init("title"))
-        url = c.contains(.init("url")) ? try c.decode(String.self, forKey: .init("url")) : nil
+        url = try c.decodeIfPresent(String.self, forKey: .init("url"))
         additionalFields = [:]
         let known: Set<String> = ["author", "category", "firstOpened", "lastOpened", "published", "sourceLocation", "sourceName", "summary", "suppliedFraction", "tags", "title", "url"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -1674,7 +1674,7 @@ public struct RetainSourceMetadataValueVariant2: Codable, Hashable, Sendable {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        amazonBookID = c.contains(.init("amazonBookID")) ? try c.decode(String.self, forKey: .init("amazonBookID")) : nil
+        amazonBookID = try c.decodeIfPresent(String.self, forKey: .init("amazonBookID"))
         author = try c.decode(String.self, forKey: .init("author"))
         format = try c.decode(RetainSourceMetadataValueVariant2Format.self, forKey: .init("format"))
         importedAt = try c.decode(String.self, forKey: .init("importedAt"))
@@ -1860,9 +1860,9 @@ public struct RetainImagesAssetsElementCandidate: Codable, Hashable, Sendable {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        afterPassageID = c.contains(.init("afterPassageID")) ? try c.decode(String.self, forKey: .init("afterPassageID")) : nil
+        afterPassageID = try c.decodeIfPresent(String.self, forKey: .init("afterPassageID"))
         alt = try c.decode(String.self, forKey: .init("alt"))
-        baseURL = c.contains(.init("baseURL")) ? try c.decode(String.self, forKey: .init("baseURL")) : nil
+        baseURL = try c.decodeIfPresent(String.self, forKey: .init("baseURL"))
         id = try c.decode(String.self, forKey: .init("id"))
         index = try c.decode(Int.self, forKey: .init("index"))
         itemID = try c.decode(String.self, forKey: .init("itemID"))
@@ -1965,7 +1965,7 @@ public struct RetainImagesCoverageResultsElement: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         candidate = try c.decode(String.self, forKey: .init("candidate"))
         outcome = try c.decode(RetainImagesCoverageResultsElementOutcome.self, forKey: .init("outcome"))
-        reason = c.contains(.init("reason")) ? try c.decode(String.self, forKey: .init("reason")) : nil
+        reason = try c.decodeIfPresent(String.self, forKey: .init("reason"))
         additionalFields = [:]
         let known: Set<String> = ["candidate", "outcome", "reason"]
         for key in c.allKeys where !known.contains(key.stringValue) {

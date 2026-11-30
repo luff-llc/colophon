@@ -82,7 +82,8 @@ def typescript(shapes, namespace, commands, queries, returns, result_names):
             required, optional = [], []
             for field, ty, opt in members:
                 reader = ts_reader(ty)
-                if opt and name in result_names:
+                # As in Kotlin, an optional open JSON patch field keeps an explicit null.
+                if opt and ty == 'DomainJSON' and name not in result_names:
                     reader = f'w.nullable({reader})'
                 (optional if opt else required).append(f'{field}: {reader}')
             def fields(items):
@@ -98,11 +99,11 @@ def typescript(shapes, namespace, commands, queries, returns, result_names):
         emit(name)
     lines += [f'export const namespace = {q(namespace)};', '', 'export const commands = {']
     for wire, name in commands:
-        lines.append(f'  {wire}: (payload: {name}) => w.command(namespace, {q(wire)}, payload),')
+        lines.append(f'  {wire}: (payload: {name}) => w.command(namespace, {q(wire)}, {name}, payload),')
     lines += ['};', '', 'export const queries = {']
     for wire, name in queries:
         default = '' if any(not opt for _, _, opt in shapes[name][1]) else ' = {}'
-        lines.append(f'  {wire}: (args: {name}{default}) => w.query(namespace, {q(ALIASES.get(wire, wire))}, args, {ts_reader(returns[wire])}),')
+        lines.append(f'  {wire}: (args: {name}{default}) => w.query(namespace, {q(ALIASES.get(wire, wire))}, {name}, args, {ts_reader(returns[wire])}),')
     return '\n'.join(lines + ['};', ''])
 
 
@@ -122,12 +123,13 @@ def kotlin_record(name, members, is_result, method, protocol):
     lines += ['    }', *method, '', '    companion object {', f'        fun decode(value: Any?): {name} {{',
               '            val obj = objectFields(value)', f'            return {name}(']
     for field, ty, opt in members:
-        read = kotlin_read(ty, f'obj.getValue({q(field)})')
+        read = kotlin_read(ty, f'field(obj, {q(field)})')
         if opt:
-            if is_result:
-                read = f'obj[{q(field)}]?.let {{ {kotlin_read(ty, "it")} }}'
+            # A nullable patch field keeps an explicit null; any other optional field reads null as absent.
+            if type_parts(ty)[0] == 'nullable':
+                read = f'if (obj.containsKey({q(field)})) {kotlin_read(ty, f"obj[{q(field)}]")} else null'
             else:
-                read = f'if (obj.containsKey({q(field)})) {read} else null'
+                read = f'obj[{q(field)}]?.let {{ {kotlin_read(ty, "it")} }}'
         lines.append(f'                `{field}` = {read},')
     keys = ', '.join(q(k) for k, _, _ in members)
     lines += ['                additionalFields = obj' + (f' - setOf({keys})' if keys else '') + ',',
@@ -155,7 +157,8 @@ def kotlin(shapes, namespace, folder, commands, queries, returns, result_names):
             lines += [f'enum class {name}(override val wireValue: String) : DomainWire {{']
             labels = [re.sub('[^a-zA-Z0-9_]', '_', value) for value in members]
             lines += ['    ' + ',\n    '.join(f'`{label}`({q(value)})' for label, value in zip(labels, members)) + ';',
-                      '', '    companion object {', f'        fun decode(value: Any?): {name} = entries.first {{ it.wireValue == value }}',
+                      '', '    companion object {', f'        fun decode(value: Any?): {name} =',
+                      f'            entries.firstOrNull {{ it.wireValue == value }} ?: wireError({q(" | ".join(members))})',
                       '    }', '}', '']
         else:
             lines.append(f'sealed interface {name} : DomainWire {{')

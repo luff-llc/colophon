@@ -74,7 +74,7 @@ export type DeleteCell = w.ValueOf<typeof DeleteCell>;
 export const RecordOutputOutputsElementVariant1 = w.record({
   text: w.string
 }, {
-  blob: w.json
+  blob: w.nullable(w.json)
 });
 export type RecordOutputOutputsElementVariant1 = w.ValueOf<typeof RecordOutputOutputsElementVariant1>;
 
@@ -88,7 +88,7 @@ export type RecordOutputOutputsElementVariant2Blob = w.ValueOf<typeof RecordOutp
 export const RecordOutputOutputsElementVariant2 = w.record({
   blob: RecordOutputOutputsElementVariant2Blob
 }, {
-  text: w.json
+  text: w.nullable(w.json)
 });
 export type RecordOutputOutputsElementVariant2 = w.ValueOf<typeof RecordOutputOutputsElementVariant2>;
 
@@ -206,9 +206,9 @@ export const NotebookRow = w.record({
   cellCount: w.integer,
   revision: w.string
 }, {
-  topic: w.nullable(w.string),
-  created: w.nullable(w.string),
-  updated: w.nullable(w.string)
+  topic: w.string,
+  created: w.string,
+  updated: w.string
 });
 export type NotebookRow = w.ValueOf<typeof NotebookRow>;
 
@@ -223,10 +223,10 @@ export const NotebookDetail = w.record({
   materialCount: w.integer,
   extensions: w.dictionary(w.json)
 }, {
-  topic: w.nullable(w.string),
-  orderRevision: w.nullable(w.string),
-  created: w.nullable(w.string),
-  updated: w.nullable(w.string)
+  topic: w.string,
+  orderRevision: w.string,
+  created: w.string,
+  updated: w.string
 });
 export type NotebookDetail = w.ValueOf<typeof NotebookDetail>;
 
@@ -238,10 +238,10 @@ export const EntryRow = w.record({
   cellCount: w.integer,
   alternativeCount: w.integer
 }, {
-  title: w.nullable(w.string),
-  date: w.nullable(w.string),
-  created: w.nullable(w.string),
-  updated: w.nullable(w.string)
+  title: w.string,
+  date: w.string,
+  created: w.string,
+  updated: w.string
 });
 export type EntryRow = w.ValueOf<typeof EntryRow>;
 
@@ -251,10 +251,10 @@ export const EntryValue = w.record({
   author: w.string,
   authorLabel: w.string
 }, {
-  title: w.nullable(w.string),
-  date: w.nullable(w.string),
-  created: w.nullable(w.string),
-  updated: w.nullable(w.string)
+  title: w.string,
+  date: w.string,
+  created: w.string,
+  updated: w.string
 });
 export type EntryValue = w.ValueOf<typeof EntryValue>;
 
@@ -276,10 +276,10 @@ export const CellRow = w.record({
   alternativeCount: w.integer,
   outputIsCurrent: w.boolean
 }, {
-  language: w.nullable(w.string),
-  entry: w.nullable(w.string),
-  latestRun: w.nullable(w.string),
-  truncated: w.nullable(w.boolean)
+  language: w.string,
+  entry: w.string,
+  latestRun: w.string,
+  truncated: w.boolean
 });
 export type CellRow = w.ValueOf<typeof CellRow>;
 
@@ -290,7 +290,7 @@ export const Attribution = w.record({
   origin: w.string,
   clock: w.integer
 }, {
-  id: w.nullable(w.string)
+  id: w.string
 });
 export type Attribution = w.ValueOf<typeof Attribution>;
 
@@ -301,9 +301,9 @@ export const CellDetail = w.record({
   outputIsCurrent: w.boolean,
   extensions: w.dictionary(w.json)
 }, {
-  language: w.nullable(w.string),
-  entry: w.nullable(w.string),
-  latestRun: w.nullable(w.string)
+  language: w.string,
+  entry: w.string,
+  latestRun: w.string
 });
 export type CellDetail = w.ValueOf<typeof CellDetail>;
 
@@ -317,16 +317,16 @@ export type BlobDescriptor = w.ValueOf<typeof BlobDescriptor>;
 export const SourceReference = w.record({
   kind: w.string
 }, {
-  url: w.nullable(w.string),
-  library: w.nullable(w.string),
-  namespace: w.nullable(w.string),
-  artifact: w.nullable(w.string),
-  revision: w.nullable(w.string),
-  quote: w.nullable(w.string),
-  page: w.nullable(w.integer),
-  seconds: w.nullable(w.number),
-  recording: w.nullable(w.string),
-  extensions: w.nullable(w.dictionary(w.json))
+  url: w.string,
+  library: w.string,
+  namespace: w.string,
+  artifact: w.string,
+  revision: w.string,
+  quote: w.string,
+  page: w.integer,
+  seconds: w.number,
+  recording: w.string,
+  extensions: w.dictionary(w.json)
 });
 export type SourceReference = w.ValueOf<typeof SourceReference>;
 
@@ -337,9 +337,9 @@ export const AttachmentRow = w.record({
   revision: w.string,
   authorLabel: w.string
 }, {
-  mime: w.nullable(w.string),
-  blob: w.nullable(BlobDescriptor),
-  source: w.nullable(SourceReference)
+  mime: w.string,
+  blob: BlobDescriptor,
+  source: SourceReference
 });
 export type AttachmentRow = w.ValueOf<typeof AttachmentRow>;
 
@@ -351,18 +351,18 @@ export const ProposalRow = w.record({
   inputCurrent: w.boolean,
   authorLabel: w.string
 }, {
-  title: w.nullable(w.string),
-  reviewRevision: w.nullable(w.string),
-  truncated: w.nullable(w.boolean)
+  title: w.string,
+  reviewRevision: w.string,
+  truncated: w.boolean
 });
 export type ProposalRow = w.ValueOf<typeof ProposalRow>;
 
 export const RunOutput = w.record({
   mime: w.string
 }, {
-  text: w.nullable(w.string),
-  blob: w.nullable(BlobDescriptor),
-  extensions: w.nullable(w.dictionary(w.json))
+  text: w.string,
+  blob: BlobDescriptor,
+  extensions: w.dictionary(w.json)
 });
 export type RunOutput = w.ValueOf<typeof RunOutput>;
 
@@ -375,17 +375,17 @@ export const ContentRecord = w.record({
   origin: w.string,
   clock: w.integer
 }, {
-  cell: w.nullable(w.string),
-  entry: w.nullable(w.string),
-  sourceDigest: w.nullable(w.string),
-  runtime: w.nullable(w.string),
-  outputs: w.nullable(w.array(RunOutput)),
-  error: w.nullable(w.string),
-  markdown: w.nullable(w.string),
-  inputs: w.nullable(w.dictionary(w.string)),
-  title: w.nullable(w.string),
-  tags: w.nullable(w.array(w.string)),
-  reviewedMarkdown: w.nullable(w.string)
+  cell: w.string,
+  entry: w.string,
+  sourceDigest: w.string,
+  runtime: w.string,
+  outputs: w.array(RunOutput),
+  error: w.string,
+  markdown: w.string,
+  inputs: w.dictionary(w.string),
+  title: w.string,
+  tags: w.array(w.string),
+  reviewedMarkdown: w.string
 });
 export type ContentRecord = w.ValueOf<typeof ContentRecord>;
 
@@ -402,26 +402,26 @@ export const ConflictRow = w.record({
   candidate: w.json,
   historical: w.boolean
 }, {
-  operation: w.nullable(w.string),
-  revision: w.nullable(w.string),
-  id: w.nullable(w.string),
-  expected: w.nullable(w.json),
-  found: w.nullable(w.json),
-  author: w.nullable(w.string),
-  authorLabel: w.nullable(w.string),
-  origin: w.nullable(w.string),
-  clock: w.nullable(w.integer),
-  outcome: w.nullable(w.string),
-  reason: w.nullable(w.string),
-  resolved: w.nullable(w.boolean),
-  attribution: w.nullable(ConflictAttribution)
+  operation: w.string,
+  revision: w.string,
+  id: w.string,
+  expected: w.json,
+  found: w.json,
+  author: w.string,
+  authorLabel: w.string,
+  origin: w.string,
+  clock: w.integer,
+  outcome: w.string,
+  reason: w.string,
+  resolved: w.boolean,
+  attribution: ConflictAttribution
 });
 export type ConflictRow = w.ValueOf<typeof ConflictRow>;
 
 export const ContentDetail = w.record({
   versions: w.page(ConflictRow)
 }, {
-  record: w.nullable(ContentRecord)
+  record: ContentRecord
 });
 export type ContentDetail = w.ValueOf<typeof ContentDetail>;
 
@@ -440,8 +440,8 @@ export type NoteCounts = w.ValueOf<typeof NoteCounts>;
 export const DiagnosticRow = w.record({
   reason: w.string
 }, {
-  id: w.nullable(w.string),
-  operation: w.nullable(w.string)
+  id: w.string,
+  operation: w.string
 });
 export type DiagnosticRow = w.ValueOf<typeof DiagnosticRow>;
 
@@ -542,32 +542,32 @@ export type InvalidQuery = w.ValueOf<typeof InvalidQuery>;
 export const namespace = "notes";
 
 export const commands = {
-  createNotebook: (payload: CreateNotebook) => w.command(namespace, "createNotebook", payload),
-  renameNotebook: (payload: RenameNotebook) => w.command(namespace, "renameNotebook", payload),
-  archiveNotebook: (payload: ArchiveNotebook) => w.command(namespace, "archiveNotebook", payload),
-  putCell: (payload: PutCell) => w.command(namespace, "putCell", payload),
-  resolveCell: (payload: ResolveCell) => w.command(namespace, "resolveCell", payload),
-  moveCell: (payload: MoveCell) => w.command(namespace, "moveCell", payload),
-  deleteCell: (payload: DeleteCell) => w.command(namespace, "deleteCell", payload),
-  recordOutput: (payload: RecordOutput) => w.command(namespace, "recordOutput", payload),
-  putEntry: (payload: PutEntry) => w.command(namespace, "putEntry", payload),
-  resolveEntry: (payload: ResolveEntry) => w.command(namespace, "resolveEntry", payload),
-  addAttachment: (payload: AddAttachment) => w.command(namespace, "addAttachment", payload),
-  proposeEntry: (payload: ProposeEntry) => w.command(namespace, "proposeEntry", payload),
-  reviewProposal: (payload: ReviewProposal) => w.command(namespace, "reviewProposal", payload),
+  createNotebook: (payload: CreateNotebook) => w.command(namespace, "createNotebook", CreateNotebook, payload),
+  renameNotebook: (payload: RenameNotebook) => w.command(namespace, "renameNotebook", RenameNotebook, payload),
+  archiveNotebook: (payload: ArchiveNotebook) => w.command(namespace, "archiveNotebook", ArchiveNotebook, payload),
+  putCell: (payload: PutCell) => w.command(namespace, "putCell", PutCell, payload),
+  resolveCell: (payload: ResolveCell) => w.command(namespace, "resolveCell", ResolveCell, payload),
+  moveCell: (payload: MoveCell) => w.command(namespace, "moveCell", MoveCell, payload),
+  deleteCell: (payload: DeleteCell) => w.command(namespace, "deleteCell", DeleteCell, payload),
+  recordOutput: (payload: RecordOutput) => w.command(namespace, "recordOutput", RecordOutput, payload),
+  putEntry: (payload: PutEntry) => w.command(namespace, "putEntry", PutEntry, payload),
+  resolveEntry: (payload: ResolveEntry) => w.command(namespace, "resolveEntry", ResolveEntry, payload),
+  addAttachment: (payload: AddAttachment) => w.command(namespace, "addAttachment", AddAttachment, payload),
+  proposeEntry: (payload: ProposeEntry) => w.command(namespace, "proposeEntry", ProposeEntry, payload),
+  reviewProposal: (payload: ReviewProposal) => w.command(namespace, "reviewProposal", ReviewProposal, payload),
 };
 
 export const queries = {
-  notebooks: (args: NotebooksQuery = {}) => w.query(namespace, "notebooks", args, w.page(NotebookRow)),
-  notebook: (args: NotebookQuery) => w.query(namespace, "notebook", args, NotebookDetail),
-  entries: (args: EntriesQuery) => w.query(namespace, "entries", args, w.page(EntryRow)),
-  entry: (args: EntryQuery) => w.query(namespace, "entry", args, EntryDetail),
-  cells: (args: CellsQuery) => w.query(namespace, "cells", args, w.page(CellRow)),
-  cell: (args: CellQuery) => w.query(namespace, "cell", args, CellDetail),
-  attachments: (args: AttachmentsQuery) => w.query(namespace, "attachments", args, w.page(AttachmentRow)),
-  proposals: (args: ProposalsQuery) => w.query(namespace, "proposals", args, w.page(ProposalRow)),
-  contentDetail: (args: ContentDetailQuery) => w.query(namespace, "contentDetail", args, ContentDetail),
-  noteCounts: (args: NoteCountsQuery = {}) => w.query(namespace, "noteCounts", args, NoteCounts),
-  conflicts: (args: ConflictsQuery = {}) => w.query(namespace, "conflicts", args, w.page(ConflictRow)),
-  invalid: (args: InvalidQuery = {}) => w.query(namespace, "invalid", args, w.page(DiagnosticRow)),
+  notebooks: (args: NotebooksQuery = {}) => w.query(namespace, "notebooks", NotebooksQuery, args, w.page(NotebookRow)),
+  notebook: (args: NotebookQuery) => w.query(namespace, "notebook", NotebookQuery, args, NotebookDetail),
+  entries: (args: EntriesQuery) => w.query(namespace, "entries", EntriesQuery, args, w.page(EntryRow)),
+  entry: (args: EntryQuery) => w.query(namespace, "entry", EntryQuery, args, EntryDetail),
+  cells: (args: CellsQuery) => w.query(namespace, "cells", CellsQuery, args, w.page(CellRow)),
+  cell: (args: CellQuery) => w.query(namespace, "cell", CellQuery, args, CellDetail),
+  attachments: (args: AttachmentsQuery) => w.query(namespace, "attachments", AttachmentsQuery, args, w.page(AttachmentRow)),
+  proposals: (args: ProposalsQuery) => w.query(namespace, "proposals", ProposalsQuery, args, w.page(ProposalRow)),
+  contentDetail: (args: ContentDetailQuery) => w.query(namespace, "contentDetail", ContentDetailQuery, args, ContentDetail),
+  noteCounts: (args: NoteCountsQuery = {}) => w.query(namespace, "noteCounts", NoteCountsQuery, args, NoteCounts),
+  conflicts: (args: ConflictsQuery = {}) => w.query(namespace, "conflicts", ConflictsQuery, args, w.page(ConflictRow)),
+  invalid: (args: InvalidQuery = {}) => w.query(namespace, "invalid", InvalidQuery, args, w.page(DiagnosticRow)),
 };

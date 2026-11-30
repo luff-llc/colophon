@@ -544,15 +544,15 @@ export const ItemRow = w.record({
   conflictCount: w.integer,
   revision: w.string
 }, {
-  title: w.nullable(w.string),
-  creator: w.nullable(w.string),
-  url: w.nullable(w.string),
-  consumption: w.nullable(w.string),
-  retention: w.nullable(w.string),
-  added: w.nullable(w.string),
-  progress: w.nullable(w.json),
-  touched: w.nullable(w.integer),
-  deleted: w.nullable(w.boolean)
+  title: w.string,
+  creator: w.string,
+  url: w.string,
+  consumption: w.string,
+  retention: w.string,
+  added: w.string,
+  progress: w.json,
+  touched: w.integer,
+  deleted: w.boolean
 });
 export type ItemRow = w.ValueOf<typeof ItemRow>;
 
@@ -564,24 +564,24 @@ export const ItemValue = w.record({
   origin: w.string,
   clock: w.integer
 }, {
-  title: w.nullable(w.string),
-  creator: w.nullable(w.string),
-  summary: w.nullable(w.string),
-  collection: w.nullable(w.string),
-  tags: w.nullable(w.array(w.string)),
-  url: w.nullable(w.string),
-  consumption: w.nullable(w.string),
-  retention: w.nullable(w.string),
-  added: w.nullable(w.string)
+  title: w.string,
+  creator: w.string,
+  summary: w.string,
+  collection: w.string,
+  tags: w.array(w.string),
+  url: w.string,
+  consumption: w.string,
+  retention: w.string,
+  added: w.string
 });
 export type ItemValue = w.ValueOf<typeof ItemValue>;
 
 export const ItemHeads = w.record({}, {
-  activity: w.nullable(w.string),
-  metadata: w.nullable(w.string),
-  position: w.nullable(w.string),
-  source: w.nullable(w.string),
-  state: w.nullable(w.string)
+  activity: w.string,
+  metadata: w.string,
+  position: w.string,
+  source: w.string,
+  state: w.string
 });
 export type ItemHeads = w.ValueOf<typeof ItemHeads>;
 
@@ -590,8 +590,8 @@ export const ItemDetail = w.record({
   heads: ItemHeads,
   metadataOnly: w.boolean
 }, {
-  selectedSource: w.nullable(w.string),
-  extensions: w.nullable(w.dictionary(w.json))
+  selectedSource: w.string,
+  extensions: w.dictionary(w.json)
 });
 export type ItemDetail = w.ValueOf<typeof ItemDetail>;
 
@@ -624,8 +624,8 @@ export const SourceVersion = w.record({
   extractionVersion: w.integer,
   coverage: w.string
 }, {
-  original: w.nullable(BlobDescriptor),
-  pageCount: w.nullable(w.integer)
+  original: BlobDescriptor,
+  pageCount: w.integer
 });
 export type SourceVersion = w.ValueOf<typeof SourceVersion>;
 
@@ -637,8 +637,8 @@ export const ImageCandidate = w.record({
   sourceURL: w.string,
   alt: w.string
 }, {
-  baseURL: w.nullable(w.string),
-  afterPassageID: w.nullable(w.string)
+  baseURL: w.string,
+  afterPassageID: w.string
 });
 export type ImageCandidate = w.ValueOf<typeof ImageCandidate>;
 
@@ -670,30 +670,30 @@ export type SourceMetadata = w.ValueOf<typeof SourceMetadata>;
 export const ReadingPosition = w.record({
   kind: w.string
 }, {
-  index: w.nullable(w.integer),
-  id: w.nullable(w.string),
-  offsetUTF16: w.nullable(w.integer)
+  index: w.integer,
+  id: w.string,
+  offsetUTF16: w.integer
 });
 export type ReadingPosition = w.ValueOf<typeof ReadingPosition>;
 
 export const PositionValue = w.record({}, {
-  position: w.nullable(ReadingPosition),
-  revision: w.nullable(w.string),
-  source: w.nullable(w.string),
-  updated: w.nullable(w.string)
+  position: ReadingPosition,
+  revision: w.string,
+  source: w.string,
+  updated: w.string
 });
 export type PositionValue = w.ValueOf<typeof PositionValue>;
 
 export const AnnotationAnchor = w.record({
   kind: w.string
 }, {
-  passageID: w.nullable(w.string),
-  startUTF16: w.nullable(w.integer),
-  lengthUTF16: w.nullable(w.integer),
-  quote: w.nullable(w.string),
-  index: w.nullable(w.integer),
-  location: w.nullable(w.string),
-  reason: w.nullable(w.string)
+  passageID: w.string,
+  startUTF16: w.integer,
+  lengthUTF16: w.integer,
+  quote: w.string,
+  index: w.integer,
+  location: w.string,
+  reason: w.string
 });
 export type AnnotationAnchor = w.ValueOf<typeof AnnotationAnchor>;
 
@@ -708,10 +708,10 @@ export const AnnotationRow = w.record({
   tags: w.array(w.string),
   headCount: w.integer
 }, {
-  anchorPreview: w.nullable(TextPreview),
-  textPreview: w.nullable(TextPreview),
-  authorLabel: w.nullable(w.string),
-  headsTruncated: w.nullable(w.boolean)
+  anchorPreview: TextPreview,
+  textPreview: TextPreview,
+  authorLabel: w.string,
+  headsTruncated: w.boolean
 });
 export type AnnotationRow = w.ValueOf<typeof AnnotationRow>;
 
@@ -730,7 +730,7 @@ export const AnnotationRevision = w.record({
   origin: w.string,
   clock: w.integer
 }, {
-  historical: w.nullable(w.boolean)
+  historical: w.boolean
 });
 export type AnnotationRevision = w.ValueOf<typeof AnnotationRevision>;
 
@@ -740,8 +740,8 @@ export const AnnotationDetail = w.record({
   heads: w.array(w.string),
   sourceStatus: w.string
 }, {
-  current: w.nullable(AnnotationRevision),
-  extensions: w.nullable(w.dictionary(w.json))
+  current: AnnotationRevision,
+  extensions: w.dictionary(w.json)
 });
 export type AnnotationDetail = w.ValueOf<typeof AnnotationDetail>;
 
@@ -767,9 +767,9 @@ export const FeedEntryRow = w.record({
   author: w.string,
   summaryPreview: TextPreview
 }, {
-  url: w.nullable(w.string),
-  published: w.nullable(w.string),
-  response: w.nullable(BlobDescriptor)
+  url: w.string,
+  published: w.string,
+  response: BlobDescriptor
 });
 export type FeedEntryRow = w.ValueOf<typeof FeedEntryRow>;
 
@@ -779,8 +779,8 @@ export const SavedViewRow = w.record({
   conflicted: w.boolean,
   headCount: w.integer
 }, {
-  name: w.nullable(w.string),
-  revision: w.nullable(w.string)
+  name: w.string,
+  revision: w.string
 });
 export type SavedViewRow = w.ValueOf<typeof SavedViewRow>;
 
@@ -839,7 +839,7 @@ export const ViewRevision = w.record({
   origin: w.string,
   clock: w.integer
 }, {
-  historical: w.nullable(w.boolean)
+  historical: w.boolean
 });
 export type ViewRevision = w.ValueOf<typeof ViewRevision>;
 
@@ -856,9 +856,9 @@ export const ReviewQueue = w.record({
   eligibleCount: w.integer,
   rows: w.array(AnnotationRow)
 }, {
-  decisionRevision: w.nullable(w.string),
-  next: w.nullable(w.string),
-  total: w.nullable(w.integer)
+  decisionRevision: w.string,
+  next: w.string,
+  total: w.integer
 });
 export type ReviewQueue = w.ValueOf<typeof ReviewQueue>;
 
@@ -871,29 +871,29 @@ export const ReviewRow = w.record({
   origin: w.string,
   clock: w.integer
 }, {
-  thread: w.nullable(w.string),
-  annotation: w.nullable(w.string),
-  undoing: w.nullable(w.string)
+  thread: w.string,
+  annotation: w.string,
+  undoing: w.string
 });
 export type ReviewRow = w.ValueOf<typeof ReviewRow>;
 
 export const AnswerRow = w.record({
   id: w.string
 }, {
-  question: w.nullable(w.string),
-  evidenceCount: w.nullable(w.integer),
-  sourceStatus: w.nullable(w.string),
-  visibilityHeads: w.nullable(w.array(w.string)),
-  visibilityHeadCount: w.nullable(w.integer),
-  claimCount: w.nullable(w.integer),
-  hidden: w.nullable(w.boolean),
-  conflicted: w.nullable(w.boolean),
-  revision: w.nullable(w.string),
-  author: w.nullable(w.string),
-  authorLabel: w.nullable(w.string),
-  origin: w.nullable(w.string),
-  clock: w.nullable(w.integer),
-  truncated: w.nullable(w.boolean)
+  question: w.string,
+  evidenceCount: w.integer,
+  sourceStatus: w.string,
+  visibilityHeads: w.array(w.string),
+  visibilityHeadCount: w.integer,
+  claimCount: w.integer,
+  hidden: w.boolean,
+  conflicted: w.boolean,
+  revision: w.string,
+  author: w.string,
+  authorLabel: w.string,
+  origin: w.string,
+  clock: w.integer,
+  truncated: w.boolean
 });
 export type AnswerRow = w.ValueOf<typeof AnswerRow>;
 
@@ -914,8 +914,8 @@ export type AnswerAttribution = w.ValueOf<typeof AnswerAttribution>;
 export const EvidenceReference = w.record({
   source: w.string
 }, {
-  annotation: w.nullable(w.string),
-  anchor: w.nullable(AnnotationAnchor)
+  annotation: w.string,
+  anchor: AnnotationAnchor
 });
 export type EvidenceReference = w.ValueOf<typeof EvidenceReference>;
 
@@ -941,7 +941,7 @@ export const Endpoint = w.record({
   item: w.string,
   source: w.string
 }, {
-  annotation: w.nullable(w.string)
+  annotation: w.string
 });
 export type Endpoint = w.ValueOf<typeof Endpoint>;
 
@@ -949,15 +949,15 @@ export const ConnectionRow = w.record({
   id: w.string,
   heads: w.array(w.string)
 }, {
-  connection: w.nullable(w.string),
-  source: w.nullable(Endpoint),
-  target: w.nullable(Endpoint),
-  relation: w.nullable(w.string),
-  reasonPreview: w.nullable(TextPreview),
-  retracted: w.nullable(w.boolean),
-  conflicted: w.nullable(w.boolean),
-  headCount: w.nullable(w.integer),
-  revision: w.nullable(w.string)
+  connection: w.string,
+  source: Endpoint,
+  target: Endpoint,
+  relation: w.string,
+  reasonPreview: TextPreview,
+  retracted: w.boolean,
+  conflicted: w.boolean,
+  headCount: w.integer,
+  revision: w.string
 });
 export type ConnectionRow = w.ValueOf<typeof ConnectionRow>;
 
@@ -973,7 +973,7 @@ export const SubscriptionRow = w.record({
   origin: w.string,
   clock: w.integer
 }, {
-  accessUntil: w.nullable(w.string)
+  accessUntil: w.string
 });
 export type SubscriptionRow = w.ValueOf<typeof SubscriptionRow>;
 
@@ -984,7 +984,7 @@ export const Attribution = w.record({
   origin: w.string,
   clock: w.integer
 }, {
-  id: w.nullable(w.string)
+  id: w.string
 });
 export type Attribution = w.ValueOf<typeof Attribution>;
 
@@ -1001,27 +1001,27 @@ export const ConflictRow = w.record({
   candidate: w.json,
   historical: w.boolean
 }, {
-  operation: w.nullable(w.string),
-  revision: w.nullable(w.string),
-  id: w.nullable(w.string),
-  expected: w.nullable(w.json),
-  found: w.nullable(w.json),
-  author: w.nullable(w.string),
-  authorLabel: w.nullable(w.string),
-  origin: w.nullable(w.string),
-  clock: w.nullable(w.integer),
-  outcome: w.nullable(w.string),
-  reason: w.nullable(w.string),
-  resolved: w.nullable(w.boolean),
-  attribution: w.nullable(ConflictAttribution)
+  operation: w.string,
+  revision: w.string,
+  id: w.string,
+  expected: w.json,
+  found: w.json,
+  author: w.string,
+  authorLabel: w.string,
+  origin: w.string,
+  clock: w.integer,
+  outcome: w.string,
+  reason: w.string,
+  resolved: w.boolean,
+  attribution: ConflictAttribution
 });
 export type ConflictRow = w.ValueOf<typeof ConflictRow>;
 
 export const DiagnosticRow = w.record({
   reason: w.string
 }, {
-  id: w.nullable(w.string),
-  operation: w.nullable(w.string)
+  id: w.string,
+  operation: w.string
 });
 export type DiagnosticRow = w.ValueOf<typeof DiagnosticRow>;
 
@@ -1191,51 +1191,51 @@ export type SourceRow = w.ValueOf<typeof SourceRow>;
 export const namespace = "reading.saved";
 
 export const commands = {
-  capture: (payload: Capture) => w.command(namespace, "capture", payload),
-  setState: (payload: SetState) => w.command(namespace, "setState", payload),
-  editMetadata: (payload: EditMetadata) => w.command(namespace, "editMetadata", payload),
-  delete: (payload: Delete) => w.command(namespace, "delete", payload),
-  retainSource: (payload: RetainSource) => w.command(namespace, "retainSource", payload),
-  selectSource: (payload: SelectSource) => w.command(namespace, "selectSource", payload),
-  position: (payload: Position) => w.command(namespace, "position", payload),
-  reviseAnnotation: (payload: ReviseAnnotation) => w.command(namespace, "reviseAnnotation", payload),
-  tagAnnotations: (payload: TagAnnotations) => w.command(namespace, "tagAnnotations", payload),
-  followFeed: (payload: FollowFeed) => w.command(namespace, "followFeed", payload),
-  unfollowFeed: (payload: UnfollowFeed) => w.command(namespace, "unfollowFeed", payload),
-  organizeFeed: (payload: OrganizeFeed) => w.command(namespace, "organizeFeed", payload),
-  refreshFeed: (payload: RefreshFeed) => w.command(namespace, "refreshFeed", payload),
-  reviseView: (payload: ReviseView) => w.command(namespace, "reviseView", payload),
-  changeReview: (payload: ChangeReview) => w.command(namespace, "changeReview", payload),
-  keepAnswer: (payload: KeepAnswer) => w.command(namespace, "keepAnswer", payload),
-  setAnswerVisibility: (payload: SetAnswerVisibility) => w.command(namespace, "setAnswerVisibility", payload),
-  reviseConnection: (payload: ReviseConnection) => w.command(namespace, "reviseConnection", payload),
-  setMagazineSubscription: (payload: SetMagazineSubscription) => w.command(namespace, "setMagazineSubscription", payload),
-  retainSourceMetadata: (payload: RetainSourceMetadata) => w.command(namespace, "retainSourceMetadata", payload),
-  attachOriginal: (payload: AttachOriginal) => w.command(namespace, "attachOriginal", payload),
-  retainImages: (payload: RetainImages) => w.command(namespace, "retainImages", payload),
-  captureReading: (payload: CaptureReading) => w.command(namespace, "captureReading", payload),
-  selectReadingCheckpoint: (payload: SelectReadingCheckpoint) => w.command(namespace, "selectReadingCheckpoint", payload),
+  capture: (payload: Capture) => w.command(namespace, "capture", Capture, payload),
+  setState: (payload: SetState) => w.command(namespace, "setState", SetState, payload),
+  editMetadata: (payload: EditMetadata) => w.command(namespace, "editMetadata", EditMetadata, payload),
+  delete: (payload: Delete) => w.command(namespace, "delete", Delete, payload),
+  retainSource: (payload: RetainSource) => w.command(namespace, "retainSource", RetainSource, payload),
+  selectSource: (payload: SelectSource) => w.command(namespace, "selectSource", SelectSource, payload),
+  position: (payload: Position) => w.command(namespace, "position", Position, payload),
+  reviseAnnotation: (payload: ReviseAnnotation) => w.command(namespace, "reviseAnnotation", ReviseAnnotation, payload),
+  tagAnnotations: (payload: TagAnnotations) => w.command(namespace, "tagAnnotations", TagAnnotations, payload),
+  followFeed: (payload: FollowFeed) => w.command(namespace, "followFeed", FollowFeed, payload),
+  unfollowFeed: (payload: UnfollowFeed) => w.command(namespace, "unfollowFeed", UnfollowFeed, payload),
+  organizeFeed: (payload: OrganizeFeed) => w.command(namespace, "organizeFeed", OrganizeFeed, payload),
+  refreshFeed: (payload: RefreshFeed) => w.command(namespace, "refreshFeed", RefreshFeed, payload),
+  reviseView: (payload: ReviseView) => w.command(namespace, "reviseView", ReviseView, payload),
+  changeReview: (payload: ChangeReview) => w.command(namespace, "changeReview", ChangeReview, payload),
+  keepAnswer: (payload: KeepAnswer) => w.command(namespace, "keepAnswer", KeepAnswer, payload),
+  setAnswerVisibility: (payload: SetAnswerVisibility) => w.command(namespace, "setAnswerVisibility", SetAnswerVisibility, payload),
+  reviseConnection: (payload: ReviseConnection) => w.command(namespace, "reviseConnection", ReviseConnection, payload),
+  setMagazineSubscription: (payload: SetMagazineSubscription) => w.command(namespace, "setMagazineSubscription", SetMagazineSubscription, payload),
+  retainSourceMetadata: (payload: RetainSourceMetadata) => w.command(namespace, "retainSourceMetadata", RetainSourceMetadata, payload),
+  attachOriginal: (payload: AttachOriginal) => w.command(namespace, "attachOriginal", AttachOriginal, payload),
+  retainImages: (payload: RetainImages) => w.command(namespace, "retainImages", RetainImages, payload),
+  captureReading: (payload: CaptureReading) => w.command(namespace, "captureReading", CaptureReading, payload),
+  selectReadingCheckpoint: (payload: SelectReadingCheckpoint) => w.command(namespace, "selectReadingCheckpoint", SelectReadingCheckpoint, payload),
 };
 
 export const queries = {
-  items: (args: ItemsQuery = {}) => w.query(namespace, "items", args, w.page(ItemRow)),
-  item: (args: ItemQuery) => w.query(namespace, "item", args, ItemDetail),
-  readingCounts: (args: ReadingCountsQuery = {}) => w.query(namespace, "readingCounts", args, ReadingCounts),
-  sources: (args: SourcesQuery) => w.query(namespace, "sources", args, w.page(SourceRow)),
-  getPosition: (args: PositionQuery) => w.query(namespace, "position", args, w.nullable(PositionValue)),
-  annotations: (args: AnnotationsQuery = {}) => w.query(namespace, "annotations", args, w.page(AnnotationRow)),
-  annotation: (args: AnnotationQuery) => w.query(namespace, "annotation", args, AnnotationDetail),
-  annotationHistory: (args: AnnotationHistoryQuery) => w.query(namespace, "annotationHistory", args, w.page(AnnotationRevision)),
-  feeds: (args: FeedsQuery = {}) => w.query(namespace, "feeds", args, w.page(FeedRow)),
-  feedEntries: (args: FeedEntriesQuery) => w.query(namespace, "feedEntries", args, w.page(FeedEntryRow)),
-  savedViews: (args: SavedViewsQuery = {}) => w.query(namespace, "savedViews", args, w.page(SavedViewRow)),
-  savedView: (args: SavedViewQuery) => w.query(namespace, "savedView", args, SavedViewDetail),
-  reviewQueue: (args: ReviewQueueQuery = {}) => w.query(namespace, "reviewQueue", args, ReviewQueue),
-  reviewHistory: (args: ReviewHistoryQuery = {}) => w.query(namespace, "reviewHistory", args, w.page(ReviewRow)),
-  answers: (args: AnswersQuery = {}) => w.query(namespace, "answers", args, w.page(AnswerRow)),
-  answer: (args: AnswerQuery) => w.query(namespace, "answer", args, AnswerDetail),
-  connections: (args: ConnectionsQuery = {}) => w.query(namespace, "connections", args, w.page(ConnectionRow)),
-  subscriptions: (args: SubscriptionsQuery = {}) => w.query(namespace, "subscriptions", args, w.page(SubscriptionRow)),
-  conflicts: (args: ConflictsQuery) => w.query(namespace, "conflicts", args, w.page(ConflictRow)),
-  invalid: (args: InvalidQuery = {}) => w.query(namespace, "invalid", args, w.page(DiagnosticRow)),
+  items: (args: ItemsQuery = {}) => w.query(namespace, "items", ItemsQuery, args, w.page(ItemRow)),
+  item: (args: ItemQuery) => w.query(namespace, "item", ItemQuery, args, ItemDetail),
+  readingCounts: (args: ReadingCountsQuery = {}) => w.query(namespace, "readingCounts", ReadingCountsQuery, args, ReadingCounts),
+  sources: (args: SourcesQuery) => w.query(namespace, "sources", SourcesQuery, args, w.page(SourceRow)),
+  getPosition: (args: PositionQuery) => w.query(namespace, "position", PositionQuery, args, w.nullable(PositionValue)),
+  annotations: (args: AnnotationsQuery = {}) => w.query(namespace, "annotations", AnnotationsQuery, args, w.page(AnnotationRow)),
+  annotation: (args: AnnotationQuery) => w.query(namespace, "annotation", AnnotationQuery, args, AnnotationDetail),
+  annotationHistory: (args: AnnotationHistoryQuery) => w.query(namespace, "annotationHistory", AnnotationHistoryQuery, args, w.page(AnnotationRevision)),
+  feeds: (args: FeedsQuery = {}) => w.query(namespace, "feeds", FeedsQuery, args, w.page(FeedRow)),
+  feedEntries: (args: FeedEntriesQuery) => w.query(namespace, "feedEntries", FeedEntriesQuery, args, w.page(FeedEntryRow)),
+  savedViews: (args: SavedViewsQuery = {}) => w.query(namespace, "savedViews", SavedViewsQuery, args, w.page(SavedViewRow)),
+  savedView: (args: SavedViewQuery) => w.query(namespace, "savedView", SavedViewQuery, args, SavedViewDetail),
+  reviewQueue: (args: ReviewQueueQuery = {}) => w.query(namespace, "reviewQueue", ReviewQueueQuery, args, ReviewQueue),
+  reviewHistory: (args: ReviewHistoryQuery = {}) => w.query(namespace, "reviewHistory", ReviewHistoryQuery, args, w.page(ReviewRow)),
+  answers: (args: AnswersQuery = {}) => w.query(namespace, "answers", AnswersQuery, args, w.page(AnswerRow)),
+  answer: (args: AnswerQuery) => w.query(namespace, "answer", AnswerQuery, args, AnswerDetail),
+  connections: (args: ConnectionsQuery = {}) => w.query(namespace, "connections", ConnectionsQuery, args, w.page(ConnectionRow)),
+  subscriptions: (args: SubscriptionsQuery = {}) => w.query(namespace, "subscriptions", SubscriptionsQuery, args, w.page(SubscriptionRow)),
+  conflicts: (args: ConflictsQuery) => w.query(namespace, "conflicts", ConflictsQuery, args, w.page(ConflictRow)),
+  invalid: (args: InvalidQuery = {}) => w.query(namespace, "invalid", InvalidQuery, args, w.page(DiagnosticRow)),
 };

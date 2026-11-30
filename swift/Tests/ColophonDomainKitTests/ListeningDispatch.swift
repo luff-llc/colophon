@@ -216,4 +216,46 @@ enum ListeningTestDispatch {
         default: throw SessionError.invalidCommand
         }
     }
+    static func normalize(name: String, result: Data) throws -> Data {
+        switch name {
+        case "shows": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.ShowsQuery.Value>.self, from: result))
+        case "show": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.ShowQuery.Value>.self, from: result))
+        case "episodes": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.EpisodesQuery.Value>.self, from: result))
+        case "getEpisode": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.EpisodeQuery.Value>.self, from: result))
+        case "getQueue": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.QueueQuery.Value>.self, from: result))
+        case "playbackContext": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.PlaybackContextQuery.Value>.self, from: result))
+        case "playlists": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.PlaylistsQuery.Value>.self, from: result))
+        case "playlist": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.PlaylistQuery.Value>.self, from: result))
+        case "notes": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.NotesQuery.Value>.self, from: result))
+        case "note": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.NoteQuery.Value>.self, from: result))
+        case "recordingContent": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.RecordingContentQuery.Value>.self, from: result))
+        case "transcripts": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.TranscriptsQuery.Value>.self, from: result))
+        case "preferences": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.PreferencesQuery.Value>.self, from: result))
+        case "recordings": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.RecordingsQuery.Value>.self, from: result))
+        case "history": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.HistoryQuery.Value>.self, from: result))
+        case "jobs": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.JobsQuery.Value>.self, from: result))
+        case "contributions": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.ContributionsQuery.Value>.self, from: result))
+        case "listeningCounts": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.ListeningCountsQuery.Value>.self, from: result))
+        case "conflicts": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.ConflictsQuery.Value>.self, from: result))
+        case "invalid": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonListeningKit.InvalidQuery.Value>.self, from: result))
+        default: throw SessionError.invalidCommand
+        }
+    }
+    static func enumValue(type: String, value: Data) throws -> Data {
+        switch type {
+        case "SetPreferencesChangesElementScope": return try JSONEncoder().encode(JSONDecoder().decode(ColophonListeningKit.SetPreferencesChangesElementScope.self, from: value))
+        case "SetStateConsumption": return try JSONEncoder().encode(JSONDecoder().decode(ColophonListeningKit.SetStateConsumption.self, from: value))
+        case "SetSegmentsSource": return try JSONEncoder().encode(JSONDecoder().decode(ColophonListeningKit.SetSegmentsSource.self, from: value))
+        case "SavePlaylistMode": return try JSONEncoder().encode(JSONDecoder().decode(ColophonListeningKit.SavePlaylistMode.self, from: value))
+        case "SavePlaylistOrder": return try JSONEncoder().encode(JSONDecoder().decode(ColophonListeningKit.SavePlaylistOrder.self, from: value))
+        case "SavePlaylistProgress": return try JSONEncoder().encode(JSONDecoder().decode(ColophonListeningKit.SavePlaylistProgress.self, from: value))
+        case "EpisodesQueryState": return try JSONEncoder().encode(JSONDecoder().decode(ColophonListeningKit.EpisodesQueryState.self, from: value))
+        case "RecordingContentQueryKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonListeningKit.RecordingContentQueryKind.self, from: value))
+        case "PreferencesQueryScope": return try JSONEncoder().encode(JSONDecoder().decode(ColophonListeningKit.PreferencesQueryScope.self, from: value))
+        case "HistoryQueryMode": return try JSONEncoder().encode(JSONDecoder().decode(ColophonListeningKit.HistoryQueryMode.self, from: value))
+        case "JobsQueryKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonListeningKit.JobsQueryKind.self, from: value))
+        case "ContributionsQueryKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonListeningKit.ContributionsQueryKind.self, from: value))
+        default: throw SessionError.invalidCommand
+        }
+    }
 }

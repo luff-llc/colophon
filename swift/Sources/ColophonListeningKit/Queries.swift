@@ -18,9 +18,9 @@ public struct ShowsQuery: ListeningDomainQuery, PagedDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
-        following = c.contains(.init("following")) ? try c.decode(Bool.self, forKey: .init("following")) : nil
-        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
+        cursor = try c.decodeIfPresent(String.self, forKey: .init("cursor"))
+        following = try c.decodeIfPresent(Bool.self, forKey: .init("following"))
+        limit = try c.decodeIfPresent(Int.self, forKey: .init("limit"))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
@@ -70,10 +70,10 @@ public struct EpisodesQuery: ListeningDomainQuery, PagedDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
-        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
-        show = c.contains(.init("show")) ? try c.decode(String.self, forKey: .init("show")) : nil
-        state = c.contains(.init("state")) ? try c.decode(EpisodesQueryState.self, forKey: .init("state")) : nil
+        cursor = try c.decodeIfPresent(String.self, forKey: .init("cursor"))
+        limit = try c.decodeIfPresent(Int.self, forKey: .init("limit"))
+        show = try c.decodeIfPresent(String.self, forKey: .init("show"))
+        state = try c.decodeIfPresent(EpisodesQueryState.self, forKey: .init("state"))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
@@ -112,8 +112,8 @@ public struct QueueQuery: ListeningDomainQuery, PagedDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
-        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
+        cursor = try c.decodeIfPresent(String.self, forKey: .init("cursor"))
+        limit = try c.decodeIfPresent(Int.self, forKey: .init("limit"))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
@@ -134,7 +134,7 @@ public struct PlaybackContextQuery: ListeningDomainQuery {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         episode = try c.decode(String.self, forKey: .init("episode"))
-        recording = c.contains(.init("recording")) ? try c.decode(String.self, forKey: .init("recording")) : nil
+        recording = try c.decodeIfPresent(String.self, forKey: .init("recording"))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
@@ -156,9 +156,9 @@ public struct PlaylistsQuery: ListeningDomainQuery, PagedDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        archived = c.contains(.init("archived")) ? try c.decode(Bool.self, forKey: .init("archived")) : nil
-        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
-        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
+        archived = try c.decodeIfPresent(Bool.self, forKey: .init("archived"))
+        cursor = try c.decodeIfPresent(String.self, forKey: .init("cursor"))
+        limit = try c.decodeIfPresent(Int.self, forKey: .init("limit"))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
@@ -198,9 +198,9 @@ public struct NotesQuery: ListeningDomainQuery, PagedDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
-        episode = c.contains(.init("episode")) ? try c.decode(String.self, forKey: .init("episode")) : nil
-        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
+        cursor = try c.decodeIfPresent(String.self, forKey: .init("cursor"))
+        episode = try c.decodeIfPresent(String.self, forKey: .init("episode"))
+        limit = try c.decodeIfPresent(Int.self, forKey: .init("limit"))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
@@ -249,10 +249,10 @@ public struct RecordingContentQuery: ListeningDomainQuery, PagedDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
+        cursor = try c.decodeIfPresent(String.self, forKey: .init("cursor"))
         episode = try c.decode(String.self, forKey: .init("episode"))
         kind = try c.decode(RecordingContentQueryKind.self, forKey: .init("kind"))
-        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
+        limit = try c.decodeIfPresent(Int.self, forKey: .init("limit"))
         recording = try c.decode(String.self, forKey: .init("recording"))
     }
     public func encode(to encoder: any Encoder) throws {
@@ -278,9 +278,9 @@ public struct TranscriptsQuery: ListeningDomainQuery, PagedDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
-        episode = c.contains(.init("episode")) ? try c.decode(String.self, forKey: .init("episode")) : nil
-        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
+        cursor = try c.decodeIfPresent(String.self, forKey: .init("cursor"))
+        episode = try c.decodeIfPresent(String.self, forKey: .init("episode"))
+        limit = try c.decodeIfPresent(Int.self, forKey: .init("limit"))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
@@ -311,10 +311,10 @@ public struct PreferencesQuery: ListeningDomainQuery, PagedDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
-        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
-        scope = c.contains(.init("scope")) ? try c.decode(PreferencesQueryScope.self, forKey: .init("scope")) : nil
-        target = c.contains(.init("target")) ? try c.decode(String.self, forKey: .init("target")) : nil
+        cursor = try c.decodeIfPresent(String.self, forKey: .init("cursor"))
+        limit = try c.decodeIfPresent(Int.self, forKey: .init("limit"))
+        scope = try c.decodeIfPresent(PreferencesQueryScope.self, forKey: .init("scope"))
+        target = try c.decodeIfPresent(String.self, forKey: .init("target"))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
@@ -340,10 +340,10 @@ public struct RecordingsQuery: ListeningDomainQuery, PagedDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
-        episode = c.contains(.init("episode")) ? try c.decode(String.self, forKey: .init("episode")) : nil
-        kind = c.contains(.init("kind")) ? try c.decode(RecordingContentQueryKind.self, forKey: .init("kind")) : nil
-        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
+        cursor = try c.decodeIfPresent(String.self, forKey: .init("cursor"))
+        episode = try c.decodeIfPresent(String.self, forKey: .init("episode"))
+        kind = try c.decodeIfPresent(RecordingContentQueryKind.self, forKey: .init("kind"))
+        limit = try c.decodeIfPresent(Int.self, forKey: .init("limit"))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
@@ -374,9 +374,9 @@ public struct HistoryQuery: ListeningDomainQuery, PagedDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
-        finishedOnly = c.contains(.init("finishedOnly")) ? try c.decode(Bool.self, forKey: .init("finishedOnly")) : nil
-        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
+        cursor = try c.decodeIfPresent(String.self, forKey: .init("cursor"))
+        finishedOnly = try c.decodeIfPresent(Bool.self, forKey: .init("finishedOnly"))
+        limit = try c.decodeIfPresent(Int.self, forKey: .init("limit"))
         mode = try c.decode(HistoryQueryMode.self, forKey: .init("mode"))
     }
     public func encode(to encoder: any Encoder) throws {
@@ -411,11 +411,11 @@ public struct JobsQuery: ListeningDomainQuery, PagedDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
-        episode = c.contains(.init("episode")) ? try c.decode(String.self, forKey: .init("episode")) : nil
+        cursor = try c.decodeIfPresent(String.self, forKey: .init("cursor"))
+        episode = try c.decodeIfPresent(String.self, forKey: .init("episode"))
         kind = try c.decode(JobsQueryKind.self, forKey: .init("kind"))
-        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
-        status = c.contains(.init("status")) ? try c.decode(String.self, forKey: .init("status")) : nil
+        limit = try c.decodeIfPresent(Int.self, forKey: .init("limit"))
+        status = try c.decodeIfPresent(String.self, forKey: .init("status"))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
@@ -449,11 +449,11 @@ public struct ContributionsQuery: ListeningDomainQuery, PagedDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
-        episode = c.contains(.init("episode")) ? try c.decode(String.self, forKey: .init("episode")) : nil
-        id = c.contains(.init("id")) ? try c.decode(String.self, forKey: .init("id")) : nil
+        cursor = try c.decodeIfPresent(String.self, forKey: .init("cursor"))
+        episode = try c.decodeIfPresent(String.self, forKey: .init("episode"))
+        id = try c.decodeIfPresent(String.self, forKey: .init("id"))
         kind = try c.decode(ContributionsQueryKind.self, forKey: .init("kind"))
-        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
+        limit = try c.decodeIfPresent(Int.self, forKey: .init("limit"))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
@@ -474,7 +474,7 @@ public struct ListeningCountsQuery: ListeningDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        show = c.contains(.init("show")) ? try c.decode(String.self, forKey: .init("show")) : nil
+        show = try c.decodeIfPresent(String.self, forKey: .init("show"))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
@@ -495,8 +495,8 @@ public struct ConflictsQuery: ListeningDomainQuery, PagedDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
-        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
+        cursor = try c.decodeIfPresent(String.self, forKey: .init("cursor"))
+        limit = try c.decodeIfPresent(Int.self, forKey: .init("limit"))
         object = try c.decode(String.self, forKey: .init("object"))
     }
     public func encode(to encoder: any Encoder) throws {
@@ -518,8 +518,8 @@ public struct InvalidQuery: ListeningDomainQuery, PagedDomainQuery {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
-        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
+        cursor = try c.decodeIfPresent(String.self, forKey: .init("cursor"))
+        limit = try c.decodeIfPresent(Int.self, forKey: .init("limit"))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)

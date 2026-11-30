@@ -29,7 +29,7 @@ public struct CreateNotebook: NotesDomainCommand {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         id = try c.decode(String.self, forKey: .init("id"))
-        kind = c.contains(.init("kind")) ? try c.decode(CreateNotebookKind.self, forKey: .init("kind")) : nil
+        kind = try c.decodeIfPresent(CreateNotebookKind.self, forKey: .init("kind"))
         title = try c.decode(String.self, forKey: .init("title"))
         topic = c.contains(.init("topic")) ? try c.decode(DomainNullable<String>.self, forKey: .init("topic")) : nil
         additionalFields = [:]
@@ -465,7 +465,7 @@ public struct PutEntry: NotesDomainCommand {
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
         id = try c.decode(String.self, forKey: .init("id"))
         notebook = try c.decode(String.self, forKey: .init("notebook"))
-        tags = c.contains(.init("tags")) ? try c.decode([String].self, forKey: .init("tags")) : nil
+        tags = try c.decodeIfPresent([String].self, forKey: .init("tags"))
         title = c.contains(.init("title")) ? try c.decode(DomainNullable<String>.self, forKey: .init("title")) : nil
         additionalFields = [:]
         let known: Set<String> = ["date", "expect", "id", "notebook", "tags", "title"]
@@ -735,7 +735,7 @@ public struct ProposeEntry: NotesDomainCommand {
         inputs = try c.decode([String: String].self, forKey: .init("inputs"))
         markdown = try c.decode(String.self, forKey: .init("markdown"))
         notebook = try c.decode(String.self, forKey: .init("notebook"))
-        tags = c.contains(.init("tags")) ? try c.decode([String].self, forKey: .init("tags")) : nil
+        tags = try c.decodeIfPresent([String].self, forKey: .init("tags"))
         title = c.contains(.init("title")) ? try c.decode(DomainNullable<String>.self, forKey: .init("title")) : nil
         additionalFields = [:]
         let known: Set<String> = ["entry", "id", "inputs", "markdown", "notebook", "tags", "title"]

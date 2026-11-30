@@ -14,7 +14,8 @@ enum class CaptureConsumption(override val wireValue: String) : DomainWire {
     `abandoned`("abandoned");
 
     companion object {
-        fun decode(value: Any?): CaptureConsumption = entries.first { it.wireValue == value }
+        fun decode(value: Any?): CaptureConsumption =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("notStarted | inProgress | doneEnough | completed | abandoned")
     }
 }
 
@@ -26,7 +27,8 @@ enum class CaptureRetention(override val wireValue: String) : DomainWire {
     `released`("released");
 
     companion object {
-        fun decode(value: Any?): CaptureRetention = entries.first { it.wireValue == value }
+        fun decode(value: Any?): CaptureRetention =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("captured | saved | chosen | resurface | released")
     }
 }
 
@@ -53,11 +55,11 @@ data class Capture(
         fun decode(value: Any?): Capture {
             val obj = objectFields(value)
             return Capture(
-                `consumption` = if (obj.containsKey("consumption")) DomainNullable(obj.getValue("consumption")?.let { CaptureConsumption.decode(it) }) else null,
-                `id` = wireString(obj.getValue("id")),
-                `retention` = if (obj.containsKey("retention")) DomainNullable(obj.getValue("retention")?.let { CaptureRetention.decode(it) }) else null,
-                `title` = if (obj.containsKey("title")) wireString(obj.getValue("title")) else null,
-                `url` = if (obj.containsKey("url")) wireString(obj.getValue("url")) else null,
+                `consumption` = if (obj.containsKey("consumption")) DomainNullable(obj["consumption"]?.let { CaptureConsumption.decode(it) }) else null,
+                `id` = wireString(field(obj, "id")),
+                `retention` = if (obj.containsKey("retention")) DomainNullable(obj["retention"]?.let { CaptureRetention.decode(it) }) else null,
+                `title` = obj["title"]?.let { wireString(it) },
+                `url` = obj["url"]?.let { wireString(it) },
                 additionalFields = obj - setOf("consumption", "id", "retention", "title", "url"),
             )
         }
@@ -71,7 +73,8 @@ enum class SetStateState(override val wireValue: String) : DomainWire {
     `unread`("unread");
 
     companion object {
-        fun decode(value: Any?): SetStateState = entries.first { it.wireValue == value }
+        fun decode(value: Any?): SetStateState =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("reading | read | done | unread")
     }
 }
 
@@ -98,11 +101,11 @@ data class SetState(
         fun decode(value: Any?): SetState {
             val obj = objectFields(value)
             return SetState(
-                `consumption` = if (obj.containsKey("consumption")) CaptureConsumption.decode(obj.getValue("consumption")) else null,
-                `expect` = if (obj.containsKey("expect")) DomainNullable(obj.getValue("expect")?.let { wireString(it) }) else null,
-                `id` = wireString(obj.getValue("id")),
-                `retention` = if (obj.containsKey("retention")) CaptureRetention.decode(obj.getValue("retention")) else null,
-                `state` = if (obj.containsKey("state")) SetStateState.decode(obj.getValue("state")) else null,
+                `consumption` = obj["consumption"]?.let { CaptureConsumption.decode(it) },
+                `expect` = if (obj.containsKey("expect")) DomainNullable(obj["expect"]?.let { wireString(it) }) else null,
+                `id` = wireString(field(obj, "id")),
+                `retention` = obj["retention"]?.let { CaptureRetention.decode(it) },
+                `state` = obj["state"]?.let { SetStateState.decode(it) },
                 additionalFields = obj - setOf("consumption", "expect", "id", "retention", "state"),
             )
         }
@@ -136,13 +139,13 @@ data class EditMetadata(
         fun decode(value: Any?): EditMetadata {
             val obj = objectFields(value)
             return EditMetadata(
-                `collection` = if (obj.containsKey("collection")) wireString(obj.getValue("collection")) else null,
-                `creator` = if (obj.containsKey("creator")) wireString(obj.getValue("creator")) else null,
-                `expect` = if (obj.containsKey("expect")) DomainNullable(obj.getValue("expect")?.let { wireString(it) }) else null,
-                `id` = wireString(obj.getValue("id")),
-                `summary` = if (obj.containsKey("summary")) wireString(obj.getValue("summary")) else null,
-                `tags` = if (obj.containsKey("tags")) wireList(obj.getValue("tags")).map { wireString(it) } else null,
-                `title` = if (obj.containsKey("title")) wireString(obj.getValue("title")) else null,
+                `collection` = obj["collection"]?.let { wireString(it) },
+                `creator` = obj["creator"]?.let { wireString(it) },
+                `expect` = if (obj.containsKey("expect")) DomainNullable(obj["expect"]?.let { wireString(it) }) else null,
+                `id` = wireString(field(obj, "id")),
+                `summary` = obj["summary"]?.let { wireString(it) },
+                `tags` = obj["tags"]?.let { wireList(it).map { wireString(it) } },
+                `title` = obj["title"]?.let { wireString(it) },
                 additionalFields = obj - setOf("collection", "creator", "expect", "id", "summary", "tags", "title"),
             )
         }
@@ -166,8 +169,8 @@ data class Delete(
         fun decode(value: Any?): Delete {
             val obj = objectFields(value)
             return Delete(
-                `expectActivity` = wireString(obj.getValue("expectActivity")),
-                `id` = wireString(obj.getValue("id")),
+                `expectActivity` = wireString(field(obj, "expectActivity")),
+                `id` = wireString(field(obj, "id")),
                 additionalFields = obj - setOf("expectActivity", "id"),
             )
         }
@@ -183,7 +186,8 @@ enum class RetainSourceManifestMediaType(override val wireValue: String) : Domai
     `text_xml`("text/xml");
 
     companion object {
-        fun decode(value: Any?): RetainSourceManifestMediaType = entries.first { it.wireValue == value }
+        fun decode(value: Any?): RetainSourceManifestMediaType =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("application/pdf | text/plain | text/html | message/rfc822 | application/xml | text/xml")
     }
 }
 
@@ -204,9 +208,9 @@ data class RetainSourceManifestMetadata(
         fun decode(value: Any?): RetainSourceManifestMetadata {
             val obj = objectFields(value)
             return RetainSourceManifestMetadata(
-                `digest` = wireString(obj.getValue("digest")),
-                `mediaType` = wireString(obj.getValue("mediaType")),
-                `size` = integer(obj.getValue("size")),
+                `digest` = wireString(field(obj, "digest")),
+                `mediaType` = wireString(field(obj, "mediaType")),
+                `size` = integer(field(obj, "size")),
                 additionalFields = obj - setOf("digest", "mediaType", "size"),
             )
         }
@@ -230,9 +234,9 @@ data class RetainSourceManifestOriginal(
         fun decode(value: Any?): RetainSourceManifestOriginal {
             val obj = objectFields(value)
             return RetainSourceManifestOriginal(
-                `digest` = wireString(obj.getValue("digest")),
-                `mediaType` = wireString(obj.getValue("mediaType")),
-                `size` = integer(obj.getValue("size")),
+                `digest` = wireString(field(obj, "digest")),
+                `mediaType` = wireString(field(obj, "mediaType")),
+                `size` = integer(field(obj, "size")),
                 additionalFields = obj - setOf("digest", "mediaType", "size"),
             )
         }
@@ -268,15 +272,15 @@ data class RetainSourceManifest(
         fun decode(value: Any?): RetainSourceManifest {
             val obj = objectFields(value)
             return RetainSourceManifest(
-                `capturedAt` = wireString(obj.getValue("capturedAt")),
-                `coverage` = wireString(obj.getValue("coverage")),
-                `extractionVersion` = integer(obj.getValue("extractionVersion")),
-                `id` = wireString(obj.getValue("id")),
-                `mediaType` = RetainSourceManifestMediaType.decode(obj.getValue("mediaType")),
-                `metadata` = RetainSourceManifestMetadata.decode(obj.getValue("metadata")),
-                `origin` = objectFields(obj.getValue("origin")).mapValues { (_, it) -> it },
-                `original` = if (obj.containsKey("original")) RetainSourceManifestOriginal.decode(obj.getValue("original")) else null,
-                `pageCount` = if (obj.containsKey("pageCount")) integer(obj.getValue("pageCount")) else null,
+                `capturedAt` = wireString(field(obj, "capturedAt")),
+                `coverage` = wireString(field(obj, "coverage")),
+                `extractionVersion` = integer(field(obj, "extractionVersion")),
+                `id` = wireString(field(obj, "id")),
+                `mediaType` = RetainSourceManifestMediaType.decode(field(obj, "mediaType")),
+                `metadata` = RetainSourceManifestMetadata.decode(field(obj, "metadata")),
+                `origin` = objectFields(field(obj, "origin")).mapValues { (_, it) -> it },
+                `original` = obj["original"]?.let { RetainSourceManifestOriginal.decode(it) },
+                `pageCount` = obj["pageCount"]?.let { integer(it) },
                 additionalFields = obj - setOf("capturedAt", "coverage", "extractionVersion", "id", "mediaType", "metadata", "origin", "original", "pageCount"),
             )
         }
@@ -306,11 +310,11 @@ data class RetainSource(
         fun decode(value: Any?): RetainSource {
             val obj = objectFields(value)
             return RetainSource(
-                `expect` = if (obj.containsKey("expect")) DomainNullable(obj.getValue("expect")?.let { wireString(it) }) else null,
-                `id` = wireString(obj.getValue("id")),
-                `item` = wireString(obj.getValue("item")),
-                `manifest` = RetainSourceManifest.decode(obj.getValue("manifest")),
-                `select` = if (obj.containsKey("select")) wireBoolean(obj.getValue("select")) else null,
+                `expect` = if (obj.containsKey("expect")) DomainNullable(obj["expect"]?.let { wireString(it) }) else null,
+                `id` = wireString(field(obj, "id")),
+                `item` = wireString(field(obj, "item")),
+                `manifest` = RetainSourceManifest.decode(field(obj, "manifest")),
+                `select` = obj["select"]?.let { wireBoolean(it) },
                 additionalFields = obj - setOf("expect", "id", "item", "manifest", "select"),
             )
         }
@@ -336,9 +340,9 @@ data class SelectSource(
         fun decode(value: Any?): SelectSource {
             val obj = objectFields(value)
             return SelectSource(
-                `expect` = DomainNullable(obj.getValue("expect")?.let { wireString(it) }),
-                `item` = wireString(obj.getValue("item")),
-                `source` = wireString(obj.getValue("source")),
+                `expect` = DomainNullable(field(obj, "expect")?.let { wireString(it) }),
+                `item` = wireString(field(obj, "item")),
+                `source` = wireString(field(obj, "source")),
                 additionalFields = obj - setOf("expect", "item", "source"),
             )
         }
@@ -349,7 +353,8 @@ enum class PositionPositionPageKind(override val wireValue: String) : DomainWire
     `page`("page");
 
     companion object {
-        fun decode(value: Any?): PositionPositionPageKind = entries.first { it.wireValue == value }
+        fun decode(value: Any?): PositionPositionPageKind =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("page")
     }
 }
 
@@ -368,8 +373,8 @@ data class PositionPositionPage(
         fun decode(value: Any?): PositionPositionPage {
             val obj = objectFields(value)
             return PositionPositionPage(
-                `index` = integer(obj.getValue("index")),
-                `kind` = PositionPositionPageKind.decode(obj.getValue("kind")),
+                `index` = integer(field(obj, "index")),
+                `kind` = PositionPositionPageKind.decode(field(obj, "kind")),
                 additionalFields = obj - setOf("index", "kind"),
             )
         }
@@ -380,7 +385,8 @@ enum class PositionPositionPassageKind(override val wireValue: String) : DomainW
     `passage`("passage");
 
     companion object {
-        fun decode(value: Any?): PositionPositionPassageKind = entries.first { it.wireValue == value }
+        fun decode(value: Any?): PositionPositionPassageKind =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("passage")
     }
 }
 
@@ -401,9 +407,9 @@ data class PositionPositionPassage(
         fun decode(value: Any?): PositionPositionPassage {
             val obj = objectFields(value)
             return PositionPositionPassage(
-                `id` = wireString(obj.getValue("id")),
-                `kind` = PositionPositionPassageKind.decode(obj.getValue("kind")),
-                `offsetUTF16` = integer(obj.getValue("offsetUTF16")),
+                `id` = wireString(field(obj, "id")),
+                `kind` = PositionPositionPassageKind.decode(field(obj, "kind")),
+                `offsetUTF16` = integer(field(obj, "offsetUTF16")),
                 additionalFields = obj - setOf("id", "kind", "offsetUTF16"),
             )
         }
@@ -447,10 +453,10 @@ data class Position(
         fun decode(value: Any?): Position {
             val obj = objectFields(value)
             return Position(
-                `expect` = if (obj.containsKey("expect")) DomainNullable(obj.getValue("expect")?.let { wireString(it) }) else null,
-                `item` = wireString(obj.getValue("item")),
-                `position` = PositionPosition.decode(obj.getValue("position")),
-                `source` = wireString(obj.getValue("source")),
+                `expect` = if (obj.containsKey("expect")) DomainNullable(obj["expect"]?.let { wireString(it) }) else null,
+                `item` = wireString(field(obj, "item")),
+                `position` = PositionPosition.decode(field(obj, "position")),
+                `source` = wireString(field(obj, "source")),
                 additionalFields = obj - setOf("expect", "item", "position", "source"),
             )
         }
@@ -465,7 +471,8 @@ enum class ReviseAnnotationAction(override val wireValue: String) : DomainWire {
     `delete`("delete");
 
     companion object {
-        fun decode(value: Any?): ReviseAnnotationAction = entries.first { it.wireValue == value }
+        fun decode(value: Any?): ReviseAnnotationAction =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("create | edit | relocate | resolve | delete")
     }
 }
 
@@ -473,7 +480,8 @@ enum class ReviseAnnotationAnchorTextKind(override val wireValue: String) : Doma
     `text`("text");
 
     companion object {
-        fun decode(value: Any?): ReviseAnnotationAnchorTextKind = entries.first { it.wireValue == value }
+        fun decode(value: Any?): ReviseAnnotationAnchorTextKind =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("text")
     }
 }
 
@@ -498,11 +506,11 @@ data class ReviseAnnotationAnchorText(
         fun decode(value: Any?): ReviseAnnotationAnchorText {
             val obj = objectFields(value)
             return ReviseAnnotationAnchorText(
-                `kind` = ReviseAnnotationAnchorTextKind.decode(obj.getValue("kind")),
-                `lengthUTF16` = integer(obj.getValue("lengthUTF16")),
-                `passageID` = wireString(obj.getValue("passageID")),
-                `quote` = wireString(obj.getValue("quote")),
-                `startUTF16` = integer(obj.getValue("startUTF16")),
+                `kind` = ReviseAnnotationAnchorTextKind.decode(field(obj, "kind")),
+                `lengthUTF16` = integer(field(obj, "lengthUTF16")),
+                `passageID` = wireString(field(obj, "passageID")),
+                `quote` = wireString(field(obj, "quote")),
+                `startUTF16` = integer(field(obj, "startUTF16")),
                 additionalFields = obj - setOf("kind", "lengthUTF16", "passageID", "quote", "startUTF16"),
             )
         }
@@ -513,7 +521,8 @@ enum class ReviseAnnotationAnchorItemKind(override val wireValue: String) : Doma
     `item`("item");
 
     companion object {
-        fun decode(value: Any?): ReviseAnnotationAnchorItemKind = entries.first { it.wireValue == value }
+        fun decode(value: Any?): ReviseAnnotationAnchorItemKind =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("item")
     }
 }
 
@@ -530,7 +539,7 @@ data class ReviseAnnotationAnchorItem(
         fun decode(value: Any?): ReviseAnnotationAnchorItem {
             val obj = objectFields(value)
             return ReviseAnnotationAnchorItem(
-                `kind` = ReviseAnnotationAnchorItemKind.decode(obj.getValue("kind")),
+                `kind` = ReviseAnnotationAnchorItemKind.decode(field(obj, "kind")),
                 additionalFields = obj - setOf("kind"),
             )
         }
@@ -541,7 +550,8 @@ enum class ReviseAnnotationAnchorUnresolvedKind(override val wireValue: String) 
     `unresolved`("unresolved");
 
     companion object {
-        fun decode(value: Any?): ReviseAnnotationAnchorUnresolvedKind = entries.first { it.wireValue == value }
+        fun decode(value: Any?): ReviseAnnotationAnchorUnresolvedKind =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("unresolved")
     }
 }
 
@@ -564,10 +574,10 @@ data class ReviseAnnotationAnchorUnresolved(
         fun decode(value: Any?): ReviseAnnotationAnchorUnresolved {
             val obj = objectFields(value)
             return ReviseAnnotationAnchorUnresolved(
-                `kind` = ReviseAnnotationAnchorUnresolvedKind.decode(obj.getValue("kind")),
-                `location` = wireString(obj.getValue("location")),
-                `quote` = wireString(obj.getValue("quote")),
-                `reason` = wireString(obj.getValue("reason")),
+                `kind` = ReviseAnnotationAnchorUnresolvedKind.decode(field(obj, "kind")),
+                `location` = wireString(field(obj, "location")),
+                `quote` = wireString(field(obj, "quote")),
+                `reason` = wireString(field(obj, "reason")),
                 additionalFields = obj - setOf("kind", "location", "quote", "reason"),
             )
         }
@@ -627,14 +637,14 @@ data class ReviseAnnotation(
         fun decode(value: Any?): ReviseAnnotation {
             val obj = objectFields(value)
             return ReviseAnnotation(
-                `action` = ReviseAnnotationAction.decode(obj.getValue("action")),
-                `anchor` = ReviseAnnotationAnchor.decode(obj.getValue("anchor")),
-                `id` = wireString(obj.getValue("id")),
-                `item` = wireString(obj.getValue("item")),
-                `parents` = wireList(obj.getValue("parents")).map { wireString(it) },
-                `source` = wireString(obj.getValue("source")),
-                `text` = wireString(obj.getValue("text")),
-                `thread` = wireString(obj.getValue("thread")),
+                `action` = ReviseAnnotationAction.decode(field(obj, "action")),
+                `anchor` = ReviseAnnotationAnchor.decode(field(obj, "anchor")),
+                `id` = wireString(field(obj, "id")),
+                `item` = wireString(field(obj, "item")),
+                `parents` = wireList(field(obj, "parents")).map { wireString(it) },
+                `source` = wireString(field(obj, "source")),
+                `text` = wireString(field(obj, "text")),
+                `thread` = wireString(field(obj, "thread")),
                 additionalFields = obj - setOf("action", "anchor", "id", "item", "parents", "source", "text", "thread"),
             )
         }
@@ -664,11 +674,11 @@ data class TagAnnotations(
         fun decode(value: Any?): TagAnnotations {
             val obj = objectFields(value)
             return TagAnnotations(
-                `expect` = if (obj.containsKey("expect")) DomainNullable(obj.getValue("expect")?.let { wireString(it) }) else null,
-                `id` = wireString(obj.getValue("id")),
-                `included` = wireBoolean(obj.getValue("included")),
-                `tag` = wireString(obj.getValue("tag")),
-                `threads` = wireList(obj.getValue("threads")).map { wireString(it) },
+                `expect` = if (obj.containsKey("expect")) DomainNullable(obj["expect"]?.let { wireString(it) }) else null,
+                `id` = wireString(field(obj, "id")),
+                `included` = wireBoolean(field(obj, "included")),
+                `tag` = wireString(field(obj, "tag")),
+                `threads` = wireList(field(obj, "threads")).map { wireString(it) },
                 additionalFields = obj - setOf("expect", "id", "included", "tag", "threads"),
             )
         }
@@ -698,11 +708,11 @@ data class FollowFeed(
         fun decode(value: Any?): FollowFeed {
             val obj = objectFields(value)
             return FollowFeed(
-                `expect` = if (obj.containsKey("expect")) DomainNullable(obj.getValue("expect")?.let { wireString(it) }) else null,
-                `folders` = wireList(obj.getValue("folders")).map { wireList(it).map { wireString(it) } },
-                `id` = wireString(obj.getValue("id")),
-                `title` = wireString(obj.getValue("title")),
-                `url` = wireString(obj.getValue("url")),
+                `expect` = if (obj.containsKey("expect")) DomainNullable(obj["expect"]?.let { wireString(it) }) else null,
+                `folders` = wireList(field(obj, "folders")).map { wireList(it).map { wireString(it) } },
+                `id` = wireString(field(obj, "id")),
+                `title` = wireString(field(obj, "title")),
+                `url` = wireString(field(obj, "url")),
                 additionalFields = obj - setOf("expect", "folders", "id", "title", "url"),
             )
         }
@@ -726,8 +736,8 @@ data class UnfollowFeed(
         fun decode(value: Any?): UnfollowFeed {
             val obj = objectFields(value)
             return UnfollowFeed(
-                `expect` = wireString(obj.getValue("expect")),
-                `id` = wireString(obj.getValue("id")),
+                `expect` = wireString(field(obj, "expect")),
+                `id` = wireString(field(obj, "id")),
                 additionalFields = obj - setOf("expect", "id"),
             )
         }
@@ -753,9 +763,9 @@ data class OrganizeFeed(
         fun decode(value: Any?): OrganizeFeed {
             val obj = objectFields(value)
             return OrganizeFeed(
-                `expect` = wireString(obj.getValue("expect")),
-                `folders` = wireList(obj.getValue("folders")).map { wireList(it).map { wireString(it) } },
-                `id` = wireString(obj.getValue("id")),
+                `expect` = wireString(field(obj, "expect")),
+                `folders` = wireList(field(obj, "folders")).map { wireList(it).map { wireString(it) } },
+                `id` = wireString(field(obj, "id")),
                 additionalFields = obj - setOf("expect", "folders", "id"),
             )
         }
@@ -787,13 +797,13 @@ data class RefreshFeedEntriesElement(
         fun decode(value: Any?): RefreshFeedEntriesElement {
             val obj = objectFields(value)
             return RefreshFeedEntriesElement(
-                `author` = wireString(obj.getValue("author")),
-                `id` = wireString(obj.getValue("id")),
-                `published` = if (obj.containsKey("published")) wireString(obj.getValue("published")) else null,
-                `publisherIdentity` = wireString(obj.getValue("publisherIdentity")),
-                `summary` = wireString(obj.getValue("summary")),
-                `title` = wireString(obj.getValue("title")),
-                `url` = if (obj.containsKey("url")) wireString(obj.getValue("url")) else null,
+                `author` = wireString(field(obj, "author")),
+                `id` = wireString(field(obj, "id")),
+                `published` = obj["published"]?.let { wireString(it) },
+                `publisherIdentity` = wireString(field(obj, "publisherIdentity")),
+                `summary` = wireString(field(obj, "summary")),
+                `title` = wireString(field(obj, "title")),
+                `url` = obj["url"]?.let { wireString(it) },
                 additionalFields = obj - setOf("author", "id", "published", "publisherIdentity", "summary", "title", "url"),
             )
         }
@@ -817,9 +827,9 @@ data class RefreshFeedResponse(
         fun decode(value: Any?): RefreshFeedResponse {
             val obj = objectFields(value)
             return RefreshFeedResponse(
-                `digest` = wireString(obj.getValue("digest")),
-                `mediaType` = wireString(obj.getValue("mediaType")),
-                `size` = integer(obj.getValue("size")),
+                `digest` = wireString(field(obj, "digest")),
+                `mediaType` = wireString(field(obj, "mediaType")),
+                `size` = integer(field(obj, "size")),
                 additionalFields = obj - setOf("digest", "mediaType", "size"),
             )
         }
@@ -851,12 +861,12 @@ data class RefreshFeed(
         fun decode(value: Any?): RefreshFeed {
             val obj = objectFields(value)
             return RefreshFeed(
-                `entries` = wireList(obj.getValue("entries")).map { RefreshFeedEntriesElement.decode(it) },
-                `expect` = wireString(obj.getValue("expect")),
-                `id` = wireString(obj.getValue("id")),
-                `omitted` = if (obj.containsKey("omitted")) integer(obj.getValue("omitted")) else null,
-                `response` = RefreshFeedResponse.decode(obj.getValue("response")),
-                `title` = if (obj.containsKey("title")) wireString(obj.getValue("title")) else null,
+                `entries` = wireList(field(obj, "entries")).map { RefreshFeedEntriesElement.decode(it) },
+                `expect` = wireString(field(obj, "expect")),
+                `id` = wireString(field(obj, "id")),
+                `omitted` = obj["omitted"]?.let { integer(it) },
+                `response` = RefreshFeedResponse.decode(field(obj, "response")),
+                `title` = obj["title"]?.let { wireString(it) },
                 additionalFields = obj - setOf("entries", "expect", "id", "omitted", "response", "title"),
             )
         }
@@ -868,7 +878,8 @@ enum class ReviseViewQueryAvailability(override val wireValue: String) : DomainW
     `savedText`("savedText");
 
     companion object {
-        fun decode(value: Any?): ReviseViewQueryAvailability = entries.first { it.wireValue == value }
+        fun decode(value: Any?): ReviseViewQueryAvailability =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("any | savedText")
     }
 }
 
@@ -877,7 +888,8 @@ enum class ReviseViewQueryDirection(override val wireValue: String) : DomainWire
     `descending`("descending");
 
     companion object {
-        fun decode(value: Any?): ReviseViewQueryDirection = entries.first { it.wireValue == value }
+        fun decode(value: Any?): ReviseViewQueryDirection =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("ascending | descending")
     }
 }
 
@@ -894,7 +906,8 @@ enum class ReviseViewQueryKind(override val wireValue: String) : DomainWire {
     `native`("native");
 
     companion object {
-        fun decode(value: Any?): ReviseViewQueryKind = entries.first { it.wireValue == value }
+        fun decode(value: Any?): ReviseViewQueryKind =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("all | web | pdf | text | htmlFile | email | feed | originalMissing | link | native")
     }
 }
 
@@ -906,7 +919,8 @@ enum class ReviseViewQueryShelf(override val wireValue: String) : DomainWire {
     `archive`("archive");
 
     companion object {
-        fun decode(value: Any?): ReviseViewQueryShelf = entries.first { it.wireValue == value }
+        fun decode(value: Any?): ReviseViewQueryShelf =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("all | readingNow | unread | finished | archive")
     }
 }
 
@@ -919,7 +933,8 @@ enum class ReviseViewQuerySort(override val wireValue: String) : DomainWire {
     `touched`("touched");
 
     companion object {
-        fun decode(value: Any?): ReviseViewQuerySort = entries.first { it.wireValue == value }
+        fun decode(value: Any?): ReviseViewQuerySort =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("newest | oldest | title | author | added | touched")
     }
 }
 
@@ -929,7 +944,8 @@ enum class ReviseViewQuerySourceStatus(override val wireValue: String) : DomainW
     `retained`("retained");
 
     companion object {
-        fun decode(value: Any?): ReviseViewQuerySourceStatus = entries.first { it.wireValue == value }
+        fun decode(value: Any?): ReviseViewQuerySourceStatus =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("none | sourceOnly | retained")
     }
 }
 
@@ -972,20 +988,20 @@ data class ReviseViewQuery(
         fun decode(value: Any?): ReviseViewQuery {
             val obj = objectFields(value)
             return ReviseViewQuery(
-                `availability` = if (obj.containsKey("availability")) ReviseViewQueryAvailability.decode(obj.getValue("availability")) else null,
-                `collection` = if (obj.containsKey("collection")) wireString(obj.getValue("collection")) else null,
-                `consumption` = if (obj.containsKey("consumption")) CaptureConsumption.decode(obj.getValue("consumption")) else null,
-                `direction` = if (obj.containsKey("direction")) ReviseViewQueryDirection.decode(obj.getValue("direction")) else null,
-                `includeDeleted` = if (obj.containsKey("includeDeleted")) wireBoolean(obj.getValue("includeDeleted")) else null,
-                `kind` = if (obj.containsKey("kind")) ReviseViewQueryKind.decode(obj.getValue("kind")) else null,
-                `retention` = if (obj.containsKey("retention")) CaptureRetention.decode(obj.getValue("retention")) else null,
-                `search` = if (obj.containsKey("search")) wireString(obj.getValue("search")) else null,
-                `shelf` = if (obj.containsKey("shelf")) ReviseViewQueryShelf.decode(obj.getValue("shelf")) else null,
-                `sort` = if (obj.containsKey("sort")) ReviseViewQuerySort.decode(obj.getValue("sort")) else null,
-                `source` = if (obj.containsKey("source")) wireString(obj.getValue("source")) else null,
-                `sourceStatus` = if (obj.containsKey("sourceStatus")) ReviseViewQuerySourceStatus.decode(obj.getValue("sourceStatus")) else null,
-                `tag` = if (obj.containsKey("tag")) wireString(obj.getValue("tag")) else null,
-                `version` = if (obj.containsKey("version")) integer(obj.getValue("version")) else null,
+                `availability` = obj["availability"]?.let { ReviseViewQueryAvailability.decode(it) },
+                `collection` = obj["collection"]?.let { wireString(it) },
+                `consumption` = obj["consumption"]?.let { CaptureConsumption.decode(it) },
+                `direction` = obj["direction"]?.let { ReviseViewQueryDirection.decode(it) },
+                `includeDeleted` = obj["includeDeleted"]?.let { wireBoolean(it) },
+                `kind` = obj["kind"]?.let { ReviseViewQueryKind.decode(it) },
+                `retention` = obj["retention"]?.let { CaptureRetention.decode(it) },
+                `search` = obj["search"]?.let { wireString(it) },
+                `shelf` = obj["shelf"]?.let { ReviseViewQueryShelf.decode(it) },
+                `sort` = obj["sort"]?.let { ReviseViewQuerySort.decode(it) },
+                `source` = obj["source"]?.let { wireString(it) },
+                `sourceStatus` = obj["sourceStatus"]?.let { ReviseViewQuerySourceStatus.decode(it) },
+                `tag` = obj["tag"]?.let { wireString(it) },
+                `version` = obj["version"]?.let { integer(it) },
                 additionalFields = obj - setOf("availability", "collection", "consumption", "direction", "includeDeleted", "kind", "retention", "search", "shelf", "sort", "source", "sourceStatus", "tag", "version"),
             )
         }
@@ -1017,12 +1033,12 @@ data class ReviseView(
         fun decode(value: Any?): ReviseView {
             val obj = objectFields(value)
             return ReviseView(
-                `deleted` = wireBoolean(obj.getValue("deleted")),
-                `id` = wireString(obj.getValue("id")),
-                `name` = wireString(obj.getValue("name")),
-                `parents` = wireList(obj.getValue("parents")).map { wireString(it) },
-                `query` = ReviseViewQuery.decode(obj.getValue("query")),
-                `view` = wireString(obj.getValue("view")),
+                `deleted` = wireBoolean(field(obj, "deleted")),
+                `id` = wireString(field(obj, "id")),
+                `name` = wireString(field(obj, "name")),
+                `parents` = wireList(field(obj, "parents")).map { wireString(it) },
+                `query` = ReviseViewQuery.decode(field(obj, "query")),
+                `view` = wireString(field(obj, "view")),
                 additionalFields = obj - setOf("deleted", "id", "name", "parents", "query", "view"),
             )
         }
@@ -1039,7 +1055,8 @@ enum class ChangeReviewAction(override val wireValue: String) : DomainWire {
     `undo`("undo");
 
     companion object {
-        fun decode(value: Any?): ChangeReviewAction = entries.first { it.wireValue == value }
+        fun decode(value: Any?): ChangeReviewAction =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("enable | disable | revisited | passed | exclude | include | undo")
     }
 }
 
@@ -1066,11 +1083,11 @@ data class ChangeReview(
         fun decode(value: Any?): ChangeReview {
             val obj = objectFields(value)
             return ChangeReview(
-                `action` = ChangeReviewAction.decode(obj.getValue("action")),
-                `annotation` = if (obj.containsKey("annotation")) wireString(obj.getValue("annotation")) else null,
-                `id` = wireString(obj.getValue("id")),
-                `thread` = if (obj.containsKey("thread")) wireString(obj.getValue("thread")) else null,
-                `undoing` = if (obj.containsKey("undoing")) wireString(obj.getValue("undoing")) else null,
+                `action` = ChangeReviewAction.decode(field(obj, "action")),
+                `annotation` = obj["annotation"]?.let { wireString(it) },
+                `id` = wireString(field(obj, "id")),
+                `thread` = obj["thread"]?.let { wireString(it) },
+                `undoing` = obj["undoing"]?.let { wireString(it) },
                 additionalFields = obj - setOf("action", "annotation", "id", "thread", "undoing"),
             )
         }
@@ -1094,9 +1111,9 @@ data class KeepAnswerClaimsElementCitationsElement(
         fun decode(value: Any?): KeepAnswerClaimsElementCitationsElement {
             val obj = objectFields(value)
             return KeepAnswerClaimsElementCitationsElement(
-                `anchor` = if (obj.containsKey("anchor")) ReviseAnnotationAnchor.decode(obj.getValue("anchor")) else null,
-                `annotation` = if (obj.containsKey("annotation")) wireString(obj.getValue("annotation")) else null,
-                `source` = wireString(obj.getValue("source")),
+                `anchor` = obj["anchor"]?.let { ReviseAnnotationAnchor.decode(it) },
+                `annotation` = obj["annotation"]?.let { wireString(it) },
+                `source` = wireString(field(obj, "source")),
                 additionalFields = obj - setOf("anchor", "annotation", "source"),
             )
         }
@@ -1118,8 +1135,8 @@ data class KeepAnswerClaimsElement(
         fun decode(value: Any?): KeepAnswerClaimsElement {
             val obj = objectFields(value)
             return KeepAnswerClaimsElement(
-                `citations` = wireList(obj.getValue("citations")).map { KeepAnswerClaimsElementCitationsElement.decode(it) },
-                `text` = wireString(obj.getValue("text")),
+                `citations` = wireList(field(obj, "citations")).map { KeepAnswerClaimsElementCitationsElement.decode(it) },
+                `text` = wireString(field(obj, "text")),
                 additionalFields = obj - setOf("citations", "text"),
             )
         }
@@ -1153,13 +1170,13 @@ data class KeepAnswer(
         fun decode(value: Any?): KeepAnswer {
             val obj = objectFields(value)
             return KeepAnswer(
-                `claims` = wireList(obj.getValue("claims")).map { KeepAnswerClaimsElement.decode(it) },
-                `engine` = wireString(obj.getValue("engine")),
-                `evidence` = wireList(obj.getValue("evidence")).map { KeepAnswerClaimsElementCitationsElement.decode(it) },
-                `id` = wireString(obj.getValue("id")),
-                `promptRevision` = wireString(obj.getValue("promptRevision")),
-                `question` = wireString(obj.getValue("question")),
-                `runtime` = wireString(obj.getValue("runtime")),
+                `claims` = wireList(field(obj, "claims")).map { KeepAnswerClaimsElement.decode(it) },
+                `engine` = wireString(field(obj, "engine")),
+                `evidence` = wireList(field(obj, "evidence")).map { KeepAnswerClaimsElementCitationsElement.decode(it) },
+                `id` = wireString(field(obj, "id")),
+                `promptRevision` = wireString(field(obj, "promptRevision")),
+                `question` = wireString(field(obj, "question")),
+                `runtime` = wireString(field(obj, "runtime")),
                 additionalFields = obj - setOf("claims", "engine", "evidence", "id", "promptRevision", "question", "runtime"),
             )
         }
@@ -1187,10 +1204,10 @@ data class SetAnswerVisibility(
         fun decode(value: Any?): SetAnswerVisibility {
             val obj = objectFields(value)
             return SetAnswerVisibility(
-                `answer` = wireString(obj.getValue("answer")),
-                `hidden` = wireBoolean(obj.getValue("hidden")),
-                `id` = wireString(obj.getValue("id")),
-                `parents` = wireList(obj.getValue("parents")).map { wireString(it) },
+                `answer` = wireString(field(obj, "answer")),
+                `hidden` = wireBoolean(field(obj, "hidden")),
+                `id` = wireString(field(obj, "id")),
+                `parents` = wireList(field(obj, "parents")).map { wireString(it) },
                 additionalFields = obj - setOf("answer", "hidden", "id", "parents"),
             )
         }
@@ -1204,7 +1221,8 @@ enum class ReviseConnectionRelation(override val wireValue: String) : DomainWire
     `expands`("expands");
 
     companion object {
-        fun decode(value: Any?): ReviseConnectionRelation = entries.first { it.wireValue == value }
+        fun decode(value: Any?): ReviseConnectionRelation =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("related | supports | challenges | expands")
     }
 }
 
@@ -1225,9 +1243,9 @@ data class ReviseConnectionSource(
         fun decode(value: Any?): ReviseConnectionSource {
             val obj = objectFields(value)
             return ReviseConnectionSource(
-                `annotation` = if (obj.containsKey("annotation")) wireString(obj.getValue("annotation")) else null,
-                `item` = wireString(obj.getValue("item")),
-                `source` = wireString(obj.getValue("source")),
+                `annotation` = obj["annotation"]?.let { wireString(it) },
+                `item` = wireString(field(obj, "item")),
+                `source` = wireString(field(obj, "source")),
                 additionalFields = obj - setOf("annotation", "item", "source"),
             )
         }
@@ -1263,14 +1281,14 @@ data class ReviseConnection(
         fun decode(value: Any?): ReviseConnection {
             val obj = objectFields(value)
             return ReviseConnection(
-                `connection` = wireString(obj.getValue("connection")),
-                `id` = wireString(obj.getValue("id")),
-                `parents` = wireList(obj.getValue("parents")).map { wireString(it) },
-                `reason` = wireString(obj.getValue("reason")),
-                `relation` = ReviseConnectionRelation.decode(obj.getValue("relation")),
-                `retracted` = wireBoolean(obj.getValue("retracted")),
-                `source` = ReviseConnectionSource.decode(obj.getValue("source")),
-                `target` = ReviseConnectionSource.decode(obj.getValue("target")),
+                `connection` = wireString(field(obj, "connection")),
+                `id` = wireString(field(obj, "id")),
+                `parents` = wireList(field(obj, "parents")).map { wireString(it) },
+                `reason` = wireString(field(obj, "reason")),
+                `relation` = ReviseConnectionRelation.decode(field(obj, "relation")),
+                `retracted` = wireBoolean(field(obj, "retracted")),
+                `source` = ReviseConnectionSource.decode(field(obj, "source")),
+                `target` = ReviseConnectionSource.decode(field(obj, "target")),
                 additionalFields = obj - setOf("connection", "id", "parents", "reason", "relation", "retracted", "source", "target"),
             )
         }
@@ -1284,7 +1302,8 @@ enum class SetMagazineSubscriptionPlan(override val wireValue: String) : DomainW
     `printAndDigital`("printAndDigital");
 
     companion object {
-        fun decode(value: Any?): SetMagazineSubscriptionPlan = entries.first { it.wireValue == value }
+        fun decode(value: Any?): SetMagazineSubscriptionPlan =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("unknown | digital | print | printAndDigital")
     }
 }
 
@@ -1296,7 +1315,8 @@ enum class SetMagazineSubscriptionStatus(override val wireValue: String) : Domai
     `cancelled`("cancelled");
 
     companion object {
-        fun decode(value: Any?): SetMagazineSubscriptionStatus = entries.first { it.wireValue == value }
+        fun decode(value: Any?): SetMagazineSubscriptionStatus =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("unknown | active | paused | expired | cancelled")
     }
 }
 
@@ -1325,12 +1345,12 @@ data class SetMagazineSubscription(
         fun decode(value: Any?): SetMagazineSubscription {
             val obj = objectFields(value)
             return SetMagazineSubscription(
-                `accessUntil` = if (obj.containsKey("accessUntil")) wireString(obj.getValue("accessUntil")) else null,
-                `expect` = if (obj.containsKey("expect")) DomainNullable(obj.getValue("expect")?.let { wireString(it) }) else null,
-                `id` = wireString(obj.getValue("id")),
-                `plan` = SetMagazineSubscriptionPlan.decode(obj.getValue("plan")),
-                `publication` = wireString(obj.getValue("publication")),
-                `status` = SetMagazineSubscriptionStatus.decode(obj.getValue("status")),
+                `accessUntil` = obj["accessUntil"]?.let { wireString(it) },
+                `expect` = if (obj.containsKey("expect")) DomainNullable(obj["expect"]?.let { wireString(it) }) else null,
+                `id` = wireString(field(obj, "id")),
+                `plan` = SetMagazineSubscriptionPlan.decode(field(obj, "plan")),
+                `publication` = wireString(field(obj, "publication")),
+                `status` = SetMagazineSubscriptionStatus.decode(field(obj, "status")),
                 additionalFields = obj - setOf("accessUntil", "expect", "id", "plan", "publication", "status"),
             )
         }
@@ -1342,7 +1362,8 @@ enum class RetainSourceMetadataKind(override val wireValue: String) : DomainWire
     `externalExcerpt`("externalExcerpt");
 
     companion object {
-        fun decode(value: Any?): RetainSourceMetadataKind = entries.first { it.wireValue == value }
+        fun decode(value: Any?): RetainSourceMetadataKind =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("readerMetadata | externalExcerpt")
     }
 }
 
@@ -1369,12 +1390,12 @@ data class RetainSourceMetadataValueVariant1Provenance(
         fun decode(value: Any?): RetainSourceMetadataValueVariant1Provenance {
             val obj = objectFields(value)
             return RetainSourceMetadataValueVariant1Provenance(
-                `documentID` = wireString(obj.getValue("documentID")),
-                `importedAt` = wireString(obj.getValue("importedAt")),
-                `rawExport` = RetainSourceManifestOriginal.decode(obj.getValue("rawExport")),
-                `sourceRecordDigest` = wireString(obj.getValue("sourceRecordDigest")),
-                `sourceSavedAt` = if (obj.containsKey("sourceSavedAt")) wireString(obj.getValue("sourceSavedAt")) else null,
-                `version` = integer(obj.getValue("version")),
+                `documentID` = wireString(field(obj, "documentID")),
+                `importedAt` = wireString(field(obj, "importedAt")),
+                `rawExport` = RetainSourceManifestOriginal.decode(field(obj, "rawExport")),
+                `sourceRecordDigest` = wireString(field(obj, "sourceRecordDigest")),
+                `sourceSavedAt` = obj["sourceSavedAt"]?.let { wireString(it) },
+                `version` = integer(field(obj, "version")),
                 additionalFields = obj - setOf("documentID", "importedAt", "rawExport", "sourceRecordDigest", "sourceSavedAt", "version"),
             )
         }
@@ -1416,18 +1437,18 @@ data class RetainSourceMetadataValueVariant1Values(
         fun decode(value: Any?): RetainSourceMetadataValueVariant1Values {
             val obj = objectFields(value)
             return RetainSourceMetadataValueVariant1Values(
-                `author` = wireString(obj.getValue("author")),
-                `category` = if (obj.containsKey("category")) wireString(obj.getValue("category")) else null,
-                `firstOpened` = if (obj.containsKey("firstOpened")) wireString(obj.getValue("firstOpened")) else null,
-                `lastOpened` = if (obj.containsKey("lastOpened")) wireString(obj.getValue("lastOpened")) else null,
-                `published` = if (obj.containsKey("published")) wireString(obj.getValue("published")) else null,
-                `sourceLocation` = if (obj.containsKey("sourceLocation")) wireString(obj.getValue("sourceLocation")) else null,
-                `sourceName` = wireString(obj.getValue("sourceName")),
-                `summary` = wireString(obj.getValue("summary")),
-                `suppliedFraction` = if (obj.containsKey("suppliedFraction")) wireNumber(obj.getValue("suppliedFraction")) else null,
-                `tags` = wireList(obj.getValue("tags")).map { wireString(it) },
-                `title` = wireString(obj.getValue("title")),
-                `url` = if (obj.containsKey("url")) wireString(obj.getValue("url")) else null,
+                `author` = wireString(field(obj, "author")),
+                `category` = obj["category"]?.let { wireString(it) },
+                `firstOpened` = obj["firstOpened"]?.let { wireString(it) },
+                `lastOpened` = obj["lastOpened"]?.let { wireString(it) },
+                `published` = obj["published"]?.let { wireString(it) },
+                `sourceLocation` = obj["sourceLocation"]?.let { wireString(it) },
+                `sourceName` = wireString(field(obj, "sourceName")),
+                `summary` = wireString(field(obj, "summary")),
+                `suppliedFraction` = obj["suppliedFraction"]?.let { wireNumber(it) },
+                `tags` = wireList(field(obj, "tags")).map { wireString(it) },
+                `title` = wireString(field(obj, "title")),
+                `url` = obj["url"]?.let { wireString(it) },
                 additionalFields = obj - setOf("author", "category", "firstOpened", "lastOpened", "published", "sourceLocation", "sourceName", "summary", "suppliedFraction", "tags", "title", "url"),
             )
         }
@@ -1451,9 +1472,9 @@ data class RetainSourceMetadataValueVariant1(
         fun decode(value: Any?): RetainSourceMetadataValueVariant1 {
             val obj = objectFields(value)
             return RetainSourceMetadataValueVariant1(
-                `provenance` = RetainSourceMetadataValueVariant1Provenance.decode(obj.getValue("provenance")),
-                `values` = RetainSourceMetadataValueVariant1Values.decode(obj.getValue("values")),
-                `version` = integer(obj.getValue("version")),
+                `provenance` = RetainSourceMetadataValueVariant1Provenance.decode(field(obj, "provenance")),
+                `values` = RetainSourceMetadataValueVariant1Values.decode(field(obj, "values")),
+                `version` = integer(field(obj, "version")),
                 additionalFields = obj - setOf("provenance", "values", "version"),
             )
         }
@@ -1464,7 +1485,8 @@ enum class RetainSourceMetadataValueVariant2Format(override val wireValue: Strin
     `readwiseCSV`("readwiseCSV");
 
     companion object {
-        fun decode(value: Any?): RetainSourceMetadataValueVariant2Format = entries.first { it.wireValue == value }
+        fun decode(value: Any?): RetainSourceMetadataValueVariant2Format =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("readwiseCSV")
     }
 }
 
@@ -1497,15 +1519,15 @@ data class RetainSourceMetadataValueVariant2(
         fun decode(value: Any?): RetainSourceMetadataValueVariant2 {
             val obj = objectFields(value)
             return RetainSourceMetadataValueVariant2(
-                `amazonBookID` = if (obj.containsKey("amazonBookID")) wireString(obj.getValue("amazonBookID")) else null,
-                `author` = wireString(obj.getValue("author")),
-                `format` = RetainSourceMetadataValueVariant2Format.decode(obj.getValue("format")),
-                `importedAt` = wireString(obj.getValue("importedAt")),
-                `rawExport` = RetainSourceManifestOriginal.decode(obj.getValue("rawExport")),
-                `sourceRecordDigest` = wireString(obj.getValue("sourceRecordDigest")),
-                `title` = wireString(obj.getValue("title")),
-                `version` = integer(obj.getValue("version")),
-                `workKey` = wireString(obj.getValue("workKey")),
+                `amazonBookID` = obj["amazonBookID"]?.let { wireString(it) },
+                `author` = wireString(field(obj, "author")),
+                `format` = RetainSourceMetadataValueVariant2Format.decode(field(obj, "format")),
+                `importedAt` = wireString(field(obj, "importedAt")),
+                `rawExport` = RetainSourceManifestOriginal.decode(field(obj, "rawExport")),
+                `sourceRecordDigest` = wireString(field(obj, "sourceRecordDigest")),
+                `title` = wireString(field(obj, "title")),
+                `version` = integer(field(obj, "version")),
+                `workKey` = wireString(field(obj, "workKey")),
                 additionalFields = obj - setOf("amazonBookID", "author", "format", "importedAt", "rawExport", "sourceRecordDigest", "title", "version", "workKey"),
             )
         }
@@ -1551,11 +1573,11 @@ data class RetainSourceMetadata(
         fun decode(value: Any?): RetainSourceMetadata {
             val obj = objectFields(value)
             return RetainSourceMetadata(
-                `id` = wireString(obj.getValue("id")),
-                `item` = wireString(obj.getValue("item")),
-                `kind` = RetainSourceMetadataKind.decode(obj.getValue("kind")),
-                `raw` = RetainSourceManifestOriginal.decode(obj.getValue("raw")),
-                `value` = RetainSourceMetadataValue.decode(obj.getValue("value")),
+                `id` = wireString(field(obj, "id")),
+                `item` = wireString(field(obj, "item")),
+                `kind` = RetainSourceMetadataKind.decode(field(obj, "kind")),
+                `raw` = RetainSourceManifestOriginal.decode(field(obj, "raw")),
+                `value` = RetainSourceMetadataValue.decode(field(obj, "value")),
                 additionalFields = obj - setOf("id", "item", "kind", "raw", "value"),
             )
         }
@@ -1585,11 +1607,11 @@ data class AttachOriginal(
         fun decode(value: Any?): AttachOriginal {
             val obj = objectFields(value)
             return AttachOriginal(
-                `expect` = wireString(obj.getValue("expect")),
-                `expectActivity` = wireString(obj.getValue("expectActivity")),
-                `item` = wireString(obj.getValue("item")),
-                `manifest` = RetainSourceManifest.decode(obj.getValue("manifest")),
-                `metadata` = wireString(obj.getValue("metadata")),
+                `expect` = wireString(field(obj, "expect")),
+                `expectActivity` = wireString(field(obj, "expectActivity")),
+                `item` = wireString(field(obj, "item")),
+                `manifest` = RetainSourceManifest.decode(field(obj, "manifest")),
+                `metadata` = wireString(field(obj, "metadata")),
                 additionalFields = obj - setOf("expect", "expectActivity", "item", "manifest", "metadata"),
             )
         }
@@ -1613,9 +1635,9 @@ data class RetainImagesAssetsElementBlob(
         fun decode(value: Any?): RetainImagesAssetsElementBlob {
             val obj = objectFields(value)
             return RetainImagesAssetsElementBlob(
-                `digest` = wireString(obj.getValue("digest")),
-                `mediaType` = wireString(obj.getValue("mediaType")),
-                `size` = integer(obj.getValue("size")),
+                `digest` = wireString(field(obj, "digest")),
+                `mediaType` = wireString(field(obj, "mediaType")),
+                `size` = integer(field(obj, "size")),
                 additionalFields = obj - setOf("digest", "mediaType", "size"),
             )
         }
@@ -1649,14 +1671,14 @@ data class RetainImagesAssetsElementCandidate(
         fun decode(value: Any?): RetainImagesAssetsElementCandidate {
             val obj = objectFields(value)
             return RetainImagesAssetsElementCandidate(
-                `afterPassageID` = if (obj.containsKey("afterPassageID")) wireString(obj.getValue("afterPassageID")) else null,
-                `alt` = wireString(obj.getValue("alt")),
-                `baseURL` = if (obj.containsKey("baseURL")) wireString(obj.getValue("baseURL")) else null,
-                `id` = wireString(obj.getValue("id")),
-                `index` = integer(obj.getValue("index")),
-                `itemID` = wireString(obj.getValue("itemID")),
-                `source` = wireString(obj.getValue("source")),
-                `sourceURL` = wireString(obj.getValue("sourceURL")),
+                `afterPassageID` = obj["afterPassageID"]?.let { wireString(it) },
+                `alt` = wireString(field(obj, "alt")),
+                `baseURL` = obj["baseURL"]?.let { wireString(it) },
+                `id` = wireString(field(obj, "id")),
+                `index` = integer(field(obj, "index")),
+                `itemID` = wireString(field(obj, "itemID")),
+                `source` = wireString(field(obj, "source")),
+                `sourceURL` = wireString(field(obj, "sourceURL")),
                 additionalFields = obj - setOf("afterPassageID", "alt", "baseURL", "id", "index", "itemID", "source", "sourceURL"),
             )
         }
@@ -1670,7 +1692,8 @@ enum class RetainImagesAssetsElementMime(override val wireValue: String) : Domai
     `image_webp`("image/webp");
 
     companion object {
-        fun decode(value: Any?): RetainImagesAssetsElementMime = entries.first { it.wireValue == value }
+        fun decode(value: Any?): RetainImagesAssetsElementMime =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("image/jpeg | image/png | image/gif | image/webp")
     }
 }
 
@@ -1699,13 +1722,13 @@ data class RetainImagesAssetsElement(
         fun decode(value: Any?): RetainImagesAssetsElement {
             val obj = objectFields(value)
             return RetainImagesAssetsElement(
-                `blob` = RetainImagesAssetsElementBlob.decode(obj.getValue("blob")),
-                `candidate` = RetainImagesAssetsElementCandidate.decode(obj.getValue("candidate")),
-                `capturedAt` = wireString(obj.getValue("capturedAt")),
-                `height` = integer(obj.getValue("height")),
-                `mime` = RetainImagesAssetsElementMime.decode(obj.getValue("mime")),
-                `observedURLs` = wireList(obj.getValue("observedURLs")).map { wireString(it) },
-                `width` = integer(obj.getValue("width")),
+                `blob` = RetainImagesAssetsElementBlob.decode(field(obj, "blob")),
+                `candidate` = RetainImagesAssetsElementCandidate.decode(field(obj, "candidate")),
+                `capturedAt` = wireString(field(obj, "capturedAt")),
+                `height` = integer(field(obj, "height")),
+                `mime` = RetainImagesAssetsElementMime.decode(field(obj, "mime")),
+                `observedURLs` = wireList(field(obj, "observedURLs")).map { wireString(it) },
+                `width` = integer(field(obj, "width")),
                 additionalFields = obj - setOf("blob", "candidate", "capturedAt", "height", "mime", "observedURLs", "width"),
             )
         }
@@ -1718,7 +1741,8 @@ enum class RetainImagesCoverageResultsElementOutcome(override val wireValue: Str
     `skipped`("skipped");
 
     companion object {
-        fun decode(value: Any?): RetainImagesCoverageResultsElementOutcome = entries.first { it.wireValue == value }
+        fun decode(value: Any?): RetainImagesCoverageResultsElementOutcome =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("retained | failed | skipped")
     }
 }
 
@@ -1739,9 +1763,9 @@ data class RetainImagesCoverageResultsElement(
         fun decode(value: Any?): RetainImagesCoverageResultsElement {
             val obj = objectFields(value)
             return RetainImagesCoverageResultsElement(
-                `candidate` = wireString(obj.getValue("candidate")),
-                `outcome` = RetainImagesCoverageResultsElementOutcome.decode(obj.getValue("outcome")),
-                `reason` = if (obj.containsKey("reason")) wireString(obj.getValue("reason")) else null,
+                `candidate` = wireString(field(obj, "candidate")),
+                `outcome` = RetainImagesCoverageResultsElementOutcome.decode(field(obj, "outcome")),
+                `reason` = obj["reason"]?.let { wireString(it) },
                 additionalFields = obj - setOf("candidate", "outcome", "reason"),
             )
         }
@@ -1761,7 +1785,7 @@ data class RetainImagesCoverage(
         fun decode(value: Any?): RetainImagesCoverage {
             val obj = objectFields(value)
             return RetainImagesCoverage(
-                `results` = wireList(obj.getValue("results")).map { RetainImagesCoverageResultsElement.decode(it) },
+                `results` = wireList(field(obj, "results")).map { RetainImagesCoverageResultsElement.decode(it) },
                 additionalFields = obj - setOf("results"),
             )
         }
@@ -1791,11 +1815,11 @@ data class RetainImages(
         fun decode(value: Any?): RetainImages {
             val obj = objectFields(value)
             return RetainImages(
-                `assets` = wireList(obj.getValue("assets")).map { RetainImagesAssetsElement.decode(it) },
-                `coverage` = RetainImagesCoverage.decode(obj.getValue("coverage")),
-                `expect` = wireString(obj.getValue("expect")),
-                `item` = wireString(obj.getValue("item")),
-                `source` = wireString(obj.getValue("source")),
+                `assets` = wireList(field(obj, "assets")).map { RetainImagesAssetsElement.decode(it) },
+                `coverage` = RetainImagesCoverage.decode(field(obj, "coverage")),
+                `expect` = wireString(field(obj, "expect")),
+                `item` = wireString(field(obj, "item")),
+                `source` = wireString(field(obj, "source")),
                 additionalFields = obj - setOf("assets", "coverage", "expect", "item", "source"),
             )
         }
@@ -1819,9 +1843,9 @@ data class CaptureReadingNotesElement(
         fun decode(value: Any?): CaptureReadingNotesElement {
             val obj = objectFields(value)
             return CaptureReadingNotesElement(
-                `anchor` = ReviseAnnotationAnchor.decode(obj.getValue("anchor")),
-                `id` = wireString(obj.getValue("id")),
-                `text` = wireString(obj.getValue("text")),
+                `anchor` = ReviseAnnotationAnchor.decode(field(obj, "anchor")),
+                `id` = wireString(field(obj, "id")),
+                `text` = wireString(field(obj, "text")),
                 additionalFields = obj - setOf("anchor", "id", "text"),
             )
         }
@@ -1853,12 +1877,12 @@ data class CaptureReading(
         fun decode(value: Any?): CaptureReading {
             val obj = objectFields(value)
             return CaptureReading(
-                `expect` = DomainNullable(obj.getValue("expect")?.let { wireString(it) }),
-                `id` = wireString(obj.getValue("id")),
-                `item` = wireString(obj.getValue("item")),
-                `notes` = wireList(obj.getValue("notes")).map { CaptureReadingNotesElement.decode(it) },
-                `position` = PositionPosition.decode(obj.getValue("position")),
-                `source` = RetainSourceManifest.decode(obj.getValue("source")),
+                `expect` = DomainNullable(field(obj, "expect")?.let { wireString(it) }),
+                `id` = wireString(field(obj, "id")),
+                `item` = wireString(field(obj, "item")),
+                `notes` = wireList(field(obj, "notes")).map { CaptureReadingNotesElement.decode(it) },
+                `position` = PositionPosition.decode(field(obj, "position")),
+                `source` = RetainSourceManifest.decode(field(obj, "source")),
                 additionalFields = obj - setOf("expect", "id", "item", "notes", "position", "source"),
             )
         }
@@ -1884,9 +1908,9 @@ data class SelectReadingCheckpoint(
         fun decode(value: Any?): SelectReadingCheckpoint {
             val obj = objectFields(value)
             return SelectReadingCheckpoint(
-                `checkpoint` = wireString(obj.getValue("checkpoint")),
-                `expect` = DomainNullable(obj.getValue("expect")?.let { wireString(it) }),
-                `item` = wireString(obj.getValue("item")),
+                `checkpoint` = wireString(field(obj, "checkpoint")),
+                `expect` = DomainNullable(field(obj, "expect")?.let { wireString(it) }),
+                `item` = wireString(field(obj, "item")),
                 additionalFields = obj - setOf("checkpoint", "expect", "item"),
             )
         }
@@ -1908,8 +1932,8 @@ data class TextPreview(
         fun decode(value: Any?): TextPreview {
             val obj = objectFields(value)
             return TextPreview(
-                `text` = wireString(obj.getValue("text")),
-                `truncated` = wireBoolean(obj.getValue("truncated")),
+                `text` = wireString(field(obj, "text")),
+                `truncated` = wireBoolean(field(obj, "truncated")),
                 additionalFields = obj - setOf("text", "truncated"),
             )
         }
@@ -1957,19 +1981,19 @@ data class ItemRow(
         fun decode(value: Any?): ItemRow {
             val obj = objectFields(value)
             return ItemRow(
-                `id` = wireString(obj.getValue("id")),
+                `id` = wireString(field(obj, "id")),
                 `title` = obj["title"]?.let { wireString(it) },
                 `creator` = obj["creator"]?.let { wireString(it) },
                 `url` = obj["url"]?.let { wireString(it) },
-                `kind` = wireString(obj.getValue("kind")),
+                `kind` = wireString(field(obj, "kind")),
                 `consumption` = obj["consumption"]?.let { wireString(it) },
                 `retention` = obj["retention"]?.let { wireString(it) },
                 `added` = obj["added"]?.let { wireString(it) },
-                `sourceStatus` = wireString(obj.getValue("sourceStatus")),
+                `sourceStatus` = wireString(field(obj, "sourceStatus")),
                 `progress` = obj["progress"]?.let { it },
-                `noteCount` = integer(obj.getValue("noteCount")),
-                `conflictCount` = integer(obj.getValue("conflictCount")),
-                `revision` = wireString(obj.getValue("revision")),
+                `noteCount` = integer(field(obj, "noteCount")),
+                `conflictCount` = integer(field(obj, "conflictCount")),
+                `revision` = wireString(field(obj, "revision")),
                 `touched` = obj["touched"]?.let { integer(it) },
                 `deleted` = obj["deleted"]?.let { wireBoolean(it) },
                 additionalFields = obj - setOf("id", "title", "creator", "url", "kind", "consumption", "retention", "added", "sourceStatus", "progress", "noteCount", "conflictCount", "revision", "touched", "deleted"),
@@ -1999,10 +2023,10 @@ data class ItemDetail(
         fun decode(value: Any?): ItemDetail {
             val obj = objectFields(value)
             return ItemDetail(
-                `item` = ItemValue.decode(obj.getValue("item")),
-                `heads` = ItemHeads.decode(obj.getValue("heads")),
+                `item` = ItemValue.decode(field(obj, "item")),
+                `heads` = ItemHeads.decode(field(obj, "heads")),
                 `selectedSource` = obj["selectedSource"]?.let { wireString(it) },
-                `metadataOnly` = wireBoolean(obj.getValue("metadataOnly")),
+                `metadataOnly` = wireBoolean(field(obj, "metadataOnly")),
                 `extensions` = obj["extensions"]?.let { objectFields(it).mapValues { (_, it) -> it } },
                 additionalFields = obj - setOf("item", "heads", "selectedSource", "metadataOnly", "extensions"),
             )
@@ -2051,7 +2075,7 @@ data class ItemValue(
         fun decode(value: Any?): ItemValue {
             val obj = objectFields(value)
             return ItemValue(
-                `id` = wireString(obj.getValue("id")),
+                `id` = wireString(field(obj, "id")),
                 `title` = obj["title"]?.let { wireString(it) },
                 `creator` = obj["creator"]?.let { wireString(it) },
                 `summary` = obj["summary"]?.let { wireString(it) },
@@ -2061,11 +2085,11 @@ data class ItemValue(
                 `consumption` = obj["consumption"]?.let { wireString(it) },
                 `retention` = obj["retention"]?.let { wireString(it) },
                 `added` = obj["added"]?.let { wireString(it) },
-                `revision` = wireString(obj.getValue("revision")),
-                `author` = wireString(obj.getValue("author")),
-                `authorLabel` = wireString(obj.getValue("authorLabel")),
-                `origin` = wireString(obj.getValue("origin")),
-                `clock` = integer(obj.getValue("clock")),
+                `revision` = wireString(field(obj, "revision")),
+                `author` = wireString(field(obj, "author")),
+                `authorLabel` = wireString(field(obj, "authorLabel")),
+                `origin` = wireString(field(obj, "origin")),
+                `clock` = integer(field(obj, "clock")),
                 additionalFields = obj - setOf("id", "title", "creator", "summary", "collection", "tags", "url", "consumption", "retention", "added", "revision", "author", "authorLabel", "origin", "clock"),
             )
         }
@@ -2133,15 +2157,15 @@ data class ReadingCounts(
         fun decode(value: Any?): ReadingCounts {
             val obj = objectFields(value)
             return ReadingCounts(
-                `total` = integer(obj.getValue("total")),
-                `readingNow` = integer(obj.getValue("readingNow")),
-                `unread` = integer(obj.getValue("unread")),
-                `finished` = integer(obj.getValue("finished")),
-                `archived` = integer(obj.getValue("archived")),
-                `sourceOnly` = integer(obj.getValue("sourceOnly")),
-                `notes` = integer(obj.getValue("notes")),
-                `conflicts` = integer(obj.getValue("conflicts")),
-                `deleted` = integer(obj.getValue("deleted")),
+                `total` = integer(field(obj, "total")),
+                `readingNow` = integer(field(obj, "readingNow")),
+                `unread` = integer(field(obj, "unread")),
+                `finished` = integer(field(obj, "finished")),
+                `archived` = integer(field(obj, "archived")),
+                `sourceOnly` = integer(field(obj, "sourceOnly")),
+                `notes` = integer(field(obj, "notes")),
+                `conflicts` = integer(field(obj, "conflicts")),
+                `deleted` = integer(field(obj, "deleted")),
                 additionalFields = obj - setOf("total", "readingNow", "unread", "finished", "archived", "sourceOnly", "notes", "conflicts", "deleted"),
             )
         }
@@ -2177,15 +2201,15 @@ data class SourceVersion(
         fun decode(value: Any?): SourceVersion {
             val obj = objectFields(value)
             return SourceVersion(
-                `id` = wireString(obj.getValue("id")),
+                `id` = wireString(field(obj, "id")),
                 `original` = obj["original"]?.let { BlobDescriptor.decode(it) },
-                `metadata` = BlobDescriptor.decode(obj.getValue("metadata")),
-                `mediaType` = wireString(obj.getValue("mediaType")),
-                `origin` = obj.getValue("origin"),
-                `capturedAt` = wireString(obj.getValue("capturedAt")),
-                `extractionVersion` = integer(obj.getValue("extractionVersion")),
+                `metadata` = BlobDescriptor.decode(field(obj, "metadata")),
+                `mediaType` = wireString(field(obj, "mediaType")),
+                `origin` = field(obj, "origin"),
+                `capturedAt` = wireString(field(obj, "capturedAt")),
+                `extractionVersion` = integer(field(obj, "extractionVersion")),
                 `pageCount` = obj["pageCount"]?.let { integer(it) },
-                `coverage` = wireString(obj.getValue("coverage")),
+                `coverage` = wireString(field(obj, "coverage")),
                 additionalFields = obj - setOf("id", "original", "metadata", "mediaType", "origin", "capturedAt", "extractionVersion", "pageCount", "coverage"),
             )
         }
@@ -2217,13 +2241,13 @@ data class ImageRow(
         fun decode(value: Any?): ImageRow {
             val obj = objectFields(value)
             return ImageRow(
-                `candidate` = ImageCandidate.decode(obj.getValue("candidate")),
-                `blob` = BlobDescriptor.decode(obj.getValue("blob")),
-                `mime` = wireString(obj.getValue("mime")),
-                `width` = integer(obj.getValue("width")),
-                `height` = integer(obj.getValue("height")),
-                `observedURLs` = wireList(obj.getValue("observedURLs")).map { wireString(it) },
-                `capturedAt` = wireString(obj.getValue("capturedAt")),
+                `candidate` = ImageCandidate.decode(field(obj, "candidate")),
+                `blob` = BlobDescriptor.decode(field(obj, "blob")),
+                `mime` = wireString(field(obj, "mime")),
+                `width` = integer(field(obj, "width")),
+                `height` = integer(field(obj, "height")),
+                `observedURLs` = wireList(field(obj, "observedURLs")).map { wireString(it) },
+                `capturedAt` = wireString(field(obj, "capturedAt")),
                 additionalFields = obj - setOf("candidate", "blob", "mime", "width", "height", "observedURLs", "capturedAt"),
             )
         }
@@ -2257,13 +2281,13 @@ data class ImageCandidate(
         fun decode(value: Any?): ImageCandidate {
             val obj = objectFields(value)
             return ImageCandidate(
-                `id` = wireString(obj.getValue("id")),
-                `itemID` = wireString(obj.getValue("itemID")),
-                `source` = wireString(obj.getValue("source")),
-                `index` = integer(obj.getValue("index")),
+                `id` = wireString(field(obj, "id")),
+                `itemID` = wireString(field(obj, "itemID")),
+                `source` = wireString(field(obj, "source")),
+                `index` = integer(field(obj, "index")),
                 `baseURL` = obj["baseURL"]?.let { wireString(it) },
-                `sourceURL` = wireString(obj.getValue("sourceURL")),
-                `alt` = wireString(obj.getValue("alt")),
+                `sourceURL` = wireString(field(obj, "sourceURL")),
+                `alt` = wireString(field(obj, "alt")),
                 `afterPassageID` = obj["afterPassageID"]?.let { wireString(it) },
                 additionalFields = obj - setOf("id", "itemID", "source", "index", "baseURL", "sourceURL", "alt", "afterPassageID"),
             )
@@ -2302,16 +2326,16 @@ data class SourceMetadata(
         fun decode(value: Any?): SourceMetadata {
             val obj = objectFields(value)
             return SourceMetadata(
-                `id` = wireString(obj.getValue("id")),
-                `item` = wireString(obj.getValue("item")),
-                `kind` = wireString(obj.getValue("kind")),
-                `value` = obj.getValue("value"),
-                `raw` = BlobDescriptor.decode(obj.getValue("raw")),
-                `revision` = wireString(obj.getValue("revision")),
-                `author` = wireString(obj.getValue("author")),
-                `authorLabel` = wireString(obj.getValue("authorLabel")),
-                `origin` = wireString(obj.getValue("origin")),
-                `clock` = integer(obj.getValue("clock")),
+                `id` = wireString(field(obj, "id")),
+                `item` = wireString(field(obj, "item")),
+                `kind` = wireString(field(obj, "kind")),
+                `value` = field(obj, "value"),
+                `raw` = BlobDescriptor.decode(field(obj, "raw")),
+                `revision` = wireString(field(obj, "revision")),
+                `author` = wireString(field(obj, "author")),
+                `authorLabel` = wireString(field(obj, "authorLabel")),
+                `origin` = wireString(field(obj, "origin")),
+                `clock` = integer(field(obj, "clock")),
                 additionalFields = obj - setOf("id", "item", "kind", "value", "raw", "revision", "author", "authorLabel", "origin", "clock"),
             )
         }
@@ -2366,7 +2390,7 @@ data class ReadingPosition(
         fun decode(value: Any?): ReadingPosition {
             val obj = objectFields(value)
             return ReadingPosition(
-                `kind` = wireString(obj.getValue("kind")),
+                `kind` = wireString(field(obj, "kind")),
                 `index` = obj["index"]?.let { integer(it) },
                 `id` = obj["id"]?.let { wireString(it) },
                 `offsetUTF16` = obj["offsetUTF16"]?.let { integer(it) },
@@ -2403,7 +2427,7 @@ data class AnnotationAnchor(
         fun decode(value: Any?): AnnotationAnchor {
             val obj = objectFields(value)
             return AnnotationAnchor(
-                `kind` = wireString(obj.getValue("kind")),
+                `kind` = wireString(field(obj, "kind")),
                 `passageID` = obj["passageID"]?.let { wireString(it) },
                 `startUTF16` = obj["startUTF16"]?.let { integer(it) },
                 `lengthUTF16` = obj["lengthUTF16"]?.let { integer(it) },
@@ -2454,18 +2478,18 @@ data class AnnotationRow(
         fun decode(value: Any?): AnnotationRow {
             val obj = objectFields(value)
             return AnnotationRow(
-                `id` = wireString(obj.getValue("id")),
-                `thread` = wireString(obj.getValue("thread")),
-                `item` = wireString(obj.getValue("item")),
-                `source` = wireString(obj.getValue("source")),
+                `id` = wireString(field(obj, "id")),
+                `thread` = wireString(field(obj, "thread")),
+                `item` = wireString(field(obj, "item")),
+                `source` = wireString(field(obj, "source")),
                 `anchorPreview` = obj["anchorPreview"]?.let { TextPreview.decode(it) },
                 `textPreview` = obj["textPreview"]?.let { TextPreview.decode(it) },
-                `heads` = wireList(obj.getValue("heads")).map { wireString(it) },
-                `deleted` = wireBoolean(obj.getValue("deleted")),
-                `conflicted` = wireBoolean(obj.getValue("conflicted")),
+                `heads` = wireList(field(obj, "heads")).map { wireString(it) },
+                `deleted` = wireBoolean(field(obj, "deleted")),
+                `conflicted` = wireBoolean(field(obj, "conflicted")),
                 `authorLabel` = obj["authorLabel"]?.let { wireString(it) },
-                `tags` = wireList(obj.getValue("tags")).map { wireString(it) },
-                `headCount` = integer(obj.getValue("headCount")),
+                `tags` = wireList(field(obj, "tags")).map { wireString(it) },
+                `headCount` = integer(field(obj, "headCount")),
                 `headsTruncated` = obj["headsTruncated"]?.let { wireBoolean(it) },
                 additionalFields = obj - setOf("id", "thread", "item", "source", "anchorPreview", "textPreview", "heads", "deleted", "conflicted", "authorLabel", "tags", "headCount", "headsTruncated"),
             )
@@ -2497,11 +2521,11 @@ data class AnnotationDetail(
             val obj = objectFields(value)
             return AnnotationDetail(
                 `current` = obj["current"]?.let { AnnotationRevision.decode(it) },
-                `deleted` = wireBoolean(obj.getValue("deleted")),
+                `deleted` = wireBoolean(field(obj, "deleted")),
                 `extensions` = obj["extensions"]?.let { objectFields(it).mapValues { (_, it) -> it } },
-                `headCount` = integer(obj.getValue("headCount")),
-                `heads` = wireList(obj.getValue("heads")).map { wireString(it) },
-                `sourceStatus` = wireString(obj.getValue("sourceStatus")),
+                `headCount` = integer(field(obj, "headCount")),
+                `heads` = wireList(field(obj, "heads")).map { wireString(it) },
+                `sourceStatus` = wireString(field(obj, "sourceStatus")),
                 additionalFields = obj - setOf("current", "deleted", "extensions", "headCount", "heads", "sourceStatus"),
             )
         }
@@ -2547,19 +2571,19 @@ data class AnnotationRevision(
         fun decode(value: Any?): AnnotationRevision {
             val obj = objectFields(value)
             return AnnotationRevision(
-                `id` = wireString(obj.getValue("id")),
-                `thread` = wireString(obj.getValue("thread")),
-                `item` = wireString(obj.getValue("item")),
-                `source` = wireString(obj.getValue("source")),
-                `parents` = wireList(obj.getValue("parents")).map { wireString(it) },
-                `action` = wireString(obj.getValue("action")),
-                `anchor` = AnnotationAnchor.decode(obj.getValue("anchor")),
-                `text` = wireString(obj.getValue("text")),
-                `revision` = wireString(obj.getValue("revision")),
-                `author` = wireString(obj.getValue("author")),
-                `authorLabel` = wireString(obj.getValue("authorLabel")),
-                `origin` = wireString(obj.getValue("origin")),
-                `clock` = integer(obj.getValue("clock")),
+                `id` = wireString(field(obj, "id")),
+                `thread` = wireString(field(obj, "thread")),
+                `item` = wireString(field(obj, "item")),
+                `source` = wireString(field(obj, "source")),
+                `parents` = wireList(field(obj, "parents")).map { wireString(it) },
+                `action` = wireString(field(obj, "action")),
+                `anchor` = AnnotationAnchor.decode(field(obj, "anchor")),
+                `text` = wireString(field(obj, "text")),
+                `revision` = wireString(field(obj, "revision")),
+                `author` = wireString(field(obj, "author")),
+                `authorLabel` = wireString(field(obj, "authorLabel")),
+                `origin` = wireString(field(obj, "origin")),
+                `clock` = integer(field(obj, "clock")),
                 `historical` = obj["historical"]?.let { wireBoolean(it) },
                 additionalFields = obj - setOf("id", "thread", "item", "source", "parents", "action", "anchor", "text", "revision", "author", "authorLabel", "origin", "clock", "historical"),
             )
@@ -2600,17 +2624,17 @@ data class FeedRow(
         fun decode(value: Any?): FeedRow {
             val obj = objectFields(value)
             return FeedRow(
-                `id` = wireString(obj.getValue("id")),
-                `title` = wireString(obj.getValue("title")),
-                `url` = wireString(obj.getValue("url")),
-                `folders` = wireList(obj.getValue("folders")).map { wireList(it).map { wireString(it) } },
-                `followed` = wireBoolean(obj.getValue("followed")),
-                `revision` = wireString(obj.getValue("revision")),
-                `entryCount` = integer(obj.getValue("entryCount")),
-                `author` = wireString(obj.getValue("author")),
-                `authorLabel` = wireString(obj.getValue("authorLabel")),
-                `origin` = wireString(obj.getValue("origin")),
-                `clock` = integer(obj.getValue("clock")),
+                `id` = wireString(field(obj, "id")),
+                `title` = wireString(field(obj, "title")),
+                `url` = wireString(field(obj, "url")),
+                `folders` = wireList(field(obj, "folders")).map { wireList(it).map { wireString(it) } },
+                `followed` = wireBoolean(field(obj, "followed")),
+                `revision` = wireString(field(obj, "revision")),
+                `entryCount` = integer(field(obj, "entryCount")),
+                `author` = wireString(field(obj, "author")),
+                `authorLabel` = wireString(field(obj, "authorLabel")),
+                `origin` = wireString(field(obj, "origin")),
+                `clock` = integer(field(obj, "clock")),
                 additionalFields = obj - setOf("id", "title", "url", "folders", "followed", "revision", "entryCount", "author", "authorLabel", "origin", "clock"),
             )
         }
@@ -2644,12 +2668,12 @@ data class FeedEntryRow(
         fun decode(value: Any?): FeedEntryRow {
             val obj = objectFields(value)
             return FeedEntryRow(
-                `id` = wireString(obj.getValue("id")),
-                `title` = wireString(obj.getValue("title")),
+                `id` = wireString(field(obj, "id")),
+                `title` = wireString(field(obj, "title")),
                 `url` = obj["url"]?.let { wireString(it) },
-                `publisherIdentity` = wireString(obj.getValue("publisherIdentity")),
-                `author` = wireString(obj.getValue("author")),
-                `summaryPreview` = TextPreview.decode(obj.getValue("summaryPreview")),
+                `publisherIdentity` = wireString(field(obj, "publisherIdentity")),
+                `author` = wireString(field(obj, "author")),
+                `summaryPreview` = TextPreview.decode(field(obj, "summaryPreview")),
                 `published` = obj["published"]?.let { wireString(it) },
                 `response` = obj["response"]?.let { BlobDescriptor.decode(it) },
                 additionalFields = obj - setOf("id", "title", "url", "publisherIdentity", "author", "summaryPreview", "published", "response"),
@@ -2681,12 +2705,12 @@ data class SavedViewRow(
         fun decode(value: Any?): SavedViewRow {
             val obj = objectFields(value)
             return SavedViewRow(
-                `id` = wireString(obj.getValue("id")),
+                `id` = wireString(field(obj, "id")),
                 `name` = obj["name"]?.let { wireString(it) },
                 `revision` = obj["revision"]?.let { wireString(it) },
-                `deleted` = wireBoolean(obj.getValue("deleted")),
-                `conflicted` = wireBoolean(obj.getValue("conflicted")),
-                `headCount` = integer(obj.getValue("headCount")),
+                `deleted` = wireBoolean(field(obj, "deleted")),
+                `conflicted` = wireBoolean(field(obj, "conflicted")),
+                `headCount` = integer(field(obj, "headCount")),
                 additionalFields = obj - setOf("id", "name", "revision", "deleted", "conflicted", "headCount"),
             )
         }
@@ -2712,10 +2736,10 @@ data class SavedViewDetail(
         fun decode(value: Any?): SavedViewDetail {
             val obj = objectFields(value)
             return SavedViewDetail(
-                `deleted` = wireBoolean(obj.getValue("deleted")),
-                `conflicted` = wireBoolean(obj.getValue("conflicted")),
-                `headCount` = integer(obj.getValue("headCount")),
-                `heads` = wireList(obj.getValue("heads")).map { ViewRevision.decode(it) },
+                `deleted` = wireBoolean(field(obj, "deleted")),
+                `conflicted` = wireBoolean(field(obj, "conflicted")),
+                `headCount` = integer(field(obj, "headCount")),
+                `heads` = wireList(field(obj, "heads")).map { ViewRevision.decode(it) },
                 additionalFields = obj - setOf("deleted", "conflicted", "headCount", "heads"),
             )
         }
@@ -2757,17 +2781,17 @@ data class ViewRevision(
         fun decode(value: Any?): ViewRevision {
             val obj = objectFields(value)
             return ViewRevision(
-                `id` = wireString(obj.getValue("id")),
-                `view` = wireString(obj.getValue("view")),
-                `parents` = wireList(obj.getValue("parents")).map { wireString(it) },
-                `name` = wireString(obj.getValue("name")),
-                `query` = SavedViewFilter.decode(obj.getValue("query")),
-                `deleted` = wireBoolean(obj.getValue("deleted")),
-                `revision` = wireString(obj.getValue("revision")),
-                `author` = wireString(obj.getValue("author")),
-                `authorLabel` = wireString(obj.getValue("authorLabel")),
-                `origin` = wireString(obj.getValue("origin")),
-                `clock` = integer(obj.getValue("clock")),
+                `id` = wireString(field(obj, "id")),
+                `view` = wireString(field(obj, "view")),
+                `parents` = wireList(field(obj, "parents")).map { wireString(it) },
+                `name` = wireString(field(obj, "name")),
+                `query` = SavedViewFilter.decode(field(obj, "query")),
+                `deleted` = wireBoolean(field(obj, "deleted")),
+                `revision` = wireString(field(obj, "revision")),
+                `author` = wireString(field(obj, "author")),
+                `authorLabel` = wireString(field(obj, "authorLabel")),
+                `origin` = wireString(field(obj, "origin")),
+                `clock` = integer(field(obj, "clock")),
                 `historical` = obj["historical"]?.let { wireBoolean(it) },
                 additionalFields = obj - setOf("id", "view", "parents", "name", "query", "deleted", "revision", "author", "authorLabel", "origin", "clock", "historical"),
             )
@@ -2798,10 +2822,10 @@ data class ReviewQueue(
         fun decode(value: Any?): ReviewQueue {
             val obj = objectFields(value)
             return ReviewQueue(
-                `enabled` = wireBoolean(obj.getValue("enabled")),
-                `eligibleCount` = integer(obj.getValue("eligibleCount")),
+                `enabled` = wireBoolean(field(obj, "enabled")),
+                `eligibleCount` = integer(field(obj, "eligibleCount")),
                 `decisionRevision` = obj["decisionRevision"]?.let { wireString(it) },
-                `rows` = wireList(obj.getValue("rows")).map { AnnotationRow.decode(it) },
+                `rows` = wireList(field(obj, "rows")).map { AnnotationRow.decode(it) },
                 `next` = obj["next"]?.let { wireString(it) },
                 `total` = obj["total"]?.let { integer(it) },
                 additionalFields = obj - setOf("enabled", "eligibleCount", "decisionRevision", "rows", "next", "total"),
@@ -2841,16 +2865,16 @@ data class ReviewRow(
         fun decode(value: Any?): ReviewRow {
             val obj = objectFields(value)
             return ReviewRow(
-                `id` = wireString(obj.getValue("id")),
-                `action` = wireString(obj.getValue("action")),
+                `id` = wireString(field(obj, "id")),
+                `action` = wireString(field(obj, "action")),
                 `thread` = obj["thread"]?.let { wireString(it) },
                 `annotation` = obj["annotation"]?.let { wireString(it) },
                 `undoing` = obj["undoing"]?.let { wireString(it) },
-                `revision` = wireString(obj.getValue("revision")),
-                `author` = wireString(obj.getValue("author")),
-                `authorLabel` = wireString(obj.getValue("authorLabel")),
-                `origin` = wireString(obj.getValue("origin")),
-                `clock` = integer(obj.getValue("clock")),
+                `revision` = wireString(field(obj, "revision")),
+                `author` = wireString(field(obj, "author")),
+                `authorLabel` = wireString(field(obj, "authorLabel")),
+                `origin` = wireString(field(obj, "origin")),
+                `clock` = integer(field(obj, "clock")),
                 additionalFields = obj - setOf("id", "action", "thread", "annotation", "undoing", "revision", "author", "authorLabel", "origin", "clock"),
             )
         }
@@ -2898,7 +2922,7 @@ data class AnswerRow(
         fun decode(value: Any?): AnswerRow {
             val obj = objectFields(value)
             return AnswerRow(
-                `id` = wireString(obj.getValue("id")),
+                `id` = wireString(field(obj, "id")),
                 `question` = obj["question"]?.let { wireString(it) },
                 `evidenceCount` = obj["evidenceCount"]?.let { integer(it) },
                 `sourceStatus` = obj["sourceStatus"]?.let { wireString(it) },
@@ -2946,14 +2970,14 @@ data class AnswerDetail(
         fun decode(value: Any?): AnswerDetail {
             val obj = objectFields(value)
             return AnswerDetail(
-                `answer` = AnswerAttribution.decode(obj.getValue("answer")),
-                `question` = wireString(obj.getValue("question")),
-                `claims` = wireList(obj.getValue("claims")).map { ReadingClaim.decode(it) },
-                `evidence` = wireList(obj.getValue("evidence")).map { EvidenceReference.decode(it) },
-                `engine` = wireString(obj.getValue("engine")),
-                `runtime` = wireString(obj.getValue("runtime")),
-                `promptRevision` = wireString(obj.getValue("promptRevision")),
-                `sourceStatus` = wireString(obj.getValue("sourceStatus")),
+                `answer` = AnswerAttribution.decode(field(obj, "answer")),
+                `question` = wireString(field(obj, "question")),
+                `claims` = wireList(field(obj, "claims")).map { ReadingClaim.decode(it) },
+                `evidence` = wireList(field(obj, "evidence")).map { EvidenceReference.decode(it) },
+                `engine` = wireString(field(obj, "engine")),
+                `runtime` = wireString(field(obj, "runtime")),
+                `promptRevision` = wireString(field(obj, "promptRevision")),
+                `sourceStatus` = wireString(field(obj, "sourceStatus")),
                 additionalFields = obj - setOf("answer", "question", "claims", "evidence", "engine", "runtime", "promptRevision", "sourceStatus"),
             )
         }
@@ -2991,16 +3015,16 @@ data class AnswerAttribution(
         fun decode(value: Any?): AnswerAttribution {
             val obj = objectFields(value)
             return AnswerAttribution(
-                `id` = wireString(obj.getValue("id")),
-                `question` = wireString(obj.getValue("question")),
-                `engine` = wireString(obj.getValue("engine")),
-                `runtime` = wireString(obj.getValue("runtime")),
-                `promptRevision` = wireString(obj.getValue("promptRevision")),
-                `revision` = wireString(obj.getValue("revision")),
-                `author` = wireString(obj.getValue("author")),
-                `authorLabel` = wireString(obj.getValue("authorLabel")),
-                `origin` = wireString(obj.getValue("origin")),
-                `clock` = integer(obj.getValue("clock")),
+                `id` = wireString(field(obj, "id")),
+                `question` = wireString(field(obj, "question")),
+                `engine` = wireString(field(obj, "engine")),
+                `runtime` = wireString(field(obj, "runtime")),
+                `promptRevision` = wireString(field(obj, "promptRevision")),
+                `revision` = wireString(field(obj, "revision")),
+                `author` = wireString(field(obj, "author")),
+                `authorLabel` = wireString(field(obj, "authorLabel")),
+                `origin` = wireString(field(obj, "origin")),
+                `clock` = integer(field(obj, "clock")),
                 additionalFields = obj - setOf("id", "question", "engine", "runtime", "promptRevision", "revision", "author", "authorLabel", "origin", "clock"),
             )
         }
@@ -3022,8 +3046,8 @@ data class ReadingClaim(
         fun decode(value: Any?): ReadingClaim {
             val obj = objectFields(value)
             return ReadingClaim(
-                `text` = wireString(obj.getValue("text")),
-                `citations` = wireList(obj.getValue("citations")).map { EvidenceReference.decode(it) },
+                `text` = wireString(field(obj, "text")),
+                `citations` = wireList(field(obj, "citations")).map { EvidenceReference.decode(it) },
                 additionalFields = obj - setOf("text", "citations"),
             )
         }
@@ -3047,7 +3071,7 @@ data class EvidenceReference(
         fun decode(value: Any?): EvidenceReference {
             val obj = objectFields(value)
             return EvidenceReference(
-                `source` = wireString(obj.getValue("source")),
+                `source` = wireString(field(obj, "source")),
                 `annotation` = obj["annotation"]?.let { wireString(it) },
                 `anchor` = obj["anchor"]?.let { AnnotationAnchor.decode(it) },
                 additionalFields = obj - setOf("source", "annotation", "anchor"),
@@ -3089,13 +3113,13 @@ data class ConnectionRow(
         fun decode(value: Any?): ConnectionRow {
             val obj = objectFields(value)
             return ConnectionRow(
-                `id` = wireString(obj.getValue("id")),
+                `id` = wireString(field(obj, "id")),
                 `connection` = obj["connection"]?.let { wireString(it) },
                 `source` = obj["source"]?.let { Endpoint.decode(it) },
                 `target` = obj["target"]?.let { Endpoint.decode(it) },
                 `relation` = obj["relation"]?.let { wireString(it) },
                 `reasonPreview` = obj["reasonPreview"]?.let { TextPreview.decode(it) },
-                `heads` = wireList(obj.getValue("heads")).map { wireString(it) },
+                `heads` = wireList(field(obj, "heads")).map { wireString(it) },
                 `retracted` = obj["retracted"]?.let { wireBoolean(it) },
                 `conflicted` = obj["conflicted"]?.let { wireBoolean(it) },
                 `headCount` = obj["headCount"]?.let { integer(it) },
@@ -3123,8 +3147,8 @@ data class Endpoint(
         fun decode(value: Any?): Endpoint {
             val obj = objectFields(value)
             return Endpoint(
-                `item` = wireString(obj.getValue("item")),
-                `source` = wireString(obj.getValue("source")),
+                `item` = wireString(field(obj, "item")),
+                `source` = wireString(field(obj, "source")),
                 `annotation` = obj["annotation"]?.let { wireString(it) },
                 additionalFields = obj - setOf("item", "source", "annotation"),
             )
@@ -3165,17 +3189,17 @@ data class SubscriptionRow(
         fun decode(value: Any?): SubscriptionRow {
             val obj = objectFields(value)
             return SubscriptionRow(
-                `id` = wireString(obj.getValue("id")),
-                `publication` = wireString(obj.getValue("publication")),
-                `status` = wireString(obj.getValue("status")),
-                `plan` = wireString(obj.getValue("plan")),
+                `id` = wireString(field(obj, "id")),
+                `publication` = wireString(field(obj, "publication")),
+                `status` = wireString(field(obj, "status")),
+                `plan` = wireString(field(obj, "plan")),
                 `accessUntil` = obj["accessUntil"]?.let { wireString(it) },
-                `revision` = wireString(obj.getValue("revision")),
-                `alternativeCount` = integer(obj.getValue("alternativeCount")),
-                `author` = wireString(obj.getValue("author")),
-                `authorLabel` = wireString(obj.getValue("authorLabel")),
-                `origin` = wireString(obj.getValue("origin")),
-                `clock` = integer(obj.getValue("clock")),
+                `revision` = wireString(field(obj, "revision")),
+                `alternativeCount` = integer(field(obj, "alternativeCount")),
+                `author` = wireString(field(obj, "author")),
+                `authorLabel` = wireString(field(obj, "authorLabel")),
+                `origin` = wireString(field(obj, "origin")),
+                `clock` = integer(field(obj, "clock")),
                 additionalFields = obj - setOf("id", "publication", "status", "plan", "accessUntil", "revision", "alternativeCount", "author", "authorLabel", "origin", "clock"),
             )
         }
@@ -3206,11 +3230,11 @@ data class Attribution(
             val obj = objectFields(value)
             return Attribution(
                 `id` = obj["id"]?.let { wireString(it) },
-                `revision` = wireString(obj.getValue("revision")),
-                `author` = wireString(obj.getValue("author")),
-                `authorLabel` = wireString(obj.getValue("authorLabel")),
-                `origin` = wireString(obj.getValue("origin")),
-                `clock` = integer(obj.getValue("clock")),
+                `revision` = wireString(field(obj, "revision")),
+                `author` = wireString(field(obj, "author")),
+                `authorLabel` = wireString(field(obj, "authorLabel")),
+                `origin` = wireString(field(obj, "origin")),
+                `clock` = integer(field(obj, "clock")),
                 additionalFields = obj - setOf("id", "revision", "author", "authorLabel", "origin", "clock"),
             )
         }
@@ -3234,9 +3258,9 @@ data class BlobDescriptor(
         fun decode(value: Any?): BlobDescriptor {
             val obj = objectFields(value)
             return BlobDescriptor(
-                `digest` = wireString(obj.getValue("digest")),
-                `size` = integer(obj.getValue("size")),
-                `mediaType` = wireString(obj.getValue("mediaType")),
+                `digest` = wireString(field(obj, "digest")),
+                `size` = integer(field(obj, "size")),
+                `mediaType` = wireString(field(obj, "mediaType")),
                 additionalFields = obj - setOf("digest", "size", "mediaType"),
             )
         }
@@ -3289,15 +3313,15 @@ data class ConflictRow(
                 `operation` = obj["operation"]?.let { wireString(it) },
                 `revision` = obj["revision"]?.let { wireString(it) },
                 `id` = obj["id"]?.let { wireString(it) },
-                `component` = wireString(obj.getValue("component")),
+                `component` = wireString(field(obj, "component")),
                 `expected` = obj["expected"]?.let { it },
                 `found` = obj["found"]?.let { it },
-                `candidate` = obj.getValue("candidate"),
+                `candidate` = field(obj, "candidate"),
                 `author` = obj["author"]?.let { wireString(it) },
                 `authorLabel` = obj["authorLabel"]?.let { wireString(it) },
                 `origin` = obj["origin"]?.let { wireString(it) },
                 `clock` = obj["clock"]?.let { integer(it) },
-                `historical` = wireBoolean(obj.getValue("historical")),
+                `historical` = wireBoolean(field(obj, "historical")),
                 `outcome` = obj["outcome"]?.let { wireString(it) },
                 `reason` = obj["reason"]?.let { wireString(it) },
                 `resolved` = obj["resolved"]?.let { wireBoolean(it) },
@@ -3327,10 +3351,10 @@ data class ConflictAttribution(
         fun decode(value: Any?): ConflictAttribution {
             val obj = objectFields(value)
             return ConflictAttribution(
-                `author` = wireString(obj.getValue("author")),
-                `authorLabel` = wireString(obj.getValue("authorLabel")),
-                `origin` = wireString(obj.getValue("origin")),
-                `clock` = integer(obj.getValue("clock")),
+                `author` = wireString(field(obj, "author")),
+                `authorLabel` = wireString(field(obj, "authorLabel")),
+                `origin` = wireString(field(obj, "origin")),
+                `clock` = integer(field(obj, "clock")),
                 additionalFields = obj - setOf("author", "authorLabel", "origin", "clock"),
             )
         }
@@ -3356,7 +3380,7 @@ data class DiagnosticRow(
             return DiagnosticRow(
                 `id` = obj["id"]?.let { wireString(it) },
                 `operation` = obj["operation"]?.let { wireString(it) },
-                `reason` = wireString(obj.getValue("reason")),
+                `reason` = wireString(field(obj, "reason")),
                 additionalFields = obj - setOf("id", "operation", "reason"),
             )
         }
@@ -3368,7 +3392,8 @@ enum class SavedViewFilterAvailability(override val wireValue: String) : DomainW
     `savedText`("savedText");
 
     companion object {
-        fun decode(value: Any?): SavedViewFilterAvailability = entries.first { it.wireValue == value }
+        fun decode(value: Any?): SavedViewFilterAvailability =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("any | savedText")
     }
 }
 
@@ -3380,7 +3405,8 @@ enum class SavedViewFilterConsumption(override val wireValue: String) : DomainWi
     `abandoned`("abandoned");
 
     companion object {
-        fun decode(value: Any?): SavedViewFilterConsumption = entries.first { it.wireValue == value }
+        fun decode(value: Any?): SavedViewFilterConsumption =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("notStarted | inProgress | doneEnough | completed | abandoned")
     }
 }
 
@@ -3389,7 +3415,8 @@ enum class SavedViewFilterDirection(override val wireValue: String) : DomainWire
     `descending`("descending");
 
     companion object {
-        fun decode(value: Any?): SavedViewFilterDirection = entries.first { it.wireValue == value }
+        fun decode(value: Any?): SavedViewFilterDirection =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("ascending | descending")
     }
 }
 
@@ -3406,7 +3433,8 @@ enum class SavedViewFilterKind(override val wireValue: String) : DomainWire {
     `native`("native");
 
     companion object {
-        fun decode(value: Any?): SavedViewFilterKind = entries.first { it.wireValue == value }
+        fun decode(value: Any?): SavedViewFilterKind =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("all | web | pdf | text | htmlFile | email | feed | originalMissing | link | native")
     }
 }
 
@@ -3418,7 +3446,8 @@ enum class SavedViewFilterRetention(override val wireValue: String) : DomainWire
     `released`("released");
 
     companion object {
-        fun decode(value: Any?): SavedViewFilterRetention = entries.first { it.wireValue == value }
+        fun decode(value: Any?): SavedViewFilterRetention =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("captured | saved | chosen | resurface | released")
     }
 }
 
@@ -3430,7 +3459,8 @@ enum class SavedViewFilterShelf(override val wireValue: String) : DomainWire {
     `archive`("archive");
 
     companion object {
-        fun decode(value: Any?): SavedViewFilterShelf = entries.first { it.wireValue == value }
+        fun decode(value: Any?): SavedViewFilterShelf =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("all | readingNow | unread | finished | archive")
     }
 }
 
@@ -3443,7 +3473,8 @@ enum class SavedViewFilterSort(override val wireValue: String) : DomainWire {
     `touched`("touched");
 
     companion object {
-        fun decode(value: Any?): SavedViewFilterSort = entries.first { it.wireValue == value }
+        fun decode(value: Any?): SavedViewFilterSort =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("newest | oldest | title | author | added | touched")
     }
 }
 
@@ -3453,7 +3484,8 @@ enum class SavedViewFilterSourceStatus(override val wireValue: String) : DomainW
     `retained`("retained");
 
     companion object {
-        fun decode(value: Any?): SavedViewFilterSourceStatus = entries.first { it.wireValue == value }
+        fun decode(value: Any?): SavedViewFilterSourceStatus =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("none | sourceOnly | retained")
     }
 }
 
@@ -3496,20 +3528,20 @@ data class SavedViewFilter(
         fun decode(value: Any?): SavedViewFilter {
             val obj = objectFields(value)
             return SavedViewFilter(
-                `availability` = if (obj.containsKey("availability")) SavedViewFilterAvailability.decode(obj.getValue("availability")) else null,
-                `collection` = if (obj.containsKey("collection")) wireString(obj.getValue("collection")) else null,
-                `consumption` = if (obj.containsKey("consumption")) SavedViewFilterConsumption.decode(obj.getValue("consumption")) else null,
-                `direction` = if (obj.containsKey("direction")) SavedViewFilterDirection.decode(obj.getValue("direction")) else null,
-                `includeDeleted` = if (obj.containsKey("includeDeleted")) wireBoolean(obj.getValue("includeDeleted")) else null,
-                `kind` = if (obj.containsKey("kind")) SavedViewFilterKind.decode(obj.getValue("kind")) else null,
-                `retention` = if (obj.containsKey("retention")) SavedViewFilterRetention.decode(obj.getValue("retention")) else null,
-                `search` = if (obj.containsKey("search")) wireString(obj.getValue("search")) else null,
-                `shelf` = if (obj.containsKey("shelf")) SavedViewFilterShelf.decode(obj.getValue("shelf")) else null,
-                `sort` = if (obj.containsKey("sort")) SavedViewFilterSort.decode(obj.getValue("sort")) else null,
-                `source` = if (obj.containsKey("source")) wireString(obj.getValue("source")) else null,
-                `sourceStatus` = if (obj.containsKey("sourceStatus")) SavedViewFilterSourceStatus.decode(obj.getValue("sourceStatus")) else null,
-                `tag` = if (obj.containsKey("tag")) wireString(obj.getValue("tag")) else null,
-                `version` = if (obj.containsKey("version")) integer(obj.getValue("version")) else null,
+                `availability` = obj["availability"]?.let { SavedViewFilterAvailability.decode(it) },
+                `collection` = obj["collection"]?.let { wireString(it) },
+                `consumption` = obj["consumption"]?.let { SavedViewFilterConsumption.decode(it) },
+                `direction` = obj["direction"]?.let { SavedViewFilterDirection.decode(it) },
+                `includeDeleted` = obj["includeDeleted"]?.let { wireBoolean(it) },
+                `kind` = obj["kind"]?.let { SavedViewFilterKind.decode(it) },
+                `retention` = obj["retention"]?.let { SavedViewFilterRetention.decode(it) },
+                `search` = obj["search"]?.let { wireString(it) },
+                `shelf` = obj["shelf"]?.let { SavedViewFilterShelf.decode(it) },
+                `sort` = obj["sort"]?.let { SavedViewFilterSort.decode(it) },
+                `source` = obj["source"]?.let { wireString(it) },
+                `sourceStatus` = obj["sourceStatus"]?.let { SavedViewFilterSourceStatus.decode(it) },
+                `tag` = obj["tag"]?.let { wireString(it) },
+                `version` = obj["version"]?.let { integer(it) },
                 additionalFields = obj - setOf("availability", "collection", "consumption", "direction", "includeDeleted", "kind", "retention", "search", "shelf", "sort", "source", "sourceStatus", "tag", "version"),
             )
         }
@@ -3538,9 +3570,9 @@ data class ItemsQuery(
         fun decode(value: Any?): ItemsQuery {
             val obj = objectFields(value)
             return ItemsQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
-                `query` = if (obj.containsKey("query")) SavedViewFilter.decode(obj.getValue("query")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
+                `query` = obj["query"]?.let { SavedViewFilter.decode(it) },
                 additionalFields = obj - setOf("cursor", "limit", "query"),
             )
         }
@@ -3571,10 +3603,10 @@ data class ItemQuery(
         fun decode(value: Any?): ItemQuery {
             val obj = objectFields(value)
             return ItemQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `id` = wireString(obj.getValue("id")),
-                `includeDeleted` = if (obj.containsKey("includeDeleted")) wireBoolean(obj.getValue("includeDeleted")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `id` = wireString(field(obj, "id")),
+                `includeDeleted` = obj["includeDeleted"]?.let { wireBoolean(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
                 additionalFields = obj - setOf("cursor", "id", "includeDeleted", "limit"),
             )
         }
@@ -3603,9 +3635,9 @@ data class ReadingCountsQuery(
         fun decode(value: Any?): ReadingCountsQuery {
             val obj = objectFields(value)
             return ReadingCountsQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
-                `query` = if (obj.containsKey("query")) SavedViewFilter.decode(obj.getValue("query")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
+                `query` = obj["query"]?.let { SavedViewFilter.decode(it) },
                 additionalFields = obj - setOf("cursor", "limit", "query"),
             )
         }
@@ -3617,7 +3649,8 @@ enum class SourcesQueryKind(override val wireValue: String) : DomainWire {
     `images`("images");
 
     companion object {
-        fun decode(value: Any?): SourcesQueryKind = entries.first { it.wireValue == value }
+        fun decode(value: Any?): SourcesQueryKind =
+            entries.firstOrNull { it.wireValue == value } ?: wireError("versions | images")
     }
 }
 
@@ -3647,11 +3680,11 @@ data class SourcesQuery(
         fun decode(value: Any?): SourcesQuery {
             val obj = objectFields(value)
             return SourcesQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `item` = wireString(obj.getValue("item")),
-                `kind` = SourcesQueryKind.decode(obj.getValue("kind")),
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
-                `source` = if (obj.containsKey("source")) wireString(obj.getValue("source")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `item` = wireString(field(obj, "item")),
+                `kind` = SourcesQueryKind.decode(field(obj, "kind")),
+                `limit` = obj["limit"]?.let { integer(it) },
+                `source` = obj["source"]?.let { wireString(it) },
                 additionalFields = obj - setOf("cursor", "item", "kind", "limit", "source"),
             )
         }
@@ -3680,9 +3713,9 @@ data class PositionQuery(
         fun decode(value: Any?): PositionQuery {
             val obj = objectFields(value)
             return PositionQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `item` = wireString(obj.getValue("item")),
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `item` = wireString(field(obj, "item")),
+                `limit` = obj["limit"]?.let { integer(it) },
                 additionalFields = obj - setOf("cursor", "item", "limit"),
             )
         }
@@ -3715,11 +3748,11 @@ data class AnnotationsQuery(
         fun decode(value: Any?): AnnotationsQuery {
             val obj = objectFields(value)
             return AnnotationsQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `includeDeleted` = if (obj.containsKey("includeDeleted")) wireBoolean(obj.getValue("includeDeleted")) else null,
-                `item` = if (obj.containsKey("item")) wireString(obj.getValue("item")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
-                `tag` = if (obj.containsKey("tag")) wireString(obj.getValue("tag")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `includeDeleted` = obj["includeDeleted"]?.let { wireBoolean(it) },
+                `item` = obj["item"]?.let { wireString(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
+                `tag` = obj["tag"]?.let { wireString(it) },
                 additionalFields = obj - setOf("cursor", "includeDeleted", "item", "limit", "tag"),
             )
         }
@@ -3750,10 +3783,10 @@ data class AnnotationQuery(
         fun decode(value: Any?): AnnotationQuery {
             val obj = objectFields(value)
             return AnnotationQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
-                `revision` = if (obj.containsKey("revision")) wireString(obj.getValue("revision")) else null,
-                `thread` = wireString(obj.getValue("thread")),
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
+                `revision` = obj["revision"]?.let { wireString(it) },
+                `thread` = wireString(field(obj, "thread")),
                 additionalFields = obj - setOf("cursor", "limit", "revision", "thread"),
             )
         }
@@ -3782,9 +3815,9 @@ data class AnnotationHistoryQuery(
         fun decode(value: Any?): AnnotationHistoryQuery {
             val obj = objectFields(value)
             return AnnotationHistoryQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
-                `thread` = wireString(obj.getValue("thread")),
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
+                `thread` = wireString(field(obj, "thread")),
                 additionalFields = obj - setOf("cursor", "limit", "thread"),
             )
         }
@@ -3815,10 +3848,10 @@ data class FeedsQuery(
         fun decode(value: Any?): FeedsQuery {
             val obj = objectFields(value)
             return FeedsQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `folder` = if (obj.containsKey("folder")) wireList(obj.getValue("folder")).map { wireString(it) } else null,
-                `followed` = if (obj.containsKey("followed")) wireBoolean(obj.getValue("followed")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `folder` = obj["folder"]?.let { wireList(it).map { wireString(it) } },
+                `followed` = obj["followed"]?.let { wireBoolean(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
                 additionalFields = obj - setOf("cursor", "folder", "followed", "limit"),
             )
         }
@@ -3847,9 +3880,9 @@ data class FeedEntriesQuery(
         fun decode(value: Any?): FeedEntriesQuery {
             val obj = objectFields(value)
             return FeedEntriesQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `feed` = wireString(obj.getValue("feed")),
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `feed` = wireString(field(obj, "feed")),
+                `limit` = obj["limit"]?.let { integer(it) },
                 additionalFields = obj - setOf("cursor", "feed", "limit"),
             )
         }
@@ -3878,9 +3911,9 @@ data class SavedViewsQuery(
         fun decode(value: Any?): SavedViewsQuery {
             val obj = objectFields(value)
             return SavedViewsQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `includeDeleted` = if (obj.containsKey("includeDeleted")) wireBoolean(obj.getValue("includeDeleted")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `includeDeleted` = obj["includeDeleted"]?.let { wireBoolean(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
                 additionalFields = obj - setOf("cursor", "includeDeleted", "limit"),
             )
         }
@@ -3909,9 +3942,9 @@ data class SavedViewQuery(
         fun decode(value: Any?): SavedViewQuery {
             val obj = objectFields(value)
             return SavedViewQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `id` = wireString(obj.getValue("id")),
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `id` = wireString(field(obj, "id")),
+                `limit` = obj["limit"]?.let { integer(it) },
                 additionalFields = obj - setOf("cursor", "id", "limit"),
             )
         }
@@ -3938,8 +3971,8 @@ data class ReviewQueueQuery(
         fun decode(value: Any?): ReviewQueueQuery {
             val obj = objectFields(value)
             return ReviewQueueQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
                 additionalFields = obj - setOf("cursor", "limit"),
             )
         }
@@ -3968,9 +4001,9 @@ data class ReviewHistoryQuery(
         fun decode(value: Any?): ReviewHistoryQuery {
             val obj = objectFields(value)
             return ReviewHistoryQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
-                `thread` = if (obj.containsKey("thread")) wireString(obj.getValue("thread")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
+                `thread` = obj["thread"]?.let { wireString(it) },
                 additionalFields = obj - setOf("cursor", "limit", "thread"),
             )
         }
@@ -4001,10 +4034,10 @@ data class AnswersQuery(
         fun decode(value: Any?): AnswersQuery {
             val obj = objectFields(value)
             return AnswersQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `hidden` = if (obj.containsKey("hidden")) wireBoolean(obj.getValue("hidden")) else null,
-                `item` = if (obj.containsKey("item")) wireString(obj.getValue("item")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `hidden` = obj["hidden"]?.let { wireBoolean(it) },
+                `item` = obj["item"]?.let { wireString(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
                 additionalFields = obj - setOf("cursor", "hidden", "item", "limit"),
             )
         }
@@ -4033,9 +4066,9 @@ data class AnswerQuery(
         fun decode(value: Any?): AnswerQuery {
             val obj = objectFields(value)
             return AnswerQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `id` = wireString(obj.getValue("id")),
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `id` = wireString(field(obj, "id")),
+                `limit` = obj["limit"]?.let { integer(it) },
                 additionalFields = obj - setOf("cursor", "id", "limit"),
             )
         }
@@ -4066,10 +4099,10 @@ data class ConnectionsQuery(
         fun decode(value: Any?): ConnectionsQuery {
             val obj = objectFields(value)
             return ConnectionsQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `includeRetracted` = if (obj.containsKey("includeRetracted")) wireBoolean(obj.getValue("includeRetracted")) else null,
-                `item` = if (obj.containsKey("item")) wireString(obj.getValue("item")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `includeRetracted` = obj["includeRetracted"]?.let { wireBoolean(it) },
+                `item` = obj["item"]?.let { wireString(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
                 additionalFields = obj - setOf("cursor", "includeRetracted", "item", "limit"),
             )
         }
@@ -4098,9 +4131,9 @@ data class SubscriptionsQuery(
         fun decode(value: Any?): SubscriptionsQuery {
             val obj = objectFields(value)
             return SubscriptionsQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
-                `publication` = if (obj.containsKey("publication")) wireString(obj.getValue("publication")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
+                `publication` = obj["publication"]?.let { wireString(it) },
                 additionalFields = obj - setOf("cursor", "limit", "publication"),
             )
         }
@@ -4131,10 +4164,10 @@ data class ConflictsQuery(
         fun decode(value: Any?): ConflictsQuery {
             val obj = objectFields(value)
             return ConflictsQuery(
-                `component` = if (obj.containsKey("component")) wireString(obj.getValue("component")) else null,
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
-                `object` = wireString(obj.getValue("object")),
+                `component` = obj["component"]?.let { wireString(it) },
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
+                `object` = wireString(field(obj, "object")),
                 additionalFields = obj - setOf("component", "cursor", "limit", "object"),
             )
         }
@@ -4161,8 +4194,8 @@ data class InvalidQuery(
         fun decode(value: Any?): InvalidQuery {
             val obj = objectFields(value)
             return InvalidQuery(
-                `cursor` = if (obj.containsKey("cursor")) wireString(obj.getValue("cursor")) else null,
-                `limit` = if (obj.containsKey("limit")) integer(obj.getValue("limit")) else null,
+                `cursor` = obj["cursor"]?.let { wireString(it) },
+                `limit` = obj["limit"]?.let { integer(it) },
                 additionalFields = obj - setOf("cursor", "limit"),
             )
         }

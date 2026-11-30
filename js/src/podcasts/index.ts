@@ -248,7 +248,7 @@ export const SaveTranscript = w.record({
   timed: w.boolean
 }, {
   language: w.string,
-  receipt: w.json,
+  receipt: w.nullable(w.json),
   recording: w.string
 });
 export type SaveTranscript = w.ValueOf<typeof SaveTranscript>;
@@ -423,9 +423,9 @@ export const ShowValue = w.record({
   origin: w.string,
   clock: w.integer
 }, {
-  skipIntro: w.nullable(w.number),
-  skipOutro: w.nullable(w.number),
-  extensions: w.nullable(w.dictionary(w.json))
+  skipIntro: w.number,
+  skipOutro: w.number,
+  extensions: w.dictionary(w.json)
 });
 export type ShowValue = w.ValueOf<typeof ShowValue>;
 
@@ -433,8 +433,8 @@ export const ShowDetail = w.record({
   show: ShowValue,
   episodeCount: w.integer
 }, {
-  skipIntro: w.nullable(w.number),
-  skipOutro: w.nullable(w.number)
+  skipIntro: w.number,
+  skipOutro: w.number
 });
 export type ShowDetail = w.ValueOf<typeof ShowDetail>;
 
@@ -445,38 +445,38 @@ export const EpisodeRow = w.record({
   transcriptAvailable: w.boolean,
   noteCount: w.integer
 }, {
-  show: w.nullable(w.string),
-  title: w.nullable(w.string),
-  showTitle: w.nullable(w.string),
-  duration: w.nullable(w.number),
-  consumption: w.nullable(w.string),
-  updated: w.nullable(w.string),
-  positionRevision: w.nullable(w.string),
-  stateRevision: w.nullable(w.string),
-  positionBaseline: w.nullable(w.boolean),
-  stateBaseline: w.nullable(w.boolean)
+  show: w.string,
+  title: w.string,
+  showTitle: w.string,
+  duration: w.number,
+  consumption: w.string,
+  updated: w.string,
+  positionRevision: w.string,
+  stateRevision: w.string,
+  positionBaseline: w.boolean,
+  stateBaseline: w.boolean
 });
 export type EpisodeRow = w.ValueOf<typeof EpisodeRow>;
 
 export const EpisodeMetadata = w.record({}, {
-  id: w.nullable(w.string),
-  episode: w.nullable(w.string),
-  show: w.nullable(w.string),
-  feed: w.nullable(w.string),
-  guid: w.nullable(w.string),
-  title: w.nullable(w.string),
-  showTitle: w.nullable(w.string),
-  audioURL: w.nullable(w.string),
-  duration: w.nullable(w.number),
-  published: w.nullable(w.string),
-  transcriptExcerpt: w.nullable(w.string)
+  id: w.string,
+  episode: w.string,
+  show: w.string,
+  feed: w.string,
+  guid: w.string,
+  title: w.string,
+  showTitle: w.string,
+  audioURL: w.string,
+  duration: w.number,
+  published: w.string,
+  transcriptExcerpt: w.string
 });
 export type EpisodeMetadata = w.ValueOf<typeof EpisodeMetadata>;
 
 export const EpisodeHeads = w.record({}, {
-  metadata: w.nullable(w.string),
-  position: w.nullable(w.string),
-  state: w.nullable(w.string)
+  metadata: w.string,
+  position: w.string,
+  state: w.string
 });
 export type EpisodeHeads = w.ValueOf<typeof EpisodeHeads>;
 
@@ -485,14 +485,14 @@ export const EpisodeDetail = w.record({
   heads: EpisodeHeads,
   extensions: w.dictionary(w.json)
 }, {
-  metadata: w.nullable(EpisodeMetadata)
+  metadata: EpisodeMetadata
 });
 export type EpisodeDetail = w.ValueOf<typeof EpisodeDetail>;
 
 export const QueuePage = w.record({
   page: w.page(EpisodeRow)
 }, {
-  head: w.nullable(w.string)
+  head: w.string
 });
 export type QueuePage = w.ValueOf<typeof QueuePage>;
 
@@ -501,11 +501,11 @@ export const PlaybackContext = w.record({
   preferences: w.dictionary(w.json),
   preferenceHeads: w.dictionary(w.string)
 }, {
-  queueHead: w.nullable(w.string),
-  next: w.nullable(EpisodeRow),
-  segmentHead: w.nullable(w.string),
-  chapterHead: w.nullable(w.string),
-  transcriptID: w.nullable(w.string)
+  queueHead: w.string,
+  next: EpisodeRow,
+  segmentHead: w.string,
+  chapterHead: w.string,
+  transcriptID: w.string
 });
 export type PlaybackContext = w.ValueOf<typeof PlaybackContext>;
 
@@ -533,8 +533,8 @@ export const PlaylistRule = w.record({
   order: w.string,
   progress: w.string
 }, {
-  maxMinutes: w.nullable(w.integer),
-  titleContains: w.nullable(w.string)
+  maxMinutes: w.integer,
+  titleContains: w.string
 });
 export type PlaylistRule = w.ValueOf<typeof PlaylistRule>;
 
@@ -543,7 +543,7 @@ export const PlaylistDetail = w.record({
   revision: w.string,
   alternativeCount: w.integer
 }, {
-  extensions: w.nullable(w.dictionary(w.json))
+  extensions: w.dictionary(w.json)
 });
 export type PlaylistDetail = w.ValueOf<typeof PlaylistDetail>;
 
@@ -558,10 +558,10 @@ export const PodcastNoteRow = w.record({
   anchorClaimed: w.boolean,
   alternativeCount: w.integer
 }, {
-  seconds: w.nullable(w.number),
-  quotePreview: w.nullable(w.string),
-  created: w.nullable(w.string),
-  truncated: w.nullable(w.boolean)
+  seconds: w.number,
+  quotePreview: w.string,
+  created: w.string,
+  truncated: w.boolean
 });
 export type PodcastNoteRow = w.ValueOf<typeof PodcastNoteRow>;
 
@@ -572,7 +572,7 @@ export const Attribution = w.record({
   origin: w.string,
   clock: w.integer
 }, {
-  id: w.nullable(w.string)
+  id: w.string
 });
 export type Attribution = w.ValueOf<typeof Attribution>;
 
@@ -588,9 +588,9 @@ export const TranscriptReference = w.record({
   revision: w.string,
   blob: BlobDescriptor
 }, {
-  episode: w.nullable(w.string),
-  show: w.nullable(w.string),
-  libraryID: w.nullable(w.string)
+  episode: w.string,
+  show: w.string,
+  libraryID: w.string
 });
 export type TranscriptReference = w.ValueOf<typeof TranscriptReference>;
 
@@ -606,10 +606,10 @@ export const CaptureDescriptor = w.record({
   requestID: w.string,
   originalText: w.string
 }, {
-  voice: w.nullable(BlobDescriptor),
-  voiceMimeType: w.nullable(w.string),
-  surroundingText: w.nullable(w.string),
-  targetAgentID: w.nullable(w.string)
+  voice: BlobDescriptor,
+  voiceMimeType: w.string,
+  surroundingText: w.string,
+  targetAgentID: w.string
 });
 export type CaptureDescriptor = w.ValueOf<typeof CaptureDescriptor>;
 
@@ -620,10 +620,10 @@ export const NoteDetail = w.record({
   lastTextEditor: Attribution,
   alternativeCount: w.integer
 }, {
-  quote: w.nullable(w.string),
-  anchor: w.nullable(TranscriptAnchor),
-  capture: w.nullable(CaptureDescriptor),
-  creation: w.nullable(Attribution)
+  quote: w.string,
+  anchor: TranscriptAnchor,
+  capture: CaptureDescriptor,
+  creation: Attribution
 });
 export type NoteDetail = w.ValueOf<typeof NoteDetail>;
 
@@ -631,18 +631,18 @@ export const RecordingRow = w.record({
   id: w.string,
   start: w.number
 }, {
-  end: w.nullable(w.number),
-  kind: w.nullable(w.string),
-  title: w.nullable(w.string)
+  end: w.number,
+  kind: w.string,
+  title: w.string
 });
 export type RecordingRow = w.ValueOf<typeof RecordingRow>;
 
 export const RecordingPage = w.record({
   page: w.page(RecordingRow)
 }, {
-  head: w.nullable(w.string),
-  source: w.nullable(w.string),
-  contentOrigin: w.nullable(w.string)
+  head: w.string,
+  source: w.string,
+  contentOrigin: w.string
 });
 export type RecordingPage = w.ValueOf<typeof RecordingPage>;
 
@@ -652,11 +652,11 @@ export const RecordingSummary = w.record({
   kind: w.string,
   count: w.integer
 }, {
-  show: w.nullable(w.string),
-  head: w.nullable(w.string),
-  source: w.nullable(w.string),
-  contentOrigin: w.nullable(w.string),
-  personReviewed: w.nullable(w.boolean)
+  show: w.string,
+  head: w.string,
+  source: w.string,
+  contentOrigin: w.string,
+  personReviewed: w.boolean
 });
 export type RecordingSummary = w.ValueOf<typeof RecordingSummary>;
 
@@ -669,8 +669,8 @@ export const PreferenceRow = w.record({
   authorLabel: w.string,
   origin: w.string
 }, {
-  target: w.nullable(w.string),
-  value: w.nullable(w.json)
+  target: w.string,
+  value: w.json
 });
 export type PreferenceRow = w.ValueOf<typeof PreferenceRow>;
 
@@ -683,9 +683,9 @@ export const TranscriptRow = w.record({
   selected: w.boolean,
   revision: w.string
 }, {
-  recording: w.nullable(w.string),
-  language: w.nullable(w.string),
-  sourceStatus: w.nullable(w.string)
+  recording: w.string,
+  language: w.string,
+  sourceStatus: w.string
 });
 export type TranscriptRow = w.ValueOf<typeof TranscriptRow>;
 
@@ -695,10 +695,10 @@ export const JobRow = w.record({
   requestRevision: w.string,
   status: w.string
 }, {
-  worker: w.nullable(w.string),
-  responseRevision: w.nullable(w.string),
-  sourceRefs: w.nullable(w.json),
-  deadline: w.nullable(w.string)
+  worker: w.string,
+  responseRevision: w.string,
+  sourceRefs: w.json,
+  deadline: w.string
 });
 export type JobRow = w.ValueOf<typeof JobRow>;
 
@@ -707,14 +707,14 @@ export const ContributionRow = w.record({
   author: w.string,
   origin: w.string
 }, {
-  textPreview: w.nullable(w.string),
-  question: w.nullable(w.string),
-  reference: w.nullable(TranscriptReference),
-  proposalRevision: w.nullable(w.string),
-  acceptanceRevision: w.nullable(w.string),
-  sourceStatus: w.nullable(w.string),
-  claimCount: w.nullable(w.integer),
-  truncated: w.nullable(w.boolean)
+  textPreview: w.string,
+  question: w.string,
+  reference: TranscriptReference,
+  proposalRevision: w.string,
+  acceptanceRevision: w.string,
+  sourceStatus: w.string,
+  claimCount: w.integer,
+  truncated: w.boolean
 });
 export type ContributionRow = w.ValueOf<typeof ContributionRow>;
 
@@ -727,16 +727,16 @@ export type AnswerClaim = w.ValueOf<typeof AnswerClaim>;
 export const ContributionDetail = w.record({
   id: w.string
 }, {
-  kind: w.nullable(w.string),
-  question: w.nullable(w.string),
-  text: w.nullable(w.string),
-  claims: w.nullable(w.array(AnswerClaim)),
-  reference: w.nullable(TranscriptReference),
-  proposalRevision: w.nullable(w.string),
-  acceptanceRevision: w.nullable(w.string),
-  author: w.nullable(w.string),
-  origin: w.nullable(w.string),
-  sourceStatus: w.nullable(w.string)
+  kind: w.string,
+  question: w.string,
+  text: w.string,
+  claims: w.array(AnswerClaim),
+  reference: TranscriptReference,
+  proposalRevision: w.string,
+  acceptanceRevision: w.string,
+  author: w.string,
+  origin: w.string,
+  sourceStatus: w.string
 });
 export type ContributionDetail = w.ValueOf<typeof ContributionDetail>;
 
@@ -766,27 +766,27 @@ export const ConflictRow = w.record({
   candidate: w.json,
   historical: w.boolean
 }, {
-  operation: w.nullable(w.string),
-  revision: w.nullable(w.string),
-  id: w.nullable(w.string),
-  expected: w.nullable(w.json),
-  found: w.nullable(w.json),
-  author: w.nullable(w.string),
-  authorLabel: w.nullable(w.string),
-  origin: w.nullable(w.string),
-  clock: w.nullable(w.integer),
-  outcome: w.nullable(w.string),
-  reason: w.nullable(w.string),
-  resolved: w.nullable(w.boolean),
-  attribution: w.nullable(ConflictAttribution)
+  operation: w.string,
+  revision: w.string,
+  id: w.string,
+  expected: w.json,
+  found: w.json,
+  author: w.string,
+  authorLabel: w.string,
+  origin: w.string,
+  clock: w.integer,
+  outcome: w.string,
+  reason: w.string,
+  resolved: w.boolean,
+  attribution: ConflictAttribution
 });
 export type ConflictRow = w.ValueOf<typeof ConflictRow>;
 
 export const DiagnosticRow = w.record({
   reason: w.string
 }, {
-  id: w.nullable(w.string),
-  operation: w.nullable(w.string)
+  id: w.string,
+  operation: w.string
 });
 export type DiagnosticRow = w.ValueOf<typeof DiagnosticRow>;
 
@@ -957,57 +957,57 @@ export type ContributionResult = w.ValueOf<typeof ContributionResult>;
 export const namespace = "listening.podcasts";
 
 export const commands = {
-  follow: (payload: Follow) => w.command(namespace, "follow", payload),
-  unfollow: (payload: Unfollow) => w.command(namespace, "unfollow", payload),
-  editShow: (payload: EditShow) => w.command(namespace, "editShow", payload),
-  setPreferences: (payload: SetPreferences) => w.command(namespace, "setPreferences", payload),
-  setState: (payload: SetState) => w.command(namespace, "setState", payload),
-  position: (payload: Position) => w.command(namespace, "position", payload),
-  recoverPosition: (payload: RecoverPosition) => w.command(namespace, "recoverPosition", payload),
-  queue: (payload: Queue) => w.command(namespace, "queue", payload),
-  episode: (payload: Episode) => w.command(namespace, "episode", payload),
-  completePlayback: (payload: CompletePlayback) => w.command(namespace, "completePlayback", payload),
-  addNote: (payload: AddNote) => w.command(namespace, "addNote", payload),
-  editNote: (payload: EditNote) => w.command(namespace, "editNote", payload),
-  resolveNote: (payload: ResolveNote) => w.command(namespace, "resolveNote", payload),
-  deleteNote: (payload: DeleteNote) => w.command(namespace, "deleteNote", payload),
-  setSegments: (payload: SetSegments) => w.command(namespace, "setSegments", payload),
-  saveTranscript: (payload: SaveTranscript) => w.command(namespace, "saveTranscript", payload),
-  setChapters: (payload: SetChapters) => w.command(namespace, "setChapters", payload),
-  savePlaylist: (payload: SavePlaylist) => w.command(namespace, "savePlaylist", payload),
-  saveAnswer: (payload: SaveAnswer) => w.command(namespace, "saveAnswer", payload),
-  requestTranscript: (payload: RequestTranscript) => w.command(namespace, "requestTranscript", payload),
-  cancelTranscript: (payload: CancelTranscript) => w.command(namespace, "cancelTranscript", payload),
-  supplyTranscript: (payload: SupplyTranscript) => w.command(namespace, "supplyTranscript", payload),
-  askQuestion: (payload: AskQuestion) => w.command(namespace, "askQuestion", payload),
-  answerQuestion: (payload: AnswerQuestion) => w.command(namespace, "answerQuestion", payload),
-  cancelQuestion: (payload: CancelQuestion) => w.command(namespace, "cancelQuestion", payload),
-  acceptAnswer: (payload: AcceptAnswer) => w.command(namespace, "acceptAnswer", payload),
-  respondCapture: (payload: RespondCapture) => w.command(namespace, "respondCapture", payload),
-  cancelCapture: (payload: CancelCapture) => w.command(namespace, "cancelCapture", payload),
-  proposeContext: (payload: ProposeContext) => w.command(namespace, "proposeContext", payload),
-  acceptContext: (payload: AcceptContext) => w.command(namespace, "acceptContext", payload),
+  follow: (payload: Follow) => w.command(namespace, "follow", Follow, payload),
+  unfollow: (payload: Unfollow) => w.command(namespace, "unfollow", Unfollow, payload),
+  editShow: (payload: EditShow) => w.command(namespace, "editShow", EditShow, payload),
+  setPreferences: (payload: SetPreferences) => w.command(namespace, "setPreferences", SetPreferences, payload),
+  setState: (payload: SetState) => w.command(namespace, "setState", SetState, payload),
+  position: (payload: Position) => w.command(namespace, "position", Position, payload),
+  recoverPosition: (payload: RecoverPosition) => w.command(namespace, "recoverPosition", RecoverPosition, payload),
+  queue: (payload: Queue) => w.command(namespace, "queue", Queue, payload),
+  episode: (payload: Episode) => w.command(namespace, "episode", Episode, payload),
+  completePlayback: (payload: CompletePlayback) => w.command(namespace, "completePlayback", CompletePlayback, payload),
+  addNote: (payload: AddNote) => w.command(namespace, "addNote", AddNote, payload),
+  editNote: (payload: EditNote) => w.command(namespace, "editNote", EditNote, payload),
+  resolveNote: (payload: ResolveNote) => w.command(namespace, "resolveNote", ResolveNote, payload),
+  deleteNote: (payload: DeleteNote) => w.command(namespace, "deleteNote", DeleteNote, payload),
+  setSegments: (payload: SetSegments) => w.command(namespace, "setSegments", SetSegments, payload),
+  saveTranscript: (payload: SaveTranscript) => w.command(namespace, "saveTranscript", SaveTranscript, payload),
+  setChapters: (payload: SetChapters) => w.command(namespace, "setChapters", SetChapters, payload),
+  savePlaylist: (payload: SavePlaylist) => w.command(namespace, "savePlaylist", SavePlaylist, payload),
+  saveAnswer: (payload: SaveAnswer) => w.command(namespace, "saveAnswer", SaveAnswer, payload),
+  requestTranscript: (payload: RequestTranscript) => w.command(namespace, "requestTranscript", RequestTranscript, payload),
+  cancelTranscript: (payload: CancelTranscript) => w.command(namespace, "cancelTranscript", CancelTranscript, payload),
+  supplyTranscript: (payload: SupplyTranscript) => w.command(namespace, "supplyTranscript", SupplyTranscript, payload),
+  askQuestion: (payload: AskQuestion) => w.command(namespace, "askQuestion", AskQuestion, payload),
+  answerQuestion: (payload: AnswerQuestion) => w.command(namespace, "answerQuestion", AnswerQuestion, payload),
+  cancelQuestion: (payload: CancelQuestion) => w.command(namespace, "cancelQuestion", CancelQuestion, payload),
+  acceptAnswer: (payload: AcceptAnswer) => w.command(namespace, "acceptAnswer", AcceptAnswer, payload),
+  respondCapture: (payload: RespondCapture) => w.command(namespace, "respondCapture", RespondCapture, payload),
+  cancelCapture: (payload: CancelCapture) => w.command(namespace, "cancelCapture", CancelCapture, payload),
+  proposeContext: (payload: ProposeContext) => w.command(namespace, "proposeContext", ProposeContext, payload),
+  acceptContext: (payload: AcceptContext) => w.command(namespace, "acceptContext", AcceptContext, payload),
 };
 
 export const queries = {
-  shows: (args: ShowsQuery = {}) => w.query(namespace, "shows", args, w.page(ShowRow)),
-  show: (args: ShowQuery) => w.query(namespace, "show", args, ShowDetail),
-  episodes: (args: EpisodesQuery = {}) => w.query(namespace, "episodes", args, w.page(EpisodeRow)),
-  getEpisode: (args: EpisodeQuery) => w.query(namespace, "episode", args, EpisodeDetail),
-  getQueue: (args: QueueQuery = {}) => w.query(namespace, "queue", args, QueuePage),
-  playbackContext: (args: PlaybackContextQuery) => w.query(namespace, "playbackContext", args, PlaybackContext),
-  playlists: (args: PlaylistsQuery = {}) => w.query(namespace, "playlists", args, w.page(PlaylistRow)),
-  playlist: (args: PlaylistQuery) => w.query(namespace, "playlist", args, PlaylistDetail),
-  notes: (args: NotesQuery = {}) => w.query(namespace, "notes", args, w.page(PodcastNoteRow)),
-  note: (args: NoteQuery) => w.query(namespace, "note", args, NoteDetail),
-  recordingContent: (args: RecordingContentQuery) => w.query(namespace, "recordingContent", args, RecordingPage),
-  transcripts: (args: TranscriptsQuery = {}) => w.query(namespace, "transcripts", args, w.page(TranscriptRow)),
-  preferences: (args: PreferencesQuery = {}) => w.query(namespace, "preferences", args, w.page(PreferenceRow)),
-  recordings: (args: RecordingsQuery = {}) => w.query(namespace, "recordings", args, w.page(RecordingSummary)),
-  history: (args: HistoryQuery) => w.query(namespace, "history", args, w.page(EpisodeRow)),
-  jobs: (args: JobsQuery) => w.query(namespace, "jobs", args, w.page(JobRow)),
-  contributions: (args: ContributionsQuery) => w.query(namespace, "contributions", args, ContributionResult),
-  listeningCounts: (args: ListeningCountsQuery = {}) => w.query(namespace, "listeningCounts", args, ListeningCounts),
-  conflicts: (args: ConflictsQuery) => w.query(namespace, "conflicts", args, w.page(ConflictRow)),
-  invalid: (args: InvalidQuery = {}) => w.query(namespace, "invalid", args, w.page(w.string)),
+  shows: (args: ShowsQuery = {}) => w.query(namespace, "shows", ShowsQuery, args, w.page(ShowRow)),
+  show: (args: ShowQuery) => w.query(namespace, "show", ShowQuery, args, ShowDetail),
+  episodes: (args: EpisodesQuery = {}) => w.query(namespace, "episodes", EpisodesQuery, args, w.page(EpisodeRow)),
+  getEpisode: (args: EpisodeQuery) => w.query(namespace, "episode", EpisodeQuery, args, EpisodeDetail),
+  getQueue: (args: QueueQuery = {}) => w.query(namespace, "queue", QueueQuery, args, QueuePage),
+  playbackContext: (args: PlaybackContextQuery) => w.query(namespace, "playbackContext", PlaybackContextQuery, args, PlaybackContext),
+  playlists: (args: PlaylistsQuery = {}) => w.query(namespace, "playlists", PlaylistsQuery, args, w.page(PlaylistRow)),
+  playlist: (args: PlaylistQuery) => w.query(namespace, "playlist", PlaylistQuery, args, PlaylistDetail),
+  notes: (args: NotesQuery = {}) => w.query(namespace, "notes", NotesQuery, args, w.page(PodcastNoteRow)),
+  note: (args: NoteQuery) => w.query(namespace, "note", NoteQuery, args, NoteDetail),
+  recordingContent: (args: RecordingContentQuery) => w.query(namespace, "recordingContent", RecordingContentQuery, args, RecordingPage),
+  transcripts: (args: TranscriptsQuery = {}) => w.query(namespace, "transcripts", TranscriptsQuery, args, w.page(TranscriptRow)),
+  preferences: (args: PreferencesQuery = {}) => w.query(namespace, "preferences", PreferencesQuery, args, w.page(PreferenceRow)),
+  recordings: (args: RecordingsQuery = {}) => w.query(namespace, "recordings", RecordingsQuery, args, w.page(RecordingSummary)),
+  history: (args: HistoryQuery) => w.query(namespace, "history", HistoryQuery, args, w.page(EpisodeRow)),
+  jobs: (args: JobsQuery) => w.query(namespace, "jobs", JobsQuery, args, w.page(JobRow)),
+  contributions: (args: ContributionsQuery) => w.query(namespace, "contributions", ContributionsQuery, args, ContributionResult),
+  listeningCounts: (args: ListeningCountsQuery = {}) => w.query(namespace, "listeningCounts", ListeningCountsQuery, args, ListeningCounts),
+  conflicts: (args: ConflictsQuery) => w.query(namespace, "conflicts", ConflictsQuery, args, w.page(ConflictRow)),
+  invalid: (args: InvalidQuery = {}) => w.query(namespace, "invalid", InvalidQuery, args, w.page(w.string)),
 };

@@ -99,7 +99,7 @@ export const SetCopyLoan = w.record({
   status: SetCopyLoanStatus
 }, {
   expect: w.nullable(w.string),
-  proposal: w.json,
+  proposal: w.nullable(w.json),
   reflection: w.nullable(w.string)
 });
 export type SetCopyLoan = w.ValueOf<typeof SetCopyLoan>;
@@ -114,12 +114,12 @@ export const BookRow = w.record({
   conflictCount: w.integer,
   revision: w.string
 }, {
-  isbn: w.nullable(w.string),
-  coverID: w.nullable(w.integer),
-  page: w.nullable(w.integer),
-  pages: w.nullable(w.integer),
-  started: w.nullable(w.string),
-  finished: w.nullable(w.string)
+  isbn: w.string,
+  coverID: w.integer,
+  page: w.integer,
+  pages: w.integer,
+  started: w.string,
+  finished: w.string
 });
 export type BookRow = w.ValueOf<typeof BookRow>;
 
@@ -133,22 +133,22 @@ export const BookValue = w.record({
   origin: w.string,
   clock: w.integer
 }, {
-  isbn: w.nullable(w.string),
-  catalogKey: w.nullable(w.string),
-  pages: w.nullable(w.integer),
-  coverID: w.nullable(w.integer),
-  publicationYear: w.nullable(w.integer),
-  fraction: w.nullable(w.number),
-  page: w.nullable(w.integer)
+  isbn: w.string,
+  catalogKey: w.string,
+  pages: w.integer,
+  coverID: w.integer,
+  publicationYear: w.integer,
+  fraction: w.number,
+  page: w.integer
 });
 export type BookValue = w.ValueOf<typeof BookValue>;
 
 export const BookHeads = w.record({}, {
-  metadata: w.nullable(w.string),
-  plan: w.nullable(w.string),
-  progress: w.nullable(w.string),
-  loan: w.nullable(w.string),
-  activity: w.nullable(w.string)
+  metadata: w.string,
+  plan: w.string,
+  progress: w.string,
+  loan: w.string,
+  activity: w.string
 });
 export type BookHeads = w.ValueOf<typeof BookHeads>;
 
@@ -157,8 +157,8 @@ export const ReadingRow = w.record({
   status: w.string,
   revision: w.string
 }, {
-  started: w.nullable(w.string),
-  finished: w.nullable(w.string)
+  started: w.string,
+  finished: w.string
 });
 export type ReadingRow = w.ValueOf<typeof ReadingRow>;
 
@@ -166,13 +166,13 @@ export const LoanValue = w.record({
   status: w.string,
   requestID: w.string
 }, {
-  reflection: w.nullable(w.string),
-  proposal: w.nullable(w.json),
-  revision: w.nullable(w.string),
-  author: w.nullable(w.string),
-  authorLabel: w.nullable(w.string),
-  origin: w.nullable(w.string),
-  clock: w.nullable(w.integer)
+  reflection: w.string,
+  proposal: w.json,
+  revision: w.string,
+  author: w.string,
+  authorLabel: w.string,
+  origin: w.string,
+  clock: w.integer
 });
 export type LoanValue = w.ValueOf<typeof LoanValue>;
 
@@ -182,14 +182,14 @@ export const BookDetail = w.record({
   currentReading: ReadingRow,
   extensions: w.dictionary(w.json)
 }, {
-  loan: w.nullable(LoanValue)
+  loan: LoanValue
 });
 export type BookDetail = w.ValueOf<typeof BookDetail>;
 
 export const FinishedYearCount = w.record({
   count: w.integer
 }, {
-  year: w.nullable(w.integer)
+  year: w.integer
 });
 export type FinishedYearCount = w.ValueOf<typeof FinishedYearCount>;
 
@@ -208,9 +208,9 @@ export const BookNoteRow = w.record({
   alternativeCount: w.integer,
   authorLabel: w.string
 }, {
-  quotePreview: w.nullable(w.string),
-  location: w.nullable(w.string),
-  truncated: w.nullable(w.boolean)
+  quotePreview: w.string,
+  location: w.string,
+  truncated: w.boolean
 });
 export type BookNoteRow = w.ValueOf<typeof BookNoteRow>;
 
@@ -221,7 +221,7 @@ export const Attribution = w.record({
   origin: w.string,
   clock: w.integer
 }, {
-  id: w.nullable(w.string)
+  id: w.string
 });
 export type Attribution = w.ValueOf<typeof Attribution>;
 
@@ -232,8 +232,8 @@ export const NoteDetail = w.record({
   alternativeCount: w.integer,
   extensions: w.dictionary(w.json)
 }, {
-  quote: w.nullable(w.string),
-  location: w.nullable(w.string)
+  quote: w.string,
+  location: w.string
 });
 export type NoteDetail = w.ValueOf<typeof NoteDetail>;
 
@@ -242,7 +242,7 @@ export const Membership = w.record({
   bookIDs: w.array(w.string),
   total: w.integer
 }, {
-  truncated: w.nullable(w.boolean)
+  truncated: w.boolean
 });
 export type Membership = w.ValueOf<typeof Membership>;
 
@@ -266,27 +266,27 @@ export const ConflictRow = w.record({
   candidate: w.json,
   historical: w.boolean
 }, {
-  operation: w.nullable(w.string),
-  revision: w.nullable(w.string),
-  id: w.nullable(w.string),
-  expected: w.nullable(w.json),
-  found: w.nullable(w.json),
-  author: w.nullable(w.string),
-  authorLabel: w.nullable(w.string),
-  origin: w.nullable(w.string),
-  clock: w.nullable(w.integer),
-  outcome: w.nullable(w.string),
-  reason: w.nullable(w.string),
-  resolved: w.nullable(w.boolean),
-  attribution: w.nullable(ConflictAttribution)
+  operation: w.string,
+  revision: w.string,
+  id: w.string,
+  expected: w.json,
+  found: w.json,
+  author: w.string,
+  authorLabel: w.string,
+  origin: w.string,
+  clock: w.integer,
+  outcome: w.string,
+  reason: w.string,
+  resolved: w.boolean,
+  attribution: ConflictAttribution
 });
 export type ConflictRow = w.ValueOf<typeof ConflictRow>;
 
 export const DiagnosticRow = w.record({
   reason: w.string
 }, {
-  id: w.nullable(w.string),
-  operation: w.nullable(w.string)
+  id: w.string,
+  operation: w.string
 });
 export type DiagnosticRow = w.ValueOf<typeof DiagnosticRow>;
 
@@ -357,26 +357,26 @@ export type InvalidQuery = w.ValueOf<typeof InvalidQuery>;
 export const namespace = "reading.books";
 
 export const commands = {
-  addBook: (payload: AddBook) => w.command(namespace, "addBook", payload),
-  editBook: (payload: EditBook) => w.command(namespace, "editBook", payload),
-  deleteBook: (payload: DeleteBook) => w.command(namespace, "deleteBook", payload),
-  setPlan: (payload: SetPlan) => w.command(namespace, "setPlan", payload),
-  position: (payload: Position) => w.command(namespace, "position", payload),
-  addNote: (payload: AddNote) => w.command(namespace, "addNote", payload),
-  editNote: (payload: EditNote) => w.command(namespace, "editNote", payload),
-  resolveNote: (payload: ResolveNote) => w.command(namespace, "resolveNote", payload),
-  deleteNote: (payload: DeleteNote) => w.command(namespace, "deleteNote", payload),
-  setCopyLoan: (payload: SetCopyLoan) => w.command(namespace, "setCopyLoan", payload),
+  addBook: (payload: AddBook) => w.command(namespace, "addBook", AddBook, payload),
+  editBook: (payload: EditBook) => w.command(namespace, "editBook", EditBook, payload),
+  deleteBook: (payload: DeleteBook) => w.command(namespace, "deleteBook", DeleteBook, payload),
+  setPlan: (payload: SetPlan) => w.command(namespace, "setPlan", SetPlan, payload),
+  position: (payload: Position) => w.command(namespace, "position", Position, payload),
+  addNote: (payload: AddNote) => w.command(namespace, "addNote", AddNote, payload),
+  editNote: (payload: EditNote) => w.command(namespace, "editNote", EditNote, payload),
+  resolveNote: (payload: ResolveNote) => w.command(namespace, "resolveNote", ResolveNote, payload),
+  deleteNote: (payload: DeleteNote) => w.command(namespace, "deleteNote", DeleteNote, payload),
+  setCopyLoan: (payload: SetCopyLoan) => w.command(namespace, "setCopyLoan", SetCopyLoan, payload),
 };
 
 export const queries = {
-  books: (args: BooksQuery = {}) => w.query(namespace, "books", args, w.page(BookRow)),
-  book: (args: BookQuery) => w.query(namespace, "book", args, BookDetail),
-  bookCounts: (args: BookCountsQuery = {}) => w.query(namespace, "bookCounts", args, BookCounts),
-  bookNotes: (args: BookNotesQuery) => w.query(namespace, "bookNotes", args, w.page(BookNoteRow)),
-  note: (args: NoteQuery) => w.query(namespace, "note", args, NoteDetail),
-  readings: (args: ReadingsQuery) => w.query(namespace, "readings", args, w.page(ReadingRow)),
-  catalogMembership: (args: CatalogMembershipQuery) => w.query(namespace, "catalogMembership", args, w.array(Membership)),
-  conflicts: (args: ConflictsQuery) => w.query(namespace, "conflicts", args, w.page(ConflictRow)),
-  invalid: (args: InvalidQuery = {}) => w.query(namespace, "invalid", args, w.page(DiagnosticRow)),
+  books: (args: BooksQuery = {}) => w.query(namespace, "books", BooksQuery, args, w.page(BookRow)),
+  book: (args: BookQuery) => w.query(namespace, "book", BookQuery, args, BookDetail),
+  bookCounts: (args: BookCountsQuery = {}) => w.query(namespace, "bookCounts", BookCountsQuery, args, BookCounts),
+  bookNotes: (args: BookNotesQuery) => w.query(namespace, "bookNotes", BookNotesQuery, args, w.page(BookNoteRow)),
+  note: (args: NoteQuery) => w.query(namespace, "note", NoteQuery, args, NoteDetail),
+  readings: (args: ReadingsQuery) => w.query(namespace, "readings", ReadingsQuery, args, w.page(ReadingRow)),
+  catalogMembership: (args: CatalogMembershipQuery) => w.query(namespace, "catalogMembership", CatalogMembershipQuery, args, w.array(Membership)),
+  conflicts: (args: ConflictsQuery) => w.query(namespace, "conflicts", ConflictsQuery, args, w.page(ConflictRow)),
+  invalid: (args: InvalidQuery = {}) => w.query(namespace, "invalid", InvalidQuery, args, w.page(DiagnosticRow)),
 };
