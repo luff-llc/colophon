@@ -138,6 +138,8 @@ export class TestStore implements ClaimStore {
  */
 export class RefusingEngine implements HostAccount {
   refusing = false; sessionLocked = false; signFailing = false;
+  /** While set, the member key never answers (a signature that does not settle). */
+  signHangs = false;
   constructor(private readonly inner: HostAccount) {}
   get account(): string { return this.inner.account; }
   get member(): string { return this.inner.member; }
@@ -150,6 +152,7 @@ export class RefusingEngine implements HostAccount {
   exchange(signal?: AbortSignal): Promise<void> { return this.inner.exchange(signal); }
   signRaw(body: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
     if (this.signFailing) return Promise.reject(new Error('the key is unavailable'));
+    if (this.signHangs) return new Promise<Uint8Array>(() => {});
     return this.inner.signRaw(body, signal);
   }
 }

@@ -573,13 +573,18 @@ class CellHostTest {
         @Volatile var refusing = false
         @Volatile var sessionLocked = false
         @Volatile var signFailing = false
+        /** While set, the member key never answers (a signature that does not settle). */
+        @Volatile var signHangs = false
         override fun engine(): com.luff.colophon.AccountEngine = when {
             refusing && sessionLocked -> throw EngineSuspended()
             refusing -> throw com.luff.colophon.AccountException.Locked("locked", "this engine was locked or discarded; open a new one")
             else -> real.engine()
         }
         override fun engineOpen(): Boolean = !sessionLocked && real.engineOpen()
-        override suspend fun signRaw(body: ByteArray): ByteArray = if (signFailing) throw IllegalStateException("the key is unavailable") else real.signRaw(body)
+        override suspend fun signRaw(body: ByteArray): ByteArray {
+            if (signHangs) kotlinx.coroutines.awaitCancellation()
+            return if (signFailing) throw IllegalStateException("the key is unavailable") else real.signRaw(body)
+        }
     }
     /** A holds the cell alone (B has gone), on an account the test can make refuse. */
     private fun aloneHolding(): kotlin.Pair<Pair2, RefusingEngine> {
@@ -662,10 +667,11 @@ class CellHostTest {
         r.clock.advance(SessionCellHost.TICK_RETRY_MS + 100, 5)
         assertNull(r.a.current!!.awaitingPersist())
         repeat(10) { r.clock.advance(1_000, 5) }
-        val ha = r.a.current!!.holder(); val hb = r.b.current!!.holder()
-        assertNotNull(ha)
-        assertEquals(ha, hb)
-        assertNotEquals(r.a.current!!.isHolder(), r.b.current!!.isHolder())
+        // Both took the free cell at term 1 (A's take was decided before B's, but could not be sent): the claims order by
+        // holder (§S4), so the greater member ID holds and the other yields to it.
+        val winner = maxOf(r.a.me, r.b.me)
+        assertEquals(listOf(winner, winner), listOf(r.a.current!!.holder(), r.b.current!!.holder()))
+        assertEquals(listOf(winner == r.a.me, winner == r.b.me), listOf(r.a.current!!.isHolder(), r.b.current!!.isHolder()))
         assertFalse(r.la.any { it is CellHostEvent.Failed })
         r.close()
     }
@@ -702,6 +708,45 @@ class CellHostTest {
         assertFalse(r.la.any { it is CellHostEvent.Failed })
         assertEquals(before, unsent() to lapsed())
         assertEquals(r.a.me, r.b.current!!.holder())
+        r.close()
+    }
+
+    @Test fun whileAnAcknowledgementIsPendingNoOtherInputReachesTheEndpointAndEachAttemptIsOneRefusal() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher) }
+        r.sa.hold = true
+        val taking = r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a")))
+        r.settle()
+        // The engine refuses while the session has it open; the write completes: the acknowledgement is pending.
+        engine.refusing = true
+        val mark = r.la.size
+        r.sa.release(); r.settle()
+        runCatching { r.await(taking) }
+        // B keeps sending (frames for A) and A's clock runs: nothing but the acknowledgement may reach A's endpoint.
+        repeat(40) {
+            if (r.a.phase != SessionCellHost.Phase.FAILED) {
+                r.b.command("presence", cmd("command" to "presence", "payload" to b64("{}")))
+                r.clock.advance(100, 5)
+            }
+        }
+        val errors = r.la.drop(mark).filterIsInstance<CellHostEvent.Error>().map { it.during }
+        assertTrue(r.la.any { it is CellHostEvent.Failed && it.reason == FailReason.ENGINE })
+        assertEquals(listOf("persisted", "persisted", "persisted"), errors)
+        r.close()
+    }
+
+    @Test fun aRenewalWhoseSignatureNeverReturnsFailsTheCellBeforeTheDelegationEnds() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        // Ends in 4 min; the renewal starts after 1 min, and its signature never comes back.
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher, delegationMs = 300_000) }
+        r.await(r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a"))))
+        r.settle()
+        engine.signHangs = true
+        var seconds = 0
+        while (seconds < 300 && r.a.phase != SessionCellHost.Phase.FAILED) { r.clock.advance(1_000, 2); seconds++ }
+        assertTrue(r.la.any { it is CellHostEvent.Failed && it.reason == FailReason.DELEGATION })
+        assertTrue(seconds in 230 until 240, "failed $seconds s in; the delegation ends at 240 s")
+        engine.signHangs = false
         r.close()
     }
 }

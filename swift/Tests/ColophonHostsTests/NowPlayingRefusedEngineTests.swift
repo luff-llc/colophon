@@ -86,11 +86,17 @@ extension NowPlayingSessionTests {
         // A unlocks: its kept acknowledgement is delivered, and the two settle on one holder.
         engine.refuse(false)
         for _ in 0..<10 { await w.clock.advance(1_000) }
-        _ = await requestA.value
-        let ha = a.session.state.holder?.id, hb = b.session.state.holder?.id
-        #expect(ha != nil && ha == hb, "one holder both agree on: \(ha ?? "-") / \(hb ?? "-")")
-        #expect(a.holds != b.holds)
-        #expect(a.pauses.count + b.pauses.count <= 1, "pauses: A \(a.pauses), B \(b.pauses)")
+        // A's request ends in play, or in playLocally once it timed out while A was locked: A plays either way.
+        let outcomeA = await requestA.value
+        switch outcomeA { case .play, .playLocally: break; default: Issue.record("A: \(outcomeA)") }
+        // Both took the free cell at term 1: the claims order by holder (§S4), so the greater member ID keeps the role
+        // and the other device is told to pause, once (displaced by the winner).
+        let (winner, loser) = a.id > b.id ? (a, b) : (b, a)
+        #expect(winner.holds && !loser.holds)
+        #expect(a.session.state.holder?.id == winner.id && b.session.state.holder?.id == winner.id)
+        #expect(winner.pauses.isEmpty, "\(winner.name) paused: \(winner.pauses)")
+        #expect(loser.pauses.count == 1, "\(loser.name) pauses: \(loser.pauses)")
+        if case .displaced(let by)? = loser.pauses.first { #expect(by?.id == winner.id) } else { Issue.record("\(loser.name): \(loser.pauses)") }
         await close(a, b)
     }
 }

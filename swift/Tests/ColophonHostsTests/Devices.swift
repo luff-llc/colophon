@@ -127,6 +127,8 @@ final class FlakyKey: HostAccount {
 final class RefusingEngine: HostAccount {
     let inner: SessionHostAccount
     private let state = OSAllocatedUnfairLock(initialState: (refusing: false, sessionLocked: false))
+    /// While set, the member key never answers (a signature that does not settle).
+    let signHangs = OSAllocatedUnfairLock(initialState: false)
     init(_ inner: SessionHostAccount) { self.inner = inner }
     func refuse(_ refusing: Bool, sessionLocked: Bool = false) { state.withLock { $0 = (refusing, sessionLocked) } }
     var account: String { inner.account }
@@ -140,7 +142,10 @@ final class RefusingEngine: HostAccount {
     func engineOpen() async -> Bool { state.withLock({ $0.sessionLocked }) ? false : await inner.engineOpen() }
     func streamCall(home: String) async throws -> Data { try await inner.streamCall(home: home) }
     func exchange() async throws { try await inner.exchange() }
-    func signRaw(_ body: Data) async throws -> Data { try await inner.signRaw(body) }
+    func signRaw(_ body: Data) async throws -> Data {
+        while signHangs.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
+        return try await inner.signRaw(body)
+    }
 }
 
 /// A short name for an event, for comparing orders.

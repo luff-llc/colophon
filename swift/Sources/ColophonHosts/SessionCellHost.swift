@@ -166,12 +166,20 @@ public actor SessionCellHost: StreamCell {
     static let tickRetryMs: Int64 = 1_000
     /// How long after a delegation renewal that failed the next one is tried.
     static let renewRetryMs: Int64 = 60_000
+    /// How long before the delegation ends a renewal still in flight fails the cell.
+    static let renewWatchBeforeMs: Int64 = 1_000
     /// When the current delegation ends (wall clock), and whether an input just now was refused by the engine.
     private var delegationExpires: Int64 = .max
     private var inputRefused = false
     /// A completed durable write whose acknowledgement the engine refused (the session was locked, say): the write did
     /// complete, so it is delivered once the engine answers, before anything else; until then a retry timer runs.
     private var pendingAck: (ack: UInt64, endpoint: UInt64)?
+    /// Inputs that arrived while the acknowledgement was pending, in order; they run once it has been delivered.
+    private var deferred: [Job] = []
+    /// A renewal is in flight (begun, its signature not yet back): the watchdog fails the cell if it has not completed
+    /// shortly before the current delegation ends.
+    private var renewing = false
+    private var renewWatch = Deadline()
 
     public enum Phase: String, Sendable { case opening, open, rebuilding, failed, closed }
     private var phase: Phase = .opening
@@ -239,7 +247,7 @@ public actor SessionCellHost: StreamCell {
     private enum SaveResult: Sendable { case stored, stale, failed(String) }
     private enum Job: Sendable {
         case command(Held), frame(String), linkUp, linkDown, accountChanged, close, closeWhenWritten
-        case tick(UInt64), renew(UInt64)
+        case tick(UInt64), renew(UInt64), renewWatch(UInt64)
         case stored(ack: UInt64, endpoint: UInt64)
         case writeEnded(fail: FailReason?, error: String?)
         case rebuilt(failure: FailReason?, error: String?)
@@ -409,9 +417,19 @@ public actor SessionCellHost: StreamCell {
     private func body(_ job: Job) async {
         if case .close = job { await end(.closed, CellHostError(.closed, "the cell host is closed")); return }
         if gate.withLock({ $0.over?.code == .closed }), phase != .closed { await end(.closed, CellHostError(.closed, "the cell host is closed")) }
+        // While a kept acknowledgement is pending it goes to the endpoint first, and every later input waits behind it, in
+        // order: one attempt per input (a tick is only the acknowledgement's retry), so each attempt is one refusal.
         if pendingAck != nil {
             switch job {
-            case .command, .frame, .linkUp, .linkDown, .tick, .accountChanged: await deliverAck()
+            case .tick(let token):
+                guard tickTimer.fired(token) else { return }
+                await deliverAck()
+                if pendingAck == nil { await replayDeferred() }
+                return
+            case .command, .frame, .linkUp, .linkDown, .accountChanged:
+                await deliverAck()
+                if pendingAck != nil { keep(job); return }
+                await replayDeferred()
             default: break
             }
         }
@@ -468,15 +486,24 @@ public actor SessionCellHost: StreamCell {
             phase = .open
             held.insert(Held(id: UUID(), name: "join", json: joinJSON(), outcome: nil), at: 0)
             armTick(try? endpoint?.nextDeadline())
+            // An acknowledgement kept for the endpoint that was discarded is void: what waited behind it runs now.
+            if pendingAck != nil { await deliverAck() }
+            await replayDeferred()
             if carrierUp { _ = try? await run("linkUp", input: .link) { try $0.linkUp(engine: $1, clock: $2) } }
             await drainCommands()
         case .renewed(let body, let signature, let id, let expires):
-            guard let e = endpoint, made == id, isOpen else { return }
-            do { try e.finishDelegation(body: body, signature: signature, clock: clockNow()); armRenewal(expires) }
+            guard let e = endpoint, made == id, isOpen, renewing else { return }
+            renewing = false
+            do { try e.finishDelegation(body: body, signature: signature, clock: clockNow()); renewWatch.clear(); armRenewal(expires) }
             catch { await renewalFailed(error) }
         case .renewFailed(let code, let id):
-            guard made == id, isOpen else { return }
+            guard made == id, isOpen, renewing else { return }
+            renewing = false
             await renewalFailed(CellHostError(.failed, code))
+        case .renewWatch(let token):
+            guard renewWatch.fired(token), isOpen, renewing else { return }
+            renewing = false
+            await fail(.delegation, error: "timeout: the delegation's renewal did not complete before it ended")
         case .fail(let reason, let error): await fail(reason, error: error)
         case .closeWhenWritten: closeAfterWrite = true
         case .close: return
@@ -514,7 +541,7 @@ public actor SessionCellHost: StreamCell {
             if g.over == nil || to == .failed { g.over = why }
             let all = Array(g.admitted.values); g.admitted.removeAll(); return all
         }
-        tickTimer.clear(); renewTimer.clear()
+        tickTimer.clear(); renewTimer.clear(); renewWatch.clear(); deferred.removeAll()
         for (shot, timer) in waits.values { timer.cancel(); shot.resolve(.cancelled) }
         waits.removeAll()
         passToken?.cancel(); passToken = nil
@@ -604,6 +631,25 @@ public actor SessionCellHost: StreamCell {
         guard isOpen else { return }
         refusals += 1
         if refusals >= watchMisses { await fail(.engine, error: "\(during): \(codeOf(error))") }
+    }
+
+    /// Keeps an input behind the pending acknowledgement. Commands are bounded by admission; frames beyond `maxCommands`
+    /// waiting are dropped (`queueFull`), as the endpoint drops what it cannot keep behind a write.
+    private func keep(_ job: Job) {
+        if case .frame = job, deferred.count(where: { if case .frame = $0 { true } else { false } }) >= maxCommands {
+            stats.drops += 1
+            emit(.drop(reason: "queueFull", helloTo: nil))
+            return
+        }
+        deferred.append(job)
+    }
+    /// Runs the inputs kept behind the acknowledgement, in order, once it has been delivered (or dropped).
+    private func replayDeferred() async {
+        while pendingAck == nil, !deferred.isEmpty, !isOver {
+            let job = deferred.removeFirst()
+            await body(job)
+        }
+        if pendingAck == nil, !held.isEmpty { await drainCommands() }
     }
 
     /// Delivers the pending acknowledgement. If the engine refused it, it stays pending and a retry tick is armed (the
@@ -838,7 +884,7 @@ public actor SessionCellHost: StreamCell {
     }
     /// Runs held commands in order; one refused with `session:persistPending` waits for the write to complete.
     private func drainCommands() async {
-        while let c = held.first, isOpen {
+        while let c = held.first, isOpen, pendingAck == nil {
             let ran: Bool
             do {
                 ran = try await run("command", input: nil) { try $0.command(commandJson: c.json, engine: $1, clock: $2) }
@@ -918,6 +964,13 @@ public actor SessionCellHost: StreamCell {
         let body: Data
         do { body = try e.beginDelegation(notBeforeMs: notBefore, expiresMs: expires) } catch { await renewalFailed(error); return }
         let account = account, jobs = jobs, id = made
+        renewing = true
+        // Fails the cell if this renewal (or a retry of it) has not completed a second before the delegation ends; a
+        // signature that arrives after that is ignored.
+        if renewWatch.due == nil {
+            let left = delegationExpires == .max ? Self.day : delegationExpires - Self.renewWatchBeforeMs - clock.wallMs()
+            renewWatch.at(clock.monoMs() + max(0, left), clock: clock) { jobs.yield(.renewWatch($0)) }
+        }
         Task {
             do { jobs.yield(.renewed(body: body, signature: try await account.signRaw(body), endpoint: id, expires: expires)) }
             catch { jobs.yield(.renewFailed(code: codeOf(error), endpoint: id)) }
@@ -945,7 +998,7 @@ public actor SessionCellHost: StreamCell {
         phase = .rebuilding
         stats.rebuilt += 1
         emit(.rebuilt(reason: reason))
-        tickTimer.clear(); renewTimer.clear()
+        tickTimer.clear(); renewTimer.clear(); renewWatch.clear(); renewing = false
         endpoint = nil
         let writing = writing
         Task { await self.rebuilding(after: writing) }

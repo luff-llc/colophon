@@ -150,11 +150,14 @@ jobs, so nothing a listener, store, socket or timer does can re-enter the endpoi
 - `tick` at `next_deadline`; the delegation is renewed an hour before it ends. A renewal that
   fails (begun, signed or finished) is tried again every minute while that still lands before the
   current delegation ends; once it would not, the cell fails with reason `delegation`, before the
-  other members would refuse its frames.
+  other members would refuse its frames. A renewal whose signature has not come back a second
+  before the delegation ends fails the cell the same way, and a late signature is ignored.
 - **An acknowledgement the engine refused is kept.** When a write completes while the engine refuses
   `persisted` (the session was locked meanwhile), the write did complete, so the acknowledgement is
   kept and delivered before any later input, and tried every `tickRetryMs` (the endpoint, awaiting
-  it, arms no deadline). While the session has its engine open those tries count as refused inputs,
+  it, arms no deadline). Until it is delivered, every later input waits behind it in order (frames
+  beyond `maxCommands` are dropped, `queueFull`), and a tick only retries it, so each attempt is
+  one refused input. While the session has its engine open those tries count as refused inputs,
   so an acknowledgement that cannot be delivered fails the cell (`engine`) within `fenceCheckMisses`
   tries, about two seconds after the engine opens again.
 - Frames reach `receive` as the carrier's text, unchanged: `sessionFrameText` takes the `frame`

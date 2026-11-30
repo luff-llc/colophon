@@ -156,6 +156,8 @@ const DAY = 86_400_000;
 export const TICK_RETRY_MS = 1_000;
 /** How long after a delegation renewal that failed the next one is tried. */
 export const RENEW_RETRY_MS = 60_000;
+/** How long before the delegation ends a renewal still in flight fails the cell. */
+export const RENEW_WATCH_BEFORE_MS = 1_000;
 const RENEW_BEFORE = 3_600_000;
 
 export class SessionCellHost implements StreamCell {
@@ -209,6 +211,11 @@ export class SessionCellHost implements StreamCell {
    * complete, so it is delivered once the engine answers, before anything else; until then a retry timer runs.
    */
   private pendingAck: { ack: bigint; endpoint: glue.SessionEndpoint } | undefined;
+  /** Inputs that arrived while the acknowledgement was pending, in order; they run once it has been delivered. */
+  private deferred: { run: () => void; frame: boolean }[] = [];
+  /** A renewal is in flight (begun, its signature not yet back); the watchdog fails the cell if it has not completed. */
+  private renewing = false;
+  private readonly renewWatch: Deadline;
   /** Cancels every retry and deadline timer that is waiting (on close and on failure). */
   private readonly waits = new Set<() => void>();
   /** Called once when the host closes or fails. */
@@ -249,7 +256,12 @@ export class SessionCellHost implements StreamCell {
     this.watchMisses = Math.max(1, options.fenceCheckMisses ?? 3);
     this.random = options.random ?? (n => crypto.getRandomValues(new Uint8Array(n)));
     this.reportSteps = options.reportSteps ?? false;
-    this.tickTimer = new Deadline(this.clock, () => this.enqueue(() => this.whenOpen(() => {
+    this.renewWatch = new Deadline(this.clock, () => this.enqueue(() => {
+      if (this.phase !== 'open' || !this.renewing) return;
+      this.renewing = false;
+      this.fail('delegation', new CellHostError('timeout', "the delegation's renewal did not complete before it ended"));
+    }));
+    this.tickTimer = new Deadline(this.clock, () => this.enqueue(() => this.whenOpen('tick', () => {
       const ran = this.run('tick', (e, engine, clock) => e.tick(engine, clock), 'tick');
       // A tick that did not run armed nothing: try again shortly (or at the core's deadline, if later), so a holder
       // keeps beating once its engine answers again, and one whose engine keeps refusing fails closed.
@@ -259,7 +271,7 @@ export class SessionCellHost implements StreamCell {
         this.armTick(BigInt(Math.max(this.clock.monoMs() + TICK_RETRY_MS, next)));
       }
     })));
-    this.renewTimer = new Deadline(this.clock, () => this.enqueue(() => this.whenOpen(() => this.renew())));
+    this.renewTimer = new Deadline(this.clock, () => this.enqueue(() => { if (this.phase === 'open' && this.endpoint) this.renew(); }));
   }
 
   /**
@@ -341,10 +353,34 @@ export class SessionCellHost implements StreamCell {
   private emit(event: CellHostEvent): void { this.outbox.push(event); this.drain(); }
   /** The host closed or failed. */
   private get over(): boolean { return this.phase === 'closed' || this.phase === 'failed'; }
-  private whenOpen(body: () => void): void {
+  /**
+   * Runs an input's endpoint call while the host is open. While a kept acknowledgement is pending it goes to the
+   * endpoint first, and every later input waits behind it, in order: one attempt per input (a tick is only the
+   * acknowledgement's retry), so each attempt is one refusal.
+   */
+  private whenOpen(kind: 'input' | 'frame' | 'tick', body: () => void): void {
     if (this.phase !== 'open' || !this.endpoint) return;
-    if (this.pendingAck) { this.deliverAck(); if (this.phase !== 'open' || !this.endpoint) return; }
+    if (this.pendingAck) {
+      this.deliverAck();
+      if (this.phase !== 'open' || !this.endpoint) return;
+      if (kind === 'tick') { if (!this.pendingAck) this.replayDeferred(); return; }
+      if (this.pendingAck) { this.keep(body, kind === 'frame'); return; }
+      this.replayDeferred();
+    }
     body();
+  }
+  /**
+   * Keeps an input behind the pending acknowledgement. Commands are bounded by admission; frames beyond `maxCommands`
+   * waiting are dropped (`queueFull`), as the endpoint drops what it cannot keep behind a write.
+   */
+  private keep(run: () => void, frame: boolean): void {
+    if (frame && this.deferred.filter(d => d.frame).length >= this.maxCommands) { this.stats.drops++; this.emit({ type: 'drop', reason: 'queueFull' }); return; }
+    this.deferred.push({ run, frame });
+  }
+  /** Runs the inputs kept behind the acknowledgement, in order, once it has been delivered (or dropped). */
+  private replayDeferred(): void {
+    while (!this.pendingAck && this.deferred.length > 0 && this.phase === 'open' && this.endpoint) (this.deferred.shift() as { run: () => void }).run();
+    if (!this.pendingAck) this.drainCommands();
   }
 
   // Inputs
@@ -371,18 +407,18 @@ export class SessionCellHost implements StreamCell {
     this.enqueue(() => {
       if (this.phase === 'rebuilding') { this.emit({ type: 'missed' }); return; }
       const bytes = frameBytes(frame);
-      this.whenOpen(() => this.run('receive', (e, engine, clock) => e.receive(bytes, engine, clock), 'frame'));
+      this.whenOpen('frame', () => this.run('receive', (e, engine, clock) => e.receive(bytes, engine, clock), 'frame'));
     });
   }
   linkUp(): void {
-    this.enqueue(() => { this.carrierUp = true; this.whenOpen(() => this.run('linkUp', (e, engine, clock) => e.link_up(engine, clock), 'link')); });
+    this.enqueue(() => { this.carrierUp = true; this.whenOpen('input', () => this.run('linkUp', (e, engine, clock) => e.link_up(engine, clock), 'link')); });
   }
   linkDown(): void {
-    this.enqueue(() => { this.carrierUp = false; this.whenOpen(() => this.run('linkDown', (e, engine, clock) => e.link_down(engine, clock), 'link')); });
+    this.enqueue(() => { this.carrierUp = false; this.whenOpen('input', () => this.run('linkDown', (e, engine, clock) => e.link_down(engine, clock), 'link')); });
   }
   /** The account's verified head may have moved (after an exchange pass): install a fresh view if it did. */
   accountChanged(): void {
-    this.enqueue(() => this.whenOpen(() => {
+    this.enqueue(() => this.whenOpen('input', () => {
       let seq: bigint; let digest: string;
       try { const engine = this.account.engine(); seq = engine.head_seq(); digest = engine.head_digest(); } catch (error) { this.emit({ type: 'error', code: code(error), during: 'accountChanged' }); return; }
       if (this.installed && this.installed.seq === seq && this.installed.digest === digest) return;
@@ -428,7 +464,7 @@ export class SessionCellHost implements StreamCell {
     this.phase = phase;
     for (const ended of [...this.endWaiters]) ended();
     this.endWaiters.clear();
-    this.tickTimer.clear(); this.renewTimer.clear();
+    this.tickTimer.clear(); this.renewTimer.clear(); this.renewWatch.clear(); this.deferred.length = 0;
     for (const stop of [...this.waits]) stop();
     this.stopPassListener?.(); this.stopPassListener = undefined;
     if (this.attached) { this.attached = false; try { this.carrier.detach(this); } catch { /* the carrier is gone */ } }
@@ -716,13 +752,17 @@ export class SessionCellHost implements StreamCell {
   /** A command at its place in the input queue: run now, or held behind an earlier held command. */
   private admit(c: HeldCommand): void {
     if (this.over) { c.reject(new CellHostError(this.phase === 'failed' ? 'failed' : 'closed', `the cell host is ${this.phase}`)); return; }
-    if (this.pendingAck) this.deliverAck();
+    if (this.pendingAck && this.phase === 'open') {
+      this.deliverAck();
+      if (this.pendingAck && this.phase === 'open') { this.keep(() => this.admit(c), false); return; }
+      this.replayDeferred();
+    }
     this.held.push(c);
     if (this.held.length === 1) this.drainCommands();
   }
   /** Runs held commands in order; one refused with `session:persistPending` waits for the write to complete. */
   private drainCommands(): void {
-    while (this.held.length > 0 && this.phase === 'open' && this.endpoint) {
+    while (this.held.length > 0 && this.phase === 'open' && this.endpoint && !this.pendingAck) {
       const c = this.held[0] as HeldCommand;
       let ran: boolean;
       try {
@@ -822,12 +862,17 @@ export class SessionCellHost implements StreamCell {
     const expires = notBefore + this.delegationMs;
     let body: Uint8Array;
     try { body = e.begin_delegation(BigInt(notBefore), BigInt(expires)); } catch (error) { this.renewalFailed(error); return; }
+    this.renewing = true;
+    // Fails the cell if this renewal (or a retry of it) has not completed a second before the delegation ends; a
+    // signature that arrives after that is ignored.
+    if (this.renewWatch.when === undefined) this.renewWatch.at(this.clock.monoMs() + Math.max(0, this.delegationExpires - RENEW_WATCH_BEFORE_MS - this.clock.wallMs()));
     this.account.signRaw(body).then(
       signature => this.enqueue(() => {
-        if (this.endpoint !== e || this.phase !== 'open') return;
-        try { e.finish_delegation(body, signature, this.clockNow()); this.armRenewal(expires); } catch (error) { this.renewalFailed(error); }
+        if (this.endpoint !== e || this.phase !== 'open' || !this.renewing) return;
+        this.renewing = false;
+        try { e.finish_delegation(body, signature, this.clockNow()); this.renewWatch.clear(); this.armRenewal(expires); } catch (error) { this.renewalFailed(error); }
       }),
-      error => this.enqueue(() => { if (this.endpoint === e && this.phase === 'open') this.renewalFailed(error); }),
+      error => this.enqueue(() => { if (this.endpoint === e && this.phase === 'open' && this.renewing) { this.renewing = false; this.renewalFailed(error); } }),
     );
   }
   /**
@@ -851,7 +896,7 @@ export class SessionCellHost implements StreamCell {
     this.phase = 'rebuilding';
     this.stats.rebuilt++;
     this.emit({ type: 'rebuilt', reason });
-    this.tickTimer.clear(); this.renewTimer.clear();
+    this.tickTimer.clear(); this.renewTimer.clear(); this.renewWatch.clear(); this.renewing = false;
     const old = this.endpoint; this.endpoint = undefined;
     try { old?.free(); } catch { /* freed */ }
     const writing = this.writing;
@@ -872,6 +917,9 @@ export class SessionCellHost implements StreamCell {
         this.phase = 'open';
         this.held.unshift({ name: 'join', json: JSON.stringify({ command: 'join', state: this.stateValue() }), resolve: () => {}, reject: () => {} });
         this.armTick(this.endpoint?.next_deadline());
+        // An acknowledgement kept for the endpoint that was discarded is void: what waited behind it runs now.
+        if (this.pendingAck) this.deliverAck();
+        this.replayDeferred();
         if (this.carrierUp) this.run('linkUp', (e, engine, clock) => e.link_up(engine, clock), 'link');
         this.drainCommands();
       });

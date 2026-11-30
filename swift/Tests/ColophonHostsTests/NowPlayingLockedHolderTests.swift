@@ -82,6 +82,10 @@ import Testing
         }
         #expect(settled, "round \(round): exactly one member holds after unlock")
         #expect(!(npA.state.isHolder && npB.state.isHolder), "round \(round): two holders")
+        // B, which took while A was locked, keeps the role; A is told to pause, once.
+        #expect(npB.state.isHolder && !npA.state.isHolder, "round \(round): B holds")
+        #expect(npA.state.holder?.id == b.id && npB.state.holder?.id == b.id)
+        #expect(pauses.get().count == 1, "round \(round): A's pauses \(pauses.get())")
     }
 
     /// Waits until exactly one of the two holds and they agree on who, up to `seconds`.

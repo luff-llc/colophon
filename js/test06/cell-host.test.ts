@@ -132,10 +132,11 @@ describe('the cell host', () => {
     await r.clock.advance(TICK_RETRY_MS + 100); await settle();
     expect(r.a.current!.awaiting_persist()).toBeUndefined();
     for (let i = 0; i < 10; i++) await r.clock.advance(1_000);
-    const ha = r.a.current!.holder(), hb = r.b.current!.holder();
-    expect(ha).toBeDefined();
-    expect(ha).toBe(hb);
-    expect(r.a.current!.is_holder()).not.toBe(r.b.current!.is_holder());
+    // Both took the free cell at term 1 (A's take was decided before B's, but could not be sent): the claims order by
+    // holder (§S4), so the greater member ID holds and the other yields to it.
+    const winner = r.a.me > r.b.me ? r.a.me : r.b.me;
+    expect([r.a.current!.holder(), r.b.current!.holder()]).toEqual([winner, winner]);
+    expect([r.a.current!.is_holder(), r.b.current!.is_holder()]).toEqual([winner === r.a.me, winner === r.b.me]);
     expect(failedReason(r.logs.a)).toBeUndefined();
     r.close();
   });
@@ -172,6 +173,43 @@ describe('the cell host', () => {
     expect(failedReason(r.logs.a)).toBeUndefined();
     expect([unsent(), lapsed()]).toEqual([unsentBefore, lapsedBefore]);
     expect(r.b.current!.holder()).toBe(r.a.me);
+    r.close();
+  });
+
+  test('while an acknowledgement is pending no other input reaches the endpoint, and each attempt is one refusal', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    const r = await pair(new ManualClock(), { account: engine });
+    r.stores.a.hold = true;
+    const taking = r.a.command('take', { command: 'take', state: btoa('anchor-a') }).catch(() => {});
+    await settle();
+    // The engine refuses while the session has it open; the write completes: the acknowledgement is pending.
+    engine.refusing = true;
+    const mark = r.logs.a.length;
+    r.stores.a.release(); await settle();
+    await taking;
+    // B keeps sending (frames for A) and A's clock runs: nothing but the acknowledgement may reach A's endpoint.
+    for (let i = 0; i < 40 && failedReason(r.logs.a) === undefined; i++) {
+      await r.b.command('presence', { command: 'presence', payload: btoa('{}') }).catch(() => {});
+      await r.clock.advance(100); await settle(1);
+    }
+    const errors = r.logs.a.slice(mark).flatMap(e => e.type === 'error' ? [e.during] : []);
+    expect(failedReason(r.logs.a)).toBe('engine');
+    expect(errors).toEqual(['persisted', 'persisted', 'persisted']);
+    r.close();
+  });
+
+  test('a renewal whose signature never returns fails the cell before the delegation ends', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    // Ends in 4 min; the renewal starts after 1 min, and its signature never comes back.
+    const r = await pair(new ManualClock(), { account: engine, delegationMs: 300_000 });
+    await r.a.command('take', { command: 'take', state: btoa('anchor-a') });
+    await settle();
+    engine.signHangs = true;
+    let seconds = 0;
+    for (; seconds < 300 && failedReason(r.logs.a) === undefined; seconds++) await r.clock.advance(1_000);
+    expect(failedReason(r.logs.a)).toBe('delegation');
+    expect(seconds).toBeLessThan(240);
+    expect(seconds).toBeGreaterThanOrEqual(230);
     r.close();
   });
 

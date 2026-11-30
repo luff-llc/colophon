@@ -669,12 +669,16 @@ describe('NowPlayingSession over real endpoints', () => {
     // A unlocks: its kept acknowledgement is delivered, and the two settle on one holder.
     engine!.refusing = false; engine!.sessionLocked = false;
     for (let i = 0; i < 10; i++) await w.clock.advance(1_000);
-    await requestA;
-    const ha = a.session.state.holder?.id, hb = b.session.state.holder?.id;
-    expect(ha).toBeDefined();
-    expect(ha).toBe(hb);
-    expect(a.holds).not.toBe(b.holds);
-    expect(a.pauses.length + b.pauses.length).toBeLessThanOrEqual(1);
+    // A's request ends in play, or in playLocally once its request timed out while it was locked: A plays either way.
+    expect(['play', 'playLocally']).toContain((await requestA).kind);
+    // Both took the free cell at term 1: the claims order by holder (§S4), so the greater member ID keeps the role and
+    // the other device is told to pause, once (displaced by the winner).
+    const [winner, loser] = a.id > b.id ? [a, b] : [b, a];
+    expect([winner.holds, loser.holds]).toEqual([true, false]);
+    expect([a.session.state.holder?.id, b.session.state.holder?.id]).toEqual([winner.id, winner.id]);
+    expect(winner.pauses).toEqual([]);
+    expect(loser.pauses.length).toBe(1);
+    expect(loser.pauses[0]).toMatchObject({ kind: 'displaced' });
     await close(a, b);
   });
 });

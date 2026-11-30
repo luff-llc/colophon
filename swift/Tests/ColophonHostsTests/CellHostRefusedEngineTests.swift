@@ -95,8 +95,11 @@ extension CellHostTests {
         #expect(try r.a.current?.awaitingPersist() == nil)
         for _ in 0..<10 { await r.clock.advance(1_000) }
         let a = r.a.snapshot, b = r.b.snapshot
-        #expect(a?.holder != nil && a?.holder == b?.holder, "both see one holder: \(a?.holder ?? "-") / \(b?.holder ?? "-")")
-        #expect(a?.isHolder != b?.isHolder)
+        // Both took the free cell at term 1 (A's take was decided before B's, but could not be sent): the claims order
+        // by holder (§S4), so the greater member ID holds and the other yields to it.
+        let winner = max(r.first.id, r.second.id)
+        #expect(a?.holder == winner && b?.holder == winner, "both see \(winner.prefix(6)) hold: \(a?.holder ?? "-") / \(b?.holder ?? "-")")
+        #expect(a?.isHolder == (winner == r.first.id) && b?.isHolder == (winner == r.second.id))
         #expect(failedReason(r.logs.a) == nil)
         await r.close()
     }
@@ -138,6 +141,47 @@ extension CellHostTests {
         #expect(unsent() == unsentBefore, "A could not seal \(unsent() - unsentBefore) frames")
         #expect(lapsed() == lapsedBefore, "B saw A lapse")
         #expect(r.b.snapshot?.holder == r.first.id)
+        await r.close()
+    }
+
+    @Test func whileAnAcknowledgementIsPendingNoOtherInputReachesTheEndpointAndEachAttemptIsOneRefusal() async throws {
+        let (first, _) = try await LocalAccount.pair()
+        let engine = RefusingEngine(try first.account())
+        let r = try await pair(ManualClock()) { $0.source = engine }
+        r.stores.a.set { $0.hold = true }
+        let taking = r.a.submit("take", json: json(["command": "take", "state": b64("anchor-a")]))
+        await settle()
+        // The engine refuses while the session has it open; the write completes: the acknowledgement is pending.
+        engine.refuse(true)
+        let mark = r.logs.a.count
+        r.stores.a.release()
+        await eventually { persists(r.logs.a, .stored) == 1 }
+        _ = try? await taking.value()
+        // B keeps sending (frames for A) and A's clock runs: nothing but the acknowledgement may reach A's endpoint.
+        for _ in 0..<40 where failedReason(r.logs.a) == nil {
+            try? await r.b.command("presence", json: json(["command": "presence", "payload": b64("{}")]))
+            await r.clock.advance(100); await settle(1)
+        }
+        let errors = r.logs.a.since(mark).compactMap { e -> String? in if case .error(_, let during) = e { during } else { nil } }
+        #expect(failedReason(r.logs.a) == .engine)
+        #expect(errors == ["persisted", "persisted", "persisted"], "refused calls: \(errors)")
+        await r.close()
+    }
+
+    @Test func aRenewalWhoseSignatureNeverReturnsFailsTheCellBeforeTheDelegationEnds() async throws {
+        let (first, _) = try await LocalAccount.pair()
+        let engine = RefusingEngine(try first.account())
+        // Ends in 4 min; the renewal starts after 1 min, and its signature never comes back.
+        let r = try await pair(ManualClock()) { $0.source = engine; $0.delegationMs = 300_000 }
+        try await r.a.command("take", json: json(["command": "take", "state": b64("anchor-a")]))
+        await eventually { r.a.snapshot?.isHolder == true }
+        engine.signHangs.withLock { $0 = true }
+        defer { engine.signHangs.withLock { $0 = false } }
+        var seconds = 0
+        for _ in 0..<300 where failedReason(r.logs.a) == nil { await r.clock.advance(1_000); seconds += 1 }
+        #expect(failedReason(r.logs.a) == .delegation)
+        #expect(seconds < 240, "failed \(seconds) s in; the delegation ends at 240 s")
+        #expect(seconds >= 230, "failed \(seconds) s in, before the renewal had a chance")
         await r.close()
     }
 }
