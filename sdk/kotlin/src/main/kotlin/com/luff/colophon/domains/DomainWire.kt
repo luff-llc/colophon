@@ -86,8 +86,8 @@ sealed interface DomainResult<out T> : DomainWire {
 internal fun <T> result(text: String, decode: (Any?) -> T): DomainResult<T> {
     val fields = objectFields(Json.parse(text))
     fun failure(obj: Map<*, *>): String? =
-        obj["outcome"] as? String ?: if (obj["ok"] == false) obj["reason"] as String else null
+        obj["outcome"] as? String ?: if (obj["ok"] == false) wireString(obj["reason"]) else null
     val reason = failure(fields) ?: (fields["value"] as? Map<*, *>)?.let(::failure)
     if (reason != null) return DomainResult.Failure(reason)
-    return DomainResult.Success(fields.getValue("revision") as String, decode(fields.getValue("value")))
+    return DomainResult.Success(wireString(fields.getValue("revision")), decode(fields.getValue("value")))
 }
