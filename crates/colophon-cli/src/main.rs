@@ -1,33 +1,11 @@
 //! The `colophon` program.
 use colophon_cli::args::{self, Command};
-use colophon_cli::{commands, dir, error::CliError, host::Env, mcp, transport::HttpTransport};
+use colophon_cli::{commands, dir, error::CliError, host::Env, mcp};
 use std::io::{IsTerminal, Write};
 
-/// The process's environment: the members' root, the network, the clock, standard error.
-/// `interactive` gives it a terminal to confirm on, when there is one.
+/// The process's environment, with members kept in the default root.
 fn process_env(interactive: bool) -> Result<Env, CliError> {
-    let root = dir::default_root()?;
-    let loopback = std::env::var("COLOPHON_ALLOW_LOOPBACK_HTTP").is_ok_and(|v| v == "1");
-    Ok(Env {
-        root,
-        transport: Box::new(HttpTransport::new(loopback)),
-        clock: Box::new(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as i64)
-        }),
-        sleep: Box::new(|ms| std::thread::sleep(std::time::Duration::from_millis(ms))),
-        diag: Box::new(|line| eprintln!("{line}")),
-        confirm: (interactive && std::io::stdin().is_terminal() && std::io::stderr().is_terminal())
-            .then(|| -> colophon_cli::host::Confirm {
-                Box::new(|question| {
-                    eprint!("{question}");
-                    let mut line = String::new();
-                    std::io::stdin().read_line(&mut line).is_ok()
-                        && matches!(line.trim(), "y" | "Y" | "yes" | "Yes")
-                })
-            }),
-    })
+    Ok(Env::process(dir::default_root()?, interactive))
 }
 
 /// `colophon mcp`: standard output carries only protocol messages, so a failure is said on

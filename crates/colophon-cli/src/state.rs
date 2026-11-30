@@ -138,6 +138,11 @@ pub struct MemberFile {
     /// first use and are confirmed only by the approving device's pairing check.
     #[serde(default)]
     pub pinned: bool,
+    /// This key is a controller of the account, not a member: it opens the account through its
+    /// own slot. Only a development owner (`examples/rehearsal_owner.rs`) keeps one; `colophon`
+    /// never makes one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub controller: bool,
 }
 
 impl MemberFile {
@@ -177,6 +182,7 @@ impl MemberFile {
             joined: false,
             created_ms,
             pinned: false,
+            controller: false,
         }
     }
     /// The request envelope's bytes.

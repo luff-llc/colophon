@@ -11,10 +11,11 @@ use crate::transport::{home_result, retry_after, HttpRequest, Transport};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
-    CallResult, EpochSecret, Identity, Standing, ToolCall, ToolLedgerState,
+    CallResult, EpochSecret, Identity, PendingAction, Standing, ToolCall, ToolLedgerState,
 };
 use colophon_core::v05::engine::exchange::{Fault, Step};
 use colophon_core::v05::engine::{Engine, EngineOptions};
+use colophon_core::v05::slots::answer_with_identity;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::{SignatureResult, SigningStep};
 use serde_json::{json, Value};
@@ -58,6 +59,34 @@ pub struct Env {
 }
 
 impl Env {
+    /// The environment of a process: members kept under `root`, HTTPS to homes (plain HTTP to
+    /// this machine only with `COLOPHON_ALLOW_LOOPBACK_HTTP=1`), the system clock, standard
+    /// error for diagnostics, and, when `interactive` and both standard input and standard
+    /// error are a terminal, questions asked there.
+    pub fn process(root: PathBuf, interactive: bool) -> Self {
+        use std::io::IsTerminal;
+        let loopback = std::env::var("COLOPHON_ALLOW_LOOPBACK_HTTP").is_ok_and(|v| v == "1");
+        let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        Self {
+            root,
+            transport: Box::new(crate::transport::HttpTransport::new(loopback)),
+            clock: Box::new(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as i64)
+            }),
+            sleep: Box::new(|ms| std::thread::sleep(std::time::Duration::from_millis(ms))),
+            diag: Box::new(|line| eprintln!("{line}")),
+            confirm: (interactive && terminal).then(|| -> Confirm {
+                Box::new(|question| {
+                    eprint!("{question}");
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line).is_ok()
+                        && matches!(line.trim(), "y" | "Y" | "yes" | "Yes")
+                })
+            }),
+        }
+    }
     /// Now, in milliseconds.
     pub fn now(&self) -> i64 {
         (self.clock)()
@@ -154,26 +183,28 @@ impl Session {
         options.namespaces = member.namespaces.clone();
         let saved = state.saved.as_ref().and_then(SavedState::to_saved);
         let now = env.now();
-        let mut engine = Engine::open(
-            replica.clone(),
-            listing,
-            Identity::Member(member.member.clone()),
-            options,
-            saved.as_ref(),
-            now,
-        )?;
-        let steps = engine.begin_unlock_epochs();
-        if steps.is_empty() {
-            engine.load()?;
+        let me = if member.controller {
+            Identity::Controller(member.member.clone())
         } else {
-            let mut answers = Vec::with_capacity(steps.len());
-            for s in steps {
-                let shared = identity
-                    .agree(&s.peer)
-                    .map_err(|_| CliError::local("a share could not be opened with this key"))?;
-                answers.push(EpochSecret { step: s, shared });
+            Identity::Member(member.member.clone())
+        };
+        let mut engine = Engine::open(replica.clone(), listing, me, options, saved.as_ref(), now)?;
+        if member.controller {
+            unlock_own_slot(&mut engine, &identity)?;
+        } else {
+            let steps = engine.begin_unlock_epochs();
+            if steps.is_empty() {
+                engine.load()?;
+            } else {
+                let mut answers = Vec::with_capacity(steps.len());
+                for s in steps {
+                    let shared = identity.agree(&s.peer).map_err(|_| {
+                        CliError::local("a share could not be opened with this key")
+                    })?;
+                    answers.push(EpochSecret { step: s, shared });
+                }
+                engine.finish_unlock_epochs(answers)?;
             }
-            engine.finish_unlock_epochs(answers)?;
         }
         engine.advance(now)?;
         // The ledger is restored after the records are loaded, so a reservation whose record
@@ -309,6 +340,23 @@ impl Session {
         at(CallStep::Stored)?;
         self.persist()?;
         Ok(result)
+    }
+
+    /// Sign an action this key began on the engine's account (an approval, a transition, a
+    /// resolution of proposals), store what it wrote, record what is then due (a transition
+    /// that no home has to witness yet), and commit. Publishing is the next sync. Returns the
+    /// stores written.
+    pub fn act(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        let written = self.engine.finish_write(action, signatures)?;
+        self.replica.store(&written.stores)?;
+        let mut stores = written.stores;
+        for w in self.engine.record_due()? {
+            self.replica.store(&w.stores)?;
+            stores.extend(w.stores);
+        }
+        self.persist()?;
+        Ok(stores)
     }
 
     /// Settle reservations whose records the replica now holds, and release those whose
@@ -501,6 +549,25 @@ impl Session {
         self.engine.exchange_provide_call(home, ticket, &call)?;
         Ok(())
     }
+}
+
+/// Open the account through the slot that names this controller alone (§7.2), with its own
+/// key; the engine then reads the records.
+fn unlock_own_slot(engine: &mut Engine<Replica>, identity: &SoftwareIdentity) -> CliResult<()> {
+    let me = identity.id();
+    let slot = engine
+        .slots()?
+        .into_iter()
+        .find(|o| o.controllers.len() == 1 && o.controllers[0].0 == me)
+        .ok_or_else(|| CliError::local("no slot of the account opens with this key"))?;
+    let secrets = engine
+        .begin_unlock_slot(slot.index)?
+        .iter()
+        .map(|i| answer_with_identity(identity, i))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| CliError::local("the slot could not be opened with this key"))?;
+    engine.finish_unlock_slot(slot.index, &secrets)?;
+    Ok(())
 }
 
 /// How long tool receipts are kept, in days (docs/agent-access.md §6): `COLOPHON_RECEIPT_DAYS`,
