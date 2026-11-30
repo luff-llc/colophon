@@ -216,6 +216,8 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
     private val watchMisses = maxOf(1, options.fenceCheckMisses)
     /** Consecutive inputs the engine refused while the session had it open (reset by any call that runs). */
     private var refusals = 0
+    /** Completes when the host closes or fails. */
+    private val hostEnded = CompletableDeferred<Unit>()
     /** Whether the input that just ran was refused by the engine. */
     private var inputRefused = false
     /** When the current delegation ends (wall clock). */
@@ -411,7 +413,27 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
 
     /** Ends this member's part: `leave` (a holder releases the role), then detaches and drops the endpoint. */
     suspend fun leave() {
-        try { command("leave", """{"command":"leave"}""").await() } finally { close() }
+        try { command("leave", """{"command":"leave"}""").await() } catch (e: Throwable) { close(); throw e }
+        // The release is persisted before its `bye` is sent (sessions §S5): close once that write has completed and the
+        // `bye` has gone, or at `persistTimeoutMs` (the release may then not be durable and the `bye` not sent).
+        val limit = CompletableDeferred<Unit>()
+        val stop = clock.setTimer(persistTimeoutMs) { limit.complete(Unit) }
+        try {
+            for (n in 0 until 16) {
+                val w = writing ?: break
+                if (over || limit.isCompleted) break
+                select { w.onAwait {}; limit.onAwait {} }
+                // The write's acknowledgement (and the `bye` it releases) runs as a job: let it run first.
+                val settled = CompletableDeferred<Unit>()
+                enqueue { settled.complete(Unit) }
+                select { settled.onAwait {}; limit.onAwait {} }
+            }
+        } finally {
+            stop()
+            close()
+        }
+        // Returns once the host has ended (the close runs as a job).
+        hostEnded.await()
     }
     /** Stops at once, as a process that ends would: no `leave`; the stored claim is what a restart starts from. */
     fun close() {
@@ -423,6 +445,7 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
     private fun end(to: Phase, why: CellHostError) {
         if (phase == Phase.CLOSED || phase == Phase.FAILED) return
         phase = to
+        hostEnded.complete(Unit)
         tickTimer.clear(); renewTimer.clear(); renewWatch.clear(); deferred.clear()
         for (w in waits.toList()) w.stop()
         stopPassListener?.invoke(); stopPassListener = null

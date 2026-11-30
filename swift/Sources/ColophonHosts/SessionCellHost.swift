@@ -329,15 +329,37 @@ public actor SessionCellHost: StreamCell {
         phase = .open
         attached = true
         let carrier = carrier
+        let gate = gate
         let attachedResult: Result<Void, CellCommandFailure>? = await bounded(nil) { [self] in
-            do { try await carrier.attach(self); return .success(()) } catch { return .failure(CellCommandFailure(error: error)) }
+            do {
+                try await carrier.attach(self)
+                // An attach that completes after the host gave up on it (and ended, detaching) is undone here, so
+                // nothing stays attached to a host that has ended.
+                if gate.withLock({ $0.over != nil }) { await carrier.detach(self) }
+                return .success(())
+            } catch { return .failure(CellCommandFailure(error: error)) }
         }
         switch attachedResult {
         case .success: break
         case .failure(let failure): throw failure.error
         case nil: throw CellHostError(.timeout, "the carrier did not attach the cell within \(carrierTimeoutMs) ms")
         }
-        passToken = await bounded(nil) { [weak self] in await carrier.onPass { [weak self] in self?.accountChanged() } }
+        // A registration that completes after its bound is dropped at once (its token would otherwise be lost).
+        let registration = OSAllocatedUnfairLock<(timedOut: Bool, token: ListenerToken?)>(initialState: (false, nil))
+        let registered: ListenerToken? = await bounded(nil) { [weak self] in
+            let token = await carrier.onPass { [weak self] in self?.accountChanged() }
+            let kept = registration.withLock { s -> Bool in
+                if s.timedOut { return false }
+                s.token = token; return true
+            }
+            if !kept { token?.cancel() }
+            return token
+        }
+        if registered == nil {
+            let stray = registration.withLock { s -> ListenerToken? in s.timedOut = true; defer { s.token = nil }; return s.token }
+            stray?.cancel()
+        }
+        passToken = registered
         armTick(try? endpoint?.nextDeadline())
         watch()
     }
@@ -642,7 +664,7 @@ public actor SessionCellHost: StreamCell {
     private func refused(_ error: any Error, during: String) async {
         inputRefused = true
         // An engine that did not answer in time counts as refused while open (asking would wait on it again).
-        let open = error is EngineSuspended ? false : error is EngineTimeout ? true : await account.engineOpen()
+        let open = error is EngineSuspended ? false : error is EngineTimeout ? true : await engineOpenWithin()
         guard open else { refusals = 0; return }
         guard isOpen else { return }
         refusals += 1
@@ -841,6 +863,18 @@ public actor SessionCellHost: StreamCell {
         case .left(.failure(let failure)): throw failure.error
         case .right: throw EngineTimeout()
         }
+    }
+    /// Whether the session has its engine open, asked of a session that may itself be stuck: an answer that does not
+    /// come within `persistTimeoutMs` counts as open (the refusal counts), so the host never waits on it unbounded.
+    private func engineOpenWithin() async -> Bool {
+        let asking = OneShot<Bool>()
+        let account = account
+        Task { asking.resolve(await account.engineOpen()) }
+        let deadline = wait(persistTimeoutMs)
+        let first = await Self.first(asking, deadline.shot)
+        deadline.cancel()
+        if case .left(let open) = first { return open }
+        return true
     }
     /// `store.load()`, or a `timeout` once `persistTimeoutMs` has passed without an answer.
     private func loadWithin() async throws -> StoredClaim? {

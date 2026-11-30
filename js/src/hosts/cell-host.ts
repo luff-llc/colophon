@@ -443,11 +443,15 @@ export class SessionCellHost implements StreamCell {
   }
 
   /**
-   * Ends this member's part: `leave` (a holder releases the role), then detaches from the carrier and drops the
-   * endpoint, which wipes its session key.
+   * Ends this member's part: `leave` (a holder releases the role), then, once the release is durable and its `bye` sent
+   * (`closeWhenWritten`, bounded by `persistTimeoutMs`), detaches from the carrier and drops the endpoint, which wipes
+   * its session key.
    */
   async leave(): Promise<void> {
-    try { await this.command('leave', { command: 'leave' }); } finally { this.close(); }
+    try { await this.command('leave', { command: 'leave' }); } catch (error) { this.close(); throw error; }
+    // The release is persisted before its `bye` is sent (sessions §S5): close once that write has completed and the
+    // `bye` has gone, or at `persistTimeoutMs`.
+    await this.closeWhenWritten();
   }
   /**
    * Closes once no `Persist` write is in progress (each one acknowledged, or given up), so that what a write held back

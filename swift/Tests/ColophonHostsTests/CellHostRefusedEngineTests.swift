@@ -264,6 +264,17 @@ extension CellHostTests {
         await r.close()
     }
 
+    @Test func aSessionThatNeverSaysWhetherItsEngineIsOpenStillFailsTheCell() async throws {
+        let (r, engine) = try await aloneHolding()
+        // Every input is refused (`locked`), and asking the session whether its engine is open never answers.
+        engine.openHangs.withLock { $0 = true }
+        engine.refuse(true)
+        defer { engine.openHangs.withLock { $0 = false } }
+        for _ in 0..<60 where failedReason(r.logs.a) == nil { await r.clock.advance(1_000) }
+        #expect(failedReason(r.logs.a) == .engine)
+        await r.close()
+    }
+
     @Test func aStoreWhoseReadsNeverAnswerAfterAFailedWriteFailsTheCell() async throws {
         let r = try await pair(ManualClock()) { $0.persistAttempts = 3 }
         r.stores.a.set { $0.failures = 1_000; $0.loadHang = true }

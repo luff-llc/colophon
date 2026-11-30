@@ -52,6 +52,9 @@ pub const SIGN_TIMEOUT_MS: i64 = 60_000;
 /// `on_open`, `on_refused` or `on_closed`) before it counts as failed: the ticket request as a
 /// transport failure, the opening socket is closed ([`CLOSE_IDLE`]); either way the stream backs
 /// off. A late answer is ignored.
+///
+/// The same bound applies to a close the stream asked for ([`StreamStep::Close`]) that the host
+/// never reports: it is then taken as reported, and the stream backs off.
 pub const OPEN_TIMEOUT_MS: i64 = 30_000;
 
 /// The host's choices for one stream. `Default` gives the documented values.
@@ -328,6 +331,9 @@ pub struct HomeStream {
     rng: u64,
     /// The next frame number expected on this connection.
     expect: u64,
+    /// When the host was last asked to close the socket ([`StreamStep::Close`]): a close that is
+    /// not reported within [`OPEN_TIMEOUT_MS`] is taken as reported.
+    close_asked: i64,
     last_rx: i64,
     last_ping: i64,
     ping_ms: i64,
@@ -409,6 +415,7 @@ impl HomeStream {
             idle_ms: config.idle_ms,
             config,
             conn: Conn::NeedTicket,
+            close_asked: 0,
             cursor,
             opened_after: None,
             attempts: 0,
@@ -573,7 +580,8 @@ impl HomeStream {
                 }
             }
             Conn::Minting(at) | Conn::Opening(at) => Some(at.saturating_add(OPEN_TIMEOUT_MS)),
-            Conn::Closing(_, true) | Conn::Blocked(..) => None,
+            Conn::Closing(_, true) => Some(self.close_asked.saturating_add(OPEN_TIMEOUT_MS)),
+            Conn::Blocked(..) => None,
         };
         match (state, self.wake_at) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -625,8 +633,15 @@ impl HomeStream {
                 self.next(now)
             }
             Conn::Signing(_) => StreamStep::Waiting,
+            Conn::Closing(_, true) if now.saturating_sub(self.close_asked) >= OPEN_TIMEOUT_MS => {
+                // The host never reported the close it was asked for: take it as reported (a
+                // transport that ended without a code), so the stream backs off and goes on.
+                let _ = self.on_closed(None, now);
+                self.next(now)
+            }
             Conn::Closing(why, false) => {
                 self.conn = Conn::Closing(why, true);
+                self.close_asked = now;
                 StreamStep::Close {
                     code: match why {
                         Closing::Idle => CLOSE_IDLE,
@@ -642,6 +657,7 @@ impl HomeStream {
             Conn::Opening(at) if now.saturating_sub(at) >= OPEN_TIMEOUT_MS => {
                 // The socket never opened nor ended: close it; its close backs the stream off.
                 self.conn = Conn::Closing(Closing::Idle, true);
+                self.close_asked = now;
                 StreamStep::Close { code: CLOSE_IDLE }
             }
             Conn::Minting(_) | Conn::Opening(_) | Conn::Closing(_, true) => StreamStep::Waiting,
@@ -668,6 +684,7 @@ impl HomeStream {
             Conn::Open { hello } => {
                 if now.saturating_sub(self.last_rx) > self.idle_ms {
                     self.conn = Conn::Closing(Closing::Idle, true);
+                    self.close_asked = now;
                     return StreamStep::Close { code: CLOSE_IDLE };
                 }
                 if hello && now.saturating_sub(self.last_ping.max(self.last_rx)) >= self.ping_ms {

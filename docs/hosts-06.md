@@ -162,9 +162,22 @@ jobs, so nothing a listener, store, socket or timer does can re-enter the endpoi
   failed the cell. The claim store's `load` (at open and after a failed or stale save) answers
   within `persistTimeoutMs` or counts as failed (an open throws `timeout`; a write charges an
   attempt); the member key signs a new endpoint's delegation within 30 s (`signTimeoutMs`) or the
-  open throws and a rebuild fails the cell (`delegation`); in Swift the engine is read within
-  `persistTimeoutMs`, or the input counts as refused. The stream's ticket request and socket
-  opening are bounded by the core (`OPEN_TIMEOUT_MS`, 30 s: the stream backs off). While the session has its engine open those tries count as refused inputs,
+  open throws and a rebuild fails the cell (`delegation`); in Swift the engine is read, and the
+  session asked whether its engine is open, within `persistTimeoutMs`, or the input counts as
+  refused. The stream's ticket request, socket opening and an asked-for close the host never
+  reports are bounded by the core (`OPEN_TIMEOUT_MS`, 30 s: the stream backs off). `leave()`
+  closes once the release is written and its `bye` sent, or at `persistTimeoutMs`.
+- **`persistTimeoutMs`** (default 10 s) bounds a claim-store save and load (the fence check's
+  read is bounded by the beat). 10 s is far above a local SQLite or IndexedDB write (milliseconds) and short
+  enough that a host whose storage has stopped answering stops acting within about a minute
+  (`persistAttempts` × the timeout for a write). On slow storage (a network file system, a
+  device under heavy I/O) raise it, for example to 30 s: a store that has stopped answering then
+  takes proportionally longer to fail the cell (`persistAttempts` × the timeout), and its fence
+  check still fails it after `fenceCheckMisses` beats whose read did not answer.
+- **The delegation signer.** Delegations are signed by the device member key (`signRaw`, with no
+  user prompt for the session's own keys). A custom raw signer that asks the user (a hardware key,
+  a biometric prompt) must answer within the 30 s bound, or the open fails and a rebuild fails the
+  cell (`delegation`). While the session has its engine open those tries count as refused inputs,
   so an acknowledgement that cannot be delivered fails the cell (`engine`) within `fenceCheckMisses`
   tries, about two seconds after the engine opens again.
 - Frames reach `receive` as the carrier's text, unchanged: `sessionFrameText` takes the `frame`

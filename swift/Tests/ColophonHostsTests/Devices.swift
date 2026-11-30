@@ -131,6 +131,8 @@ final class RefusingEngine: HostAccount {
     let signHangs = OSAllocatedUnfairLock(initialState: false)
     /// While set, the engine never answers (an engine queue that is stuck).
     let engineHangs = OSAllocatedUnfairLock(initialState: false)
+    /// While set, asking whether the session has its engine open never answers (a session that is stuck).
+    let openHangs = OSAllocatedUnfairLock(initialState: false)
     init(_ inner: SessionHostAccount) { self.inner = inner }
     func refuse(_ refusing: Bool, sessionLocked: Bool = false) { state.withLock { $0 = (refusing, sessionLocked) } }
     var account: String { inner.account }
@@ -142,7 +144,10 @@ final class RefusingEngine: HostAccount {
         if refusing { throw ColophonError.locked(code: "locked", detail: "this engine was locked or discarded; open a new one") }
         return try await inner.engine()
     }
-    func engineOpen() async -> Bool { state.withLock({ $0.sessionLocked }) ? false : await inner.engineOpen() }
+    func engineOpen() async -> Bool {
+        while openHangs.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(10)) }
+        return state.withLock({ $0.sessionLocked }) ? false : await inner.engineOpen()
+    }
     func streamCall(home: String) async throws -> Data { try await inner.streamCall(home: home) }
     func exchange() async throws { try await inner.exchange() }
     func signRaw(_ body: Data) async throws -> Data {

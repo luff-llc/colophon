@@ -835,4 +835,39 @@ class CellHostTest {
         engine.refusing = false; engine.sessionLocked = false
         r.close()
     }
+
+    @Test fun leaveClosesOnlyOnceTheReleaseIsWrittenAndTheByeSent() {
+        val r = Pair2()
+        r.await(r.a.command("take", cmd("command" to "take", "state" to b64("anchor-0"))))
+        r.settle()
+        assertTrue(r.a.current!!.isHolder())
+        r.sa.hold = true
+        val mark = r.la.size
+        val leaving = r.loop.start { r.a.leave() }
+        r.settle()
+        assertFalse(leaving.isCompleted)
+        assertEquals(SessionCellHost.Phase.OPEN, r.a.phase)
+        assertFalse(r.la.drop(mark).any { it is CellHostEvent.Sent && it.kind == "bye" })
+        r.sa.release()
+        r.loop.until("leave returned") { leaving.isCompleted }
+        val after = r.la.drop(mark)
+        assertEquals(SessionCellHost.Phase.CLOSED, r.a.phase)
+        assertTrue(after.any { it is CellHostEvent.Persist && it.phase == PersistPhase.STORED })
+        assertTrue(after.any { it is CellHostEvent.Sent && it.kind == "bye" })
+        r.close()
+    }
+
+    @Test fun leaveWithAWriteThatNeverSettlesReturnsAtPersistTimeout() {
+        val r = Pair2()
+        r.await(r.a.command("take", cmd("command" to "take", "state" to b64("anchor-0"))))
+        r.settle()
+        r.sa.hang = 1
+        val leaving = r.loop.start { r.a.leave() }
+        r.clock.advance(9_999, 5)
+        assertFalse(leaving.isCompleted)
+        r.clock.advance(1, 5)
+        r.loop.until("leave returned") { leaving.isCompleted }
+        assertEquals(SessionCellHost.Phase.CLOSED, r.a.phase)
+        r.close()
+    }
 }

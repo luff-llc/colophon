@@ -763,6 +763,37 @@ describe('the cell host', () => {
       await settle();
       expect(r.a.current?.is_holder()).toBe(true);
     };
+    test('leave() closes only once the release is written and the bye sent', async () => {
+      const r = await pair();
+      await take(r);
+      r.stores.a.hold = true;
+      const mark = r.logs.a.length;
+      let left = false;
+      void r.a.leave().then(() => { left = true; });
+      await settle();
+      expect([left, r.a.state, r.logs.a.slice(mark).some(e => e.type === 'sent' && e.kind === 'bye')]).toEqual([false, 'open', false]);
+      r.stores.a.release();
+      for (let i = 0; i < 20 && !left; i++) await settle();
+      const after = r.logs.a.slice(mark);
+      expect([left, r.a.state]).toEqual([true, 'closed']);
+      expect(after.some(e => e.type === 'persist' && e.phase === 'stored')).toBe(true);
+      expect(after.some(e => e.type === 'sent' && e.kind === 'bye')).toBe(true);
+      r.close();
+    });
+    test('leave() with a write that never settles returns at persistTimeoutMs', async () => {
+      const r = await pair();
+      await take(r);
+      r.stores.a.hang = 1;
+      let left = false;
+      void r.a.leave().then(() => { left = true; });
+      await settle();
+      await r.clock.advance(9_999); await settle();
+      expect([left, r.a.state]).toEqual([false, 'open']);
+      await r.clock.advance(1); await settle();
+      expect([left, r.a.state]).toEqual([true, 'closed']);
+      for (const h of r.stores.a.hung.splice(0)) h();
+      r.close();
+    });
     test('closeWhenWritten waits for the release to be written, so the bye is sent before the host closes', async () => {
       const r = await pair();
       await take(r);
