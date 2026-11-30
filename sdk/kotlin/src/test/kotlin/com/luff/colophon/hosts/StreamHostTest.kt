@@ -16,6 +16,7 @@ import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -101,6 +102,30 @@ class StreamHostTest {
         r.untilBackoffEnds()
         assertEquals(2, r.transport.requests.size)
         assertEquals(2, r.sockets.all.size)
+        r.host.stop(); r.settle()
+    }
+
+    /** Every callback is tied to its own socket: a replaced socket's late frame and close are ignored. */
+    @Test fun aReplacedSocketsLateFrameAndCloseAreIgnored() {
+        val r = Rig()
+        r.host.start(); r.live()
+        val old = r.sockets.last
+        // The core closes the idle connection (1001) and, after its backoff, connects again.
+        r.clock.advance(60_001)
+        assertEquals(1001, old.closedWith)
+        r.untilBackoffEnds()
+        assertEquals(2, r.sockets.all.size)
+        r.live()
+        val fresh = r.sockets.last
+        assertTrue(r.host.live)
+        val mark = r.events.size
+        // The old socket speaks up late: a frame out of sequence for the new connection, then its close.
+        old.handlers.message("""{"type":"head","home":"h","seq":9,"digest":"d","n":99}""")
+        old.handlers.closed(1011)
+        r.settle()
+        assertTrue(r.host.live)
+        assertNull(fresh.closedWith)
+        assertFalse(r.events.drop(mark).any { it is StreamHostEvent.Event && it.event.kind == StreamEventKind.VIOLATION })
         r.host.stop(); r.settle()
     }
 

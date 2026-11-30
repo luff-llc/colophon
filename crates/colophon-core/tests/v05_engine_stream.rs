@@ -1316,6 +1316,77 @@ fn a_session_frame_is_carried_byte_for_byte() {
 }
 
 #[test]
+fn a_ticket_request_or_a_socket_that_never_answers_times_out_and_backs_off() {
+    use colophon_core::v05::engine::stream::OPEN_TIMEOUT_MS;
+    // The ticket request goes out and is never answered: the stream says when to look again,
+    // and then counts it as a transport failure and backs off. A late answer changes nothing.
+    let mut s = HomeStream::new("h", BASE, StreamConfig::default(), None);
+    assert_eq!(s.next(0), StreamStep::NeedTicketCall);
+    s.ticket_request(b"c", 10).unwrap();
+    assert_eq!(s.next(11), StreamStep::Waiting);
+    assert_eq!(s.wake_at(), Some(10 + OPEN_TIMEOUT_MS), "a deadline while the request is out");
+    let step = s.next(10 + OPEN_TIMEOUT_MS);
+    assert!(matches!(step, StreamStep::Sleep { until: Some(_) }), "{step:?}");
+    assert!(matches!(s.status(), StreamStatus::Backoff(_)));
+    assert!(s.on_ticket(Some(&ok_ticket(&ticket(1))), 10 + OPEN_TIMEOUT_MS + 1).is_empty());
+    assert!(matches!(s.status(), StreamStatus::Backoff(_)), "the late ticket is ignored");
+
+    // The socket is asked for and never opens nor ends: it is closed, and its close backs off.
+    let mut s = HomeStream::new("h", BASE, StreamConfig::default(), None);
+    assert_eq!(s.next(0), StreamStep::NeedTicketCall);
+    s.ticket_request(b"c", 0).unwrap();
+    assert!(s.on_ticket(Some(&ok_ticket(&ticket(2))), 0).is_empty());
+    assert!(matches!(s.next(5), StreamStep::Connect { .. }));
+    assert_eq!(s.next(6), StreamStep::Waiting);
+    assert_eq!(s.wake_at(), Some(5 + OPEN_TIMEOUT_MS), "a deadline while the socket opens");
+    assert_eq!(s.next(5 + OPEN_TIMEOUT_MS), StreamStep::Close { code: CLOSE_IDLE });
+    s.on_open(5 + OPEN_TIMEOUT_MS + 1);
+    assert_ne!(s.status(), StreamStatus::Live, "a late open is ignored");
+    s.on_closed(None, 5 + OPEN_TIMEOUT_MS + 2);
+    assert!(matches!(s.status(), StreamStatus::Backoff(_)), "{:?}", s.status());
+}
+
+#[test]
+fn a_close_the_host_never_reports_is_taken_as_reported_and_the_stream_backs_off() {
+    use colophon_core::v05::engine::stream::OPEN_TIMEOUT_MS;
+    // The opening socket times out and is closed; the host never reports the close.
+    let mut s = HomeStream::new("h", BASE, StreamConfig::default(), None);
+    assert_eq!(s.next(0), StreamStep::NeedTicketCall);
+    s.ticket_request(b"c", 0).unwrap();
+    assert!(s.on_ticket(Some(&ok_ticket(&ticket(3))), 0).is_empty());
+    assert!(matches!(s.next(0), StreamStep::Connect { .. }));
+    let asked = OPEN_TIMEOUT_MS;
+    assert_eq!(s.next(asked), StreamStep::Close { code: CLOSE_IDLE });
+    assert_eq!(s.next(asked + 1), StreamStep::Waiting);
+    assert_eq!(s.wake_at(), Some(asked + OPEN_TIMEOUT_MS), "a deadline while the close is unreported");
+    let step = s.next(asked + OPEN_TIMEOUT_MS);
+    assert!(matches!(step, StreamStep::Sleep { until: Some(_) }), "{step:?}");
+    assert!(matches!(s.status(), StreamStatus::Backoff(_)), "{:?}", s.status());
+    assert!(s.on_closed(Some(1000), asked + OPEN_TIMEOUT_MS + 1).is_empty(), "a late close changes nothing");
+    // A late frame from that socket changes nothing either (the hosts never pass one on once
+    // they replaced the socket; the core ignores one that arrives with no connection open).
+    assert!(s.on_frame(&hello(1, "c.1"), asked + OPEN_TIMEOUT_MS + 2).is_empty());
+    assert!(matches!(s.status(), StreamStatus::Backoff(_)), "{:?}", s.status());
+
+    // An idle connection is closed by the stream; that close is never reported either.
+    let mut s = HomeStream::new("h", BASE, StreamConfig::default(), None);
+    connect(&mut s, 0, 4, "c.1");
+    let _ = settle(&mut s, 0);
+    let mut t = 0;
+    let closed_at = loop {
+        t += 1_000;
+        if let StreamStep::Close { code } = s.next(t) {
+            assert_eq!(code, CLOSE_IDLE);
+            break t;
+        }
+        assert!(t < 10_000_000, "the idle connection was never closed");
+    };
+    assert_eq!(s.wake_at(), Some(closed_at + OPEN_TIMEOUT_MS));
+    let _ = s.next(closed_at + OPEN_TIMEOUT_MS);
+    assert!(matches!(s.status(), StreamStatus::Backoff(_)), "{:?}", s.status());
+}
+
+#[test]
 fn one_ticket_call_at_a_time_with_a_timeout_and_a_wake_while_signing() {
     use colophon_core::v05::engine::stream::SIGN_TIMEOUT_MS;
     // Handed out once: further calls wait for the answer, however many.

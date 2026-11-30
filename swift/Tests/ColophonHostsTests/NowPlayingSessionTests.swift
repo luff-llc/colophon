@@ -63,8 +63,10 @@ import ColophonSession
     }
     func player(_ w: World, _ device: Device, _ name: String, label: String, policy: NowPlayingHandoffPolicy = .automatic,
                 store: (any ClaimStore)? = nil, restored: Data? = nil, live: Bool = true, cellPolicy: String? = nil,
-                gate: SendGate? = nil, configure: (inout NowPlayingOptions) -> Void = { _ in }) async throws -> Player {
-        let account = try device.account()
+                gate: SendGate? = nil, configure: (inout NowPlayingOptions) -> Void = { _ in },
+                source: ((SessionHostAccount) -> any HostAccount)? = nil) async throws -> Player {
+        let inner = try device.account()
+        let account: any HostAccount = source?(inner) ?? inner
         let store = store ?? MemoryClaimStore()
         var options = NowPlayingOptions(label: label, handoffPolicy: policy, restoredAnchor: restored)
         options.cellPolicy = try cellPolicy ?? fastPolicy()

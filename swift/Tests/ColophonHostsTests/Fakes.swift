@@ -192,6 +192,7 @@ final class TestStore: ClaimStore {
         var inflight = 0
         var maxInflight = 0
         var refused = 0
+        var loadHang = false
         var waiting: [CheckedContinuation<Void, Never>] = []
         var hung: [CheckedContinuation<Void, Never>] = []
     }
@@ -206,7 +207,10 @@ final class TestStore: ClaimStore {
     convenience init(clock: ManualClock) {
         self.init(delay: { ms in await withCheckedContinuation { c in _ = clock.schedule(after: ms) { c.resume() } } })
     }
-    func load() async throws -> StoredClaim? { state.withLock { s in s.heldFence.map { StoredClaim(claim: s.value, fence: $0) } } }
+    func load() async throws -> StoredClaim? {
+        while state.withLock({ $0.loadHang }) { try await Task.sleep(for: .milliseconds(10)) }
+        return state.withLock { s in s.heldFence.map { StoredClaim(claim: s.value, fence: $0) } }
+    }
     func fence() async throws -> Fence? {
         let (fail, hang, fence) = state.withLock { s -> (Bool, Bool, Fence?) in
             s.fenceReads += 1

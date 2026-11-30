@@ -13,6 +13,7 @@ swift.enum ClaimStoreError: enum ClaimStoreError
 swift.enum FailReason: enum FailReason
 swift.enum HostError: enum HostError
 swift.enum KeptInput: enum KeptInput
+swift.enum LeaveOutcome: enum LeaveOutcome
 swift.enum RebuildReason: enum RebuildReason
 swift.enum SaveOutcome: enum SaveOutcome
 swift.enum SessionCellHost.Phase: enum Phase
@@ -61,6 +62,8 @@ swift.enum.case CellHostEvent.unsent(kind:reason:frame:): case unsent(kind: Stri
 swift.enum.case ClaimStoreError.badFence: case badFence
 swift.enum.case ClaimStoreError.storage(_:): case storage(String)
 swift.enum.case ClaimStoreError.unreadable(_:): case unreadable(String)
+swift.enum.case FailReason.delegation: case delegation
+swift.enum.case FailReason.engine: case engine
 swift.enum.case FailReason.rebuild: case rebuild
 swift.enum.case FailReason.store: case store
 swift.enum.case FailReason.superseded: case superseded
@@ -69,6 +72,8 @@ swift.enum.case HostError.notReady: case notReady
 swift.enum.case KeptInput.frame: case frame
 swift.enum.case KeptInput.link: case link
 swift.enum.case KeptInput.tick: case tick
+swift.enum.case LeaveOutcome.closedBeforeWritten: case closedBeforeWritten
+swift.enum.case LeaveOutcome.released: case released
 swift.enum.case RebuildReason.clockBackwards: case clockBackwards
 swift.enum.case RebuildReason.sessionChanged: case sessionChanged
 swift.enum.case RebuildReason.wrongView: case wrongView
@@ -107,6 +112,7 @@ swift.func.op Fence.>(_:_:): static func > (lhs: borrowing Self, rhs: borrowing 
 swift.func.op Fence.>=(_:_:): static func >= (lhs: borrowing Self, rhs: borrowing Self) -> Bool
 swift.func.op HostError.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
 swift.func.op KeptInput.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
+swift.func.op LeaveOutcome.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
 swift.func.op RebuildReason.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
 swift.func.op SaveOutcome.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
 swift.func.op SessionCellHost.Phase.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
@@ -123,6 +129,7 @@ swift.init Fence.init(generation:seq:): init(generation: Int64, seq: Int64) thro
 swift.init HomeStreamHost.init(account:home:transport:socket:clock:configure:cursor:saveCursor:): convenience init(account: ColophonHostAccount, home: String, transport: any HomeTransport, socket: SocketFactory? = nil, clock: any HostClock = SystemClock(), configure: (@Sendable (inout StreamConfig) -> Void)? = nil, cursor: String? = nil, saveCursor: (@Sendable (String?) async -> Void)? = nil) async throws
 swift.init HostTimer.init(cancel:): init(cancel: @escaping @Sendable () -> Void)
 swift.init KeptInput.init(rawValue:): init?(rawValue: String)
+swift.init LeaveOutcome.init(rawValue:): init?(rawValue: String)
 swift.init MemoryClaimStore.init(_:): init(_ initial: StoredClaim? = nil)
 swift.init RebuildReason.init(rawValue:): init?(rawValue: String)
 swift.init SQLiteClaimStore.init(path:name:busyTimeout:): init(path: URL, name: String, busyTimeout: Duration = .seconds(5)) async throws
@@ -180,6 +187,7 @@ swift.method HostSocket.close(code:): func close(code: UInt32)
 swift.method HostSocket.send(_:): func send(_ text: String)
 swift.method HostTimer.cancel(): func cancel()
 swift.method KeptInput.hash(into:): func hash(into hasher: inout Hasher)
+swift.method LeaveOutcome.hash(into:): func hash(into hasher: inout Hasher)
 swift.method ListenerToken.cancel(): func cancel()
 swift.method MemoryClaimStore.fence(): func fence() async throws -> Fence?
 swift.method MemoryClaimStore.load(): func load() async throws -> StoredClaim?
@@ -198,7 +206,7 @@ swift.method SessionCellHost.assumeIsolated(_:file:line:): nonisolated func assu
 swift.method SessionCellHost.close(): nonisolated func close()
 swift.method SessionCellHost.command(_:json:): nonisolated func command(_ name: String, json: String) async throws
 swift.method SessionCellHost.deliver(_:): nonisolated func deliver(_ frame: String)
-swift.method SessionCellHost.leave(): func leave() async throws
+swift.method SessionCellHost.leave(): @discardableResult func leave() async throws -> LeaveOutcome
 swift.method SessionCellHost.linkDown(): nonisolated func linkDown()
 swift.method SessionCellHost.linkUp(): nonisolated func linkUp()
 swift.method SessionCellHost.on(_:): nonisolated func on(_ listener: @escaping @Sendable (CellHostEvent) -> Void) -> ListenerToken
@@ -264,6 +272,7 @@ swift.property HomeStreamHost.polling: var polling: Bool { get }
 swift.property HomeStreamHost.status: var status: StreamStatus? { get }
 swift.property HostError.localizedDescription: var localizedDescription: String { get }
 swift.property KeptInput.hashValue: var hashValue: Int { get }
+swift.property LeaveOutcome.hashValue: var hashValue: Int { get }
 swift.property RebuildReason.hashValue: var hashValue: Int { get }
 swift.property SQLiteClaimStore.name: let name: String
 swift.property SendFence.isOpen: var isOpen: Bool { get }

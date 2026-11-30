@@ -28,6 +28,10 @@ protocol HostAccount: Sendable {
     /// locked or reopened engine is seen at once (a locked one fails with `locked`; a reopened one is another engine to
     /// an endpoint, `session:wrongView`).
     func engine() async throws -> AccountEngine
+    /// Whether the session has its member engine open now: false while the application has locked the session, and
+    /// while it opens or reopens its engine. A cell host suspends while it is false and fails closed when its inputs are
+    /// refused while it is true.
+    func engineOpen() async -> Bool
     /// The `colophon.home.stream` call for `home`, signed and judged by the core, as the envelope's bytes.
     func streamCall(home: String) async throws -> Data
     /// One ordinary exchange pass with the homes (the stream's `Wake`).
@@ -50,10 +54,15 @@ struct SessionHostAccount: HostAccount {
         access = session.hostAccess
     }
     func engine() async throws -> AccountEngine { try await access.engine() }
+    func engineOpen() async -> Bool { await access.engineOpen() }
     func streamCall(home: String) async throws -> Data { try await access.streamCall(home: home) }
     func exchange() async throws { try await access.exchange() }
     func signRaw(_ body: Data) async throws -> Data { try await access.signRaw(body) }
     func transport(home: String) async -> (any HomeTransport)? { await access.transport(home: home) }
+}
+
+extension HostAccount {
+    func engineOpen() async -> Bool { true }
 }
 
 /// What a host refuses on its own (the core's refusals arrive as `ColophonError`).

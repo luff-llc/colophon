@@ -567,4 +567,330 @@ class CellHostTest {
         loop.settle()
         if (cell.host.phase != SessionCellHost.Phase.CLOSED) fail("left")
     }
+
+    /** An account whose engine refuses every call (`locked`), while the session has it open or as a locked session. */
+    private class RefusingEngine(private val real: HostAccount) : HostAccount by real {
+        @Volatile var refusing = false
+        @Volatile var sessionLocked = false
+        @Volatile var signFailing = false
+        /** While set, the member key never answers (a signature that does not settle). */
+        @Volatile var signHangs = false
+        override fun engine(): com.luff.colophon.AccountEngine = when {
+            refusing && sessionLocked -> throw EngineSuspended()
+            refusing -> throw com.luff.colophon.AccountException.Locked("locked", "this engine was locked or discarded; open a new one")
+            else -> real.engine()
+        }
+        override fun engineOpen(): Boolean = !sessionLocked && real.engineOpen()
+        override suspend fun signRaw(body: ByteArray): ByteArray {
+            if (signHangs) kotlinx.coroutines.awaitCancellation()
+            return if (signFailing) throw IllegalStateException("the key is unavailable") else real.signRaw(body)
+        }
+    }
+    /** A holds the cell alone (B has gone), on an account the test can make refuse. */
+    private fun aloneHolding(): kotlin.Pair<Pair2, RefusingEngine> {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher) }
+        r.await(r.a.command("take", cmd("command" to "take", "state" to b64("anchor-0"))))
+        r.settle()
+        assertTrue(r.a.current!!.isHolder())
+        r.b.close(); r.settle()
+        return r to engine
+    }
+
+    @Test fun aHostWhoseEngineRefusesEveryInputWhileOpenFailsClosedWithinTheBound() {
+        val (r, engine) = aloneHolding()
+        engine.refusing = true
+        // The default beat is 5 s: the first refused tick comes within one beat, then one retry a second until the third.
+        val bound = 5_000 + 2 * SessionCellHost.TICK_RETRY_MS + 100
+        var elapsed = 0L
+        while (elapsed < bound && r.a.phase != SessionCellHost.Phase.FAILED) { r.clock.advance(100, 5); elapsed += 100 }
+        assertTrue(r.la.any { it is CellHostEvent.Failed && it.reason == FailReason.ENGINE })
+        assertNull(r.a.current)
+        assertFalse(r.a in r.carrier.cells)
+        assertEquals(CellHostError.Code.FAILED, failure(r.a.command("ask", cmd("command" to "ask"))))
+        r.close()
+    }
+
+    @Test fun aHostWhoseSessionIsLockedIsSuspendedAndItsTickRunsAgainAfterTheUnlock() {
+        val (r, engine) = aloneHolding()
+        engine.refusing = true; engine.sessionLocked = true
+        repeat(30) { r.clock.advance(1_000, 5) }
+        assertFalse(r.la.any { it is CellHostEvent.Failed })
+        assertEquals(SessionCellHost.Phase.OPEN, r.a.phase)
+        val beats = r.la.count { it is CellHostEvent.Sent && it.kind == "beat" }
+        // Unlocked, with no frame, command or write to drive it: the retried tick runs the endpoint, and A beats.
+        engine.refusing = false; engine.sessionLocked = false
+        r.clock.advance(SessionCellHost.TICK_RETRY_MS + 100, 5)
+        assertTrue(r.la.count { it is CellHostEvent.Sent && it.kind == "beat" } > beats)
+        assertFalse(r.la.any { it is CellHostEvent.Failed })
+        r.close()
+    }
+
+    private fun refusedTicks(log: List<CellHostEvent>, code: String) = log.count { it is CellHostEvent.Error && it.code == code && it.during == "tick" }
+
+    @Test fun refusalsBeforeALockDoNotAddToOneAfterIt() {
+        val (r, engine) = aloneHolding()
+        engine.refusing = true
+        repeat(200) { if (refusedTicks(r.la, "locked") < 2) r.clock.advance(100, 5) }
+        // Locked by the app: the count starts again.
+        engine.sessionLocked = true
+        repeat(200) { if (refusedTicks(r.la, "EngineSuspended") < 1) r.clock.advance(100, 5) }
+        // One transient refusal after the unlock, then the engine answers: a healthy cell does not fail.
+        engine.sessionLocked = false
+        repeat(200) { if (refusedTicks(r.la, "locked") < 3) r.clock.advance(100, 5) }
+        engine.refusing = false
+        r.clock.advance(3 * SessionCellHost.TICK_RETRY_MS, 5)
+        assertFalse(r.la.any { it is CellHostEvent.Failed })
+        assertEquals(SessionCellHost.Phase.OPEN, r.a.phase)
+        r.close()
+    }
+
+    @Test fun anAcknowledgementTheEngineRefusedDuringALockIsDeliveredAfterTheUnlock() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher) }
+        // A takes; its write is outstanding when the app locks, and completes while the session is locked.
+        r.sa.hold = true
+        val taking = r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a")))
+        r.settle()
+        assertNotNull(r.a.current!!.awaitingPersist())
+        engine.refusing = true; engine.sessionLocked = true
+        r.sa.release(); r.settle()
+        r.await(taking)
+        // B takes meanwhile: A is silent.
+        r.await(r.b.command("take", cmd("command" to "take", "state" to b64("anchor-b"))))
+        r.settle()
+        assertTrue(r.b.current!!.isHolder())
+        repeat(5) { r.clock.advance(1_000, 5) }
+        assertNotNull(r.a.current!!.awaitingPersist())
+        // Unlocked: the kept acknowledgement reaches the endpoint within one retry, and A is driven again.
+        engine.refusing = false; engine.sessionLocked = false
+        r.clock.advance(SessionCellHost.TICK_RETRY_MS + 100, 5)
+        assertNull(r.a.current!!.awaitingPersist())
+        repeat(10) { r.clock.advance(1_000, 5) }
+        // Both took the free cell at term 1 (A's take was decided before B's, but could not be sent): the claims order by
+        // holder (§S4), so the greater member ID holds and the other yields to it.
+        val winner = maxOf(r.a.me, r.b.me)
+        assertEquals(listOf(winner, winner), listOf(r.a.current!!.holder(), r.b.current!!.holder()))
+        assertEquals(listOf(winner == r.a.me, winner == r.b.me), listOf(r.a.current!!.isHolder(), r.b.current!!.isHolder()))
+        assertFalse(r.la.any { it is CellHostEvent.Failed })
+        r.close()
+    }
+
+    @Test fun aDelegationThatCannotBeRenewedBeforeItEndsFailsTheCell() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        // A delegation of 3 min from a minute ago: it ends in 2 min, and its renewal starts after 1 min.
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher, delegationMs = 180_000) }
+        r.await(r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a"))))
+        r.settle()
+        engine.signFailing = true
+        repeat(120) { if (r.a.phase != SessionCellHost.Phase.FAILED) r.clock.advance(1_000, 5) }
+        assertTrue(r.la.any { it is CellHostEvent.Failed && it.reason == FailReason.DELEGATION })
+        assertEquals(SessionCellHost.Phase.FAILED, r.a.phase)
+        r.close()
+    }
+
+    @Test fun aRenewalThatFailsOnceIsTriedAgainAndTheOtherMembersKeepAcceptingTheHost() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher, delegationMs = 300_000) }
+        r.await(r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a"))))
+        r.settle()
+        engine.signFailing = true
+        val renewalFailed = { r.la.any { it is CellHostEvent.Error && it.during == "delegation" } }
+        repeat(120) { if (!renewalFailed()) r.clock.advance(1_000, 5) }
+        assertTrue(renewalFailed())
+        engine.signFailing = false
+        // Past the first delegation's end and the receivers' clock slack (60 s): A still seals its frames and B still
+        // hears it hold (without the renewal A's frames could not be sealed, and B would see A lapse).
+        val unsent = { r.la.count { it is CellHostEvent.Unsent } }
+        val lapsed = { r.lb.count { it is CellHostEvent.Session && it.name == "holderLapsed" } }
+        val before = unsent() to lapsed()
+        repeat(400) { r.clock.advance(1_000, 5) }
+        assertFalse(r.la.any { it is CellHostEvent.Failed })
+        assertEquals(before, unsent() to lapsed())
+        assertEquals(r.a.me, r.b.current!!.holder())
+        r.close()
+    }
+
+    @Test fun whileAnAcknowledgementIsPendingNoOtherInputReachesTheEndpointAndEachAttemptIsOneRefusal() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher) }
+        r.sa.hold = true
+        val taking = r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a")))
+        r.settle()
+        // The engine refuses while the session has it open; the write completes: the acknowledgement is pending.
+        engine.refusing = true
+        val mark = r.la.size
+        r.sa.release(); r.settle()
+        runCatching { r.await(taking) }
+        // B keeps sending (frames for A) and A's clock runs: nothing but the acknowledgement may reach A's endpoint.
+        repeat(40) {
+            if (r.a.phase != SessionCellHost.Phase.FAILED) {
+                r.b.command("presence", cmd("command" to "presence", "payload" to b64("{}")))
+                r.clock.advance(100, 5)
+            }
+        }
+        val errors = r.la.drop(mark).filterIsInstance<CellHostEvent.Error>().map { it.during }
+        assertTrue(r.la.any { it is CellHostEvent.Failed && it.reason == FailReason.ENGINE })
+        assertEquals(listOf("persisted", "persisted", "persisted"), errors)
+        r.close()
+    }
+
+    @Test fun aRenewalWhoseSignatureNeverReturnsFailsTheCellBeforeTheDelegationEnds() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        // Ends in 4 min; the renewal starts after 1 min, and its signature never comes back.
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher, delegationMs = 300_000) }
+        r.await(r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a"))))
+        r.settle()
+        engine.signHangs = true
+        var seconds = 0
+        while (seconds < 300 && r.a.phase != SessionCellHost.Phase.FAILED) { r.clock.advance(1_000, 2); seconds++ }
+        assertTrue(r.la.any { it is CellHostEvent.Failed && it.reason == FailReason.DELEGATION })
+        assertTrue(seconds in 230 until 240, "failed $seconds s in; the delegation ends at 240 s")
+        engine.signHangs = false
+        r.close()
+    }
+
+    // Every wait is bounded
+
+    /** Opens while the manual clock moves by `ms`, a second at a time; the failure, or null when it opened. */
+    private fun openFails(options: CellHostOptions, loop: ManualLoop, clock: ManualClock, ms: Long): Throwable? {
+        val opening = loop.start { SessionCellHost.open(options) }
+        var t = 0L
+        while (!opening.isCompleted && t <= ms) { clock.advance(1_000, 2); t += 1_000 }
+        loop.until("the open ended") { opening.isCompleted }
+        val error = opening.getCompletionExceptionOrNull()
+        if (error == null) opening.getCompleted().close()
+        return error
+    }
+
+    @Test fun anOpenWhoseDelegationIsNeverSignedFailsWithinTheBound() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        engine.signHangs = true
+        val loop = ManualLoop(); val clock = ManualClock(loop)
+        val options = CellHostOptions(HostAccess.of(engine), LoopCarrier(loop).view(), NS, CELL, TestStore(clock = clock), clock = clock, dispatcher = loop.dispatcher)
+        assertTrue(openFails(options, loop, clock, SessionCellHost.SIGN_TIMEOUT_MS + 2_000) is DelegationTimeout)
+        engine.signHangs = false
+    }
+
+    @Test fun anOpenWhoseStoreNeverLoadsFailsWithinTheBound() {
+        val loop = ManualLoop(); val clock = ManualClock(loop)
+        val store = TestStore(clock = clock).also { it.loadHang = true }
+        val options = CellHostOptions(HostAccess.of(first.session), LoopCarrier(loop).view(), NS, CELL, store, clock = clock, dispatcher = loop.dispatcher)
+        val error = openFails(options, loop, clock, 12_000)
+        assertEquals(CellHostError.Code.TIMEOUT, (error as? CellHostError)?.code, "$error")
+        store.loadHang = false
+    }
+
+    @Test fun anOpenWhoseFenceReservationNeverSettlesFailsWithinTheBound() {
+        val loop = ManualLoop(); val clock = ManualClock(loop)
+        val store = TestStore(clock = clock).also { it.hang = 1 }
+        val options = CellHostOptions(HostAccess.of(first.session), LoopCarrier(loop).view(), NS, CELL, store, clock = clock, dispatcher = loop.dispatcher)
+        val error = openFails(options, loop, clock, 12_000)
+        assertEquals(CellHostError.Code.TIMEOUT, (error as? CellHostError)?.code, "$error")
+    }
+
+    @Test fun aRebuildWhoseDelegationIsNeverSignedFailsTheCell() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher) }
+        r.await(r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a"))))
+        engine.signHangs = true
+        // A clock that went back rebuilds the endpoint, whose delegation is never signed.
+        r.clock.jump(r.clock.mono - 1_000)
+        r.a.command("presence", cmd("command" to "presence", "payload" to b64("{}")))
+        r.loop.until("the rebuild") { r.a.phase == SessionCellHost.Phase.REBUILDING }
+        repeat(40) { if (r.a.phase != SessionCellHost.Phase.FAILED) r.clock.advance(1_000, 2) }
+        assertTrue(r.la.any { it is CellHostEvent.Failed && it.reason == FailReason.DELEGATION })
+        engine.signHangs = false
+        r.close()
+    }
+
+    @Test fun aStoreWhoseReadsNeverAnswerAfterAFailedWriteFailsTheCell() {
+        val r = Pair2 { CellHostOptions(it.access, it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher, persistAttempts = 3) }
+        r.sa.failures = 1_000; r.sa.loadHang = true
+        r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a")))
+        repeat(60) { if (r.a.phase != SessionCellHost.Phase.FAILED) r.clock.advance(1_000, 2) }
+        assertTrue(r.la.any { it is CellHostEvent.Failed && it.reason == FailReason.STORE })
+        r.sa.loadHang = false
+        r.close()
+    }
+
+    @Test fun framesKeptBehindAPendingAcknowledgementAreBoundedLikeTheEndpointsQueue() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        // One command at most: the frames kept behind the acknowledgement do not depend on it.
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher, maxCommands = 1) }
+        r.sa.hold = true
+        val taking = r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a")))
+        r.settle()
+        engine.refusing = true; engine.sessionLocked = true
+        r.sa.release(); r.settle()
+        runCatching { r.await(taking) }
+        val drops = { r.la.count { it is CellHostEvent.Drop && it.reason == "queueFull" } }
+        repeat(3) { r.a.deliver("{}") }
+        r.settle()
+        assertEquals(0, drops())
+        val big = "x".repeat(600_000)
+        r.a.deliver(big); r.a.deliver(big)
+        r.settle()
+        assertEquals(1, drops())
+        engine.refusing = false; engine.sessionLocked = false
+        r.close()
+    }
+
+    @Test fun leaveClosesOnlyOnceTheReleaseIsWrittenAndTheByeSent() {
+        val r = Pair2()
+        r.await(r.a.command("take", cmd("command" to "take", "state" to b64("anchor-0"))))
+        r.settle()
+        assertTrue(r.a.current!!.isHolder())
+        r.sa.hold = true
+        val mark = r.la.size
+        val leaving = r.loop.start { r.a.leave() }
+        r.settle()
+        assertFalse(leaving.isCompleted)
+        assertEquals(SessionCellHost.Phase.OPEN, r.a.phase)
+        assertFalse(r.la.drop(mark).any { it is CellHostEvent.Sent && it.kind == "bye" })
+        r.sa.release()
+        r.loop.until("leave returned") { leaving.isCompleted }
+        val after = r.la.drop(mark)
+        assertEquals(LeaveOutcome.RELEASED, leaving.getCompleted())
+        assertEquals(SessionCellHost.Phase.CLOSED, r.a.phase)
+        assertTrue(after.any { it is CellHostEvent.Persist && it.phase == PersistPhase.STORED })
+        assertTrue(after.any { it is CellHostEvent.Sent && it.kind == "bye" })
+        r.close()
+    }
+
+    @Test fun leaveWithAWriteThatNeverSettlesReturnsAtPersistTimeout() {
+        val r = Pair2()
+        r.await(r.a.command("take", cmd("command" to "take", "state" to b64("anchor-0"))))
+        r.settle()
+        r.sa.hang = 1
+        val leaving = r.loop.start { r.a.leave() }
+        r.clock.advance(9_999, 5)
+        assertFalse(leaving.isCompleted)
+        r.clock.advance(1, 5)
+        r.loop.until("leave returned") { leaving.isCompleted }
+        assertEquals(LeaveOutcome.CLOSED_BEFORE_WRITTEN, leaving.getCompleted())
+        assertEquals(SessionCellHost.Phase.CLOSED, r.a.phase)
+        r.close()
+    }
+
+    @Test fun aLeaveDuringALockWithAPendingAcknowledgementReturnsAtItsDeadline() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher) }
+        r.sa.hold = true
+        val taking = r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a")))
+        r.settle()
+        engine.refusing = true; engine.sessionLocked = true
+        r.sa.release(); r.settle()
+        runCatching { r.await(taking) }
+        // The acknowledgement is pending (the session is locked): the leave waits behind it, but not past its deadline.
+        val leaving = r.loop.start { r.a.leave() }
+        r.clock.advance(9_999, 5)
+        assertFalse(leaving.isCompleted)
+        r.clock.advance(1, 5)
+        r.loop.until("leave returned") { leaving.isCompleted }
+        assertEquals(LeaveOutcome.CLOSED_BEFORE_WRITTEN, leaving.getCompleted())
+        assertEquals(SessionCellHost.Phase.CLOSED, r.a.phase)
+        engine.refusing = false; engine.sessionLocked = false
+        r.close()
+    }
 }

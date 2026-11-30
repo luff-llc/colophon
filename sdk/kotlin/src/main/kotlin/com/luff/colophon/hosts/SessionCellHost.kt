@@ -50,10 +50,21 @@ fun HomeStreamHost.carrier(): CellCarrier = object : CellCarrier {
     override fun onPass(listener: () -> Unit) = this@carrier.onPass(listener)
 }
 
+/** The member key did not sign a new endpoint's delegation within [SessionCellHost.SIGN_TIMEOUT_MS]. */
+class DelegationTimeout : Exception("the member key did not sign the delegation in time")
+
+/** How `leave()` ended: the release was written and its `bye` sent, or the host closed before that (at the deadline). */
+enum class LeaveOutcome { RELEASED, CLOSED_BEFORE_WRITTEN }
+
 /** Why an endpoint was made again. */
 enum class RebuildReason { CLOCK_BACKWARDS, WRONG_VIEW, SESSION_CHANGED }
-/** Why a cell host stopped acting: its writes kept failing (`STORE`), a rebuild failed, or another instance holds the cell. */
-enum class FailReason { STORE, REBUILD, SUPERSEDED }
+/**
+ * Why a cell host stopped acting: its writes kept failing (`STORE`), a rebuild failed, another instance holds the cell,
+ * or the engine refused `fenceCheckMisses` consecutive inputs while the session had it open (`ENGINE`: the host could no
+ * longer drive its endpoint), or its session delegation could not be renewed before it ended (`DELEGATION`: the other
+ * members would refuse it).
+ */
+enum class FailReason { STORE, REBUILD, SUPERSEDED, ENGINE, DELEGATION }
 /** The input kept behind a `Persist`. */
 enum class QueuedInput { FRAME, TICK, LINK }
 enum class PersistPhase { STARTED, STORED, FAILED }
@@ -115,7 +126,10 @@ class CellHostOptions @JvmOverloads constructor(
     val persistAttempts: Int = 20,
     /** How long one write may take before it counts as failed; a late success is not acknowledged. */
     val persistTimeoutMs: Long = 10_000,
-    /** Consecutive failed or overdue fence checks (one a beat) after which the cell fails closed. */
+    /**
+     * Consecutive failed or overdue fence checks (one a beat) after which the cell fails closed. Also the number of
+     * consecutive inputs the engine may refuse while the session has it open before the cell fails (`ENGINE`).
+     */
     val fenceCheckMisses: Int = 3,
     /** The most commands held at once; one more is refused with `COMMAND_QUEUE_FULL`. */
     val maxCommands: Int = 64,
@@ -167,8 +181,25 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val listeners = CopyOnWriteArrayList<(CellHostEvent) -> Unit>()
     private val serial = SerialQueue(dispatcher) { t -> emit(CellHostEvent.Error(codeOf(t), "job")) }
-    private val tickTimer = Deadline(clock, ::enqueue) { whenOpen { drive("tick", QueuedInput.TICK) { e, engine, c -> e.tick(engine, c) } } }
-    private val renewTimer = Deadline(clock, ::enqueue) { whenOpen { renew() } }
+    private val tickTimer: Deadline = Deadline(clock, ::enqueue) {
+        whenOpen(Input.TICK) {
+            val ran = drive("tick", QueuedInput.TICK) { e, engine, c -> e.tick(engine, c) }
+            // A tick that did not run armed nothing: try again shortly (or at the core's deadline, if later), so a
+            // holder keeps beating once its engine answers again, and one whose engine keeps refusing fails closed.
+            val e = endpoint
+            if (!ran && phase == Phase.OPEN && e != null && tickTimer.due == null) {
+                val next = try { e.nextDeadline()?.toLong() } catch (_: Exception) { null } ?: 0L
+                armTick(maxOf(clock.monoMs() + TICK_RETRY_MS, next).toULong())
+            }
+        }
+    }
+    private val renewTimer = Deadline(clock, ::enqueue) { if (phase == Phase.OPEN && endpoint != null) renew() }
+    private val renewWatch = Deadline(clock, ::enqueue) {
+        if (phase == Phase.OPEN && renewing) {
+            renewing = false
+            fail(FailReason.DELEGATION, CellHostError(CellHostError.Code.TIMEOUT, "the delegation's renewal did not complete before it ended"))
+        }
+    }
 
     enum class Phase { OPENING, OPEN, REBUILDING, FAILED, CLOSED }
     @Volatile var phase: Phase = Phase.OPENING; private set
@@ -186,6 +217,26 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
     private var heldFence: Fence? = null
     private val watchMs: Long = (Json.obj(policy)?.get("beatMs") as? Number)?.toLong()?.takeIf { it > 0 } ?: 5_000
     private val watchMisses = maxOf(1, options.fenceCheckMisses)
+    /** Consecutive inputs the engine refused while the session had it open (reset by any call that runs). */
+    private var refusals = 0
+    /** Completes when the host closes or fails. */
+    private val hostEnded = CompletableDeferred<Unit>()
+    /** Whether the input that just ran was refused by the engine. */
+    private var inputRefused = false
+    /** When the current delegation ends (wall clock). */
+    private var delegationExpires = Long.MAX_VALUE
+    /**
+     * A completed durable write whose acknowledgement the engine refused (the session was locked, say): the write did
+     * complete, so it is delivered once the engine answers, before anything else; until then a retry timer runs.
+     */
+    private var pendingAck: kotlin.Pair<ULong, SessionEndpoint>? = null
+    /** Inputs that arrived while the acknowledgement was pending, in order; they run once it has been delivered. */
+    private val deferred = ArrayDeque<kotlin.Pair<() -> Unit, Int>>()
+    /** A renewal is in flight (begun, its signature not yet back); the watchdog fails the cell if it has not completed. */
+    private var renewing = false
+    private enum class Input { INPUT, FRAME, TICK }
+    /** The frame being delivered, while its input runs: its length decides whether it can be kept. */
+    private var frameBytes = -1
     /** Every retry and deadline timer that is waiting, cancelled on close and on failure. */
     private val waits = LinkedHashSet<Wait>()
     private val admitted = LinkedHashSet<Held>()
@@ -206,6 +257,17 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
 
     companion object {
         private const val RENEW_BEFORE = 3_600_000L
+        /** How long after a tick that could not run the next one is tried. */
+        const val TICK_RETRY_MS = 1_000L
+        /** How long after a delegation renewal that failed the next one is tried. */
+        const val RENEW_RETRY_MS = 60_000L
+        /** How long before the delegation ends a renewal still in flight fails the cell. */
+        const val RENEW_WATCH_BEFORE_MS = 1_000L
+        /** How long the member key may take to sign a delegation when the endpoint is made (opened or rebuilt). */
+        const val SIGN_TIMEOUT_MS = 30_000L
+        /** What waits behind a pending acknowledgement, at most: the endpoint's own bound on what it keeps behind a write. */
+        const val DEFERRED_FRAMES = 64
+        const val DEFERRED_BYTES = 1 shl 20
         private fun codeOf(e: Throwable): String = (e as? AccountException)?.code ?: e.javaClass.simpleName
         fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
         fun base64url(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
@@ -228,7 +290,7 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
             val join: Deferred<Unit>
             try {
                 join = withContext(host.dispatcher) {
-                    val stored = host.store.load()
+                    val stored = host.within(host.persistTimeoutMs, { CellHostError(CellHostError.Code.TIMEOUT, "the store did not load the claim in time") }) { host.store.load() }
                     host.storedClaim = stored?.claim
                     host.heldFence = stored?.fence
                     host.generation = stored?.fence?.generation ?: 0
@@ -275,7 +337,39 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
         serial.event { for (l in listeners) try { l(event) } catch (_: Exception) {} }
     }
     private val over: Boolean get() = phase == Phase.CLOSED || phase == Phase.FAILED
-    private inline fun whenOpen(body: () -> Unit) { if (phase == Phase.OPEN && endpoint != null) body() }
+    /**
+     * Runs an input's endpoint call while the host is open. While a kept acknowledgement is pending it goes to the
+     * endpoint first, and every later input waits behind it, in order: one attempt per input (a tick is only the
+     * acknowledgement's retry), so each attempt is one refusal.
+     */
+    private fun whenOpen(kind: Input = Input.INPUT, body: () -> Unit) {
+        if (phase != Phase.OPEN || endpoint == null) return
+        if (pendingAck != null) {
+            deliverAck()
+            if (phase != Phase.OPEN || endpoint == null) return
+            if (kind == Input.TICK) { if (pendingAck == null) replayDeferred(); return }
+            if (pendingAck != null) { keep(body, if (kind == Input.FRAME) frameBytes else -1); return }
+            replayDeferred()
+        }
+        body()
+    }
+    /**
+     * Keeps an input behind the pending acknowledgement (`frame`: the frame's length in bytes, or -1). Commands are
+     * bounded by admission; frames are bounded as the endpoint bounds what it keeps behind a write (64 frames, 1 MiB):
+     * past that a frame is dropped (`queueFull`).
+     */
+    private fun keep(run: () -> Unit, frame: Int) {
+        if (frame >= 0) {
+            val kept = deferred.filter { it.second >= 0 }
+            if (kept.size >= DEFERRED_FRAMES || kept.sumOf { it.second } + frame > DEFERRED_BYTES) { stats.drops++; emit(CellHostEvent.Drop("queueFull", null)); return }
+        }
+        deferred.addLast(run to frame)
+    }
+    /** Runs the inputs kept behind the acknowledgement, in order, once it has been delivered (or dropped). */
+    private fun replayDeferred() {
+        while (pendingAck == null && deferred.isNotEmpty() && phase == Phase.OPEN && endpoint != null) deferred.removeFirst().first()
+        if (pendingAck == null) drainCommands()
+    }
 
     // Inputs (any thread)
 
@@ -303,7 +397,8 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
     override fun deliver(frame: String) = enqueue {
         if (phase == Phase.REBUILDING) { emit(CellHostEvent.Missed); return@enqueue }
         val bytes = Frames.frameBytes(frame)
-        whenOpen { drive("receive", QueuedInput.FRAME) { e, engine, c -> e.receive(bytes, engine, c) } }
+        frameBytes = bytes.size
+        whenOpen(Input.FRAME) { drive("receive", QueuedInput.FRAME) { e, engine, c -> e.receive(bytes, engine, c) } }
     }
     override fun linkUp() = enqueue { carrierUp = true; whenOpen { drive("linkUp", QueuedInput.LINK) { e, engine, c -> e.linkUp(engine, c) } } }
     override fun linkDown() = enqueue { carrierUp = false; whenOpen { drive("linkDown", QueuedInput.LINK) { e, engine, c -> e.linkDown(engine, c) } } }
@@ -311,17 +406,50 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
     fun accountChanged() = enqueue {
         whenOpen {
             val (seq, digest) = try { val engine = account.engine(); engine.headSeq() to engine.headDigest() }
-                catch (e: Exception) { emit(CellHostEvent.Error(codeOf(e), "accountChanged")); return@enqueue }
+                catch (e: Exception) { emit(CellHostEvent.Error(codeOf(e), "accountChanged")); return@whenOpen }
             val i = installed
-            if (i != null && i.first == seq && i.second == digest) return@enqueue
+            if (i != null && i.first == seq && i.second == digest) return@whenOpen
             install()
             drainCommands()
         }
     }
 
-    /** Ends this member's part: `leave` (a holder releases the role), then detaches and drops the endpoint. */
-    suspend fun leave() {
-        try { command("leave", """{"command":"leave"}""").await() } finally { close() }
+    /**
+     * Ends this member's part: `leave` (a holder releases the role), then, once the release is durable and its `bye`
+     * sent, detaches and drops the endpoint. Bounded by one `persistTimeoutMs` deadline from this call: past it the host
+     * closes whatever happened. [LeaveOutcome.RELEASED] when the release was written and its `bye` sent,
+     * [LeaveOutcome.CLOSED_BEFORE_WRITTEN] otherwise (the other members then wait out the lapse).
+     */
+    suspend fun leave(): LeaveOutcome {
+        // One deadline from this call: a `leave` held behind a write or a kept acknowledgement (a locked session) cannot
+        // keep the host open past it.
+        val limit = CompletableDeferred<Unit>()
+        val stop = clock.setTimer(persistTimeoutMs) { limit.complete(Unit) }
+        var released = false
+        try {
+            val leaving = command("leave", """{"command":"leave"}""")
+            val ran = select { leaving.onAwait { true }; limit.onAwait { false } }
+            if (ran) {
+                // The release is persisted before its `bye` is sent (sessions §S5): close once that write has completed
+                // and the `bye` has gone, or at the same deadline.
+                for (n in 0 until 16) {
+                    val w = writing ?: break
+                    if (over || limit.isCompleted) break
+                    select { w.onAwait {}; limit.onAwait {} }
+                    // The write's acknowledgement (and the `bye` it releases) runs as a job: let it run first.
+                    val settled = CompletableDeferred<Unit>()
+                    enqueue { settled.complete(Unit) }
+                    select { settled.onAwait {}; limit.onAwait {} }
+                }
+                released = writing == null && !over && !limit.isCompleted
+            }
+        } finally {
+            stop()
+            close()
+        }
+        // Returns once the host has ended (the close runs as a job).
+        hostEnded.await()
+        return if (released) LeaveOutcome.RELEASED else LeaveOutcome.CLOSED_BEFORE_WRITTEN
     }
     /** Stops at once, as a process that ends would: no `leave`; the stored claim is what a restart starts from. */
     fun close() {
@@ -333,7 +461,8 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
     private fun end(to: Phase, why: CellHostError) {
         if (phase == Phase.CLOSED || phase == Phase.FAILED) return
         phase = to
-        tickTimer.clear(); renewTimer.clear()
+        hostEnded.complete(Unit)
+        tickTimer.clear(); renewTimer.clear(); renewWatch.clear(); deferred.clear()
         for (w in waits.toList()) w.stop()
         stopPassListener?.invoke(); stopPassListener = null
         if (attached) { attached = false; try { carrier.detach(this) } catch (_: Exception) {} }
@@ -365,12 +494,14 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
     private fun drive(during: String, input: QueuedInput?, again: Boolean = true, call: (SessionEndpoint, AccountEngine, SessionClock) -> SessionStep): Boolean {
         val e = endpoint
         if (e == null || phase != Phase.OPEN) return false
-        val engine = try { account.engine() } catch (x: Exception) { emit(CellHostEvent.Error(codeOf(x), during)); return false }
+        inputRefused = false
+        val engine = try { account.engine() } catch (x: Exception) { emit(CellHostEvent.Error(codeOf(x), during)); refused(x, during); return false }
         val step = try {
             stats.calls++
-            call(e, engine, clockNow())
+            call(e, engine, clockNow()).also { refusals = 0 }
         } catch (x: Exception) {
             val c = codeOf(x)
+            if (c == "locked" && (input != null || during == "persisted")) { emit(CellHostEvent.Error(c, during)); refused(x, during); return false }
             if (c == "session:staleAccount" && again) {
                 stats.stale++
                 emit(CellHostEvent.Stale)
@@ -386,6 +517,39 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
         if (input != null && step.queued) { stats.queued++; emit(CellHostEvent.Queued(input)) }
         handle(step)
         return true
+    }
+
+    /**
+     * An input the engine refused (it could not be read, or it answered `locked`). While the session has no open engine
+     * (the application locked it, or it is opening or reopening one) the host is suspended, as a stopped process is: the
+     * input is lost and not counted. While the session has its engine open, a host whose inputs are refused cannot drive
+     * its endpoint, which still believes what it last saw (that it holds the cell, say) and hears nobody: after
+     * `fenceCheckMisses` consecutive refusals the cell fails closed (`ENGINE`), so the application is told once.
+     */
+    private fun refused(error: Exception, during: String) {
+        inputRefused = true
+        // Decided with the refusal: the account's `engine()` answers `EngineSuspended` when the session has no open engine
+        // (read once, in the same step), and a call that answered `locked` is judged by asking at once. A refusal while
+        // suspended resets the count, so refusals before a lock never add to one after it.
+        val open = error !is EngineSuspended && account.engineOpen()
+        if (!open) { refusals = 0; return }
+        if (phase != Phase.OPEN) return
+        if (++refusals >= watchMisses) fail(FailReason.ENGINE, error)
+    }
+    /**
+     * Delivers the pending acknowledgement. If the engine refused it, it stays pending and a retry tick is armed (the
+     * endpoint, awaiting it, arms no deadline of its own), so it is tried every [TICK_RETRY_MS] until it runs; while the
+     * session has its engine open those refusals count, so a host that cannot deliver it fails closed within
+     * `fenceCheckMisses` tries. Any other refusal of the acknowledgement drops it, as before.
+     */
+    private fun deliverAck() {
+        val (ack, target) = pendingAck ?: return
+        if (endpoint !== target || phase != Phase.OPEN) { pendingAck = null; return }
+        val ran = try { drive("persisted", null) { e, engine, c -> e.persisted(ack, engine, c) } } catch (x: Exception) {
+            emit(CellHostEvent.Error(codeOf(x), "persisted")); inputRefused = false; false
+        }
+        if (ran || !inputRefused || phase != Phase.OPEN || endpoint !== target) { pendingAck = null; return }
+        if (tickTimer.due == null) armTick((clock.monoMs() + TICK_RETRY_MS).toULong())
     }
 
     /** Carries out a step's effects in order, reports its drops and discards, and arms the timer from it. */
@@ -509,7 +673,8 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
                     if (this@SessionCellHost.endpoint !== endpoint || phase != Phase.OPEN) return@enqueue
                     stats.persisted++
                     emit(CellHostEvent.Persist(PersistPhase.STORED, ack))
-                    try { drive("persisted", null) { e, engine, c -> e.persisted(ack, engine, c) } } catch (x: Exception) { emit(CellHostEvent.Error(codeOf(x), "persisted")) }
+                    pendingAck = ack to (endpoint ?: return@enqueue)
+                    deliverAck()
                     drainCommands()
                 }
             } finally {
@@ -555,7 +720,8 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
         data class Unknown(val error: Throwable) : Adoption()
     }
     private suspend fun adopt(): Adoption {
-        val now = try { store.load() } catch (e: CancellationException) { throw e } catch (e: Exception) { return Adoption.Unknown(e) }
+        val now = try { within(persistTimeoutMs, { CellHostError(CellHostError.Code.TIMEOUT, "the store did not load the claim in time") }) { store.load() } }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { return Adoption.Unknown(e) }
         val f = now?.fence
         if (f != null && f.generation == generation && f.seq <= seq) { heldFence = f; return Adoption.OURS }
         return if (f == heldFence) Adoption.OURS else Adoption.THEIRS
@@ -608,6 +774,15 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
         return f.generation == generation && f.seq <= seq
     }
 
+    /** `block`'s answer, or `timeout()` thrown once `ms` has passed without one (a late answer is not used). */
+    private suspend fun <T> within(ms: Long, timeout: () -> Exception, block: suspend () -> T): T {
+        val deadline = Wait(ms)
+        val work = scope.async { try { Result.success(block()) } catch (e: CancellationException) { throw e } catch (e: Throwable) { Result.failure(e) } }
+        val r = select { work.onAwait { it }; deadline.done.onAwait { null } }
+        deadline.cancel()
+        if (r == null) { work.cancel(); throw timeout() }
+        return r.getOrThrow()
+    }
     /** A timer that close and failure cancel: `done` is true when it fired, false when it was cancelled. */
     private inner class Wait(ms: Long) {
         val done = CompletableDeferred<Boolean>()
@@ -627,12 +802,17 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
     /** A command at its place in the input queue: run now, or held behind an earlier held command. */
     private fun admit(c: Held) {
         if (over) { c.reject(CellHostError(if (phase == Phase.FAILED) CellHostError.Code.FAILED else CellHostError.Code.CLOSED, "the cell host is ${phase.name.lowercase()}")); return }
+        if (pendingAck != null && phase == Phase.OPEN) {
+            deliverAck()
+            if (pendingAck != null && phase == Phase.OPEN) { keep({ admit(c) }, -1); return }
+            replayDeferred()
+        }
         held.add(c)
         if (held.size == 1) drainCommands()
     }
     /** Runs held commands in order; one refused with `session:persistPending` waits for the write to complete. */
     private fun drainCommands() {
-        while (held.isNotEmpty() && phase == Phase.OPEN && endpoint != null) {
+        while (held.isNotEmpty() && phase == Phase.OPEN && endpoint != null && pendingAck == null) {
             val c = held[0]
             val ran = try {
                 drive("command", null) { e, engine, clock -> e.command(c.json, engine, clock) }
@@ -702,12 +882,13 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
         endpoint = made
         val notBefore = clock.wallMs() - 60_000
         val body = made.beginDelegation(notBefore, notBefore + delegationMs)
-        val signature = account.signRaw(body)
+        val signature = within(SIGN_TIMEOUT_MS, { DelegationTimeout() }) { account.signRaw(body) }
         if (endpoint !== made) throw CellHostError(CellHostError.Code.CLOSED, "the cell host ended while its delegation was signed")
         made.finishDelegation(body, signature, clockNow())
         armRenewal(notBefore + delegationMs)
     }
     private fun armRenewal(expires: Long) {
+        delegationExpires = expires
         renewTimer.at(clock.monoMs() + maxOf(60_000L, expires - clock.wallMs() - RENEW_BEFORE))
     }
     /** Signs a new delegation for the same session key before the old one ends. */
@@ -715,14 +896,32 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
         val e = endpoint ?: return
         val notBefore = clock.wallMs() - 60_000
         val expires = notBefore + delegationMs
-        val body = try { e.beginDelegation(notBefore, expires) } catch (x: Exception) { emit(CellHostEvent.Error(codeOf(x), "delegation")); return }
+        val body = try { e.beginDelegation(notBefore, expires) } catch (x: Exception) { renewalFailed(x); return }
+        renewing = true
+        // Fails the cell if this renewal (or a retry of it) has not completed a second before the delegation ends; a
+        // signature that arrives after that is ignored.
+        if (renewWatch.due == null) renewWatch.at(clock.monoMs() + maxOf(0L, delegationExpires - RENEW_WATCH_BEFORE_MS - clock.wallMs()))
         scope.launch {
-            val signature = try { account.signRaw(body) } catch (x: CancellationException) { throw x } catch (x: Exception) { emit(CellHostEvent.Error(codeOf(x), "delegation")); return@launch }
+            val signature = try { account.signRaw(body) } catch (x: CancellationException) { throw x } catch (x: Exception) {
+                enqueue { if (endpoint === e && phase == Phase.OPEN && renewing) { renewing = false; renewalFailed(x) } }
+                return@launch
+            }
             enqueue {
-                if (endpoint !== e || phase != Phase.OPEN) return@enqueue
-                try { e.finishDelegation(body, signature, clockNow()); armRenewal(expires) } catch (x: Exception) { emit(CellHostEvent.Error(codeOf(x), "delegation")) }
+                if (endpoint !== e || phase != Phase.OPEN || !renewing) return@enqueue
+                renewing = false
+                try { e.finishDelegation(body, signature, clockNow()); renewWatch.clear(); armRenewal(expires) } catch (x: Exception) { renewalFailed(x) }
             }
         }
+    }
+    /**
+     * A renewal that failed (begun, signed or finished) is tried again every [RENEW_RETRY_MS] while that still lands
+     * before the current delegation ends; once it would not, the cell fails (`DELEGATION`), before the other members
+     * would refuse this host's frames while it still acted on its claim.
+     */
+    private fun renewalFailed(error: Exception) {
+        emit(CellHostEvent.Error(codeOf(error), "delegation"))
+        if (clock.wallMs() + RENEW_RETRY_MS >= delegationExpires) { fail(FailReason.DELEGATION, error); return }
+        renewTimer.at(clock.monoMs() + RENEW_RETRY_MS)
     }
 
     /**
@@ -735,7 +934,7 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
         phase = Phase.REBUILDING
         stats.rebuilt++
         emit(CellHostEvent.Rebuilt(reason))
-        tickTimer.clear(); renewTimer.clear()
+        tickTimer.clear(); renewTimer.clear(); renewWatch.clear(); renewing = false
         val old = endpoint; endpoint = null
         try { old?.close() } catch (_: Exception) {}
         val inFlight = writing
@@ -748,7 +947,8 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
                 build()
             } catch (e: CancellationException) { throw e } catch (e: Throwable) {
                 val superseded = e is CellHostError && e.code == CellHostError.Code.SUPERSEDED
-                enqueue { if (phase == Phase.REBUILDING) fail(if (superseded) FailReason.SUPERSEDED else FailReason.REBUILD, e) }
+                val reason = if (superseded) FailReason.SUPERSEDED else if (e is DelegationTimeout) FailReason.DELEGATION else FailReason.REBUILD
+                enqueue { if (phase == Phase.REBUILDING) fail(reason, e) }
                 return@launch
             }
             enqueue {
@@ -756,6 +956,9 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
                 phase = Phase.OPEN
                 held.add(0, Held("join", Json.write(mapOf("command" to "join", "state" to stateValue())), null))
                 armTick(endpoint?.nextDeadline())
+                // An acknowledgement kept for the endpoint that was discarded is void: what waited behind it runs now.
+                if (pendingAck != null) deliverAck()
+                replayDeferred()
                 if (carrierUp) drive("linkUp", QueuedInput.LINK) { e, engine, c -> e.linkUp(engine, c) }
                 drainCommands()
             }

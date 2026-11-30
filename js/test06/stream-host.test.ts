@@ -88,6 +88,30 @@ describe('the stream host', () => {
     r.host.stop();
   });
 
+  test('a replaced socket\'s late frame and close are ignored: every callback is tied to its own socket', async () => {
+    const r = rig();
+    r.host.start();
+    await r.live();
+    const old = r.sockets.last;
+    // The core closes the idle connection (1001) and, after its backoff, connects again.
+    await r.clock.advance(60_001);
+    expect(old.closedWith).toBe(1001);
+    await r.clock.advance(Number(r.host.status.until) - r.clock.mono);
+    expect(r.sockets.all.length).toBe(2);
+    await r.live();
+    const fresh = r.sockets.last;
+    expect(r.host.live).toBe(true);
+    const mark = r.events.length;
+    // The old socket speaks up late: a frame out of sequence for the new connection, then its close.
+    old.handlers.message('{"type":"head","home":"h","seq":9,"digest":"d","n":99}');
+    old.handlers.closed(1011);
+    await settle();
+    expect(r.host.live).toBe(true);
+    expect(fresh.closedWith).toBeUndefined();
+    expect(r.events.slice(mark).some(e => e.type === 'event' && e.event.kind === glue.StreamEventKind.Violation)).toBe(false);
+    r.host.stop();
+  });
+
   test('a gap in frame numbers closes with 1002 (a protocol violation)', async () => {
     const r = rig();
     r.host.start();

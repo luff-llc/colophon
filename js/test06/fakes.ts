@@ -1,7 +1,8 @@
 // Fakes for the host unit tests: a manual clock with timers, scripted sockets, a ticket transport, and claim stores
 // whose writes the test completes, delays or fails.
-import { compareAndSet, type ClaimStore, type Fence, type HostClock, type HostSocket, type SocketFactory, type SocketHandlers, type StoredClaim } from '../src/hosts/index.js';
-import type { HomeAnswer, HomeRequest, HomeTransport } from '../src/session/index.js';
+import { compareAndSet, type ClaimStore, type Fence, type HostAccount, type HostClock, type HostSocket, type SocketFactory, type SocketHandlers, type StoredClaim } from '../src/hosts/index.js';
+import type { glue, HomeAnswer, HomeRequest, HomeTransport } from '../src/session/index.js';
+import { makeFault } from '../src/session/wasm.js';
 
 /** A clock the test moves. Timers fire, in due order, only inside `advance`. */
 export class ManualClock implements HostClock {
@@ -96,12 +97,17 @@ export class TestStore implements ClaimStore {
   inflight = 0;
   maxInflight = 0;
   refused = 0;
+  /** While set, loads never settle. */
+  loadHang = false;
   private waiting: (() => void)[] = [];
   readonly hung: (() => void)[] = [];
   constructor(initial?: StoredClaim, private readonly timer: (run: () => void, ms: number) => void = (run, ms) => { setTimeout(run, ms); }) {
     this.value = initial?.claim ?? undefined; this.heldFence = initial?.fence;
   }
-  async load(): Promise<StoredClaim | undefined> { return this.heldFence ? { claim: this.value ?? null, fence: { ...this.heldFence } } : undefined; }
+  async load(): Promise<StoredClaim | undefined> {
+    if (this.loadHang) return new Promise<StoredClaim | undefined>(() => {});
+    return this.heldFence ? { claim: this.value ?? null, fence: { ...this.heldFence } } : undefined;
+  }
   async fence(): Promise<Fence | undefined> {
     this.fenceReads++;
     if (this.fenceFailures > 0) { this.fenceFailures--; throw new Error('the disk is busy'); }
@@ -129,4 +135,29 @@ export class TestStore implements ClaimStore {
   /** Completes every held write. */
   release(): void { this.hold = false; for (const w of this.waiting.splice(0)) w(); }
   get heldWrites(): number { return this.waiting.length; }
+}
+
+/**
+ * A host account whose engine can be made to refuse every call (`locked`), either while the session has it open (a dead
+ * handle: the host cannot drive its endpoint) or as a session the application locked (`sessionLocked`).
+ */
+export class RefusingEngine implements HostAccount {
+  refusing = false; sessionLocked = false; signFailing = false;
+  /** While set, the member key never answers (a signature that does not settle). */
+  signHangs = false;
+  constructor(private readonly inner: HostAccount) {}
+  get account(): string { return this.inner.account; }
+  get member(): string { return this.inner.member; }
+  engine(): glue.AccountEngine {
+    if (this.refusing) throw makeFault('Locked', 'locked', 'this engine was locked or discarded; open a new one');
+    return this.inner.engine();
+  }
+  engineOpen(): boolean { return !this.sessionLocked && (this.inner.engineOpen?.() ?? true); }
+  streamCall(home: string, signal?: AbortSignal): Promise<Uint8Array> { return this.inner.streamCall(home, signal); }
+  exchange(signal?: AbortSignal): Promise<void> { return this.inner.exchange(signal); }
+  signRaw(body: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
+    if (this.signFailing) return Promise.reject(new Error('the key is unavailable'));
+    if (this.signHangs) return new Promise<Uint8Array>(() => {});
+    return this.inner.signRaw(body, signal);
+  }
 }

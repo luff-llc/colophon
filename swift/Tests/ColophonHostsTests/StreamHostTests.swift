@@ -89,6 +89,33 @@ import ColophonSession
         r.host.stop()
     }
 
+    /// The host rule that keeps an old socket out of a new connection: every callback is tied to the socket it was
+    /// given to (a generation captured when the socket is made), and a socket the host replaced or closed is never
+    /// heard again. A late frame or close from it does not reach the core, so it cannot enter or end the new one.
+    @Test func aReplacedSocketsLateFrameAndCloseAreIgnored() async throws {
+        let r = try await Rig()
+        r.host.start()
+        try await r.live()
+        let old = try r.socket
+        // The core closes the idle connection (1001) and, after its backoff, connects again.
+        await r.clock.advance(60_001)
+        #expect(old.closedWith == 1001)
+        await r.clock.advance(await r.until() - r.clock.mono)
+        #expect(r.sockets.all.count == 2)
+        try await r.live()
+        let new = try r.socket
+        #expect(await r.host.live)
+        let mark = r.events.count
+        // The old socket speaks up late: a frame out of sequence for the new connection, then its close.
+        old.handlers.message(#"{"type":"head","home":"h","seq":9,"digest":"d","n":99}"#)
+        old.handlers.closed(1011)
+        await settle()
+        #expect(await r.host.live, "the new connection is untouched")
+        #expect(new.closedWith == nil)
+        #expect(!r.events.since(mark).contains { if case .event(let e) = $0 { e.kind == .violation } else { false } })
+        r.host.stop()
+    }
+
     @Test func aGapInFrameNumbersClosesWith1002() async throws {
         let r = try await Rig()
         r.host.start()

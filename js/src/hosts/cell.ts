@@ -113,7 +113,7 @@ export class CellSession {
   /** Measures the round trip and clock offset to `to` (an `offsetChanged` event follows). */
   ping(to: string): Promise<void> { return this.host.command('ping', { command: 'ping', to }); }
   /** Leaves the session (a holder releases the role) and ends the endpoint. */
-  leave(): Promise<void> { return this.host.leave(); }
+  async leave(): Promise<void> { await this.host.leave(); }
   /** Stops at once without leaving, as a process that ends would. */
   close(): void { this.host.close(); }
 

@@ -42,7 +42,16 @@ own, and it never reads, rewrites or logs a ticket, an unredacted URL or a frame
   monotonic clock, so a wake that falls due while a call is signed is still run.
 
 A socket is owned (kept, or closed at once if the host was stopped meanwhile) before any listener
-hears of it, and every callback checks that its socket is still the current one.
+hears of it, and every callback checks that its socket is still the current one. **This is a host
+rule the core relies on:** the core's socket inputs carry no connection identity, so a host ties
+every callback to the socket it was given to (the three hosts capture a generation when the socket
+is made, and bump it whenever the socket is replaced or closed) and never passes on an event from a
+socket it replaced. A late frame or close from an old socket would otherwise enter, or end, the new
+connection. `Close` is reported to the core by the host itself, at once; if a host never reports a
+close it was asked for, the core takes it as reported after `OPEN_TIMEOUT_MS`.
+
+A carrier's `detach(cell)` removes exactly the cell instance given (matched by identity, not by
+namespace and cell name), so detaching an ended host never detaches its replacement.
 
 Events: `Connected` subscribes every attached cell; an `Ack` of `subscribed` is the cell's link up,
 and leaving `Live` (a close, a refusal, a violation) is every cell's link down; `Cursor` goes to
@@ -115,6 +124,22 @@ jobs, so nothing a listener, store, socket or timer does can re-enter the endpoi
   `failed`), and it reports `failed` with reason `store`. To the other members it is a member that
   went quiet: its role lapses to them. An application opens a new host once storage works again,
   from the last stored claim, so the restart rules apply.
+- **An engine that refuses every input fails the cell.** An input whose engine cannot be read, or
+  whose call answers `locked`, did not run. The host asks the account whether the session has its
+  member engine open (`HostAccount.engineOpen`: not locked by the application, and not being opened
+  or reopened). If it has, the host cannot drive its endpoint, which still believes what it last saw
+  (that it holds the cell, say) while it hears nobody: after `fenceCheckMisses` (3) consecutive
+  refused inputs the cell fails closed with reason `engine`, so the application is told once (the
+  now-playing kit's `pause(.failed("engine"))`). Any input that runs resets the count. If the session
+  has no open engine (the application locked it), the host is suspended instead, as a suspended app
+  is (§6b): the input is lost and not counted, the count starts again, and nothing fails. The
+  session decides this in the same step as the read (`engine()` answers that it has no open engine);
+  a call that answers `locked` is judged by asking at once. A command's own `locked` answer
+  goes to its caller and is not counted.
+- **A tick that could not run is tried again** after 1 s (`tickRetryMs`, or at the core's deadline
+  if that is later), since it armed nothing: a suspended host runs its endpoint again within a second
+  of its engine answering, with no other input, and one whose engine keeps refusing reaches the
+  failure bound within one beat and two retries.
 - A command refused with `session:persistPending` stays first in line and runs when the write
   completes; later commands wait behind it, in order. At most `maxCommands` (64) are held; one more
   is refused at once with `commandQueueFull`, and the order of those accepted never changes. Frames,
@@ -131,7 +156,39 @@ jobs, so nothing a listener, store, socket or timer does can re-enter the endpoi
   reopened its engine): the endpoint is discarded and made again from the stored claim, with new
   randomness and a new delegation, and joins with the application's state, so the restart rules of
   §S6 apply. Frames that arrive meanwhile are reported as `missed`.
-- `tick` at `next_deadline`; the delegation is renewed an hour before it ends.
+- `tick` at `next_deadline`; the delegation is renewed an hour before it ends. A renewal that
+  fails (begun, signed or finished) is tried again every minute while that still lands before the
+  current delegation ends; once it would not, the cell fails with reason `delegation`, before the
+  other members would refuse its frames. A renewal whose signature has not come back a second
+  before the delegation ends fails the cell the same way, and a late signature is ignored.
+- **An acknowledgement the engine refused is kept.** When a write completes while the engine refuses
+  `persisted` (the session was locked meanwhile), the write did complete, so the acknowledgement is
+  kept and delivered before any later input, and tried every `tickRetryMs` (the endpoint, awaiting
+  it, arms no deadline). Until it is delivered, every later input waits behind it in order (frames
+  are kept within the endpoint's own bound, 64 frames and 1 MiB, past which they are dropped,
+  `queueFull`), and a tick only retries it, so each attempt is one refused input.
+- **Every wait is bounded.** A host is always driving its endpoint, has a timer armed, or has
+  failed the cell. The claim store's `load` (at open and after a failed or stale save) answers
+  within `persistTimeoutMs` or counts as failed (an open throws `timeout`; a write charges an
+  attempt); the member key signs a new endpoint's delegation within 30 s (`signTimeoutMs`) or the
+  open throws and a rebuild fails the cell (`delegation`); in Swift the engine is read, and the
+  session asked whether its engine is open, within `persistTimeoutMs`, or the input counts as
+  refused. The stream's ticket request, socket opening and an asked-for close the host never
+  reports are bounded by the core (`OPEN_TIMEOUT_MS`, 30 s: the stream backs off). `leave()`
+  closes once the release is written and its `bye` sent, or at `persistTimeoutMs`.
+- **`persistTimeoutMs`** (default 10 s) bounds a claim-store save and load (the fence check's
+  read is bounded by the beat). 10 s is far above a local SQLite or IndexedDB write (milliseconds) and short
+  enough that a host whose storage has stopped answering stops acting within about a minute
+  (`persistAttempts` × the timeout for a write). On slow storage (a network file system, a
+  device under heavy I/O) raise it, for example to 30 s: a store that has stopped answering then
+  takes proportionally longer to fail the cell (`persistAttempts` × the timeout), and its fence
+  check still fails it after `fenceCheckMisses` beats whose read did not answer.
+- **The delegation signer.** Delegations are signed by the device member key (`signRaw`, with no
+  user prompt for the session's own keys). A custom raw signer that asks the user (a hardware key,
+  a biometric prompt) must answer within the 30 s bound, or the open fails and a rebuild fails the
+  cell (`delegation`). While the session has its engine open those tries count as refused inputs,
+  so an acknowledgement that cannot be delivered fails the cell (`engine`) within `fenceCheckMisses`
+  tries, about two seconds after the engine opens again.
 - Frames reach `receive` as the carrier's text, unchanged: `sessionFrameText` takes the `frame`
   value's span out of the message, never a re-serialised value. It checks the whole message as one
   strict JSON object (strings and their escapes, numbers, literals, nesting up to 66 levels, nothing
@@ -414,6 +471,18 @@ limited time to finish work, not a way to keep a socket open.
   running, so the socket, the ticks and the beat continue, and the playing device receives an `ask` and
   can `pass` from the background. When playback stops the app may be suspended as above; an application
   that passes or releases the role should do so before it stops its audio session.
+- **Locked by the application** (`ColophonSession.lock()`): the hosts cannot reach the engine, and a
+  cell host is suspended exactly as above. This is the one state a cell host is in, intentionally,
+  without a bound of its own: it lasts as long as the application keeps the session locked, and it
+  ends when the user unlocks (the host resumes within a tick) or when the application closes or
+  leaves the cell (`leave()` is bounded by its own deadline from the call, even while locked).
+  Meanwhile its inputs are lost, not counted, and its tick is retried every second. The other members see the device go quiet and may take after `askTimeoutMs` or
+  `holderTimeoutMs`. An app that keeps playing while locked is therefore one of two devices playing
+  until it unlocks (the accepted fail-safe); one that does not want that passes or leaves before it
+  locks. Nothing else is required at lock. After `unlock()`, call `HomeStreamHost.retryNow()` and the
+  now-playing session's `resumed()`, as on entering the foreground: the next tick (within a second)
+  or frame runs the endpoint, which hears the member that took and yields. A host that cannot use the
+  engine while the session reports it open fails closed (§3, reason `engine`).
 - **What an app does.** Call `HomeStreamHost.retryNow()` on entering the foreground (and on a network
   change), so the stream reconnects at once instead of waiting out a backoff; keep the existing poll timer
   while `polling` is true. Nothing else is required: the core's steps, not the host, decide when to

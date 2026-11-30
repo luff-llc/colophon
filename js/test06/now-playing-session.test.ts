@@ -2,14 +2,15 @@
 // account, an in-memory carrier and a manual clock with the fast policy, so lapses and gates are short. A holder that
 // is reachable but whose app does not answer asks is played by a bare CellSession (the machine always answers).
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { accountOf, CellSession, MemoryClaimStore, SessionCellHost, type CellCarrier, type CellHostEvent, type CellHostOptions, type ClaimStore, type StreamCell } from '../src/hosts/index.js';
+import { accountOf, CellSession, MemoryClaimStore, SessionCellHost, type CellCarrier, type CellHostEvent, type CellHostOptions, type ClaimStore, type HostAccount, type StreamCell } from '../src/hosts/index.js';
+import { TICK_RETRY_MS } from '../src/hosts/cell-host.js';
 import { glue, init } from '../src/session/index.js';
 import {
   decodeNowPlayingAnchor, NowPlayingSession, sameAnchor, type NowPlayingAnchor, type NowPlayingEvent, type NowPlayingOptions, type NowPlayingPauseReason,
   type NowPlayingPlayback, type NowPlayingRequestOutcome,
 } from '../src/listening/index.js';
 import { approveByScan, Device } from '../test05/support.ts';
-import { ManualClock, settle, TestStore } from './fakes.ts';
+import { ManualClock, RefusingEngine, settle, TestStore } from './fakes.ts';
 import { anchorBytes } from './now-playing-bytes.ts';
 
 const NS = 'listening.podcasts';
@@ -71,9 +72,10 @@ const chatty = (): string => policy({ beatMs: 100 });
 interface World { clock: ManualClock; carrier: LoopCarrier }
 const world = (): World => ({ clock: new ManualClock(), carrier: new LoopCarrier() });
 
-async function player(w: World, device: Device, name: string, label: string, extra: { options?: Partial<NowPlayingOptions>; store?: ClaimStore; live?: boolean } = {}): Promise<Player> {
+async function player(w: World, device: Device, name: string, label: string, extra: { options?: Partial<NowPlayingOptions>; store?: ClaimStore; live?: boolean; account?: (inner: HostAccount) => HostAccount } = {}): Promise<Player> {
   const store = extra.store ?? new MemoryClaimStore();
-  const account = accountOf(device.session);
+  const inner = accountOf(device.session);
+  const account = extra.account?.(inner) ?? inner;
   const log: CellHostEvent[] = [];
   const session = await NowPlayingSession.openWith({
     member: account.member, clock: w.clock, streamLive: extra.live ?? true,
@@ -124,6 +126,7 @@ async function silentHolder(w: World, extra: { b?: Partial<NowPlayingOptions>; s
   };
 }
 const close = async (...players: Player[]): Promise<void> => { for (const p of players) p.session.close(); await settle(); };
+
 
 describe('NowPlayingSession over real endpoints', () => {
   test('an ask is passed automatically with the final anchor at the exact position, and the holder pauses once', async () => {
@@ -604,5 +607,78 @@ describe('NowPlayingSession over real endpoints', () => {
     if (o.kind !== 'playLocally') throw new Error(o.kind);
     expect([o.reason.kind, o.start?.source, o.start?.positionMs]).toEqual(['couldNotJoin', { kind: 'local' }, 5]);
     s.close();
+  });
+
+  test('a holder whose engine refuses every input fails closed within a bound and pauses once', async () => {
+    const w = world();
+    let engine: RefusingEngine | undefined;
+    const a = await player(w, first, 'A', 'Kitchen iPad', { account: inner => (engine = new RefusingEngine(inner)) });
+    const b = await player(w, second, 'B', 'Car');
+    await play(a, 10_000);
+    await eventually('B follows A', () => b.session.state.holder?.id === a.id);
+    engine!.refusing = true;
+    // The beat is 400 ms: the first refused tick comes within one beat, then one retry a second until the third.
+    const bound = 400 + 2 * TICK_RETRY_MS + 200;
+    for (let t = 0; t < bound && a.pauses.length === 0; t += 100) { await w.clock.advance(100); await settle(1); }
+    expect(a.pauses).toEqual([{ kind: 'failed', reason: 'engine' }]);
+    expect(a.log.some(e => e.type === 'failed' && e.reason === 'engine')).toBe(true);
+    expect(a.holds).toBe(false);
+    // A never claims the cell again; B takes it once A has lapsed to it.
+    await w.clock.advance(2_000); await settle();
+    const o = await b.session.requestPlayback();
+    expect(o.kind).toBe('play');
+    await w.clock.advance(2_000); await settle();
+    expect([b.holds, a.holds, a.pauses.length]).toEqual([true, false, 1]);
+    await close(a, b);
+  });
+
+  test('a session locked by the app suspends the host, and its ticks resume after the unlock', async () => {
+    const w = world();
+    let engine: RefusingEngine | undefined;
+    const a = await player(w, first, 'A', 'Kitchen iPad', { account: inner => (engine = new RefusingEngine(inner)) });
+    await play(a, 10_000);
+    engine!.refusing = true; engine!.sessionLocked = true;
+    for (let i = 0; i < 100; i++) await w.clock.advance(100);
+    await settle();
+    expect([a.pauses.length, a.holds, a.log.some(e => e.type === 'failed')]).toEqual([0, true, false]);
+    // Unlocked: with no other input, the retried tick runs the endpoint again within one retry, and A beats.
+    engine!.refusing = false; engine!.sessionLocked = false;
+    const beats = a.sent('beat');
+    await w.clock.advance(TICK_RETRY_MS + 100); await settle();
+    expect(a.sent('beat')).toBeGreaterThan(beats);
+    expect([a.pauses.length, a.holds]).toEqual([0, true]);
+    await close(a);
+  });
+
+  test('a take whose acknowledgement a locked engine refused ends with one holder and at most one pause', async () => {
+    const w = world();
+    let engine: RefusingEngine | undefined;
+    const storeA = new TestStore(undefined, (run, ms) => { w.clock.setTimer(run, ms); });
+    const a = await player(w, first, 'A', 'Kitchen iPad', { store: storeA, account: inner => (engine = new RefusingEngine(inner)) });
+    const b = await player(w, second, 'B', 'Car');
+    // A presses Play; its take's write is outstanding when the app locks, and completes while it is locked.
+    storeA.hold = true;
+    const requestA = a.session.requestPlayback();
+    await settle();
+    engine!.refusing = true; engine!.sessionLocked = true;
+    storeA.release(); await settle();
+    // B presses Play meanwhile and takes.
+    const o = await b.session.requestPlayback();
+    expect(o.kind).toBe('play');
+    for (let i = 0; i < 5; i++) await w.clock.advance(1_000);
+    // A unlocks: its kept acknowledgement is delivered, and the two settle on one holder.
+    engine!.refusing = false; engine!.sessionLocked = false;
+    for (let i = 0; i < 10; i++) await w.clock.advance(1_000);
+    // A's request ends in play, or in playLocally once its request timed out while it was locked: A plays either way.
+    expect(['play', 'playLocally']).toContain((await requestA).kind);
+    // Both took the free cell at term 1: the claims order by holder (§S4), so the greater member ID keeps the role and
+    // the other device is told to pause, once (displaced by the winner).
+    const [winner, loser] = a.id > b.id ? [a, b] : [b, a];
+    expect([winner.holds, loser.holds]).toEqual([true, false]);
+    expect([a.session.state.holder?.id, b.session.state.holder?.id]).toEqual([winner.id, winner.id]);
+    expect(winner.pauses).toEqual([]);
+    expect(loser.pauses.length).toBe(1);
+    expect(loser.pauses[0]).toMatchObject({ kind: 'displaced' });
+    await close(a, b);
   });
 });

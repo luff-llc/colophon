@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { accountOf, CellHostError, sessionFrameText, SessionCellHost, type CellCarrier, type CellHostEvent, type CellHostOptions, type StreamCell } from '../src/hosts/index.js';
 import { init } from '../src/session/index.js';
 import { approveByScan, Device } from '../test05/support.ts';
-import { ManualClock, settle, TestStore } from './fakes.ts';
+import { SIGN_TIMEOUT_MS, TICK_RETRY_MS } from '../src/hosts/cell-host.js';
+import { ManualClock, RefusingEngine, settle, TestStore } from './fakes.ts';
 
 const NS = 'listening.podcasts';
 const CELL = 'now-playing';
@@ -66,6 +67,270 @@ async function pair(clock = new ManualClock(), extra: Partial<CellHostOptions> =
 const shape = (e: CellHostEvent): string => e.type === 'session' ? `event:${e.event.event}` : e.type === 'sent' ? `sent:${e.kind}` : e.type === 'persist' ? `persist:${e.phase}` : e.type;
 
 describe('the cell host', () => {
+  /** A holds the cell alone (B has gone), on an account the test can make refuse. */
+  async function aloneHolding() {
+    const engine = new RefusingEngine(accountOf(first.session));
+    const r = await pair(new ManualClock(), { account: engine });
+    await r.a.command('take', { command: 'take', state: btoa('anchor-0') });
+    await settle();
+    expect(r.a.current!.is_holder()).toBe(true);
+    r.b.close(); await settle();
+    return { r, engine };
+  }
+  const beats = (log: CellHostEvent[]): number => log.filter(e => e.type === 'sent' && e.kind === 'beat').length;
+
+  test('a host whose engine refuses every input while the session has it open fails closed within the bound', async () => {
+    const { r, engine } = await aloneHolding();
+    engine.refusing = true;
+    // The default beat is 5 s: the first refused tick comes within one beat, then one retry a second until the third.
+    const bound = 5_000 + 2 * TICK_RETRY_MS + 100;
+    for (let t = 0; t < bound && r.a.state !== 'failed'; t += 100) { await r.clock.advance(100); await settle(1); }
+    expect(r.logs.a.some(e => e.type === 'failed' && e.reason === 'engine')).toBe(true);
+    expect(r.a.current).toBeUndefined();
+    expect(r.carrier.cells.has(r.a)).toBe(false);
+    await expect(r.a.command('ask', { command: 'ask' })).rejects.toBeInstanceOf(CellHostError);
+    r.close();
+  });
+
+  const refusedTicks = (log: CellHostEvent[], c: string): number => log.filter(e => e.type === 'error' && e.code === c && e.during === 'tick').length;
+  const failedReason = (log: CellHostEvent[]): string | undefined => { const f = log.find(e => e.type === 'failed'); return f?.type === 'failed' ? f.reason : undefined; };
+
+  test('refusals before a lock do not add to one after it', async () => {
+    const { r, engine } = await aloneHolding();
+    engine.refusing = true;
+    for (let i = 0; i < 200 && refusedTicks(r.logs.a, 'locked') < 2; i++) { await r.clock.advance(100); await settle(1); }
+    // Locked by the app: the count starts again.
+    engine.sessionLocked = true;
+    const before = r.logs.a.filter(e => e.type === 'error').length;
+    for (let i = 0; i < 200 && r.logs.a.filter(e => e.type === 'error').length === before; i++) { await r.clock.advance(100); await settle(1); }
+    engine.sessionLocked = false;
+    // One transient refusal after the unlock, then the engine answers: a healthy cell does not fail.
+    const mark = refusedTicks(r.logs.a, 'locked');
+    for (let i = 0; i < 200 && refusedTicks(r.logs.a, 'locked') === mark; i++) { await r.clock.advance(100); await settle(1); }
+    engine.refusing = false;
+    await r.clock.advance(3 * TICK_RETRY_MS); await settle();
+    expect([failedReason(r.logs.a), r.a.state]).toEqual([undefined, 'open']);
+    r.close();
+  });
+
+  test('an acknowledgement the engine refused during a lock is delivered after the unlock', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    const r = await pair(new ManualClock(), { account: engine });
+    r.stores.a.hold = true;
+    const taking = r.a.command('take', { command: 'take', state: btoa('anchor-a') });
+    await settle();
+    expect(r.a.current!.awaiting_persist()).toBeDefined();
+    engine.refusing = true; engine.sessionLocked = true;
+    r.stores.a.release(); await settle();
+    await taking;
+    await r.b.command('take', { command: 'take', state: btoa('anchor-b') });
+    await settle();
+    expect(r.b.current!.is_holder()).toBe(true);
+    for (let i = 0; i < 5; i++) await r.clock.advance(1_000);
+    expect(r.a.current!.awaiting_persist()).toBeDefined();
+    engine.refusing = false; engine.sessionLocked = false;
+    await r.clock.advance(TICK_RETRY_MS + 100); await settle();
+    expect(r.a.current!.awaiting_persist()).toBeUndefined();
+    for (let i = 0; i < 10; i++) await r.clock.advance(1_000);
+    // Both took the free cell at term 1 (A's take was decided before B's, but could not be sent): the claims order by
+    // holder (§S4), so the greater member ID holds and the other yields to it.
+    const winner = r.a.me > r.b.me ? r.a.me : r.b.me;
+    expect([r.a.current!.holder(), r.b.current!.holder()]).toEqual([winner, winner]);
+    expect([r.a.current!.is_holder(), r.b.current!.is_holder()]).toEqual([winner === r.a.me, winner === r.b.me]);
+    expect(failedReason(r.logs.a)).toBeUndefined();
+    r.close();
+  });
+
+  test('a delegation that cannot be renewed before it ends fails the cell', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    // A delegation of 3 min from a minute ago: it ends in 2 min, and its renewal starts after 1 min.
+    const r = await pair(new ManualClock(), { account: engine, delegationMs: 180_000 });
+    await r.a.command('take', { command: 'take', state: btoa('anchor-a') });
+    await settle();
+    engine.signFailing = true;
+    for (let i = 0; i < 120 && failedReason(r.logs.a) === undefined; i++) await r.clock.advance(1_000);
+    expect([failedReason(r.logs.a), r.a.state]).toEqual(['delegation', 'failed']);
+    r.close();
+  });
+
+  test('a renewal that fails once is tried again, and the other members keep accepting the host', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    const r = await pair(new ManualClock(), { account: engine, delegationMs: 300_000 });
+    await r.a.command('take', { command: 'take', state: btoa('anchor-a') });
+    await settle();
+    engine.signFailing = true;
+    const renewalFailed = (): boolean => r.logs.a.some(e => e.type === 'error' && e.during === 'delegation');
+    for (let i = 0; i < 120 && !renewalFailed(); i++) await r.clock.advance(1_000);
+    expect(renewalFailed()).toBe(true);
+    engine.signFailing = false;
+    // Past the first delegation's end and the receivers' clock slack (60 s): A still seals its frames and B still hears
+    // it hold (without the renewal A's frames could not be sealed, and B would see A lapse).
+    const unsent = (): number => r.logs.a.filter(e => e.type === 'unsent').length;
+    const lapsed = (): number => r.logs.b.filter(e => e.type === 'session' && e.event.event === 'holderLapsed').length;
+    const [unsentBefore, lapsedBefore] = [unsent(), lapsed()];
+    // The member key signs on the event loop (WebCrypto): let real time pass with each step so a renewal completes.
+    for (let i = 0; i < 400; i++) { await r.clock.advance(1_000); await new Promise(resolve => setTimeout(resolve, 1)); }
+    expect(failedReason(r.logs.a)).toBeUndefined();
+    expect([unsent(), lapsed()]).toEqual([unsentBefore, lapsedBefore]);
+    expect(r.b.current!.holder()).toBe(r.a.me);
+    r.close();
+  });
+
+  test('while an acknowledgement is pending no other input reaches the endpoint, and each attempt is one refusal', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    const r = await pair(new ManualClock(), { account: engine });
+    r.stores.a.hold = true;
+    const taking = r.a.command('take', { command: 'take', state: btoa('anchor-a') }).catch(() => {});
+    await settle();
+    // The engine refuses while the session has it open; the write completes: the acknowledgement is pending.
+    engine.refusing = true;
+    const mark = r.logs.a.length;
+    r.stores.a.release(); await settle();
+    await taking;
+    // B keeps sending (frames for A) and A's clock runs: nothing but the acknowledgement may reach A's endpoint.
+    for (let i = 0; i < 40 && failedReason(r.logs.a) === undefined; i++) {
+      await r.b.command('presence', { command: 'presence', payload: btoa('{}') }).catch(() => {});
+      await r.clock.advance(100); await settle(1);
+    }
+    const errors = r.logs.a.slice(mark).flatMap(e => e.type === 'error' ? [e.during] : []);
+    expect(failedReason(r.logs.a)).toBe('engine');
+    expect(errors).toEqual(['persisted', 'persisted', 'persisted']);
+    r.close();
+  });
+
+  test('a renewal whose signature never returns fails the cell before the delegation ends', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    // Ends in 4 min; the renewal starts after 1 min, and its signature never comes back.
+    const r = await pair(new ManualClock(), { account: engine, delegationMs: 300_000 });
+    await r.a.command('take', { command: 'take', state: btoa('anchor-a') });
+    await settle();
+    engine.signHangs = true;
+    let seconds = 0;
+    for (; seconds < 300 && failedReason(r.logs.a) === undefined; seconds++) await r.clock.advance(1_000);
+    expect(failedReason(r.logs.a)).toBe('delegation');
+    expect(seconds).toBeLessThan(240);
+    expect(seconds).toBeGreaterThanOrEqual(230);
+    r.close();
+  });
+
+  /** Opens while the manual clock moves by `ms`, a second at a time; the error's name, or undefined if it opened. */
+  async function openFails(options: CellHostOptions, clock: ManualClock, ms: number): Promise<string | undefined> {
+    let outcome: { error?: string } | undefined;
+    void SessionCellHost.open(options).then(h => { h.close(); outcome = {}; }, (e: unknown) => { outcome = { error: e instanceof Error ? (e instanceof CellHostError ? e.code : e.name) : String(e) }; });
+    for (let t = 0; t <= ms && !outcome; t += 1_000) { await clock.advance(1_000); await new Promise(resolve => setTimeout(resolve, 1)); }
+    for (let i = 0; i < 100 && !outcome; i++) await settle();
+    return outcome ? outcome.error : 'still opening';
+  }
+
+  test('an open whose delegation is never signed fails within the bound', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    engine.signHangs = true;
+    const clock = new ManualClock();
+    const options: CellHostOptions = { account: engine, carrier: new LoopCarrier().for(), namespace: NS, cell: CELL, store: new TestStore(undefined, (run, ms) => { clock.setTimer(run, ms); }), clock };
+    expect(await openFails(options, clock, SIGN_TIMEOUT_MS + 2_000)).toBe('DelegationTimeout');
+  });
+
+  test('an open whose store never loads fails within the bound', async () => {
+    const clock = new ManualClock();
+    const store = new TestStore(undefined, (run, ms) => { clock.setTimer(run, ms); });
+    store.loadHang = true;
+    const options: CellHostOptions = { account: accountOf(first.session), carrier: new LoopCarrier().for(), namespace: NS, cell: CELL, store, clock };
+    expect(await openFails(options, clock, 12_000)).toBe('timeout');
+  });
+
+  test('a leave during a lock with a pending acknowledgement returns at its deadline', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    const r = await pair(new ManualClock(), { account: engine });
+    r.stores.a.hold = true;
+    const taking = r.a.command('take', { command: 'take', state: btoa('anchor-a') }).catch(() => {});
+    await settle();
+    engine.refusing = true; engine.sessionLocked = true;
+    r.stores.a.release(); await settle();
+    await taking;
+    // The acknowledgement is pending (the session is locked): the leave waits behind it, but not past its deadline.
+    let left: string | undefined;
+    void r.a.leave().then(x => { left = x; }, () => { left = 'threw'; });
+    await settle();
+    await r.clock.advance(9_999); await settle();
+    expect([left, r.a.state]).toEqual([undefined, 'open']);
+    await r.clock.advance(1); await settle();
+    expect([left, r.a.state]).toEqual(['closedBeforeWritten', 'closed']);
+    engine.refusing = false; engine.sessionLocked = false;
+    r.close();
+  });
+
+  test('an open whose fence reservation never settles fails within the bound', async () => {
+    const clock = new ManualClock();
+    const store = new TestStore(undefined, (run, ms) => { clock.setTimer(run, ms); });
+    store.hang = 1;
+    const options: CellHostOptions = { account: accountOf(first.session), carrier: new LoopCarrier().for(), namespace: NS, cell: CELL, store, clock };
+    expect(await openFails(options, clock, 12_000)).toBe('timeout');
+    for (const h of store.hung.splice(0)) h();
+  });
+
+  test('a rebuild whose delegation is never signed fails the cell', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    const r = await pair(new ManualClock(), { account: engine });
+    await r.a.command('take', { command: 'take', state: btoa('anchor-a') });
+    await settle();
+    engine.signHangs = true;
+    // A clock that went back rebuilds the endpoint, whose delegation is never signed.
+    r.clock.jump(r.clock.mono - 1_000);
+    void r.a.command('presence', { command: 'presence', payload: btoa('{}') }).catch(() => {});
+    await settle();
+    expect(r.a.state).toBe('rebuilding');
+    for (let i = 0; i < 40 && failedReason(r.logs.a) === undefined; i++) { await r.clock.advance(1_000); await new Promise(resolve => setTimeout(resolve, 1)); }
+    expect([failedReason(r.logs.a), r.a.state]).toEqual(['delegation', 'failed']);
+    r.close();
+  });
+
+  test('a store whose reads never answer after a failed write fails the cell', async () => {
+    const r = await pair(new ManualClock(), { persistAttempts: 3 });
+    // Every save fails, and the read of what is held after each failure never answers.
+    r.stores.a.failures = 1_000; r.stores.a.loadHang = true;
+    void r.a.command('take', { command: 'take', state: btoa('anchor-a') }).catch(() => {});
+    for (let i = 0; i < 60 && failedReason(r.logs.a) === undefined; i++) await r.clock.advance(1_000);
+    expect(failedReason(r.logs.a)).toBe('store');
+    r.stores.a.loadHang = false;
+    r.close();
+  });
+
+  test('frames kept behind a pending acknowledgement are bounded like the endpoint\'s queue', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    // One command at most: the frames kept behind the acknowledgement do not depend on it.
+    const r = await pair(new ManualClock(), { account: engine, maxCommands: 1 });
+    r.stores.a.hold = true;
+    const taking = r.a.command('take', { command: 'take', state: btoa('anchor-a') }).catch(() => {});
+    await settle();
+    engine.refusing = true; engine.sessionLocked = true;
+    r.stores.a.release(); await settle();
+    await taking;
+    const drops = (): number => r.logs.a.filter(e => e.type === 'drop' && e.reason === 'queueFull').length;
+    for (let i = 0; i < 3; i++) r.a.deliver('{}');
+    await settle();
+    expect(drops()).toBe(0);
+    const big = 'x'.repeat(600_000);
+    r.a.deliver(big); r.a.deliver(big);
+    await settle();
+    expect(drops()).toBe(1);
+    engine.refusing = false; engine.sessionLocked = false;
+    r.close();
+  });
+
+  test('a host whose session is locked is suspended, and its tick runs again after the unlock', async () => {
+    const { r, engine } = await aloneHolding();
+    engine.refusing = true; engine.sessionLocked = true;
+    for (let i = 0; i < 30; i++) { await r.clock.advance(1_000); await settle(1); }
+    expect([r.a.state, r.logs.a.some(e => e.type === 'failed')]).toEqual(['open', false]);
+    const before = beats(r.logs.a);
+    // Unlocked, with no frame, command or write to drive it: the retried tick runs the endpoint, and A beats.
+    engine.refusing = false; engine.sessionLocked = false;
+    await r.clock.advance(TICK_RETRY_MS + 100); await settle();
+    expect(beats(r.logs.a)).toBeGreaterThan(before);
+    expect(r.logs.a.some(e => e.type === 'failed')).toBe(false);
+    r.close();
+  });
+
   test('a Persist holds back what follows it until its durable write completes; then it is acknowledged, in order', async () => {
     const r = await pair();
     r.stores.a.hold = true;
@@ -519,6 +784,37 @@ describe('the cell host', () => {
       await settle();
       expect(r.a.current?.is_holder()).toBe(true);
     };
+    test('leave() closes only once the release is written and the bye sent', async () => {
+      const r = await pair();
+      await take(r);
+      r.stores.a.hold = true;
+      const mark = r.logs.a.length;
+      let left: string | undefined;
+      void r.a.leave().then(x => { left = x; });
+      await settle();
+      expect([left, r.a.state, r.logs.a.slice(mark).some(e => e.type === 'sent' && e.kind === 'bye')]).toEqual([undefined, 'open', false]);
+      r.stores.a.release();
+      for (let i = 0; i < 20 && !left; i++) await settle();
+      const after = r.logs.a.slice(mark);
+      expect([left, r.a.state]).toEqual(['released', 'closed']);
+      expect(after.some(e => e.type === 'persist' && e.phase === 'stored')).toBe(true);
+      expect(after.some(e => e.type === 'sent' && e.kind === 'bye')).toBe(true);
+      r.close();
+    });
+    test('leave() with a write that never settles returns at persistTimeoutMs', async () => {
+      const r = await pair();
+      await take(r);
+      r.stores.a.hang = 1;
+      let left: string | undefined;
+      void r.a.leave().then(x => { left = x; });
+      await settle();
+      await r.clock.advance(9_999); await settle();
+      expect([left, r.a.state]).toEqual([undefined, 'open']);
+      await r.clock.advance(1); await settle();
+      expect([left, r.a.state]).toEqual(['closedBeforeWritten', 'closed']);
+      for (const h of r.stores.a.hung.splice(0)) h();
+      r.close();
+    });
     test('closeWhenWritten waits for the release to be written, so the bye is sent before the host closes', async () => {
       const r = await pair();
       await take(r);
