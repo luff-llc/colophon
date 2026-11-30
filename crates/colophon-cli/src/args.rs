@@ -27,6 +27,8 @@ commands:
   log [--mine] [--namespace <namespace>] [--limit <n>]
                       what this member wrote
   leave [--yes]       delete this member's key and replica (a device must still revoke it)
+  mcp                 serve this member's tools over MCP on standard input and output
+                      (tools/list, tools/call); standard output carries only the protocol
 
 options:
   --json              JSON on stdout (the default when stdout is not a terminal)
@@ -223,6 +225,8 @@ pub enum Command {
         /// Confirmed on the command line.
         yes: bool,
     },
+    /// `mcp`: the same tools over MCP on standard input and output.
+    Mcp,
     /// `help`.
     Help,
 }
@@ -314,6 +318,10 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "sync" => {
             no_more(&mut c)?;
             Command::Sync
+        }
+        "mcp" => {
+            no_more(&mut c)?;
+            Command::Mcp
         }
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "log" => {
@@ -719,6 +727,8 @@ mod tests {
         assert!(p(&["status", "x"]).is_err());
         assert_eq!(p(&["tools", "--json"]).unwrap().command, Command::Tools);
         assert_eq!(p(&["sync"]).unwrap().command, Command::Sync);
+        assert_eq!(p(&["--as", "a", "mcp"]).unwrap().command, Command::Mcp);
+        assert!(p(&["mcp", "--stdio"]).is_err());
         assert_eq!(
             p(&["log", "--mine", "--limit", "5"]).unwrap().command,
             Command::Log {

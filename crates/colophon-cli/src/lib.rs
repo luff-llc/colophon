@@ -13,5 +13,6 @@ pub mod dir;
 pub mod error;
 pub mod host;
 pub mod join;
+pub mod mcp;
 pub mod state;
 pub mod transport;

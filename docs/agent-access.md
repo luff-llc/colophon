@@ -248,7 +248,8 @@ colophon mcp                    # serve the same tools over stdio (tools/list, t
   field before the call is validated; a file over the domain's limit is a refusal, not a partial
   write. `blob get` is the read side, so an agent can read the document it is asked about.
 - **`mcp`** exposes exactly `tools` and `call`. Tool names, schemas and outcomes are the same
-  bytes as the CLI's.
+  bytes as the CLI's. A call's request ID travels in `_meta["colophon/requestId"]`, never in
+  the JSON-RPC `id`; a refusal is a tool result with `isError` and its reason code.
 
 ### 5.1 Agents that cannot run a program
 

@@ -1093,3 +1093,136 @@ fn a_listed_record_the_home_then_does_not_serve_fails_the_sync() {
     rig.later(5 * SEC);
     rig.ok(&["--as", "reader", "sync"]);
 }
+
+/// The same member over MCP: the tool list, a write published once however often the same
+/// `colophon/requestId` is sent, a refusal as a tool error, and the member's lock held for the
+/// life of the server.
+#[test]
+fn an_agent_uses_its_tools_over_mcp() {
+    use colophon_cli::mcp::{MemberTools, Server, INVALID_PARAMS};
+    let rig = Rig::new();
+    let join = [
+        "join",
+        BASE,
+        "--accept-unpinned",
+        "--label",
+        "Assistant",
+        "--ask",
+        "reading.books:write",
+        "--as",
+        "helper",
+    ];
+    let r = rig.cli(&join).unwrap();
+    rig.later(30 * SEC);
+    rig.approve(r.value["request"].as_str().unwrap(), "write");
+    rig.later(5 * SEC);
+    rig.ok(&join);
+    let cli_tools = rig.ok(&["--as", "helper", "tools"]);
+
+    let mut env = rig.env();
+    let dir = colophon_cli::dir::select_member(&rig.root, Some("helper")).unwrap();
+    let session = colophon_cli::host::Session::open(&env, dir).unwrap();
+    let mut server = Server::new(MemberTools {
+        env: &mut env,
+        session,
+    });
+    let mut ask = |line: Value| server.handle(line.to_string().as_bytes());
+    let init = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                   "clientInfo": {"name": "journey", "version": "1"}}}))
+    .unwrap();
+    assert_eq!(init["result"]["capabilities"], json!({"tools": {}}));
+    assert!(ask(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
+
+    // The list is exactly `colophon tools`: the same names, schemas and effects.
+    let listed = ask(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap();
+    let listed = listed["result"]["tools"].as_array().unwrap().clone();
+    let cli = cli_tools["tools"].as_array().unwrap();
+    assert_eq!(listed.len(), cli.len());
+    for (m, c) in listed.iter().zip(cli) {
+        assert_eq!(m["name"], c["name"]);
+        assert_eq!(m["inputSchema"], c["inputSchema"]);
+        assert_eq!(m["_meta"]["colophon/effect"], c["effect"]);
+        assert_eq!(m["annotations"]["readOnlyHint"], c["effect"] == "read");
+    }
+    assert!(!listed
+        .iter()
+        .any(|t| t["name"] == "reading.books__deleteBook"));
+
+    // A write, then the same request ID again: one record at the home.
+    let call = |id: u64, input: Value, request_id: &str| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+               "params": {"name": "reading.books__addBook", "arguments": input,
+                          "_meta": {"colophon/requestId": request_id}}})
+    };
+    let book = json!({"id": "b1", "title": "Dune", "creator": "Frank Herbert"});
+    rig.later(5 * SEC);
+    let first = ask(call(3, book.clone(), "mcp-1")).unwrap();
+    assert_eq!(first["result"]["isError"], false, "{first}");
+    let first = &first["result"];
+    assert_eq!(first["structuredContent"]["result"]["effect"], "written");
+    assert_eq!(first["structuredContent"]["published"], true);
+    assert_eq!(
+        first["content"][0]["text"].as_str().unwrap(),
+        first["structuredContent"].to_string()
+    );
+    let ops = rig.home_ops();
+    assert_eq!(ops.len(), 1, "{ops:?}");
+    rig.later(5 * SEC);
+    let again = ask(call(4, book.clone(), "mcp-1")).unwrap();
+    assert_eq!(
+        again["result"]["structuredContent"]["result"],
+        first["structuredContent"]["result"]
+    );
+    assert_eq!(rig.home_ops(), ops, "the home holds one record");
+
+    // Refusals are tool errors with their reason code: the same request ID with other input,
+    // and an input the schema refuses.
+    let conflict = ask(call(5, json!({"id": "b2", "title": "Emma"}), "mcp-1")).unwrap();
+    assert_eq!(conflict["result"]["isError"], true, "{conflict}");
+    assert_eq!(
+        conflict["result"]["structuredContent"]["reason"],
+        "conflict"
+    );
+    let invalid = ask(call(6, json!({"id": 7}), "mcp-2")).unwrap();
+    assert_eq!(invalid["result"]["isError"], true, "{invalid}");
+    assert_eq!(
+        invalid["result"]["structuredContent"]["reason"],
+        "invalidPayload"
+    );
+    // A tool not on the list is a JSON-RPC error.
+    let withheld = ask(json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": {"name": "reading.books__deleteBook", "arguments": {"id": "b1"}}}))
+    .unwrap();
+    assert_eq!(withheld["error"]["code"], INVALID_PARAMS);
+    assert_eq!(rig.home_ops(), ops);
+    // A read.
+    let books = ask(json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+        "params": {"name": "reading.books__books"}}))
+    .unwrap();
+    assert!(books["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Dune"));
+
+    // While the server runs, it holds the member: another process is refused.
+    let busy = rig.cli(&["--as", "helper", "tools"]).unwrap_err();
+    assert!(busy.detail().contains("in use"), "{busy}");
+    drop(server);
+    // Released; the CLI answers the same request ID with the same JSON.
+    let cli_again = rig.ok(&[
+        "--as",
+        "helper",
+        "call",
+        "reading.books__addBook",
+        "--input",
+        &book.to_string(),
+        "--request-id",
+        "mcp-1",
+    ]);
+    assert_eq!(
+        cli_again.to_string(),
+        first["structuredContent"].to_string()
+    );
+    assert_eq!(rig.home_ops(), ops);
+}
