@@ -1,0 +1,264 @@
+{
+  "accepted": [
+    {
+      "name": "union",
+      "namespace": "reading.saved",
+      "query": "sources",
+      "args": {
+        "item": "item",
+        "kind": "versions"
+      },
+      "result": {
+        "revision": "r1",
+        "value": {
+          "rows": [
+            {
+              "candidate": {
+                "id": "candidate",
+                "itemID": "item",
+                "source": "source",
+                "index": 0,
+                "sourceURL": "https://example.org/image.png",
+                "alt": "Figure"
+              },
+              "blob": {
+                "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "size": 128,
+                "mediaType": "image/png"
+              },
+              "mime": "image/png",
+              "width": 640,
+              "height": 480,
+              "observedURLs": [
+                "https://example.org/image.png"
+              ],
+              "capturedAt": "2026-11-06T00:00:00Z"
+            },
+            {
+              "id": "source",
+              "original": {
+                "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "size": 128,
+                "mediaType": "text/plain"
+              },
+              "metadata": {
+                "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "size": 128,
+                "mediaType": "application/json"
+              },
+              "mediaType": "text/plain",
+              "origin": {
+                "kind": "file"
+              },
+              "capturedAt": "2026-11-06T00:00:00Z",
+              "extractionVersion": 1,
+              "coverage": "complete"
+            },
+            {
+              "id": "metadata",
+              "item": "item",
+              "kind": "readerMetadata",
+              "value": {
+                "title": "Document"
+              },
+              "raw": {
+                "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "size": 128,
+                "mediaType": "application/json"
+              },
+              "revision": "op1",
+              "author": "owner",
+              "authorLabel": "Owner",
+              "origin": "device",
+              "clock": 3
+            }
+          ],
+          "total": 3
+        }
+      }
+    },
+    {
+      "name": "optionalNullAndAbsent",
+      "namespace": "reading.books",
+      "query": "books",
+      "args": {},
+      "result": {
+        "revision": "r2",
+        "value": {
+          "rows": [
+            {
+              "id": "a",
+              "title": "With nulls",
+              "creator": "Writer",
+              "isbn": null,
+              "page": null,
+              "status": "reading",
+              "fraction": 0.5,
+              "noteCount": 0,
+              "conflictCount": 0,
+              "revision": "op1"
+            },
+            {
+              "id": "b",
+              "title": "Without",
+              "creator": "Writer",
+              "coverID": 9007199254740991,
+              "status": "finished",
+              "fraction": 0.25,
+              "noteCount": 9007199254740991,
+              "conflictCount": 0,
+              "revision": "op2"
+            }
+          ],
+          "next": null,
+          "total": 2
+        }
+      },
+      "normalized": {
+        "revision": "r2",
+        "value": {
+          "rows": [
+            {
+              "id": "a",
+              "title": "With nulls",
+              "creator": "Writer",
+              "status": "reading",
+              "fraction": 0.5,
+              "noteCount": 0,
+              "conflictCount": 0,
+              "revision": "op1"
+            },
+            {
+              "id": "b",
+              "title": "Without",
+              "creator": "Writer",
+              "coverID": 9007199254740991,
+              "status": "finished",
+              "fraction": 0.25,
+              "noteCount": 9007199254740991,
+              "conflictCount": 0,
+              "revision": "op2"
+            }
+          ],
+          "total": 2
+        }
+      }
+    },
+    {
+      "name": "failure-notFound",
+      "namespace": "reading.books",
+      "query": "books",
+      "args": {},
+      "result": {
+        "outcome": "notFound"
+      },
+      "normalized": {
+        "outcome": "notFound"
+      }
+    },
+    {
+      "name": "failure-deleted",
+      "namespace": "reading.books",
+      "query": "books",
+      "args": {},
+      "result": {
+        "value": {
+          "ok": false,
+          "reason": "deleted"
+        }
+      },
+      "normalized": {
+        "outcome": "deleted"
+      }
+    },
+    {
+      "name": "failure-notGranted",
+      "namespace": "reading.books",
+      "query": "books",
+      "args": {},
+      "result": {
+        "outcome": "notGranted"
+      },
+      "normalized": {
+        "outcome": "notGranted"
+      }
+    },
+    {
+      "name": "failure-unavailable",
+      "namespace": "reading.books",
+      "query": "books",
+      "args": {},
+      "result": {
+        "value": {
+          "ok": false,
+          "reason": "unavailable"
+        }
+      },
+      "normalized": {
+        "outcome": "unavailable"
+      }
+    },
+    {
+      "name": "failure-invalidArgument",
+      "namespace": "reading.books",
+      "query": "books",
+      "args": {},
+      "result": {
+        "outcome": "invalidArgument"
+      },
+      "normalized": {
+        "outcome": "invalidArgument"
+      }
+    },
+    {
+      "name": "failure-staleCursor",
+      "namespace": "reading.books",
+      "query": "books",
+      "args": {},
+      "result": {
+        "value": {
+          "ok": false,
+          "reason": "staleCursor"
+        }
+      },
+      "normalized": {
+        "outcome": "staleCursor"
+      }
+    },
+    {
+      "name": "failure-contentTooLarge",
+      "namespace": "reading.books",
+      "query": "books",
+      "args": {},
+      "result": {
+        "outcome": "contentTooLarge"
+      },
+      "normalized": {
+        "outcome": "contentTooLarge"
+      }
+    }
+  ],
+  "rejected": [
+    {
+      "name": "nonFiniteNumber",
+      "namespace": "reading.books",
+      "query": "books",
+      "args": {},
+      "text": "{\"revision\":\"r3\",\"value\":{\"rows\":[{\"id\":\"b\",\"title\":\"Without\",\"creator\":\"Writer\",\"coverID\":9007199254740991,\"status\":\"finished\",\"fraction\":1e400,\"noteCount\":9007199254740991,\"conflictCount\":0,\"revision\":\"op2\"}],\"total\":1}}"
+    },
+    {
+      "name": "unknownFailure",
+      "namespace": "reading.books",
+      "query": "books",
+      "args": {},
+      "text": "{\"outcome\":\"gone\"}"
+    },
+    {
+      "name": "unknownFailureReason",
+      "namespace": "reading.books",
+      "query": "books",
+      "args": {},
+      "text": "{\"value\":{\"ok\":false,\"reason\":\"gone\"}}"
+    }
+  ]
+}
