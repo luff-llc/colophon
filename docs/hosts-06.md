@@ -123,7 +123,9 @@ jobs, so nothing a listener, store, socket or timer does can re-enter the endpoi
   refused inputs the cell fails closed with reason `engine`, so the application is told once (the
   now-playing kit's `pause(.failed("engine"))`). Any input that runs resets the count. If the session
   has no open engine (the application locked it), the host is suspended instead, as a suspended app
-  is (§6b): the input is lost and not counted, and nothing fails. A command's own `locked` answer
+  is (§6b): the input is lost and not counted, the count starts again, and nothing fails. The
+  session decides this in the same step as the read (`engine()` answers that it has no open engine);
+  a call that answers `locked` is judged by asking at once. A command's own `locked` answer
   goes to its caller and is not counted.
 - **A tick that could not run is tried again** after 1 s (`tickRetryMs`, or at the core's deadline
   if that is later), since it armed nothing: a suspended host runs its endpoint again within a second
@@ -145,7 +147,16 @@ jobs, so nothing a listener, store, socket or timer does can re-enter the endpoi
   reopened its engine): the endpoint is discarded and made again from the stored claim, with new
   randomness and a new delegation, and joins with the application's state, so the restart rules of
   §S6 apply. Frames that arrive meanwhile are reported as `missed`.
-- `tick` at `next_deadline`; the delegation is renewed an hour before it ends.
+- `tick` at `next_deadline`; the delegation is renewed an hour before it ends. A renewal that
+  fails (begun, signed or finished) is tried again every minute while that still lands before the
+  current delegation ends; once it would not, the cell fails with reason `delegation`, before the
+  other members would refuse its frames.
+- **An acknowledgement the engine refused is kept.** When a write completes while the engine refuses
+  `persisted` (the session was locked meanwhile), the write did complete, so the acknowledgement is
+  kept and delivered before any later input, and tried every `tickRetryMs` (the endpoint, awaiting
+  it, arms no deadline). While the session has its engine open those tries count as refused inputs,
+  so an acknowledgement that cannot be delivered fails the cell (`engine`) within `fenceCheckMisses`
+  tries, about two seconds after the engine opens again.
 - Frames reach `receive` as the carrier's text, unchanged: `sessionFrameText` takes the `frame`
   value's span out of the message, never a re-serialised value. It checks the whole message as one
   strict JSON object (strings and their escapes, numbers, literals, nesting up to 66 levels, nothing

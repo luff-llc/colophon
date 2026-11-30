@@ -1319,7 +1319,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
 
     @JvmSynthetic fun requireEngine(): ColophonEngine = engine ?: throw SessionError.NotReady()
     /** Whether the member engine is open now: not locked, and not being opened or reopened. */
-    @JvmSynthetic fun hasOpenEngine(): Boolean = !locked && engine?.isLocked == false
+    @JvmSynthetic fun hasOpenEngine(): Boolean = openEngine() != null
+    /** The member engine if it is open now, read once: null while the session is locked, or opening or reopening one. */
+    @JvmSynthetic fun openEngine(): ColophonEngine? { val e = engine; return if (locked || e == null || e.isLocked) null else e }
     @JvmSynthetic fun requireCustody(): KeyCustody = memberCustody ?: throw SessionError.NotReady()
     suspend fun persistStores(stores: List<Store>) = persist(stores)
     suspend fun <T> inGate(body: suspend () -> T): T = gated(body)

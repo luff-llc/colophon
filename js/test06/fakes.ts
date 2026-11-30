@@ -137,7 +137,7 @@ export class TestStore implements ClaimStore {
  * handle: the host cannot drive its endpoint) or as a session the application locked (`sessionLocked`).
  */
 export class RefusingEngine implements HostAccount {
-  refusing = false; sessionLocked = false;
+  refusing = false; sessionLocked = false; signFailing = false;
   constructor(private readonly inner: HostAccount) {}
   get account(): string { return this.inner.account; }
   get member(): string { return this.inner.member; }
@@ -148,5 +148,8 @@ export class RefusingEngine implements HostAccount {
   engineOpen(): boolean { return !this.sessionLocked && (this.inner.engineOpen?.() ?? true); }
   streamCall(home: string, signal?: AbortSignal): Promise<Uint8Array> { return this.inner.streamCall(home, signal); }
   exchange(signal?: AbortSignal): Promise<void> { return this.inner.exchange(signal); }
-  signRaw(body: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> { return this.inner.signRaw(body, signal); }
+  signRaw(body: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
+    if (this.signFailing) return Promise.reject(new Error('the key is unavailable'));
+    return this.inner.signRaw(body, signal);
+  }
 }

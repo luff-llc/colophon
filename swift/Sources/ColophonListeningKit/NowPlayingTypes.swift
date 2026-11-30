@@ -186,7 +186,7 @@ public enum NowPlayingPauseReason: Sendable, Hashable {
     case displaced(by: NowPlayingMember?)
     /// Another instance of this app holds the cell's store.
     case superseded
-    /// The cell failed (its store kept failing, its endpoint could not be rebuilt, or its engine refused its inputs).
+    /// The cell failed (its store kept failing, its endpoint could not be rebuilt, its engine refused its inputs, or its delegation could not be renewed).
     case failed(String)
     /// The app closed or left the session while this device held the role.
     case ended

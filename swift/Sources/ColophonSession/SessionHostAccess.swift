@@ -7,6 +7,12 @@ import os
 /// It has `package` access: only the targets of this package (`ColophonHosts`) can name it, and an application, which
 /// depends on the package's products, cannot. The session keeps owning the engine, its lock and its exchange; this only
 /// reaches them.
+/// The session has no open member engine now (the application locked it, or it is opening or reopening one): what the
+/// hosts' engine access answers instead of an engine, decided inside the session in the same step as the read.
+package struct EngineSuspended: Error, Sendable {
+    package init() {}
+}
+
 package struct SessionHostAccess: Sendable {
     let worker: SessionWorker
     /// Runs one exchange pass through the session (its own `syncNow`), so passes never overlap with its poll loop.
@@ -24,7 +30,7 @@ package struct SessionHostAccess: Sendable {
     /// behind a long engine call on the engine's queue: the core's objects serialize their own calls, and an endpoint
     /// reads the engine's gate, never its lock (docs/bindings-05.md §10).
     package func engine() async throws -> AccountEngine {
-        let current = try await worker.requireEngine()
+        let current = try await worker.requireOpenEngine()
         if let (held, engine) = cache.withLock({ $0 }), held === current { return engine }
         let engine = try await current.run { $0 }
         cache.withLock { $0 = (current, engine) }

@@ -16,8 +16,9 @@ public struct CellHostError: Error, Equatable, Sendable, CustomStringConvertible
 public enum RebuildReason: String, Sendable { case clockBackwards, wrongView, sessionChanged }
 /// Why a cell host stopped acting: `store` (its writes or fence checks kept failing), `rebuild` (a new endpoint could not
 /// be made), `superseded` (the store holds another instance's fence: it owns the cell now), `engine` (the engine refused
-/// `fenceCheckMisses` consecutive inputs while the session had it open: the host could no longer drive its endpoint).
-public enum FailReason: String, Sendable { case store, rebuild, superseded, engine }
+/// `fenceCheckMisses` consecutive inputs while the session had it open: the host could no longer drive its endpoint),
+/// `delegation` (its session delegation could not be renewed before it ended: the other members would refuse it).
+public enum FailReason: String, Sendable { case store, rebuild, superseded, engine, delegation }
 /// An input the endpoint kept behind the `Persist` being written.
 public enum KeptInput: String, Sendable { case frame, tick, link }
 
@@ -163,6 +164,14 @@ public actor SessionCellHost: StreamCell {
     private var refusals = 0
     /// How long after a tick that could not run the next one is tried.
     static let tickRetryMs: Int64 = 1_000
+    /// How long after a delegation renewal that failed the next one is tried.
+    static let renewRetryMs: Int64 = 60_000
+    /// When the current delegation ends (wall clock), and whether an input just now was refused by the engine.
+    private var delegationExpires: Int64 = .max
+    private var inputRefused = false
+    /// A completed durable write whose acknowledgement the engine refused (the session was locked, say): the write did
+    /// complete, so it is delivered once the engine answers, before anything else; until then a retry timer runs.
+    private var pendingAck: (ack: UInt64, endpoint: UInt64)?
 
     public enum Phase: String, Sendable { case opening, open, rebuilding, failed, closed }
     private var phase: Phase = .opening
@@ -235,6 +244,7 @@ public actor SessionCellHost: StreamCell {
         case writeEnded(fail: FailReason?, error: String?)
         case rebuilt(failure: FailReason?, error: String?)
         case renewed(body: Data, signature: Data, endpoint: UInt64, expires: Int64)
+        case renewFailed(code: String, endpoint: UInt64)
         case fail(FailReason, error: String?)
     }
 
@@ -399,6 +409,12 @@ public actor SessionCellHost: StreamCell {
     private func body(_ job: Job) async {
         if case .close = job { await end(.closed, CellHostError(.closed, "the cell host is closed")); return }
         if gate.withLock({ $0.over?.code == .closed }), phase != .closed { await end(.closed, CellHostError(.closed, "the cell host is closed")) }
+        if pendingAck != nil {
+            switch job {
+            case .command, .frame, .linkUp, .linkDown, .tick, .accountChanged: await deliverAck()
+            default: break
+            }
+        }
         switch job {
         case .command(let c): await admit(c)
         case .frame(let frame):
@@ -425,7 +441,7 @@ public actor SessionCellHost: StreamCell {
             }
         case .renew(let token):
             guard renewTimer.fired(token), isOpen else { return }
-            renew()
+            await renew()
         case .accountChanged:
             guard isOpen else { return }
             let head: (UInt64, String)
@@ -440,8 +456,8 @@ public actor SessionCellHost: StreamCell {
             guard endpoint != nil, made == id, phase == .open, !isOver else { return }
             stats.persisted += 1
             emit(.persist(phase: .stored, ack: ack, error: nil))
-            do { _ = try await run("persisted", input: nil) { try $0.persisted(ack: ack, engine: $1, clock: $2) } }
-            catch { emit(.error(code: codeOf(error), during: "persisted")) }
+            pendingAck = (ack, id)
+            await deliverAck()
             await drainCommands()
         case .writeEnded(let reason, let error):
             writing?.resolve(()); writing = nil
@@ -457,7 +473,10 @@ public actor SessionCellHost: StreamCell {
         case .renewed(let body, let signature, let id, let expires):
             guard let e = endpoint, made == id, isOpen else { return }
             do { try e.finishDelegation(body: body, signature: signature, clock: clockNow()); armRenewal(expires) }
-            catch { emit(.error(code: codeOf(error), during: "delegation")) }
+            catch { await renewalFailed(error) }
+        case .renewFailed(let code, let id):
+            guard made == id, isOpen else { return }
+            await renewalFailed(CellHostError(.failed, code))
         case .fail(let reason, let error): await fail(reason, error: error)
         case .closeWhenWritten: closeAfterWrite = true
         case .close: return
@@ -530,6 +549,7 @@ public actor SessionCellHost: StreamCell {
     private func run(_ during: String, input: KeptInput?, again: Bool = true,
                      _ call: (SessionEndpoint, AccountEngine, SessionClock) throws -> SessionStep) async throws -> Bool {
         guard let e = endpoint, phase == .open else { return false }
+        inputRefused = false
         let engine: AccountEngine
         do { engine = try await account.engine() } catch {
             emit(.error(code: codeOf(error), during: during))
@@ -545,7 +565,7 @@ public actor SessionCellHost: StreamCell {
             refusals = 0
         } catch {
             let c = codeOf(error)
-            if c == "locked", input != nil {
+            if c == "locked", input != nil || during == "persisted" {
                 emit(.error(code: c, during: during))
                 await refused(error, during: during)
                 return false
@@ -572,10 +592,32 @@ public actor SessionCellHost: StreamCell {
     /// input is lost and not counted. While the session has its engine open, a host whose inputs are refused cannot drive
     /// its endpoint, which still believes what it last saw (that it holds the cell, say) and hears nobody: after
     /// `fenceCheckMisses` consecutive refusals the cell fails closed (`engine`), so the application is told once.
+    ///
+    /// Whether the session had its engine open is decided with the refusal: the account's `engine()` answers
+    /// `EngineSuspended` when it has none (in the same step as the read, inside the session), and a call that answered
+    /// `locked` is judged by asking at once. A refusal while suspended resets the count, so refusals before a lock never
+    /// add to one after it.
     private func refused(_ error: any Error, during: String) async {
-        guard await account.engineOpen(), isOpen else { return }
+        inputRefused = true
+        let open = error is EngineSuspended ? false : await account.engineOpen()
+        guard open else { refusals = 0; return }
+        guard isOpen else { return }
         refusals += 1
         if refusals >= watchMisses { await fail(.engine, error: "\(during): \(codeOf(error))") }
+    }
+
+    /// Delivers the pending acknowledgement. If the engine refused it, it stays pending and a retry tick is armed (the
+    /// endpoint, awaiting it, arms no deadline of its own), so it is tried every `tickRetryMs` until it runs; while the
+    /// session has its engine open those refusals count, so a host that cannot deliver it fails closed within
+    /// `fenceCheckMisses` tries. Any other refusal of the acknowledgement drops it, as before.
+    private func deliverAck() async {
+        guard let p = pendingAck else { return }
+        guard endpoint != nil, made == p.endpoint, isOpen else { pendingAck = nil; return }
+        let ran: Bool
+        do { ran = try await run("persisted", input: nil) { try $0.persisted(ack: p.ack, engine: $1, clock: $2) } }
+        catch { emit(.error(code: codeOf(error), during: "persisted")); ran = false; inputRefused = false }
+        if ran || !inputRefused || !isOpen || made != p.endpoint { pendingAck = nil; return }
+        if tickTimer.due == nil { armTick(UInt64(clamping: clock.monoMs() + Self.tickRetryMs)) }
     }
 
     /// Carries out a step's effects in order, reports its drops and discards, and arms the timer from it.
@@ -865,22 +907,35 @@ public actor SessionCellHost: StreamCell {
         armRenewal(notBefore + delegationMs)
     }
     private func armRenewal(_ expires: Int64) {
+        delegationExpires = expires
         let jobs = jobs
         renewTimer.at(clock.monoMs() + max(60_000, expires - clock.wallMs() - Self.renewBefore), clock: clock) { jobs.yield(.renew($0)) }
     }
     /// Signs a new delegation for the same session key before the old one ends.
-    private func renew() {
+    private func renew() async {
         guard let e = endpoint else { return }
         let notBefore = clock.wallMs() - 60_000, expires = notBefore + delegationMs
         let body: Data
-        do { body = try e.beginDelegation(notBeforeMs: notBefore, expiresMs: expires) } catch { emit(.error(code: codeOf(error), during: "delegation")); return }
+        do { body = try e.beginDelegation(notBeforeMs: notBefore, expiresMs: expires) } catch { await renewalFailed(error); return }
         let account = account, jobs = jobs, id = made
         Task {
             do { jobs.yield(.renewed(body: body, signature: try await account.signRaw(body), endpoint: id, expires: expires)) }
-            catch { await self.report(.error(code: codeOf(error), during: "delegation")) }
+            catch { jobs.yield(.renewFailed(code: codeOf(error), endpoint: id)) }
         }
     }
-    private func report(_ event: CellHostEvent) { emit(event) }
+    /// A renewal that failed (begun, signed or finished) is tried again every `renewRetryMs` while that still lands
+    /// before the current delegation ends; once it would not, the cell fails (`delegation`), before the other members
+    /// would refuse this host's frames while it still acted on its claim.
+    private func renewalFailed(_ error: any Error) async {
+        emit(.error(code: codeOf(error), during: "delegation"))
+        let now = clock.wallMs()
+        guard now + Self.renewRetryMs < delegationExpires else {
+            await fail(.delegation, error: codeOf(error))
+            return
+        }
+        let jobs = jobs
+        renewTimer.at(clock.monoMs() + Self.renewRetryMs, clock: clock) { jobs.yield(.renew($0)) }
+    }
 
     /// Discards the endpoint and makes a new one from the last stored claim (after the write in progress, if any, ends),
     /// then joins again with the application's state. Frames that arrive meanwhile are not judged (`missed`). If the new

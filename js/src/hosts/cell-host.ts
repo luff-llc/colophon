@@ -51,9 +51,10 @@ export type RebuildReason = 'clockBackwards' | 'wrongView' | 'sessionChanged';
 /**
  * `store`: its writes kept failing; `rebuild`: a new endpoint could not be made; `superseded`: the store holds a newer
  * save (another instance owns the cell); `engine`: the engine refused `fenceCheckMisses` consecutive inputs while the
- * session had it open, so the host could no longer drive its endpoint.
+ * session had it open, so the host could no longer drive its endpoint; `delegation`: its session delegation could not
+ * be renewed before it ended, so the other members would refuse it.
  */
-export type FailReason = 'store' | 'rebuild' | 'superseded' | 'engine';
+export type FailReason = 'store' | 'rebuild' | 'superseded' | 'engine' | 'delegation';
 
 /** The endpoint's view as its getters give it. */
 export interface CellViewValue { holder?: string; isHolder: boolean; gated: boolean; entitled: boolean; canWrite: boolean }
@@ -153,6 +154,8 @@ const code = (error: unknown): string => isAccountFault(error) ? error.code : er
 const DAY = 86_400_000;
 /** How long after a tick that could not run the next one is tried. */
 export const TICK_RETRY_MS = 1_000;
+/** How long after a delegation renewal that failed the next one is tried. */
+export const RENEW_RETRY_MS = 60_000;
 const RENEW_BEFORE = 3_600_000;
 
 export class SessionCellHost implements StreamCell {
@@ -197,6 +200,15 @@ export class SessionCellHost implements StreamCell {
   private readonly watchMisses: number;
   /** Consecutive inputs the engine refused while the session had it open (reset by any call that runs). */
   private refusals = 0;
+  /** Whether the input that just ran was refused by the engine. */
+  private inputRefused = false;
+  /** When the current delegation ends (wall clock). */
+  private delegationExpires = Number.MAX_SAFE_INTEGER;
+  /**
+   * A completed durable write whose acknowledgement the engine refused (the session was locked, say): the write did
+   * complete, so it is delivered once the engine answers, before anything else; until then a retry timer runs.
+   */
+  private pendingAck: { ack: bigint; endpoint: glue.SessionEndpoint } | undefined;
   /** Cancels every retry and deadline timer that is waiting (on close and on failure). */
   private readonly waits = new Set<() => void>();
   /** Called once when the host closes or fails. */
@@ -329,7 +341,11 @@ export class SessionCellHost implements StreamCell {
   private emit(event: CellHostEvent): void { this.outbox.push(event); this.drain(); }
   /** The host closed or failed. */
   private get over(): boolean { return this.phase === 'closed' || this.phase === 'failed'; }
-  private whenOpen(body: () => void): void { if (this.phase === 'open' && this.endpoint) body(); }
+  private whenOpen(body: () => void): void {
+    if (this.phase !== 'open' || !this.endpoint) return;
+    if (this.pendingAck) { this.deliverAck(); if (this.phase !== 'open' || !this.endpoint) return; }
+    body();
+  }
 
   // Inputs
 
@@ -445,6 +461,7 @@ export class SessionCellHost implements StreamCell {
     input?: 'frame' | 'tick' | 'link', again = true): boolean {
     const e = this.endpoint;
     if (!e || this.phase !== 'open') return false;
+    this.inputRefused = false;
     let engine: glue.AccountEngine;
     try { engine = this.account.engine(); } catch (error) { this.emit({ type: 'error', code: code(error), during }); this.refused(error, during); return false; }
     let step: SessionStepValue;
@@ -454,7 +471,7 @@ export class SessionCellHost implements StreamCell {
       this.refusals = 0;
     } catch (error) {
       const c = code(error);
-      if (c === 'locked' && input !== undefined) { this.emit({ type: 'error', code: c, during }); this.refused(error, during); return false; }
+      if (c === 'locked' && (input !== undefined || during === 'persisted')) { this.emit({ type: 'error', code: c, during }); this.refused(error, during); return false; }
       if (c === 'session:staleAccount' && again) {
         this.stats.stale++;
         this.emit({ type: 'stale' });
@@ -480,8 +497,27 @@ export class SessionCellHost implements StreamCell {
    * `fenceCheckMisses` consecutive refusals the cell fails closed (`engine`), so the application is told once.
    */
   private refused(error: unknown, during: string): void {
-    if (!(this.account.engineOpen?.() ?? true) || this.phase !== 'open') return;
+    this.inputRefused = true;
+    // Decided in the same job as the refusal, which nothing can interleave with: a lock or a reopen cannot slip between.
+    // A refusal while suspended resets the count, so refusals before a lock never add to one after it.
+    if (!(this.account.engineOpen?.() ?? true)) { this.refusals = 0; return; }
+    if (this.phase !== 'open') return;
     if (++this.refusals >= this.watchMisses) this.fail('engine', { during, code: code(error) });
+  }
+  /**
+   * Delivers the pending acknowledgement. If the engine refused it, it stays pending and a retry tick is armed (the
+   * endpoint, awaiting it, arms no deadline of its own), so it is tried every `TICK_RETRY_MS` until it runs; while the
+   * session has its engine open those refusals count, so a host that cannot deliver it fails closed within
+   * `fenceCheckMisses` tries. Any other refusal of the acknowledgement drops it, as before.
+   */
+  private deliverAck(): void {
+    const p = this.pendingAck;
+    if (!p) return;
+    if (this.endpoint !== p.endpoint || this.phase !== 'open') { this.pendingAck = undefined; return; }
+    let ran = false;
+    try { ran = this.run('persisted', (e, engine, clock) => e.persisted(p.ack, engine, clock)); } catch (error) { this.emit({ type: 'error', code: code(error), during: 'persisted' }); this.inputRefused = false; }
+    if (ran || !this.inputRefused || this.phase !== 'open' || this.endpoint !== p.endpoint) { this.pendingAck = undefined; return; }
+    if (this.tickTimer.when === undefined) this.armTick(BigInt(this.clock.monoMs() + TICK_RETRY_MS));
   }
 
   /** Carries out a step's effects in order, reports its drops and discards, and arms the timer from it. */
@@ -579,10 +615,11 @@ export class SessionCellHost implements StreamCell {
         this.lastStored = json;
         this.enqueue(() => {
           this.writing = undefined;
-          if (this.endpoint !== endpoint || this.phase !== 'open') return;
+          if (!endpoint || this.endpoint !== endpoint || this.phase !== 'open') return;
           this.stats.persisted++;
           this.emit({ type: 'persist', phase: 'stored', ack });
-          try { this.run('persisted', (e, engine, clock) => e.persisted(ack, engine, clock)); } catch (error) { this.emit({ type: 'error', code: code(error), during: 'persisted' }); }
+          this.pendingAck = { ack, endpoint };
+          this.deliverAck();
           this.drainCommands();
         });
       } finally {
@@ -679,6 +716,7 @@ export class SessionCellHost implements StreamCell {
   /** A command at its place in the input queue: run now, or held behind an earlier held command. */
   private admit(c: HeldCommand): void {
     if (this.over) { c.reject(new CellHostError(this.phase === 'failed' ? 'failed' : 'closed', `the cell host is ${this.phase}`)); return; }
+    if (this.pendingAck) this.deliverAck();
     this.held.push(c);
     if (this.held.length === 1) this.drainCommands();
   }
@@ -773,6 +811,7 @@ export class SessionCellHost implements StreamCell {
     this.armRenewal(notBefore + this.delegationMs);
   }
   private armRenewal(expires: number): void {
+    this.delegationExpires = expires;
     this.renewTimer.at(this.clock.monoMs() + Math.max(60_000, expires - this.clock.wallMs() - RENEW_BEFORE));
   }
   /** Signs a new delegation for the same session key before the old one ends. */
@@ -782,14 +821,24 @@ export class SessionCellHost implements StreamCell {
     const notBefore = this.clock.wallMs() - 60_000;
     const expires = notBefore + this.delegationMs;
     let body: Uint8Array;
-    try { body = e.begin_delegation(BigInt(notBefore), BigInt(expires)); } catch (error) { this.emit({ type: 'error', code: code(error), during: 'delegation' }); return; }
+    try { body = e.begin_delegation(BigInt(notBefore), BigInt(expires)); } catch (error) { this.renewalFailed(error); return; }
     this.account.signRaw(body).then(
       signature => this.enqueue(() => {
         if (this.endpoint !== e || this.phase !== 'open') return;
-        try { e.finish_delegation(body, signature, this.clockNow()); this.armRenewal(expires); } catch (error) { this.emit({ type: 'error', code: code(error), during: 'delegation' }); }
+        try { e.finish_delegation(body, signature, this.clockNow()); this.armRenewal(expires); } catch (error) { this.renewalFailed(error); }
       }),
-      error => this.emit({ type: 'error', code: code(error), during: 'delegation' }),
+      error => this.enqueue(() => { if (this.endpoint === e && this.phase === 'open') this.renewalFailed(error); }),
     );
+  }
+  /**
+   * A renewal that failed (begun, signed or finished) is tried again every `RENEW_RETRY_MS` while that still lands
+   * before the current delegation ends; once it would not, the cell fails (`delegation`), before the other members
+   * would refuse this host's frames while it still acted on its claim.
+   */
+  private renewalFailed(error: unknown): void {
+    this.emit({ type: 'error', code: code(error), during: 'delegation' });
+    if (this.clock.wallMs() + RENEW_RETRY_MS >= this.delegationExpires) { this.fail('delegation', error); return; }
+    this.renewTimer.at(this.clock.monoMs() + RENEW_RETRY_MS);
   }
 
   /**

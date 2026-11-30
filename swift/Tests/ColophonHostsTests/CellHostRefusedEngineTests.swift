@@ -49,4 +49,95 @@ extension CellHostTests {
         #expect(failedReason(r.logs.a) == nil)
         await r.close()
     }
+
+    func refusedTicks(_ log: Log<CellHostEvent>, _ code: String) -> Int {
+        log.all.filter { if case .error(code, "tick") = $0 { true } else { false } }.count
+    }
+
+    @Test func refusalsBeforeALockDoNotAddToOneAfterIt() async throws {
+        let (r, engine) = try await aloneHolding()
+        engine.refuse(true)
+        for _ in 0..<200 where refusedTicks(r.logs.a, "locked") < 2 { await r.clock.advance(100); await settle(1) }
+        // Locked by the app: the count starts again.
+        engine.refuse(true, sessionLocked: true)
+        for _ in 0..<200 where refusedTicks(r.logs.a, "EngineSuspended") < 1 { await r.clock.advance(100); await settle(1) }
+        // One transient refusal after the unlock, then the engine answers: a healthy cell does not fail.
+        engine.refuse(true)
+        for _ in 0..<200 where refusedTicks(r.logs.a, "locked") < 3 { await r.clock.advance(100); await settle(1) }
+        engine.refuse(false)
+        await r.clock.advance(3 * SessionCellHost.tickRetryMs); await settle()
+        #expect(failedReason(r.logs.a) == nil)
+        #expect(await r.a.state == .open)
+        await r.close()
+    }
+
+    @Test func anAcknowledgementTheEngineRefusedDuringALockIsDeliveredAfterTheUnlock() async throws {
+        let (first, _) = try await LocalAccount.pair()
+        let engine = RefusingEngine(try first.account())
+        let r = try await pair(ManualClock()) { $0.source = engine }
+        // A takes; its write is outstanding when the app locks, and completes while the session is locked.
+        r.stores.a.set { $0.hold = true }
+        let taking = r.a.submit("take", json: json(["command": "take", "state": b64("anchor-a")]))
+        await settle()
+        #expect(try r.a.current?.awaitingPersist() != nil)
+        engine.refuse(true, sessionLocked: true)
+        r.stores.a.release()
+        await eventually { persists(r.logs.a, .stored) == 1 }
+        try await taking.value()
+        // B takes meanwhile: A is silent.
+        try await r.b.command("take", json: json(["command": "take", "state": b64("anchor-b")]))
+        await eventually { r.b.snapshot?.isHolder == true }
+        for _ in 0..<5 { await r.clock.advance(1_000) }
+        #expect(try r.a.current?.awaitingPersist() != nil)
+        // Unlocked: the kept acknowledgement reaches the endpoint within one retry, and A is driven again.
+        engine.refuse(false)
+        await r.clock.advance(SessionCellHost.tickRetryMs + 100); await settle()
+        #expect(try r.a.current?.awaitingPersist() == nil)
+        for _ in 0..<10 { await r.clock.advance(1_000) }
+        let a = r.a.snapshot, b = r.b.snapshot
+        #expect(a?.holder != nil && a?.holder == b?.holder, "both see one holder: \(a?.holder ?? "-") / \(b?.holder ?? "-")")
+        #expect(a?.isHolder != b?.isHolder)
+        #expect(failedReason(r.logs.a) == nil)
+        await r.close()
+    }
+
+    @Test func aDelegationThatCannotBeRenewedBeforeItEndsFailsTheCell() async throws {
+        let (first, _) = try await LocalAccount.pair()
+        let key = FlakyKey(try first.account())
+        // A delegation of 3 min from a minute ago: it ends in 2 min, and its renewal starts after 1 min.
+        let r = try await pair(ManualClock()) { $0.source = key; $0.delegationMs = 180_000 }
+        try await r.a.command("take", json: json(["command": "take", "state": b64("anchor-a")]))
+        await eventually { r.a.snapshot?.isHolder == true }
+        key.failing.withLock { $0 = true }
+        for _ in 0..<120 where failedReason(r.logs.a) == nil { await r.clock.advance(1_000) }
+        #expect(failedReason(r.logs.a) == .delegation)
+        #expect(await r.a.state == .failed)
+        key.failing.withLock { $0 = false }
+        await r.close()
+    }
+
+    @Test func aRenewalThatFailsOnceIsTriedAgainAndTheOtherMembersKeepAcceptingTheHost() async throws {
+        let (first, _) = try await LocalAccount.pair()
+        let key = FlakyKey(try first.account())
+        // Ends in 4 min; the renewal starts after 1 min and fails once, then the key answers.
+        let r = try await pair(ManualClock()) { $0.source = key; $0.delegationMs = 300_000 }
+        try await r.a.command("take", json: json(["command": "take", "state": b64("anchor-a")]))
+        await eventually { r.b.snapshot?.holder == r.first.id }
+        key.failing.withLock { $0 = true }
+        let renewalFailed = { r.logs.a.all.contains { if case .error(_, "delegation") = $0 { true } else { false } } }
+        for _ in 0..<120 where !renewalFailed() { await r.clock.advance(1_000) }
+        #expect(renewalFailed())
+        key.failing.withLock { $0 = false }
+        // Past the first delegation's end and the receivers' clock slack (60 s): A still seals its frames and B still
+        // hears it hold (without the renewal A's frames could not be sealed, and B would see A lapse).
+        let unsent = { r.logs.a.all.filter { if case .unsent = $0 { true } else { false } }.count }
+        let lapsed = { r.logs.b.all.filter { if case .session("holderLapsed", _) = $0 { true } else { false } }.count }
+        let (unsentBefore, lapsedBefore) = (unsent(), lapsed())
+        for _ in 0..<400 { await r.clock.advance(1_000) }
+        #expect(failedReason(r.logs.a) == nil)
+        #expect(unsent() == unsentBefore, "A could not seal \(unsent() - unsentBefore) frames")
+        #expect(lapsed() == lapsedBefore, "B saw A lapse")
+        #expect(r.b.snapshot?.holder == r.first.id)
+        await r.close()
+    }
 }

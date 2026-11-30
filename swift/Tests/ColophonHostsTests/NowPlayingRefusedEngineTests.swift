@@ -65,4 +65,32 @@ extension NowPlayingSessionTests {
         #expect(a.pauses.isEmpty && a.holds)
         await close(a)
     }
+
+    @Test func aTakeWhoseAcknowledgementALockedEngineRefusedEndsWithOneHolderAndAtMostOnePause() async throws {
+        let w = try await world()
+        var refusing: RefusingEngine?
+        let storeA = TestStore(clock: w.clock)
+        let a = try await player(w, w.first, "A", label: "Kitchen iPad", store: storeA, source: { let r = RefusingEngine($0); refusing = r; return r })
+        let b = try await player(w, w.second, "B", label: "Car")
+        let engine = try #require(refusing)
+        // A presses Play; its take's write is outstanding when the app locks, and completes while it is locked.
+        storeA.set { $0.hold = true }
+        let requestA = request(a)
+        await settle()
+        engine.refuse(true, sessionLocked: true)
+        storeA.release(); await settle()
+        // B presses Play meanwhile and takes.
+        let outcome = await request(b).value
+        guard case .play = outcome else { Issue.record("B: \(outcome)"); return }
+        for _ in 0..<5 { await w.clock.advance(1_000) }
+        // A unlocks: its kept acknowledgement is delivered, and the two settle on one holder.
+        engine.refuse(false)
+        for _ in 0..<10 { await w.clock.advance(1_000) }
+        _ = await requestA.value
+        let ha = a.session.state.holder?.id, hb = b.session.state.holder?.id
+        #expect(ha != nil && ha == hb, "one holder both agree on: \(ha ?? "-") / \(hb ?? "-")")
+        #expect(a.holds != b.holds)
+        #expect(a.pauses.count + b.pauses.count <= 1, "pauses: A \(a.pauses), B \(b.pauses)")
+        await close(a, b)
+    }
 }

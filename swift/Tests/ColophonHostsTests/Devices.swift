@@ -132,7 +132,9 @@ final class RefusingEngine: HostAccount {
     var account: String { inner.account }
     var member: String { inner.member }
     func engine() async throws -> AccountEngine {
-        if state.withLock({ $0.refusing }) { throw ColophonError.locked(code: "locked", detail: "this engine was locked or discarded; open a new one") }
+        let (refusing, locked) = state.withLock { ($0.refusing, $0.sessionLocked) }
+        if refusing, locked { throw EngineSuspended() }
+        if refusing { throw ColophonError.locked(code: "locked", detail: "this engine was locked or discarded; open a new one") }
         return try await inner.engine()
     }
     func engineOpen() async -> Bool { state.withLock({ $0.sessionLocked }) ? false : await inner.engineOpen() }

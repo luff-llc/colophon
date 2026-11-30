@@ -92,6 +92,89 @@ describe('the cell host', () => {
     r.close();
   });
 
+  const refusedTicks = (log: CellHostEvent[], c: string): number => log.filter(e => e.type === 'error' && e.code === c && e.during === 'tick').length;
+  const failedReason = (log: CellHostEvent[]): string | undefined => { const f = log.find(e => e.type === 'failed'); return f?.type === 'failed' ? f.reason : undefined; };
+
+  test('refusals before a lock do not add to one after it', async () => {
+    const { r, engine } = await aloneHolding();
+    engine.refusing = true;
+    for (let i = 0; i < 200 && refusedTicks(r.logs.a, 'locked') < 2; i++) { await r.clock.advance(100); await settle(1); }
+    // Locked by the app: the count starts again.
+    engine.sessionLocked = true;
+    const before = r.logs.a.filter(e => e.type === 'error').length;
+    for (let i = 0; i < 200 && r.logs.a.filter(e => e.type === 'error').length === before; i++) { await r.clock.advance(100); await settle(1); }
+    engine.sessionLocked = false;
+    // One transient refusal after the unlock, then the engine answers: a healthy cell does not fail.
+    const mark = refusedTicks(r.logs.a, 'locked');
+    for (let i = 0; i < 200 && refusedTicks(r.logs.a, 'locked') === mark; i++) { await r.clock.advance(100); await settle(1); }
+    engine.refusing = false;
+    await r.clock.advance(3 * TICK_RETRY_MS); await settle();
+    expect([failedReason(r.logs.a), r.a.state]).toEqual([undefined, 'open']);
+    r.close();
+  });
+
+  test('an acknowledgement the engine refused during a lock is delivered after the unlock', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    const r = await pair(new ManualClock(), { account: engine });
+    r.stores.a.hold = true;
+    const taking = r.a.command('take', { command: 'take', state: btoa('anchor-a') });
+    await settle();
+    expect(r.a.current!.awaiting_persist()).toBeDefined();
+    engine.refusing = true; engine.sessionLocked = true;
+    r.stores.a.release(); await settle();
+    await taking;
+    await r.b.command('take', { command: 'take', state: btoa('anchor-b') });
+    await settle();
+    expect(r.b.current!.is_holder()).toBe(true);
+    for (let i = 0; i < 5; i++) await r.clock.advance(1_000);
+    expect(r.a.current!.awaiting_persist()).toBeDefined();
+    engine.refusing = false; engine.sessionLocked = false;
+    await r.clock.advance(TICK_RETRY_MS + 100); await settle();
+    expect(r.a.current!.awaiting_persist()).toBeUndefined();
+    for (let i = 0; i < 10; i++) await r.clock.advance(1_000);
+    const ha = r.a.current!.holder(), hb = r.b.current!.holder();
+    expect(ha).toBeDefined();
+    expect(ha).toBe(hb);
+    expect(r.a.current!.is_holder()).not.toBe(r.b.current!.is_holder());
+    expect(failedReason(r.logs.a)).toBeUndefined();
+    r.close();
+  });
+
+  test('a delegation that cannot be renewed before it ends fails the cell', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    // A delegation of 3 min from a minute ago: it ends in 2 min, and its renewal starts after 1 min.
+    const r = await pair(new ManualClock(), { account: engine, delegationMs: 180_000 });
+    await r.a.command('take', { command: 'take', state: btoa('anchor-a') });
+    await settle();
+    engine.signFailing = true;
+    for (let i = 0; i < 120 && failedReason(r.logs.a) === undefined; i++) await r.clock.advance(1_000);
+    expect([failedReason(r.logs.a), r.a.state]).toEqual(['delegation', 'failed']);
+    r.close();
+  });
+
+  test('a renewal that fails once is tried again, and the other members keep accepting the host', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    const r = await pair(new ManualClock(), { account: engine, delegationMs: 300_000 });
+    await r.a.command('take', { command: 'take', state: btoa('anchor-a') });
+    await settle();
+    engine.signFailing = true;
+    const renewalFailed = (): boolean => r.logs.a.some(e => e.type === 'error' && e.during === 'delegation');
+    for (let i = 0; i < 120 && !renewalFailed(); i++) await r.clock.advance(1_000);
+    expect(renewalFailed()).toBe(true);
+    engine.signFailing = false;
+    // Past the first delegation's end and the receivers' clock slack (60 s): A still seals its frames and B still hears
+    // it hold (without the renewal A's frames could not be sealed, and B would see A lapse).
+    const unsent = (): number => r.logs.a.filter(e => e.type === 'unsent').length;
+    const lapsed = (): number => r.logs.b.filter(e => e.type === 'session' && e.event.event === 'holderLapsed').length;
+    const [unsentBefore, lapsedBefore] = [unsent(), lapsed()];
+    // The member key signs on the event loop (WebCrypto): let real time pass with each step so a renewal completes.
+    for (let i = 0; i < 400; i++) { await r.clock.advance(1_000); await new Promise(resolve => setTimeout(resolve, 1)); }
+    expect(failedReason(r.logs.a)).toBeUndefined();
+    expect([unsent(), lapsed()]).toEqual([unsentBefore, lapsedBefore]);
+    expect(r.b.current!.holder()).toBe(r.a.me);
+    r.close();
+  });
+
   test('a host whose session is locked is suspended, and its tick runs again after the unlock', async () => {
     const { r, engine } = await aloneHolding();
     engine.refusing = true; engine.sessionLocked = true;

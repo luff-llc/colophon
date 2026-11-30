@@ -2104,6 +2104,13 @@ actor SessionWorker {
     // MARK: Engine access for blobs and tests
 
     func requireEngine() throws -> ColophonEngine { guard let engine else { throw SessionError.notReady }; return engine }
+    /// The member engine for the hosts, or `EngineSuspended` when the session has none open now (locked, or opening or
+    /// reopening one).
+    func requireOpenEngine() async throws -> ColophonEngine {
+        guard !locked, let engine else { throw EngineSuspended() }
+        if await engine.isLocked { throw EngineSuspended() }
+        return engine
+    }
     /// Whether the member engine is open now: not locked, and not being opened or reopened.
     func hasOpenEngine() async -> Bool {
         guard let engine, !locked else { return false }

@@ -66,7 +66,7 @@ private fun sessionAccount(session: ColophonSession): HostAccount {
     return object : HostAccount {
         override val account = account
         override val member = member
-        @JvmSynthetic override fun engine(): AccountEngine = worker.requireEngine().current()
+        @JvmSynthetic override fun engine(): AccountEngine = (worker.openEngine() ?: throw EngineSuspended()).current()
         @JvmSynthetic override fun engineOpen(): Boolean = worker.hasOpenEngine()
         @JvmSynthetic override suspend fun streamCall(home: String): ByteArray = worker.streamCall(home)
         @JvmSynthetic override suspend fun exchange() { session.syncNow() }
@@ -79,3 +79,6 @@ private fun sessionAccount(session: ColophonSession): HostAccount {
  * own `HomeConfiguration.transport`, not a core object.
  */
 suspend fun transportOf(session: ColophonSession, home: String): HomeTransport? = session.worker.transportOf(home)
+
+/** The session has no open member engine now (locked by the application, or opening or reopening one). */
+internal class EngineSuspended : Exception("the session has no open member engine")

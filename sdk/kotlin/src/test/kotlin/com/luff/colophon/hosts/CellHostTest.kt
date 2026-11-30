@@ -572,9 +572,14 @@ class CellHostTest {
     private class RefusingEngine(private val real: HostAccount) : HostAccount by real {
         @Volatile var refusing = false
         @Volatile var sessionLocked = false
-        override fun engine(): com.luff.colophon.AccountEngine =
-            if (refusing) throw com.luff.colophon.AccountException.Locked("locked", "this engine was locked or discarded; open a new one") else real.engine()
+        @Volatile var signFailing = false
+        override fun engine(): com.luff.colophon.AccountEngine = when {
+            refusing && sessionLocked -> throw EngineSuspended()
+            refusing -> throw com.luff.colophon.AccountException.Locked("locked", "this engine was locked or discarded; open a new one")
+            else -> real.engine()
+        }
         override fun engineOpen(): Boolean = !sessionLocked && real.engineOpen()
+        override suspend fun signRaw(body: ByteArray): ByteArray = if (signFailing) throw IllegalStateException("the key is unavailable") else real.signRaw(body)
     }
     /** A holds the cell alone (B has gone), on an account the test can make refuse. */
     private fun aloneHolding(): kotlin.Pair<Pair2, RefusingEngine> {
@@ -613,6 +618,90 @@ class CellHostTest {
         r.clock.advance(SessionCellHost.TICK_RETRY_MS + 100, 5)
         assertTrue(r.la.count { it is CellHostEvent.Sent && it.kind == "beat" } > beats)
         assertFalse(r.la.any { it is CellHostEvent.Failed })
+        r.close()
+    }
+
+    private fun refusedTicks(log: List<CellHostEvent>, code: String) = log.count { it is CellHostEvent.Error && it.code == code && it.during == "tick" }
+
+    @Test fun refusalsBeforeALockDoNotAddToOneAfterIt() {
+        val (r, engine) = aloneHolding()
+        engine.refusing = true
+        repeat(200) { if (refusedTicks(r.la, "locked") < 2) r.clock.advance(100, 5) }
+        // Locked by the app: the count starts again.
+        engine.sessionLocked = true
+        repeat(200) { if (refusedTicks(r.la, "EngineSuspended") < 1) r.clock.advance(100, 5) }
+        // One transient refusal after the unlock, then the engine answers: a healthy cell does not fail.
+        engine.sessionLocked = false
+        repeat(200) { if (refusedTicks(r.la, "locked") < 3) r.clock.advance(100, 5) }
+        engine.refusing = false
+        r.clock.advance(3 * SessionCellHost.TICK_RETRY_MS, 5)
+        assertFalse(r.la.any { it is CellHostEvent.Failed })
+        assertEquals(SessionCellHost.Phase.OPEN, r.a.phase)
+        r.close()
+    }
+
+    @Test fun anAcknowledgementTheEngineRefusedDuringALockIsDeliveredAfterTheUnlock() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher) }
+        // A takes; its write is outstanding when the app locks, and completes while the session is locked.
+        r.sa.hold = true
+        val taking = r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a")))
+        r.settle()
+        assertNotNull(r.a.current!!.awaitingPersist())
+        engine.refusing = true; engine.sessionLocked = true
+        r.sa.release(); r.settle()
+        r.await(taking)
+        // B takes meanwhile: A is silent.
+        r.await(r.b.command("take", cmd("command" to "take", "state" to b64("anchor-b"))))
+        r.settle()
+        assertTrue(r.b.current!!.isHolder())
+        repeat(5) { r.clock.advance(1_000, 5) }
+        assertNotNull(r.a.current!!.awaitingPersist())
+        // Unlocked: the kept acknowledgement reaches the endpoint within one retry, and A is driven again.
+        engine.refusing = false; engine.sessionLocked = false
+        r.clock.advance(SessionCellHost.TICK_RETRY_MS + 100, 5)
+        assertNull(r.a.current!!.awaitingPersist())
+        repeat(10) { r.clock.advance(1_000, 5) }
+        val ha = r.a.current!!.holder(); val hb = r.b.current!!.holder()
+        assertNotNull(ha)
+        assertEquals(ha, hb)
+        assertNotEquals(r.a.current!!.isHolder(), r.b.current!!.isHolder())
+        assertFalse(r.la.any { it is CellHostEvent.Failed })
+        r.close()
+    }
+
+    @Test fun aDelegationThatCannotBeRenewedBeforeItEndsFailsTheCell() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        // A delegation of 3 min from a minute ago: it ends in 2 min, and its renewal starts after 1 min.
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher, delegationMs = 180_000) }
+        r.await(r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a"))))
+        r.settle()
+        engine.signFailing = true
+        repeat(120) { if (r.a.phase != SessionCellHost.Phase.FAILED) r.clock.advance(1_000, 5) }
+        assertTrue(r.la.any { it is CellHostEvent.Failed && it.reason == FailReason.DELEGATION })
+        assertEquals(SessionCellHost.Phase.FAILED, r.a.phase)
+        r.close()
+    }
+
+    @Test fun aRenewalThatFailsOnceIsTriedAgainAndTheOtherMembersKeepAcceptingTheHost() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher, delegationMs = 300_000) }
+        r.await(r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a"))))
+        r.settle()
+        engine.signFailing = true
+        val renewalFailed = { r.la.any { it is CellHostEvent.Error && it.during == "delegation" } }
+        repeat(120) { if (!renewalFailed()) r.clock.advance(1_000, 5) }
+        assertTrue(renewalFailed())
+        engine.signFailing = false
+        // Past the first delegation's end and the receivers' clock slack (60 s): A still seals its frames and B still
+        // hears it hold (without the renewal A's frames could not be sealed, and B would see A lapse).
+        val unsent = { r.la.count { it is CellHostEvent.Unsent } }
+        val lapsed = { r.lb.count { it is CellHostEvent.Session && it.name == "holderLapsed" } }
+        val before = unsent() to lapsed()
+        repeat(400) { r.clock.advance(1_000, 5) }
+        assertFalse(r.la.any { it is CellHostEvent.Failed })
+        assertEquals(before, unsent() to lapsed())
+        assertEquals(r.a.me, r.b.current!!.holder())
         r.close()
     }
 }

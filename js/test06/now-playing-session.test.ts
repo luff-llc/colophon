@@ -649,4 +649,32 @@ describe('NowPlayingSession over real endpoints', () => {
     expect([a.pauses.length, a.holds]).toEqual([0, true]);
     await close(a);
   });
+
+  test('a take whose acknowledgement a locked engine refused ends with one holder and at most one pause', async () => {
+    const w = world();
+    let engine: RefusingEngine | undefined;
+    const storeA = new TestStore(undefined, (run, ms) => { w.clock.setTimer(run, ms); });
+    const a = await player(w, first, 'A', 'Kitchen iPad', { store: storeA, account: inner => (engine = new RefusingEngine(inner)) });
+    const b = await player(w, second, 'B', 'Car');
+    // A presses Play; its take's write is outstanding when the app locks, and completes while it is locked.
+    storeA.hold = true;
+    const requestA = a.session.requestPlayback();
+    await settle();
+    engine!.refusing = true; engine!.sessionLocked = true;
+    storeA.release(); await settle();
+    // B presses Play meanwhile and takes.
+    const o = await b.session.requestPlayback();
+    expect(o.kind).toBe('play');
+    for (let i = 0; i < 5; i++) await w.clock.advance(1_000);
+    // A unlocks: its kept acknowledgement is delivered, and the two settle on one holder.
+    engine!.refusing = false; engine!.sessionLocked = false;
+    for (let i = 0; i < 10; i++) await w.clock.advance(1_000);
+    await requestA;
+    const ha = a.session.state.holder?.id, hb = b.session.state.holder?.id;
+    expect(ha).toBeDefined();
+    expect(ha).toBe(hb);
+    expect(a.holds).not.toBe(b.holds);
+    expect(a.pauses.length + b.pauses.length).toBeLessThanOrEqual(1);
+    await close(a, b);
+  });
 });

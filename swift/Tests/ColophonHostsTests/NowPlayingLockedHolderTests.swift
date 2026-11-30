@@ -3,7 +3,7 @@ import os
 import Testing
 @testable import ColophonHosts
 @testable import ColophonListeningKit
-import ColophonSession
+@testable import ColophonSession
 
 /// A holder whose session is locked (its engine closed: its cell host and stream can no longer call the core) while
 /// the other member takes after the lapse, then unlocked and woken (`resumed()`, `retryNow()`): at most one member
@@ -93,5 +93,37 @@ import ColophonSession
             try? await Task.sleep(for: .milliseconds(20))
         }
         return false
+    }
+}
+
+/// The hosts' engine access across a lock: the engine its cached handle came from is held while it is the key, so a
+/// closed engine cannot be freed and another engine allocated at its address mistaken for it; the handle after an
+/// unlock is the reopened engine's. (Address reuse itself cannot be forced; the journey above shows it.)
+@MainActor @Suite struct HostAccessCacheTests {
+    @Test func theCachedEngineIsHeldWhileItIsTheKeyAndTheHandleAfterAnUnlockIsTheNewOne() async throws {
+        let device = Device()
+        defer { device.close() }
+        await device.session.create()
+        try #require(device.session.phase == .ready)
+        let access = device.session.hostAccess
+        weak var closed: ColophonEngine?
+        do {
+            let first = try await device.session.worker.requireEngine()
+            closed = first
+            _ = try await access.engine()
+        }
+        await device.session.lock()
+        await device.session.unlock()
+        try #require(device.session.phase == .ready)
+        // The closed engine is still held by the access (it is the key), so nothing else can take its address.
+        #expect(closed != nil, "the access no longer holds the engine its handle came from")
+        let reopened = try await device.session.worker.requireEngine()
+        #expect(reopened !== closed)
+        let expected = try await reopened.run { $0 }
+        let handle = try await access.engine()
+        #expect(handle === expected, "the access handed out another engine's handle")
+        _ = try handle.headSeq()
+        // Once the reopened engine is the key, the closed one is released.
+        #expect(closed == nil)
     }
 }
