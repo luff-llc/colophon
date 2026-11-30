@@ -42,11 +42,11 @@ data class Capture(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`consumption` != null) put("consumption", encodeWire(`consumption`)) else remove("consumption")
-        put("id", encodeWire(`id`))
-        if (`retention` != null) put("retention", encodeWire(`retention`)) else remove("retention")
-        if (`title` != null) put("title", encodeWire(`title`)) else remove("title")
-        if (`url` != null) put("url", encodeWire(`url`)) else remove("url")
+        if (this@Capture.`consumption` != null) put("consumption", encodeWire(this@Capture.`consumption`)) else remove("consumption")
+        put("id", encodeWire(this@Capture.`id`))
+        if (this@Capture.`retention` != null) put("retention", encodeWire(this@Capture.`retention`)) else remove("retention")
+        if (this@Capture.`title` != null) put("title", encodeWire(this@Capture.`title`)) else remove("title")
+        if (this@Capture.`url` != null) put("url", encodeWire(this@Capture.`url`)) else remove("url")
     }
 
     fun domainCommand() = DomainCommand(namespace, "capture", toJson())
@@ -88,11 +88,11 @@ data class SetState(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`consumption` != null) put("consumption", encodeWire(`consumption`)) else remove("consumption")
-        if (`expect` != null) put("expect", encodeWire(`expect`)) else remove("expect")
-        put("id", encodeWire(`id`))
-        if (`retention` != null) put("retention", encodeWire(`retention`)) else remove("retention")
-        if (`state` != null) put("state", encodeWire(`state`)) else remove("state")
+        if (this@SetState.`consumption` != null) put("consumption", encodeWire(this@SetState.`consumption`)) else remove("consumption")
+        if (this@SetState.`expect` != null) put("expect", encodeWire(this@SetState.`expect`)) else remove("expect")
+        put("id", encodeWire(this@SetState.`id`))
+        if (this@SetState.`retention` != null) put("retention", encodeWire(this@SetState.`retention`)) else remove("retention")
+        if (this@SetState.`state` != null) put("state", encodeWire(this@SetState.`state`)) else remove("state")
     }
 
     fun domainCommand() = DomainCommand(namespace, "setState", toJson())
@@ -124,13 +124,13 @@ data class EditMetadata(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`collection` != null) put("collection", encodeWire(`collection`)) else remove("collection")
-        if (`creator` != null) put("creator", encodeWire(`creator`)) else remove("creator")
-        if (`expect` != null) put("expect", encodeWire(`expect`)) else remove("expect")
-        put("id", encodeWire(`id`))
-        if (`summary` != null) put("summary", encodeWire(`summary`)) else remove("summary")
-        if (`tags` != null) put("tags", encodeWire(`tags`)) else remove("tags")
-        if (`title` != null) put("title", encodeWire(`title`)) else remove("title")
+        if (this@EditMetadata.`collection` != null) put("collection", encodeWire(this@EditMetadata.`collection`)) else remove("collection")
+        if (this@EditMetadata.`creator` != null) put("creator", encodeWire(this@EditMetadata.`creator`)) else remove("creator")
+        if (this@EditMetadata.`expect` != null) put("expect", encodeWire(this@EditMetadata.`expect`)) else remove("expect")
+        put("id", encodeWire(this@EditMetadata.`id`))
+        if (this@EditMetadata.`summary` != null) put("summary", encodeWire(this@EditMetadata.`summary`)) else remove("summary")
+        if (this@EditMetadata.`tags` != null) put("tags", encodeWire(this@EditMetadata.`tags`)) else remove("tags")
+        if (this@EditMetadata.`title` != null) put("title", encodeWire(this@EditMetadata.`title`)) else remove("title")
     }
 
     fun domainCommand() = DomainCommand(namespace, "editMetadata", toJson())
@@ -159,8 +159,8 @@ data class Delete(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("expectActivity", encodeWire(`expectActivity`))
-        put("id", encodeWire(`id`))
+        put("expectActivity", encodeWire(this@Delete.`expectActivity`))
+        put("id", encodeWire(this@Delete.`id`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "delete", toJson())
@@ -199,9 +199,9 @@ data class RetainSourceManifestMetadata(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("digest", encodeWire(`digest`))
-        put("mediaType", encodeWire(`mediaType`))
-        put("size", encodeWire(`size`))
+        put("digest", encodeWire(this@RetainSourceManifestMetadata.`digest`))
+        put("mediaType", encodeWire(this@RetainSourceManifestMetadata.`mediaType`))
+        put("size", encodeWire(this@RetainSourceManifestMetadata.`size`))
     }
 
     companion object {
@@ -225,9 +225,9 @@ data class RetainSourceManifestOriginal(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("digest", encodeWire(`digest`))
-        put("mediaType", encodeWire(`mediaType`))
-        put("size", encodeWire(`size`))
+        put("digest", encodeWire(this@RetainSourceManifestOriginal.`digest`))
+        put("mediaType", encodeWire(this@RetainSourceManifestOriginal.`mediaType`))
+        put("size", encodeWire(this@RetainSourceManifestOriginal.`size`))
     }
 
     companion object {
@@ -257,15 +257,15 @@ data class RetainSourceManifest(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("capturedAt", encodeWire(`capturedAt`))
-        put("coverage", encodeWire(`coverage`))
-        put("extractionVersion", encodeWire(`extractionVersion`))
-        put("id", encodeWire(`id`))
-        put("mediaType", encodeWire(`mediaType`))
-        put("metadata", encodeWire(`metadata`))
-        put("origin", encodeWire(`origin`))
-        if (`original` != null) put("original", encodeWire(`original`)) else remove("original")
-        if (`pageCount` != null) put("pageCount", encodeWire(`pageCount`)) else remove("pageCount")
+        put("capturedAt", encodeWire(this@RetainSourceManifest.`capturedAt`))
+        put("coverage", encodeWire(this@RetainSourceManifest.`coverage`))
+        put("extractionVersion", encodeWire(this@RetainSourceManifest.`extractionVersion`))
+        put("id", encodeWire(this@RetainSourceManifest.`id`))
+        put("mediaType", encodeWire(this@RetainSourceManifest.`mediaType`))
+        put("metadata", encodeWire(this@RetainSourceManifest.`metadata`))
+        put("origin", encodeWire(this@RetainSourceManifest.`origin`))
+        if (this@RetainSourceManifest.`original` != null) put("original", encodeWire(this@RetainSourceManifest.`original`)) else remove("original")
+        if (this@RetainSourceManifest.`pageCount` != null) put("pageCount", encodeWire(this@RetainSourceManifest.`pageCount`)) else remove("pageCount")
     }
 
     companion object {
@@ -297,11 +297,11 @@ data class RetainSource(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`expect` != null) put("expect", encodeWire(`expect`)) else remove("expect")
-        put("id", encodeWire(`id`))
-        put("item", encodeWire(`item`))
-        put("manifest", encodeWire(`manifest`))
-        if (`select` != null) put("select", encodeWire(`select`)) else remove("select")
+        if (this@RetainSource.`expect` != null) put("expect", encodeWire(this@RetainSource.`expect`)) else remove("expect")
+        put("id", encodeWire(this@RetainSource.`id`))
+        put("item", encodeWire(this@RetainSource.`item`))
+        put("manifest", encodeWire(this@RetainSource.`manifest`))
+        if (this@RetainSource.`select` != null) put("select", encodeWire(this@RetainSource.`select`)) else remove("select")
     }
 
     fun domainCommand() = DomainCommand(namespace, "retainSource", toJson())
@@ -329,9 +329,9 @@ data class SelectSource(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("expect", encodeWire(`expect`))
-        put("item", encodeWire(`item`))
-        put("source", encodeWire(`source`))
+        put("expect", encodeWire(this@SelectSource.`expect`))
+        put("item", encodeWire(this@SelectSource.`item`))
+        put("source", encodeWire(this@SelectSource.`source`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "selectSource", toJson())
@@ -365,8 +365,8 @@ data class PositionPositionPage(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("index", encodeWire(`index`))
-        put("kind", encodeWire(`kind`))
+        put("index", encodeWire(this@PositionPositionPage.`index`))
+        put("kind", encodeWire(this@PositionPositionPage.`kind`))
     }
 
     companion object {
@@ -398,9 +398,9 @@ data class PositionPositionPassage(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        put("kind", encodeWire(`kind`))
-        put("offsetUTF16", encodeWire(`offsetUTF16`))
+        put("id", encodeWire(this@PositionPositionPassage.`id`))
+        put("kind", encodeWire(this@PositionPositionPassage.`kind`))
+        put("offsetUTF16", encodeWire(this@PositionPositionPassage.`offsetUTF16`))
     }
 
     companion object {
@@ -441,10 +441,10 @@ data class Position(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`expect` != null) put("expect", encodeWire(`expect`)) else remove("expect")
-        put("item", encodeWire(`item`))
-        put("position", encodeWire(`position`))
-        put("source", encodeWire(`source`))
+        if (this@Position.`expect` != null) put("expect", encodeWire(this@Position.`expect`)) else remove("expect")
+        put("item", encodeWire(this@Position.`item`))
+        put("position", encodeWire(this@Position.`position`))
+        put("source", encodeWire(this@Position.`source`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "position", toJson())
@@ -495,11 +495,11 @@ data class ReviseAnnotationAnchorText(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("kind", encodeWire(`kind`))
-        put("lengthUTF16", encodeWire(`lengthUTF16`))
-        put("passageID", encodeWire(`passageID`))
-        put("quote", encodeWire(`quote`))
-        put("startUTF16", encodeWire(`startUTF16`))
+        put("kind", encodeWire(this@ReviseAnnotationAnchorText.`kind`))
+        put("lengthUTF16", encodeWire(this@ReviseAnnotationAnchorText.`lengthUTF16`))
+        put("passageID", encodeWire(this@ReviseAnnotationAnchorText.`passageID`))
+        put("quote", encodeWire(this@ReviseAnnotationAnchorText.`quote`))
+        put("startUTF16", encodeWire(this@ReviseAnnotationAnchorText.`startUTF16`))
     }
 
     companion object {
@@ -532,7 +532,7 @@ data class ReviseAnnotationAnchorItem(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("kind", encodeWire(`kind`))
+        put("kind", encodeWire(this@ReviseAnnotationAnchorItem.`kind`))
     }
 
     companion object {
@@ -564,10 +564,10 @@ data class ReviseAnnotationAnchorUnresolved(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("kind", encodeWire(`kind`))
-        put("location", encodeWire(`location`))
-        put("quote", encodeWire(`quote`))
-        put("reason", encodeWire(`reason`))
+        put("kind", encodeWire(this@ReviseAnnotationAnchorUnresolved.`kind`))
+        put("location", encodeWire(this@ReviseAnnotationAnchorUnresolved.`location`))
+        put("quote", encodeWire(this@ReviseAnnotationAnchorUnresolved.`quote`))
+        put("reason", encodeWire(this@ReviseAnnotationAnchorUnresolved.`reason`))
     }
 
     companion object {
@@ -621,14 +621,14 @@ data class ReviseAnnotation(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("action", encodeWire(`action`))
-        put("anchor", encodeWire(`anchor`))
-        put("id", encodeWire(`id`))
-        put("item", encodeWire(`item`))
-        put("parents", encodeWire(`parents`))
-        put("source", encodeWire(`source`))
-        put("text", encodeWire(`text`))
-        put("thread", encodeWire(`thread`))
+        put("action", encodeWire(this@ReviseAnnotation.`action`))
+        put("anchor", encodeWire(this@ReviseAnnotation.`anchor`))
+        put("id", encodeWire(this@ReviseAnnotation.`id`))
+        put("item", encodeWire(this@ReviseAnnotation.`item`))
+        put("parents", encodeWire(this@ReviseAnnotation.`parents`))
+        put("source", encodeWire(this@ReviseAnnotation.`source`))
+        put("text", encodeWire(this@ReviseAnnotation.`text`))
+        put("thread", encodeWire(this@ReviseAnnotation.`thread`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "reviseAnnotation", toJson())
@@ -661,11 +661,11 @@ data class TagAnnotations(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`expect` != null) put("expect", encodeWire(`expect`)) else remove("expect")
-        put("id", encodeWire(`id`))
-        put("included", encodeWire(`included`))
-        put("tag", encodeWire(`tag`))
-        put("threads", encodeWire(`threads`))
+        if (this@TagAnnotations.`expect` != null) put("expect", encodeWire(this@TagAnnotations.`expect`)) else remove("expect")
+        put("id", encodeWire(this@TagAnnotations.`id`))
+        put("included", encodeWire(this@TagAnnotations.`included`))
+        put("tag", encodeWire(this@TagAnnotations.`tag`))
+        put("threads", encodeWire(this@TagAnnotations.`threads`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "tagAnnotations", toJson())
@@ -695,11 +695,11 @@ data class FollowFeed(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`expect` != null) put("expect", encodeWire(`expect`)) else remove("expect")
-        put("folders", encodeWire(`folders`))
-        put("id", encodeWire(`id`))
-        put("title", encodeWire(`title`))
-        put("url", encodeWire(`url`))
+        if (this@FollowFeed.`expect` != null) put("expect", encodeWire(this@FollowFeed.`expect`)) else remove("expect")
+        put("folders", encodeWire(this@FollowFeed.`folders`))
+        put("id", encodeWire(this@FollowFeed.`id`))
+        put("title", encodeWire(this@FollowFeed.`title`))
+        put("url", encodeWire(this@FollowFeed.`url`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "followFeed", toJson())
@@ -726,8 +726,8 @@ data class UnfollowFeed(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("expect", encodeWire(`expect`))
-        put("id", encodeWire(`id`))
+        put("expect", encodeWire(this@UnfollowFeed.`expect`))
+        put("id", encodeWire(this@UnfollowFeed.`id`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "unfollowFeed", toJson())
@@ -752,9 +752,9 @@ data class OrganizeFeed(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("expect", encodeWire(`expect`))
-        put("folders", encodeWire(`folders`))
-        put("id", encodeWire(`id`))
+        put("expect", encodeWire(this@OrganizeFeed.`expect`))
+        put("folders", encodeWire(this@OrganizeFeed.`folders`))
+        put("id", encodeWire(this@OrganizeFeed.`id`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "organizeFeed", toJson())
@@ -784,13 +784,13 @@ data class RefreshFeedEntriesElement(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("author", encodeWire(`author`))
-        put("id", encodeWire(`id`))
-        if (`published` != null) put("published", encodeWire(`published`)) else remove("published")
-        put("publisherIdentity", encodeWire(`publisherIdentity`))
-        put("summary", encodeWire(`summary`))
-        put("title", encodeWire(`title`))
-        if (`url` != null) put("url", encodeWire(`url`)) else remove("url")
+        put("author", encodeWire(this@RefreshFeedEntriesElement.`author`))
+        put("id", encodeWire(this@RefreshFeedEntriesElement.`id`))
+        if (this@RefreshFeedEntriesElement.`published` != null) put("published", encodeWire(this@RefreshFeedEntriesElement.`published`)) else remove("published")
+        put("publisherIdentity", encodeWire(this@RefreshFeedEntriesElement.`publisherIdentity`))
+        put("summary", encodeWire(this@RefreshFeedEntriesElement.`summary`))
+        put("title", encodeWire(this@RefreshFeedEntriesElement.`title`))
+        if (this@RefreshFeedEntriesElement.`url` != null) put("url", encodeWire(this@RefreshFeedEntriesElement.`url`)) else remove("url")
     }
 
     companion object {
@@ -818,9 +818,9 @@ data class RefreshFeedResponse(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("digest", encodeWire(`digest`))
-        put("mediaType", encodeWire(`mediaType`))
-        put("size", encodeWire(`size`))
+        put("digest", encodeWire(this@RefreshFeedResponse.`digest`))
+        put("mediaType", encodeWire(this@RefreshFeedResponse.`mediaType`))
+        put("size", encodeWire(this@RefreshFeedResponse.`size`))
     }
 
     companion object {
@@ -847,12 +847,12 @@ data class RefreshFeed(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("entries", encodeWire(`entries`))
-        put("expect", encodeWire(`expect`))
-        put("id", encodeWire(`id`))
-        if (`omitted` != null) put("omitted", encodeWire(`omitted`)) else remove("omitted")
-        put("response", encodeWire(`response`))
-        if (`title` != null) put("title", encodeWire(`title`)) else remove("title")
+        put("entries", encodeWire(this@RefreshFeed.`entries`))
+        put("expect", encodeWire(this@RefreshFeed.`expect`))
+        put("id", encodeWire(this@RefreshFeed.`id`))
+        if (this@RefreshFeed.`omitted` != null) put("omitted", encodeWire(this@RefreshFeed.`omitted`)) else remove("omitted")
+        put("response", encodeWire(this@RefreshFeed.`response`))
+        if (this@RefreshFeed.`title` != null) put("title", encodeWire(this@RefreshFeed.`title`)) else remove("title")
     }
 
     fun domainCommand() = DomainCommand(namespace, "refreshFeed", toJson())
@@ -968,20 +968,20 @@ data class ReviseViewQuery(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`availability` != null) put("availability", encodeWire(`availability`)) else remove("availability")
-        if (`collection` != null) put("collection", encodeWire(`collection`)) else remove("collection")
-        if (`consumption` != null) put("consumption", encodeWire(`consumption`)) else remove("consumption")
-        if (`direction` != null) put("direction", encodeWire(`direction`)) else remove("direction")
-        if (`includeDeleted` != null) put("includeDeleted", encodeWire(`includeDeleted`)) else remove("includeDeleted")
-        if (`kind` != null) put("kind", encodeWire(`kind`)) else remove("kind")
-        if (`retention` != null) put("retention", encodeWire(`retention`)) else remove("retention")
-        if (`search` != null) put("search", encodeWire(`search`)) else remove("search")
-        if (`shelf` != null) put("shelf", encodeWire(`shelf`)) else remove("shelf")
-        if (`sort` != null) put("sort", encodeWire(`sort`)) else remove("sort")
-        if (`source` != null) put("source", encodeWire(`source`)) else remove("source")
-        if (`sourceStatus` != null) put("sourceStatus", encodeWire(`sourceStatus`)) else remove("sourceStatus")
-        if (`tag` != null) put("tag", encodeWire(`tag`)) else remove("tag")
-        if (`version` != null) put("version", encodeWire(`version`)) else remove("version")
+        if (this@ReviseViewQuery.`availability` != null) put("availability", encodeWire(this@ReviseViewQuery.`availability`)) else remove("availability")
+        if (this@ReviseViewQuery.`collection` != null) put("collection", encodeWire(this@ReviseViewQuery.`collection`)) else remove("collection")
+        if (this@ReviseViewQuery.`consumption` != null) put("consumption", encodeWire(this@ReviseViewQuery.`consumption`)) else remove("consumption")
+        if (this@ReviseViewQuery.`direction` != null) put("direction", encodeWire(this@ReviseViewQuery.`direction`)) else remove("direction")
+        if (this@ReviseViewQuery.`includeDeleted` != null) put("includeDeleted", encodeWire(this@ReviseViewQuery.`includeDeleted`)) else remove("includeDeleted")
+        if (this@ReviseViewQuery.`kind` != null) put("kind", encodeWire(this@ReviseViewQuery.`kind`)) else remove("kind")
+        if (this@ReviseViewQuery.`retention` != null) put("retention", encodeWire(this@ReviseViewQuery.`retention`)) else remove("retention")
+        if (this@ReviseViewQuery.`search` != null) put("search", encodeWire(this@ReviseViewQuery.`search`)) else remove("search")
+        if (this@ReviseViewQuery.`shelf` != null) put("shelf", encodeWire(this@ReviseViewQuery.`shelf`)) else remove("shelf")
+        if (this@ReviseViewQuery.`sort` != null) put("sort", encodeWire(this@ReviseViewQuery.`sort`)) else remove("sort")
+        if (this@ReviseViewQuery.`source` != null) put("source", encodeWire(this@ReviseViewQuery.`source`)) else remove("source")
+        if (this@ReviseViewQuery.`sourceStatus` != null) put("sourceStatus", encodeWire(this@ReviseViewQuery.`sourceStatus`)) else remove("sourceStatus")
+        if (this@ReviseViewQuery.`tag` != null) put("tag", encodeWire(this@ReviseViewQuery.`tag`)) else remove("tag")
+        if (this@ReviseViewQuery.`version` != null) put("version", encodeWire(this@ReviseViewQuery.`version`)) else remove("version")
     }
 
     companion object {
@@ -1019,12 +1019,12 @@ data class ReviseView(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("deleted", encodeWire(`deleted`))
-        put("id", encodeWire(`id`))
-        put("name", encodeWire(`name`))
-        put("parents", encodeWire(`parents`))
-        put("query", encodeWire(`query`))
-        put("view", encodeWire(`view`))
+        put("deleted", encodeWire(this@ReviseView.`deleted`))
+        put("id", encodeWire(this@ReviseView.`id`))
+        put("name", encodeWire(this@ReviseView.`name`))
+        put("parents", encodeWire(this@ReviseView.`parents`))
+        put("query", encodeWire(this@ReviseView.`query`))
+        put("view", encodeWire(this@ReviseView.`view`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "reviseView", toJson())
@@ -1070,11 +1070,11 @@ data class ChangeReview(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("action", encodeWire(`action`))
-        if (`annotation` != null) put("annotation", encodeWire(`annotation`)) else remove("annotation")
-        put("id", encodeWire(`id`))
-        if (`thread` != null) put("thread", encodeWire(`thread`)) else remove("thread")
-        if (`undoing` != null) put("undoing", encodeWire(`undoing`)) else remove("undoing")
+        put("action", encodeWire(this@ChangeReview.`action`))
+        if (this@ChangeReview.`annotation` != null) put("annotation", encodeWire(this@ChangeReview.`annotation`)) else remove("annotation")
+        put("id", encodeWire(this@ChangeReview.`id`))
+        if (this@ChangeReview.`thread` != null) put("thread", encodeWire(this@ChangeReview.`thread`)) else remove("thread")
+        if (this@ChangeReview.`undoing` != null) put("undoing", encodeWire(this@ChangeReview.`undoing`)) else remove("undoing")
     }
 
     fun domainCommand() = DomainCommand(namespace, "changeReview", toJson())
@@ -1102,9 +1102,9 @@ data class KeepAnswerClaimsElementCitationsElement(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`anchor` != null) put("anchor", encodeWire(`anchor`)) else remove("anchor")
-        if (`annotation` != null) put("annotation", encodeWire(`annotation`)) else remove("annotation")
-        put("source", encodeWire(`source`))
+        if (this@KeepAnswerClaimsElementCitationsElement.`anchor` != null) put("anchor", encodeWire(this@KeepAnswerClaimsElementCitationsElement.`anchor`)) else remove("anchor")
+        if (this@KeepAnswerClaimsElementCitationsElement.`annotation` != null) put("annotation", encodeWire(this@KeepAnswerClaimsElementCitationsElement.`annotation`)) else remove("annotation")
+        put("source", encodeWire(this@KeepAnswerClaimsElementCitationsElement.`source`))
     }
 
     companion object {
@@ -1127,8 +1127,8 @@ data class KeepAnswerClaimsElement(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("citations", encodeWire(`citations`))
-        put("text", encodeWire(`text`))
+        put("citations", encodeWire(this@KeepAnswerClaimsElement.`citations`))
+        put("text", encodeWire(this@KeepAnswerClaimsElement.`text`))
     }
 
     companion object {
@@ -1155,13 +1155,13 @@ data class KeepAnswer(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("claims", encodeWire(`claims`))
-        put("engine", encodeWire(`engine`))
-        put("evidence", encodeWire(`evidence`))
-        put("id", encodeWire(`id`))
-        put("promptRevision", encodeWire(`promptRevision`))
-        put("question", encodeWire(`question`))
-        put("runtime", encodeWire(`runtime`))
+        put("claims", encodeWire(this@KeepAnswer.`claims`))
+        put("engine", encodeWire(this@KeepAnswer.`engine`))
+        put("evidence", encodeWire(this@KeepAnswer.`evidence`))
+        put("id", encodeWire(this@KeepAnswer.`id`))
+        put("promptRevision", encodeWire(this@KeepAnswer.`promptRevision`))
+        put("question", encodeWire(this@KeepAnswer.`question`))
+        put("runtime", encodeWire(this@KeepAnswer.`runtime`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "keepAnswer", toJson())
@@ -1192,10 +1192,10 @@ data class SetAnswerVisibility(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("answer", encodeWire(`answer`))
-        put("hidden", encodeWire(`hidden`))
-        put("id", encodeWire(`id`))
-        put("parents", encodeWire(`parents`))
+        put("answer", encodeWire(this@SetAnswerVisibility.`answer`))
+        put("hidden", encodeWire(this@SetAnswerVisibility.`hidden`))
+        put("id", encodeWire(this@SetAnswerVisibility.`id`))
+        put("parents", encodeWire(this@SetAnswerVisibility.`parents`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "setAnswerVisibility", toJson())
@@ -1234,9 +1234,9 @@ data class ReviseConnectionSource(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`annotation` != null) put("annotation", encodeWire(`annotation`)) else remove("annotation")
-        put("item", encodeWire(`item`))
-        put("source", encodeWire(`source`))
+        if (this@ReviseConnectionSource.`annotation` != null) put("annotation", encodeWire(this@ReviseConnectionSource.`annotation`)) else remove("annotation")
+        put("item", encodeWire(this@ReviseConnectionSource.`item`))
+        put("source", encodeWire(this@ReviseConnectionSource.`source`))
     }
 
     companion object {
@@ -1265,14 +1265,14 @@ data class ReviseConnection(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("connection", encodeWire(`connection`))
-        put("id", encodeWire(`id`))
-        put("parents", encodeWire(`parents`))
-        put("reason", encodeWire(`reason`))
-        put("relation", encodeWire(`relation`))
-        put("retracted", encodeWire(`retracted`))
-        put("source", encodeWire(`source`))
-        put("target", encodeWire(`target`))
+        put("connection", encodeWire(this@ReviseConnection.`connection`))
+        put("id", encodeWire(this@ReviseConnection.`id`))
+        put("parents", encodeWire(this@ReviseConnection.`parents`))
+        put("reason", encodeWire(this@ReviseConnection.`reason`))
+        put("relation", encodeWire(this@ReviseConnection.`relation`))
+        put("retracted", encodeWire(this@ReviseConnection.`retracted`))
+        put("source", encodeWire(this@ReviseConnection.`source`))
+        put("target", encodeWire(this@ReviseConnection.`target`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "reviseConnection", toJson())
@@ -1331,12 +1331,12 @@ data class SetMagazineSubscription(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`accessUntil` != null) put("accessUntil", encodeWire(`accessUntil`)) else remove("accessUntil")
-        if (`expect` != null) put("expect", encodeWire(`expect`)) else remove("expect")
-        put("id", encodeWire(`id`))
-        put("plan", encodeWire(`plan`))
-        put("publication", encodeWire(`publication`))
-        put("status", encodeWire(`status`))
+        if (this@SetMagazineSubscription.`accessUntil` != null) put("accessUntil", encodeWire(this@SetMagazineSubscription.`accessUntil`)) else remove("accessUntil")
+        if (this@SetMagazineSubscription.`expect` != null) put("expect", encodeWire(this@SetMagazineSubscription.`expect`)) else remove("expect")
+        put("id", encodeWire(this@SetMagazineSubscription.`id`))
+        put("plan", encodeWire(this@SetMagazineSubscription.`plan`))
+        put("publication", encodeWire(this@SetMagazineSubscription.`publication`))
+        put("status", encodeWire(this@SetMagazineSubscription.`status`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "setMagazineSubscription", toJson())
@@ -1378,12 +1378,12 @@ data class RetainSourceMetadataValueVariant1Provenance(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("documentID", encodeWire(`documentID`))
-        put("importedAt", encodeWire(`importedAt`))
-        put("rawExport", encodeWire(`rawExport`))
-        put("sourceRecordDigest", encodeWire(`sourceRecordDigest`))
-        if (`sourceSavedAt` != null) put("sourceSavedAt", encodeWire(`sourceSavedAt`)) else remove("sourceSavedAt")
-        put("version", encodeWire(`version`))
+        put("documentID", encodeWire(this@RetainSourceMetadataValueVariant1Provenance.`documentID`))
+        put("importedAt", encodeWire(this@RetainSourceMetadataValueVariant1Provenance.`importedAt`))
+        put("rawExport", encodeWire(this@RetainSourceMetadataValueVariant1Provenance.`rawExport`))
+        put("sourceRecordDigest", encodeWire(this@RetainSourceMetadataValueVariant1Provenance.`sourceRecordDigest`))
+        if (this@RetainSourceMetadataValueVariant1Provenance.`sourceSavedAt` != null) put("sourceSavedAt", encodeWire(this@RetainSourceMetadataValueVariant1Provenance.`sourceSavedAt`)) else remove("sourceSavedAt")
+        put("version", encodeWire(this@RetainSourceMetadataValueVariant1Provenance.`version`))
     }
 
     companion object {
@@ -1419,18 +1419,18 @@ data class RetainSourceMetadataValueVariant1Values(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("author", encodeWire(`author`))
-        if (`category` != null) put("category", encodeWire(`category`)) else remove("category")
-        if (`firstOpened` != null) put("firstOpened", encodeWire(`firstOpened`)) else remove("firstOpened")
-        if (`lastOpened` != null) put("lastOpened", encodeWire(`lastOpened`)) else remove("lastOpened")
-        if (`published` != null) put("published", encodeWire(`published`)) else remove("published")
-        if (`sourceLocation` != null) put("sourceLocation", encodeWire(`sourceLocation`)) else remove("sourceLocation")
-        put("sourceName", encodeWire(`sourceName`))
-        put("summary", encodeWire(`summary`))
-        if (`suppliedFraction` != null) put("suppliedFraction", encodeWire(`suppliedFraction`)) else remove("suppliedFraction")
-        put("tags", encodeWire(`tags`))
-        put("title", encodeWire(`title`))
-        if (`url` != null) put("url", encodeWire(`url`)) else remove("url")
+        put("author", encodeWire(this@RetainSourceMetadataValueVariant1Values.`author`))
+        if (this@RetainSourceMetadataValueVariant1Values.`category` != null) put("category", encodeWire(this@RetainSourceMetadataValueVariant1Values.`category`)) else remove("category")
+        if (this@RetainSourceMetadataValueVariant1Values.`firstOpened` != null) put("firstOpened", encodeWire(this@RetainSourceMetadataValueVariant1Values.`firstOpened`)) else remove("firstOpened")
+        if (this@RetainSourceMetadataValueVariant1Values.`lastOpened` != null) put("lastOpened", encodeWire(this@RetainSourceMetadataValueVariant1Values.`lastOpened`)) else remove("lastOpened")
+        if (this@RetainSourceMetadataValueVariant1Values.`published` != null) put("published", encodeWire(this@RetainSourceMetadataValueVariant1Values.`published`)) else remove("published")
+        if (this@RetainSourceMetadataValueVariant1Values.`sourceLocation` != null) put("sourceLocation", encodeWire(this@RetainSourceMetadataValueVariant1Values.`sourceLocation`)) else remove("sourceLocation")
+        put("sourceName", encodeWire(this@RetainSourceMetadataValueVariant1Values.`sourceName`))
+        put("summary", encodeWire(this@RetainSourceMetadataValueVariant1Values.`summary`))
+        if (this@RetainSourceMetadataValueVariant1Values.`suppliedFraction` != null) put("suppliedFraction", encodeWire(this@RetainSourceMetadataValueVariant1Values.`suppliedFraction`)) else remove("suppliedFraction")
+        put("tags", encodeWire(this@RetainSourceMetadataValueVariant1Values.`tags`))
+        put("title", encodeWire(this@RetainSourceMetadataValueVariant1Values.`title`))
+        if (this@RetainSourceMetadataValueVariant1Values.`url` != null) put("url", encodeWire(this@RetainSourceMetadataValueVariant1Values.`url`)) else remove("url")
     }
 
     companion object {
@@ -1463,9 +1463,9 @@ data class RetainSourceMetadataValueVariant1(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("provenance", encodeWire(`provenance`))
-        put("values", encodeWire(`values`))
-        put("version", encodeWire(`version`))
+        put("provenance", encodeWire(this@RetainSourceMetadataValueVariant1.`provenance`))
+        put("values", encodeWire(this@RetainSourceMetadataValueVariant1.`values`))
+        put("version", encodeWire(this@RetainSourceMetadataValueVariant1.`version`))
     }
 
     companion object {
@@ -1504,15 +1504,15 @@ data class RetainSourceMetadataValueVariant2(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`amazonBookID` != null) put("amazonBookID", encodeWire(`amazonBookID`)) else remove("amazonBookID")
-        put("author", encodeWire(`author`))
-        put("format", encodeWire(`format`))
-        put("importedAt", encodeWire(`importedAt`))
-        put("rawExport", encodeWire(`rawExport`))
-        put("sourceRecordDigest", encodeWire(`sourceRecordDigest`))
-        put("title", encodeWire(`title`))
-        put("version", encodeWire(`version`))
-        put("workKey", encodeWire(`workKey`))
+        if (this@RetainSourceMetadataValueVariant2.`amazonBookID` != null) put("amazonBookID", encodeWire(this@RetainSourceMetadataValueVariant2.`amazonBookID`)) else remove("amazonBookID")
+        put("author", encodeWire(this@RetainSourceMetadataValueVariant2.`author`))
+        put("format", encodeWire(this@RetainSourceMetadataValueVariant2.`format`))
+        put("importedAt", encodeWire(this@RetainSourceMetadataValueVariant2.`importedAt`))
+        put("rawExport", encodeWire(this@RetainSourceMetadataValueVariant2.`rawExport`))
+        put("sourceRecordDigest", encodeWire(this@RetainSourceMetadataValueVariant2.`sourceRecordDigest`))
+        put("title", encodeWire(this@RetainSourceMetadataValueVariant2.`title`))
+        put("version", encodeWire(this@RetainSourceMetadataValueVariant2.`version`))
+        put("workKey", encodeWire(this@RetainSourceMetadataValueVariant2.`workKey`))
     }
 
     companion object {
@@ -1560,11 +1560,11 @@ data class RetainSourceMetadata(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        put("item", encodeWire(`item`))
-        put("kind", encodeWire(`kind`))
-        put("raw", encodeWire(`raw`))
-        put("value", encodeWire(`value`))
+        put("id", encodeWire(this@RetainSourceMetadata.`id`))
+        put("item", encodeWire(this@RetainSourceMetadata.`item`))
+        put("kind", encodeWire(this@RetainSourceMetadata.`kind`))
+        put("raw", encodeWire(this@RetainSourceMetadata.`raw`))
+        put("value", encodeWire(this@RetainSourceMetadata.`value`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "retainSourceMetadata", toJson())
@@ -1594,11 +1594,11 @@ data class AttachOriginal(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("expect", encodeWire(`expect`))
-        put("expectActivity", encodeWire(`expectActivity`))
-        put("item", encodeWire(`item`))
-        put("manifest", encodeWire(`manifest`))
-        put("metadata", encodeWire(`metadata`))
+        put("expect", encodeWire(this@AttachOriginal.`expect`))
+        put("expectActivity", encodeWire(this@AttachOriginal.`expectActivity`))
+        put("item", encodeWire(this@AttachOriginal.`item`))
+        put("manifest", encodeWire(this@AttachOriginal.`manifest`))
+        put("metadata", encodeWire(this@AttachOriginal.`metadata`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "attachOriginal", toJson())
@@ -1626,9 +1626,9 @@ data class RetainImagesAssetsElementBlob(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("digest", encodeWire(`digest`))
-        put("mediaType", encodeWire(`mediaType`))
-        put("size", encodeWire(`size`))
+        put("digest", encodeWire(this@RetainImagesAssetsElementBlob.`digest`))
+        put("mediaType", encodeWire(this@RetainImagesAssetsElementBlob.`mediaType`))
+        put("size", encodeWire(this@RetainImagesAssetsElementBlob.`size`))
     }
 
     companion object {
@@ -1657,14 +1657,14 @@ data class RetainImagesAssetsElementCandidate(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`afterPassageID` != null) put("afterPassageID", encodeWire(`afterPassageID`)) else remove("afterPassageID")
-        put("alt", encodeWire(`alt`))
-        if (`baseURL` != null) put("baseURL", encodeWire(`baseURL`)) else remove("baseURL")
-        put("id", encodeWire(`id`))
-        put("index", encodeWire(`index`))
-        put("itemID", encodeWire(`itemID`))
-        put("source", encodeWire(`source`))
-        put("sourceURL", encodeWire(`sourceURL`))
+        if (this@RetainImagesAssetsElementCandidate.`afterPassageID` != null) put("afterPassageID", encodeWire(this@RetainImagesAssetsElementCandidate.`afterPassageID`)) else remove("afterPassageID")
+        put("alt", encodeWire(this@RetainImagesAssetsElementCandidate.`alt`))
+        if (this@RetainImagesAssetsElementCandidate.`baseURL` != null) put("baseURL", encodeWire(this@RetainImagesAssetsElementCandidate.`baseURL`)) else remove("baseURL")
+        put("id", encodeWire(this@RetainImagesAssetsElementCandidate.`id`))
+        put("index", encodeWire(this@RetainImagesAssetsElementCandidate.`index`))
+        put("itemID", encodeWire(this@RetainImagesAssetsElementCandidate.`itemID`))
+        put("source", encodeWire(this@RetainImagesAssetsElementCandidate.`source`))
+        put("sourceURL", encodeWire(this@RetainImagesAssetsElementCandidate.`sourceURL`))
     }
 
     companion object {
@@ -1709,13 +1709,13 @@ data class RetainImagesAssetsElement(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("blob", encodeWire(`blob`))
-        put("candidate", encodeWire(`candidate`))
-        put("capturedAt", encodeWire(`capturedAt`))
-        put("height", encodeWire(`height`))
-        put("mime", encodeWire(`mime`))
-        put("observedURLs", encodeWire(`observedURLs`))
-        put("width", encodeWire(`width`))
+        put("blob", encodeWire(this@RetainImagesAssetsElement.`blob`))
+        put("candidate", encodeWire(this@RetainImagesAssetsElement.`candidate`))
+        put("capturedAt", encodeWire(this@RetainImagesAssetsElement.`capturedAt`))
+        put("height", encodeWire(this@RetainImagesAssetsElement.`height`))
+        put("mime", encodeWire(this@RetainImagesAssetsElement.`mime`))
+        put("observedURLs", encodeWire(this@RetainImagesAssetsElement.`observedURLs`))
+        put("width", encodeWire(this@RetainImagesAssetsElement.`width`))
     }
 
     companion object {
@@ -1754,9 +1754,9 @@ data class RetainImagesCoverageResultsElement(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("candidate", encodeWire(`candidate`))
-        put("outcome", encodeWire(`outcome`))
-        if (`reason` != null) put("reason", encodeWire(`reason`)) else remove("reason")
+        put("candidate", encodeWire(this@RetainImagesCoverageResultsElement.`candidate`))
+        put("outcome", encodeWire(this@RetainImagesCoverageResultsElement.`outcome`))
+        if (this@RetainImagesCoverageResultsElement.`reason` != null) put("reason", encodeWire(this@RetainImagesCoverageResultsElement.`reason`)) else remove("reason")
     }
 
     companion object {
@@ -1778,7 +1778,7 @@ data class RetainImagesCoverage(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("results", encodeWire(`results`))
+        put("results", encodeWire(this@RetainImagesCoverage.`results`))
     }
 
     companion object {
@@ -1802,11 +1802,11 @@ data class RetainImages(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("assets", encodeWire(`assets`))
-        put("coverage", encodeWire(`coverage`))
-        put("expect", encodeWire(`expect`))
-        put("item", encodeWire(`item`))
-        put("source", encodeWire(`source`))
+        put("assets", encodeWire(this@RetainImages.`assets`))
+        put("coverage", encodeWire(this@RetainImages.`coverage`))
+        put("expect", encodeWire(this@RetainImages.`expect`))
+        put("item", encodeWire(this@RetainImages.`item`))
+        put("source", encodeWire(this@RetainImages.`source`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "retainImages", toJson())
@@ -1834,9 +1834,9 @@ data class CaptureReadingNotesElement(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("anchor", encodeWire(`anchor`))
-        put("id", encodeWire(`id`))
-        put("text", encodeWire(`text`))
+        put("anchor", encodeWire(this@CaptureReadingNotesElement.`anchor`))
+        put("id", encodeWire(this@CaptureReadingNotesElement.`id`))
+        put("text", encodeWire(this@CaptureReadingNotesElement.`text`))
     }
 
     companion object {
@@ -1863,12 +1863,12 @@ data class CaptureReading(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("expect", encodeWire(`expect`))
-        put("id", encodeWire(`id`))
-        put("item", encodeWire(`item`))
-        put("notes", encodeWire(`notes`))
-        put("position", encodeWire(`position`))
-        put("source", encodeWire(`source`))
+        put("expect", encodeWire(this@CaptureReading.`expect`))
+        put("id", encodeWire(this@CaptureReading.`id`))
+        put("item", encodeWire(this@CaptureReading.`item`))
+        put("notes", encodeWire(this@CaptureReading.`notes`))
+        put("position", encodeWire(this@CaptureReading.`position`))
+        put("source", encodeWire(this@CaptureReading.`source`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "captureReading", toJson())
@@ -1897,9 +1897,9 @@ data class SelectReadingCheckpoint(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("checkpoint", encodeWire(`checkpoint`))
-        put("expect", encodeWire(`expect`))
-        put("item", encodeWire(`item`))
+        put("checkpoint", encodeWire(this@SelectReadingCheckpoint.`checkpoint`))
+        put("expect", encodeWire(this@SelectReadingCheckpoint.`expect`))
+        put("item", encodeWire(this@SelectReadingCheckpoint.`item`))
     }
 
     fun domainCommand() = DomainCommand(namespace, "selectReadingCheckpoint", toJson())
@@ -1924,8 +1924,8 @@ data class TextPreview(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("text", encodeWire(`text`))
-        put("truncated", encodeWire(`truncated`))
+        put("text", encodeWire(this@TextPreview.`text`))
+        put("truncated", encodeWire(this@TextPreview.`truncated`))
     }
 
     companion object {
@@ -1960,21 +1960,21 @@ data class ItemRow(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        if (`title` != null) put("title", encodeWire(`title`)) else remove("title")
-        if (`creator` != null) put("creator", encodeWire(`creator`)) else remove("creator")
-        if (`url` != null) put("url", encodeWire(`url`)) else remove("url")
-        put("kind", encodeWire(`kind`))
-        if (`consumption` != null) put("consumption", encodeWire(`consumption`)) else remove("consumption")
-        if (`retention` != null) put("retention", encodeWire(`retention`)) else remove("retention")
-        if (`added` != null) put("added", encodeWire(`added`)) else remove("added")
-        put("sourceStatus", encodeWire(`sourceStatus`))
-        if (`progress` != null) put("progress", encodeWire(`progress`)) else remove("progress")
-        put("noteCount", encodeWire(`noteCount`))
-        put("conflictCount", encodeWire(`conflictCount`))
-        put("revision", encodeWire(`revision`))
-        if (`touched` != null) put("touched", encodeWire(`touched`)) else remove("touched")
-        if (`deleted` != null) put("deleted", encodeWire(`deleted`)) else remove("deleted")
+        put("id", encodeWire(this@ItemRow.`id`))
+        if (this@ItemRow.`title` != null) put("title", encodeWire(this@ItemRow.`title`)) else remove("title")
+        if (this@ItemRow.`creator` != null) put("creator", encodeWire(this@ItemRow.`creator`)) else remove("creator")
+        if (this@ItemRow.`url` != null) put("url", encodeWire(this@ItemRow.`url`)) else remove("url")
+        put("kind", encodeWire(this@ItemRow.`kind`))
+        if (this@ItemRow.`consumption` != null) put("consumption", encodeWire(this@ItemRow.`consumption`)) else remove("consumption")
+        if (this@ItemRow.`retention` != null) put("retention", encodeWire(this@ItemRow.`retention`)) else remove("retention")
+        if (this@ItemRow.`added` != null) put("added", encodeWire(this@ItemRow.`added`)) else remove("added")
+        put("sourceStatus", encodeWire(this@ItemRow.`sourceStatus`))
+        if (this@ItemRow.`progress` != null) put("progress", encodeWire(this@ItemRow.`progress`)) else remove("progress")
+        put("noteCount", encodeWire(this@ItemRow.`noteCount`))
+        put("conflictCount", encodeWire(this@ItemRow.`conflictCount`))
+        put("revision", encodeWire(this@ItemRow.`revision`))
+        if (this@ItemRow.`touched` != null) put("touched", encodeWire(this@ItemRow.`touched`)) else remove("touched")
+        if (this@ItemRow.`deleted` != null) put("deleted", encodeWire(this@ItemRow.`deleted`)) else remove("deleted")
     }
 
     companion object {
@@ -2012,11 +2012,11 @@ data class ItemDetail(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("item", encodeWire(`item`))
-        put("heads", encodeWire(`heads`))
-        if (`selectedSource` != null) put("selectedSource", encodeWire(`selectedSource`)) else remove("selectedSource")
-        put("metadataOnly", encodeWire(`metadataOnly`))
-        if (`extensions` != null) put("extensions", encodeWire(`extensions`)) else remove("extensions")
+        put("item", encodeWire(this@ItemDetail.`item`))
+        put("heads", encodeWire(this@ItemDetail.`heads`))
+        if (this@ItemDetail.`selectedSource` != null) put("selectedSource", encodeWire(this@ItemDetail.`selectedSource`)) else remove("selectedSource")
+        put("metadataOnly", encodeWire(this@ItemDetail.`metadataOnly`))
+        if (this@ItemDetail.`extensions` != null) put("extensions", encodeWire(this@ItemDetail.`extensions`)) else remove("extensions")
     }
 
     companion object {
@@ -2054,21 +2054,21 @@ data class ItemValue(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        if (`title` != null) put("title", encodeWire(`title`)) else remove("title")
-        if (`creator` != null) put("creator", encodeWire(`creator`)) else remove("creator")
-        if (`summary` != null) put("summary", encodeWire(`summary`)) else remove("summary")
-        if (`collection` != null) put("collection", encodeWire(`collection`)) else remove("collection")
-        if (`tags` != null) put("tags", encodeWire(`tags`)) else remove("tags")
-        if (`url` != null) put("url", encodeWire(`url`)) else remove("url")
-        if (`consumption` != null) put("consumption", encodeWire(`consumption`)) else remove("consumption")
-        if (`retention` != null) put("retention", encodeWire(`retention`)) else remove("retention")
-        if (`added` != null) put("added", encodeWire(`added`)) else remove("added")
-        put("revision", encodeWire(`revision`))
-        put("author", encodeWire(`author`))
-        put("authorLabel", encodeWire(`authorLabel`))
-        put("origin", encodeWire(`origin`))
-        put("clock", encodeWire(`clock`))
+        put("id", encodeWire(this@ItemValue.`id`))
+        if (this@ItemValue.`title` != null) put("title", encodeWire(this@ItemValue.`title`)) else remove("title")
+        if (this@ItemValue.`creator` != null) put("creator", encodeWire(this@ItemValue.`creator`)) else remove("creator")
+        if (this@ItemValue.`summary` != null) put("summary", encodeWire(this@ItemValue.`summary`)) else remove("summary")
+        if (this@ItemValue.`collection` != null) put("collection", encodeWire(this@ItemValue.`collection`)) else remove("collection")
+        if (this@ItemValue.`tags` != null) put("tags", encodeWire(this@ItemValue.`tags`)) else remove("tags")
+        if (this@ItemValue.`url` != null) put("url", encodeWire(this@ItemValue.`url`)) else remove("url")
+        if (this@ItemValue.`consumption` != null) put("consumption", encodeWire(this@ItemValue.`consumption`)) else remove("consumption")
+        if (this@ItemValue.`retention` != null) put("retention", encodeWire(this@ItemValue.`retention`)) else remove("retention")
+        if (this@ItemValue.`added` != null) put("added", encodeWire(this@ItemValue.`added`)) else remove("added")
+        put("revision", encodeWire(this@ItemValue.`revision`))
+        put("author", encodeWire(this@ItemValue.`author`))
+        put("authorLabel", encodeWire(this@ItemValue.`authorLabel`))
+        put("origin", encodeWire(this@ItemValue.`origin`))
+        put("clock", encodeWire(this@ItemValue.`clock`))
     }
 
     companion object {
@@ -2106,11 +2106,11 @@ data class ItemHeads(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`activity` != null) put("activity", encodeWire(`activity`)) else remove("activity")
-        if (`metadata` != null) put("metadata", encodeWire(`metadata`)) else remove("metadata")
-        if (`position` != null) put("position", encodeWire(`position`)) else remove("position")
-        if (`source` != null) put("source", encodeWire(`source`)) else remove("source")
-        if (`state` != null) put("state", encodeWire(`state`)) else remove("state")
+        if (this@ItemHeads.`activity` != null) put("activity", encodeWire(this@ItemHeads.`activity`)) else remove("activity")
+        if (this@ItemHeads.`metadata` != null) put("metadata", encodeWire(this@ItemHeads.`metadata`)) else remove("metadata")
+        if (this@ItemHeads.`position` != null) put("position", encodeWire(this@ItemHeads.`position`)) else remove("position")
+        if (this@ItemHeads.`source` != null) put("source", encodeWire(this@ItemHeads.`source`)) else remove("source")
+        if (this@ItemHeads.`state` != null) put("state", encodeWire(this@ItemHeads.`state`)) else remove("state")
     }
 
     companion object {
@@ -2142,15 +2142,15 @@ data class ReadingCounts(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("total", encodeWire(`total`))
-        put("readingNow", encodeWire(`readingNow`))
-        put("unread", encodeWire(`unread`))
-        put("finished", encodeWire(`finished`))
-        put("archived", encodeWire(`archived`))
-        put("sourceOnly", encodeWire(`sourceOnly`))
-        put("notes", encodeWire(`notes`))
-        put("conflicts", encodeWire(`conflicts`))
-        put("deleted", encodeWire(`deleted`))
+        put("total", encodeWire(this@ReadingCounts.`total`))
+        put("readingNow", encodeWire(this@ReadingCounts.`readingNow`))
+        put("unread", encodeWire(this@ReadingCounts.`unread`))
+        put("finished", encodeWire(this@ReadingCounts.`finished`))
+        put("archived", encodeWire(this@ReadingCounts.`archived`))
+        put("sourceOnly", encodeWire(this@ReadingCounts.`sourceOnly`))
+        put("notes", encodeWire(this@ReadingCounts.`notes`))
+        put("conflicts", encodeWire(this@ReadingCounts.`conflicts`))
+        put("deleted", encodeWire(this@ReadingCounts.`deleted`))
     }
 
     companion object {
@@ -2186,15 +2186,15 @@ data class SourceVersion(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        if (`original` != null) put("original", encodeWire(`original`)) else remove("original")
-        put("metadata", encodeWire(`metadata`))
-        put("mediaType", encodeWire(`mediaType`))
-        put("origin", encodeWire(`origin`))
-        put("capturedAt", encodeWire(`capturedAt`))
-        put("extractionVersion", encodeWire(`extractionVersion`))
-        if (`pageCount` != null) put("pageCount", encodeWire(`pageCount`)) else remove("pageCount")
-        put("coverage", encodeWire(`coverage`))
+        put("id", encodeWire(this@SourceVersion.`id`))
+        if (this@SourceVersion.`original` != null) put("original", encodeWire(this@SourceVersion.`original`)) else remove("original")
+        put("metadata", encodeWire(this@SourceVersion.`metadata`))
+        put("mediaType", encodeWire(this@SourceVersion.`mediaType`))
+        put("origin", encodeWire(this@SourceVersion.`origin`))
+        put("capturedAt", encodeWire(this@SourceVersion.`capturedAt`))
+        put("extractionVersion", encodeWire(this@SourceVersion.`extractionVersion`))
+        if (this@SourceVersion.`pageCount` != null) put("pageCount", encodeWire(this@SourceVersion.`pageCount`)) else remove("pageCount")
+        put("coverage", encodeWire(this@SourceVersion.`coverage`))
     }
 
     companion object {
@@ -2228,13 +2228,13 @@ data class ImageRow(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("candidate", encodeWire(`candidate`))
-        put("blob", encodeWire(`blob`))
-        put("mime", encodeWire(`mime`))
-        put("width", encodeWire(`width`))
-        put("height", encodeWire(`height`))
-        put("observedURLs", encodeWire(`observedURLs`))
-        put("capturedAt", encodeWire(`capturedAt`))
+        put("candidate", encodeWire(this@ImageRow.`candidate`))
+        put("blob", encodeWire(this@ImageRow.`blob`))
+        put("mime", encodeWire(this@ImageRow.`mime`))
+        put("width", encodeWire(this@ImageRow.`width`))
+        put("height", encodeWire(this@ImageRow.`height`))
+        put("observedURLs", encodeWire(this@ImageRow.`observedURLs`))
+        put("capturedAt", encodeWire(this@ImageRow.`capturedAt`))
     }
 
     companion object {
@@ -2267,14 +2267,14 @@ data class ImageCandidate(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        put("itemID", encodeWire(`itemID`))
-        put("source", encodeWire(`source`))
-        put("index", encodeWire(`index`))
-        if (`baseURL` != null) put("baseURL", encodeWire(`baseURL`)) else remove("baseURL")
-        put("sourceURL", encodeWire(`sourceURL`))
-        put("alt", encodeWire(`alt`))
-        if (`afterPassageID` != null) put("afterPassageID", encodeWire(`afterPassageID`)) else remove("afterPassageID")
+        put("id", encodeWire(this@ImageCandidate.`id`))
+        put("itemID", encodeWire(this@ImageCandidate.`itemID`))
+        put("source", encodeWire(this@ImageCandidate.`source`))
+        put("index", encodeWire(this@ImageCandidate.`index`))
+        if (this@ImageCandidate.`baseURL` != null) put("baseURL", encodeWire(this@ImageCandidate.`baseURL`)) else remove("baseURL")
+        put("sourceURL", encodeWire(this@ImageCandidate.`sourceURL`))
+        put("alt", encodeWire(this@ImageCandidate.`alt`))
+        if (this@ImageCandidate.`afterPassageID` != null) put("afterPassageID", encodeWire(this@ImageCandidate.`afterPassageID`)) else remove("afterPassageID")
     }
 
     companion object {
@@ -2310,16 +2310,16 @@ data class SourceMetadata(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        put("item", encodeWire(`item`))
-        put("kind", encodeWire(`kind`))
-        put("value", encodeWire(`value`))
-        put("raw", encodeWire(`raw`))
-        put("revision", encodeWire(`revision`))
-        put("author", encodeWire(`author`))
-        put("authorLabel", encodeWire(`authorLabel`))
-        put("origin", encodeWire(`origin`))
-        put("clock", encodeWire(`clock`))
+        put("id", encodeWire(this@SourceMetadata.`id`))
+        put("item", encodeWire(this@SourceMetadata.`item`))
+        put("kind", encodeWire(this@SourceMetadata.`kind`))
+        put("value", encodeWire(this@SourceMetadata.`value`))
+        put("raw", encodeWire(this@SourceMetadata.`raw`))
+        put("revision", encodeWire(this@SourceMetadata.`revision`))
+        put("author", encodeWire(this@SourceMetadata.`author`))
+        put("authorLabel", encodeWire(this@SourceMetadata.`authorLabel`))
+        put("origin", encodeWire(this@SourceMetadata.`origin`))
+        put("clock", encodeWire(this@SourceMetadata.`clock`))
     }
 
     companion object {
@@ -2351,10 +2351,10 @@ data class PositionValue(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`position` != null) put("position", encodeWire(`position`)) else remove("position")
-        if (`revision` != null) put("revision", encodeWire(`revision`)) else remove("revision")
-        if (`source` != null) put("source", encodeWire(`source`)) else remove("source")
-        if (`updated` != null) put("updated", encodeWire(`updated`)) else remove("updated")
+        if (this@PositionValue.`position` != null) put("position", encodeWire(this@PositionValue.`position`)) else remove("position")
+        if (this@PositionValue.`revision` != null) put("revision", encodeWire(this@PositionValue.`revision`)) else remove("revision")
+        if (this@PositionValue.`source` != null) put("source", encodeWire(this@PositionValue.`source`)) else remove("source")
+        if (this@PositionValue.`updated` != null) put("updated", encodeWire(this@PositionValue.`updated`)) else remove("updated")
     }
 
     companion object {
@@ -2380,10 +2380,10 @@ data class ReadingPosition(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("kind", encodeWire(`kind`))
-        if (`index` != null) put("index", encodeWire(`index`)) else remove("index")
-        if (`id` != null) put("id", encodeWire(`id`)) else remove("id")
-        if (`offsetUTF16` != null) put("offsetUTF16", encodeWire(`offsetUTF16`)) else remove("offsetUTF16")
+        put("kind", encodeWire(this@ReadingPosition.`kind`))
+        if (this@ReadingPosition.`index` != null) put("index", encodeWire(this@ReadingPosition.`index`)) else remove("index")
+        if (this@ReadingPosition.`id` != null) put("id", encodeWire(this@ReadingPosition.`id`)) else remove("id")
+        if (this@ReadingPosition.`offsetUTF16` != null) put("offsetUTF16", encodeWire(this@ReadingPosition.`offsetUTF16`)) else remove("offsetUTF16")
     }
 
     companion object {
@@ -2413,14 +2413,14 @@ data class AnnotationAnchor(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("kind", encodeWire(`kind`))
-        if (`passageID` != null) put("passageID", encodeWire(`passageID`)) else remove("passageID")
-        if (`startUTF16` != null) put("startUTF16", encodeWire(`startUTF16`)) else remove("startUTF16")
-        if (`lengthUTF16` != null) put("lengthUTF16", encodeWire(`lengthUTF16`)) else remove("lengthUTF16")
-        if (`quote` != null) put("quote", encodeWire(`quote`)) else remove("quote")
-        if (`index` != null) put("index", encodeWire(`index`)) else remove("index")
-        if (`location` != null) put("location", encodeWire(`location`)) else remove("location")
-        if (`reason` != null) put("reason", encodeWire(`reason`)) else remove("reason")
+        put("kind", encodeWire(this@AnnotationAnchor.`kind`))
+        if (this@AnnotationAnchor.`passageID` != null) put("passageID", encodeWire(this@AnnotationAnchor.`passageID`)) else remove("passageID")
+        if (this@AnnotationAnchor.`startUTF16` != null) put("startUTF16", encodeWire(this@AnnotationAnchor.`startUTF16`)) else remove("startUTF16")
+        if (this@AnnotationAnchor.`lengthUTF16` != null) put("lengthUTF16", encodeWire(this@AnnotationAnchor.`lengthUTF16`)) else remove("lengthUTF16")
+        if (this@AnnotationAnchor.`quote` != null) put("quote", encodeWire(this@AnnotationAnchor.`quote`)) else remove("quote")
+        if (this@AnnotationAnchor.`index` != null) put("index", encodeWire(this@AnnotationAnchor.`index`)) else remove("index")
+        if (this@AnnotationAnchor.`location` != null) put("location", encodeWire(this@AnnotationAnchor.`location`)) else remove("location")
+        if (this@AnnotationAnchor.`reason` != null) put("reason", encodeWire(this@AnnotationAnchor.`reason`)) else remove("reason")
     }
 
     companion object {
@@ -2459,19 +2459,19 @@ data class AnnotationRow(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        put("thread", encodeWire(`thread`))
-        put("item", encodeWire(`item`))
-        put("source", encodeWire(`source`))
-        if (`anchorPreview` != null) put("anchorPreview", encodeWire(`anchorPreview`)) else remove("anchorPreview")
-        if (`textPreview` != null) put("textPreview", encodeWire(`textPreview`)) else remove("textPreview")
-        put("heads", encodeWire(`heads`))
-        put("deleted", encodeWire(`deleted`))
-        put("conflicted", encodeWire(`conflicted`))
-        if (`authorLabel` != null) put("authorLabel", encodeWire(`authorLabel`)) else remove("authorLabel")
-        put("tags", encodeWire(`tags`))
-        put("headCount", encodeWire(`headCount`))
-        if (`headsTruncated` != null) put("headsTruncated", encodeWire(`headsTruncated`)) else remove("headsTruncated")
+        put("id", encodeWire(this@AnnotationRow.`id`))
+        put("thread", encodeWire(this@AnnotationRow.`thread`))
+        put("item", encodeWire(this@AnnotationRow.`item`))
+        put("source", encodeWire(this@AnnotationRow.`source`))
+        if (this@AnnotationRow.`anchorPreview` != null) put("anchorPreview", encodeWire(this@AnnotationRow.`anchorPreview`)) else remove("anchorPreview")
+        if (this@AnnotationRow.`textPreview` != null) put("textPreview", encodeWire(this@AnnotationRow.`textPreview`)) else remove("textPreview")
+        put("heads", encodeWire(this@AnnotationRow.`heads`))
+        put("deleted", encodeWire(this@AnnotationRow.`deleted`))
+        put("conflicted", encodeWire(this@AnnotationRow.`conflicted`))
+        if (this@AnnotationRow.`authorLabel` != null) put("authorLabel", encodeWire(this@AnnotationRow.`authorLabel`)) else remove("authorLabel")
+        put("tags", encodeWire(this@AnnotationRow.`tags`))
+        put("headCount", encodeWire(this@AnnotationRow.`headCount`))
+        if (this@AnnotationRow.`headsTruncated` != null) put("headsTruncated", encodeWire(this@AnnotationRow.`headsTruncated`)) else remove("headsTruncated")
     }
 
     companion object {
@@ -2508,12 +2508,12 @@ data class AnnotationDetail(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`current` != null) put("current", encodeWire(`current`)) else remove("current")
-        put("deleted", encodeWire(`deleted`))
-        if (`extensions` != null) put("extensions", encodeWire(`extensions`)) else remove("extensions")
-        put("headCount", encodeWire(`headCount`))
-        put("heads", encodeWire(`heads`))
-        put("sourceStatus", encodeWire(`sourceStatus`))
+        if (this@AnnotationDetail.`current` != null) put("current", encodeWire(this@AnnotationDetail.`current`)) else remove("current")
+        put("deleted", encodeWire(this@AnnotationDetail.`deleted`))
+        if (this@AnnotationDetail.`extensions` != null) put("extensions", encodeWire(this@AnnotationDetail.`extensions`)) else remove("extensions")
+        put("headCount", encodeWire(this@AnnotationDetail.`headCount`))
+        put("heads", encodeWire(this@AnnotationDetail.`heads`))
+        put("sourceStatus", encodeWire(this@AnnotationDetail.`sourceStatus`))
     }
 
     companion object {
@@ -2551,20 +2551,20 @@ data class AnnotationRevision(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        put("thread", encodeWire(`thread`))
-        put("item", encodeWire(`item`))
-        put("source", encodeWire(`source`))
-        put("parents", encodeWire(`parents`))
-        put("action", encodeWire(`action`))
-        put("anchor", encodeWire(`anchor`))
-        put("text", encodeWire(`text`))
-        put("revision", encodeWire(`revision`))
-        put("author", encodeWire(`author`))
-        put("authorLabel", encodeWire(`authorLabel`))
-        put("origin", encodeWire(`origin`))
-        put("clock", encodeWire(`clock`))
-        if (`historical` != null) put("historical", encodeWire(`historical`)) else remove("historical")
+        put("id", encodeWire(this@AnnotationRevision.`id`))
+        put("thread", encodeWire(this@AnnotationRevision.`thread`))
+        put("item", encodeWire(this@AnnotationRevision.`item`))
+        put("source", encodeWire(this@AnnotationRevision.`source`))
+        put("parents", encodeWire(this@AnnotationRevision.`parents`))
+        put("action", encodeWire(this@AnnotationRevision.`action`))
+        put("anchor", encodeWire(this@AnnotationRevision.`anchor`))
+        put("text", encodeWire(this@AnnotationRevision.`text`))
+        put("revision", encodeWire(this@AnnotationRevision.`revision`))
+        put("author", encodeWire(this@AnnotationRevision.`author`))
+        put("authorLabel", encodeWire(this@AnnotationRevision.`authorLabel`))
+        put("origin", encodeWire(this@AnnotationRevision.`origin`))
+        put("clock", encodeWire(this@AnnotationRevision.`clock`))
+        if (this@AnnotationRevision.`historical` != null) put("historical", encodeWire(this@AnnotationRevision.`historical`)) else remove("historical")
     }
 
     companion object {
@@ -2607,17 +2607,17 @@ data class FeedRow(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        put("title", encodeWire(`title`))
-        put("url", encodeWire(`url`))
-        put("folders", encodeWire(`folders`))
-        put("followed", encodeWire(`followed`))
-        put("revision", encodeWire(`revision`))
-        put("entryCount", encodeWire(`entryCount`))
-        put("author", encodeWire(`author`))
-        put("authorLabel", encodeWire(`authorLabel`))
-        put("origin", encodeWire(`origin`))
-        put("clock", encodeWire(`clock`))
+        put("id", encodeWire(this@FeedRow.`id`))
+        put("title", encodeWire(this@FeedRow.`title`))
+        put("url", encodeWire(this@FeedRow.`url`))
+        put("folders", encodeWire(this@FeedRow.`folders`))
+        put("followed", encodeWire(this@FeedRow.`followed`))
+        put("revision", encodeWire(this@FeedRow.`revision`))
+        put("entryCount", encodeWire(this@FeedRow.`entryCount`))
+        put("author", encodeWire(this@FeedRow.`author`))
+        put("authorLabel", encodeWire(this@FeedRow.`authorLabel`))
+        put("origin", encodeWire(this@FeedRow.`origin`))
+        put("clock", encodeWire(this@FeedRow.`clock`))
     }
 
     companion object {
@@ -2654,14 +2654,14 @@ data class FeedEntryRow(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        put("title", encodeWire(`title`))
-        if (`url` != null) put("url", encodeWire(`url`)) else remove("url")
-        put("publisherIdentity", encodeWire(`publisherIdentity`))
-        put("author", encodeWire(`author`))
-        put("summaryPreview", encodeWire(`summaryPreview`))
-        if (`published` != null) put("published", encodeWire(`published`)) else remove("published")
-        if (`response` != null) put("response", encodeWire(`response`)) else remove("response")
+        put("id", encodeWire(this@FeedEntryRow.`id`))
+        put("title", encodeWire(this@FeedEntryRow.`title`))
+        if (this@FeedEntryRow.`url` != null) put("url", encodeWire(this@FeedEntryRow.`url`)) else remove("url")
+        put("publisherIdentity", encodeWire(this@FeedEntryRow.`publisherIdentity`))
+        put("author", encodeWire(this@FeedEntryRow.`author`))
+        put("summaryPreview", encodeWire(this@FeedEntryRow.`summaryPreview`))
+        if (this@FeedEntryRow.`published` != null) put("published", encodeWire(this@FeedEntryRow.`published`)) else remove("published")
+        if (this@FeedEntryRow.`response` != null) put("response", encodeWire(this@FeedEntryRow.`response`)) else remove("response")
     }
 
     companion object {
@@ -2693,12 +2693,12 @@ data class SavedViewRow(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        if (`name` != null) put("name", encodeWire(`name`)) else remove("name")
-        if (`revision` != null) put("revision", encodeWire(`revision`)) else remove("revision")
-        put("deleted", encodeWire(`deleted`))
-        put("conflicted", encodeWire(`conflicted`))
-        put("headCount", encodeWire(`headCount`))
+        put("id", encodeWire(this@SavedViewRow.`id`))
+        if (this@SavedViewRow.`name` != null) put("name", encodeWire(this@SavedViewRow.`name`)) else remove("name")
+        if (this@SavedViewRow.`revision` != null) put("revision", encodeWire(this@SavedViewRow.`revision`)) else remove("revision")
+        put("deleted", encodeWire(this@SavedViewRow.`deleted`))
+        put("conflicted", encodeWire(this@SavedViewRow.`conflicted`))
+        put("headCount", encodeWire(this@SavedViewRow.`headCount`))
     }
 
     companion object {
@@ -2726,10 +2726,10 @@ data class SavedViewDetail(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("deleted", encodeWire(`deleted`))
-        put("conflicted", encodeWire(`conflicted`))
-        put("headCount", encodeWire(`headCount`))
-        put("heads", encodeWire(`heads`))
+        put("deleted", encodeWire(this@SavedViewDetail.`deleted`))
+        put("conflicted", encodeWire(this@SavedViewDetail.`conflicted`))
+        put("headCount", encodeWire(this@SavedViewDetail.`headCount`))
+        put("heads", encodeWire(this@SavedViewDetail.`heads`))
     }
 
     companion object {
@@ -2763,18 +2763,18 @@ data class ViewRevision(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        put("view", encodeWire(`view`))
-        put("parents", encodeWire(`parents`))
-        put("name", encodeWire(`name`))
-        put("query", encodeWire(`query`))
-        put("deleted", encodeWire(`deleted`))
-        put("revision", encodeWire(`revision`))
-        put("author", encodeWire(`author`))
-        put("authorLabel", encodeWire(`authorLabel`))
-        put("origin", encodeWire(`origin`))
-        put("clock", encodeWire(`clock`))
-        if (`historical` != null) put("historical", encodeWire(`historical`)) else remove("historical")
+        put("id", encodeWire(this@ViewRevision.`id`))
+        put("view", encodeWire(this@ViewRevision.`view`))
+        put("parents", encodeWire(this@ViewRevision.`parents`))
+        put("name", encodeWire(this@ViewRevision.`name`))
+        put("query", encodeWire(this@ViewRevision.`query`))
+        put("deleted", encodeWire(this@ViewRevision.`deleted`))
+        put("revision", encodeWire(this@ViewRevision.`revision`))
+        put("author", encodeWire(this@ViewRevision.`author`))
+        put("authorLabel", encodeWire(this@ViewRevision.`authorLabel`))
+        put("origin", encodeWire(this@ViewRevision.`origin`))
+        put("clock", encodeWire(this@ViewRevision.`clock`))
+        if (this@ViewRevision.`historical` != null) put("historical", encodeWire(this@ViewRevision.`historical`)) else remove("historical")
     }
 
     companion object {
@@ -2810,12 +2810,12 @@ data class ReviewQueue(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("enabled", encodeWire(`enabled`))
-        put("eligibleCount", encodeWire(`eligibleCount`))
-        if (`decisionRevision` != null) put("decisionRevision", encodeWire(`decisionRevision`)) else remove("decisionRevision")
-        put("rows", encodeWire(`rows`))
-        if (`next` != null) put("next", encodeWire(`next`)) else remove("next")
-        if (`total` != null) put("total", encodeWire(`total`)) else remove("total")
+        put("enabled", encodeWire(this@ReviewQueue.`enabled`))
+        put("eligibleCount", encodeWire(this@ReviewQueue.`eligibleCount`))
+        if (this@ReviewQueue.`decisionRevision` != null) put("decisionRevision", encodeWire(this@ReviewQueue.`decisionRevision`)) else remove("decisionRevision")
+        put("rows", encodeWire(this@ReviewQueue.`rows`))
+        if (this@ReviewQueue.`next` != null) put("next", encodeWire(this@ReviewQueue.`next`)) else remove("next")
+        if (this@ReviewQueue.`total` != null) put("total", encodeWire(this@ReviewQueue.`total`)) else remove("total")
     }
 
     companion object {
@@ -2849,16 +2849,16 @@ data class ReviewRow(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        put("action", encodeWire(`action`))
-        if (`thread` != null) put("thread", encodeWire(`thread`)) else remove("thread")
-        if (`annotation` != null) put("annotation", encodeWire(`annotation`)) else remove("annotation")
-        if (`undoing` != null) put("undoing", encodeWire(`undoing`)) else remove("undoing")
-        put("revision", encodeWire(`revision`))
-        put("author", encodeWire(`author`))
-        put("authorLabel", encodeWire(`authorLabel`))
-        put("origin", encodeWire(`origin`))
-        put("clock", encodeWire(`clock`))
+        put("id", encodeWire(this@ReviewRow.`id`))
+        put("action", encodeWire(this@ReviewRow.`action`))
+        if (this@ReviewRow.`thread` != null) put("thread", encodeWire(this@ReviewRow.`thread`)) else remove("thread")
+        if (this@ReviewRow.`annotation` != null) put("annotation", encodeWire(this@ReviewRow.`annotation`)) else remove("annotation")
+        if (this@ReviewRow.`undoing` != null) put("undoing", encodeWire(this@ReviewRow.`undoing`)) else remove("undoing")
+        put("revision", encodeWire(this@ReviewRow.`revision`))
+        put("author", encodeWire(this@ReviewRow.`author`))
+        put("authorLabel", encodeWire(this@ReviewRow.`authorLabel`))
+        put("origin", encodeWire(this@ReviewRow.`origin`))
+        put("clock", encodeWire(this@ReviewRow.`clock`))
     }
 
     companion object {
@@ -2901,21 +2901,21 @@ data class AnswerRow(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        if (`question` != null) put("question", encodeWire(`question`)) else remove("question")
-        if (`evidenceCount` != null) put("evidenceCount", encodeWire(`evidenceCount`)) else remove("evidenceCount")
-        if (`sourceStatus` != null) put("sourceStatus", encodeWire(`sourceStatus`)) else remove("sourceStatus")
-        if (`visibilityHeads` != null) put("visibilityHeads", encodeWire(`visibilityHeads`)) else remove("visibilityHeads")
-        if (`visibilityHeadCount` != null) put("visibilityHeadCount", encodeWire(`visibilityHeadCount`)) else remove("visibilityHeadCount")
-        if (`claimCount` != null) put("claimCount", encodeWire(`claimCount`)) else remove("claimCount")
-        if (`hidden` != null) put("hidden", encodeWire(`hidden`)) else remove("hidden")
-        if (`conflicted` != null) put("conflicted", encodeWire(`conflicted`)) else remove("conflicted")
-        if (`revision` != null) put("revision", encodeWire(`revision`)) else remove("revision")
-        if (`author` != null) put("author", encodeWire(`author`)) else remove("author")
-        if (`authorLabel` != null) put("authorLabel", encodeWire(`authorLabel`)) else remove("authorLabel")
-        if (`origin` != null) put("origin", encodeWire(`origin`)) else remove("origin")
-        if (`clock` != null) put("clock", encodeWire(`clock`)) else remove("clock")
-        if (`truncated` != null) put("truncated", encodeWire(`truncated`)) else remove("truncated")
+        put("id", encodeWire(this@AnswerRow.`id`))
+        if (this@AnswerRow.`question` != null) put("question", encodeWire(this@AnswerRow.`question`)) else remove("question")
+        if (this@AnswerRow.`evidenceCount` != null) put("evidenceCount", encodeWire(this@AnswerRow.`evidenceCount`)) else remove("evidenceCount")
+        if (this@AnswerRow.`sourceStatus` != null) put("sourceStatus", encodeWire(this@AnswerRow.`sourceStatus`)) else remove("sourceStatus")
+        if (this@AnswerRow.`visibilityHeads` != null) put("visibilityHeads", encodeWire(this@AnswerRow.`visibilityHeads`)) else remove("visibilityHeads")
+        if (this@AnswerRow.`visibilityHeadCount` != null) put("visibilityHeadCount", encodeWire(this@AnswerRow.`visibilityHeadCount`)) else remove("visibilityHeadCount")
+        if (this@AnswerRow.`claimCount` != null) put("claimCount", encodeWire(this@AnswerRow.`claimCount`)) else remove("claimCount")
+        if (this@AnswerRow.`hidden` != null) put("hidden", encodeWire(this@AnswerRow.`hidden`)) else remove("hidden")
+        if (this@AnswerRow.`conflicted` != null) put("conflicted", encodeWire(this@AnswerRow.`conflicted`)) else remove("conflicted")
+        if (this@AnswerRow.`revision` != null) put("revision", encodeWire(this@AnswerRow.`revision`)) else remove("revision")
+        if (this@AnswerRow.`author` != null) put("author", encodeWire(this@AnswerRow.`author`)) else remove("author")
+        if (this@AnswerRow.`authorLabel` != null) put("authorLabel", encodeWire(this@AnswerRow.`authorLabel`)) else remove("authorLabel")
+        if (this@AnswerRow.`origin` != null) put("origin", encodeWire(this@AnswerRow.`origin`)) else remove("origin")
+        if (this@AnswerRow.`clock` != null) put("clock", encodeWire(this@AnswerRow.`clock`)) else remove("clock")
+        if (this@AnswerRow.`truncated` != null) put("truncated", encodeWire(this@AnswerRow.`truncated`)) else remove("truncated")
     }
 
     companion object {
@@ -2956,14 +2956,14 @@ data class AnswerDetail(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("answer", encodeWire(`answer`))
-        put("question", encodeWire(`question`))
-        put("claims", encodeWire(`claims`))
-        put("evidence", encodeWire(`evidence`))
-        put("engine", encodeWire(`engine`))
-        put("runtime", encodeWire(`runtime`))
-        put("promptRevision", encodeWire(`promptRevision`))
-        put("sourceStatus", encodeWire(`sourceStatus`))
+        put("answer", encodeWire(this@AnswerDetail.`answer`))
+        put("question", encodeWire(this@AnswerDetail.`question`))
+        put("claims", encodeWire(this@AnswerDetail.`claims`))
+        put("evidence", encodeWire(this@AnswerDetail.`evidence`))
+        put("engine", encodeWire(this@AnswerDetail.`engine`))
+        put("runtime", encodeWire(this@AnswerDetail.`runtime`))
+        put("promptRevision", encodeWire(this@AnswerDetail.`promptRevision`))
+        put("sourceStatus", encodeWire(this@AnswerDetail.`sourceStatus`))
     }
 
     companion object {
@@ -2999,16 +2999,16 @@ data class AnswerAttribution(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        put("question", encodeWire(`question`))
-        put("engine", encodeWire(`engine`))
-        put("runtime", encodeWire(`runtime`))
-        put("promptRevision", encodeWire(`promptRevision`))
-        put("revision", encodeWire(`revision`))
-        put("author", encodeWire(`author`))
-        put("authorLabel", encodeWire(`authorLabel`))
-        put("origin", encodeWire(`origin`))
-        put("clock", encodeWire(`clock`))
+        put("id", encodeWire(this@AnswerAttribution.`id`))
+        put("question", encodeWire(this@AnswerAttribution.`question`))
+        put("engine", encodeWire(this@AnswerAttribution.`engine`))
+        put("runtime", encodeWire(this@AnswerAttribution.`runtime`))
+        put("promptRevision", encodeWire(this@AnswerAttribution.`promptRevision`))
+        put("revision", encodeWire(this@AnswerAttribution.`revision`))
+        put("author", encodeWire(this@AnswerAttribution.`author`))
+        put("authorLabel", encodeWire(this@AnswerAttribution.`authorLabel`))
+        put("origin", encodeWire(this@AnswerAttribution.`origin`))
+        put("clock", encodeWire(this@AnswerAttribution.`clock`))
     }
 
     companion object {
@@ -3038,8 +3038,8 @@ data class ReadingClaim(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("text", encodeWire(`text`))
-        put("citations", encodeWire(`citations`))
+        put("text", encodeWire(this@ReadingClaim.`text`))
+        put("citations", encodeWire(this@ReadingClaim.`citations`))
     }
 
     companion object {
@@ -3062,9 +3062,9 @@ data class EvidenceReference(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("source", encodeWire(`source`))
-        if (`annotation` != null) put("annotation", encodeWire(`annotation`)) else remove("annotation")
-        if (`anchor` != null) put("anchor", encodeWire(`anchor`)) else remove("anchor")
+        put("source", encodeWire(this@EvidenceReference.`source`))
+        if (this@EvidenceReference.`annotation` != null) put("annotation", encodeWire(this@EvidenceReference.`annotation`)) else remove("annotation")
+        if (this@EvidenceReference.`anchor` != null) put("anchor", encodeWire(this@EvidenceReference.`anchor`)) else remove("anchor")
     }
 
     companion object {
@@ -3096,17 +3096,17 @@ data class ConnectionRow(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        if (`connection` != null) put("connection", encodeWire(`connection`)) else remove("connection")
-        if (`source` != null) put("source", encodeWire(`source`)) else remove("source")
-        if (`target` != null) put("target", encodeWire(`target`)) else remove("target")
-        if (`relation` != null) put("relation", encodeWire(`relation`)) else remove("relation")
-        if (`reasonPreview` != null) put("reasonPreview", encodeWire(`reasonPreview`)) else remove("reasonPreview")
-        put("heads", encodeWire(`heads`))
-        if (`retracted` != null) put("retracted", encodeWire(`retracted`)) else remove("retracted")
-        if (`conflicted` != null) put("conflicted", encodeWire(`conflicted`)) else remove("conflicted")
-        if (`headCount` != null) put("headCount", encodeWire(`headCount`)) else remove("headCount")
-        if (`revision` != null) put("revision", encodeWire(`revision`)) else remove("revision")
+        put("id", encodeWire(this@ConnectionRow.`id`))
+        if (this@ConnectionRow.`connection` != null) put("connection", encodeWire(this@ConnectionRow.`connection`)) else remove("connection")
+        if (this@ConnectionRow.`source` != null) put("source", encodeWire(this@ConnectionRow.`source`)) else remove("source")
+        if (this@ConnectionRow.`target` != null) put("target", encodeWire(this@ConnectionRow.`target`)) else remove("target")
+        if (this@ConnectionRow.`relation` != null) put("relation", encodeWire(this@ConnectionRow.`relation`)) else remove("relation")
+        if (this@ConnectionRow.`reasonPreview` != null) put("reasonPreview", encodeWire(this@ConnectionRow.`reasonPreview`)) else remove("reasonPreview")
+        put("heads", encodeWire(this@ConnectionRow.`heads`))
+        if (this@ConnectionRow.`retracted` != null) put("retracted", encodeWire(this@ConnectionRow.`retracted`)) else remove("retracted")
+        if (this@ConnectionRow.`conflicted` != null) put("conflicted", encodeWire(this@ConnectionRow.`conflicted`)) else remove("conflicted")
+        if (this@ConnectionRow.`headCount` != null) put("headCount", encodeWire(this@ConnectionRow.`headCount`)) else remove("headCount")
+        if (this@ConnectionRow.`revision` != null) put("revision", encodeWire(this@ConnectionRow.`revision`)) else remove("revision")
     }
 
     companion object {
@@ -3138,9 +3138,9 @@ data class Endpoint(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("item", encodeWire(`item`))
-        put("source", encodeWire(`source`))
-        if (`annotation` != null) put("annotation", encodeWire(`annotation`)) else remove("annotation")
+        put("item", encodeWire(this@Endpoint.`item`))
+        put("source", encodeWire(this@Endpoint.`source`))
+        if (this@Endpoint.`annotation` != null) put("annotation", encodeWire(this@Endpoint.`annotation`)) else remove("annotation")
     }
 
     companion object {
@@ -3172,17 +3172,17 @@ data class SubscriptionRow(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("id", encodeWire(`id`))
-        put("publication", encodeWire(`publication`))
-        put("status", encodeWire(`status`))
-        put("plan", encodeWire(`plan`))
-        if (`accessUntil` != null) put("accessUntil", encodeWire(`accessUntil`)) else remove("accessUntil")
-        put("revision", encodeWire(`revision`))
-        put("alternativeCount", encodeWire(`alternativeCount`))
-        put("author", encodeWire(`author`))
-        put("authorLabel", encodeWire(`authorLabel`))
-        put("origin", encodeWire(`origin`))
-        put("clock", encodeWire(`clock`))
+        put("id", encodeWire(this@SubscriptionRow.`id`))
+        put("publication", encodeWire(this@SubscriptionRow.`publication`))
+        put("status", encodeWire(this@SubscriptionRow.`status`))
+        put("plan", encodeWire(this@SubscriptionRow.`plan`))
+        if (this@SubscriptionRow.`accessUntil` != null) put("accessUntil", encodeWire(this@SubscriptionRow.`accessUntil`)) else remove("accessUntil")
+        put("revision", encodeWire(this@SubscriptionRow.`revision`))
+        put("alternativeCount", encodeWire(this@SubscriptionRow.`alternativeCount`))
+        put("author", encodeWire(this@SubscriptionRow.`author`))
+        put("authorLabel", encodeWire(this@SubscriptionRow.`authorLabel`))
+        put("origin", encodeWire(this@SubscriptionRow.`origin`))
+        put("clock", encodeWire(this@SubscriptionRow.`clock`))
     }
 
     companion object {
@@ -3217,12 +3217,12 @@ data class Attribution(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`id` != null) put("id", encodeWire(`id`)) else remove("id")
-        put("revision", encodeWire(`revision`))
-        put("author", encodeWire(`author`))
-        put("authorLabel", encodeWire(`authorLabel`))
-        put("origin", encodeWire(`origin`))
-        put("clock", encodeWire(`clock`))
+        if (this@Attribution.`id` != null) put("id", encodeWire(this@Attribution.`id`)) else remove("id")
+        put("revision", encodeWire(this@Attribution.`revision`))
+        put("author", encodeWire(this@Attribution.`author`))
+        put("authorLabel", encodeWire(this@Attribution.`authorLabel`))
+        put("origin", encodeWire(this@Attribution.`origin`))
+        put("clock", encodeWire(this@Attribution.`clock`))
     }
 
     companion object {
@@ -3249,9 +3249,9 @@ data class BlobDescriptor(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("digest", encodeWire(`digest`))
-        put("size", encodeWire(`size`))
-        put("mediaType", encodeWire(`mediaType`))
+        put("digest", encodeWire(this@BlobDescriptor.`digest`))
+        put("size", encodeWire(this@BlobDescriptor.`size`))
+        put("mediaType", encodeWire(this@BlobDescriptor.`mediaType`))
     }
 
     companion object {
@@ -3288,22 +3288,22 @@ data class ConflictRow(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`operation` != null) put("operation", encodeWire(`operation`)) else remove("operation")
-        if (`revision` != null) put("revision", encodeWire(`revision`)) else remove("revision")
-        if (`id` != null) put("id", encodeWire(`id`)) else remove("id")
-        put("component", encodeWire(`component`))
-        if (`expected` != null) put("expected", encodeWire(`expected`)) else remove("expected")
-        if (`found` != null) put("found", encodeWire(`found`)) else remove("found")
-        put("candidate", encodeWire(`candidate`))
-        if (`author` != null) put("author", encodeWire(`author`)) else remove("author")
-        if (`authorLabel` != null) put("authorLabel", encodeWire(`authorLabel`)) else remove("authorLabel")
-        if (`origin` != null) put("origin", encodeWire(`origin`)) else remove("origin")
-        if (`clock` != null) put("clock", encodeWire(`clock`)) else remove("clock")
-        put("historical", encodeWire(`historical`))
-        if (`outcome` != null) put("outcome", encodeWire(`outcome`)) else remove("outcome")
-        if (`reason` != null) put("reason", encodeWire(`reason`)) else remove("reason")
-        if (`resolved` != null) put("resolved", encodeWire(`resolved`)) else remove("resolved")
-        if (`attribution` != null) put("attribution", encodeWire(`attribution`)) else remove("attribution")
+        if (this@ConflictRow.`operation` != null) put("operation", encodeWire(this@ConflictRow.`operation`)) else remove("operation")
+        if (this@ConflictRow.`revision` != null) put("revision", encodeWire(this@ConflictRow.`revision`)) else remove("revision")
+        if (this@ConflictRow.`id` != null) put("id", encodeWire(this@ConflictRow.`id`)) else remove("id")
+        put("component", encodeWire(this@ConflictRow.`component`))
+        if (this@ConflictRow.`expected` != null) put("expected", encodeWire(this@ConflictRow.`expected`)) else remove("expected")
+        if (this@ConflictRow.`found` != null) put("found", encodeWire(this@ConflictRow.`found`)) else remove("found")
+        put("candidate", encodeWire(this@ConflictRow.`candidate`))
+        if (this@ConflictRow.`author` != null) put("author", encodeWire(this@ConflictRow.`author`)) else remove("author")
+        if (this@ConflictRow.`authorLabel` != null) put("authorLabel", encodeWire(this@ConflictRow.`authorLabel`)) else remove("authorLabel")
+        if (this@ConflictRow.`origin` != null) put("origin", encodeWire(this@ConflictRow.`origin`)) else remove("origin")
+        if (this@ConflictRow.`clock` != null) put("clock", encodeWire(this@ConflictRow.`clock`)) else remove("clock")
+        put("historical", encodeWire(this@ConflictRow.`historical`))
+        if (this@ConflictRow.`outcome` != null) put("outcome", encodeWire(this@ConflictRow.`outcome`)) else remove("outcome")
+        if (this@ConflictRow.`reason` != null) put("reason", encodeWire(this@ConflictRow.`reason`)) else remove("reason")
+        if (this@ConflictRow.`resolved` != null) put("resolved", encodeWire(this@ConflictRow.`resolved`)) else remove("resolved")
+        if (this@ConflictRow.`attribution` != null) put("attribution", encodeWire(this@ConflictRow.`attribution`)) else remove("attribution")
     }
 
     companion object {
@@ -3341,10 +3341,10 @@ data class ConflictAttribution(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        put("author", encodeWire(`author`))
-        put("authorLabel", encodeWire(`authorLabel`))
-        put("origin", encodeWire(`origin`))
-        put("clock", encodeWire(`clock`))
+        put("author", encodeWire(this@ConflictAttribution.`author`))
+        put("authorLabel", encodeWire(this@ConflictAttribution.`authorLabel`))
+        put("origin", encodeWire(this@ConflictAttribution.`origin`))
+        put("clock", encodeWire(this@ConflictAttribution.`clock`))
     }
 
     companion object {
@@ -3369,9 +3369,9 @@ data class DiagnosticRow(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`id` != null) put("id", encodeWire(`id`)) else remove("id")
-        if (`operation` != null) put("operation", encodeWire(`operation`)) else remove("operation")
-        put("reason", encodeWire(`reason`))
+        if (this@DiagnosticRow.`id` != null) put("id", encodeWire(this@DiagnosticRow.`id`)) else remove("id")
+        if (this@DiagnosticRow.`operation` != null) put("operation", encodeWire(this@DiagnosticRow.`operation`)) else remove("operation")
+        put("reason", encodeWire(this@DiagnosticRow.`reason`))
     }
 
     companion object {
@@ -3508,20 +3508,20 @@ data class SavedViewFilter(
 ) : DomainWire {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`availability` != null) put("availability", encodeWire(`availability`)) else remove("availability")
-        if (`collection` != null) put("collection", encodeWire(`collection`)) else remove("collection")
-        if (`consumption` != null) put("consumption", encodeWire(`consumption`)) else remove("consumption")
-        if (`direction` != null) put("direction", encodeWire(`direction`)) else remove("direction")
-        if (`includeDeleted` != null) put("includeDeleted", encodeWire(`includeDeleted`)) else remove("includeDeleted")
-        if (`kind` != null) put("kind", encodeWire(`kind`)) else remove("kind")
-        if (`retention` != null) put("retention", encodeWire(`retention`)) else remove("retention")
-        if (`search` != null) put("search", encodeWire(`search`)) else remove("search")
-        if (`shelf` != null) put("shelf", encodeWire(`shelf`)) else remove("shelf")
-        if (`sort` != null) put("sort", encodeWire(`sort`)) else remove("sort")
-        if (`source` != null) put("source", encodeWire(`source`)) else remove("source")
-        if (`sourceStatus` != null) put("sourceStatus", encodeWire(`sourceStatus`)) else remove("sourceStatus")
-        if (`tag` != null) put("tag", encodeWire(`tag`)) else remove("tag")
-        if (`version` != null) put("version", encodeWire(`version`)) else remove("version")
+        if (this@SavedViewFilter.`availability` != null) put("availability", encodeWire(this@SavedViewFilter.`availability`)) else remove("availability")
+        if (this@SavedViewFilter.`collection` != null) put("collection", encodeWire(this@SavedViewFilter.`collection`)) else remove("collection")
+        if (this@SavedViewFilter.`consumption` != null) put("consumption", encodeWire(this@SavedViewFilter.`consumption`)) else remove("consumption")
+        if (this@SavedViewFilter.`direction` != null) put("direction", encodeWire(this@SavedViewFilter.`direction`)) else remove("direction")
+        if (this@SavedViewFilter.`includeDeleted` != null) put("includeDeleted", encodeWire(this@SavedViewFilter.`includeDeleted`)) else remove("includeDeleted")
+        if (this@SavedViewFilter.`kind` != null) put("kind", encodeWire(this@SavedViewFilter.`kind`)) else remove("kind")
+        if (this@SavedViewFilter.`retention` != null) put("retention", encodeWire(this@SavedViewFilter.`retention`)) else remove("retention")
+        if (this@SavedViewFilter.`search` != null) put("search", encodeWire(this@SavedViewFilter.`search`)) else remove("search")
+        if (this@SavedViewFilter.`shelf` != null) put("shelf", encodeWire(this@SavedViewFilter.`shelf`)) else remove("shelf")
+        if (this@SavedViewFilter.`sort` != null) put("sort", encodeWire(this@SavedViewFilter.`sort`)) else remove("sort")
+        if (this@SavedViewFilter.`source` != null) put("source", encodeWire(this@SavedViewFilter.`source`)) else remove("source")
+        if (this@SavedViewFilter.`sourceStatus` != null) put("sourceStatus", encodeWire(this@SavedViewFilter.`sourceStatus`)) else remove("sourceStatus")
+        if (this@SavedViewFilter.`tag` != null) put("tag", encodeWire(this@SavedViewFilter.`tag`)) else remove("tag")
+        if (this@SavedViewFilter.`version` != null) put("version", encodeWire(this@SavedViewFilter.`version`)) else remove("version")
     }
 
     companion object {
@@ -3556,9 +3556,9 @@ data class ItemsQuery(
 ) : DomainQuery<DomainPage<ItemRow>> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
-        if (`query` != null) put("query", encodeWire(`query`)) else remove("query")
+        if (this@ItemsQuery.`cursor` != null) put("cursor", encodeWire(this@ItemsQuery.`cursor`)) else remove("cursor")
+        if (this@ItemsQuery.`limit` != null) put("limit", encodeWire(this@ItemsQuery.`limit`)) else remove("limit")
+        if (this@ItemsQuery.`query` != null) put("query", encodeWire(this@ItemsQuery.`query`)) else remove("query")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -3588,10 +3588,10 @@ data class ItemQuery(
 ) : DomainQuery<ItemDetail> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        put("id", encodeWire(`id`))
-        if (`includeDeleted` != null) put("includeDeleted", encodeWire(`includeDeleted`)) else remove("includeDeleted")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
+        if (this@ItemQuery.`cursor` != null) put("cursor", encodeWire(this@ItemQuery.`cursor`)) else remove("cursor")
+        put("id", encodeWire(this@ItemQuery.`id`))
+        if (this@ItemQuery.`includeDeleted` != null) put("includeDeleted", encodeWire(this@ItemQuery.`includeDeleted`)) else remove("includeDeleted")
+        if (this@ItemQuery.`limit` != null) put("limit", encodeWire(this@ItemQuery.`limit`)) else remove("limit")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -3621,9 +3621,9 @@ data class ReadingCountsQuery(
 ) : DomainQuery<ReadingCounts> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
-        if (`query` != null) put("query", encodeWire(`query`)) else remove("query")
+        if (this@ReadingCountsQuery.`cursor` != null) put("cursor", encodeWire(this@ReadingCountsQuery.`cursor`)) else remove("cursor")
+        if (this@ReadingCountsQuery.`limit` != null) put("limit", encodeWire(this@ReadingCountsQuery.`limit`)) else remove("limit")
+        if (this@ReadingCountsQuery.`query` != null) put("query", encodeWire(this@ReadingCountsQuery.`query`)) else remove("query")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -3664,11 +3664,11 @@ data class SourcesQuery(
 ) : DomainQuery<DomainPage<SourceRow>> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        put("item", encodeWire(`item`))
-        put("kind", encodeWire(`kind`))
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
-        if (`source` != null) put("source", encodeWire(`source`)) else remove("source")
+        if (this@SourcesQuery.`cursor` != null) put("cursor", encodeWire(this@SourcesQuery.`cursor`)) else remove("cursor")
+        put("item", encodeWire(this@SourcesQuery.`item`))
+        put("kind", encodeWire(this@SourcesQuery.`kind`))
+        if (this@SourcesQuery.`limit` != null) put("limit", encodeWire(this@SourcesQuery.`limit`)) else remove("limit")
+        if (this@SourcesQuery.`source` != null) put("source", encodeWire(this@SourcesQuery.`source`)) else remove("source")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -3699,9 +3699,9 @@ data class PositionQuery(
 ) : DomainQuery<PositionValue?> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        put("item", encodeWire(`item`))
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
+        if (this@PositionQuery.`cursor` != null) put("cursor", encodeWire(this@PositionQuery.`cursor`)) else remove("cursor")
+        put("item", encodeWire(this@PositionQuery.`item`))
+        if (this@PositionQuery.`limit` != null) put("limit", encodeWire(this@PositionQuery.`limit`)) else remove("limit")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -3732,11 +3732,11 @@ data class AnnotationsQuery(
 ) : DomainQuery<DomainPage<AnnotationRow>> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        if (`includeDeleted` != null) put("includeDeleted", encodeWire(`includeDeleted`)) else remove("includeDeleted")
-        if (`item` != null) put("item", encodeWire(`item`)) else remove("item")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
-        if (`tag` != null) put("tag", encodeWire(`tag`)) else remove("tag")
+        if (this@AnnotationsQuery.`cursor` != null) put("cursor", encodeWire(this@AnnotationsQuery.`cursor`)) else remove("cursor")
+        if (this@AnnotationsQuery.`includeDeleted` != null) put("includeDeleted", encodeWire(this@AnnotationsQuery.`includeDeleted`)) else remove("includeDeleted")
+        if (this@AnnotationsQuery.`item` != null) put("item", encodeWire(this@AnnotationsQuery.`item`)) else remove("item")
+        if (this@AnnotationsQuery.`limit` != null) put("limit", encodeWire(this@AnnotationsQuery.`limit`)) else remove("limit")
+        if (this@AnnotationsQuery.`tag` != null) put("tag", encodeWire(this@AnnotationsQuery.`tag`)) else remove("tag")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -3768,10 +3768,10 @@ data class AnnotationQuery(
 ) : DomainQuery<AnnotationDetail> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
-        if (`revision` != null) put("revision", encodeWire(`revision`)) else remove("revision")
-        put("thread", encodeWire(`thread`))
+        if (this@AnnotationQuery.`cursor` != null) put("cursor", encodeWire(this@AnnotationQuery.`cursor`)) else remove("cursor")
+        if (this@AnnotationQuery.`limit` != null) put("limit", encodeWire(this@AnnotationQuery.`limit`)) else remove("limit")
+        if (this@AnnotationQuery.`revision` != null) put("revision", encodeWire(this@AnnotationQuery.`revision`)) else remove("revision")
+        put("thread", encodeWire(this@AnnotationQuery.`thread`))
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -3801,9 +3801,9 @@ data class AnnotationHistoryQuery(
 ) : DomainQuery<DomainPage<AnnotationRevision>> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
-        put("thread", encodeWire(`thread`))
+        if (this@AnnotationHistoryQuery.`cursor` != null) put("cursor", encodeWire(this@AnnotationHistoryQuery.`cursor`)) else remove("cursor")
+        if (this@AnnotationHistoryQuery.`limit` != null) put("limit", encodeWire(this@AnnotationHistoryQuery.`limit`)) else remove("limit")
+        put("thread", encodeWire(this@AnnotationHistoryQuery.`thread`))
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -3833,10 +3833,10 @@ data class FeedsQuery(
 ) : DomainQuery<DomainPage<FeedRow>> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        if (`folder` != null) put("folder", encodeWire(`folder`)) else remove("folder")
-        if (`followed` != null) put("followed", encodeWire(`followed`)) else remove("followed")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
+        if (this@FeedsQuery.`cursor` != null) put("cursor", encodeWire(this@FeedsQuery.`cursor`)) else remove("cursor")
+        if (this@FeedsQuery.`folder` != null) put("folder", encodeWire(this@FeedsQuery.`folder`)) else remove("folder")
+        if (this@FeedsQuery.`followed` != null) put("followed", encodeWire(this@FeedsQuery.`followed`)) else remove("followed")
+        if (this@FeedsQuery.`limit` != null) put("limit", encodeWire(this@FeedsQuery.`limit`)) else remove("limit")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -3866,9 +3866,9 @@ data class FeedEntriesQuery(
 ) : DomainQuery<DomainPage<FeedEntryRow>> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        put("feed", encodeWire(`feed`))
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
+        if (this@FeedEntriesQuery.`cursor` != null) put("cursor", encodeWire(this@FeedEntriesQuery.`cursor`)) else remove("cursor")
+        put("feed", encodeWire(this@FeedEntriesQuery.`feed`))
+        if (this@FeedEntriesQuery.`limit` != null) put("limit", encodeWire(this@FeedEntriesQuery.`limit`)) else remove("limit")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -3897,9 +3897,9 @@ data class SavedViewsQuery(
 ) : DomainQuery<DomainPage<SavedViewRow>> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        if (`includeDeleted` != null) put("includeDeleted", encodeWire(`includeDeleted`)) else remove("includeDeleted")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
+        if (this@SavedViewsQuery.`cursor` != null) put("cursor", encodeWire(this@SavedViewsQuery.`cursor`)) else remove("cursor")
+        if (this@SavedViewsQuery.`includeDeleted` != null) put("includeDeleted", encodeWire(this@SavedViewsQuery.`includeDeleted`)) else remove("includeDeleted")
+        if (this@SavedViewsQuery.`limit` != null) put("limit", encodeWire(this@SavedViewsQuery.`limit`)) else remove("limit")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -3928,9 +3928,9 @@ data class SavedViewQuery(
 ) : DomainQuery<SavedViewDetail> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        put("id", encodeWire(`id`))
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
+        if (this@SavedViewQuery.`cursor` != null) put("cursor", encodeWire(this@SavedViewQuery.`cursor`)) else remove("cursor")
+        put("id", encodeWire(this@SavedViewQuery.`id`))
+        if (this@SavedViewQuery.`limit` != null) put("limit", encodeWire(this@SavedViewQuery.`limit`)) else remove("limit")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -3958,8 +3958,8 @@ data class ReviewQueueQuery(
 ) : DomainQuery<ReviewQueue> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
+        if (this@ReviewQueueQuery.`cursor` != null) put("cursor", encodeWire(this@ReviewQueueQuery.`cursor`)) else remove("cursor")
+        if (this@ReviewQueueQuery.`limit` != null) put("limit", encodeWire(this@ReviewQueueQuery.`limit`)) else remove("limit")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -3987,9 +3987,9 @@ data class ReviewHistoryQuery(
 ) : DomainQuery<DomainPage<ReviewRow>> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
-        if (`thread` != null) put("thread", encodeWire(`thread`)) else remove("thread")
+        if (this@ReviewHistoryQuery.`cursor` != null) put("cursor", encodeWire(this@ReviewHistoryQuery.`cursor`)) else remove("cursor")
+        if (this@ReviewHistoryQuery.`limit` != null) put("limit", encodeWire(this@ReviewHistoryQuery.`limit`)) else remove("limit")
+        if (this@ReviewHistoryQuery.`thread` != null) put("thread", encodeWire(this@ReviewHistoryQuery.`thread`)) else remove("thread")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -4019,10 +4019,10 @@ data class AnswersQuery(
 ) : DomainQuery<DomainPage<AnswerRow>> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        if (`hidden` != null) put("hidden", encodeWire(`hidden`)) else remove("hidden")
-        if (`item` != null) put("item", encodeWire(`item`)) else remove("item")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
+        if (this@AnswersQuery.`cursor` != null) put("cursor", encodeWire(this@AnswersQuery.`cursor`)) else remove("cursor")
+        if (this@AnswersQuery.`hidden` != null) put("hidden", encodeWire(this@AnswersQuery.`hidden`)) else remove("hidden")
+        if (this@AnswersQuery.`item` != null) put("item", encodeWire(this@AnswersQuery.`item`)) else remove("item")
+        if (this@AnswersQuery.`limit` != null) put("limit", encodeWire(this@AnswersQuery.`limit`)) else remove("limit")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -4052,9 +4052,9 @@ data class AnswerQuery(
 ) : DomainQuery<AnswerDetail> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        put("id", encodeWire(`id`))
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
+        if (this@AnswerQuery.`cursor` != null) put("cursor", encodeWire(this@AnswerQuery.`cursor`)) else remove("cursor")
+        put("id", encodeWire(this@AnswerQuery.`id`))
+        if (this@AnswerQuery.`limit` != null) put("limit", encodeWire(this@AnswerQuery.`limit`)) else remove("limit")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -4084,10 +4084,10 @@ data class ConnectionsQuery(
 ) : DomainQuery<DomainPage<ConnectionRow>> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        if (`includeRetracted` != null) put("includeRetracted", encodeWire(`includeRetracted`)) else remove("includeRetracted")
-        if (`item` != null) put("item", encodeWire(`item`)) else remove("item")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
+        if (this@ConnectionsQuery.`cursor` != null) put("cursor", encodeWire(this@ConnectionsQuery.`cursor`)) else remove("cursor")
+        if (this@ConnectionsQuery.`includeRetracted` != null) put("includeRetracted", encodeWire(this@ConnectionsQuery.`includeRetracted`)) else remove("includeRetracted")
+        if (this@ConnectionsQuery.`item` != null) put("item", encodeWire(this@ConnectionsQuery.`item`)) else remove("item")
+        if (this@ConnectionsQuery.`limit` != null) put("limit", encodeWire(this@ConnectionsQuery.`limit`)) else remove("limit")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -4117,9 +4117,9 @@ data class SubscriptionsQuery(
 ) : DomainQuery<DomainPage<SubscriptionRow>> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
-        if (`publication` != null) put("publication", encodeWire(`publication`)) else remove("publication")
+        if (this@SubscriptionsQuery.`cursor` != null) put("cursor", encodeWire(this@SubscriptionsQuery.`cursor`)) else remove("cursor")
+        if (this@SubscriptionsQuery.`limit` != null) put("limit", encodeWire(this@SubscriptionsQuery.`limit`)) else remove("limit")
+        if (this@SubscriptionsQuery.`publication` != null) put("publication", encodeWire(this@SubscriptionsQuery.`publication`)) else remove("publication")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -4149,10 +4149,10 @@ data class ConflictsQuery(
 ) : DomainQuery<DomainPage<ConflictRow>> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`component` != null) put("component", encodeWire(`component`)) else remove("component")
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
-        put("object", encodeWire(`object`))
+        if (this@ConflictsQuery.`component` != null) put("component", encodeWire(this@ConflictsQuery.`component`)) else remove("component")
+        if (this@ConflictsQuery.`cursor` != null) put("cursor", encodeWire(this@ConflictsQuery.`cursor`)) else remove("cursor")
+        if (this@ConflictsQuery.`limit` != null) put("limit", encodeWire(this@ConflictsQuery.`limit`)) else remove("limit")
+        put("object", encodeWire(this@ConflictsQuery.`object`))
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace
@@ -4181,8 +4181,8 @@ data class InvalidQuery(
 ) : DomainQuery<DomainPage<DiagnosticRow>> {
     override val wireValue get() = buildMap<String, Any?> {
         putAll(additionalFields)
-        if (`cursor` != null) put("cursor", encodeWire(`cursor`)) else remove("cursor")
-        if (`limit` != null) put("limit", encodeWire(`limit`)) else remove("limit")
+        if (this@InvalidQuery.`cursor` != null) put("cursor", encodeWire(this@InvalidQuery.`cursor`)) else remove("cursor")
+        if (this@InvalidQuery.`limit` != null) put("limit", encodeWire(this@InvalidQuery.`limit`)) else remove("limit")
     }
 
     override val namespace get() = com.luff.colophon.saved.namespace

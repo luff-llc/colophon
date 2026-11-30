@@ -118,8 +118,10 @@ def kotlin_record(name, members, is_result, method, protocol):
     lines += ['    val additionalFields: Map<String, Any?> = emptyMap(),', f') : {protocol} {{',
               '    override val wireValue get() = buildMap<String, Any?> {', '        putAll(additionalFields)']
     for field, _, opt in members:
-        put = f'put({q(field)}, encodeWire(`{field}`))'
-        lines.append('        ' + (f'if (`{field}` != null) {put} else remove({q(field)})' if opt else put))
+        # Qualified: inside buildMap a field such as `size`, `keys` or `entries` would name the map's own member.
+        own = f'this@{name}.`{field}`'
+        put = f'put({q(field)}, encodeWire({own}))'
+        lines.append('        ' + (f'if ({own} != null) {put} else remove({q(field)})' if opt else put))
     lines += ['    }', *method, '', '    companion object {', f'        fun decode(value: Any?): {name} {{',
               '            val obj = objectFields(value)', f'            return {name}(']
     for field, ty, opt in members:
