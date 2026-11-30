@@ -238,6 +238,27 @@ describe('the cell host', () => {
     expect(await openFails(options, clock, 12_000)).toBe('timeout');
   });
 
+  test('a leave during a lock with a pending acknowledgement returns at its deadline', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    const r = await pair(new ManualClock(), { account: engine });
+    r.stores.a.hold = true;
+    const taking = r.a.command('take', { command: 'take', state: btoa('anchor-a') }).catch(() => {});
+    await settle();
+    engine.refusing = true; engine.sessionLocked = true;
+    r.stores.a.release(); await settle();
+    await taking;
+    // The acknowledgement is pending (the session is locked): the leave waits behind it, but not past its deadline.
+    let left: string | undefined;
+    void r.a.leave().then(x => { left = x; }, () => { left = 'threw'; });
+    await settle();
+    await r.clock.advance(9_999); await settle();
+    expect([left, r.a.state]).toEqual([undefined, 'open']);
+    await r.clock.advance(1); await settle();
+    expect([left, r.a.state]).toEqual(['closedBeforeWritten', 'closed']);
+    engine.refusing = false; engine.sessionLocked = false;
+    r.close();
+  });
+
   test('an open whose fence reservation never settles fails within the bound', async () => {
     const clock = new ManualClock();
     const store = new TestStore(undefined, (run, ms) => { clock.setTimer(run, ms); });
@@ -768,14 +789,14 @@ describe('the cell host', () => {
       await take(r);
       r.stores.a.hold = true;
       const mark = r.logs.a.length;
-      let left = false;
-      void r.a.leave().then(() => { left = true; });
+      let left: string | undefined;
+      void r.a.leave().then(x => { left = x; });
       await settle();
-      expect([left, r.a.state, r.logs.a.slice(mark).some(e => e.type === 'sent' && e.kind === 'bye')]).toEqual([false, 'open', false]);
+      expect([left, r.a.state, r.logs.a.slice(mark).some(e => e.type === 'sent' && e.kind === 'bye')]).toEqual([undefined, 'open', false]);
       r.stores.a.release();
       for (let i = 0; i < 20 && !left; i++) await settle();
       const after = r.logs.a.slice(mark);
-      expect([left, r.a.state]).toEqual([true, 'closed']);
+      expect([left, r.a.state]).toEqual(['released', 'closed']);
       expect(after.some(e => e.type === 'persist' && e.phase === 'stored')).toBe(true);
       expect(after.some(e => e.type === 'sent' && e.kind === 'bye')).toBe(true);
       r.close();
@@ -784,13 +805,13 @@ describe('the cell host', () => {
       const r = await pair();
       await take(r);
       r.stores.a.hang = 1;
-      let left = false;
-      void r.a.leave().then(() => { left = true; });
+      let left: string | undefined;
+      void r.a.leave().then(x => { left = x; });
       await settle();
       await r.clock.advance(9_999); await settle();
-      expect([left, r.a.state]).toEqual([false, 'open']);
+      expect([left, r.a.state]).toEqual([undefined, 'open']);
       await r.clock.advance(1); await settle();
-      expect([left, r.a.state]).toEqual([true, 'closed']);
+      expect([left, r.a.state]).toEqual(['closedBeforeWritten', 'closed']);
       for (const h of r.stores.a.hung.splice(0)) h();
       r.close();
     });

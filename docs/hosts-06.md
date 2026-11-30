@@ -42,7 +42,16 @@ own, and it never reads, rewrites or logs a ticket, an unredacted URL or a frame
   monotonic clock, so a wake that falls due while a call is signed is still run.
 
 A socket is owned (kept, or closed at once if the host was stopped meanwhile) before any listener
-hears of it, and every callback checks that its socket is still the current one.
+hears of it, and every callback checks that its socket is still the current one. **This is a host
+rule the core relies on:** the core's socket inputs carry no connection identity, so a host ties
+every callback to the socket it was given to (the three hosts capture a generation when the socket
+is made, and bump it whenever the socket is replaced or closed) and never passes on an event from a
+socket it replaced. A late frame or close from an old socket would otherwise enter, or end, the new
+connection. `Close` is reported to the core by the host itself, at once; if a host never reports a
+close it was asked for, the core takes it as reported after `OPEN_TIMEOUT_MS`.
+
+A carrier's `detach(cell)` removes exactly the cell instance given (matched by identity, not by
+namespace and cell name), so detaching an ended host never detaches its replacement.
 
 Events: `Connected` subscribes every attached cell; an `Ack` of `subscribed` is the cell's link up,
 and leaving `Live` (a close, a refusal, a violation) is every cell's link down; `Cursor` goes to
@@ -463,8 +472,11 @@ limited time to finish work, not a way to keep a socket open.
   can `pass` from the background. When playback stops the app may be suspended as above; an application
   that passes or releases the role should do so before it stops its audio session.
 - **Locked by the application** (`ColophonSession.lock()`): the hosts cannot reach the engine, and a
-  cell host is suspended exactly as above (its inputs are lost, not counted; its tick is retried every
-  second). The other members see the device go quiet and may take after `askTimeoutMs` or
+  cell host is suspended exactly as above. This is the one state a cell host is in, intentionally,
+  without a bound of its own: it lasts as long as the application keeps the session locked, and it
+  ends when the user unlocks (the host resumes within a tick) or when the application closes or
+  leaves the cell (`leave()` is bounded by its own deadline from the call, even while locked).
+  Meanwhile its inputs are lost, not counted, and its tick is retried every second. The other members see the device go quiet and may take after `askTimeoutMs` or
   `holderTimeoutMs`. An app that keeps playing while locked is therefore one of two devices playing
   until it unlocks (the accepted fail-safe); one that does not want that passes or leaves before it
   locks. Nothing else is required at lock. After `unlock()`, call `HomeStreamHost.retryNow()` and the

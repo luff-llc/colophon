@@ -851,6 +851,7 @@ class CellHostTest {
         r.sa.release()
         r.loop.until("leave returned") { leaving.isCompleted }
         val after = r.la.drop(mark)
+        assertEquals(LeaveOutcome.RELEASED, leaving.getCompleted())
         assertEquals(SessionCellHost.Phase.CLOSED, r.a.phase)
         assertTrue(after.any { it is CellHostEvent.Persist && it.phase == PersistPhase.STORED })
         assertTrue(after.any { it is CellHostEvent.Sent && it.kind == "bye" })
@@ -867,7 +868,29 @@ class CellHostTest {
         assertFalse(leaving.isCompleted)
         r.clock.advance(1, 5)
         r.loop.until("leave returned") { leaving.isCompleted }
+        assertEquals(LeaveOutcome.CLOSED_BEFORE_WRITTEN, leaving.getCompleted())
         assertEquals(SessionCellHost.Phase.CLOSED, r.a.phase)
+        r.close()
+    }
+
+    @Test fun aLeaveDuringALockWithAPendingAcknowledgementReturnsAtItsDeadline() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher) }
+        r.sa.hold = true
+        val taking = r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a")))
+        r.settle()
+        engine.refusing = true; engine.sessionLocked = true
+        r.sa.release(); r.settle()
+        runCatching { r.await(taking) }
+        // The acknowledgement is pending (the session is locked): the leave waits behind it, but not past its deadline.
+        val leaving = r.loop.start { r.a.leave() }
+        r.clock.advance(9_999, 5)
+        assertFalse(leaving.isCompleted)
+        r.clock.advance(1, 5)
+        r.loop.until("leave returned") { leaving.isCompleted }
+        assertEquals(LeaveOutcome.CLOSED_BEFORE_WRITTEN, leaving.getCompleted())
+        assertEquals(SessionCellHost.Phase.CLOSED, r.a.phase)
+        engine.refusing = false; engine.sessionLocked = false
         r.close()
     }
 }

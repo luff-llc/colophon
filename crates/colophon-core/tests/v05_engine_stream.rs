@@ -1363,6 +1363,10 @@ fn a_close_the_host_never_reports_is_taken_as_reported_and_the_stream_backs_off(
     assert!(matches!(step, StreamStep::Sleep { until: Some(_) }), "{step:?}");
     assert!(matches!(s.status(), StreamStatus::Backoff(_)), "{:?}", s.status());
     assert!(s.on_closed(Some(1000), asked + OPEN_TIMEOUT_MS + 1).is_empty(), "a late close changes nothing");
+    // A late frame from that socket changes nothing either (the hosts never pass one on once
+    // they replaced the socket; the core ignores one that arrives with no connection open).
+    assert!(s.on_frame(&hello(1, "c.1"), asked + OPEN_TIMEOUT_MS + 2).is_empty());
+    assert!(matches!(s.status(), StreamStatus::Backoff(_)), "{:?}", s.status());
 
     // An idle connection is closed by the stream; that close is never reported either.
     let mut s = HomeStream::new("h", BASE, StreamConfig::default(), None);

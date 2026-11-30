@@ -53,6 +53,9 @@ fun HomeStreamHost.carrier(): CellCarrier = object : CellCarrier {
 /** The member key did not sign a new endpoint's delegation within [SessionCellHost.SIGN_TIMEOUT_MS]. */
 class DelegationTimeout : Exception("the member key did not sign the delegation in time")
 
+/** How `leave()` ended: the release was written and its `bye` sent, or the host closed before that (at the deadline). */
+enum class LeaveOutcome { RELEASED, CLOSED_BEFORE_WRITTEN }
+
 /** Why an endpoint was made again. */
 enum class RebuildReason { CLOCK_BACKWARDS, WRONG_VIEW, SESSION_CHANGED }
 /**
@@ -411,22 +414,34 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
         }
     }
 
-    /** Ends this member's part: `leave` (a holder releases the role), then detaches and drops the endpoint. */
-    suspend fun leave() {
-        try { command("leave", """{"command":"leave"}""").await() } catch (e: Throwable) { close(); throw e }
-        // The release is persisted before its `bye` is sent (sessions §S5): close once that write has completed and the
-        // `bye` has gone, or at `persistTimeoutMs` (the release may then not be durable and the `bye` not sent).
+    /**
+     * Ends this member's part: `leave` (a holder releases the role), then, once the release is durable and its `bye`
+     * sent, detaches and drops the endpoint. Bounded by one `persistTimeoutMs` deadline from this call: past it the host
+     * closes whatever happened. [LeaveOutcome.RELEASED] when the release was written and its `bye` sent,
+     * [LeaveOutcome.CLOSED_BEFORE_WRITTEN] otherwise (the other members then wait out the lapse).
+     */
+    suspend fun leave(): LeaveOutcome {
+        // One deadline from this call: a `leave` held behind a write or a kept acknowledgement (a locked session) cannot
+        // keep the host open past it.
         val limit = CompletableDeferred<Unit>()
         val stop = clock.setTimer(persistTimeoutMs) { limit.complete(Unit) }
+        var released = false
         try {
-            for (n in 0 until 16) {
-                val w = writing ?: break
-                if (over || limit.isCompleted) break
-                select { w.onAwait {}; limit.onAwait {} }
-                // The write's acknowledgement (and the `bye` it releases) runs as a job: let it run first.
-                val settled = CompletableDeferred<Unit>()
-                enqueue { settled.complete(Unit) }
-                select { settled.onAwait {}; limit.onAwait {} }
+            val leaving = command("leave", """{"command":"leave"}""")
+            val ran = select { leaving.onAwait { true }; limit.onAwait { false } }
+            if (ran) {
+                // The release is persisted before its `bye` is sent (sessions §S5): close once that write has completed
+                // and the `bye` has gone, or at the same deadline.
+                for (n in 0 until 16) {
+                    val w = writing ?: break
+                    if (over || limit.isCompleted) break
+                    select { w.onAwait {}; limit.onAwait {} }
+                    // The write's acknowledgement (and the `bye` it releases) runs as a job: let it run first.
+                    val settled = CompletableDeferred<Unit>()
+                    enqueue { settled.complete(Unit) }
+                    select { settled.onAwait {}; limit.onAwait {} }
+                }
+                released = writing == null && !over && !limit.isCompleted
             }
         } finally {
             stop()
@@ -434,6 +449,7 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
         }
         // Returns once the host has ended (the close runs as a job).
         hostEnded.await()
+        return if (released) LeaveOutcome.RELEASED else LeaveOutcome.CLOSED_BEFORE_WRITTEN
     }
     /** Stops at once, as a process that ends would: no `leave`; the stored claim is what a restart starts from. */
     fun close() {

@@ -310,4 +310,28 @@ extension CellHostTests {
         engine.refuse(false)
         await r.close()
     }
+
+    @Test func aLeaveDuringALockWithAPendingAcknowledgementReturnsAtItsDeadline() async throws {
+        let (first, _) = try await LocalAccount.pair()
+        let engine = RefusingEngine(try first.account())
+        let r = try await pair(ManualClock()) { $0.source = engine }
+        r.stores.a.set { $0.hold = true }
+        let taking = r.a.submit("take", json: json(["command": "take", "state": b64("anchor-a")]))
+        await settle()
+        engine.refuse(true, sessionLocked: true)
+        r.stores.a.release()
+        await eventually { persists(r.logs.a, .stored) == 1 }
+        _ = try? await taking.value()
+        // The acknowledgement is pending (the session is locked): the leave waits behind it, but not past its deadline.
+        let outcome = OSAllocatedUnfairLockBox<LeaveOutcome?>(nil)
+        let host = r.a
+        Task { outcome.set(try? await host.leave()) }
+        await settle()
+        for _ in 0..<30 where outcome.get() == nil { await r.clock.advance(1_000) }
+        await eventually { outcome.get() != nil }
+        #expect(outcome.get() == .closedBeforeWritten)
+        #expect(await r.a.state == .closed)
+        engine.refuse(false)
+        await r.close()
+    }
 }

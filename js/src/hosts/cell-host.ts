@@ -444,14 +444,28 @@ export class SessionCellHost implements StreamCell {
 
   /**
    * Ends this member's part: `leave` (a holder releases the role), then, once the release is durable and its `bye` sent
-   * (`closeWhenWritten`, bounded by `persistTimeoutMs`), detaches from the carrier and drops the endpoint, which wipes
-   * its session key.
+   * (`closeWhenWritten`), detaches from the carrier and drops the endpoint, which wipes its session key. Bounded by one
+   * `persistTimeoutMs` deadline from this call: past it the host closes whatever happened. Resolves `released` when the
+   * release was written and its `bye` sent, `closedBeforeWritten` otherwise (the other members then wait out the lapse).
    */
-  async leave(): Promise<void> {
-    try { await this.command('leave', { command: 'leave' }); } catch (error) { this.close(); throw error; }
+  async leave(): Promise<'released' | 'closedBeforeWritten'> {
+    // One deadline from this call: a `leave` held behind a write or a kept acknowledgement (a locked session) cannot
+    // keep the host open past it.
+    const limit = this.timer(this.persistTimeoutMs);
+    let failure: { error: unknown } | undefined;
+    const ran = await Promise.race([
+      this.command('leave', { command: 'leave' }).then(() => 'ran' as const, (error: unknown) => { failure = { error }; return 'failed' as const; }),
+      limit.done,
+    ]);
+    if (ran !== 'ran') {
+      limit.cancel();
+      this.close();
+      if (failure && ran === 'failed') throw failure.error;
+      return 'closedBeforeWritten';
+    }
     // The release is persisted before its `bye` is sent (sessions §S5): close once that write has completed and the
-    // `bye` has gone, or at `persistTimeoutMs`.
-    await this.closeWhenWritten();
+    // `bye` has gone, or at the same deadline.
+    return (await this.closeWhenWritten(limit)) === 'written' ? 'released' : 'closedBeforeWritten';
   }
   /**
    * Closes once no `Persist` write is in progress (each one acknowledged, or given up), so that what a write held back
@@ -459,8 +473,7 @@ export class SessionCellHost implements StreamCell {
    * `persistTimeoutMs` it closes anyway and resolves `timedOut` (the last write may not have completed, so its `bye`
    * may not have been sent); if the host had ended (failed, a lost fence, closed), `ended`.
    */
-  async closeWhenWritten(): Promise<'written' | 'timedOut' | 'ended'> {
-    const limit = this.timer(this.persistTimeoutMs);
+  async closeWhenWritten(limit = this.timer(this.persistTimeoutMs)): Promise<'written' | 'timedOut' | 'ended'> {
     let fired = false;
     void limit.done.then(r => { if (r === 'fired') fired = true; });
     let stop: () => void = () => {};

@@ -22,6 +22,9 @@ struct DelegationTimeout: Error, CustomStringConvertible {
     var description: String { "timeout: the member key did not sign the delegation in time" }
 }
 
+/// How `leave()` ended: the release was written and its `bye` sent, or the host closed before that (at its deadline).
+public enum LeaveOutcome: String, Sendable { case released, closedBeforeWritten }
+
 /// Why an endpoint was made again.
 public enum RebuildReason: String, Sendable { case clockBackwards, wrongView, sessionChanged }
 /// Why a cell host stopped acting: `store` (its writes or fence checks kept failing), `rebuild` (a new endpoint could not
@@ -227,6 +230,8 @@ public actor SessionCellHost: StreamCell {
     /// `leave` ran: close once the write in progress (the released claim) has completed and its step (the `bye`) has
     /// been carried out.
     private var closeAfterWrite = false
+    /// The host closed because the release had been written (its `bye` carried out): what `leave()` reports.
+    private var closedAfterWrite = false
     /// Resolved when the host ends (closed or failed).
     private nonisolated let ended = OneShot<Void>()
     /// Closed by `abort()`: the carrier hands no further frame of this host to its transport.
@@ -427,14 +432,22 @@ public actor SessionCellHost: StreamCell {
     /// A holder's release is persisted before its `bye` is sent (sessions §S5), so the host closes only once that write
     /// has completed and the `bye` has gone to the carrier; it returns when the host has ended.
     ///
-    /// It is bounded: if the host has not ended within `persistTimeoutMs` + 2 × `carrierTimeoutMs` (the release's write,
-    /// the `bye` and the detach), it is closed as it is, and the `bye` may not have been sent.
-    public func leave() async throws {
-        let limit = clock.schedule(after: persistTimeoutMs + 2 * carrierTimeoutMs) { [weak self] in self?.close() }
+    /// It is bounded from this call: if the host has not ended within `persistTimeoutMs` + 2 × `carrierTimeoutMs` (the
+    /// release's write, the `bye` and the detach), it is closed as it is, and the `bye` may not have been sent. This holds
+    /// also when the `leave` waits behind a write or a kept acknowledgement (a locked session). Answers `released` when the
+    /// host closed after the release was written and its `bye` sent, `closedBeforeWritten` otherwise.
+    @discardableResult public func leave() async throws -> LeaveOutcome {
+        let fired = OSAllocatedUnfairLock(initialState: false)
+        let limit = clock.schedule(after: persistTimeoutMs + 2 * carrierTimeoutMs) { [weak self] in fired.withLock { $0 = true }; self?.close() }
         defer { limit.cancel() }
-        do { try await command("leave", json: Self.json(["command": "leave"])) } catch { close(); await ended.wait(); throw error }
+        do { try await command("leave", json: Self.json(["command": "leave"])) } catch {
+            close(); await ended.wait()
+            if fired.withLock({ $0 }) { return .closedBeforeWritten }
+            throw error
+        }
         jobs.yield(.closeWhenWritten)
         await ended.wait()
+        return closedAfterWrite ? .released : .closedBeforeWritten
     }
 
     // MARK: The queue
@@ -445,7 +458,10 @@ public actor SessionCellHost: StreamCell {
     private func perform(_ job: Job) async {
         inJob = true
         await body(job)
-        if closeAfterWrite, writing == nil, phase != .closed, phase != .failed { await end(.closed, CellHostError(.closed, "the cell host is closed")) }
+        if closeAfterWrite, writing == nil, phase != .closed, phase != .failed {
+            closedAfterWrite = true
+            await end(.closed, CellHostError(.closed, "the cell host is closed"))
+        }
         inJob = false
         flush()
         let done = settled; settled.removeAll()
