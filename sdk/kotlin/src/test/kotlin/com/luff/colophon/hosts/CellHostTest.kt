@@ -749,4 +749,90 @@ class CellHostTest {
         engine.signHangs = false
         r.close()
     }
+
+    // Every wait is bounded
+
+    /** Opens while the manual clock moves by `ms`, a second at a time; the failure, or null when it opened. */
+    private fun openFails(options: CellHostOptions, loop: ManualLoop, clock: ManualClock, ms: Long): Throwable? {
+        val opening = loop.start { SessionCellHost.open(options) }
+        var t = 0L
+        while (!opening.isCompleted && t <= ms) { clock.advance(1_000, 2); t += 1_000 }
+        loop.until("the open ended") { opening.isCompleted }
+        val error = opening.getCompletionExceptionOrNull()
+        if (error == null) opening.getCompleted().close()
+        return error
+    }
+
+    @Test fun anOpenWhoseDelegationIsNeverSignedFailsWithinTheBound() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        engine.signHangs = true
+        val loop = ManualLoop(); val clock = ManualClock(loop)
+        val options = CellHostOptions(HostAccess.of(engine), LoopCarrier(loop).view(), NS, CELL, TestStore(clock = clock), clock = clock, dispatcher = loop.dispatcher)
+        assertTrue(openFails(options, loop, clock, SessionCellHost.SIGN_TIMEOUT_MS + 2_000) is DelegationTimeout)
+        engine.signHangs = false
+    }
+
+    @Test fun anOpenWhoseStoreNeverLoadsFailsWithinTheBound() {
+        val loop = ManualLoop(); val clock = ManualClock(loop)
+        val store = TestStore(clock = clock).also { it.loadHang = true }
+        val options = CellHostOptions(HostAccess.of(first.session), LoopCarrier(loop).view(), NS, CELL, store, clock = clock, dispatcher = loop.dispatcher)
+        val error = openFails(options, loop, clock, 12_000)
+        assertEquals(CellHostError.Code.TIMEOUT, (error as? CellHostError)?.code, "$error")
+        store.loadHang = false
+    }
+
+    @Test fun anOpenWhoseFenceReservationNeverSettlesFailsWithinTheBound() {
+        val loop = ManualLoop(); val clock = ManualClock(loop)
+        val store = TestStore(clock = clock).also { it.hang = 1 }
+        val options = CellHostOptions(HostAccess.of(first.session), LoopCarrier(loop).view(), NS, CELL, store, clock = clock, dispatcher = loop.dispatcher)
+        val error = openFails(options, loop, clock, 12_000)
+        assertEquals(CellHostError.Code.TIMEOUT, (error as? CellHostError)?.code, "$error")
+    }
+
+    @Test fun aRebuildWhoseDelegationIsNeverSignedFailsTheCell() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher) }
+        r.await(r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a"))))
+        engine.signHangs = true
+        // A clock that went back rebuilds the endpoint, whose delegation is never signed.
+        r.clock.jump(r.clock.mono - 1_000)
+        r.a.command("presence", cmd("command" to "presence", "payload" to b64("{}")))
+        r.loop.until("the rebuild") { r.a.phase == SessionCellHost.Phase.REBUILDING }
+        repeat(40) { if (r.a.phase != SessionCellHost.Phase.FAILED) r.clock.advance(1_000, 2) }
+        assertTrue(r.la.any { it is CellHostEvent.Failed && it.reason == FailReason.DELEGATION })
+        engine.signHangs = false
+        r.close()
+    }
+
+    @Test fun aStoreWhoseReadsNeverAnswerAfterAFailedWriteFailsTheCell() {
+        val r = Pair2 { CellHostOptions(it.access, it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher, persistAttempts = 3) }
+        r.sa.failures = 1_000; r.sa.loadHang = true
+        r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a")))
+        repeat(60) { if (r.a.phase != SessionCellHost.Phase.FAILED) r.clock.advance(1_000, 2) }
+        assertTrue(r.la.any { it is CellHostEvent.Failed && it.reason == FailReason.STORE })
+        r.sa.loadHang = false
+        r.close()
+    }
+
+    @Test fun framesKeptBehindAPendingAcknowledgementAreBoundedLikeTheEndpointsQueue() {
+        val engine = RefusingEngine(HostAccess.accountOf(first.session))
+        // One command at most: the frames kept behind the acknowledgement do not depend on it.
+        val r = Pair2 { CellHostOptions(HostAccess.of(engine), it.carrier, NS, CELL, it.store, clock = it.clock, dispatcher = it.dispatcher, maxCommands = 1) }
+        r.sa.hold = true
+        val taking = r.a.command("take", cmd("command" to "take", "state" to b64("anchor-a")))
+        r.settle()
+        engine.refusing = true; engine.sessionLocked = true
+        r.sa.release(); r.settle()
+        runCatching { r.await(taking) }
+        val drops = { r.la.count { it is CellHostEvent.Drop && it.reason == "queueFull" } }
+        repeat(3) { r.a.deliver("{}") }
+        r.settle()
+        assertEquals(0, drops())
+        val big = "x".repeat(600_000)
+        r.a.deliver(big); r.a.deliver(big)
+        r.settle()
+        assertEquals(1, drops())
+        engine.refusing = false; engine.sessionLocked = false
+        r.close()
+    }
 }

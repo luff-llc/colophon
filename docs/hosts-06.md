@@ -156,8 +156,15 @@ jobs, so nothing a listener, store, socket or timer does can re-enter the endpoi
   `persisted` (the session was locked meanwhile), the write did complete, so the acknowledgement is
   kept and delivered before any later input, and tried every `tickRetryMs` (the endpoint, awaiting
   it, arms no deadline). Until it is delivered, every later input waits behind it in order (frames
-  beyond `maxCommands` are dropped, `queueFull`), and a tick only retries it, so each attempt is
-  one refused input. While the session has its engine open those tries count as refused inputs,
+  are kept within the endpoint's own bound, 64 frames and 1 MiB, past which they are dropped,
+  `queueFull`), and a tick only retries it, so each attempt is one refused input.
+- **Every wait is bounded.** A host is always driving its endpoint, has a timer armed, or has
+  failed the cell. The claim store's `load` (at open and after a failed or stale save) answers
+  within `persistTimeoutMs` or counts as failed (an open throws `timeout`; a write charges an
+  attempt); the member key signs a new endpoint's delegation within 30 s (`signTimeoutMs`) or the
+  open throws and a rebuild fails the cell (`delegation`); in Swift the engine is read within
+  `persistTimeoutMs`, or the input counts as refused. The stream's ticket request and socket
+  opening are bounded by the core (`OPEN_TIMEOUT_MS`, 30 s: the stream backs off). While the session has its engine open those tries count as refused inputs,
   so an acknowledgement that cannot be delivered fails the cell (`engine`) within `fenceCheckMisses`
   tries, about two seconds after the engine opens again.
 - Frames reach `receive` as the carrier's text, unchanged: `sessionFrameText` takes the `frame`

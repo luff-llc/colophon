@@ -158,6 +158,16 @@ export const TICK_RETRY_MS = 1_000;
 export const RENEW_RETRY_MS = 60_000;
 /** How long before the delegation ends a renewal still in flight fails the cell. */
 export const RENEW_WATCH_BEFORE_MS = 1_000;
+/** How long the member key may take to sign a delegation when the endpoint is made (opened or rebuilt). */
+export const SIGN_TIMEOUT_MS = 30_000;
+/** What waits behind a pending acknowledgement, at most: the endpoint's own bound on what it keeps behind a write. */
+export const DEFERRED_FRAMES = 64;
+export const DEFERRED_BYTES = 1 << 20;
+
+/** The member key did not sign a new endpoint's delegation within `SIGN_TIMEOUT_MS`. */
+export class DelegationTimeout extends Error {
+  constructor() { super('the member key did not sign the delegation in time'); this.name = 'DelegationTimeout'; }
+}
 const RENEW_BEFORE = 3_600_000;
 
 export class SessionCellHost implements StreamCell {
@@ -212,7 +222,7 @@ export class SessionCellHost implements StreamCell {
    */
   private pendingAck: { ack: bigint; endpoint: glue.SessionEndpoint } | undefined;
   /** Inputs that arrived while the acknowledgement was pending, in order; they run once it has been delivered. */
-  private deferred: { run: () => void; frame: boolean }[] = [];
+  private deferred: { run: () => void; frame: number }[] = [];
   /** A renewal is in flight (begun, its signature not yet back); the watchdog fails the cell if it has not completed. */
   private renewing = false;
   private readonly renewWatch: Deadline;
@@ -283,7 +293,7 @@ export class SessionCellHost implements StreamCell {
     const host = new SessionCellHost(options);
     if (listener) host.on(listener);
     try {
-      const held = await host.store.load();
+      const held = await host.within(host.persistTimeoutMs, host.store.load(), () => new CellHostError('timeout', 'the store did not load the claim in time'));
       if (held && !isFence(held.fence)) throw new CellHostError('failed', 'the store holds a fence that is not two safe integers');
       host.lastStored = held?.claim ?? undefined;
       host.heldFence = held?.fence;
@@ -358,23 +368,28 @@ export class SessionCellHost implements StreamCell {
    * endpoint first, and every later input waits behind it, in order: one attempt per input (a tick is only the
    * acknowledgement's retry), so each attempt is one refusal.
    */
-  private whenOpen(kind: 'input' | 'frame' | 'tick', body: () => void): void {
+  private whenOpen(kind: 'input' | 'tick' | number, body: () => void): void {
     if (this.phase !== 'open' || !this.endpoint) return;
     if (this.pendingAck) {
       this.deliverAck();
       if (this.phase !== 'open' || !this.endpoint) return;
       if (kind === 'tick') { if (!this.pendingAck) this.replayDeferred(); return; }
-      if (this.pendingAck) { this.keep(body, kind === 'frame'); return; }
+      if (this.pendingAck) { this.keep(body, typeof kind === 'number' ? kind : -1); return; }
       this.replayDeferred();
     }
     body();
   }
   /**
-   * Keeps an input behind the pending acknowledgement. Commands are bounded by admission; frames beyond `maxCommands`
-   * waiting are dropped (`queueFull`), as the endpoint drops what it cannot keep behind a write.
+   * Keeps an input behind the pending acknowledgement (`frame`: the frame's length in bytes, or -1). Commands are bounded
+   * by admission; frames are bounded as the endpoint bounds what it keeps behind a write (64 frames, 1 MiB): past that a
+   * frame is dropped (`queueFull`).
    */
-  private keep(run: () => void, frame: boolean): void {
-    if (frame && this.deferred.filter(d => d.frame).length >= this.maxCommands) { this.stats.drops++; this.emit({ type: 'drop', reason: 'queueFull' }); return; }
+  private keep(run: () => void, frame: number): void {
+    if (frame >= 0) {
+      const kept = this.deferred.filter(d => d.frame >= 0);
+      const bytes = kept.reduce((n, d) => n + d.frame, 0);
+      if (kept.length >= DEFERRED_FRAMES || bytes + frame > DEFERRED_BYTES) { this.stats.drops++; this.emit({ type: 'drop', reason: 'queueFull' }); return; }
+    }
     this.deferred.push({ run, frame });
   }
   /** Runs the inputs kept behind the acknowledgement, in order, once it has been delivered (or dropped). */
@@ -407,7 +422,7 @@ export class SessionCellHost implements StreamCell {
     this.enqueue(() => {
       if (this.phase === 'rebuilding') { this.emit({ type: 'missed' }); return; }
       const bytes = frameBytes(frame);
-      this.whenOpen('frame', () => this.run('receive', (e, engine, clock) => e.receive(bytes, engine, clock), 'frame'));
+      this.whenOpen(bytes.length, () => this.run('receive', (e, engine, clock) => e.receive(bytes, engine, clock), 'frame'));
     });
   }
   linkUp(): void {
@@ -640,9 +655,14 @@ export class SessionCellHost implements StreamCell {
           if (result.status === 'stale') {
             // Stale against this instance's own earlier save (one it could not see complete) is adopted and saved
             // again; anything else means another instance holds the cell.
-            if (await this.adopt()) continue;
-            this.enqueue(() => { this.writing = undefined; this.fail('superseded'); });
-            return;
+            const adopted = await this.adopt();
+            if (adopted === 'own') continue;
+            if (adopted === 'other') { this.enqueue(() => { this.writing = undefined; this.fail('superseded'); }); return; }
+            // What is held could not be read (or not in time): a failed attempt, so a store that keeps doing this uses up
+            // the attempts.
+            if (failed(new CellHostError('timeout', 'the store did not answer a read of the held fence'))) return;
+            if (await this.timer(this.persistRetryMs).done === 'cancelled') return;
+            continue;
           }
           if (late) continue;
           break;
@@ -688,12 +708,23 @@ export class SessionCellHost implements StreamCell {
    * Reads the held fence after a save this instance could not see complete. True when it is one of this instance's own
    * (adopted as the fence to expect); false when another instance's.
    */
-  private async adopt(): Promise<boolean> {
+  private async adopt(): Promise<'own' | 'other' | 'unknown'> {
     let now: StoredClaim | undefined;
-    try { now = await this.store.load(); } catch { return true; }
+    try { now = await this.within(this.persistTimeoutMs, this.store.load(), () => new CellHostError('timeout', 'the store did not load the claim in time')); } catch { return 'unknown'; }
     const f = now?.fence;
-    if (f && isFence(f) && f.generation === this.generation && f.seq <= this.seq) { this.heldFence = f; return true; }
-    return f === undefined ? this.heldFence === undefined : f.generation === this.heldFence?.generation && f.seq === this.heldFence.seq;
+    if (f && isFence(f) && f.generation === this.generation && f.seq <= this.seq) { this.heldFence = f; return 'own'; }
+    const own = f === undefined ? this.heldFence === undefined : f.generation === this.heldFence?.generation && f.seq === this.heldFence.seq;
+    return own ? 'own' : 'other';
+  }
+  /** `work`'s answer, or `timeout()` thrown once `ms` has passed without one (a late answer is not used). */
+  private async within<T>(ms: number, work: Promise<T>, timeout: () => Error): Promise<T> {
+    const deadline = this.timer(ms);
+    try {
+      const r = await Promise.race([work.then(v => ({ v }), (e: unknown) => ({ e })), deadline.done]);
+      if (r === 'fired' || r === 'cancelled') throw timeout();
+      if ('e' in r) throw r.e;
+      return r.v;
+    } finally { deadline.cancel(); }
   }
   /**
    * Checks, every beat, that the store still holds this instance's fence, by reading the fence alone. It is never
@@ -754,7 +785,7 @@ export class SessionCellHost implements StreamCell {
     if (this.over) { c.reject(new CellHostError(this.phase === 'failed' ? 'failed' : 'closed', `the cell host is ${this.phase}`)); return; }
     if (this.pendingAck && this.phase === 'open') {
       this.deliverAck();
-      if (this.pendingAck && this.phase === 'open') { this.keep(() => this.admit(c), false); return; }
+      if (this.pendingAck && this.phase === 'open') { this.keep(() => this.admit(c), -1); return; }
       this.replayDeferred();
     }
     this.held.push(c);
@@ -845,7 +876,7 @@ export class SessionCellHost implements StreamCell {
     this.madeFrom = this.lastStored;
     const notBefore = this.clock.wallMs() - 60_000;
     const body = made.begin_delegation(BigInt(notBefore), BigInt(notBefore + this.delegationMs));
-    const signature = await this.account.signRaw(body);
+    const signature = await this.within(SIGN_TIMEOUT_MS, this.account.signRaw(body), () => new DelegationTimeout());
     if (this.endpoint !== made) throw new CellHostError('closed', 'the cell host ended while its delegation was signed');
     made.finish_delegation(body, signature, this.clockNow());
     this.armRenewal(notBefore + this.delegationMs);
@@ -909,7 +940,8 @@ export class SessionCellHost implements StreamCell {
         await this.build();
       } catch (error) {
         const superseded = error instanceof CellHostError && error.code === 'superseded';
-        this.enqueue(() => { if (this.phase === 'rebuilding') this.fail(superseded ? 'superseded' : 'rebuild', error); });
+        const reason: FailReason = superseded ? 'superseded' : error instanceof DelegationTimeout ? 'delegation' : 'rebuild';
+        this.enqueue(() => { if (this.phase === 'rebuilding') this.fail(reason, error); });
         return;
       }
       this.enqueue(() => {

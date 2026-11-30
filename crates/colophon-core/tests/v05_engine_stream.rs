@@ -1316,6 +1316,37 @@ fn a_session_frame_is_carried_byte_for_byte() {
 }
 
 #[test]
+fn a_ticket_request_or_a_socket_that_never_answers_times_out_and_backs_off() {
+    use colophon_core::v05::engine::stream::OPEN_TIMEOUT_MS;
+    // The ticket request goes out and is never answered: the stream says when to look again,
+    // and then counts it as a transport failure and backs off. A late answer changes nothing.
+    let mut s = HomeStream::new("h", BASE, StreamConfig::default(), None);
+    assert_eq!(s.next(0), StreamStep::NeedTicketCall);
+    s.ticket_request(b"c", 10).unwrap();
+    assert_eq!(s.next(11), StreamStep::Waiting);
+    assert_eq!(s.wake_at(), Some(10 + OPEN_TIMEOUT_MS), "a deadline while the request is out");
+    let step = s.next(10 + OPEN_TIMEOUT_MS);
+    assert!(matches!(step, StreamStep::Sleep { until: Some(_) }), "{step:?}");
+    assert!(matches!(s.status(), StreamStatus::Backoff(_)));
+    assert!(s.on_ticket(Some(&ok_ticket(&ticket(1))), 10 + OPEN_TIMEOUT_MS + 1).is_empty());
+    assert!(matches!(s.status(), StreamStatus::Backoff(_)), "the late ticket is ignored");
+
+    // The socket is asked for and never opens nor ends: it is closed, and its close backs off.
+    let mut s = HomeStream::new("h", BASE, StreamConfig::default(), None);
+    assert_eq!(s.next(0), StreamStep::NeedTicketCall);
+    s.ticket_request(b"c", 0).unwrap();
+    assert!(s.on_ticket(Some(&ok_ticket(&ticket(2))), 0).is_empty());
+    assert!(matches!(s.next(5), StreamStep::Connect { .. }));
+    assert_eq!(s.next(6), StreamStep::Waiting);
+    assert_eq!(s.wake_at(), Some(5 + OPEN_TIMEOUT_MS), "a deadline while the socket opens");
+    assert_eq!(s.next(5 + OPEN_TIMEOUT_MS), StreamStep::Close { code: CLOSE_IDLE });
+    s.on_open(5 + OPEN_TIMEOUT_MS + 1);
+    assert_ne!(s.status(), StreamStatus::Live, "a late open is ignored");
+    s.on_closed(None, 5 + OPEN_TIMEOUT_MS + 2);
+    assert!(matches!(s.status(), StreamStatus::Backoff(_)), "{:?}", s.status());
+}
+
+#[test]
 fn one_ticket_call_at_a_time_with_a_timeout_and_a_wake_while_signing() {
     use colophon_core::v05::engine::stream::SIGN_TIMEOUT_MS;
     // Handed out once: further calls wait for the answer, however many.

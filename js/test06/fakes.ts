@@ -97,12 +97,17 @@ export class TestStore implements ClaimStore {
   inflight = 0;
   maxInflight = 0;
   refused = 0;
+  /** While set, loads never settle. */
+  loadHang = false;
   private waiting: (() => void)[] = [];
   readonly hung: (() => void)[] = [];
   constructor(initial?: StoredClaim, private readonly timer: (run: () => void, ms: number) => void = (run, ms) => { setTimeout(run, ms); }) {
     this.value = initial?.claim ?? undefined; this.heldFence = initial?.fence;
   }
-  async load(): Promise<StoredClaim | undefined> { return this.heldFence ? { claim: this.value ?? null, fence: { ...this.heldFence } } : undefined; }
+  async load(): Promise<StoredClaim | undefined> {
+    if (this.loadHang) return new Promise<StoredClaim | undefined>(() => {});
+    return this.heldFence ? { claim: this.value ?? null, fence: { ...this.heldFence } } : undefined;
+  }
   async fence(): Promise<Fence | undefined> {
     this.fenceReads++;
     if (this.fenceFailures > 0) { this.fenceFailures--; throw new Error('the disk is busy'); }

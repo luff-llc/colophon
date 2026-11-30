@@ -129,11 +129,14 @@ final class RefusingEngine: HostAccount {
     private let state = OSAllocatedUnfairLock(initialState: (refusing: false, sessionLocked: false))
     /// While set, the member key never answers (a signature that does not settle).
     let signHangs = OSAllocatedUnfairLock(initialState: false)
+    /// While set, the engine never answers (an engine queue that is stuck).
+    let engineHangs = OSAllocatedUnfairLock(initialState: false)
     init(_ inner: SessionHostAccount) { self.inner = inner }
     func refuse(_ refusing: Bool, sessionLocked: Bool = false) { state.withLock { $0 = (refusing, sessionLocked) } }
     var account: String { inner.account }
     var member: String { inner.member }
     func engine() async throws -> AccountEngine {
+        while engineHangs.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
         let (refusing, locked) = state.withLock { ($0.refusing, $0.sessionLocked) }
         if refusing, locked { throw EngineSuspended() }
         if refusing { throw ColophonError.locked(code: "locked", detail: "this engine was locked or discarded; open a new one") }

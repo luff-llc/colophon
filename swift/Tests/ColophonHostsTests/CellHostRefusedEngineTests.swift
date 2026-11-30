@@ -184,4 +184,119 @@ extension CellHostTests {
         #expect(seconds >= 230, "failed \(seconds) s in, before the renewal had a chance")
         await r.close()
     }
+
+    // MARK: Every wait is bounded
+
+    /// Runs `open` while the manual clock moves by `ms`, a second at a time, and answers whether it threw.
+    func openThrows(_ options: CellHostOptions, clock: ManualClock, within ms: Int64) async -> String? {
+        let opening = Task { () -> String? in
+            do { let h = try await SessionCellHost.open(options); h.close(); return nil } catch { return codeOf(error) }
+        }
+        let done = OSAllocatedUnfairLockBox<(ended: Bool, code: String?)>((false, nil))
+        Task { let code = await opening.value; done.set((true, code)) }
+        var elapsed: Int64 = 0
+        while !done.get().ended, elapsed <= ms { await clock.advance(1_000); elapsed += 1_000 }
+        let ended = await eventually("open ended", seconds: 2) { done.get().ended }
+        return ended ? done.get().code : "still opening"
+
+    }
+
+    @Test func anOpenWhoseDelegationIsNeverSignedFailsWithinTheBound() async throws {
+        let (first, _) = try await LocalAccount.pair()
+        let engine = RefusingEngine(try first.account())
+        engine.signHangs.withLock { $0 = true }
+        defer { engine.signHangs.withLock { $0 = false } }
+        let clock = ManualClock()
+        var options = CellHostOptions(source: engine, carrier: LoopCarrier().view(), namespace: listening, cell: nowPlaying, store: TestStore(clock: clock))
+        options.clock = clock
+        let code = await openThrows(options, clock: clock, within: SessionCellHost.signTimeoutMs + 2_000)
+        #expect(code == "DelegationTimeout")
+    }
+
+    @Test func anOpenWhoseStoreNeverLoadsFailsWithinTheBound() async throws {
+        let (first, _) = try await LocalAccount.pair()
+        let clock = ManualClock()
+        let store = TestStore(clock: clock)
+        store.set { $0.loadHang = true }
+        defer { store.set { $0.loadHang = false } }
+        var options = CellHostOptions(source: try first.account(), carrier: LoopCarrier().view(), namespace: listening, cell: nowPlaying, store: store)
+        options.clock = clock
+        let code = await openThrows(options, clock: clock, within: options.persistTimeoutMs + 2_000)
+        #expect(code == "timeout")
+    }
+
+    @Test func anOpenWhoseFenceReservationNeverSettlesFailsWithinTheBound() async throws {
+        let (first, _) = try await LocalAccount.pair()
+        let clock = ManualClock()
+        let store = TestStore(clock: clock)
+        store.set { $0.hang = 1 }
+        defer { store.releaseHung() }
+        var options = CellHostOptions(source: try first.account(), carrier: LoopCarrier().view(), namespace: listening, cell: nowPlaying, store: store)
+        options.clock = clock
+        let code = await openThrows(options, clock: clock, within: options.persistTimeoutMs + 2_000)
+        #expect(code == "timeout")
+    }
+
+    @Test func aRebuildWhoseDelegationIsNeverSignedFailsTheCell() async throws {
+        let (first, _) = try await LocalAccount.pair()
+        let engine = RefusingEngine(try first.account())
+        let r = try await pair(ManualClock()) { $0.source = engine }
+        try await r.a.command("take", json: json(["command": "take", "state": b64("anchor-a")]))
+        engine.signHangs.withLock { $0 = true }
+        defer { engine.signHangs.withLock { $0 = false } }
+        // A clock that went back rebuilds the endpoint, whose delegation is never signed.
+        r.clock.jump(to: r.clock.mono - 1_000)
+        _ = r.a.submit("presence", json: json(["command": "presence", "payload": b64("{}")]))
+        await eventually { await r.a.state == .rebuilding }
+        for _ in 0..<40 where failedReason(r.logs.a) == nil { await r.clock.advance(1_000) }
+        #expect(failedReason(r.logs.a) == .delegation)
+        #expect(await r.a.state == .failed)
+        await r.close()
+    }
+
+    @Test func anEngineThatNeverAnswersFailsTheCell() async throws {
+        let (r, engine) = try await aloneHolding()
+        engine.engineHangs.withLock { $0 = true }
+        defer { engine.engineHangs.withLock { $0 = false } }
+        // Each input waits `persistTimeoutMs` for the engine and counts as refused: three of them fail the cell.
+        for _ in 0..<60 where failedReason(r.logs.a) == nil { await r.clock.advance(1_000) }
+        #expect(failedReason(r.logs.a) == .engine)
+        await r.close()
+    }
+
+    @Test func aStoreWhoseReadsNeverAnswerAfterAFailedWriteFailsTheCell() async throws {
+        let r = try await pair(ManualClock()) { $0.persistAttempts = 3 }
+        r.stores.a.set { $0.failures = 1_000; $0.loadHang = true }
+        defer { r.stores.a.set { $0.loadHang = false } }
+        _ = r.a.submit("take", json: json(["command": "take", "state": b64("anchor-a")]))
+        for _ in 0..<60 where failedReason(r.logs.a) == nil { await r.clock.advance(1_000) }
+        #expect(failedReason(r.logs.a) == .store)
+        await r.close()
+    }
+
+    @Test func framesKeptBehindAPendingAcknowledgementAreBoundedLikeTheEndpointsQueue() async throws {
+        let (first, _) = try await LocalAccount.pair()
+        let engine = RefusingEngine(try first.account())
+        // One command at most: the frames kept behind the acknowledgement do not depend on it.
+        let r = try await pair(ManualClock()) { $0.source = engine; $0.maxCommands = 1 }
+        r.stores.a.set { $0.hold = true }
+        let taking = r.a.submit("take", json: json(["command": "take", "state": b64("anchor-a")]))
+        await settle()
+        engine.refuse(true, sessionLocked: true)
+        r.stores.a.release()
+        await eventually { persists(r.logs.a, .stored) == 1 }
+        _ = try? await taking.value()
+        let drops = { r.logs.a.all.filter { if case .drop("queueFull", _) = $0 { true } else { false } }.count }
+        // Three small frames are kept (more than `maxCommands`).
+        for _ in 0..<3 { r.a.deliver("{}") }
+        await settle()
+        #expect(drops() == 0)
+        // Over 1 MiB in all: the frame that would pass it is dropped.
+        let big = String(repeating: "x", count: 600_000)
+        r.a.deliver(big); r.a.deliver(big)
+        await settle()
+        #expect(drops() == 1)
+        engine.refuse(false)
+        await r.close()
+    }
 }

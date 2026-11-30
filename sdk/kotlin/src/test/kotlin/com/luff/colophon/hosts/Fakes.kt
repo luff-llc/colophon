@@ -145,7 +145,12 @@ class TestStore(initial: StoredClaim? = null, private val clock: HostClock? = nu
     var refused = 0
     private val waiting = ArrayList<CompletableDeferred<Unit>>()
     val hung = ArrayList<CompletableDeferred<Unit>>()
-    override suspend fun load(): StoredClaim? = heldFence?.let { StoredClaim(value, it) }
+    /** While set, loads never settle. */
+    @Volatile var loadHang = false
+    override suspend fun load(): StoredClaim? {
+        if (loadHang) kotlinx.coroutines.awaitCancellation()
+        return heldFence?.let { StoredClaim(value, it) }
+    }
     override suspend fun fence(): Fence? {
         fenceReads++
         if (fenceFailures > 0) { fenceFailures--; throw java.io.IOException("the disk is busy") }

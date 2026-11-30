@@ -12,6 +12,16 @@ public struct CellHostError: Error, Equatable, Sendable, CustomStringConvertible
     public var description: String { "\(code.rawValue): \(message)" }
 }
 
+/// The account's engine did not answer within `persistTimeoutMs`.
+struct EngineTimeout: Error, CustomStringConvertible {
+    var description: String { "timeout: the engine did not answer in time" }
+}
+
+/// The member key did not sign a new endpoint's delegation within `signTimeoutMs`.
+struct DelegationTimeout: Error, CustomStringConvertible {
+    var description: String { "timeout: the member key did not sign the delegation in time" }
+}
+
 /// Why an endpoint was made again.
 public enum RebuildReason: String, Sendable { case clockBackwards, wrongView, sessionChanged }
 /// Why a cell host stopped acting: `store` (its writes or fence checks kept failing), `rebuild` (a new endpoint could not
@@ -168,6 +178,10 @@ public actor SessionCellHost: StreamCell {
     static let renewRetryMs: Int64 = 60_000
     /// How long before the delegation ends a renewal still in flight fails the cell.
     static let renewWatchBeforeMs: Int64 = 1_000
+    /// How long the member key may take to sign a delegation when the endpoint is made (opened or rebuilt).
+    static let signTimeoutMs: Int64 = 30_000
+    /// What waits behind a pending acknowledgement, at most: the endpoint's own bound on what it keeps behind a write.
+    static let deferredFrames = 64, deferredBytes = 1 << 20
     /// When the current delegation ends (wall clock), and whether an input just now was refused by the engine.
     private var delegationExpires: Int64 = .max
     private var inputRefused = false
@@ -176,6 +190,7 @@ public actor SessionCellHost: StreamCell {
     private var pendingAck: (ack: UInt64, endpoint: UInt64)?
     /// Inputs that arrived while the acknowledgement was pending, in order; they run once it has been delivered.
     private var deferred: [Job] = []
+    private var deferredFrameBytes = 0
     /// A renewal is in flight (begun, its signature not yet back): the watchdog fails the cell if it has not completed
     /// shortly before the current delegation ends.
     private var renewing = false
@@ -303,7 +318,7 @@ public actor SessionCellHost: StreamCell {
         return host
     }
     private func opening() async throws {
-        let held = try await store.load()
+        let held = try await loadWithin()
         lastStored = held?.claim
         heldFence = held?.fence
         generation = held?.fence.generation ?? 0
@@ -463,7 +478,7 @@ public actor SessionCellHost: StreamCell {
         case .accountChanged:
             guard isOpen else { return }
             let head: (UInt64, String)
-            do { let engine = try await account.engine(); head = (try engine.headSeq(), try engine.headDigest()) } catch {
+            do { let engine = try await engineWithin(); head = (try engine.headSeq(), try engine.headDigest()) } catch {
                 emit(.error(code: codeOf(error), during: "accountChanged")); return
             }
             if let installed, installed.seq == head.0, installed.digest == head.1 { return }
@@ -541,7 +556,7 @@ public actor SessionCellHost: StreamCell {
             if g.over == nil || to == .failed { g.over = why }
             let all = Array(g.admitted.values); g.admitted.removeAll(); return all
         }
-        tickTimer.clear(); renewTimer.clear(); renewWatch.clear(); deferred.removeAll()
+        tickTimer.clear(); renewTimer.clear(); renewWatch.clear(); deferred.removeAll(); deferredFrameBytes = 0
         for (shot, timer) in waits.values { timer.cancel(); shot.resolve(.cancelled) }
         waits.removeAll()
         passToken?.cancel(); passToken = nil
@@ -578,7 +593,7 @@ public actor SessionCellHost: StreamCell {
         guard let e = endpoint, phase == .open else { return false }
         inputRefused = false
         let engine: AccountEngine
-        do { engine = try await account.engine() } catch {
+        do { engine = try await engineWithin() } catch {
             emit(.error(code: codeOf(error), during: during))
             await refused(error, during: during)
             return false
@@ -626,20 +641,25 @@ public actor SessionCellHost: StreamCell {
     /// add to one after it.
     private func refused(_ error: any Error, during: String) async {
         inputRefused = true
-        let open = error is EngineSuspended ? false : await account.engineOpen()
+        // An engine that did not answer in time counts as refused while open (asking would wait on it again).
+        let open = error is EngineSuspended ? false : error is EngineTimeout ? true : await account.engineOpen()
         guard open else { refusals = 0; return }
         guard isOpen else { return }
         refusals += 1
         if refusals >= watchMisses { await fail(.engine, error: "\(during): \(codeOf(error))") }
     }
 
-    /// Keeps an input behind the pending acknowledgement. Commands are bounded by admission; frames beyond `maxCommands`
-    /// waiting are dropped (`queueFull`), as the endpoint drops what it cannot keep behind a write.
+    /// Keeps an input behind the pending acknowledgement. Commands are bounded by admission; frames are bounded as the
+    /// endpoint bounds what it keeps behind a write (64 frames, 1 MiB): past that a frame is dropped (`queueFull`).
     private func keep(_ job: Job) {
-        if case .frame = job, deferred.count(where: { if case .frame = $0 { true } else { false } }) >= maxCommands {
-            stats.drops += 1
-            emit(.drop(reason: "queueFull", helloTo: nil))
-            return
+        if case .frame(let text) = job {
+            let frames = deferred.count(where: { if case .frame = $0 { true } else { false } })
+            guard frames < Self.deferredFrames, deferredFrameBytes + text.utf8.count <= Self.deferredBytes else {
+                stats.drops += 1
+                emit(.drop(reason: "queueFull", helloTo: nil))
+                return
+            }
+            deferredFrameBytes += text.utf8.count
         }
         deferred.append(job)
     }
@@ -647,6 +667,7 @@ public actor SessionCellHost: StreamCell {
     private func replayDeferred() async {
         while pendingAck == nil, !deferred.isEmpty, !isOver {
             let job = deferred.removeFirst()
+            if case .frame(let text) = job { deferredFrameBytes -= text.utf8.count }
             await body(job)
         }
         if pendingAck == nil, !held.isEmpty { await drainCommands() }
@@ -748,9 +769,16 @@ public actor SessionCellHost: StreamCell {
             case .stale:
                 // Stale against this instance's own earlier save (one it could not see complete) is adopted and saved
                 // again; anything else means another instance holds the cell.
-                if await adopt() { continue }
-                jobs.yield(.writeEnded(fail: .superseded, error: nil))
-                return
+                switch await adopt() {
+                case .own: continue
+                case .other: jobs.yield(.writeEnded(fail: .superseded, error: nil)); return
+                case .unknown(let error):
+                    // What is held could not be read (or not in time): a failed attempt, so a store that keeps doing
+                    // this uses up the attempts.
+                    if failed(error) { return }
+                    if await wait(persistRetryMs).shot.wait() == .cancelled { jobs.yield(.writeEnded(fail: nil, error: nil)); return }
+                    continue
+                }
             case .stored:
                 if late { continue }
             }
@@ -788,14 +816,60 @@ public actor SessionCellHost: StreamCell {
             }
         } catch { return .failed(String(describing: error)) }
     }
-    /// Reads the held fence after a save this instance could not see complete. True when it is one of this instance's
-    /// own (adopted as the fence to expect), or the one it already expected; false when another instance's.
-    private func adopt() async -> Bool {
+    private enum Adopted: Sendable { case own, other, unknown(String) }
+    /// Reads the held fence after a save this instance could not see complete: `own` when it is one of this instance's
+    /// (adopted as the fence to expect) or the one it already expected; `other` when another instance's; `unknown` when
+    /// the read failed or did not answer within `persistTimeoutMs`.
+    private func adopt() async -> Adopted {
         let now: StoredClaim?
-        do { now = try await store.load() } catch { return true }
-        guard let f = now?.fence else { return heldFence == nil }
-        if f.generation == generation, f.seq <= seq { heldFence = f; return true }
-        return f == heldFence
+        do { now = try await loadWithin() } catch { return .unknown(String(describing: error)) }
+        guard let f = now?.fence else { return heldFence == nil ? .own : .other }
+        if f.generation == generation, f.seq <= seq { heldFence = f; return .own }
+        return f == heldFence ? .own : .other
+    }
+    /// The account's engine, or `EngineTimeout` once `persistTimeoutMs` has passed without it (an engine queue that does
+    /// not answer is an engine the host cannot drive).
+    private func engineWithin() async throws -> AccountEngine {
+        let reading = OneShot<Result<AccountEngine, CellCommandFailure>>()
+        let account = account
+        Task { do { reading.resolve(.success(try await account.engine())) } catch { reading.resolve(.failure(CellCommandFailure(error: error))) } }
+        let deadline = wait(persistTimeoutMs)
+        let first = await Self.first(reading, deadline.shot)
+        deadline.cancel()
+        switch first {
+        case .left(.success(let engine)): return engine
+        case .left(.failure(let failure)): throw failure.error
+        case .right: throw EngineTimeout()
+        }
+    }
+    /// `store.load()`, or a `timeout` once `persistTimeoutMs` has passed without an answer.
+    private func loadWithin() async throws -> StoredClaim? {
+        let loading = OneShot<Result<StoredClaim?, CellCommandFailure>>()
+        let store = store
+        Task { do { loading.resolve(.success(try await store.load())) } catch { loading.resolve(.failure(CellCommandFailure(error: error))) } }
+        let deadline = wait(persistTimeoutMs)
+        let first = await Self.first(loading, deadline.shot)
+        deadline.cancel()
+        switch first {
+        case .left(.success(let held)): return held
+        case .left(.failure(let failure)): throw failure.error
+        case .right: throw CellHostError(.timeout, "the store did not load the claim within \(persistTimeoutMs) ms")
+        }
+    }
+    /// The member key's signature over a delegation `body`, or `DelegationTimeout` once `signTimeoutMs` has passed (a
+    /// signature that comes back later is not used).
+    private func signWithin(_ body: Data) async throws -> Data {
+        let signing = OneShot<Result<Data, CellCommandFailure>>()
+        let account = account
+        Task { do { signing.resolve(.success(try await account.signRaw(body))) } catch { signing.resolve(.failure(CellCommandFailure(error: error))) } }
+        let deadline = wait(Self.signTimeoutMs)
+        let first = await Self.first(signing, deadline.shot)
+        deadline.cancel()
+        switch first {
+        case .left(.success(let signature)): return signature
+        case .left(.failure(let failure)): throw failure.error
+        case .right: throw DelegationTimeout()
+        }
     }
     /// Checks, every beat, that the store still holds this instance's fence, by reading the fence alone. It is never
     /// skipped: while a write is in flight the held fence may be that write's (one of this instance's own fences, which
@@ -908,7 +982,7 @@ public actor SessionCellHost: StreamCell {
         guard let e = endpoint else { return false }
         let engine: AccountEngine, view: SessionAccountView
         do {
-            engine = try await account.engine()
+            engine = try await engineWithin()
             view = try engine.sessionAccount(namespace: namespace, atMs: clock.wallMs())
         } catch { emit(.error(code: codeOf(error), during: "install")); return false }
         guard endpoint === e else { return false }
@@ -937,7 +1011,7 @@ public actor SessionCellHost: StreamCell {
 
     /// Makes the endpoint from the stored claim with new randomness, and installs a signed delegation.
     private func build() async throws {
-        let engine = try await account.engine()
+        let engine = try await engineWithin()
         let view = try engine.sessionAccount(namespace: namespace, atMs: clock.wallMs())
         var keyRandom = random(32), seed = random(16)
         defer { keyRandom.resetBytes(in: 0..<keyRandom.count); seed.resetBytes(in: 0..<seed.count) }
@@ -947,7 +1021,7 @@ public actor SessionCellHost: StreamCell {
         endpoint = made
         let notBefore = clock.wallMs() - 60_000
         let body = try made.beginDelegation(notBeforeMs: notBefore, expiresMs: notBefore + delegationMs)
-        let signature = try await account.signRaw(body)
+        let signature = try await signWithin(body)
         guard endpoint === made else { throw CellHostError(.closed, "the cell host ended while its delegation was signed") }
         try made.finishDelegation(body: body, signature: signature, clock: clockNow())
         armRenewal(notBefore + delegationMs)
@@ -1012,7 +1086,8 @@ public actor SessionCellHost: StreamCell {
             try await build()
         } catch {
             let superseded = (error as? CellHostError)?.code == .superseded
-            jobs.yield(.rebuilt(failure: superseded ? .superseded : .rebuild, error: String(describing: error)))
+            let reason: FailReason = superseded ? .superseded : error is DelegationTimeout ? .delegation : .rebuild
+            jobs.yield(.rebuilt(failure: reason, error: String(describing: error)))
             return
         }
         jobs.yield(.rebuilt(failure: nil, error: nil))

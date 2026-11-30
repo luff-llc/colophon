@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { accountOf, CellHostError, sessionFrameText, SessionCellHost, type CellCarrier, type CellHostEvent, type CellHostOptions, type StreamCell } from '../src/hosts/index.js';
 import { init } from '../src/session/index.js';
 import { approveByScan, Device } from '../test05/support.ts';
-import { TICK_RETRY_MS } from '../src/hosts/cell-host.js';
+import { SIGN_TIMEOUT_MS, TICK_RETRY_MS } from '../src/hosts/cell-host.js';
 import { ManualClock, RefusingEngine, settle, TestStore } from './fakes.ts';
 
 const NS = 'listening.podcasts';
@@ -210,6 +210,89 @@ describe('the cell host', () => {
     expect(failedReason(r.logs.a)).toBe('delegation');
     expect(seconds).toBeLessThan(240);
     expect(seconds).toBeGreaterThanOrEqual(230);
+    r.close();
+  });
+
+  /** Opens while the manual clock moves by `ms`, a second at a time; the error's name, or undefined if it opened. */
+  async function openFails(options: CellHostOptions, clock: ManualClock, ms: number): Promise<string | undefined> {
+    let outcome: { error?: string } | undefined;
+    void SessionCellHost.open(options).then(h => { h.close(); outcome = {}; }, (e: unknown) => { outcome = { error: e instanceof Error ? (e instanceof CellHostError ? e.code : e.name) : String(e) }; });
+    for (let t = 0; t <= ms && !outcome; t += 1_000) { await clock.advance(1_000); await new Promise(resolve => setTimeout(resolve, 1)); }
+    for (let i = 0; i < 100 && !outcome; i++) await settle();
+    return outcome ? outcome.error : 'still opening';
+  }
+
+  test('an open whose delegation is never signed fails within the bound', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    engine.signHangs = true;
+    const clock = new ManualClock();
+    const options: CellHostOptions = { account: engine, carrier: new LoopCarrier().for(), namespace: NS, cell: CELL, store: new TestStore(undefined, (run, ms) => { clock.setTimer(run, ms); }), clock };
+    expect(await openFails(options, clock, SIGN_TIMEOUT_MS + 2_000)).toBe('DelegationTimeout');
+  });
+
+  test('an open whose store never loads fails within the bound', async () => {
+    const clock = new ManualClock();
+    const store = new TestStore(undefined, (run, ms) => { clock.setTimer(run, ms); });
+    store.loadHang = true;
+    const options: CellHostOptions = { account: accountOf(first.session), carrier: new LoopCarrier().for(), namespace: NS, cell: CELL, store, clock };
+    expect(await openFails(options, clock, 12_000)).toBe('timeout');
+  });
+
+  test('an open whose fence reservation never settles fails within the bound', async () => {
+    const clock = new ManualClock();
+    const store = new TestStore(undefined, (run, ms) => { clock.setTimer(run, ms); });
+    store.hang = 1;
+    const options: CellHostOptions = { account: accountOf(first.session), carrier: new LoopCarrier().for(), namespace: NS, cell: CELL, store, clock };
+    expect(await openFails(options, clock, 12_000)).toBe('timeout');
+    for (const h of store.hung.splice(0)) h();
+  });
+
+  test('a rebuild whose delegation is never signed fails the cell', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    const r = await pair(new ManualClock(), { account: engine });
+    await r.a.command('take', { command: 'take', state: btoa('anchor-a') });
+    await settle();
+    engine.signHangs = true;
+    // A clock that went back rebuilds the endpoint, whose delegation is never signed.
+    r.clock.jump(r.clock.mono - 1_000);
+    void r.a.command('presence', { command: 'presence', payload: btoa('{}') }).catch(() => {});
+    await settle();
+    expect(r.a.state).toBe('rebuilding');
+    for (let i = 0; i < 40 && failedReason(r.logs.a) === undefined; i++) { await r.clock.advance(1_000); await new Promise(resolve => setTimeout(resolve, 1)); }
+    expect([failedReason(r.logs.a), r.a.state]).toEqual(['delegation', 'failed']);
+    r.close();
+  });
+
+  test('a store whose reads never answer after a failed write fails the cell', async () => {
+    const r = await pair(new ManualClock(), { persistAttempts: 3 });
+    // Every save fails, and the read of what is held after each failure never answers.
+    r.stores.a.failures = 1_000; r.stores.a.loadHang = true;
+    void r.a.command('take', { command: 'take', state: btoa('anchor-a') }).catch(() => {});
+    for (let i = 0; i < 60 && failedReason(r.logs.a) === undefined; i++) await r.clock.advance(1_000);
+    expect(failedReason(r.logs.a)).toBe('store');
+    r.stores.a.loadHang = false;
+    r.close();
+  });
+
+  test('frames kept behind a pending acknowledgement are bounded like the endpoint\'s queue', async () => {
+    const engine = new RefusingEngine(accountOf(first.session));
+    // One command at most: the frames kept behind the acknowledgement do not depend on it.
+    const r = await pair(new ManualClock(), { account: engine, maxCommands: 1 });
+    r.stores.a.hold = true;
+    const taking = r.a.command('take', { command: 'take', state: btoa('anchor-a') }).catch(() => {});
+    await settle();
+    engine.refusing = true; engine.sessionLocked = true;
+    r.stores.a.release(); await settle();
+    await taking;
+    const drops = (): number => r.logs.a.filter(e => e.type === 'drop' && e.reason === 'queueFull').length;
+    for (let i = 0; i < 3; i++) r.a.deliver('{}');
+    await settle();
+    expect(drops()).toBe(0);
+    const big = 'x'.repeat(600_000);
+    r.a.deliver(big); r.a.deliver(big);
+    await settle();
+    expect(drops()).toBe(1);
+    engine.refusing = false; engine.sessionLocked = false;
     r.close();
   });
 

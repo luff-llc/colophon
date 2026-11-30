@@ -47,6 +47,12 @@ pub const CLOSE_IDLE: u16 = 1001;
 /// [`HomeStream::ticket_request`] or [`HomeStream::ticket_call_failed`]) before it counts as a
 /// failed call and the stream backs off.
 pub const SIGN_TIMEOUT_MS: i64 = 60_000;
+/// How long the ticket request ([`StreamStep`] after [`HomeStream::ticket_request`]) or the socket
+/// opening ([`StreamStep::Connect`]) may stay unanswered (no [`HomeStream::on_ticket`], or no
+/// `on_open`, `on_refused` or `on_closed`) before it counts as failed: the ticket request as a
+/// transport failure, the opening socket is closed ([`CLOSE_IDLE`]); either way the stream backs
+/// off. A late answer is ignored.
+pub const OPEN_TIMEOUT_MS: i64 = 30_000;
 
 /// The host's choices for one stream. `Default` gives the documented values.
 #[derive(Clone, Debug)]
@@ -282,12 +288,12 @@ enum Conn {
     /// A ticket call was handed out at this time and is being built or signed: no second one is
     /// handed out until it is answered or [`SIGN_TIMEOUT_MS`] passes.
     Signing(i64),
-    /// The ticket request is out.
-    Minting,
+    /// The ticket request went out at this time.
+    Minting(i64),
     /// A ticket, minted at this time.
     Ticket(Secret, i64),
-    /// The socket is opening.
-    Opening,
+    /// The socket is opening, since this time.
+    Opening(i64),
     /// Open; `hello` not yet received when `hello` is false.
     Open { hello: bool },
     /// Closing at our request, for this reason; whether the close was asked of the host yet.
@@ -517,9 +523,9 @@ impl HomeStream {
             Conn::Backoff(t) => StreamStatus::Backoff(*t),
             Conn::NeedTicket
             | Conn::Signing(_)
-            | Conn::Minting
+            | Conn::Minting(_)
             | Conn::Ticket(..)
-            | Conn::Opening => {
+            | Conn::Opening(_) => {
                 StreamStatus::Connecting
             }
             Conn::Open { hello: true } => StreamStatus::Live,
@@ -538,7 +544,8 @@ impl HomeStream {
 
     /// When the host should call [`HomeStream::next`] again at the latest (monotonic ms), even
     /// if nothing happens meanwhile: the earliest of a coalesced wake, a backoff or budget
-    /// window ending, a ticket call timing out, and, on an open socket, the idle check, the ping,
+    /// window ending, a ticket call, ticket request or opening socket timing out, and, on an open
+    /// socket, the idle check, the ping,
     /// the safety poll and the stability mark. `Some(now)`-or-earlier means at once (a ticket
     /// call or a connect is due); `None` means only an event (an answer, a frame, a close) or a
     /// change of history moves the stream.
@@ -565,7 +572,8 @@ impl HomeStream {
                     Some(idle)
                 }
             }
-            Conn::Minting | Conn::Opening | Conn::Closing(_, true) | Conn::Blocked(..) => None,
+            Conn::Minting(at) | Conn::Opening(at) => Some(at.saturating_add(OPEN_TIMEOUT_MS)),
+            Conn::Closing(_, true) | Conn::Blocked(..) => None,
         };
         match (state, self.wake_at) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -626,7 +634,17 @@ impl HomeStream {
                     },
                 }
             }
-            Conn::Minting | Conn::Opening | Conn::Closing(_, true) => StreamStep::Waiting,
+            Conn::Minting(at) if now.saturating_sub(at) >= OPEN_TIMEOUT_MS => {
+                // The ticket request was never answered: a transport failure; a late answer is ignored.
+                let _ = self.down(now, None);
+                self.next(now)
+            }
+            Conn::Opening(at) if now.saturating_sub(at) >= OPEN_TIMEOUT_MS => {
+                // The socket never opened nor ended: close it; its close backs the stream off.
+                self.conn = Conn::Closing(Closing::Idle, true);
+                StreamStep::Close { code: CLOSE_IDLE }
+            }
+            Conn::Minting(_) | Conn::Opening(_) | Conn::Closing(_, true) => StreamStep::Waiting,
             Conn::Ticket(_, at) if now.saturating_sub(at) > TICKET_USE_MS => {
                 // Too old to present safely: mint another.
                 self.ticket_step(now, wake)
@@ -644,7 +662,7 @@ impl HomeStream {
                     url.push_str(&format!("&after={}", q(c)));
                 }
                 self.opened_after = self.cursor.clone();
-                self.conn = Conn::Opening;
+                self.conn = Conn::Opening(now);
                 StreamStep::Connect { url }
             }
             Conn::Open { hello } => {
@@ -688,7 +706,7 @@ impl HomeStream {
             "the stream is not waiting for a ticket call",
         )?;
         require(!call.is_empty() && call.len() <= 16_384, "a call is small")?;
-        self.conn = Conn::Minting;
+        self.conn = Conn::Minting(now);
         self.record_mint(now);
         let ticket = self.next_ticket;
         self.next_ticket += 1;
@@ -721,7 +739,7 @@ impl HomeStream {
     /// The home's answer to the ticket request (or `None` when it could not be sent).
     pub fn on_ticket(&mut self, response: Option<&Response>, now: i64) -> Vec<StreamEvent> {
         let now = self.observe(now);
-        if self.conn != Conn::Minting {
+        if !matches!(self.conn, Conn::Minting(_)) {
             return Vec::new();
         }
         let Some(r) = response else {
@@ -769,7 +787,7 @@ impl HomeStream {
     /// The socket opened (101). Frames follow.
     pub fn on_open(&mut self, now: i64) {
         let now = self.observe(now);
-        if self.conn == Conn::Opening {
+        if matches!(self.conn, Conn::Opening(_)) {
             self.conn = Conn::Open { hello: false };
             self.expect = 1;
             self.last_rx = now;
@@ -781,7 +799,7 @@ impl HomeStream {
     /// The home refused the upgrade with an HTTP answer.
     pub fn on_refused(&mut self, response: &Response, now: i64) -> Vec<StreamEvent> {
         let now = self.observe(now);
-        if self.conn != Conn::Opening {
+        if !matches!(self.conn, Conn::Opening(_)) {
             return Vec::new();
         }
         let result = result_of(&response.body);
@@ -949,7 +967,7 @@ impl HomeStream {
         let now = self.observe(now);
         let ours = match &self.conn {
             Conn::Closing(c, _) => Some(*c),
-            Conn::Open { .. } | Conn::Opening => None,
+            Conn::Open { .. } | Conn::Opening(_) => None,
             _ => return Vec::new(),
         };
         let bye = self.bye.take();
