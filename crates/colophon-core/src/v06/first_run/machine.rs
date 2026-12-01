@@ -172,8 +172,11 @@ pub struct FirstRun {
 /// The result of one pure step. A.3 decisions carry their original row number.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
+    /// The machine after the step.
     pub machine: FirstRun,
+    /// What the adapter carries out, in order. The screen to show is last.
     pub effects: Vec<Effect>,
+    /// The A.3 row that decided, when the step was a dispatch.
     pub row: Option<u8>,
 }
 
@@ -205,6 +208,7 @@ impl FirstRun {
             digits: None,
         }
     }
+    /// The state whose screen is shown.
     pub fn state(&self) -> &State {
         &self.state
     }
@@ -223,6 +227,8 @@ impl FirstRun {
     pub fn read_request_before_selector(&self) -> bool {
         self.pending == Pending::Selector(Guard::Sign)
     }
+    /// The attached session. It is kept while a pass rereads the facts and is dropped, with
+    /// `Detach`, as soon as a step no longer gives `joined` for it (T26).
     pub fn session(&self) -> Option<&SessionKey> {
         self.attached.as_ref()
     }
@@ -230,18 +236,23 @@ impl FirstRun {
     pub fn created_account(&self) -> Option<&str> {
         self.create_conflict.as_deref()
     }
+    /// The time before which Retry is not offered (§4.1 row 5).
     pub fn retry_after(&self) -> Option<u64> {
         self.retry_after
     }
+    /// The Home's answer that led to the present state, when one did.
     pub fn refusal(&self) -> Option<&RefusalCode> {
         self.refusal.as_ref()
     }
+    /// A plain note for the present screen: what an attempt's refusal said, or what failed.
     pub fn words(&self) -> Option<&str> {
         self.words.as_deref()
     }
+    /// The digits to compare, in `confirm`.
     pub fn digits(&self) -> Option<&str> {
         self.digits.as_deref()
     }
+    /// Whether a new comparison may be started from `waiting` (T19).
     pub fn comparison_available(&self) -> bool {
         self.comparison_available
     }
@@ -1332,9 +1343,13 @@ impl FirstRun {
 /// present the durable item again for D6 after that write succeeds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueueOutcome {
+    /// The A.6 rule that decided, 1 to 8.
     pub row: u8,
+    /// What the adapter carries out for this item, in order.
     pub effects: Vec<Effect>,
+    /// Whether the item is kept and counted in the note to the person.
     pub counted: bool,
+    /// Whether the drain stops here.
     pub stop: bool,
 }
 
