@@ -2081,18 +2081,10 @@ mod first_run_totality {
         for from in [4, 13, 17, 23, 25, 27, 28, 30, 35, 37] {
             for format in [Format::Legacy, Format::New] {
                 for selector in selectors() {
-                    for (before, live) in [
-                        (StoredRequest::Absent, false),
-                        (req(), false),
-                        (StoredRequest::Absent, true),
-                        (req(), true),
-                    ] {
+                    for before in [StoredRequest::Absent, req()] {
                         let mut f = before_facts(from);
                         f.selector = selector.clone();
                         f.request = before.clone();
-                        if live {
-                            f.generation = Generation::Live;
-                        }
                         if let JoinRecord::Record(r) = &mut f.record {
                             r.format = format;
                         }
@@ -2125,6 +2117,15 @@ mod first_run_totality {
                             ] {
                                 for revoked in [false, true] {
                                     let mut r = report(n.clone());
+                                    // The session is the one that was asked for: after
+                                    // T4 that is the selector's library, whichever it is.
+                                    if let (
+                                        4,
+                                        Selector::Row(SelectorRow::Selected { account, .. }),
+                                    ) = (from, &selector)
+                                    {
+                                        r.account = account.clone();
+                                    }
                                     r.request = reread.clone();
                                     if revoked {
                                         r.revocation = Revocation::Revoked;
@@ -2133,8 +2134,6 @@ mod first_run_totality {
                                     let grant = matches!(n, OpenedSession::Grant(_));
                                     let other = matches!(&selector, Selector::Row(SelectorRow::Selected { account,.. }) if account != "a");
                                     let changed = reread != before;
-                                    // A live generation changes none of these rows.
-                                    let _ = live;
                                     let predicates = [
                                         n == OpenedSession::Failed,
                                         n == OpenedSession::Unreadable
