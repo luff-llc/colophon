@@ -424,6 +424,8 @@ pub enum Event {
     },
     /// X2, X4, X5 answers for a pass.
     FactsRead(Facts),
+    /// X7. I15 was notOpened until the opening session reports.
+    SessionReported(SessionReport),
     Presence(Presence),
     Folder(CloudFolder),
     /// T2. At T21's second reread the adapter also returns the request it just read.
