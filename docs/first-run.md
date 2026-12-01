@@ -895,7 +895,7 @@ cannot take step B1 with it.
 | Layer | Holds | Does not hold |
 | --- | --- | --- |
 | Rust core | The detection order, every state in §2 and §4, the dispositions of §4.1, the rows of §5, the rules in §9. Pure: inputs in, state and effects out, as the now-playing machine ([now-playing-core.md](now-playing-core.md)). In `crates/colophon-core/src/v06/first_run/`, coded from the tables of Appendix A, with one test for each compatibility row and queue rule. No bindings in the first change. | UI, storage, platform calls, clocks it reads itself |
-| Platform adapter | Answers the inputs below with typed results. Carries out effects in order, each for the account, session and request the effect names and never for whatever it has open. Hands each result back under the operation ID its effect was issued with (Appendix A.2). | Any decision |
+| Platform adapter | Answers the inputs below with typed results. Carries out effects in order, each for the account, session and request the effect names and never for whatever it has open. Hands each result back under the operation ID its effect was issued with (Appendix A.2). Answers or abandons every operation: one that will never report is reported as abandoned. | Any decision |
 | UI kit (SwiftUI, Compose, web component) | One screen per state. Mounts the WebAuthn presentation context. | Any rule |
 
 Adapter inputs. Every one can also answer `unreadable`, `unavailable` or `unsupported`, and none of those is ever
@@ -1097,6 +1097,8 @@ mapped to `absent` (§9 rule 2).
 | I23 | Result of a write the machine requested | — | `ok` (written and read back), `failed`; for the selector insert: `inserted`, `exists(row)`, `failed` | After each write effect |
 | I24 | Result of the host's create (§7.1) | — | `created(account, homes)`, `failed`, `cancelled` | After the effect `runHostCreate` |
 | I25 | A queued item (§5.2) | — | `bound(account)`, `unbound`, `undecodable`; and whether it is already durably in the library | At each drain |
+| I26 | The history of a library the person chose, read from the folder (§2.4) | — | `verified(account, head)`, or not verified. It names the account whose history was read and the head it was verified up to. | After the effect `listFolder(account)` |
+| I27 | An operation the adapter gave up | — | `abandoned`: the effect timed out, its sheet was torn down, or the state it needed was lost | In place of any result |
 
 Terms the tables use:
 
@@ -1111,6 +1113,9 @@ Terms the tables use:
   including an earlier one of the same machine, is not used and releases nothing. A result under the right ID
   that names another account, session or request than the effect did is `unknown`, and nothing is written; after
   row 44 the state stays `joined`, `legacy`, and only the upgrade is given up (A.7 item 24).
+- **Answer or abandon.** The adapter answers every operation, or reports it abandoned (I27, T32). Nothing else
+  ends an operation: a launch or a return to the foreground waits for it (T1). No operation outlives the process.
+  After a restart the host makes a new machine, which starts from the facts on disk and knows no earlier ID.
 - **Format.** `new`: the join record is a row of the admission store. `legacy`: the join began in state written
   by an earlier host release. That is the existing host's record file, and also a record this machine writes
   while it resumes such state (rows 13, 35 and 37).
@@ -1153,8 +1158,8 @@ for exactly that, never for the session or account it happens to have open.
 | X2 | `readFacts` | Read I5 to I12 for a pass | First on a pass |
 | X3 | `rereadSelector` | Read I5 again | At every point of §9 rule 4 |
 | X4 | `askPresence(rp)` | The get of step B0, or one the person started | Never before X2 |
-| X5 | `listFolder` | Step C; and, for a chosen library with a Home, reading and verifying its history from the folder | Only when S is `absent` and nothing is held |
-| X6 | `writeRecord(account, stage, digest; prior)` | Write the join record and read it back, only if the stored record is still `prior`: the record this app last read or wrote, or none. Any other record there fails the write (§9 rule 5). | Before the first persistent or signing step of the stage (§9 rule 1) |
+| X5 | `listFolder`, `listFolder(account)` | With no account, step C. With the account of a library the person chose from the listing, reading that library's history from the folder and verifying it from seq 1; reports I26. | Only when S is `absent` and nothing is held |
+| X6 | `writeRecord(account, stage, digest; prior)` | Write the join record and read it back, only if the stored record is still `prior`: the record this app last read or wrote, or none. Any other record there fails the write (§9 rule 5): the adapter reports `failed`, and never rereads the record to try again. The machine writes again only after a pass has read the record anew. | Before the first persistent or signing step of the stage (§9 rule 1) |
 | X7 | `openSession(account)` | Open the library's session; reports I15 and I16 | After Rq has been read wherever P exists (§5.1) |
 | X8 | `startAttempt(account, candidateHome, credentialId, sheet)` | Step B1 as a passkey admission attempt. Only the credential ID is passed on, never the user handle. With `sheet` false every later get is immediate-only and names one eligible credential, so nothing is shown when none answers. With `sheet` true the ordinary sheet is presented for the first eligible credential. | After X6 wrote `opening`. With `sheet` true, only on the person's press (T31). |
 | X9 | `startPairing` | Begin a comparison for the stored request | Only in `waiting` |
@@ -1260,7 +1265,7 @@ they are rows 46 and 52 to 57.
 | T7 | `choices` with `offerCreate` | "Start a new library" | `runHostCreate`. `cancelled`: `choices`. `failed`: `joinProblem`. `created`: T8. |
 | T8 | `detecting`, after T7 | The host's create succeeded | `insertSelector`. `inserted`, or `exists` with the same account: pass. `exists` with another account: `otherLibrary`. Any other existing row: pass. `failed`: `joinProblem`. |
 | T9 | `foundLibrary`, `needsLibrary` | A download finishes or fails, or the folder changes | Pass |
-| T10 | `foundLibrary` | The person chooses a library that the folder listed | No Home: `unsupportedLibrary`. With a Home: the history is read from the folder and verified from seq 1; verified: T5 when a credential was kept, otherwise T4; not verified: `unknown`. |
+| T10 | `foundLibrary` | The person chooses a library that the folder listed | No Home: `unsupportedLibrary`. With a Home: `listFolder(account)` reads that library's history from the folder and verifies it from seq 1. Verified, for that account, with the head it was verified up to: T5 when a credential was kept, otherwise T4; the head is kept for the steps that follow. Not verified, another account's history, or no head: `unknown`. |
 | T11 | `welcomeBack` | Attempt `noAnswer`; or `noImmediateAnswer` when the button of T31 was already used for this attempt | Back to the screen B1 started from. No stop state. Nothing is asked again until the person chooses. A first `noImmediateAnswer` stays on `welcomeBack` and offers the button of T31. |
 | T12 | `welcomeBack` | The history verified; namespaces `lacks` | `cannotHold`. Nothing signed. |
 | T13 | `welcomeBack` | The history verified; the eligible set is empty, whether or not the history lists controllers that may not approve | The passkey path is withdrawn. `openSession`; then rows 39, 40, 46 to 48: approval by a device that holds the library. |
@@ -1282,6 +1287,7 @@ they are rows 46 and 52 to 57.
 | T29 | `passkeyJoinOwned` | The host's passkey join screen reports that it finished or was left | Pass |
 | T30 | `pendingAdmission`, `refused` with Check Again, `joinProblem`, `unknown` | Check Again or Retry | Pass: one history exchange and one confirmation call at most (§4.1). Nothing repeats by itself. |
 | T31 | `welcomeBack`, after a first `noImmediateAnswer` | The person presses "Use your passkey" | `startAttempt` with `sheet`: the ordinary passkey sheet for the first eligible credential. Offered once for an attempt; no other event presents the sheet. Its results are those of T11 to T16. |
+| T32 | Any, with a result outstanding | The adapter reports the operation `abandoned` (I27) | The effect ends as its own failure does, and nothing that waited for its result is released. `readFacts`: `joinProblem`, with Retry; a library that is attached stays `joined` and attached. `askPresence`: as `noAnswer`. `listFolder`: as `unavailable`; for a chosen library, `unknown`. `openSession`: as N `failed` (row 39). Any write, `signGrant`, `publish`, `adoptLegacy`, `convertJournal`: T23. `startAttempt`: as `retryable` (T15), because how far the attempt went is not known and the next pass rereads the disk. `askHome`: as answer 4 of §4.1. `rereadSelector`: as `unavailable` (T2). `runHostCreate` and the insert after it: as `failed` (T7, T8). The insert at `joined`: as `failed` (T25), so the library is attached. A launch or a return to the foreground remembered meanwhile (T1) then runs. |
 
 ### A.5 Refusal dispositions, by dispatch row
 
@@ -1380,3 +1386,11 @@ did not decide, the outcome that writes, signs and deletes least.
 27. **The ordinary passkey sheet.** A button on `welcomeBack`, pressed by the person, once for an attempt (T31).
 28. **A named library in `needsLibrary`.** Not offered. Row 10 comes before row 11, so that screen never has a
     listing; the folder changing is a pass (T9), and the person otherwise reaches a library through T3.
+29. **The history of a chosen library.** The effect names the account, and its result names the account and the
+    head that was verified (I26, T10). An operation ID alone would let a history of another library confirm the
+    one the person chose.
+30. **An effect that never reports.** The adapter reports it abandoned, and the effect ends as its failure does
+    (T32). An abandoned attempt is `joinProblem` and not a return to the screen it started from: it may have gone
+    further than the machine was told, and only a pass that rereads the disk can say.
+31. **Launch and foreground together.** The second is covered by the pass that is still reading its facts and is
+    dropped (T1). Once the facts are read, a later one is remembered as one pass.

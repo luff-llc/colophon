@@ -6,8 +6,14 @@
 //! under any other ID is not used, so a late or repeated answer releases nothing.
 //!
 //! Every effect that signs, publishes, asks a Home or writes a record names the account,
-//! session and request it is for. Carry it out for exactly those. Always report the
-//! result: a launch or a return to the foreground waits for the one outstanding.
+//! session and request it is for. Carry it out for exactly those.
+//!
+//! An adapter answers or abandons every operation. A launch or a return to the
+//! foreground waits for the one outstanding, so an operation that will never report
+//! (it timed out, its sheet was torn down, its state was lost) is answered with
+//! [`Event::Abandoned`]: the effect then ends as its own failure does and releases
+//! nothing. No operation survives the process. After a restart the host makes a new
+//! machine, which knows nothing of the old one and starts from the facts on disk.
 //! Each A.3 outcome identifies the deciding row.
 
 mod machine;

@@ -108,6 +108,41 @@ fn convert() -> Effect {
         digest: "d".into(),
     }
 }
+fn verified() -> Event {
+    Event::FolderVerified {
+        account: "a".into(),
+        head: Some("h".into()),
+        verified: true,
+    }
+}
+fn unverified() -> Event {
+    Event::FolderVerified {
+        account: "a".into(),
+        head: None,
+        verified: false,
+    }
+}
+/// The effects that report a result.
+fn reports(e: &Effect) -> bool {
+    matches!(
+        e,
+        Effect::ReadFacts
+            | Effect::RereadSelector
+            | Effect::AskPresence(_)
+            | Effect::ListFolder(_)
+            | Effect::WriteRecord { .. }
+            | Effect::OpenSession(_)
+            | Effect::StartAttempt { .. }
+            | Effect::SignGrant(_)
+            | Effect::Publish(_)
+            | Effect::AskHome(_)
+            | Effect::AdoptLegacy(_)
+            | Effect::WriteJoinedFlag(_)
+            | Effect::InsertSelector { .. }
+            | Effect::RunHostCreate
+            | Effect::ConvertJournal { .. }
+    )
+}
 fn promoted() -> Event {
     Event::Attempt(Attempt::Promoted {
         account: "a".into(),
@@ -191,7 +226,8 @@ fn is_result(e: &Event) -> bool {
             | Event::SelectorRead { .. }
             | Event::Created(_)
             | Event::Inserted(_)
-            | Event::FolderVerified(_)
+            | Event::FolderVerified { .. }
+            | Event::Abandoned
             | Event::Attempt(_)
             | Event::VerifiedHistory { .. }
             | Event::Home { .. }
@@ -219,12 +255,18 @@ trait Drive {
 }
 impl Drive for FirstRun {
     fn on(self, e: Event) -> Outcome {
-        if is_result(&e) {
+        let out = if is_result(&e) {
             let operation = self.operation().unwrap_or_else(spent);
             self.answer(operation, e)
         } else {
             FirstRun::transition(self, e)
-        }
+        };
+        // No step has two effects that report a result, and the one that does is the
+        // one the step's operation ID is for. Every step of every test passes here.
+        let reporting = out.effects.iter().filter(|e| reports(e)).count();
+        assert!(reporting <= 1, "{:?}", out.effects);
+        assert_eq!(reporting == 1, out.operation.is_some(), "{:?}", out.effects);
+        out
     }
     fn pass_with(self, f: Facts) -> Outcome {
         let m = self.on(Event::Launch).machine;
@@ -234,7 +276,7 @@ impl Drive for FirstRun {
                 .machine
                 .on(Event::Presence(Presence::NoAnswer(String::new())));
         }
-        if out.effects.contains(&Effect::ListFolder) {
+        if out.effects.contains(&Effect::ListFolder(None)) {
             out = out.machine.on(Event::Folder(CloudFolder::Absent));
         }
         out
@@ -540,7 +582,7 @@ mod first_run_transitions {
                 m,
                 Event::Presence(Presence::NoAnswer("cancelled".into())),
                 Detecting,
-                vec![Effect::ListFolder],
+                vec![Effect::ListFolder(None)],
             );
             step(
                 m,
@@ -677,11 +719,11 @@ mod first_run_transitions {
             pass(f).machine,
             choose(),
             FoundLibrary,
-            vec![Effect::ListFolder],
+            vec![Effect::ListFolder(Some("a".into()))],
         );
         step(
             m,
-            Event::FolderVerified(true),
+            verified(),
             WelcomeBack,
             vec![write(Stage::Opening, Format::New)],
         );
@@ -1755,7 +1797,7 @@ mod first_run_resolutions {
                 candidate_home: Some("candidate".into()),
             })
             .machine;
-        step(m, Event::FolderVerified(false), Unknown, vec![]);
+        step(m, unverified(), Unknown, vec![]);
     }
     #[test]
     fn a7_20_other_invite_while_joined() {
@@ -2139,7 +2181,7 @@ fn check_detection_effect(e: &Effect) {
         | Effect::ReadFacts
         | Effect::RereadSelector
         | Effect::AskPresence(_)
-        | Effect::ListFolder
+        | Effect::ListFolder(_)
         | Effect::WriteRecord { .. }
         | Effect::OpenSession(_)
         | Effect::StartAttempt { .. }
@@ -2188,7 +2230,7 @@ fn events() -> Vec<Event> {
             account: "a".into(),
             candidate_home: Some("candidate".into()),
         },
-        Event::FolderVerified(true),
+        verified(),
         promoted(),
         Event::VerifiedHistory {
             controllers: vec![],
@@ -2323,6 +2365,197 @@ mod first_run_invariants {
             );
         }
     }
+}
+
+fn chosen_library() -> FirstRun {
+    screen(10)
+        .on(Event::ChooseLibrary {
+            account: "a".into(),
+            candidate_home: Some("candidate".into()),
+        })
+        .machine
+}
+/// One machine for each effect that waits for a result: its name, the machine with the
+/// operation outstanding, the state and effects when the adapter abandons it, and
+/// whether a launch meanwhile is remembered (it is not while a pass reads its facts).
+fn awaiting() -> Vec<(&'static str, FirstRun, State, Vec<Effect>, bool)> {
+    use State::*;
+    let run = |m: FirstRun, events: Vec<Event>| events.into_iter().fold(m, |m, e| m.on(e).machine);
+    let launched = || FirstRun::new(host()).on(Event::Launch).machine;
+    let mut unasked = empty();
+    unasked.folder = CloudFolder::NotAsked;
+    let silent = run(launched(), vec![Event::FactsRead(unasked)]);
+    let listing = run(
+        silent.clone(),
+        vec![Event::Presence(Presence::NoAnswer(String::new()))],
+    );
+    let approving = || post(51).machine.on(Event::Approve).machine;
+    let admitting = || post(57).machine.on(confirmed(true)).machine;
+    let entering = opening(17, |_| {}).opened_with(report(grant())).machine;
+    let attach = vec![Effect::Attach(key())];
+    vec![
+        ("readFacts", launched(), JoinProblem, vec![], false),
+        (
+            "readFacts while joined",
+            post(41).machine.on(Event::Launch).machine,
+            joined(false, false),
+            vec![],
+            false,
+        ),
+        (
+            "askPresence, step B0",
+            silent,
+            Detecting,
+            vec![Effect::ListFolder(None)],
+            false,
+        ),
+        (
+            "listFolder, step C",
+            listing,
+            choices(true, true),
+            vec![],
+            false,
+        ),
+        (
+            "askPresence, the person's get",
+            screen(12).on(Event::UsePasskey).machine,
+            choices(true, true),
+            vec![],
+            true,
+        ),
+        (
+            "listFolder, a chosen library",
+            chosen_library(),
+            Unknown,
+            vec![],
+            true,
+        ),
+        (
+            "openSession",
+            opening(27, |f| f.selector = same()),
+            JoinProblem,
+            vec![],
+            true,
+        ),
+        (
+            "convertJournal",
+            pass(before_facts(35)).machine,
+            JoinProblem,
+            vec![],
+            true,
+        ),
+        (
+            "writeRecord, opening",
+            screen(4).on(Event::ContinueWithDevice).machine,
+            JoinProblem,
+            vec![],
+            true,
+        ),
+        (
+            "writeRecord, requested",
+            post(48).machine,
+            JoinProblem,
+            vec![],
+            true,
+        ),
+        ("startAttempt", welcome(), JoinProblem, vec![], true),
+        (
+            "rereadSelector, T21",
+            approving(),
+            JoinProblem,
+            vec![],
+            true,
+        ),
+        (
+            "writeRecord, approving",
+            run(approving(), vec![reread(same())]),
+            JoinProblem,
+            vec![],
+            true,
+        ),
+        (
+            "signGrant",
+            run(approving(), vec![reread(same()), ok(), reread(same())]),
+            JoinProblem,
+            vec![],
+            true,
+        ),
+        (
+            "publish",
+            run(
+                approving(),
+                vec![
+                    reread(same()),
+                    ok(),
+                    reread(same()),
+                    ok(),
+                    reread(same()),
+                    reread(same()),
+                ],
+            ),
+            JoinProblem,
+            vec![],
+            true,
+        ),
+        ("askHome", post(58).machine, PendingAdmission, vec![], true),
+        (
+            "askHome, the legacy upgrade",
+            post(44).machine,
+            joined(true, false),
+            vec![],
+            true,
+        ),
+        (
+            "rereadSelector, the legacy upgrade",
+            post(44).machine.on(confirmed(true)).machine,
+            joined(true, false),
+            vec![],
+            true,
+        ),
+        (
+            "rereadSelector, T22",
+            admitting(),
+            JoinProblem,
+            vec![],
+            true,
+        ),
+        (
+            "adoptLegacy",
+            run(admitting(), vec![reread(same())]),
+            JoinProblem,
+            vec![],
+            true,
+        ),
+        (
+            "writeRecord, admitted",
+            run(admitting(), vec![reread(same()), ok()]),
+            JoinProblem,
+            vec![],
+            true,
+        ),
+        (
+            "writeJoinedFlag",
+            run(admitting(), vec![reread(same()), ok(), ok()]),
+            JoinProblem,
+            vec![],
+            true,
+        ),
+        ("runHostCreate", creating(), JoinProblem, vec![], true),
+        (
+            "insertSelector, after a create",
+            inserting(),
+            JoinProblem,
+            vec![],
+            true,
+        ),
+        (
+            "insertSelector, on entry to joined",
+            entering,
+            joined(false, false),
+            attach,
+            true,
+        ),
+    ]
 }
 
 /// Events that only the person causes.
@@ -2477,7 +2710,7 @@ mod first_run_rulings {
             m,
             Event::FactsRead(f),
             State::Detecting,
-            vec![Effect::ListFolder],
+            vec![Effect::ListFolder(None)],
         );
     }
 }
@@ -2509,13 +2742,38 @@ mod first_run_deferred_pass {
         assert!(!out.effects.contains(&Effect::ReadFacts));
         m
     }
-    fn chosen() -> FirstRun {
-        screen(10)
-            .on(Event::ChooseLibrary {
-                account: "a".into(),
-                candidate_home: Some("candidate".into()),
-            })
-            .machine
+    #[test]
+    fn launch_and_foreground_at_cold_start() {
+        // Both arrive as the app starts. The second is covered by the pass that is
+        // reading its facts: it is dropped, not remembered, and one pass runs.
+        let m = step(
+            FirstRun::new(host()),
+            Event::Launch,
+            Detecting,
+            vec![Effect::ReadFacts],
+        );
+        let out = m.clone().on(Event::Foreground);
+        assert!(out.effects.is_empty());
+        assert_eq!(out.machine, m);
+        exact(
+            out.machine.on(Event::FactsRead(before_facts(1))),
+            Unknown,
+            vec![],
+        );
+    }
+    #[test]
+    fn no_pass_between_sign_and_publish() {
+        // The foreground arrives while the grant is being signed. The approval goes on
+        // to its rereads, the publication and the Home; only then does the pass run.
+        let mut m = post(51).machine.on(Event::Approve).machine;
+        for e in [reread(same()), ok(), reread(same())] {
+            m = m.on(e).machine;
+        }
+        let m = step(held(m), ok(), Detecting, vec![Effect::RereadSelector]);
+        let m = step(m, reread(same()), Detecting, vec![Effect::RereadSelector]);
+        let m = step(m, reread(same()), Detecting, vec![publish()]);
+        let m = step(m, ok(), Detecting, vec![ask_home()]);
+        then_pass(m, answer(RefusalCode::NotGranted), vec![]);
     }
     #[test]
     fn read_facts_and_the_automatic_questions() {
@@ -2534,7 +2792,7 @@ mod first_run_deferred_pass {
             held(m),
             Event::Presence(Presence::NoAnswer(String::new())),
             Detecting,
-            vec![Effect::ListFolder],
+            vec![Effect::ListFolder(None)],
         );
         step(
             held(m),
@@ -2686,7 +2944,7 @@ mod first_run_deferred_pass {
     }
     #[test]
     fn folder_history() {
-        then_pass(held(chosen()), Event::FolderVerified(false), vec![]);
+        then_pass(held(chosen_library()), unverified(), vec![]);
     }
 }
 
@@ -2853,5 +3111,127 @@ mod first_run_correlation {
             prior(&m.on(reread(same()))),
             Some(record(Stage::Granted("d".into()), Format::New))
         );
+    }
+    #[test]
+    fn a_foreign_operation_changes_nothing() {
+        // Whatever the result says, under an ID the machine does not wait for it leaves
+        // the machine and its effects exactly as they were.
+        let second = FirstRun::new(host())
+            .on(Event::Launch)
+            .machine
+            .on(Event::FactsRead(before_facts(13)))
+            .operation
+            .unwrap();
+        for (name, m, ..) in awaiting() {
+            let foreign = if m.operation() == Some(spent()) {
+                second
+            } else {
+                spent()
+            };
+            let results = events().into_iter().filter(is_result).chain([
+                Event::Abandoned,
+                verified(),
+                promoted(),
+            ]);
+            for e in results {
+                let out = m.clone().answer(foreign, e);
+                assert!(out.effects.is_empty(), "{name}");
+                assert_eq!(out.machine, m, "{name}");
+            }
+        }
+    }
+    #[test]
+    fn a_folder_history_of_another_library_confirms_nothing() {
+        let other = Event::FolderVerified {
+            account: "b".into(),
+            head: Some("h".into()),
+            verified: true,
+        };
+        let headless = Event::FolderVerified {
+            account: "a".into(),
+            head: None,
+            verified: true,
+        };
+        for e in [other, headless, unverified()] {
+            step(chosen_library(), e, Unknown, vec![]);
+        }
+        let m = step(
+            chosen_library(),
+            verified(),
+            Detecting,
+            vec![write(Stage::Opening, Format::New)],
+        );
+        assert_eq!(m.verified_head(), Some("h"));
+    }
+    #[test]
+    fn a_refused_write_is_failed_and_not_tried_again() {
+        // A write that does not find the record it names reports `failed`. The machine
+        // stops there. It writes again only after a pass has read the record anew.
+        let approving = post(51)
+            .machine
+            .on(Event::Approve)
+            .machine
+            .on(reread(same()))
+            .machine;
+        let admitting = welcome().on(promoted()).machine.on(reread(same())).machine;
+        for m in [
+            screen(4).on(Event::ContinueWithDevice).machine,
+            post(48).machine,
+            approving,
+            admitting,
+        ] {
+            let m = step(m, Event::Written(WriteResult::Failed), JoinProblem, vec![]);
+            assert_eq!(m.note(), Some(&Note::ProgressNotSaved));
+            assert_eq!(m.operation(), None);
+            for e in events().into_iter().filter(|e| !persons(e)) {
+                let out = m.clone().on(e.clone());
+                let writes = out
+                    .effects
+                    .iter()
+                    .any(|x| matches!(x, Effect::WriteRecord { .. }));
+                assert!(!writes, "{e:?}");
+            }
+            step(
+                m,
+                Event::Retry { now: 0 },
+                Detecting,
+                vec![Effect::ReadFacts],
+            );
+        }
+    }
+    #[test]
+    fn an_abandoned_operation_ends_as_its_failure_does() {
+        for (name, m, state, effects, remembered) in awaiting() {
+            let operation = m.operation().unwrap();
+            let out = m.clone().on(Event::Abandoned);
+            let after = exact(out, state.clone(), effects.clone());
+            // The result that never came cannot be delivered afterwards.
+            let late = after.clone().answer(operation, ok());
+            assert!(late.effects.is_empty(), "{name}");
+            assert_eq!(late.machine, after, "{name}");
+            // The machine is not left waiting: the next launch is a pass.
+            if after.operation().is_none() {
+                step(after, Event::Launch, Detecting, vec![Effect::ReadFacts]);
+            }
+            // A launch that arrived meanwhile runs as soon as the operation is given up.
+            if remembered {
+                let waiting = m.on(Event::Foreground).machine;
+                let mut effects = effects;
+                effects.push(Effect::ReadFacts);
+                exact(waiting.on(Event::Abandoned), Detecting, effects);
+            }
+        }
+    }
+    #[test]
+    fn one_reporting_effect_at_most_in_every_step() {
+        // `Drive::on` checks each step; this takes every event to every machine.
+        let all = machines()
+            .into_iter()
+            .chain(awaiting().into_iter().map(|(_, m, ..)| m));
+        for m in all {
+            for e in events().into_iter().chain([Event::Abandoned]) {
+                m.clone().on(e);
+            }
+        }
     }
 }

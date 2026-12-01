@@ -190,6 +190,8 @@ pub struct FirstRun {
     attempt: Option<(Confirmed, Vec<u8>)>,
     sheet_offered: bool,
     sheet_used: bool,
+    folder_head: Option<String>,
+    resume: Option<State>,
 }
 
 /// The result of one pure step. A.3 decisions carry their original row number.
@@ -249,7 +251,8 @@ fn is_result(event: &Event) -> bool {
             | Event::SelectorRead { .. }
             | Event::Created(_)
             | Event::Inserted(_)
-            | Event::FolderVerified(_)
+            | Event::FolderVerified { .. }
+            | Event::Abandoned
             | Event::Attempt(_)
             | Event::VerifiedHistory { .. }
             | Event::Home { .. }
@@ -281,6 +284,8 @@ impl FirstRun {
             attempt: None,
             sheet_offered: false,
             sheet_used: false,
+            folder_head: None,
+            resume: None,
             digits: None,
         }
     }
@@ -327,6 +332,12 @@ impl FirstRun {
     /// The operation whose result is outstanding, if any.
     pub fn operation(&self) -> Option<OperationId> {
         self.awaiting
+    }
+    /// T10. The head of the history that was read from the folder and verified for the
+    /// library the person chose. The adapter's later steps for that library start from
+    /// a history at or after it.
+    pub fn verified_head(&self) -> Option<&str> {
+        self.folder_head.as_deref()
     }
     /// Whether `welcomeBack` shows the button for the ordinary passkey sheet. The sheet
     /// is presented only when the person presses it ([`Event::UsePasskey`]), once for
@@ -651,6 +662,8 @@ impl FirstRun {
         self.attempt = None;
         self.sheet_offered = false;
         self.sheet_used = false;
+        self.folder_head = None;
+        self.resume = None;
         match decision {
             Decision::Screen(row, state) => {
                 self.facts = Some(facts);
@@ -854,6 +867,11 @@ pub fn disposition(code: &RefusalCode) -> (State, Action) {
 impl FirstRun {
     fn pass(mut self) -> Outcome {
         self.deferred = false;
+        // If the facts are never read, a library that is attached stays as it was.
+        self.resume = match (&self.state, &self.attached) {
+            (State::Joined { .. }, Some(_)) => Some(self.state.clone()),
+            _ => None,
+        };
         self.issue(State::Detecting, Pending::Facts, Effect::ReadFacts)
     }
 
@@ -864,7 +882,11 @@ impl FirstRun {
             && facts.folder == CloudFolder::NotAsked
         {
             self.facts = Some(facts);
-            return self.issue(State::Detecting, Pending::ListFolder, Effect::ListFolder);
+            return self.issue(
+                State::Detecting,
+                Pending::ListFolder,
+                Effect::ListFolder(None),
+            );
         }
         self.dispatch_before(facts)
     }
@@ -1181,6 +1203,66 @@ impl FirstRun {
         }
     }
 
+    /// T32. The adapter gave the outstanding operation up. Each effect ends as its own
+    /// failure does, and nothing that depended on its result is released.
+    fn abandoned(mut self) -> Outcome {
+        match self.pending.clone() {
+            Pending::Idle => self.unchanged(),
+            // No facts, no decision: an attached library stays attached, and anything
+            // else waits for Retry.
+            Pending::Facts => match self.resume.take() {
+                Some(state) if self.attached.is_some() => self.screen(state),
+                _ => self.screen(State::JoinProblem),
+            },
+            // B0 and a get the person started: `noAnswer`.
+            Pending::SilentPresence | Pending::Presence => {
+                self.apply(Event::Presence(Presence::NoAnswer(String::new())))
+            }
+            // Step C: the folder could not be checked.
+            Pending::ListFolder => self.apply(Event::Folder(CloudFolder::Unavailable)),
+            // T10: nothing verified.
+            Pending::FolderHistory(_) => self.screen(State::Unknown),
+            // Row 39: the session did not open.
+            Pending::Opening(_) => self.screen(State::JoinProblem),
+            // T23: nothing is claimed that was not written and read back.
+            Pending::Convert
+            | Pending::WriteOpening(..)
+            | Pending::WriteRequested
+            | Pending::WriteApproving
+            | Pending::Sign
+            | Pending::Publish
+            | Pending::Adopt
+            | Pending::WriteAdmitted
+            | Pending::WriteFlag => self.written(WriteResult::Failed),
+            // T15: how far the attempt went is not known; the next pass rereads the disk.
+            Pending::Attempt => self.apply(Event::Attempt(Attempt::Retryable)),
+            // §4.1 answer 4: a Home that did not answer has not confirmed.
+            Pending::Home => {
+                let Some(binding) = self.binding() else {
+                    return self.screen(State::Unknown);
+                };
+                let unanswered = HomeAnswer::Answer {
+                    code: RefusalCode::NoAnswer,
+                    retry_after: None,
+                };
+                self.home(unanswered, false, binding)
+            }
+            // T2: a selector that could not be reread. Nothing more is signed or written.
+            Pending::Selector(_) => {
+                if self.legacy_upgrade {
+                    self.legacy_upgrade = false;
+                    let state = self.state.clone();
+                    return self.screen(state);
+                }
+                self.screen(State::JoinProblem)
+            }
+            Pending::Create => self.created(CreateResult::Failed),
+            Pending::InsertCreated(_) | Pending::InsertJoined => {
+                self.inserted(InsertResult::Failed)
+            }
+        }
+    }
+
     fn created(mut self, result: CreateResult) -> Outcome {
         match result {
             CreateResult::Cancelled => {
@@ -1475,6 +1557,7 @@ impl FirstRun {
                     return self.screen(State::Unknown);
                 }
                 let state = self.state.clone();
+                let read = Effect::ListFolder(Some(account.clone()));
                 self.issue(
                     state,
                     Pending::FolderHistory(Confirmed {
@@ -1482,19 +1565,27 @@ impl FirstRun {
                         candidate_home,
                         source: Source::Folder,
                     }),
-                    Effect::ListFolder,
+                    read,
                 )
             }
-            FolderVerified(verified) => {
+            FolderVerified {
+                account,
+                head,
+                verified,
+            } => {
                 let Pending::FolderHistory(target) = self.pending.clone() else {
                     return self.unchanged();
                 };
-                if !verified {
+                // The history that verified is the chosen library's, up to a head the
+                // adapter can name. Anything else confirms no account.
+                if !verified || account != target.account || head.is_none() {
                     return self.screen(State::Unknown);
                 }
+                self.folder_head = head;
                 let credential = self.credential();
                 self.confirmed(target, credential)
             }
+            Abandoned => self.abandoned(),
             Attempt(a) if self.pending == Pending::Attempt => match a {
                 super::Attempt::NoAnswer | super::Attempt::NotVerified => {
                     if a == super::Attempt::NotVerified {

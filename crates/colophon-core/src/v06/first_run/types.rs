@@ -622,8 +622,9 @@ pub enum Effect {
     RereadSelector,
     /// X4. Run the get of step B0 under this relying party.
     AskPresence(String),
-    /// X5. List the cloud folder, or read and verify a chosen library's history from it.
-    ListFolder,
+    /// X5. With no account: list the cloud folder (step C). With an account: read that
+    /// library's history from the folder and verify it from sequence one (T10).
+    ListFolder(Option<String>),
     /// X6. Write the join record and read it back, only if the stored record is still
     /// `prior` (none: no record exists). Anything else there fails the write.
     WriteRecord {
@@ -754,8 +755,20 @@ pub enum Event {
         /// A Home base for it, when it has one.
         candidate_home: Option<String>,
     },
-    /// T10. Whether the chosen library's history verified from sequence one.
-    FolderVerified(bool),
+    /// T10. The result of reading a chosen library's history from the folder.
+    FolderVerified {
+        /// The account whose history was read. Any other than the one asked for is
+        /// `unknown`.
+        account: String,
+        /// The head of the history that was verified, when one was.
+        head: Option<String>,
+        /// Whether the history verified from sequence one.
+        verified: bool,
+    },
+    /// T32. The adapter gave the outstanding operation up: it timed out, its sheet was
+    /// torn down, or the state it needed was lost. The effect ends as its own failure
+    /// does, and nothing that depended on its result is released.
+    Abandoned,
     /// T11, T14–T16. The result of the admission attempt.
     Attempt(Attempt),
     /// T12, T13. The attempt holds a verified history.
