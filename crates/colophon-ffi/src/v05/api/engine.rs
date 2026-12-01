@@ -734,6 +734,11 @@ begin_methods! {
         let sd = seeds32(s, 1)?;
         done(e.account().begin_rekey(&names(namespaces, "namespaces")?, &names(signers, "signers")?, sd[0]))
     }
+    /// Declare application namespaces and seal their first epoch keys. 32 fresh bytes.
+    fn begin_add_namespaces(namespaces: Vec<String>, signers: Vec<String>) AddNamespaces |e, s| {
+        let sd = seeds32(s, 1)?;
+        done(e.account().begin_add_namespaces(&names(namespaces, "namespaces")?, &names(signers, "signers")?, sd[0]))
+    }
     /// An immediate additive `keyring` entry: controllers (typed), already-built slots (JSON
     /// each, at most 1 MiB in all) and policy fields (JSON, or empty). No entropy.
     fn begin_keyring(add_controllers: Vec<ControllerSpec>, add_slots_json: Vec<String>, policy_json: String, signers: Vec<String>) Keyring |e, s| {
@@ -809,6 +814,14 @@ begin_methods! {
         let c = auth_json(&change_json, "the change")?;
         let Value::Object(map) = c else { return Err(AccountError::bad("the change is an object")) };
         done(e.account().begin_transition(&Change(map), &names(signers, "signers")?, cv::rule(rule)))
+    }
+    /// Prepare a layout raise using each current home's GET-base response, keyed by member ID.
+    fn begin_layout_upgrade(change_json: String, advertisements_json: String, signers: Vec<String>, rule: RuleKind) Transition |e, s| {
+        no_entropy(s)?;
+        let c = auth_json(&change_json, "the change")?;
+        let Value::Object(map) = c else { return Err(AccountError::bad("the change is an object")) };
+        let advertisements = auth_json(&advertisements_json, "the home advertisements")?;
+        done(e.account().begin_layout_upgrade(&Change(map), &advertisements, &names(signers, "signers")?, cv::rule(rule)))
     }
     /// A veto of a pending transition. No entropy.
     fn begin_veto(transition: String, signers: Vec<String>) Veto |e, s| {
@@ -1003,6 +1016,14 @@ impl AccountEngine {
     ) -> Result<Vec<String>, AccountError> {
         let have = names(available, "available")?;
         self.acct(|a| Ok(a.suggest_signers(&have, cv::signer_need(need))?))
+    }
+    /// The effective layout at the verified head, including final raises.
+    pub fn account_layout(&self) -> Result<u64, AccountError> {
+        self.acct(|a| Ok(a.account_layout()))
+    }
+    /// All application namespaces declared in current authority.
+    pub fn declared_namespaces(&self) -> Result<Vec<String>, AccountError> {
+        self.acct(|a| Ok(a.declared_namespaces().to_vec()))
     }
     /// The latest epoch of a namespace.
     pub fn latest_epoch(&self, namespace: String) -> Result<u64, AccountError> {
@@ -1241,6 +1262,10 @@ impl AccountEngine {
         path: String,
     ) -> Result<String, AccountError> {
         self.run(|e| outcome_json!(e.operation_at(&namespace, &path)?))
+    }
+    /// The authenticated plaintext at a current slot or retained live operation path (JSON outcome).
+    pub fn live_value_json(&self, namespace: String, path: String) -> Result<String, AccountError> {
+        self.run(|e| outcome_json!(e.live_value(&namespace, &path)?))
     }
     /// Hold live candidates the host fetched (`path`, `bytes`).
     pub fn apply_live(&self, candidates: Vec<Store>) -> Result<Changes, AccountError> {
@@ -1572,7 +1597,7 @@ impl AccountEngine {
         self.begin_blob_inner(namespace, media_type, entropy)
             .map(Arc::new)
     }
-    /// Prepare a live write (a passive position sample). 32 fresh bytes.
+    /// Prepare a durable replaceable record under the account's current layout. 32 fresh bytes.
     pub fn begin_live_write(
         &self,
         namespace: String,
@@ -1620,7 +1645,7 @@ impl AccountEngine {
     ) -> Result<AccountBlobWriter, AccountError> {
         self.begin_blob_inner(namespace, media_type, entropy)
     }
-    /// Prepare a live write (a passive position sample). 32 fresh bytes.
+    /// Prepare a durable replaceable record under the account's current layout. 32 fresh bytes.
     pub fn begin_live_write(
         &self,
         namespace: String,

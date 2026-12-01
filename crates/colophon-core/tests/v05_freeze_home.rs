@@ -134,7 +134,7 @@ fn setup_with_competing_entry(competing: bool) -> Stopped {
         NOW,
     )
     .unwrap();
-    let raise = transition(&f, json!({"layout":3}), &f.k, NOW);
+    let raise = transition(&f, json!({"layout":4}), &f.k, NOW);
     let home = take(home, &keys, &raise, NOW);
     let target = transition(
         &f,
@@ -339,7 +339,7 @@ fn a_provisional_raise_is_receipted_and_a_vetoed_displaces_it_without_stopping()
     let keys = HomeKeys::new(0x77);
     let f = fixture("public", &[(&keys, BASE_A)]);
     let home = HomeState::new(keys.id.clone(), f.account.objects(), vec![], NOW).unwrap();
-    let raise = transition(&f, json!({"layout":3}), &f.k, NOW);
+    let raise = transition(&f, json!({"layout":4}), &f.k, NOW);
     let home = take(home, &keys, &raise, NOW);
     let v = veto(&f, &raise, &f.d, NOW + 1_000);
     // The recorder has the timely veto but the activation can arrive first.

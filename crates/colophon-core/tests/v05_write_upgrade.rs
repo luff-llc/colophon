@@ -570,15 +570,14 @@ fn the_upgraded_account_accepts_a_05_entry() {
     let _ = parse_date;
 }
 
-/// The upgrade door (design §3.5): the write side builds no `layout` component, neither one that
-/// does not raise the layout (it voids its transition) nor a raise (no 0.5 builder writes one).
+/// With no current homes the control signer can propose a raise to the next supported layout.
 #[test]
-fn the_write_side_builds_no_layout_component() {
+fn a_layout_raise_requires_a_higher_supported_layout() {
     let chain = base_chain("seq-two-rekey");
     let p = params(&chain);
     let upgrade = build(&chain, &p).unwrap();
     let objects = objects_of(&chain, &[upgrade]);
-    for layout in [1, 2, 3] {
+    for layout in [1, 2, 3, 4] {
         let r = prepare_transition(
             &objects,
             NOW,
@@ -591,8 +590,11 @@ fn the_write_side_builds_no_layout_component() {
             },
         );
         match r {
-            Ok(_) => panic!("a layout {layout} transition was prepared"),
-            Err(e) => assert_eq!(e.code(), "malformed", "layout {layout}: {e}"),
+            Ok(_) => assert_eq!(layout, 3, "unsupported target was prepared"),
+            Err(e) => {
+                assert_ne!(layout, 3, "supported raise failed: {e}");
+                assert_eq!(e.code(), "malformed", "layout {layout}: {e}");
+            }
         }
     }
 }

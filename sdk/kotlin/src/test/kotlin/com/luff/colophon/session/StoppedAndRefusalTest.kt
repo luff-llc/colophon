@@ -15,13 +15,10 @@ import kotlin.test.*
 private fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
 /**
- * **Test-only, below the 0.5 builders**: a transition raising the account's layout to [layout] (spec §20 "The upgrade
- * door"), signed by the owner controller and written to the device's store. 0.5's write side deliberately builds no
- * `layout` component, so this helper writes the canonical body itself (every value is plain ASCII, keys in order): the
- * account, the anchor (the verified head), the owner as `by` and only signer, the change, the clock. The session's own
- * refresh then records the `activate` (`record_due`), final at once in an account with no home: the device is stopped.
+ * Sign a future layout transition with the owner controller and add it to the device's store.
+ * With no home, the session records its activation and the unsupported raise is final immediately.
  */
-suspend fun raiseLayout(device: Device, layout: Int = 3, nowMs: Long = System.currentTimeMillis()) {
+suspend fun raiseLayout(device: Device, layout: Int = 4, nowMs: Long = System.currentTimeMillis()) {
     val account = assertNotNull(device.session.libraryId)
     val last = device.medium.listing().map { it.path }.filter { it.startsWith("authority/") }.sorted().last()
     val envelope = assertNotNull(Json.obj(device.medium.read(last).toString(Charsets.UTF_8)))
@@ -65,7 +62,7 @@ class StoppedAccountTest {
             device.session.flushExternalChanges()
             val phase = device.session.phase
             assertTrue(phase is SessionPhase.Stopped, device.describe())
-            assertEquals(SessionPhase.Stopped(head + 1L, 3L), phase)
+            assertEquals(SessionPhase.Stopped(head + 1L, 4L), phase)
             assertNull(device.session.lastError, "no fault is shown")
             // Reads go on, as of the stop.
             assertTrue(device.session.hasUsableContent)
@@ -89,7 +86,7 @@ class StoppedAccountTest {
                 privateDirectory = device.dir, keys = device.member, ownerController = device.owner, homes = listOf(home), deviceSecrets = device.secrets))
             relaunched.restore()
             relaunched.stopSync()
-            assertEquals(SessionPhase.Stopped(head + 1L, 3L), relaunched.phase)
+            assertEquals(SessionPhase.Stopped(head + 1L, 4L), relaunched.phase)
             assertEquals(1, items(relaunched))
             // Sign-out works.
             relaunched.leave()

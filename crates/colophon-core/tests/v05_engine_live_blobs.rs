@@ -70,6 +70,48 @@ fn heads(e: &Engine<MemSource>) -> Vec<(String, u64)> {
 }
 
 #[test]
+fn one_final_raise_enables_a_new_namespace_and_its_durable_head() {
+    use colophon_core::v05::account::Change;
+    use colophon_core::v05::write::authority::TransitionRule;
+
+    let mut s = shared(&[NOTES]);
+    let app = "example.canvas";
+    let old_member = s.admit(31, terms_for(&[(NOTES, "write")]));
+    let account = &mut s.f.account;
+    let id = account.id().clone();
+    let names = [app.to_string()];
+    let owner = [s.f.d.clone()];
+    assert!(account.begin_add_namespaces(&names, &owner, s.host.fresh()).is_err());
+    let change = Change(serde_json::from_value(json!({"layout": 3})).unwrap());
+    let action = account.begin_layout_upgrade(
+        &change, &json!({}), &[s.f.d.clone(), s.f.k.clone()], TransitionRule::Control,
+    ).unwrap();
+    run(account, &s.host, action);
+    assert_eq!(account.account_layout(), 2);
+    account.advance(account.pending()[0].due_ms.unwrap()).unwrap();
+    account.record_due().unwrap();
+    assert_eq!(account.account_layout(), 3);
+    let action = account.begin_add_namespaces(&names, &owner, s.host.fresh()).unwrap();
+    run(account, &s.host, action);
+    assert_eq!(account.id(), &id);
+    assert_eq!(account.latest_epoch(app), 1);
+
+    let writer = s.admit(32, terms_for(&[(app, "write")]));
+    assert!(s.engine(&old_member).account().access(app).is_some());
+    let mut e = s.engine(&writer);
+    let payload = json!({"id": "drawing-1", "page": 8});
+    let pending = e.begin_live_write(app, "cursor", payload.clone(), s.host.fresh()).unwrap().unwrap();
+    let signature = s.host.sign(std::slice::from_ref(pending.step())).remove(0);
+    let written = e.finish_live_write(pending, signature).unwrap();
+    s.src.publish_stores(&written.stores);
+    let reopened = s.engine(&writer);
+    let head = &reopened.live_heads()[0];
+    assert_eq!(head.kind, "cursor");
+    assert!(matches!(reopened.live_value(app, &head.path).unwrap(),
+        Outcome::Success { value, .. } if value["payload"] == payload));
+}
+
+#[test]
 fn a_higher_generation_replaces_a_lower_one_replays_do_not() {
     let mut s = shared(&[LISTEN]);
     let id = s.admit(31, terms_for(&[(LISTEN, "write")]));

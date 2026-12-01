@@ -451,13 +451,48 @@ export class SessionWorker {
     });
   }
 
+  private async layoutAdvertisements(owner: ColophonEngine, signal?: AbortSignal): Promise<string> {
+    const advertisements: Record<string, unknown> = {};
+    const provisional = new Set(plain<AccountMember[]>(owner.run(e => e.members())).filter(m => m.provisional).map(m => m.id));
+    for (const home of plain<Home[]>(owner.run(e => e.homes()))) {
+      if (provisional.has(home.id)) continue;
+      const configured = this.transportFor(home);
+      if (!configured) continue; // The core reports which current home is missing.
+      if (!configured.isAllowed) throw new SessionError('insecureHome');
+      const token = configured.configuration.bearerToken;
+      const headers = token ? [{ name: 'Authorization', value: `Bearer ${token}` }] : [];
+      const answer = await configured.transport.send({ method: 'GET', url: configured.endpoint, headers, body: NOTHING }, signal);
+      if (answer.status === 200 && answer.body.length <= HomeLimits.responseBytes(configured.endpoint)) {
+        advertisements[home.id] = JSON.parse(new TextDecoder().decode(answer.body));
+      }
+    }
+    return JSON.stringify(advertisements);
+  }
+
   /** Signs a transition with the owner's keys, stores it, and keeps its change so a dead one can be signed again. */
   submitTransition(changeJson: string, signal?: AbortSignal): Promise<{ digest: string; snapshot: SessionSnapshot }> {
     return this.gated(async () => {
       if (!this.engine) await this.reconcile(signal);
       const digest = await this.withOwner(signal, async (owner, custody, ownerId, waiting) => {
-        const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
-        const written = await owner.execute(custody, e => e.begin_transition(changeJson, signers, glue.RuleKind.Control, NOTHING), this.persistOn(owner), waiting);
+        let advertisements: string | undefined;
+        let signers: string[];
+        let layoutChange = false;
+        try { layoutChange = Object.hasOwn(JSON.parse(changeJson) ?? {}, 'layout'); }
+        catch { /* The engine returns the protocol error for malformed change JSON. */ }
+        if (layoutChange) {
+          advertisements = await this.layoutAdvertisements(owner, signal);
+          const available = [...custody.providers.keys()];
+          signers = owner.run(e => e.suggest_signers(available, glue.SignerNeed.Control));
+          if (plain<Policy>(owner.run(e => e.policy())).recoverThreshold > 0n) {
+            const recovery = owner.run(e => e.suggest_signers(available, glue.SignerNeed.Recovery));
+            signers = [...new Set([...signers, ...recovery])];
+          }
+        } else {
+          signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
+        }
+        const written = await owner.execute(custody, e => advertisements === undefined
+          ? e.begin_transition(changeJson, signers, glue.RuleKind.Control, NOTHING)
+          : e.begin_layout_upgrade(changeJson, advertisements, signers, glue.RuleKind.Control, NOTHING), this.persistOn(owner), waiting);
         return objectDigest(written.stores, 'transitions/') ?? '';
       });
       await this.loadJournal();
@@ -719,6 +754,12 @@ export class SessionWorker {
       if (this.accountId !== undefined) await this.keepLedgerChange(this.accountId);
     });
   }
+  addNamespaces(namespaces: string[], signal?: AbortSignal): Promise<SessionSnapshot> {
+    return this.ownerOperation(signal, async (owner, custody, _ownerId, waiting) => {
+      const signers = owner.run(e => e.suggest_signers([...custody.providers.keys()], glue.SignerNeed.Control));
+      await owner.execute(custody, e => withEntropy(32, entropy => e.begin_add_namespaces(namespaces, signers, entropy)), this.persistOn(owner), waiting);
+    });
+  }
   revoke(member: string, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
       const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
@@ -937,7 +978,7 @@ export class SessionWorker {
 
   // Writes and queries
 
-  write(command: DomainCommand, observed: number, signal?: AbortSignal): Promise<{ receipt: WriteReceipt; snapshot: SessionSnapshot }> {
+  write(command: DomainCommand, observed: number, signal?: AbortSignal, replaceable = false): Promise<{ receipt: WriteReceipt; snapshot: SessionSnapshot }> {
     return this.gated(async () => {
       const fresh = await this.reconcile(signal);
       const engine = this.engine; const custody = this.memberCustody;
@@ -947,6 +988,17 @@ export class SessionWorker {
       if (!isJsonObject(command.payloadJson)) throw new SessionError('invalidCommand');
       const ceiling = command.kind === 'colophon.blobPublish' ? 1024 * 1024 : 256 * 1024;
       if (new TextEncoder().encode(command.payloadJson).length > ceiling) throw new SessionError('invalidCommand');
+      if (replaceable) {
+        const live = engine.run(e => withEntropy(32, entropy => e.begin_live_write(command.namespace, command.kind, command.payloadJson, entropy)));
+        try {
+          const waiting = this.waiting(signal);
+          const signatures = await custody.sign([plain<SigningStep>(live.step())], waiting);
+          throwIfAborted(waiting);
+          const written = plain<{ stores: Store[] }>(engine.run(e => e.finish_live_write(live, toSignatures(signatures)[0]!)));
+          await this.persist(written.stores, engine);
+          return { receipt: { kind: 'saved', operationId: operationId(written.stores, 'history/') ?? '' }, snapshot: await this.build() };
+        } finally { live.free(); }
+      }
       const written = await engine.execute(custody, e => withEntropy(32, entropy => e.begin_write(command.namespace, command.kind, command.payloadJson, entropy)),
         this.persistOn(), this.waiting(signal));
       return { receipt: { kind: 'saved', operationId: operationId(written.stores) ?? '' }, snapshot: await this.build() };
@@ -956,6 +1008,15 @@ export class SessionWorker {
   requireEngine(): ColophonEngine { if (!this.engine) throw new SessionError('notReady'); return this.engine; }
   /** Whether the member engine is open now: not locked, and not being opened or reopened. */
   hasOpenEngine(): boolean { return this.engine !== undefined && !this.lockedFlag && !this.engine.isLocked; }
+  livePaths(namespace: string): string[] {
+    return this.requireEngine().run(e => {
+      if (plain<AccountDenial | undefined>(e.access(namespace))) throw new SessionError('notReady');
+      return plain<{ namespace: string; path: string }[]>(e.live_heads()).filter(h => h.namespace === namespace).map(h => h.path);
+    });
+  }
+  liveValue(namespace: string, path: string): string {
+    return this.requireEngine().run(e => e.live_value_json(namespace, path));
+  }
   query(namespace: string, name: string, argumentsJson: string): string { return queryResult(this.requireEngine().run(e => e.query_json(namespace, name, argumentsJson))); }
   /** The namespace's whole fold as the engine reports it (`view_json`), unchanged. */
   view(namespace: string): string { return this.requireEngine().run(e => e.view_json(namespace)); }
@@ -1405,9 +1466,10 @@ export function objectDigest(stores: readonly Store[], prefix: string): string |
   return undefined;
 }
 /** `ops/<author>/<namespace>/<clock>-<id>.json`: the operation ID is the part after the clock. */
-export function operationId(stores: readonly Store[]): string | undefined {
-  for (const s of stores) {
-    if (!s.path.startsWith('ops/')) continue;
+export function operationId(stores: readonly Store[], prefix = 'ops/'): string | undefined {
+  for (let i = stores.length - 1; i >= 0; i--) {
+    const s = stores[i]!;
+    if (!s.path.startsWith(prefix)) continue;
     const name = s.path.slice(s.path.lastIndexOf('/') + 1).replace(/\.json$/, '');
     const dash = name.indexOf('-');
     if (dash >= 0) return name.slice(dash + 1);

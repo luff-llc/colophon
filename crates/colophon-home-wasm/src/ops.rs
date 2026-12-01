@@ -254,7 +254,7 @@ fn identity(req: &Value) -> R<Value> {
 
 fn limits() -> Value {
     json!({
-        "layouts": [2],
+        "layouts": colophon_core::v05::SUPPORTED_LAYOUTS,
         "retentionMs": RETENTION_MS,
         "firstUploadEntries": MAX_FIRST_UPLOAD,
         "replayRows": DEFAULT_REPLAY_ROWS,

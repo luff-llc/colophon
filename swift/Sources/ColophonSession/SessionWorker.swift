@@ -739,14 +739,47 @@ actor SessionWorker {
         }
     }
 
+    private func layoutAdvertisements(_ owner: ColophonEngine) async throws -> String {
+        var advertisements: [String: Any] = [:]
+        let provisional = Set(try await owner.run { try $0.members().filter(\.provisional).map(\.id) })
+        for home in try await owner.run({ try $0.homes() }) where !provisional.contains(home.id) {
+            guard let configured = transport(for: home) else { continue }
+            guard configured.isAllowed else { throw SessionError.insecureHome }
+            let headers = configured.bearerToken.map { [Header(name: "Authorization", value: "Bearer \($0)")] } ?? []
+            let url = configured.endpoint.absoluteString
+            let request = HttpRequest(ticket: 0, home: home.id, method: .get, url: url, headers: headers, body: Data())
+            let answer = try await configured.transport.send(request)
+            if answer.status == 200 && answer.body.count <= HomeLimits.responseBytes(for: url) {
+                advertisements[home.id] = try JSONSerialization.jsonObject(with: answer.body)
+            }
+        }
+        return String(decoding: try JSONSerialization.data(withJSONObject: advertisements), as: UTF8.self)
+    }
+
     /// Signs a transition with the owner's keys, stores it, and keeps its change so a dead one can be signed again.
     /// Returns its digest; the session then submits it to every home.
     func submitTransition(_ changeJSON: String, rule: RuleKind = .control) async throws -> (String, SessionSnapshot) {
         try await gated {
             if engine == nil { _ = try await reconcile() }
             let digest = try await withOwner { owner, custody, ownerID -> String in
-                let signers = try await signers(owner, ownerID: ownerID, need: .control)
-                let written = try await owner.execute(custody: custody) { try $0.beginTransition(changeJson: changeJSON, signers: signers, rule: rule, entropy: Data()) }
+                let change = try? JSONSerialization.jsonObject(with: Data(changeJSON.utf8)) as? [String: Any]
+                let written: Written
+                if change?["layout"] != nil {
+                    let advertisements = try await layoutAdvertisements(owner)
+                    let available = [ownerID] + custody.providers.keys.filter { $0 != ownerID }.sorted()
+                    let signers = try await owner.run { engine in
+                        let control = try engine.suggestSigners(available: available, need: .control)
+                        guard try engine.policy().recoverThreshold > 0 else { return control }
+                        let recovery = try engine.suggestSigners(available: available, need: .recovery)
+                        return control + recovery.filter { !control.contains($0) }
+                    }
+                    written = try await owner.execute(custody: custody) {
+                        try $0.beginLayoutUpgrade(changeJson: changeJSON, advertisementsJson: advertisements, signers: signers, rule: rule, entropy: Data())
+                    }
+                } else {
+                    let signers = try await signers(owner, ownerID: ownerID, need: .control)
+                    written = try await owner.execute(custody: custody) { try $0.beginTransition(changeJson: changeJSON, signers: signers, rule: rule, entropy: Data()) }
+                }
                 try await persist(written, on: owner)
                 return Self.objectDigest(in: written.stores, prefix: "transitions/") ?? ""
             }
@@ -1025,6 +1058,21 @@ actor SessionWorker {
             return try await reconcile()
         }
     }
+    func addNamespaces(_ namespaces: [String]) async throws -> SessionSnapshot {
+        try await gated {
+            if engine == nil { _ = try await reconcile() }
+            try await withOwner { owner, custody, ownerID in
+                let available = [ownerID] + custody.providers.keys.filter { $0 != ownerID }.sorted()
+                let signers = try await owner.run { try $0.suggestSigners(available: available, need: .control) }
+                let written = try await owner.execute(custody: custody) { engine in
+                    try withEntropy(32) { try engine.beginAddNamespaces(namespaces: namespaces, signers: signers, entropy: $0) }
+                }
+                try await persist(written, on: owner)
+            }
+            return try await reconcile()
+        }
+    }
+
     func revoke(_ member: String) async throws -> SessionSnapshot {
         try await gated {
             if engine == nil { _ = try await reconcile() }
@@ -1416,7 +1464,7 @@ actor SessionWorker {
 
     // MARK: Writes and queries
 
-    func write(_ command: DomainCommand, observed: UInt64, ingress: IngressEnvelope? = nil, claimed: Date? = nil) async throws -> (WriteReceipt, SessionSnapshot) {
+    func write(_ command: DomainCommand, observed: UInt64, ingress: IngressEnvelope? = nil, claimed: Date? = nil, replaceable: Bool = false) async throws -> (WriteReceipt, SessionSnapshot) {
         if let claimed, !Self.claimable(claimed, now: now) { throw SessionError.invalidCommand }
         return try await gated {
             let (engine, custody) = try await writable(observed: observed)
@@ -1428,11 +1476,11 @@ actor SessionWorker {
             }
             let claimedMs = claimed.map { Int64(($0.timeIntervalSince1970 * 1000).rounded(.down)) }
             let written: Written
-            do { written = try await sign(command, claimedMs: claimedMs, engine: engine, custody: custody) }
+            do { written = try await sign(command, claimedMs: claimedMs, engine: engine, custody: custody, replaceable: replaceable) }
             catch { if !Self.leavesEngineUnchanged(error) { await discard(engine) }; throw error }
             observeAuthorityChanges(written.changes, from: engine)
             try await persistWrite(written.stores)
-            let operation = Self.operationID(in: written.stores) ?? ""
+            let operation = Self.operationID(in: written.stores, prefix: replaceable ? "history/" : "ops/") ?? ""
             if let ingress {
                 // Receipts only matter while an envelope can still be drained (they expire within 7 days): keep the newest few thousand.
                 if journal.ingress.count >= 4096 { journal.ingress = Dictionary(uniqueKeysWithValues: Array(journal.ingress.prefix(2048))) }
@@ -1562,8 +1610,17 @@ actor SessionWorker {
     }
 
     /// Signs one command through the engine, which admits it (its access, write budget and order) or refuses it.
-    private func sign(_ command: DomainCommand, claimedMs: Int64?, engine: ColophonEngine, custody: KeyCustody) async throws -> Written {
+    private func sign(_ command: DomainCommand, claimedMs: Int64?, engine: ColophonEngine, custody: KeyCustody, replaceable: Bool = false) async throws -> Written {
         let payload = String(decoding: command.payload, as: UTF8.self)
+        if replaceable {
+            let live = try await engine.run { e in
+                try withEntropy(32) { try e.beginLiveWrite(namespace: command.namespace, kind: command.kind, payloadJson: payload, entropy: $0) }
+            }
+            let signatures = try await custody.sign([try live.step()])
+            guard let signature = signatures.first else { throw SessionError.invalidCommand }
+            let written = try await engine.run { try $0.finishLiveWrite(live: live, signature: signature) }
+            return Written(stores: written.stores, changes: written.changes, artifact: nil)
+        }
         return try await engine.execute(custody: custody) {
             engine in try withEntropy(32) { entropy in
                 if let claimedMs {
@@ -1582,14 +1639,23 @@ actor SessionWorker {
     /// `ops/<author>/<namespace>/<clock>-<id>.json`: the operation ID is the part after the clock. A write that relies on
     /// a live head retains that head under `ops/` too, and the engine lists retained records before the new operation,
     /// so the new operation is the last `ops/` store.
-    static func operationID(in stores: [Store]) -> String? {
-        for store in stores.reversed() where store.path.hasPrefix("ops/") {
+    static func operationID(in stores: [Store], prefix: String = "ops/") -> String? {
+        for store in stores.reversed() where store.path.hasPrefix(prefix) {
             let name = (store.path as NSString).lastPathComponent.replacingOccurrences(of: ".json", with: "")
             if let dash = name.firstIndex(of: "-") { return String(name[name.index(after: dash)...]) }
         }
         return nil
     }
 
+    func livePaths(namespace: String) async throws -> [String] {
+        try await requireEngine().run { e in
+            guard try e.access(namespace: namespace) == nil else { throw SessionError.notReady }
+            return try e.liveHeads().filter { $0.namespace == namespace }.map(\.path)
+        }
+    }
+    func liveValue(namespace: String, path: String) async throws -> Data {
+        Data(try await requireEngine().run { try $0.liveValueJson(namespace: namespace, path: path) }.utf8)
+    }
     func query(namespace: String, name: String, arguments: Data) async throws -> Data {
         guard let engine else { throw SessionError.notReady }
         let args = String(decoding: arguments, as: UTF8.self)

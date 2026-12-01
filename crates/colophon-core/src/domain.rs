@@ -184,6 +184,19 @@ pub fn validate_input(schema: &Value, input: &Value) -> bool {
     }
     true
 }
+/// The playback projection consumes only passive position samples from replaceable slots.
+/// The record verifier has already selected the head before the projection sees it.
+pub(crate) fn folds_live(namespace: &str, plain: &Value) -> bool {
+    plain["v"].as_u64() == Some(1)
+        && (namespace != "listening.podcasts"
+            || crate::protocol::live_slot(
+                namespace,
+                plain["kind"].as_str().unwrap_or_default(),
+                &plain["payload"],
+            )
+            .is_some())
+}
+
 /// Built-in module lookup; unknown namespaces may still store operations but have an empty fold.
 pub fn module(namespace: &str) -> Option<Box<dyn DomainModule>> {
     match namespace {

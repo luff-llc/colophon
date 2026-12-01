@@ -146,15 +146,15 @@ fn base() -> Base {
 }
 
 /// The raise and the home's receipt of it.
-fn raise(base: &Base) -> (Value, Value) {
-    let t = transition(&base.chain, json!({"layout": 3}), &base.a, &ts(RAISE));
+fn raise(base: &Base, layout: u64) -> (Value, Value) {
+    let t = transition(&base.chain, json!({"layout": layout}), &base.a, &ts(RAISE));
     let r = receipt_of(&account_id(&base.chain), &t, &base.home, &ts(RAISE + 1));
     (t, r)
 }
 
 /// Seq 4 activates the raise (due after W + D, the home's receipt).
-fn activated(base: &Base) -> Chain {
-    let (t, r) = raise(base);
+fn activated(base: &Base, layout: u64) -> Chain {
+    let (t, r) = raise(base, layout);
     let mut c = base.chain.clone();
     append_unsigned(
         &mut c,
@@ -167,8 +167,8 @@ fn activated(base: &Base) -> Chain {
 }
 
 /// Seq 5 makes the raise final (the home's head over seq 4); seq 6 revokes the agent.
-fn final_then_revoke(base: &Base) -> Chain {
-    let mut c = activated(base);
+fn final_then_revoke(base: &Base, layout: u64) -> Chain {
+    let mut c = activated(base, layout);
     let h4 = head(&c, &base.home, 4, DUE + 30);
     let digest = sha(&body_of(&c.envs[3]));
     append_unsigned(
@@ -189,9 +189,15 @@ fn final_then_revoke(base: &Base) -> Chain {
     c
 }
 
+/// Signed authority history for a product test of a reader's next unsupported layout.
+#[allow(dead_code)]
+pub fn stopped_history(layout: u64) -> Vec<Vec<u8>> {
+    final_then_revoke(&base(), layout).envs.iter().map(env_bytes).collect()
+}
+
 /// Seq 4 records B's veto of the raise (inside its deadline, the home's receipts of both).
 fn vetoed(base: &Base) -> Chain {
-    let (t, r) = raise(base);
+    let (t, r) = raise(base, 3);
     let v = veto(&base.chain, &t, &base.b, &ts(600));
     let rv = receipt_of(&account_id(&base.chain), &v, &base.home, &ts(601));
     let mut c = base.chain.clone();
@@ -257,7 +263,7 @@ pub fn part(o: &mut Out) {
     write_call_case(
         o,
         "s-stopped-reader-call",
-        &final_then_revoke(&b),
+        &final_then_revoke(&b, 3),
         &h3,
         &read,
         plain.clone(),
@@ -267,7 +273,7 @@ pub fn part(o: &mut Out) {
     write_call_case(
         o,
         "s-stopped-home-read",
-        &final_then_revoke(&b),
+        &final_then_revoke(&b, 3),
         &h3,
         &call(&b, &b.endpoint, "colophon.history.read", "2"),
         json!({"now": ts(NOW), "audiences": [b.endpoint], "replay": "empty", "role": "home"}),
@@ -287,7 +293,7 @@ pub fn part(o: &mut Out) {
     write_call_case(
         o,
         "s-provisional-raise-call",
-        &activated(&b),
+        &activated(&b, 3),
         &h3,
         &read,
         plain.clone(),
@@ -308,7 +314,7 @@ pub fn part(o: &mut Out) {
         EXPIRES,
     );
     let h4 = head(&granted, &b.home, 4, NOW - 60);
-    let raise4 = activated(&b).envs[3].clone();
+    let raise4 = activated(&b, 3).envs[3].clone();
     write_call_case(
         o,
         "s-losing-fork-raise-call",

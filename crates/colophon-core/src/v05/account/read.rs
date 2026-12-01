@@ -872,6 +872,16 @@ impl Account {
     // -----------------------------------------------------------------------------------------
     // Namespaces.
 
+    /// The effective layout of the verified prefix. A provisional raise leaves this unchanged.
+    pub fn account_layout(&self) -> u64 {
+        self.d.auth.state().layout
+    }
+
+    /// Names declared by genesis and by subsequent verified namespace declarations.
+    pub fn declared_namespaces(&self) -> &[String] {
+        self.d.auth.namespaces()
+    }
+
     /// Why `namespace` may not be read or written now, as 0.4's `authorize` says it.
     fn authorize(&self, namespace: &str, need: Access) -> Option<Denial> {
         let deny = |r: &str, d: &str| Some(Denial::new(r, d));
@@ -935,6 +945,52 @@ impl Account {
                 "The namespace key has not been unlocked",
             ))
         }
+    }
+
+    /// Read the verified plaintext of a current replaceable head or an admitted retained copy.
+    /// This includes its payload version and is independent of the namespace's projection.
+    pub(crate) fn live_value(&self, namespace: &str, path: &str) -> Result<Outcome<Value>> {
+        if let Some(denial) = self
+            .authorize(namespace, Access::Read)
+            .or_else(|| self.notreadable(namespace))
+        {
+            return Ok(Outcome::failure(denial));
+        }
+        use crate::v05::engine::paths::{classify, Kind};
+        let retained_path = match classify(path) {
+            Some(Kind::Live { namespace: ns, .. }) if ns == namespace => {
+                if let Some(head) = self.live_head_at(path) {
+                    return Ok(Outcome::success(head.plaintext.clone()));
+                }
+                self.retained_live_at(path).and_then(|held| {
+                    let (h, _) = crate::v05::records::OperationHeader::parse(&held.bytes).ok()?;
+                    Some(crate::v05::records::operation_path(
+                        &h.author, namespace, h.clock, &h.id,
+                    ))
+                })
+            }
+            Some(Kind::Op { namespace: ns, .. }) if ns == namespace => Some(path.to_owned()),
+            _ => {
+                return Err(crate::v05::malformed(
+                    "expected a state or operation path in the requested namespace",
+                ))
+            }
+        };
+        let value = retained_path.as_deref().and_then(|p| {
+            let first = self.records.partition_point(|r| r.path.as_str() < p);
+            self.d.judgement.records[first..]
+                .iter()
+                .take_while(|r| r.path == p)
+                .find(|r| r.live && r.outcome == Admission::Admitted)
+                .and_then(|r| r.plaintext.as_ref())
+        });
+        Ok(match value {
+            Some(plain) => Outcome::success(plain.clone()),
+            None => Outcome::failure(Denial::new(
+                "unavailable",
+                "No verified replaceable record at this path",
+            )),
+        })
     }
 
     /// The folded namespace and the evidence for it: admitted operations in fold order, held
@@ -1126,6 +1182,7 @@ impl Account {
                     format!("{who} created this account. Its namespaces are sealed with keys only its members hold."),
                 ),
                 "rekey" => ("rekeyed", format!("{who} introduced new namespace keys.")),
+                "namespace.add" => ("namespaceAdded", format!("{who} added namespaces.")),
                 "grant" => {
                     let granted = v
                         .get("request")

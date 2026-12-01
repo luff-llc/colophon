@@ -393,13 +393,33 @@ impl Derived {
         }
         let auth = RecordAuthority::from_verdict(inputs.objects, verdict.clone())?;
         let account = auth.account().clone();
-        // Epoch keys: carried over, then every missing one a seed opens.
+        // Two competing namespace declarations can both introduce epoch 1 with different
+        // keys. Carry over keys only as far as their introductions on the common branch.
+        let common = prior.map_or(0, |p| {
+            p.verdict
+                .branch
+                .iter()
+                .zip(&verdict.branch)
+                .take_while(|(a, b)| a == b)
+                .count()
+        });
+        let extends_prior = prior.is_none_or(|p| common == p.verdict.branch.len());
         let mut keys = EpochKeys::new();
         for ns in auth.namespaces() {
-            for epoch in 1..=auth.latest_epoch(ns) {
+            let latest = auth.latest_epoch(ns);
+            let inherited = if extends_prior {
+                latest
+            } else {
+                auth.epoch_at(ns, common as u64).unwrap_or(0)
+            };
+            for epoch in 1..=latest {
                 let have = extra
                     .and_then(|x| x.get(&account, ns, epoch))
-                    .or_else(|| prior.and_then(|p| p.keys.get(&account, ns, epoch)))
+                    .or_else(|| {
+                        prior
+                            .filter(|_| epoch <= inherited)
+                            .and_then(|p| p.keys.get(&account, ns, epoch))
+                    })
                     .cloned();
                 if let Some(k) = have {
                     keys.insert(k)?;
@@ -416,7 +436,10 @@ impl Derived {
                 }
             }
         }
-        let cache = prior.map_or_else(Default::default, |p| p.cache.clone());
+        // The plaintext cache is indexed by body digest. A replaced epoch needs a fresh open.
+        let cache = prior
+            .filter(|_| extends_prior)
+            .map_or_else(Default::default, |p| p.cache.clone());
         let print = auth_print(&verdict, &auth);
         let judgement = {
             let mut c = cache
@@ -487,7 +510,7 @@ impl Derived {
         ) else {
             return None;
         };
-        if !j.folded {
+        if !j.folded || (j.live && !crate::domain::folds_live(ns, plain)) {
             return None;
         }
         let kind = plain
@@ -835,6 +858,9 @@ impl Derived {
         let mut out: Vec<FoldItem> = Vec::new();
         for head in self.live.heads.iter().filter(|h| h.namespace == ns) {
             let plain = &head.plaintext;
+            if !crate::domain::folds_live(ns, plain) {
+                continue;
+            }
             let member = self.auth.member(&head.author);
             let (mk, label) = member.map_or((MemberKind::Device, String::new()), |m| {
                 (m.request.kind.clone(), m.request.label.clone())

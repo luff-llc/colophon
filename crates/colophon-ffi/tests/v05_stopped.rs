@@ -4,11 +4,8 @@
 //! it names; reads go on; every write is `NewerFormat` and every call, link and exchange pass
 //! `Unavailable`, before a signature is asked for; the stop survives a reopen from saved state.
 //!
-//! **The raising transition is built by a test-only helper below the 0.5 builders**
-//! ([`raise`] in this file): the exports, like the core's write side, build no `layout`
-//! component (§20). The helper takes the body of a policy transition `begin_transition` made,
-//! replaces its `change` with `{"layout":3}` and signs it with the device key; the account's own
-//! `record_due` then records the `activate`, final at once in an account with no home.
+//! The test helper [`raise`] signs a future layout 4 transition with the device key. The
+//! account's own `record_due` records its activation, final at once in an account with no home.
 #![allow(clippy::unwrap_used)]
 mod v05_support;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -59,7 +56,7 @@ fn raise(engine: &AccountEngine, host: &Host, d: &str) -> (String, Vec<u8>) {
         .unwrap();
     let body = action.steps().unwrap().remove(0).body;
     let mut v: Value = serde_json::from_slice(&body).unwrap();
-    v["change"] = json!({"layout": 3});
+    v["change"] = json!({"layout": 4});
     let bytes = colophon_core::v05::encoding::canonical(&v).unwrap();
     let sig = host.sign_one(&bytes, d, false).signature;
     let env = colophon_core::v05::encoding::canonical(
@@ -129,7 +126,7 @@ fn the_status_reports_the_stop_reads_go_on_and_nothing_is_built() {
     let status = e.status().unwrap();
     assert_eq!(status.kind, StatusKind::NewerFormat);
     let stop = status.stopped.unwrap();
-    assert_eq!((stop.seq, stop.layout), (head + 1, Some(3)));
+    assert_eq!((stop.seq, stop.layout), (head + 1, Some(4)));
     assert!(e.record_due().unwrap().is_empty(), "nothing more is recorded");
 
     // Reads go on.
@@ -168,7 +165,7 @@ fn the_status_reports_the_stop_reads_go_on_and_nothing_is_built() {
     // A cold reopen from saved state, and one from the files alone, keep the stop.
     let saved = e.save(host.fresh(32)).unwrap();
     let again = open(&src, &me, &account, saved);
-    assert_eq!(again.status().unwrap().stopped.map(|s| (s.seq, s.layout)), Some((head + 1, Some(3))));
+    assert_eq!(again.status().unwrap().stopped.map(|s| (s.seq, s.layout)), Some((head + 1, Some(4))));
     let bare = open(&src, &me, &account, empty());
     assert_eq!(bare.status().unwrap().stopped.map(|s| s.seq), Some(head + 1));
 }

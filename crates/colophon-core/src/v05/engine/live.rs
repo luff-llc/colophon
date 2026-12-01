@@ -9,7 +9,7 @@
 //! as a reader would (signature, binding, current authority, key, decrypted slot) before
 //! anything is returned or held.
 use super::{paths, Engine, Have, RecordSource, MAX_RECORD};
-use crate::model::Denial;
+use crate::model::{Denial, Outcome};
 use crate::v05::account::Changes;
 use crate::v05::encoding::{canonical, encode_base64};
 use crate::v05::live::{live_path, LiveVerdict};
@@ -117,6 +117,13 @@ impl<S: RecordSource> Engine<S> {
         &self.stale_live
     }
 
+    /// Read the authenticated operation plaintext, including its kind, version and payload, at
+    /// a live slot path or its retained operation path. The namespace must be readable.
+    pub fn live_value(&self, namespace: &str, path: &str) -> Result<Outcome<Value>> {
+        self.check_ready()?;
+        self.account.live_value(namespace, path)
+    }
+
     /// The verdict on each live candidate held.
     pub fn live_verdicts(&self) -> &[(String, LiveVerdict)] {
         self.account.live_verdicts()
@@ -163,11 +170,9 @@ impl<S: RecordSource> Engine<S> {
         Ok(ch)
     }
 
-    /// Prepare a live write: a passive `listening.podcasts` `position` sample from an
-    /// uncaveated writer (0.3 §5.1). Anything else is refused here, before a host is asked to
-    /// sign: a deliberate seek, completion, queue edit or recovery stays on the immutable path
-    /// (`begin_write`), a caveated writer may not publish live state, and a sample that would
-    /// pass the 1,024 bound must be an immutable anchor.
+    /// Prepare a durable replaceable record for an uncaveated writer. Layout 2 accepts
+    /// passive podcast positions. After the modular layout is final, application kinds use
+    /// the slot derived from their payload's string `id` (1–256 UTF-8 bytes).
     pub fn begin_live_write(
         &self,
         namespace: &str,
@@ -183,25 +188,25 @@ impl<S: RecordSource> Engine<S> {
         if let Some(d) = self.account.write_denial(namespace) {
             return Ok(Err(d));
         }
-        let slot = crate::protocol::live_slot(namespace, kind, &payload).ok_or_else(|| {
-            malformed(
-                "not live state: only a passive position sample without a seek may be replaceable",
-            )
-        })?;
-        require(payload.is_object(), "operation payload must be an object")?;
-        if let Some(module) = crate::domain::module(namespace) {
-            if let Some(spec) = module.operations().iter().find(|s| s.name == kind) {
-                require(
-                    crate::domain::validate_input(&spec.input_schema, &payload),
-                    "the payload does not match the operation schema",
-                )?;
+        let auth = self.account.record_authority();
+        auth.require_clean()?;
+        let authority = auth.authority_seq();
+        let slot = crate::v05::live::slot_at(auth, authority, namespace, kind, &payload)
+            .ok_or_else(|| malformed("the kind or payload is not replaceable at this layout"))?;
+        // Layout 2's writer offers a schema-checked passive podcast sample. Once the
+        // account opts in, the generic writer accepts the same shape as the verifier.
+        if !auth.state().modular_at(authority) {
+            if let Some(module) = crate::domain::module(namespace) {
+                if let Some(spec) = module.operations().iter().find(|s| s.name == kind) {
+                    require(
+                        crate::domain::validate_input(&spec.input_schema, &payload),
+                        "the payload does not match the operation schema",
+                    )?;
+                }
             }
         }
         let author = me.member.id.clone();
-        let auth = self.account.record_authority();
-        auth.require_clean()?;
         let account = auth.account().clone();
-        let authority = auth.authority_seq();
         let epoch = auth
             .epoch_at(namespace, authority)
             .ok_or_else(|| malformed("the namespace has no epoch yet"))?;
@@ -335,6 +340,8 @@ impl<S: RecordSource> Engine<S> {
                 )?;
                 retain = Some((ops, fetched));
             }
+            replaces = Some((p.path.clone(), super::sha(&p.bytes)));
+        } else if let Some(p) = self.account.retained_live_at(&state_path) {
             replaces = Some((p.path.clone(), super::sha(&p.bytes)));
         }
         let step = SigningStep::for_call(

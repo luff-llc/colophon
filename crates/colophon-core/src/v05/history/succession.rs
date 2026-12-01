@@ -176,7 +176,12 @@ pub(crate) fn handover_authorized(
     }
 }
 
-pub(super) fn prepare(e: &Entry, predecessor: &[Vec<u8>], now: i64) -> Result<Option<Succession>> {
+pub(super) fn prepare(
+    e: &Entry,
+    predecessor: &[Vec<u8>],
+    now: i64,
+    reader_layout: u64,
+) -> Result<Option<Succession>> {
     let Some(claim) = e.env.value.get("predecessor") else {
         require(e.env.handover.is_empty(), "handover without predecessor")?;
         return Ok(None);
@@ -276,7 +281,8 @@ pub(super) fn prepare(e: &Entry, predecessor: &[Vec<u8>], now: i64) -> Result<Op
                 predecessor: older,
                 ..Default::default()
             };
-            let v = super::verify_history(&objects, &Default::default(), now);
+            super::work::verification();
+            let v = super::replay_resumed(&objects, &Default::default(), now, reader_layout).0;
             let Some(s) = v.state else {
                 return Err(Failure::Unavailable("predecessor not verified".into()));
             };

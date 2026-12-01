@@ -4,12 +4,9 @@ import Testing
 import ColophonKeys
 import ColophonSession
 
-/// **Test-only, below the 0.5 builders**: a transition raising the account's layout to 3 (spec §20 "The upgrade door"),
-/// signed by the owner controller and written to the device's store. 0.5's write side deliberately builds no `layout`
-/// component, so this helper writes the canonical body itself (every value is plain ASCII, keys in order): the account,
-/// the anchor (the verified head), the owner as `by` and only signer, the change, the clock. The session's own refresh then
-/// records the `activate` (`record_due`), final at once in an account with no home: the device is stopped.
-@MainActor func raiseLayout(_ device: Device, to layout: Int = 3, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) async throws {
+/// Sign a future layout transition with the owner controller and add it to the device's store.
+/// With no home, the session records its activation and the unsupported raise is final immediately.
+@MainActor func raiseLayout(_ device: Device, to layout: Int = 4, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) async throws {
     let account = try #require(device.session.libraryID)
     let entries = try device.medium.listing().map(\.path).filter { $0.hasPrefix("authority/") }.sorted()
     let last = try #require(entries.last)
@@ -51,7 +48,7 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         guard case .stopped(let seq, let layout) = device.session.phase else {
             Issue.record("expected stopped, got \(device.session.phase) \(device.session.lastError ?? "") pending \(device.session.notices.pending.map { "\($0.components) due \(String(describing: $0.dueMs)) full \(String(describing: $0.fullSet))" }) files \((try? device.medium.listing().map(\.path).filter { !$0.hasPrefix("ops/") }) ?? [])"); return
         }
-        #expect(seq == UInt64(head + 1) && layout == 3, "the raising activation and its layout: \(seq) \(String(describing: layout))")
+        #expect(seq == UInt64(head + 1) && layout == 4, "the raising activation and its layout: \(seq) \(String(describing: layout))")
         #expect(device.session.lastError == nil, "no fault is shown: \(device.session.lastError ?? "")")
         // Reads go on, as of the stop.
         #expect(device.session.hasUsableContent)
@@ -79,7 +76,7 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         let relaunched = device.relaunch()
         await relaunched.restore()
         relaunched.stopSync()
-        #expect(relaunched.phase == .stopped(seq: seq, layout: 3), "\(relaunched.phase)")
+        #expect(relaunched.phase == .stopped(seq: seq, layout: 4), "\(relaunched.phase)")
         #expect(try await savedItems(relaunched).contains("Before the stop"))
         // Sign-out works.
         try await relaunched.leave()

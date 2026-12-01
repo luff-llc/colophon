@@ -194,11 +194,18 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      * item's original date, which rows such as a note's `created` show. Order stays logical; only that date changes.
      * A claimed date later than now is [SessionError.InvalidCommand].
      */
-    suspend fun perform(command: DomainCommand, observed: ObservedRevision, claimedMs: Long? = null): WriteReceipt = facade {
+    suspend fun perform(command: DomainCommand, observed: ObservedRevision, claimedMs: Long? = null): WriteReceipt =
+        write(command, observed, claimedMs, replaceable = false)
+
+    /** Replace the member's durable slot for this payload ID. The receipt names the signed operation. */
+    suspend fun performLive(command: DomainCommand, observed: ObservedRevision): WriteReceipt =
+        write(command, observed, null, replaceable = true)
+
+    private suspend fun write(command: DomainCommand, observed: ObservedRevision, claimedMs: Long?, replaceable: Boolean): WriteReceipt = facade {
         restore()
         if (observed.context != context) throw SessionError.DestinationChanged()
         try {
-            val (receipt, snapshot) = worker.write(command, observed.revision, claimedMs)
+            val (receipt, snapshot) = worker.write(command, observed.revision, claimedMs, replaceable)
             if (observed.context != context) throw SessionError.DestinationChanged()
             apply(snapshot)
             if (homesConfigured) requestSync()
@@ -305,6 +312,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun abandonApproval(pairing: AccountPairing) = facade { worker.abandonApproval(pairing) }
     /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
     suspend fun scanRequest(data: ByteArray): ScannedRequest = facade { restore(); worker.scanRequest(data) }
+    /** Declare application namespaces and seal their first epoch keys with the owner's controllers. */
+    suspend fun addNamespaces(namespaces: List<String>) = owner { worker.addNamespaces(namespaces) }
     suspend fun revoke(memberId: String) = owner { worker.revoke(memberId) }
     /** Leaves locally; does not revoke the member or delete the person's records. */
     suspend fun leave() = facade {
@@ -321,13 +330,24 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun exportRequest(): ByteArray = facade { restore(); worker.exportRequest() }
 
     /** A bounded core query (`query_json`), fenced against namespace and identity changes. Returns the value's JSON. */
-    suspend fun query(namespace: String, name: String, argumentsJson: String = "{}"): String = facade {
+    suspend fun query(namespace: String, name: String, argumentsJson: String = "{}"): String =
+        readNamespace(namespace) { worker.query(namespace, name, argumentsJson) }
+
+    /** Paths of the admitted durable heads in this namespace, one per member and slot. */
+    suspend fun livePaths(namespace: String): List<String> =
+        readNamespace(namespace) { worker.livePaths(namespace) }
+
+    /** The core's JSON outcome for a current slot or a retained operation, including its version, kind and payload. */
+    suspend fun liveValue(namespace: String, path: String): String =
+        readNamespace(namespace) { worker.liveValue(namespace, path) }
+
+    private suspend fun <T> readNamespace(namespace: String, read: suspend () -> T): T = facade {
         restore()
         if (!hasUsableContent) throw SessionError.NotReady()
         val lease = context
         val observed = _state.value.namespaceRevisions[namespace] ?: 0u
         try {
-            val result = worker.query(namespace, name, argumentsJson)
+            val result = read()
             if (context != lease || !hasUsableContent || (_state.value.namespaceRevisions[namespace] ?: 0u) != observed) throw SessionError.StaleRevision()
             result
         } catch (e: CancellationException) { throw e
@@ -409,6 +429,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         submitUntilReceipted(digest, Submission.Kind.TRANSITION)
         digest
     }
+    /** Propose layout 3 after checking every current home's advertisement. */
+    suspend fun proposeLayoutUpgrade(): String = proposeTransition("""{"layout":3}""")
+
     /** Signs a dead transition this device signed again and submits the new one. */
     suspend fun resign(transition: String): String = facade {
         restore()

@@ -113,9 +113,9 @@ pub fn history_path(author: &str, namespace: &str, clock: u64, id: &str) -> Stri
     format!("history/{author}/{namespace}/{clock:012}-{id}.json")
 }
 
-/// SHA-256 hex of an episode ID, used as the live-state slot name.
-pub fn live_slot_name(episode_id: &str) -> String {
-    hex32(&Sha256::digest(episode_id.as_bytes()))
+/// Lowercase SHA-256 of an entity ID's UTF-8 bytes, used as its live-state slot name.
+pub fn live_slot_name(id: &str) -> String {
+    hex32(&Sha256::digest(id.as_bytes()))
 }
 
 /// Passive `listening.podcasts` `position` samples may use replaceable live state.
@@ -133,6 +133,11 @@ pub fn live_slot(namespace: &str, kind: &str, payload: &serde_json::Value) -> Op
     {
         return None;
     }
+    entity_slot(payload)
+}
+
+/// Derive a durable replaceable slot from the application payload, independent of any module.
+pub(crate) fn entity_slot(payload: &serde_json::Value) -> Option<String> {
     let id = payload.get("id")?.as_str()?;
     if id.is_empty() || id.len() > 256 {
         return None;

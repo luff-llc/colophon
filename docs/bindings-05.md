@@ -72,6 +72,8 @@ nothing and consumes the action; prepare again with fresh entropy. An action fin
 | `begin_revoke` | `member`, `keep: RevokeKeep`, `signers` | 32 |
 | `begin_end_sessions` / `begin_end_my_sessions` | `member`, `signers` / none | 0 |
 | `begin_rekey` | `namespaces`, `signers` | 32 |
+| `begin_add_namespaces` | `namespaces`, `signers` (control threshold, final layout 3) | 32 |
+| `begin_layout_upgrade` | `change_json`, `advertisements_json` (GET-base answers keyed by current home ID), `signers`, `rule` | 0 |
 | `begin_keyring` | `add_controllers: list<ControllerSpec>`, `add_slots_json: list<string>` (at most 1 MiB in all), `policy_json`, `signers` | 0 |
 | `begin_add_controller` | `controller: ControllerSpec`, `mode: AddMode`, `signers`, `rule: RuleKind` | 0 |
 | `begin_add_slot` | `signer`, `plan: SlotPlan` | 32 |
@@ -159,9 +161,9 @@ SavedState, key, now_ms)` (`identity` is a record: `kind` Controller or Member a
 `SavedState` means none). Reads: `id identity status head_seq
 head_digest controllers homes policy pending owed_shares notices(shown_seq, shown_transitions, local_keys)
 slots is_unlocked begin_unlock_slot(index) begin_unlock_epochs fork_candidates suggest_signers(available, need)
-latest_epoch write_denial record_verdict verdict_of (each `optional<RecordVerdict>`) live_heads open_info stats access revision revisions removal_follow_up me
+account_layout declared_namespaces latest_epoch write_denial record_verdict verdict_of (each `optional<RecordVerdict>`) live_heads open_info stats access revision revisions removal_follow_up me
 members`, and JSON: `proposals_json tools_json ledger_json view_json query_json history_json
-operation_at_json blob_manifest_json`. Progress: `load refresh(listing) apply_paths(list<ListedPath>) advance
+operation_at_json live_value_json blob_manifest_json`. Progress: `load refresh(listing) apply_paths(list<ListedPath>) advance
 finish_unlock_slot(index, list<UnlockSecret>) finish_unlock_epochs(list<EpochAnswer>) apply_live stale_live
 live_verdicts missing_covered budget_scope_unavailable rejudged save(nonce_seed) verify_batch(limit)`. Blobs:
 `begin_blob open_blob_chunk blob_chunk read_blob blob_availability required_blob_fetches`. Live: `begin_live_write
@@ -171,6 +173,16 @@ transfer_seed accept_seed_transfer accept_predecessor_entry exchange_abort sourc
 begin_link begin_call` (a link or call's envelope is `Written.artifact`). Move: `swift_succession
 swift_predecessor begin_swift_veto begin_swift_freeze begin_swift_copier_shares begin_swift_migration
 finish_move swift_copy_destination begin_swift_copy_write finish_swift_copy_write finish_swift_copy`.
+
+Swift, Kotlin and JS sessions expose `proposeLayoutUpgrade` for the shared layout raise.
+Once the raise is final, `addNamespaces` declares application namespaces and seals their first epoch keys.
+A member granted write access can pass a `DomainCommand` containing the app's kind and a string
+`payload.id` to `performLive`. It returns a write receipt naming the signed operation. `livePaths`
+lists admitted heads in a readable namespace. `liveValue` reads one of those paths or a retained
+operation path, returning the core's JSON outcome with the operation kind, version and payload.
+The same operations are available directly on the native and web account engines through
+`begin_live_write`, `finish_live_write`, `live_heads` and `live_value_json`. For slot derivation,
+authority and historical interpretation, see [layout 3](../spec/colophon-layout-3.md).
 
 The exchange: `exchange_next` returns an `ExchangeStep`: `Request` (with `request: HttpRequest`: ticket, home,
 method, url, headers, body), `NeedCall` (with `need: CallNeed`: ticket, home, audience, purpose, method, url,

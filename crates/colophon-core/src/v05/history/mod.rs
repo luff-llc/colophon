@@ -149,8 +149,8 @@ pub struct Persisted {
 /// head high-water marks and the fork a `resolve` names; 6 (E12) holds in the state's `points`
 /// every key a transition or vault rotation added, which a format-5 state lacks; 7 (the freeze
 /// package) holds the state's `layout` and the seq at which the reader is stopped (§1 "A stop").
-/// A checkpoint of another format is refused, and the caller rebuilds it from its retained objects.
-const CHECKPOINT_VERSION: u32 = 7;
+/// Format 8 carries the target of each activation and the entry at which layout 3 became final.
+const CHECKPOINT_VERSION: u32 = 8;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
@@ -267,7 +267,7 @@ impl Persisted {
         work::verification();
         let (verdict, resumed) = match resume_unchanged(objects, previous, now_ms) {
             Some(v) => (v, true),
-            None => replay_resumed(objects, previous, now_ms),
+            None => replay_resumed(objects, previous, now_ms, crate::v05::MODULAR_LAYOUT),
         };
         let high_water = previous
             .high_water
@@ -361,6 +361,36 @@ impl Persisted {
     pub fn from_bytes(bytes: &[u8]) -> crate::v05::Result<Self> {
         let cp: Checkpoint =
             serde_json::from_slice(bytes).map_err(|e| crate::v05::malformed(e.to_string()))?;
+        if cp.version == 7 {
+            // A 0.5 fold lacks the target of provisional raises and could have stopped on
+            // layout 3. Replay its retained objects before deciding whether its stop still holds.
+            check_head_marks(&cp.head_marks)?;
+            let old_floor = cp.stop_floor.or_else(|| cp.stopped.map(|seq| (seq, None)));
+            let previous = Self {
+                high_water: cp.high_water,
+                head_marks: cp.head_marks,
+                succession_verified: cp.succession_verified,
+                ..Self::default()
+            };
+            let mut rebuilt = Self::checkpoint(&cp.objects, &previous, cp.now_ms);
+            if let Some((seq, layout)) = old_floor {
+                let old_activation = cp.state.as_ref().and_then(|state| {
+                    state.activations().iter().find(|a| a.seq == seq && a.final_)
+                });
+                let replay = rebuilt.checkpoint.as_ref().and_then(|c| c.state.as_ref());
+                let supported = layout.is_none_or(|l| l == crate::v05::MODULAR_LAYOUT)
+                    && old_activation.zip(replay).is_some_and(|(old, state)| {
+                        state.activations().iter().any(|a| {
+                            a.digest == old.digest && a.final_
+                                && a.layout == Some(crate::v05::MODULAR_LAYOUT)
+                        })
+                    });
+                if !supported {
+                    rebuilt = rebuilt.with_stop_floor(seq, layout);
+                }
+            }
+            return Ok(rebuilt);
+        }
         crate::v05::require(
             cp.version == CHECKPOINT_VERSION,
             "unknown checkpoint version",
@@ -494,7 +524,7 @@ pub struct Verdict {
     pub held_until: Option<i64>,
     /// `Some(seq)` when the reader is **stopped** for the account (§1 "A stop"): its verdict on
     /// the authority entry at `seq` is `newerFormat` (its verified history ends before it), or the
-    /// activation at `seq` raised the layout above 2 and is final on the verified branch (the
+    /// activation at `seq` raised the layout beyond this reader and is final on the verified branch (the
     /// branch runs through the entry that made it final; nothing after is applied). A raise that
     /// is still provisional stops nothing. A stopped reader trusts nothing new: every call it
     /// verifies is `unavailable`
@@ -579,14 +609,26 @@ pub fn verify_history(objects: &Objects, persisted: &Persisted, now_ms: i64) -> 
     if let Some(verdict) = resume_unchanged(objects, persisted, now_ms) {
         return verdict;
     }
-    replay_resumed(objects, persisted, now_ms).0
+    replay_resumed(objects, persisted, now_ms, crate::v05::MODULAR_LAYOUT).0
+}
+
+/// Cold replay with the original 0.5 reader's layout ceiling for its frozen conformance
+/// vectors. A device checkpoint is always restored by the installed reader.
+#[doc(hidden)]
+pub fn verify_history_05(
+    objects: &Objects,
+    high_water: Option<(u64, String)>,
+    now_ms: i64,
+) -> Verdict {
+    let persisted = Persisted { high_water, ..Default::default() };
+    replay_resumed(objects, &persisted, now_ms, state::LAYOUT_5).0
 }
 
 /// [`verify_history`] without its shortcut for an unchanged checkpoint
 /// ([`resumes_unchanged`]), for tests that compare the two. Never needed otherwise.
 #[doc(hidden)]
 pub fn verify_history_in_full(objects: &Objects, persisted: &Persisted, now_ms: i64) -> Verdict {
-    replay_resumed(objects, persisted, now_ms).0
+    replay_resumed(objects, persisted, now_ms, crate::v05::MODULAR_LAYOUT).0
 }
 
 /// Whether [`verify_history`] answers from the checkpoint alone, for tests. Never needed
@@ -669,7 +711,7 @@ fn finish_verdict(verdict: &mut Verdict, st: Option<State>, persisted: &Persiste
         verdict.stop = Some(Stop::Failed {
             seq: r,
             failure: Failure::NewerFormat(format!(
-                "the account raised its layout above 2 at seq {r}, and that is final"
+                "the account finalized an unsupported layout raise at seq {r}"
             )),
         });
     }
@@ -679,7 +721,12 @@ fn finish_verdict(verdict: &mut Verdict, st: Option<State>, persisted: &Persiste
 
 /// The verifier: every held object parsed and the history folded, resuming from the checkpoint
 /// where that is safe. Also says whether it resumed the checkpoint's state.
-fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Verdict, bool) {
+fn replay_resumed(
+    objects: &Objects,
+    persisted: &Persisted,
+    now_ms: i64,
+    reader_layout: u64,
+) -> (Verdict, bool) {
     let incoming = objects;
     let all_objects = merged_objects(objects, persisted);
     let objects = &all_objects;
@@ -774,8 +821,10 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
     let prepared = crate::v05::signature::PreparedKeys::default();
     if let Some(s) = &mut st {
         s.prepared = prepared.clone();
+        s.reader_layout = reader_layout;
     }
     let folder = Folder {
+        reader_layout,
         prepared,
         by_seq: &by_seq,
         parse_failures: &parse_failures,
@@ -809,6 +858,7 @@ fn stopped_at(stop: &Option<Stop>) -> Option<u64> {
 
 /// What a fold over the held entries needs: the candidates by seq, the held objects and the clock.
 struct Folder<'a> {
+    reader_layout: u64,
     prepared: crate::v05::signature::PreparedKeys,
     by_seq: &'a BTreeMap<u64, Vec<Result<Entry, Failure>>>,
     parse_failures: &'a BTreeMap<u64, (String, Failure)>,
@@ -865,7 +915,7 @@ impl Folder<'_> {
                 let mut first_result: Option<(&Entry, state::Outcome)> = None;
                 for e in group {
                     let r = match &st {
-                        None => state::genesis(e, now_ms, self.predecessor, &self.prepared),
+                        None => state::genesis(e, now_ms, self.predecessor, &self.prepared, self.reader_layout),
                         Some(s) => state::apply(
                             s,
                             e,
@@ -1071,22 +1121,18 @@ mod tests {
     }
     const NOW: i64 = 1_795_132_800_000; // 2026-11-20T00:00:00Z
 
-    /// §1 "A stop": a `newerFormat` authority entry stops the reader at its seq, and the
-    /// checkpoint carries it across a save and a load.
     #[test]
-    fn a_newer_format_entry_stops_the_reader_and_the_checkpoint_keeps_it() {
-        let objects = vector("f3-layout-3");
-        let v = verify_history(&objects, &Persisted::default(), NOW);
-        assert_eq!(v.code(), "newerFormat");
-        assert_eq!(v.stopped, Some(2));
-        assert!(v.is_stopped());
-        let cp = Persisted::checkpoint(&objects, &Persisted::default(), NOW);
-        assert_eq!(cp.stopped(), Some(2));
-        let back = Persisted::from_bytes(&cp.to_bytes().unwrap()).unwrap();
-        assert_eq!(back.stopped(), Some(2));
-        // Resuming from the checkpoint stops again at the same entry.
-        let again = verify_history(&Objects::default(), &back, NOW);
-        assert_eq!(again.stopped, Some(2));
+    fn final_layout_three_applies_at_its_finality_entry_and_survives_reopen() {
+        for (name, first) in [("f3-layout-3", 2), ("f3-raise-final", 4)] {
+            let objects = case(name);
+            let cp = Persisted::checkpoint(&objects, &Persisted::default(), NOW);
+            let reopened = Persisted::from_bytes(&cp.to_bytes().unwrap()).unwrap();
+            let verdict = verify_history(&Objects::default(), &reopened, NOW);
+            assert_eq!(verdict.code(), "ok", "{name}");
+            let state = verdict.state.unwrap();
+            assert!(!state.modular_at(first - 1), "{name}");
+            assert!(state.modular_at(first), "{name}");
+        }
     }
 
     /// Other failures do not stop the reader: `malformed` and `badSignature` are not a stop.

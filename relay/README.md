@@ -781,14 +781,14 @@ behave as before.
 
 ## A stopped home
 
-An account that finalizes a raise above layout 2 stops a 0.5 home. An authenticated
+An account that finalizes a raise above layout 3 stops this home. A 0.5 home stops above layout 2. An authenticated
 authority entry at N+1 on the home's head whose verifier verdict is `newerFormat` also
 stops it: the entry passes the header, signature and control-rule checks before its
 unknown content is judged. The home answers 422 `{"result":"newerFormat"}`, stores none
 of that entry, and durably saves the stop before answering. Its verified history ends at N.
 Both causes use the same stopped behavior. The home keeps its stored data.
 Public history and the base endpoint remain readable. The base answer lists
-the supported layouts in `"layouts":[2]`. Head reads return
+the supported layouts in `"layouts":[2,3]`. Head reads return
 503 with `Retry-After`; requests needing a call return 503 `{"result":"unavailable"}`,
 even without a call. New authority and other pending objects return 422 `newerFormat`.
 The home can still receipt timely vetoes and removal-only transitions anchored at or

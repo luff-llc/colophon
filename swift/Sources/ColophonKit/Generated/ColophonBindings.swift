@@ -1385,6 +1385,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func access(namespace: String) throws  -> AccountDenial?
     
     /**
+     * The effective layout at the verified head, including final raises.
+     */
+    func accountLayout() throws  -> UInt64
+    
+    /**
      * Move the clock forward.
      */
     func advance(nowMs: Int64) throws  -> Changes
@@ -1404,6 +1409,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * transition under `rule` for `control`/`recover`. No entropy.
      */
     func beginAddController(controller: ControllerSpec, mode: AddMode, signers: [String], rule: RuleKind, entropy: Data) throws  -> AccountAction
+    
+    /**
+     * Declare application namespaces and seal their first epoch keys. 32 fresh bytes.
+     */
+    func beginAddNamespaces(namespaces: [String], signers: [String], entropy: Data) throws  -> AccountAction
     
     /**
      * A self-slot (§8.4). 32 bytes of entropy.
@@ -1460,7 +1470,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginKeyring(addControllers: [ControllerSpec], addSlotsJson: [String], policyJson: String, signers: [String], entropy: Data) throws  -> AccountAction
     
     /**
-     * Prepare a live write (a passive position sample). 32 fresh bytes.
+     * Prepare a layout raise using each current home's GET-base response, keyed by member ID.
+     */
+    func beginLayoutUpgrade(changeJson: String, advertisementsJson: String, signers: [String], rule: RuleKind, entropy: Data) throws  -> AccountAction
+    
+    /**
+     * Prepare a durable replaceable record under the account's current layout. 32 fresh bytes.
      */
     func beginLiveWrite(namespace: String, kind: String, payloadJson: String, entropy: Data) throws  -> AccountLiveWrite
     
@@ -1578,6 +1593,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func controllers() throws  -> [Controller]
     
     /**
+     * All application namespaces declared in current authority.
+     */
+    func declaredNamespaces() throws  -> [String]
+    
+    /**
      * Answer the request with `ticket`. Everything the home sent is verified before anything
      * changes; the report holds what to store, what changed and the faults of the home.
      */
@@ -1688,6 +1708,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * The live heads the verifier accepted.
      */
     func liveHeads() throws  -> [LiveHead]
+    
+    /**
+     * The authenticated plaintext at a current slot or retained live operation path (JSON outcome).
+     */
+    func liveValueJson(namespace: String, path: String) throws  -> String
     
     /**
      * The verdict on each held live candidate.
@@ -2125,6 +2150,18 @@ open func access(namespace: String)throws  -> AccountDenial?  {
 }
     
     /**
+     * The effective layout at the verified head, including final raises.
+     */
+open func accountLayout()throws  -> UInt64  {
+    return try  FfiConverterUInt64.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_account_layout(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Move the clock forward.
      */
 open func advance(nowMs: Int64)throws  -> Changes  {
@@ -2176,6 +2213,21 @@ open func beginAddController(controller: ControllerSpec, mode: AddMode, signers:
         FfiConverterTypeAddMode_lower(mode),
         FfiConverterSequenceString.lower(signers),
         FfiConverterTypeRuleKind_lower(rule),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Declare application namespaces and seal their first epoch keys. 32 fresh bytes.
+     */
+open func beginAddNamespaces(namespaces: [String], signers: [String], entropy: Data)throws  -> AccountAction  {
+    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_add_namespaces(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(namespaces),
+        FfiConverterSequenceString.lower(signers),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
 })
@@ -2332,7 +2384,24 @@ open func beginKeyring(addControllers: [ControllerSpec], addSlotsJson: [String],
 }
     
     /**
-     * Prepare a live write (a passive position sample). 32 fresh bytes.
+     * Prepare a layout raise using each current home's GET-base response, keyed by member ID.
+     */
+open func beginLayoutUpgrade(changeJson: String, advertisementsJson: String, signers: [String], rule: RuleKind, entropy: Data)throws  -> AccountAction  {
+    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_layout_upgrade(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(changeJson),
+        FfiConverterString.lower(advertisementsJson),
+        FfiConverterSequenceString.lower(signers),
+        FfiConverterTypeRuleKind_lower(rule),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Prepare a durable replaceable record under the account's current layout. 32 fresh bytes.
      */
 open func beginLiveWrite(namespace: String, kind: String, payloadJson: String, entropy: Data)throws  -> AccountLiveWrite  {
     return try  FfiConverterTypeAccountLiveWrite_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -2675,6 +2744,18 @@ open func controllers()throws  -> [Controller]  {
 }
     
     /**
+     * All application namespaces declared in current authority.
+     */
+open func declaredNamespaces()throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_declared_namespaces(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Answer the request with `ticket`. Everything the home sent is verified before anything
      * changes; the report holds what to store, what changed and the faults of the home.
      */
@@ -2950,6 +3031,20 @@ open func liveHeads()throws  -> [LiveHead]  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_live_heads(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The authenticated plaintext at a current slot or retained live operation path (JSON outcome).
+     */
+open func liveValueJson(namespace: String, path: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_live_value_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(path),uniffiCallStatus
     )
 })
 }
@@ -22469,6 +22564,7 @@ public enum ActionKind: Equatable, Hashable {
     case `import`
     case link
     case call
+    case addNamespaces
 
 
 
@@ -22533,6 +22629,8 @@ public struct FfiConverterTypeActionKind: FfiConverterRustBuffer {
         case 21: return .link
         
         case 22: return .call
+        
+        case 23: return .addNamespaces
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -22628,6 +22726,10 @@ public struct FfiConverterTypeActionKind: FfiConverterRustBuffer {
         
         case .call:
             writeInt(&buf, Int32(22))
+        
+        
+        case .addNamespaces:
+            writeInt(&buf, Int32(23))
         
         }
     }
@@ -32357,6 +32459,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_access() != 48280) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_account_layout() != 21881) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_advance() != 25292) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -32367,6 +32472,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_add_controller() != 49895) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces() != 20968) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_add_slot() != 16458) {
@@ -32396,7 +32504,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() != 44477) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write() != 36796) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_layout_upgrade() != 33776) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write() != 14867) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_propose() != 18993) {
@@ -32462,6 +32573,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_controllers() != 46747) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_declared_namespaces() != 42027) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer() != 46719) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -32523,6 +32637,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_live_heads() != 7503) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_live_value_json() != 6622) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_live_verdicts() != 34126) {

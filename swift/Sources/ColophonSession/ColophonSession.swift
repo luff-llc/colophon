@@ -181,10 +181,17 @@ import Observation
     /// note written years ago) keeps each item's original date, which rows such as a note's `created` show.
     /// Order stays logical; only that date changes. A claimed date later than now is `SessionError.invalidCommand`.
     @discardableResult public func perform(_ command: DomainCommand, observed: ObservedRevision, claimed: Date? = nil) async throws -> WriteReceipt {
+        try await write(command, observed: observed, claimed: claimed, replaceable: false)
+    }
+    /// Replace the member's durable slot for this payload ID. The receipt names the signed operation.
+    @discardableResult public func performLive(_ command: DomainCommand, observed: ObservedRevision) async throws -> WriteReceipt {
+        try await write(command, observed: observed, claimed: nil, replaceable: true)
+    }
+    private func write(_ command: DomainCommand, observed: ObservedRevision, claimed: Date?, replaceable: Bool) async throws -> WriteReceipt {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
         do {
-            let (receipt, snapshot) = try await worker.write(command, observed: observed.revision, claimed: claimed)
+            let (receipt, snapshot) = try await worker.write(command, observed: observed.revision, claimed: claimed, replaceable: replaceable)
             guard observed.context == context else { throw SessionError.destinationChanged }
             apply(snapshot)
             if homesConfigured { requestSync() }
@@ -367,6 +374,15 @@ import Observation
     public func scanRequest(_ data: Data) async throws -> ScannedRequest {
         await restore(); return try await worker.scanRequest(data)
     }
+    /// Declare application namespaces and seal their first epoch keys with the owner's controllers.
+    public func addNamespaces(_ namespaces: [String]) async throws {
+        await restore()
+        let lease = context
+        do {
+            let snapshot = try await worker.addNamespaces(namespaces)
+            if lease == context { apply(snapshot); if homesConfigured { requestSync() } }
+        } catch { if lease == context { handleCommandError(error) }; throw error }
+    }
     public func revoke(memberID: String) async throws {
         await restore()
         let lease = context
@@ -394,12 +410,23 @@ import Observation
 
     /// Reads a bounded core query. Results are fenced against namespace and identity changes.
     public func query(namespace: String, name: String, arguments: Data) async throws -> Data {
+        try await readNamespace(namespace) { try await worker.query(namespace: namespace, name: name, arguments: arguments) }
+    }
+    /// Paths of the admitted durable heads in this namespace, one per member and slot.
+    public func livePaths(namespace: String) async throws -> [String] {
+        try await readNamespace(namespace) { try await worker.livePaths(namespace: namespace) }
+    }
+    /// The core's JSON outcome for a current slot or a retained operation, including its version, kind and payload.
+    public func liveValue(namespace: String, path: String) async throws -> Data {
+        try await readNamespace(namespace) { try await worker.liveValue(namespace: namespace, path: path) }
+    }
+    private func readNamespace<T: Sendable>(_ namespace: String, read: @MainActor () async throws -> T) async throws -> T {
         await restore()
         guard hasUsableContent else { throw SessionError.notReady }
         let lease = context
         let observed = namespaceRevisions[namespace, default: 0]
         do {
-            let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
+            let bytes = try await read()
             guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
             return bytes
         } catch {
@@ -519,6 +546,10 @@ import Observation
         do { let (d, snapshot) = try await worker.submitTransition(changeJSON); digest = d; apply(snapshot) } catch { handleCommandError(error); throw error }
         await submitUntilReceipted(digest, kind: .transition)
         return digest
+    }
+    /// Propose layout 3 after checking every current home's advertisement.
+    @discardableResult public func proposeLayoutUpgrade() async throws -> String {
+        try await proposeTransition(#"{"layout":3}"#)
     }
     /// Signs a dead transition this device signed again (§17.5 quorum rule) and submits the new one.
     @discardableResult public func resign(_ transition: String) async throws -> String {

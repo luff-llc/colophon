@@ -681,7 +681,7 @@ fn public_history_requires_a_batch_call_and_a_stopped_home_refuses_it() {
     let allowed = call(batch_request(&home, NOW, &body, signed(NOW)));
     assert_eq!(allowed["allowed"], true, "{allowed}");
 
-    let raise = transition(&f, json!({"layout": 3}), &f.k, NOW);
+    let raise = transition(&f, json!({"layout": 4}), &f.k, NOW);
     let response = home.pending(&[value(&raise)], NOW);
     let receipts = home.sign_receipts(&response, NOW);
     assert_eq!(receipts.len(), 1, "{response}");
@@ -1035,7 +1035,7 @@ fn a_stopped_home_refuses_every_record_check_as_before() {
     let entries: Vec<_> = entries_json(&f).into_iter().map(|(_, entry)| entry).collect();
     assert_eq!(home.authority(1, &entries, T0)["outcome"], "ok");
     assert!(home.head(NOW).is_some());
-    let raise = transition(&f, json!({"layout": 3}), &f.k, NOW);
+    let raise = transition(&f, json!({"layout": 4}), &f.k, NOW);
     let response = home.pending(&[value(&raise)], NOW);
     let receipts = home.sign_receipts(&response, NOW);
     let mut objects = f.account.objects().clone();

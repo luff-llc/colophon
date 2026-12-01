@@ -19,13 +19,10 @@ const hex = async (bytes: Uint8Array): Promise<string> =>
 const refusalBody = (result: string): Uint8Array => utf8(JSON.stringify({ result, detail: 'SECRET-BODY-BYTES' }));
 
 /**
- * **Test-only, below the 0.5 builders**: a transition raising the account's layout to `layout` (spec §20 "The upgrade
- * door"), signed by the owner controller and written to the device's store. 0.5's write side deliberately builds no
- * `layout` component, so this helper writes the canonical body itself (every value is plain ASCII, keys in order): the
- * account, the anchor (the verified head), the owner as `by` and only signer, the change, the clock. The session's own
- * refresh then records the `activate` (`record_due`), final at once in an account with no home: the device is stopped.
+ * Sign a future layout transition with the owner controller and add it to the device's store.
+ * With no home, the session records its activation and the unsupported raise is final immediately.
  */
-export async function raiseLayout(device: Device, layout = 3, nowMs = Date.now()): Promise<void> {
+export async function raiseLayout(device: Device, layout = 4, nowMs = Date.now()): Promise<void> {
   const account = device.session.state.libraryId!;
   const last = device.medium.listing().map(e => e.path).filter(p => p.startsWith('authority/')).sort().at(-1)!;
   const envelope = JSON.parse(new TextDecoder().decode(device.medium.read(last))) as { body: string };
@@ -57,7 +54,7 @@ describe('a stopped account', () => {
 
     await raiseLayout(device);
     await device.session.flushExternalChanges();
-    expect(device.session.phase).toEqual({ kind: 'stopped', seq: head + 1, layout: 3 });
+    expect(device.session.phase).toEqual({ kind: 'stopped', seq: head + 1, layout: 4 });
     expect(device.session.lastError).toBeUndefined();
     // Reads go on, as of the stop.
     expect(device.session.hasUsableContent).toBe(true);
@@ -82,7 +79,7 @@ describe('a stopped account', () => {
     const again = await make();
     await again.session.restore();
     again.session.stopSync();
-    expect(again.session.phase).toEqual({ kind: 'stopped', seq: head + 1, layout: 3 });
+    expect(again.session.phase).toEqual({ kind: 'stopped', seq: head + 1, layout: 4 });
     expect(await admitted(again.session)).toBe(1);
     await again.session.leave();
     expect(again.session.phase.kind).toBe('noLibrary');
@@ -140,7 +137,7 @@ describe('a stopped account', () => {
   test('a raise that is not yet recorded stops nothing', async () => {
     const device = await Device.make();
     await device.session.create();
-    await raiseLayout(device, 3, Date.now() + 3_600_000);
+    await raiseLayout(device, 4, Date.now() + 3_600_000);
     await device.session.flushExternalChanges();
     expect(device.session.phase.kind).not.toBe('stopped');
     device.close();

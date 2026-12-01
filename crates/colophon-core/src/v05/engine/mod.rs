@@ -404,8 +404,6 @@ pub struct Engine<S: RecordSource> {
     failure: Option<Failure>,
     verify_cursor: usize,
     pub(crate) exchange: exchange::State,
-    /// Live heads the next immutable write retains (0.3 §5.1), found by `begin_write`.
-    retain: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
 }
 
 impl<S: RecordSource> std::fmt::Debug for Engine<S> {
@@ -517,7 +515,14 @@ impl<S: RecordSource> Engine<S> {
                 .map(|i| (i.path.as_str(), &i.version))
                 .collect();
             let mut folds = Vec::new();
-            if let Some(sv) = saved {
+            // A different branch can declare the same namespace and epoch with another key.
+            // Reuse its plaintext only if the head saved with the checkpoint survives.
+            let saved_head_survives = b.head.0
+                .checked_sub(1)
+                .and_then(|i| usize::try_from(i).ok())
+                .and_then(|i| account.branch_digests().get(i))
+                == Some(&b.head.1);
+            if let Some(sv) = saved.filter(|_| saved_head_survives) {
                 for (ns, bytes) in &sv.parts {
                     let mut ps = scope.clone();
                     ps.push(format!("ns:{ns}"));
@@ -582,7 +587,6 @@ impl<S: RecordSource> Engine<S> {
             failure: None,
             verify_cursor: 0,
             exchange: exchange::State::default(),
-            retain: std::sync::Mutex::new(Vec::new()),
         };
         let verified = e.account.head().0;
         e.exchange.import(saved_exchange, verified);
@@ -1289,31 +1293,28 @@ impl<S: RecordSource> Engine<S> {
         if let Some(d) = self.partial_budget_denial() {
             return Ok(Err(d));
         }
-        // An immutable action on an episode that has a live head retains the exact signed head
+        // An immutable action on an entity that has a live head retains the exact signed head
         // under `ops/` before it relies on it (0.3 §5.1; also the 1,024-bound anchor).
         let retain = self.heads_to_retain(namespace, &payload)?;
-        let r = self
+        let mut r = self
             .account
             .begin_write_claimed(namespace, kind, payload, level, claimed_ms, seed)?;
-        if r.is_ok() {
-            *self
-                .retain
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = retain;
+        if let Ok(action) = &mut r {
+            action.retained = retain;
         }
         Ok(r)
     }
 
-    /// The live heads of the target episode that are not retained yet: `(ops path, exact bytes)`,
+    /// The live heads of the target entity that are not retained yet: `(ops path, exact bytes)`,
     /// each fetched from the store and matched to the verified bytes first.
     fn heads_to_retain(&self, namespace: &str, payload: &Value) -> Result<Vec<(String, Vec<u8>)>> {
-        let Some(id) = payload.get("id").and_then(Value::as_str) else {
-            return Ok(Vec::new());
-        };
-        if namespace != "listening.podcasts" {
+        let auth = self.account.record_authority();
+        if !auth.state().modular_at(auth.authority_seq()) && namespace != "listening.podcasts" {
             return Ok(Vec::new());
         }
-        let slot = crate::protocol::live_slot_name(id);
+        let Some(slot) = crate::protocol::entity_slot(payload) else {
+            return Ok(Vec::new());
+        };
         let mut out = Vec::new();
         for h in self.account.live_heads() {
             if h.namespace != namespace || h.slot != slot {
@@ -1342,16 +1343,11 @@ impl<S: RecordSource> Engine<S> {
     /// with their paths for the host to store.
     pub fn finish_write(
         &mut self,
-        action: crate::v05::account::PendingAction,
+        mut action: crate::v05::account::PendingAction,
         signatures: Vec<SignatureResult>,
     ) -> Result<Written> {
         self.check_ready()?;
-        let retained = std::mem::take(
-            &mut *self
-                .retain
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let retained = std::mem::take(&mut action.retained);
         let f = self.account.finish(action, signatures)?;
         let mut retained_stores: Vec<(String, Vec<u8>)> = Vec::new();
         if !retained.is_empty() {
@@ -1702,10 +1698,6 @@ impl<S: RecordSource> Engine<S> {
         let c = self.account.forget_keys()?;
         self.options.wipe_key();
         self.locked = true;
-        self.retain
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
         self.refresh_stats();
         Ok(c)
     }

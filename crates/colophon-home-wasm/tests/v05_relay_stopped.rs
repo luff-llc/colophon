@@ -114,7 +114,7 @@ fn post_object(relay: &Relay, object: &[u8]) -> (u16, Value) {
     relay.post("/pending", &json!({"objects":[value(object)]}))
 }
 fn stop(w: &World, target: Option<&[u8]>) -> (Vec<u8>, Vec<u8>, u64) {
-    let raise = transition(&w.f, json!({"layout":3}), &w.f.k, NOW);
+    let raise = transition(&w.f, json!({"layout":4}), &w.f.k, NOW);
     let (s, r) = post_object(&w.relay, &raise);
     assert_eq!(s, 200, "{r}");
     assert_eq!(r["receipts"].as_array().unwrap().len(), 1);
@@ -331,17 +331,17 @@ fn bad_signature_and_sequence_gap_unknown_entries_stop_nothing() {
 }
 
 #[test]
-fn normal_and_stopped_base_advertise_layout_2() {
+fn normal_and_stopped_base_advertise_supported_layouts() {
     let Some(w) = world("h4-base-layouts", "public") else {
         return;
     };
     let (status, base) = json_get(&w.relay, "");
     assert_eq!(status, 200);
-    assert_eq!(base["layouts"], json!([2]));
+    assert_eq!(base["layouts"], json!([2, 3]));
     stop(&w, None);
     let (status, base) = json_get(&w.relay, "");
     assert_eq!(status, 200);
-    assert_eq!(base["layouts"], json!([2]));
+    assert_eq!(base["layouts"], json!([2, 3]));
 }
 
 // Snapshot every byte, including the log and tmp files Slot.open would otherwise repair.
@@ -704,7 +704,7 @@ fn a_home_witnesses_a_provisional_raise_and_records_the_vetoed_that_displaces_it
         &[(BASE_B, CLOSED_PORT)],
     );
     first_upload(&relay, &f, NOW);
-    let raise = transition(&f, json!({"layout":3}), &f.k, NOW);
+    let raise = transition(&f, json!({"layout":4}), &f.k, NOW);
     let (s, r) = post_object(&relay, &raise);
     assert_eq!(s, 200, "{r}");
     let mut objects = f.account.objects().clone();
@@ -765,7 +765,7 @@ fn existing_forwarding_sends_stopped_homes_new_removals_vetoes_and_receipts() {
         &[(BASE_B, CLOSED_PORT)],
     );
     first_upload(&a, &f, NOW);
-    let raise = transition(&f, json!({"layout":3}), &f.k, NOW);
+    let raise = transition(&f, json!({"layout":4}), &f.k, NOW);
     let (s, r) = post_object(&a, &raise);
     assert_eq!(s, 200, "{r}");
     let mut objects = f.account.objects().clone();

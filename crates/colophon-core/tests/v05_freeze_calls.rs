@@ -1,13 +1,21 @@
 //! Freeze package, stream W2-C: a stopped reader verifies and builds no call (§1 "A stop",
 //! §12.3 step 4, §13.6; `docs/design-freeze-package.md` §S, finding 4).
 //!
-//! The account is the generator's `calls/s-stopped-reader-call`: seq 4 activates a layout raise
-//! (the upgrade door, `newerFormat` to a 0.5 reader), seq 5 makes it final, seq 6 revokes the
+//! The generator's `calls/s-stopped-reader-call` account is signed again with layout 4.
+//! Seq 4 activates the unsupported layout, seq 5 makes it final, seq 6 revokes the
 //! member, and the home's fresh head is at seq 3 (N−1). Before the stop rule, every call below
 //! was `ok`: the reader accepted the revoked member under the fresh head at N−1. A raise that is
 //! only provisional, or vetoed, does not stop the reader (`s-provisional-raise-call`,
 //! `s-vetoed-raise-call`). The tests read only the stop flag, never the layout itself.
 #![allow(clippy::unwrap_used)]
+#[macro_use]
+#[allow(dead_code)]
+#[path = "v5_candidate/kit.rs"]
+mod kit;
+#[allow(dead_code)]
+#[path = "v5_candidate/cases_freeze_calls.rs"]
+mod cases_freeze_calls;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use colophon_core::v05::{
     calls::{
@@ -83,7 +91,12 @@ fn load(name: &str) -> Case {
         .collect();
     entries.sort();
     let objects = Objects {
-        entries: entries.iter().map(|p| fs::read(p).unwrap()).collect(),
+        entries: if name == "s-stopped-reader-call" {
+            static HISTORY: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
+            HISTORY.get_or_init(|| cases_freeze_calls::stopped_history(4)).clone()
+        } else {
+            entries.iter().map(|p| fs::read(p).unwrap()).collect()
+        },
         heads: vec![fs::read(dir.join("objects/head.json")).unwrap()],
         ..Default::default()
     };

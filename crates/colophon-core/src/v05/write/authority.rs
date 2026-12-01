@@ -40,6 +40,8 @@ enum Plan {
     },
     Transition {
         body: Vec<u8>,
+        /// Homes whose advertisements were checked before proposing this layout raise.
+        ready_homes: Option<BTreeSet<String>>,
     },
     Veto {
         body: Vec<u8>,
@@ -63,6 +65,23 @@ impl PendingBatch {
     /// The signing work, read-only.
     pub fn steps(&self) -> &[SigningStep] {
         &self.steps
+    }
+    pub(crate) fn check_current_layout_homes(&self, state: &State) -> Result<()> {
+        if let Plan::Transition {
+            ready_homes: Some(ready),
+            ..
+        } = &self.plan
+        {
+            for home in state.current_homes() {
+                let id = home.request.member_id();
+                if !ready.contains(&id) {
+                    return Err(unavailable(format!(
+                        "home {id} joined since the layout readiness check"
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
     /// Assemble the envelopes from `signatures` (one per step, in order), verify the result
     /// under §8 with `verify_history`, and return the records. Nothing is returned unless the
@@ -111,7 +130,7 @@ impl PendingBatch {
                     ..Records::default()
                 })
             }
-            Plan::Transition { body } => {
+            Plan::Transition { body, .. } => {
                 let env = envelope(body, primary.as_ref(), &cosigs, &adds, &[])?;
                 require(
                     env.len() <= bounds::TRANSITION_ENVELOPE,
@@ -332,6 +351,9 @@ fn immediate_rule(
                     .ok_or_else(unmet)
             }
         }
+        Kind::AddNamespaces { .. } => control_rule(k, signers, k.threshold)
+            .then_some(AuthorityRule::Control)
+            .ok_or_else(unmet),
         Kind::Keyring { keyring } => {
             let all_control = signers
                 .iter()
@@ -509,7 +531,7 @@ fn possession_controllers(old: &Keyring, new: &Keyring) -> Vec<Controller> {
 }
 
 /// Prepare an immediate or otherwise signed entry: `grant`, `renew`, `revoke`, `endSessions`
-/// (by a controller; for the member's own, [`prepare_end_sessions_by_member`]), `rekey`,
+/// (by a controller; for the member's own, [`prepare_end_sessions_by_member`]), `rekey`, `namespace.add`,
 /// `keyring`, `vault` and `suspend`. `signers[0]` is `by`; the others cosign. The signers must
 /// meet the rule §8.4 gives the kind, or the result is `badSignature` and nothing is prepared.
 pub fn prepare_signed(
@@ -536,6 +558,9 @@ pub fn prepare_signed(
         )?;
     }
     let rule = immediate_rule(&state, &kind, signers, issued_ms)?;
+    if let Kind::AddNamespaces { epochs } = &kind {
+        state.check_namespace_add(epochs.clone())?;
+    }
     let header = next_header(&state, issued_ms, &signers[0])?;
     let body = kind.body(&header)?;
     let path = authority_path(header.seq);
@@ -909,14 +934,33 @@ fn transition_batch(
     state: &State,
     now_ms: i64,
     p: &TransitionParams,
+    advertisements: Option<&Value>,
 ) -> Result<PendingBatch> {
-    // The upgrade door (§20, design §3.5): a `layout` component that does not raise the layout
-    // voids its transition, and one that raises it is a later version's; 0.5 writes neither.
-    if p.change.get("layout").is_some() {
-        return Err(malformed(
-            "a 0.5 writer builds no `layout` component: one that does not raise the layout voids its transition, and 0.5 has no raise to write",
-        ));
-    }
+    let ready_homes = if let Some(layout) = p.change.get("layout") {
+        let target = crate::v05::MODULAR_LAYOUT;
+        require(
+            layout.as_u64() == Some(target) && state.layout < target,
+            "the target must be a supported layout above the current layout",
+        )?;
+        let mut ready = BTreeSet::new();
+        for home in state.current_homes() {
+            let id = home.request.member_id();
+            let advertised = advertisements.and_then(|ads| ads.get(&id));
+            let supported = advertised.is_some_and(|ad| {
+                ad.pointer("/home/member").and_then(Value::as_str) == Some(id.as_str())
+                    && ad.get("layouts")
+                        .and_then(Value::as_array)
+                        .is_some_and(|layouts| layouts.iter().any(|v| v.as_u64() == Some(target)))
+            });
+            if !supported {
+                return Err(unavailable(format!("home {id} has not advertised layout {target}")));
+            }
+            ready.insert(id);
+        }
+        Some(ready)
+    } else {
+        None
+    };
     check_signers_current(state, &p.signers, i64::MAX)?;
     let k = state.keyring();
     let new_threshold = p
@@ -990,7 +1034,7 @@ fn transition_batch(
         steps,
         objects: objects.clone(),
         now_ms,
-        plan: Plan::Transition { body },
+        plan: Plan::Transition { body, ready_homes },
     })
 }
 
@@ -1114,8 +1158,19 @@ pub fn prepare_transition(
     now_ms: i64,
     p: &TransitionParams,
 ) -> Result<PendingBatch> {
+    prepare_transition_with_advertisements(objects, now_ms, p, None)
+}
+
+/// Prepare a layout raise using the host's current GET-base results (§20). These observations
+/// are local readiness checks and never enter the signed transition or a verifier's decision.
+pub(crate) fn prepare_transition_with_advertisements(
+    objects: &Objects,
+    now_ms: i64,
+    p: &TransitionParams,
+    advertisements: Option<&Value>,
+) -> Result<PendingBatch> {
     let state = head_state(objects, now_ms)?;
-    transition_batch(objects, &state, now_ms, p)
+    transition_batch(objects, &state, now_ms, p, advertisements)
 }
 
 /// The `change` of a `resolve` transition (§8.7): `kept` is the entry at the forked seq that
@@ -1187,6 +1242,7 @@ pub fn prepare_resolve(
             rule,
             change: resolve_change(kept.0, &kept.1),
         },
+        None,
     )
 }
 

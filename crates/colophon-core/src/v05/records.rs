@@ -661,7 +661,6 @@ pub struct RecordAuthority {
     authority_seq: u64,
     fork_seq: Option<u64>,
     stop: Option<Stop>,
-    namespaces: Vec<String>,
     introductions: Vec<(u64, String, u64)>,
     sealed: BTreeMap<(String, u64), BTreeMap<String, SealedBox>>,
     revokes: BTreeMap<String, RevokeInfo>,
@@ -688,6 +687,15 @@ impl RecordAuthority {
     /// or an unresolved fork leaves the verified prefix (the fork seq is kept: §11.5 step 4).
     pub fn from_objects(objects: &Objects, now_ms: i64) -> Result<Self> {
         let verdict = verify_history(objects, &Persisted::default(), now_ms);
+        Self::from_checked_history(objects, verdict)
+    }
+    /// Apply the frozen 0.5 reader's rules to a record conformance vector.
+    #[doc(hidden)]
+    pub fn from_objects_05(objects: &Objects, now_ms: i64) -> Result<Self> {
+        let verdict = super::history::verify_history_05(objects, None, now_ms);
+        Self::from_checked_history(objects, verdict)
+    }
+    fn from_checked_history(objects: &Objects, verdict: super::history::Verdict) -> Result<Self> {
         if let Some(Stop::Failed { failure, .. }) = &verdict.stop {
             return Err(failure.clone());
         }
@@ -724,23 +732,34 @@ impl RecordAuthority {
                 }
             }
         }
-        let mut namespaces = Vec::new();
         let mut introductions = Vec::new();
         let mut sealed: BTreeMap<(String, u64), BTreeMap<String, SealedBox>> = BTreeMap::new();
         let mut revokes = BTreeMap::new();
+        let mut declared = BTreeSet::new();
         for (seq, v) in &by_seq {
             if *seq == 1 {
-                namespaces = v
-                    .get("namespaces")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|n| n.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                declared.extend(
+                    v["namespaces"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str),
+                );
             }
-            for (field, introduces) in [("epochs", true), ("shares", false)] {
+            // A layout 2 reader's interpretation of its original epochs stays in force. Once
+            // the layout changes, take only the fields defined for this entry kind.
+            let modular = state.modular_at(seq.saturating_sub(1));
+            let adds_namespaces = modular && v["kind"] == "namespace.add";
+            let fields: &[(&str, bool)] = if modular {
+                match v["kind"].as_str() {
+                    Some("rekey" | "revoke" | "namespace.add") => &[("epochs", true)],
+                    Some("grant" | "renew") => &[("shares", false)],
+                    _ => &[],
+                }
+            } else {
+                &[("epochs", true), ("shares", false)]
+            };
+            for &(field, introduces) in fields {
                 let Some(items) = v.get(field).and_then(Value::as_array) else {
                     continue;
                 };
@@ -751,6 +770,14 @@ impl RecordAuthority {
                     ) else {
                         continue;
                     };
+                    if adds_namespaces {
+                        declared.insert(ns);
+                    }
+                    // An old ignored field, or a premature share in an earlier renewal, cannot
+                    // supply a seal for a namespace only declared later on this branch.
+                    if !declared.contains(ns) {
+                        continue;
+                    }
                     if introduces {
                         introductions.push((*seq, ns.to_string(), epoch));
                     }
@@ -806,7 +833,6 @@ impl RecordAuthority {
             state,
             fork_seq,
             stop: verdict.stop,
-            namespaces,
             introductions,
             sealed,
             revokes,
@@ -842,9 +868,9 @@ impl RecordAuthority {
     pub fn upgrade_seq(&self) -> Option<u64> {
         self.state.upgrade_seq
     }
-    /// Declared namespaces, from the genesis.
+    /// Namespaces declared on the verified branch.
     pub fn namespaces(&self) -> &[String] {
-        &self.namespaces
+        self.state.namespaces()
     }
     /// A member by ID (revoked members included).
     pub fn member(&self, id: &str) -> Option<&MemberRecord> {
@@ -1793,7 +1819,9 @@ fn judge_candidate(
                         None => j.outcome = Outcome::Refused("invalidPayload"),
                         Some(pt)
                             if hd.live.as_ref().is_some_and(|st| {
-                                crate::protocol::live_slot(
+                                super::live::slot_at(
+                                    auth,
+                                    hd.authority,
                                     &hd.namespace,
                                     pt.get("kind").and_then(Value::as_str).unwrap_or_default(),
                                     pt.get("payload").unwrap_or(&Value::Null),

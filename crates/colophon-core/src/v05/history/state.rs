@@ -6,12 +6,13 @@ use crate::v05::descriptor::{Controller, Policy, Role};
 use crate::v05::encoding::{bounds, Obj};
 use crate::v05::ids::{key_id, AccountId};
 use crate::v05::members::{
-    AuthorityHeader, Grant, GrantContext, MemberKind, Renew, Request, Revoke,
+    parse_epochs, AuthorityHeader, EpochSeals, Grant, GrantContext, MemberKind, Renew, Request,
+    Revoke,
 };
 use crate::v05::signature::{
     verify_authority_signature_with, AuthorityRule, Checked, PreparedKeys, RawEnvelope,
 };
-use crate::v05::terms::{Terms, TermsKind};
+use crate::v05::terms::{valid_namespace, Terms, TermsKind};
 use crate::v05::{bad_signature, malformed, Failure, Result};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,6 +92,9 @@ pub struct Activation {
     /// full set: witnessed by homes (§8.6 rule 3, `resolve`).
     #[serde(default)]
     pub witnessed: bool,
+    /// Layout proposed by this activation. It takes effect only when this activation is final.
+    #[serde(default)]
+    pub layout: Option<u64>,
     /// The transition's due time.
     pub due_ms: i64,
     /// Homes it revokes.
@@ -183,17 +187,18 @@ pub struct State {
     /// before a fork can be judged (§8.4 `resolve`).
     #[serde(default)]
     pub(super) rule_at: Vec<(u64, bool)>,
-    /// The account's layout (§8.2 "Layout"): 2 for a `/5` account from genesis and for an
-    /// upgraded account from its `upgrade`. A `layout` component that does not raise it voids
-    /// its transition. One that raises it above 2 is the upgrade door (§20): it changes no rule
-    /// this reader applies, so the value stays 2, and its activation is kept in `raises`.
+    /// Highest supported layout whose activation is final on this branch.
     #[serde(default = "layout_5")]
     pub(crate) layout: u64,
-    /// Seqs of the activations on this branch that raise the layout above 2 (§20). The reader
-    /// is stopped once one of them is final ([`State::stopped_at`]); while provisional, a
-    /// `vetoed` or a resolved fork can still displace it.
+    /// First entry whose verified prefix includes a final modular layout raise.
     #[serde(default)]
-    pub(crate) raises: Vec<u64>,
+    modular_since: Option<u64>,
+    /// First finalized activation outside this reader's capability.
+    #[serde(default)]
+    unsupported_raise: Option<u64>,
+    /// Process-local capability for replay, independent of the account's authorized layout.
+    #[serde(skip, default = "current_reader_layout")]
+    pub(super) reader_layout: u64,
 }
 
 /// The layout a 0.5 reader understands (§8.2, §20).
@@ -201,13 +206,28 @@ pub(crate) const LAYOUT_5: u64 = 2;
 fn layout_5() -> u64 {
     LAYOUT_5
 }
+fn current_reader_layout() -> u64 {
+    crate::v05::MODULAR_LAYOUT
+}
 
 impl State {
     pub(super) fn check_checkpoint_shape(&self) -> Result<()> {
         let len = self.digests.len();
         crate::v05::require(
             len > 0
-                && self.layout == LAYOUT_5
+                && match self.modular_since {
+                    None => self.layout == LAYOUT_5,
+                    Some(seq) => {
+                        self.layout == crate::v05::MODULAR_LAYOUT
+                            && (1..=len as u64).contains(&seq)
+                            && self.activations.iter().any(|a| {
+                                a.final_ && a.seq <= seq && a.layout == Some(self.layout)
+                            })
+                    }
+                }
+                && self.unsupported_raise == self.activations.iter().find_map(|a| {
+                    (a.final_ && a.layout.is_some_and(|l| l > self.reader_layout)).then_some(a.seq)
+                })
                 && self.issued.len() == len
                 && self.keyring_at.len() == len
                 && self.delay_at.len() == len
@@ -271,6 +291,63 @@ impl State {
     /// Held history digests from seq 1.
     pub fn history(&self) -> &[String] {
         &self.digests
+    }
+    /// Namespaces declared on the verified branch, including any inherited from a /4 account.
+    pub(crate) fn namespaces(&self) -> &[String] {
+        &self.namespaces
+    }
+
+    pub(crate) fn check_namespace_add_names<'a>(
+        &self,
+        names: impl ExactSizeIterator<Item = &'a str>,
+    ) -> Result<()> {
+        use crate::v05::require;
+        if !self.modular_at(self.seq()) {
+            return Err(Failure::NewerFormat(
+                "namespace.add requires a final layout 3 raise".into(),
+            ));
+        }
+        require(self.digests.len() >= 2, "namespace.add: starts at seq 3")?;
+        require(
+            self.retiring.is_none(),
+            "namespace.add: the vault is retiring",
+        )?;
+        require(
+            names.len() > 0 && names.len() <= 256usize.saturating_sub(self.namespaces.len()),
+            "namespace.add: add at least one namespace, with at most 256 in the account",
+        )?;
+        let mut previous = None;
+        for name in names {
+            require(valid_namespace(name), "namespace.add: invalid namespace")?;
+            if name.starts_with("colophon.") {
+                return Err(Failure::NewerFormat(format!("reserved namespace {name}")));
+            }
+            require(
+                previous.is_none_or(|p| p < name),
+                "namespace.add: namespaces must be sorted and distinct",
+            )?;
+            require(
+                !self.namespaces.iter().any(|declared| declared == name),
+                "namespace.add: namespace already declared",
+            )?;
+            previous = Some(name);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_namespace_add(&self, items: Vec<Value>) -> Result<Vec<EpochSeals>> {
+        let mut unknown = crate::v05::Unknown::default();
+        let epochs = parse_epochs(items, "namespace.add.epochs", &mut unknown)?;
+        unknown.check()?;
+        self.check_namespace_add_names(epochs.iter().map(|e| e.namespace.as_str()))?;
+        let vault = crate::v05::vault::VaultPublic::from_pair(&self.keyring.vault).id();
+        for epoch in &epochs {
+            crate::v05::require(
+                epoch.epoch == 1 && epoch.recipients.len() == 1 && epoch.recipients.contains(&vault),
+                "namespace.add: epoch 1 must be sealed only to the current vault",
+            )?;
+        }
+        Ok(epochs)
     }
     /// The current keyring.
     pub fn keyring(&self) -> &Keyring {
@@ -380,16 +457,15 @@ impl State {
         seq >= 1 && self.digests.get((seq - 1) as usize).is_some_and(|x| x == d)
     }
 
-    /// The seq of the activation that stopped this reader (§1 "A stop", §20): the first
-    /// activation on this branch that raises the layout above 2 and is final (§8.7 "Final",
-    /// which with no home is at once). A raise that is still provisional stops nothing, so a
-    /// `vetoed` or a resolved fork that displaces it is applied as usual. Once stopped, the
-    /// reader applies no further entry.
+    /// Whether layout 3 was final in the prefix ending at this authority sequence.
+    pub fn modular_at(&self, seq: u64) -> bool {
+        self.modular_since
+            .is_some_and(|first| first <= seq && seq <= self.seq())
+    }
+
+    /// The first final activation of a layout this reader cannot verify (§20).
     pub fn stopped_at(&self) -> Option<u64> {
-        self.raises
-            .iter()
-            .copied()
-            .find(|r| self.activations.iter().any(|a| a.seq == *r && a.final_))
+        self.unsupported_raise
     }
 
     /// The one **current principal** check of §8.5, used wherever a principal's signature is
@@ -629,6 +705,7 @@ pub(crate) fn genesis(
     now_ms: i64,
     predecessor: &[Vec<u8>],
     prepared: &PreparedKeys,
+    reader_layout: u64,
 ) -> Step<State> {
     if e.seq != 1 || e.kind != "genesis" {
         return Err(malformed("seq 1 must be a genesis").into());
@@ -637,7 +714,7 @@ pub(crate) fn genesis(
         return Err(Outcome::Held("issued more than 60 s ahead".into()));
     }
     let v = &e.env.value;
-    let succession = super::succession::prepare(e, predecessor, now_ms)?;
+    let succession = super::succession::prepare(e, predecessor, now_ms, reader_layout)?;
     // Step 1 reads the keyring's controllers to bind the signer.
     let keyring = Keyring::parse(v.get("keyring").cloned().unwrap_or(Value::Null), 1)?;
     let by = keyring
@@ -834,7 +911,9 @@ pub(crate) fn genesis(
         migration: None,
         resolved: Vec::new(),
         layout: LAYOUT_5,
-        raises: Vec::new(),
+        modular_since: None,
+        unsupported_raise: None,
+        reader_layout,
     })
 }
 
@@ -1792,24 +1871,14 @@ pub(super) fn apply_delta(s: &State, t: &TCheck, act_seq: u64) -> Result<State> 
         n.successor_seq = Some(act_seq);
         changed = true;
     }
-    // §8.2 "Layout": a component that does not raise the layout voids the transition; one that
-    // raises it above 2 is the upgrade door: recorded once every other check has passed (at the
-    // end of this function), and a stop once its activation is final.
-    let raises_layout = match t.change.get("layout") {
-        Some(v) => {
-            let to = v
-                .as_u64()
-                .ok_or_else(|| malformed("layout must be an integer"))?;
-            if to <= s.layout {
-                return Err(malformed(
-                    "void: the layout component does not raise the layout",
-                ));
-            }
-            changed = true;
-            Some(to)
+    // A proposed layout must raise the effective layout at activation (§8.2).
+    if let Some(value) = t.change.get("layout") {
+        let to = value.as_u64().ok_or_else(|| malformed("layout must be an integer"))?;
+        if to <= s.layout {
+            return Err(malformed("void: the layout component does not raise the layout"));
         }
-        None => None,
-    };
+        changed = true;
+    }
     if let Some(comp) = t.change.get("resolve") {
         // Valid when the kept entry is on this branch. It discards every other candidate at
         // that seq for a verifier following this branch; with none held it changes nothing but
@@ -1880,11 +1949,6 @@ pub(super) fn apply_delta(s: &State, t: &TCheck, act_seq: u64) -> Result<State> 
     // Unknown content inside the delta is reported only once the delta is otherwise valid, as
     // an immediate entry reports it after its checks (§1, §2.3).
     unknown.check()?;
-    // A raise above 2 changes no rule this reader applies: it is recorded, and the reader stops
-    // once its activation is final ([`State::stopped_at`]).
-    if raises_layout.is_some_and(|to| to > LAYOUT_5) {
-        n.raises.push(act_seq);
-    }
     record_points(&mut n);
     Ok(n)
 }
@@ -2063,6 +2127,18 @@ fn make_final(n: &mut State, seq: u64) {
         return;
     }
     a.final_ = true;
+    if a.layout.is_some_and(|layout| layout > n.reader_layout) {
+        n.unsupported_raise = Some(n.unsupported_raise.map_or(seq, |prior| prior.min(seq)));
+    }
+    if a.layout == Some(crate::v05::MODULAR_LAYOUT)
+        && n.reader_layout >= crate::v05::MODULAR_LAYOUT
+        && n.modular_since.is_none()
+    {
+        // The entry being applied can be a final, a later full set, or a witness excusal.
+        // Its digest is appended after all newly final activations have been settled.
+        n.modular_since = Some(n.digests.len() as u64 + 1);
+        n.layout = crate::v05::MODULAR_LAYOUT;
+    }
     let revokes = a.revokes.clone();
     let removal_only = a.removal_only;
     for m in n.meta.values_mut() {
@@ -2202,7 +2278,7 @@ pub(crate) fn apply(
     // A final layout raise stops the reader: nothing after it is applied (§1 "A stop", §20).
     if let Some(r) = s.stopped_at() {
         return Err(Failure::NewerFormat(format!(
-            "the account raised its layout above {LAYOUT_5} at seq {r}, and that is final"
+            "the account finalized an unsupported layout raise at seq {r}"
         ))
         .into());
     }
@@ -2359,6 +2435,7 @@ fn activate(s: &State, e: &Entry, now_ms: i64) -> Step<State> {
         removal_only: t.removal_only,
         final_: false,
         witnessed: false,
+        layout: t.change.get("layout").and_then(Value::as_u64),
         due_ms: t.due_ms,
         revokes: t
             .change
@@ -3233,6 +3310,17 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
                 m.end_sessions.push(e.seq);
             }
         }
+        "namespace.add" if s.modular_at(s.seq()) => {
+            super::prescan("namespace.add", v).check()?;
+            let (_, mut fields) = AuthorityHeader::split(v.clone())?;
+            let epochs = s.check_namespace_add(fields.array("epochs")?)?;
+            charge_rate(&mut n, e, false)?;
+            for ep in epochs {
+                n.epochs.insert(ep.namespace.clone(), ep.epoch);
+                n.namespaces.push(ep.namespace);
+            }
+            n.namespaces.sort();
+        }
         "rekey" => {
             let epochs = v
                 .get("epochs")
@@ -4105,7 +4193,9 @@ pub(super) fn from_upgrade(
         migration: None,
         resolved: Vec::new(),
         layout: LAYOUT_5,
-        raises: Vec::new(),
+        modular_since: None,
+        unsupported_raise: None,
+        reader_layout: current_reader_layout(),
     })
 }
 

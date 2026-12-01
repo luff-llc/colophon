@@ -93,6 +93,24 @@ pub fn live_path(author: &str, namespace: &str, slot: &str) -> String {
     format!("state/{author}/{namespace}/{slot}.json")
 }
 
+/// Derive the slot using the layout at the authority cited by the signed header.
+/// Both a state candidate and its exact retained copy must bind to the same entity.
+pub(crate) fn slot_at(
+    auth: &super::records::RecordAuthority,
+    authority: u64,
+    namespace: &str,
+    kind: &str,
+    payload: &Value,
+) -> Option<String> {
+    if !auth.state().modular_at(authority) {
+        return crate::protocol::live_slot(namespace, kind, payload);
+    }
+    if kind.starts_with("colophon.") {
+        return None; // Protocol operations cannot be replaced by application state.
+    }
+    crate::protocol::entity_slot(payload)
+}
+
 /// The highest admitted durable clock in a namespace before a fold position.
 type Earlier<'a> = &'a dyn Fn(&str, (u64, &str, &str)) -> u64;
 
@@ -193,9 +211,9 @@ fn judge_one(
         return Err(LiveVerdict::Refused("invalidPayload"));
     };
     let kind = pt.get("kind").and_then(Value::as_str).unwrap_or_default();
-    let payload = pt.get("payload").cloned().unwrap_or(Value::Null);
-    if pt.get("v").and_then(Value::as_u64) != Some(1)
-        || crate::protocol::live_slot(&hd.namespace, kind, &payload).as_deref()
+    let payload = pt.get("payload").unwrap_or(&Value::Null);
+    if (!auth.state().modular_at(hd.authority) && pt.get("v").and_then(Value::as_u64) != Some(1))
+        || slot_at(auth, hd.authority, &hd.namespace, kind, payload).as_deref()
             != Some(stamp.slot.as_str())
     {
         return Err(LiveVerdict::Refused("invalidPayload"));

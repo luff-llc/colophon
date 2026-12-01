@@ -188,11 +188,18 @@ export class ColophonSession {
   }
 
   /** One write, bound to the revision observed when the person began the action. */
-  async perform(command: DomainCommand, observed: ObservedRevision): Promise<WriteReceipt> {
+  perform(command: DomainCommand, observed: ObservedRevision): Promise<WriteReceipt> {
+    return this.write(command, observed, false);
+  }
+  /** Replace the member's durable slot for this payload ID. The receipt names the signed operation. */
+  performLive(command: DomainCommand, observed: ObservedRevision): Promise<WriteReceipt> {
+    return this.write(command, observed, true);
+  }
+  private async write(command: DomainCommand, observed: ObservedRevision, replaceable: boolean): Promise<WriteReceipt> {
     await this.restore();
     if (observed.context !== this.context) throw new SessionError('destinationChanged');
     try {
-      const { receipt, snapshot } = await this.worker.write(command, observed.revision, this.life.signal);
+      const { receipt, snapshot } = await this.worker.write(command, observed.revision, this.life.signal, replaceable);
       if (observed.context !== this.context) throw new SessionError('destinationChanged');
       this.apply(snapshot);
       if (this.homesConfigured) this.requestSync();
@@ -277,6 +284,8 @@ export class ColophonSession {
   abandonApproval(pairing: glue.AccountPairing): Promise<void> { return this.worker.abandonApproval(pairing); }
   /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
   async scanRequest(data: Uint8Array): Promise<ScannedRequest> { await this.restore(); return this.worker.scanRequest(data); }
+  /** Declare application namespaces and seal their first epoch keys with the owner's controllers. */
+  addNamespaces(namespaces: string[]): Promise<void> { return this.owner(signal => this.worker.addNamespaces(namespaces, signal)); }
   revoke(memberId: string): Promise<void> { return this.owner(signal => this.worker.revoke(memberId, signal)); }
   /** Leaves locally; does not revoke the member or delete the person's records. */
   async leave(): Promise<void> {
@@ -297,6 +306,18 @@ export class ColophonSession {
     await this.restore();
     if (!this.hasUsableContent) throw new SessionError('notReady');
     try { return this.worker.query(namespace, name, argumentsJson); } catch (error) { this.handleCommandError(error); throw error; }
+  }
+  /** Paths of the admitted durable heads in this namespace, one per member and slot. */
+  async livePaths(namespace: string): Promise<string[]> {
+    await this.restore();
+    if (!this.hasUsableContent) throw new SessionError('notReady');
+    return this.worker.livePaths(namespace);
+  }
+  /** The core's JSON outcome for a current slot or a retained operation, including its version, kind and payload. */
+  async liveValue(namespace: string, path: string): Promise<string> {
+    await this.restore();
+    if (!this.hasUsableContent) throw new SessionError('notReady');
+    return this.worker.liveValue(namespace, path);
   }
   /** The namespace's fold as the engine reports it (`view_json`, `{"ok":...,"value":...}`), for screens and tests. */
   async view(namespace: string): Promise<string> {
@@ -333,6 +354,8 @@ export class ColophonSession {
   }
   /** Proposes a change to the account (spec §8.7: homes, keyring, policy) signed with the owner's keys, and submits it. Returns its digest. */
   proposeTransition(changeJson: string): Promise<string> { return this.submitted('transition', signal => this.worker.submitTransition(changeJson, signal)); }
+  /** Propose layout 3 after checking every current home's advertisement. */
+  proposeLayoutUpgrade(): Promise<string> { return this.proposeTransition('{"layout":3}'); }
   /** Signs a dead transition this device signed again and submits the new one. */
   resign(transition: string): Promise<string> { return this.submitted('transition', signal => this.worker.resign(transition, signal)); }
   /** Suspends `key` while `transition` is pending (§8.7), and submits it like a veto. */

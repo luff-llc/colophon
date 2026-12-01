@@ -1,7 +1,7 @@
 //! Conformance runner for the Colophon 0.5 vectors (`conformance/0.5/`).
 //!
 //! Each case is PASS, FAIL or NOT-IMPLEMENTED. Only results actually checked by the engine
-//! pass. Authority histories use `verify_history`; event rows check each signed object
+//! pass. Authority histories use `verify_history_05`; event rows check each signed object
 //! against its stated prefix and also check the final folded state. Prose is explanatory.
 #![allow(clippy::unwrap_used)]
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -11,7 +11,7 @@ use colophon_core::v05::{
     descriptor::Controller,
     encoding::{bounds, canonical_body, parse_date},
     heads::{verify_head, HeadContext},
-    history::{verify_history, Objects, Persisted},
+    history::{verify_history_05, Objects, Persisted},
     ids::{AccountId, Reference},
     replay::MemoryReplayStore,
     signature::{verify_authority_signature, verify_raw, AssertionBytes, AuthorityRule, Checked},
@@ -140,7 +140,7 @@ fn objects_for(dir: &Path, ver: &Value) -> Objects {
 fn view_for(dir: &Path, case: &Value, now: i64) -> Result<AccountView, String> {
     let ver = &case["verifier"];
     let objects = objects_for(dir, ver);
-    let verdict = verify_history(&objects, &Persisted::default(), now);
+    let verdict = verify_history_05(&objects, None, now);
     // A stopped history still gives a view: the call is judged, and is `unavailable` (§1 "A stop").
     if verdict.stop.is_some() && !verdict.is_stopped() {
         return Err(format!(
@@ -276,7 +276,7 @@ fn run_history(dir: &Path, case: &Value) -> Outcome {
                 let last: Value = serde_json::from_slice(last).unwrap();
                 now = now.max(ms(body_of(&last)["issued"].as_str().unwrap()));
             }
-            let v = verify_history(&objs, &Persisted::default(), now);
+            let v = verify_history_05(&objs, None, now);
             if v.code() != "ok" || v.branch.len() != after {
                 return Outcome::Fail(format!("event prefix: {} at {}", v.code(), v.seq()));
             }
@@ -316,7 +316,7 @@ fn run_history(dir: &Path, case: &Value) -> Outcome {
                 }
                 "colophon/authority/5" => {
                     objs.entries.push(bytes.clone());
-                    let next = verify_history(&objs, &Persisted::default(), now);
+                    let next = verify_history_05(&objs, None, now);
                     if next.code() == "ok" {
                         Ok(())
                     } else {
@@ -350,7 +350,7 @@ fn run_history(dir: &Path, case: &Value) -> Outcome {
     if let Some(want) = exp.get("transition").and_then(Value::as_str) {
         // A held transition judged against the verified state.
         let objs = objects_of(dir);
-        let v = verify_history(&objs, &Persisted::default(), now_of(case));
+        let v = verify_history_05(&objs, None, now_of(case));
         let Some(st) = v.state else {
             return Outcome::Fail("history failed".into());
         };
@@ -370,7 +370,7 @@ fn run_history(dir: &Path, case: &Value) -> Outcome {
         .and_then(Value::as_str)
         .filter(|_| exp.get("result").is_none())
     {
-        let v = verify_history(&objects_of(dir), &Persisted::default(), now_of(case));
+        let v = verify_history_05(&objects_of(dir), None, now_of(case));
         let got = v.branch.get(2).cloned().unwrap_or_default();
         return if got == want {
             Outcome::Pass("the expected conflict winner stands".into())
@@ -397,7 +397,7 @@ fn run_history(dir: &Path, case: &Value) -> Outcome {
                 v["highWater"]["seq"].as_u64().unwrap(),
                 v["highWater"]["digest"].as_str().unwrap().to_string(),
             );
-            let verdict = verify_history(&objs, &Persisted::high_water(hw.0, hw.1), now_of(case));
+            let verdict = verify_history_05(&objs, Some(hw), now_of(case));
             codes.push((verdict.code(), verdict.seq()));
         }
         let want = (result.to_string(), seq);
@@ -407,7 +407,7 @@ fn run_history(dir: &Path, case: &Value) -> Outcome {
             Outcome::Fail(format!("expected {want:?}, got {codes:?}"))
         };
     }
-    let verdict = verify_history(&objects_of(dir), &Persisted::default(), now_of(case));
+    let verdict = verify_history_05(&objects_of(dir), None, now_of(case));
     let got = (verdict.code(), verdict.seq());
     // The verdict is a function of the set of objects (§8.6): the same in the reverse order
     // and in byte order (several envelopes over one body are one object, §2.2).
@@ -418,7 +418,7 @@ fn run_history(dir: &Path, case: &Value) -> Outcome {
         } else {
             o.entries.sort();
         }
-        let again = verify_history(&o, &Persisted::default(), now_of(case));
+        let again = verify_history_05(&o, None, now_of(case));
         if (again.code(), again.seq()) != got {
             return Outcome::Fail(format!(
                 "the verdict depends on the order of the entries: {got:?} against {:?}",
@@ -589,7 +589,7 @@ fn run_rollback(dir: &Path, case: &Value) -> Outcome {
     let ver = &case["verifier"];
     let now = ms(ver["now"].as_str().unwrap());
     let objects = objects_for(Path::new("/nonexistent"), ver);
-    let verdict = verify_history(&objects, &Persisted::default(), now);
+    let verdict = verify_history_05(&objects, None, now);
     let Some(st) = verdict.state.as_ref() else {
         return Outcome::Fail("history failed".into());
     };
@@ -631,7 +631,7 @@ fn run_head(dir: &Path, case: &Value) -> Outcome {
     let ver = &case["verifier"];
     let now = ms(ver["now"].as_str().unwrap());
     let objects = objects_for(Path::new("/nonexistent"), ver);
-    let verdict = verify_history(&objects, &Persisted::default(), now);
+    let verdict = verify_history_05(&objects, None, now);
     let Some(st) = verdict.state.as_ref() else {
         return Outcome::Fail("history failed".into());
     };
@@ -671,7 +671,7 @@ fn run_entries(dir: &Path, case: &Value) -> Outcome {
         entries: files_in(&dir.join("records/authority")),
         ..Default::default()
     };
-    let v = verify_history(&objects, &Persisted::default(), now);
+    let v = verify_history_05(&objects, None, now);
     let got = (v.code(), v.seq());
     if got == (want_result.to_string(), want_seq) {
         Outcome::Pass(format!(
@@ -849,7 +849,7 @@ fn run_equivocation(dir: &Path) -> Outcome {
         return Outcome::Fail("the vector ships no entries for its heads".into());
     }
     let now_ms = ms("2026-11-11T09:01:00Z");
-    let verdict = verify_history(&objects, &Persisted::default(), now_ms);
+    let verdict = verify_history_05(&objects, None, now_ms);
     let Some(st) = verdict.state else {
         return Outcome::Fail(format!(
             "the held history does not verify: {:?}",
@@ -984,9 +984,9 @@ fn candidate_conformance() {
         let outcome = if let Some(why) = classify(&rel) {
             Outcome::NotImplemented(why)
         } else if rel.starts_with("upgrade/") {
-            let v = verify_history(
+            let v = verify_history_05(
                 &objects_of(&dir),
-                &Persisted::default(),
+                None,
                 ms("2026-12-01T00:00:00Z"),
             );
             let want = case["expected"]["colophon-0.5"].as_str().unwrap();
@@ -1005,9 +1005,9 @@ fn candidate_conformance() {
         } else if rel.starts_with("succession/") {
             run_succession(&dir, &case)
         } else if rel == "account" {
-            let v = verify_history(
+            let v = verify_history_05(
                 &objects_of(&dir),
-                &Persisted::default(),
+                None,
                 ms("2026-11-11T09:01:00Z"),
             );
             if v.code() == "ok" {
@@ -1190,7 +1190,7 @@ fn run_succession(dir: &Path, case: &Value) -> Outcome {
     let now = ms(case["expected"]["now"]
         .as_str()
         .unwrap_or("2026-11-14T10:15:00Z"));
-    let v = verify_history(&objects, &Persisted::default(), now);
+    let v = verify_history_05(&objects, None, now);
     let verified = v
         .state
         .as_ref()
@@ -1266,7 +1266,7 @@ fn run_records(dir: &Path, case: &Value) -> Outcome {
         ..Default::default()
     };
     if exp["history"].is_object() {
-        let v = verify_history(&objects, &Persisted::default(), now);
+        let v = verify_history_05(&objects, None, now);
         let want = exp["history"]["result"].as_str().unwrap();
         let seq = exp["history"]["seq"].as_u64().unwrap();
         return if v.code() == want && v.seq() == seq {
@@ -1279,7 +1279,7 @@ fn run_records(dir: &Path, case: &Value) -> Outcome {
             ))
         };
     }
-    let auth = match RecordAuthority::from_objects(&objects, now) {
+    let auth = match RecordAuthority::from_objects_05(&objects, now) {
         Ok(a) => a,
         Err(f) => return Outcome::Fail(format!("history: {f}")),
     };

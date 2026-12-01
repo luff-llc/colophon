@@ -34,8 +34,8 @@ use crate::v05::write::calls::{
     PreparedCall, PreparedLink,
 };
 use crate::v05::write::records::{
-    prepare_grant, prepare_rekey, prepare_renew, prepare_resolution, prepare_revoke, Keep,
-    OperationSpec, PreparedOperation,
+    prepare_add_namespaces, prepare_grant, prepare_rekey, prepare_renew, prepare_resolution,
+    prepare_revoke, Keep, OperationSpec, PreparedOperation,
 };
 use crate::v05::write::{format_date, KeptHead, Kind, SignatureResult, SigningStep};
 use crate::v05::{malformed, require, Failure, Reason, Result};
@@ -231,6 +231,8 @@ pub struct PendingAction {
     account: AccountId,
     info: ActionInfo,
     stage: Stage,
+    /// Exact signed live predecessors the engine fetched for this immutable write.
+    pub(crate) retained: Vec<(String, Vec<u8>)>,
 }
 enum Stage {
     /// PRF assertions are needed before the bodies can be built.
@@ -456,6 +458,7 @@ impl Account {
     fn pending_for(&self, name: &str, work: Work, steps: Vec<SigningStep>) -> PendingAction {
         PendingAction {
             account: self.d.auth.account().clone(),
+            retained: Vec::new(),
             info: ActionInfo {
                 name: name.into(),
                 ..ActionInfo::default()
@@ -717,6 +720,29 @@ impl Account {
             s.keys = keys;
         }
         Ok(a)
+    }
+
+    /// Declare namespaces after a final layout 3 raise. Their epoch 1 keys are sealed to the vault.
+    pub fn begin_add_namespaces(
+        &self,
+        namespaces: &[String],
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<PendingAction> {
+        self.require_writable()?;
+        let (batch, keys) = prepare_add_namespaces(
+            &self.d.effective,
+            self.now_ms,
+            signers,
+            self.now_ms,
+            namespaces,
+            seed,
+        )?;
+        let mut action = self.batch_action("namespace.add", batch);
+        if let Stage::Sign(stage) = &mut action.stage {
+            stage.keys = keys;
+        }
+        Ok(action)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1000,6 +1026,7 @@ impl Account {
         };
         let action = PendingAction {
             account: self.d.auth.account().clone(),
+            retained: Vec::new(),
             info: ActionInfo {
                 name: name.into(),
                 ..ActionInfo::default()
@@ -1157,7 +1184,24 @@ impl Account {
         if change.0.contains_key("grant") {
             return Err(Failure::Refused(Reason::OutOfScope));
         }
-        self.transition_inner(change, signers, rule)
+        self.transition_inner(change, signers, rule, None)
+    }
+
+    /// Propose the layout 3 transition after reading GET base at every current home. The
+    /// advertisements object is keyed by home member ID. Ordinary transition signatures,
+    /// consent, receipts, veto and finality apply to the original change.
+    pub fn begin_layout_upgrade(
+        &self,
+        change: &Change,
+        advertisements: &Value,
+        signers: &[String],
+        rule: TransitionRule,
+    ) -> Result<PendingAction> {
+        require(change.0.contains_key("layout"), "missing layout component")?;
+        if change.0.contains_key("grant") {
+            return Err(Failure::Refused(Reason::OutOfScope));
+        }
+        self.transition_inner(change, signers, rule, Some(advertisements))
     }
 
     /// Propose a pending transition whose change carries a `grant` component (an import grant,
@@ -1181,7 +1225,7 @@ impl Account {
         // The envelope is bounded by its body (16 KiB) and a signature, in base64.
         let request = crate::v05::encoding::decode_base64(request, 2 * bounds::REQUEST_BODY)?;
         self.spend_pairing(&request, pairing)?;
-        self.transition_inner(change, signers, rule)
+        self.transition_inner(change, signers, rule, None)
     }
 
     fn transition_inner(
@@ -1189,12 +1233,13 @@ impl Account {
         change: &Change,
         signers: &[String],
         rule: TransitionRule,
+        advertisements: Option<&Value>,
     ) -> Result<PendingAction> {
         self.require_writable()?;
         self.control_remains(change)?;
         self.check_grant_component(change)?;
         self.check_members_against_change_keys(change)?;
-        let batch = prepare_transition(
+        let batch = crate::v05::write::authority::prepare_transition_with_advertisements(
             &self.d.effective,
             self.now_ms,
             &TransitionParams {
@@ -1204,6 +1249,7 @@ impl Account {
                 rule,
                 change: Value::Object(change.0.clone()),
             },
+            advertisements,
         )?;
         Ok(self.batch_action("transition", batch))
     }
@@ -2025,6 +2071,7 @@ impl Account {
         let mut extra = Incoming::default();
         match work {
             Work::Batch(batch) => {
+                batch.check_current_layout_homes(self.d.auth.state())?;
                 let r = batch.finish(signatures)?;
                 extra.objects.entries = r.entries.iter().map(|(_, e)| e.clone()).collect();
                 extra.objects.pending = r.pending.clone();

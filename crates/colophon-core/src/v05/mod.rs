@@ -8,6 +8,11 @@
 //! The 0.4 engine is kept beside it. This module shares only the strict duplicate-refusing JSON
 //! parser (`keys::strict_json`) and the `p256`, `sha2`, `base64` and `aes-gcm` primitives.
 
+/// Authority layout that enables namespace declarations and app-owned durable live records.
+pub const MODULAR_LAYOUT: u64 = 3;
+/// Authority layouts this implementation can verify, advertised by its homes.
+pub const SUPPORTED_LAYOUTS: &[u64] = &[2, MODULAR_LAYOUT];
+
 pub mod account;
 pub mod calls;
 pub mod descriptor;

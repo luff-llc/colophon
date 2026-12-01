@@ -1149,6 +1149,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_access(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_account_layout(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_advance(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_apply_live(
@@ -1156,6 +1158,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_apply_paths(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_add_controller(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_add_slot(
     ): Int
@@ -1174,6 +1178,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_import(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_layout_upgrade(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write(
     ): Int
@@ -1219,6 +1225,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_controllers(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_declared_namespaces(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_homes(
@@ -1260,6 +1268,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_ledger_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_live_heads(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_live_value_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_live_verdicts(
     ): Int
@@ -2037,6 +2047,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_access(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_account_layout(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_advance(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_apply_live(`ptr`: Long,`candidates`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2044,6 +2056,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_apply_paths(`ptr`: Long,`paths`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_add_controller(`ptr`: Long,`controller`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`rule`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_add_namespaces(`ptr`: Long,`namespaces`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_add_slot(`ptr`: Long,`signer`: RustBuffer.ByValue,`plan`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -2062,6 +2076,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_import(`ptr`: Long,`namespace`: RustBuffer.ByValue,`batchJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_keyring(`ptr`: Long,`addControllers`: RustBuffer.ByValue,`addSlotsJson`: RustBuffer.ByValue,`policyJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_layout_upgrade(`ptr`: Long,`changeJson`: RustBuffer.ByValue,`advertisementsJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`rule`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_live_write(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -2107,6 +2123,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_controllers(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_declared_namespaces(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_answer(`ptr`: Long,`home`: RustBuffer.ByValue,`ticket`: Long,`answer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_homes(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2148,6 +2166,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_ledger_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_live_heads(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_live_value_json(`ptr`: Long,`namespace`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_live_verdicts(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -3301,6 +3321,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_access() and 0xFFFF) != 48280) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_account_layout() and 0xFFFF) != 21881) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_advance() and 0xFFFF) != 25292) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3311,6 +3334,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_controller() and 0xFFFF) != 49895) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces() and 0xFFFF) != 20968) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_slot() and 0xFFFF) != 16458) {
@@ -3340,7 +3366,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() and 0xFFFF) != 44477) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write() and 0xFFFF) != 36796) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_layout_upgrade() and 0xFFFF) != 33776) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write() and 0xFFFF) != 14867) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_propose() and 0xFFFF) != 18993) {
@@ -3406,6 +3435,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_controllers() and 0xFFFF) != 46747) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_declared_namespaces() and 0xFFFF) != 42027) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer() and 0xFFFF) != 46719) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3467,6 +3499,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_live_heads() and 0xFFFF) != 7503) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_live_value_json() and 0xFFFF) != 6622) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_live_verdicts() and 0xFFFF) != 34126) {
@@ -6022,6 +6057,11 @@ public interface AccountEngineInterface {
     fun `access`(`namespace`: kotlin.String): AccountDenial?
     
     /**
+     * The effective layout at the verified head, including final raises.
+     */
+    fun `accountLayout`(): kotlin.ULong
+    
+    /**
      * Move the clock forward.
      */
     fun `advance`(`nowMs`: kotlin.Long): Changes
@@ -6041,6 +6081,11 @@ public interface AccountEngineInterface {
      * transition under `rule` for `control`/`recover`. No entropy.
      */
     fun `beginAddController`(`controller`: ControllerSpec, `mode`: AddMode, `signers`: List<kotlin.String>, `rule`: RuleKind, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
+     * Declare application namespaces and seal their first epoch keys. 32 fresh bytes.
+     */
+    fun `beginAddNamespaces`(`namespaces`: List<kotlin.String>, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
      * A self-slot (§8.4). 32 bytes of entropy.
@@ -6097,7 +6142,12 @@ public interface AccountEngineInterface {
     fun `beginKeyring`(`addControllers`: List<ControllerSpec>, `addSlotsJson`: List<kotlin.String>, `policyJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
-     * Prepare a live write (a passive position sample). 32 fresh bytes.
+     * Prepare a layout raise using each current home's GET-base response, keyed by member ID.
+     */
+    fun `beginLayoutUpgrade`(`changeJson`: kotlin.String, `advertisementsJson`: kotlin.String, `signers`: List<kotlin.String>, `rule`: RuleKind, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
+     * Prepare a durable replaceable record under the account's current layout. 32 fresh bytes.
      */
     fun `beginLiveWrite`(`namespace`: kotlin.String, `kind`: kotlin.String, `payloadJson`: kotlin.String, `entropy`: kotlin.ByteArray): AccountLiveWrite
     
@@ -6215,6 +6265,11 @@ public interface AccountEngineInterface {
     fun `controllers`(): List<Controller>
     
     /**
+     * All application namespaces declared in current authority.
+     */
+    fun `declaredNamespaces`(): List<kotlin.String>
+    
+    /**
      * Answer the request with `ticket`. Everything the home sent is verified before anything
      * changes; the report holds what to store, what changed and the faults of the home.
      */
@@ -6325,6 +6380,11 @@ public interface AccountEngineInterface {
      * The live heads the verifier accepted.
      */
     fun `liveHeads`(): List<LiveHead>
+    
+    /**
+     * The authenticated plaintext at a current slot or retained live operation path (JSON outcome).
+     */
+    fun `liveValueJson`(`namespace`: kotlin.String, `path`: kotlin.String): kotlin.String
     
     /**
      * The verdict on each held live candidate.
@@ -6793,6 +6853,23 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * The effective layout at the verified head, including final raises.
+     */
+    @Throws(AccountException::class)override fun `accountLayout`(): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_account_layout(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Move the clock forward.
      */
     @Throws(AccountException::class)override fun `advance`(`nowMs`: kotlin.Long): Changes {
@@ -6861,6 +6938,26 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterTypeAddMode.lower(`mode`),
         FfiConverterSequenceString.lower(`signers`),
         FfiConverterTypeRuleKind.lower(`rule`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Declare application namespaces and seal their first epoch keys. 32 fresh bytes.
+     */
+    @Throws(AccountException::class)override fun `beginAddNamespaces`(`namespaces`: List<kotlin.String>, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_add_namespaces(
+        it,
+        
+        FfiConverterSequenceString.lower(`namespaces`),
+        FfiConverterSequenceString.lower(`signers`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
     }
@@ -7065,7 +7162,29 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Prepare a live write (a passive position sample). 32 fresh bytes.
+     * Prepare a layout raise using each current home's GET-base response, keyed by member ID.
+     */
+    @Throws(AccountException::class)override fun `beginLayoutUpgrade`(`changeJson`: kotlin.String, `advertisementsJson`: kotlin.String, `signers`: List<kotlin.String>, `rule`: RuleKind, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_layout_upgrade(
+        it,
+        
+        FfiConverterString.lower(`changeJson`),
+        FfiConverterString.lower(`advertisementsJson`),
+        FfiConverterSequenceString.lower(`signers`),
+        FfiConverterTypeRuleKind.lower(`rule`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Prepare a durable replaceable record under the account's current layout. 32 fresh bytes.
      */
     @Throws(AccountException::class)override fun `beginLiveWrite`(`namespace`: kotlin.String, `kind`: kotlin.String, `payloadJson`: kotlin.String, `entropy`: kotlin.ByteArray): AccountLiveWrite {
             return FfiConverterTypeAccountLiveWrite.lift(
@@ -7518,6 +7637,23 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * All application namespaces declared in current authority.
+     */
+    @Throws(AccountException::class)override fun `declaredNamespaces`(): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_declared_namespaces(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Answer the request with `ticket`. Everything the home sent is verified before anything
      * changes; the report holds what to store, what changed and the faults of the home.
      */
@@ -7895,6 +8031,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_live_heads(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The authenticated plaintext at a current slot or retained live operation path (JSON outcome).
+     */
+    @Throws(AccountException::class)override fun `liveValueJson`(`namespace`: kotlin.String, `path`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_live_value_json(
+        it,
+        
+        FfiConverterString.lower(`namespace`),
+        FfiConverterString.lower(`path`),_status)
 }
     }
     )
@@ -30249,7 +30404,8 @@ enum class ActionKind {
     RESOLUTION,
     IMPORT,
     LINK,
-    CALL;
+    CALL,
+    ADD_NAMESPACES;
 
     
 

@@ -487,12 +487,39 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         build()
     }
 
+    private suspend fun layoutAdvertisements(owner: ColophonEngine): String {
+        val advertisements = mutableMapOf<String, Any?>()
+        val provisional = owner.run { it.members().filter { m -> m.provisional }.map { m -> m.id }.toSet() }
+        for (home in owner.run { it.homes() }) {
+            if (home.id in provisional) continue
+            val configured = transportFor(home) ?: continue
+            if (!configured.isAllowed) throw SessionError.InsecureHome()
+            val headers = configured.bearerToken?.let { listOf(com.luff.colophon.Header("Authorization", "Bearer $it")) }.orEmpty()
+            val request = com.luff.colophon.HttpRequest(0uL, home.id, HttpMethod.GET, configured.endpoint, headers, ByteArray(0))
+            val answer = configured.transport.send(request)
+            if (answer.status.toInt() == 200 && answer.body.size <= HomeLimits.responseBytes(configured.endpoint)) {
+                advertisements[home.id] = Json.parse(answer.body.decodeToString())
+            }
+        }
+        return Json.write(advertisements)
+    }
+
     /** Signs a transition with the owner's keys, stores it, and keeps its change so a dead one can be signed again. */
     suspend fun submitTransition(changeJson: String, rule: RuleKind = RuleKind.CONTROL): Pair<String, SessionSnapshot> = gated {
         if (engine == null) reconcile()
         val digest = withOwner { owner, custody, ownerId ->
-            val signers = signers(owner, ownerId, SignerNeed.CONTROL)
-            val written = owner.execute(custody, persistOn(owner)) { it.beginTransition(changeJson, signers, rule, ByteArray(0)) }
+            val written = if (Json.obj(changeJson)?.containsKey("layout") == true) {
+                val advertisements = layoutAdvertisements(owner)
+                val available = custody.providers.keys.toList()
+                val signers = owner.run { e ->
+                    val control = e.suggestSigners(available, SignerNeed.CONTROL)
+                    if (e.policy().recoverThreshold > 0uL) (control + e.suggestSigners(available, SignerNeed.RECOVERY)).distinct() else control
+                }
+                owner.execute(custody, persistOn(owner)) { it.beginLayoutUpgrade(changeJson, advertisements, signers, rule, ByteArray(0)) }
+            } else {
+                val signers = signers(owner, ownerId, SignerNeed.CONTROL)
+                owner.execute(custody, persistOn(owner)) { it.beginTransition(changeJson, signers, rule, ByteArray(0)) }
+            }
             objectDigest(written.stores, "transitions/") ?: ""
         }
         loadJournal()
@@ -709,6 +736,14 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         }
         // The confirmed pairing gave its reservation back; keep the ledger (a lost write only leaves it counted).
         accountId?.let { keepLedgerChange(it) }
+        reconcile()
+    }
+    suspend fun addNamespaces(namespaces: List<String>): SessionSnapshot = gated {
+        if (engine == null) reconcile()
+        withOwner { owner, custody, _ ->
+            val signers = owner.run { it.suggestSigners(custody.providers.keys.toList(), SignerNeed.CONTROL) }
+            owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginAddNamespaces(namespaces, signers, it) } }
+        }
         reconcile()
     }
     suspend fun revoke(member: String): SessionSnapshot = gated {
@@ -1013,7 +1048,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
 
     // Writes and queries
 
-    suspend fun write(command: DomainCommand, observed: Long, claimedMs: Long? = null): Pair<WriteReceipt, SessionSnapshot> = gated {
+    suspend fun write(command: DomainCommand, observed: Long, claimedMs: Long? = null, replaceable: Boolean = false): Pair<WriteReceipt, SessionSnapshot> = gated {
         if (claimedMs != null && !claimable(claimedMs, nowMs)) throw SessionError.InvalidCommand()
         val fresh = reconcile()
         val engine = engine; val custody = memberCustody
@@ -1022,11 +1057,34 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (command.namespace !in configuration.namespaces || AccessKind.WRITE !in configuration.access) throw SessionError.InvalidCommand()
         val ceiling = if (command.kind == "colophon.blobPublish") 1024 * 1024 else 256 * 1024
         if (command.payloadJson.toByteArray(Charsets.UTF_8).size > ceiling) throw SessionError.InvalidCommand()
+        if (replaceable) {
+            val live = engine.run { e -> withEntropy(32) { e.beginLiveWrite(command.namespace, command.kind, command.payloadJson, it) } }
+            live.use {
+                val signature = custody.sign(listOf(live.step())).single()
+                val stores = withContext(NonCancellable) {
+                    val written = engine.run { it.finishLiveWrite(live, signature) }
+                    persist(written.stores)
+                    written.stores
+                }
+                return@gated WriteReceipt.Saved(operationId(stores, "history/") ?: "") to build()
+            }
+        }
         val written = engine.execute(custody, persistOn(null)) { e -> withEntropy(32) {
             if (claimedMs != null) e.beginWriteClaimed(command.namespace, command.kind, command.payloadJson, claimedMs, it)
             else e.beginWrite(command.namespace, command.kind, command.payloadJson, it)
         } }
         WriteReceipt.Saved(operationId(written.stores) ?: "") to build()
+    }
+
+    suspend fun livePaths(namespace: String): List<String> = onLane {
+        requireEngine().run { e ->
+            if (e.access(namespace) != null) throw SessionError.NotReady()
+            e.liveHeads().filter { it.namespace == namespace }.map { it.path }
+        }
+    }
+
+    suspend fun liveValue(namespace: String, path: String): String = onLane {
+        requireEngine().run { it.liveValueJson(namespace, path) }
     }
 
     suspend fun query(namespace: String, name: String, argumentsJson: String): String = onLane {
@@ -1410,9 +1468,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         fun claimable(claimedMs: Long, nowMs: Long): Boolean =
             claimedMs >= -62_135_596_800_000L && claimedMs < 253_402_300_800_000L && claimedMs <= nowMs
         /** `ops/<author>/<namespace>/<clock>-<id>.json`: the operation ID is the part after the clock. */
-        fun operationId(stores: List<Store>): String? {
-            for (s in stores) {
-                if (!s.path.startsWith("ops/")) continue
+        fun operationId(stores: List<Store>, prefix: String = "ops/"): String? {
+            for (s in stores.asReversed()) {
+                if (!s.path.startsWith(prefix)) continue
                 val name = s.path.substringAfterLast('/').removeSuffix(".json")
                 val dash = name.indexOf('-')
                 if (dash >= 0) return name.substring(dash + 1)

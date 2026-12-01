@@ -21,10 +21,12 @@ AccountCreation.take_result
 AccountEngine.accept_predecessor_entry
 AccountEngine.accept_seed_transfer
 AccountEngine.access
+AccountEngine.account_layout
 AccountEngine.advance
 AccountEngine.apply_live
 AccountEngine.apply_paths
 AccountEngine.begin_add_controller
+AccountEngine.begin_add_namespaces
 AccountEngine.begin_add_slot
 AccountEngine.begin_add_slot_with_signers
 AccountEngine.begin_approve
@@ -35,6 +37,7 @@ AccountEngine.begin_end_sessions
 AccountEngine.begin_grant_transition
 AccountEngine.begin_import
 AccountEngine.begin_keyring
+AccountEngine.begin_layout_upgrade
 AccountEngine.begin_link
 AccountEngine.begin_live_write
 AccountEngine.begin_propose
@@ -63,6 +66,7 @@ AccountEngine.blob_chunk
 AccountEngine.blob_manifest_json
 AccountEngine.budget_scope_unavailable
 AccountEngine.controllers
+AccountEngine.declared_namespaces
 AccountEngine.exchange_abort
 AccountEngine.exchange_answer
 AccountEngine.exchange_begin_call
@@ -90,6 +94,7 @@ AccountEngine.is_unlocked
 AccountEngine.latest_epoch
 AccountEngine.ledger_json
 AccountEngine.live_heads
+AccountEngine.live_value_json
 AccountEngine.live_verdicts
 AccountEngine.load
 AccountEngine.lock
@@ -309,6 +314,7 @@ enum:AccountMemberKind.Device
 enum:AccountMemberKind.Server
 enum:AccountMemberKind.Unknown
 enum:ActionKind.AddController
+enum:ActionKind.AddNamespaces
 enum:ActionKind.AddSlot
 enum:ActionKind.Approve
 enum:ActionKind.Call

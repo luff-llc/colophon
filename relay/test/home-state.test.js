@@ -52,7 +52,7 @@ describe('home checkpoint recovery', { skip: ready ? false : 'module not built' 
       running = await start(dir);
       const r = await fetch(`http://127.0.0.1:${running.port}/v1/libraries/home`);
       assert.equal(r.status, 200);
-      assert.deepEqual((await r.json()).layouts, [2]);
+      assert.deepEqual((await r.json()).layouts, [2, 3]);
       assert.ok(await readFile(path.join(dir, 'home/home-state.json')));
     } finally { await running?.close(); await rm(dir, { recursive: true, force: true }); }
   });

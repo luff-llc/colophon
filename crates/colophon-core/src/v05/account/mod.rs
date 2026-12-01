@@ -1811,6 +1811,18 @@ impl Account {
     pub fn live_head_at(&self, path: &str) -> Option<&crate::v05::live::LiveHead> {
         self.d.live.heads.iter().find(|h| h.path == path)
     }
+    /// The winning candidate when an exact retained copy supplies its fold. The signed slot
+    /// still exists at the store and a subsequent replacement must name its envelope.
+    pub(crate) fn retained_live_at(&self, path: &str) -> Option<&HeldRecord> {
+        let from = self.live.partition_point(|h| h.path.as_str() < path);
+        self.live[from..]
+            .iter()
+            .zip(&self.d.live.verdicts[from..])
+            .take_while(|(h, _)| h.path == path)
+            .find(|(_, (_, verdict))| *verdict == crate::v05::live::LiveVerdict::Retained)
+            .map(|(h, _)| h)
+    }
+
     /// The highest admitted durable clock of `namespace`, from the index the live judgement
     /// reads (it equals [`Account::highest_admitted_clock`]; `verify_derivation` checks that).
     pub(crate) fn durable_clock(&self, namespace: &str) -> u64 {

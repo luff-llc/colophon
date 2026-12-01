@@ -2,17 +2,16 @@
 //! and the engine (§1 "A stop", §12.3 step 4, §20 "The upgrade door";
 //! `docs/design-freeze-package.md` §S).
 //!
-//! Once an activation raising the layout above 2 is final, the account keeps reading what it
+//! Once an activation raising the layout above 3 is final, the account keeps reading what it
 //! holds (records, the member list, as of the stop) and builds nothing: every authority, record,
 //! seed-transfer or move action is refused `newerFormat` and every link, call and exchange pass
 //! `unavailable`, before a signature is asked for. The state is a function of the held objects,
 //! so it survives a reopen from the objects, from saved state and from a checkpoint. A raise that
 //! is provisional or vetoed stops nothing.
 //!
-//! **The raising transition is built by a test-only helper below the 0.5 builders**
-//! ([`raise_transition`] in this file): 0.5's write side deliberately builds no `layout`
-//! component (§20), so the helper takes the body of a transition the builder made, replaces its
-//! `change` with `{"layout": 3}` and signs it with the controller's key. The `activate` that makes
+//! The test helper [`raise_transition`] constructs a raise beyond the supported layouts.
+//! It takes the body of a transition the builder made, replaces its
+//! `change` with `{"layout": 4}` and signs it with the controller's key. The `activate` that makes
 //! it final is the account's own `record_due`.
 #![allow(clippy::unwrap_used)]
 #[path = "v05_engine_support/mod.rs"]
@@ -177,10 +176,10 @@ fn member_session(f: &Fixture, stored: Option<&[u8]>) -> Account {
     m
 }
 
-/// **Test-only, below the 0.5 builders.** A transition raising the layout to `to`: the body of a
+/// A test transition raising the layout to `to`: the body of a
 /// policy transition the builder made (anchor, issued, signers exactly as it writes them), with
 /// its `change` replaced by `{"layout": to}`, re-encoded canonically and signed by the device
-/// key. 0.5 writes no `layout` component (§20), so nothing outside tests can make one.
+/// key. The builder refuses targets above its highest supported layout.
 fn raise_transition(f: &mut Fixture, to: u64) -> Vec<u8> {
     let action = f
         .account
@@ -201,7 +200,7 @@ fn raise_transition(f: &mut Fixture, to: u64) -> Vec<u8> {
 
 /// Hold the raise and record its `activate` (final at once: no home).
 fn stop(f: &mut Fixture) -> Vec<Finished> {
-    let t = raise_transition(f, 3);
+    let t = raise_transition(f, 4);
     f.account
         .merge(
             Incoming {
@@ -291,7 +290,7 @@ fn a_final_raise_stops_the_account_reads_go_on_and_nothing_is_built() {
     let seq = before.0 + 1;
     let st = f.account.status();
     assert_eq!(st.code, "newerFormat");
-    assert_eq!(st.stopped, Some(Stopped { seq, layout: Some(3) }));
+    assert_eq!(st.stopped, Some(Stopped { seq, layout: Some(4) }));
     assert_eq!(f.account.stopped(), st.stopped);
     // What it held stays readable: the members and the controllers, as of the stop.
     assert!(f.account.members().iter().any(|m| m.member.id == f.member));
@@ -303,7 +302,7 @@ fn a_final_raise_stops_the_account_reads_go_on_and_nothing_is_built() {
 
     // The member, opened afterwards from the same objects: it unlocks and reads its notes.
     let mut m = member_session(&f, None);
-    assert_eq!(m.stopped(), Some(Stopped { seq, layout: Some(3) }));
+    assert_eq!(m.stopped(), Some(Stopped { seq, layout: Some(4) }));
     assert_eq!(notebook_titles(&m), vec!["Before the stop".to_string()]);
     // A record and a link are refused, with no signature asked for.
     let seed = f.host.fresh();
@@ -322,7 +321,7 @@ fn a_final_raise_stops_the_account_reads_go_on_and_nothing_is_built() {
     // A cold reopen from saved state keeps it, and so does one from the objects alone.
     let saved = m.export_persisted(&KEY, [3; 32]).unwrap();
     let again = member_session(&f, Some(&saved));
-    assert_eq!(again.stopped(), Some(Stopped { seq, layout: Some(3) }));
+    assert_eq!(again.stopped(), Some(Stopped { seq, layout: Some(4) }));
     assert_eq!(notebook_titles(&again), vec!["Before the stop".to_string()]);
     let bare = Account::open(
         f.account.objects().clone(),
@@ -332,7 +331,7 @@ fn a_final_raise_stops_the_account_reads_go_on_and_nothing_is_built() {
         f.account.now_ms() + 86_400_000,
     )
     .unwrap();
-    assert_eq!(bare.stopped(), Some(Stopped { seq, layout: Some(3) }));
+    assert_eq!(bare.stopped(), Some(Stopped { seq, layout: Some(4) }));
 
     // A checkpoint (format 7) carries it.
     let objects = f.account.objects().clone();
@@ -385,7 +384,7 @@ fn the_engine_runs_no_exchange_pass_when_stopped() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The generator's vectors, opened as accounts: only a final raise stops.
+// The frozen 0.5 vectors also open as accounts with this layout-3 reader.
 
 fn rules_case(name: &str) -> (Objects, i64) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -417,38 +416,17 @@ fn open_case(name: &str) -> Account {
 }
 
 #[test]
-fn only_a_final_raise_stops_an_account_and_it_names_its_layout() {
-    for (name, want) in [
-        ("f3-layout-3", Some(Stopped { seq: 2, layout: Some(3) })),
-        ("f3-raise-final", Some(Stopped { seq: 3, layout: Some(3) })),
-        ("f3-raise-final-then-entry", Some(Stopped { seq: 3, layout: Some(3) })),
-        ("f3-raise-provisional", None),
-        ("f3-raise-vetoed", None),
+fn layout_three_accounts_remain_readable_through_the_raise() {
+    for name in [
+        "f3-layout-3",
+        "f3-raise-final",
+        "f3-raise-final-then-entry",
+        "f3-raise-provisional",
+        "f3-raise-vetoed",
     ] {
-        let a = open_case(name);
-        assert_eq!(a.stopped(), want, "{name}");
-        assert_eq!(a.status().stopped, want, "{name}");
-        // A stopped account opens and reads; a provisional or vetoed raise leaves it writable
-        // as far as the stop is concerned.
-        if want.is_some() {
-            assert_eq!(a.status().code, "newerFormat", "{name}");
-            let key = vec![4u8; 65];
-            let home = HomeCall {
-                audience: "https://home.example/v1/accounts/x".into(),
-                method: "GET".into(),
-                path: "/head".into(),
-                body_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-                    .into(),
-                as_of: None,
-            };
-            assert_eq!(
-                a.begin_home_call(&key, &home, [1; 32]).unwrap_err().code(),
-                "unavailable",
-                "{name}"
-            );
-        } else {
-            assert_ne!(a.status().code, "newerFormat", "{name}");
-        }
+        let account = open_case(name);
+        assert_eq!(account.stopped(), None, "{name}");
+        assert_eq!(account.status().code, "ok", "{name}");
     }
 }
 
@@ -616,7 +594,7 @@ fn a_verified_stop_is_persisted_as_a_floor() {
     )
     .unwrap();
     assert_eq!(again.stopped().map(|s| s.seq), Some(seq));
-    assert_eq!(again.status().stopped.map(|s| (s.seq, s.layout)), Some((seq, Some(3))));
+    assert_eq!(again.status().stopped.map(|s| (s.seq, s.layout)), Some((seq, Some(4))));
     let edit = KeyringEdit {
         policy: Some(json!({"callWindow": 120})),
         ..Default::default()
@@ -627,15 +605,15 @@ fn a_verified_stop_is_persisted_as_a_floor() {
     );
     // The floor itself, with no evidence held at all: through a checkpoint's bytes and through a
     // rebuild after a format change, whose retained objects are dropped.
-    let floor = Persisted::default().with_stop_floor(seq, Some(3));
+    let floor = Persisted::default().with_stop_floor(seq, Some(4));
     let cp = Persisted::checkpoint(&before, &floor, f.account.now_ms());
     let bytes = cp.to_bytes().unwrap();
-    assert_eq!(Persisted::from_bytes(&bytes).unwrap().stop_floor(), Some((seq, Some(3))));
+    assert_eq!(Persisted::from_bytes(&bytes).unwrap().stop_floor(), Some((seq, Some(4))));
     let rebuilt = Persisted::rebuild(&before, &bytes, f.account.now_ms());
     assert_eq!(rebuilt.stopped(), None, "the objects alone do not show the stop");
-    assert_eq!(rebuilt.stop_floor(), Some((seq, Some(3))), "the floor is kept");
+    assert_eq!(rebuilt.stop_floor(), Some((seq, Some(4))), "the floor is kept");
     // Monotone: a later floor does not replace the first.
-    assert_eq!(floor.with_stop_floor(99, None).stop_floor(), Some((seq, Some(3))));
+    assert_eq!(floor.with_stop_floor(99, None).stop_floor(), Some((seq, Some(4))));
 }
 
 /// A home world: the support fixture (device key, passkey, kit) with a home. Device A raises the
@@ -675,7 +653,7 @@ fn home_world() -> HomeWorld {
         )
         .unwrap();
     let mut body: Value = serde_json::from_slice(action.steps()[0].body()).unwrap();
-    body["change"] = json!({"layout": 3});
+    body["change"] = json!({"layout": 4});
     let bytes = canonical(&body).unwrap();
     let sign = |id: &str| STANDARD.encode(host.ids[id].sign(&bytes));
     let env = canonical(&json!({
@@ -783,7 +761,7 @@ fn a_stop_that_arrives_from_a_home_in_the_middle_of_a_pass_ends_the_pass() {
         }
     }
     assert!(stopped_at.is_some(), "the pass ended at the stop, not at Done");
-    assert_eq!(w.b.stopped().map(|s| s.layout), Some(Some(3)), "{:?}", w.b.status());
+    assert_eq!(w.b.stopped().map(|s| s.layout), Some(Some(4)), "{:?}", w.b.status());
     let sent = w.s.sim.requests.len();
     assert_eq!(w.b.exchange_next(&home).unwrap_err().code(), "unavailable");
     assert_eq!(w.s.sim.requests.len(), sent, "no request after the stop");
