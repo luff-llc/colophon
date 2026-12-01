@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 pub use specs::validate;
+pub(crate) use specs::{valid_id, validate_with_optional_id};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},

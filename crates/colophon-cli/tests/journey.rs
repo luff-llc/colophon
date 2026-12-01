@@ -321,6 +321,7 @@ fn an_agent_joins_writes_repeats_and_proposes() {
     ];
     let first = rig.ok(&call);
     assert_eq!(first["result"]["effect"], "written", "{first}");
+    assert_eq!(first["result"]["id"], "b1");
     assert_eq!(first["published"], true);
     let ops = rig.home_ops();
     assert_eq!(ops.len(), 1, "{ops:?}");
@@ -664,7 +665,7 @@ fn an_interrupted_call_resumes_from_the_ledger() {
     // A crash after the record was stored and before the ledger was committed with it: the
     // restart finds the record in the replica and settles the reservation into a receipt.
     rig.later(5 * SEC);
-    let book2 = json!({"id": "b2", "title": "Emma", "creator": "Jane Austen"});
+    let book2 = json!({"title": "Second Book", "creator": "Writer"});
     {
         let mut s = rig.session("worker");
         s.call_until(
@@ -678,6 +679,9 @@ fn an_interrupted_call_resumes_from_the_ledger() {
     let reserved = entry("r-b").unwrap();
     assert_eq!(reserved["state"], "inFlight");
     let operation = reserved["operation"].as_str().unwrap().to_string();
+    let id = reserved["id"].as_str().unwrap();
+    assert_eq!(id.len(), 36);
+    assert_eq!(&id[14..15], "4");
     drop(rig.session("worker"));
     assert_eq!(
         entry("r-b").unwrap()["state"],
@@ -697,9 +701,12 @@ fn an_interrupted_call_resumes_from_the_ledger() {
         "--no-sync",
     ]);
     assert_eq!(again["result"]["operation"], operation.as_str());
+    assert_eq!(again["result"]["id"], id);
     rig.later(5 * SEC);
     rig.ok(&["--as", "worker", "sync"]);
     assert_eq!(rig.home_ops().len(), 2);
+    let detail = rig.ok(&["call", "book", "--input", &json!({"id":id}).to_string()]);
+    assert_eq!(detail["result"]["value"]["value"]["book"]["id"], id);
 }
 
 /// The child half of [`a_kill_between_signing_and_storing_writes_once`]: run only when the

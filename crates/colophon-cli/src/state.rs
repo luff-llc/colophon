@@ -328,6 +328,7 @@ mod tests {
                 result: CallResult::Written {
                     namespace: "notes".into(),
                     operation: "op".into(),
+                    id: None,
                 },
                 finished_ms: 1,
             },

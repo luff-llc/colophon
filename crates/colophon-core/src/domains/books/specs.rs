@@ -73,7 +73,7 @@ pub(super) fn fields(kind: &str) -> Option<(&'static [&'static str], &'static [&
         _ => return None,
     })
 }
-pub(super) fn valid_id(s: &str) -> bool {
+pub(crate) fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control)
 }
 pub(super) fn day(s: &str) -> bool {
@@ -118,13 +118,20 @@ fn integer(v: &Value) -> bool {
 /// Validate a books command, including UTF-8 byte limits and Gregorian calendar days.
 /// Unknown properties are accepted and retained as extensions.
 pub fn validate(kind: &str, payload: &Value) -> bool {
+    validate_with_optional_id(kind, payload, false)
+}
+pub(crate) fn validate_with_optional_id(kind: &str, payload: &Value, optional_id: bool) -> bool {
     let Some((required, defined)) = fields(kind) else {
         return false;
     };
     let Some(p) = payload.as_object() else {
         return false;
     };
-    if required.iter().any(|k| !p.contains_key(*k)) {
+    let optional_id = optional_id && matches!(kind, "addBook" | "addNote");
+    if required
+        .iter()
+        .any(|k| !p.contains_key(*k) && !(optional_id && *k == "id"))
+    {
         return false;
     }
     p.iter().all(|(k, v)| {
