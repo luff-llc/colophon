@@ -253,9 +253,9 @@ Hosts MUST warn the owner when an account passes half of it.
 
 ```json
 {"form":"raw","signing":"<base64>","agreement":"<base64>"}
-{"form":"webauthn","signing":"<base64>","rp":"id.luff.works","credential":"<base64>",
+{"form":"webauthn","signing":"<base64>","rp":"id.example.com","credential":"<base64>",
  "origins":["android:apk-key-hash:<base64url>"],
- "authorityOrigins":["android:apk-key-hash:<base64url>","https://id.luff.works","https://keys.id.luff.works"]}
+ "authorityOrigins":["android:apk-key-hash:<base64url>","https://id.example.com","https://keys.id.example.com"]}
 ```
 
 | Field | Rule |
@@ -1325,7 +1325,7 @@ authority entry except its own `endSessions`, and only while it is a current pri
 
 ```json
 {"records":[{"namespace":"notes","access":"propose","kinds":["addNote"]}],
- "services":[{"audience":"https://projects.luff.works/scopes/7","purposes":["task.read","task.propose"]}],
+ "services":[{"audience":"https://projects.example.com/scopes/7","purposes":["task.read","task.propose"]}],
  "expires":"2026-11-18T09:00:00Z","writes":500,"depth":1,
  "conditions":[{"lte":["args.amount",5000]}],"serves":["home"],"import":true}
 ```
@@ -1575,7 +1575,7 @@ clock, and no verifier refuses a link for its value (it must still be a well-for
 ```json
 {"protocol":"colophon/call/5","account":"<64 hex>","asOf":{"seq":41,"digest":"<64 hex>"},
  "signer":{"member":"<memberID>"},"key":"<base64>","links":["<base64>"],
- "audience":"https://projects.luff.works","purpose":"task.read","args":{"task":"T-12"},
+ "audience":"https://projects.example.com","purpose":"task.read","args":{"task":"T-12"},
  "requestId":"<43 chars>","created":"2026-11-11T09:01:00Z"}
 ```
 

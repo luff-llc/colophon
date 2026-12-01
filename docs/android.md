@@ -58,11 +58,11 @@ One session per process and account, made in `Application`:
 
 ```kotlin
 val session = ColophonSession(SessionConfiguration(
-    memberLabel = "Taupe", namespaces = listOf("reading.saved"),
+    memberLabel = "Example Reader", namespaces = listOf("reading.saved"),
     medium = AndroidSession.medium(context), privateDirectory = AndroidSession.privateDirectory(context),
-    keys = AndroidSession.memberKeys(context, "org.luff.taupe.member"),          // this app's member (Keystore)
+    keys = AndroidSession.memberKeys(context, "com.example.reader.member"),      // this app's member (Keystore)
     ownerController = PasskeyController(PasskeyProvider.restore(descriptor, CredentialManagerAdapter(activity)),
-                                        authorityOrigins = appPasskeyOrigins(context) + "https://id.luff.works"),
+                                        authorityOrigins = appPasskeyOrigins(context) + "https://id.example.com"),
     homes = listOf(HomeConfiguration("https://relay.toolsperson.com/v1/libraries/<slot>/",
                                      request = { account -> homeService.memberRequest(account) })),
     deviceSecrets = AndroidSession.deviceSecrets(context)))
