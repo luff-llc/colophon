@@ -1,8 +1,10 @@
 # First run: finding a person's library
 
-**Status:** draft, revision 4, 2026-12-01: narrowed for implementation; pending final review. Not implemented. Not
+**Status:** revision 5, 2026-12-01: accepted for implementation with the rulings applied. Not implemented. Not
 spec text: it changes no wire object and no verifier verdict. Statements about current behaviour were checked
-against the code at this revision and name the file. Everything else is a proposal.
+against the code at this revision and name the file. Everything else is the design to build. Appendix A tabulates
+the machine. Where the prose and the appendix differ, that is an error in this document, and the code follows the
+appendix until it is corrected.
 
 **Scope.** What a host app does on first launch to decide between continuing, joining and offering creation:
 
@@ -15,9 +17,11 @@ against the code at this revision and name the file. Everything else is a propos
 
 **Out of scope.**
 
-- **Creating a library, and releasing one whose app is gone.** The person chooses to create (§2.6); how it is done
-  is [first-run-creation.md](first-run-creation.md) ("the creation document"), which is not ready to build.
-  Nothing in this document creates a library.
+- **The arbitrated creation of a library, and releasing one whose app is gone.** Those are
+  [first-run-creation.md](first-run-creation.md) ("the creation document"), which is not ready to build. Until it
+  is, the person's choice to create (§2.6) runs the host's existing create path, followed by one insert into the
+  device selector (§7.1). This document designs no other creation, and nothing in it creates a library
+  automatically.
 - How a device or app joins, where an attempt's state lives, and how it is cleaned up. Those are defined in
   [colophon-0.6-admission.md](colophon-0.6-admission.md) ("the admission design"). This document builds on it and
   redefines none of it.
@@ -68,14 +72,20 @@ question is an adapter input with a typed result (§12).
 
 | Step | Question | Asked automatically | A hit shows |
 | --- | --- | --- | --- |
+| Own state | Does this app already hold anything of a join: a join record, marker, saved pointer, passkey journal or held files? | Yes, first | The row of §5.1 that matches decides. Nothing below is asked. |
 | A | Does the device selector name a library, or a creation under way? | Yes | "Continue" with the library's name, or a stop state (§2.2) |
-| B0 | Does a passkey answer, under a relying party this app is associated with? (presence) | Yes, where the platform can ask without a sheet when nothing is there (§2.3) | Nothing by itself. The credential is kept as evidence. |
+| B0 | Does a passkey answer, under the one relying party the host supplies? (presence) | Yes, where the platform can ask without a sheet when nothing is there (§2.3) | Nothing by itself. The credential is kept as evidence. |
 | C | Does the person's own cloud folder hold a library? | Yes, when the selector is `absent` | "Found your library" (§2.4) |
-| B1 | Is there exactly one account and Home the person confirmed? (admission) | Follows from A, C or a secondary path | "Welcome back", then today's passkey flow (§2.5, §6) |
+| B1 | Is there exactly one account the person confirmed, with a candidate Home? (admission) | Follows from A, C or a secondary path | "Welcome back", then today's passkey flow (§2.5, §6) |
 | — | None of the above | — | The choices (§2.6). The machine offers; the person decides. |
 
 A stops the order when it hits. B0 does not: with or without a credential the machine goes on to C. "I have an
 invite" and "Use another library" are secondary actions on every screen (§2.7).
+
+**Own state first.** The dispatch is single-valued. An app's own state is evaluated before anything else. If any
+row of the compatibility table (§5.1) matches, that row decides, whatever the selector says. Step A and the steps
+after it apply only when the app holds nothing: no join record, marker, saved pointer, passkey journal or held
+files. Appendix A.3 is the one table with every row in evaluation order.
 
 **A passkey is offered, never required** (§14.1). A get that is dismissed, declined or unanswered is `noAnswer`.
 It is not an error, it enters no stop state, and it returns the person to the screen that offered the passkey.
@@ -118,31 +128,33 @@ None of `unreadable`, `unavailable`, `presentNotReadable`, `noAnswer` or `unsupp
 
 ### 2.2 Step A: a library already on this device
 
-**Entry.** The selector answers `selected` or `creating` (§7.2).
+**Entry.** This app holds nothing (§2, own state first), and the selector answers `selected` or `creating`
+(§7.2). "Holds nothing" means no join record, marker or joined flag, saved pointer, passkey journal, stored
+request or held files: each answers `absent` and none `unreadable`. "Home hint" means the row carries at least one
+Home base.
 
-**`selected`.** One of the following, by this app's own state (§3). "Nothing held" means no join record, joined
-flag, saved pointer or held files, each answering `absent` and none `unreadable`. "Home hint" means the row
-carries at least one Home base.
+**`selected`.**
 
-| Case | This app's own state | Result |
+| Case | The row | Result |
 | --- | --- | --- |
-| A0 | A creation of that account by this app that is not yet adopted | The creation document. Not reachable until creation is built: nothing else writes such state. |
-| A1 | Join record `admitted` with the joined flag, same account | Open the session. Joined. |
-| A2 | Join record `admitted`, no joined flag, same account | Open the session; reread the selector; set the flag; then joined. A write that fails leaves a plain problem, not joined (§5, C7 and C14). |
-| A3 | Join record for the same account at an earlier stage | Resume that stage (§5) |
-| A4 | Nothing held; the row has a Home hint | `continue` (§8.2), whichever app the row names. |
-| A5 | Nothing held; no Home hint; the row names another app | `heldByAnotherApp` (§8.1) |
-| A6 | Nothing held; no Home hint; the row names **this** app | `unknown`. The row says this app holds the library, and it holds nothing. Nothing is created. The exit intended for this case is the release of the creation document. |
-| A7 | Anything naming another account | `otherLibrary` |
-| A8 | Any other combination | The row of §5 that matches; otherwise `unknown` |
+| A4 | Has a Home hint | `continue` (§8.2), whichever app the row names. |
+| A5 | No Home hint; names another app | `heldByAnotherApp` (§8.1) |
+| A6 | No Home hint; names **this** app | `unknown`. The row says this app holds the library, and it holds nothing. Nothing is created. The exit intended for this case is the release of the creation document. |
+
+The case numbers are kept from revision 4. Cases A1 to A3, A7 and A8 of that revision described an app that holds
+something. They are withdrawn, because that app's row of §5.1 decides: A1 is C8, A2 is C7, A3 is C2 to C6, and A7
+is C13, or C2 or C8 where those rows say otherwise. Case A0, a creation by this app that is not yet adopted,
+belongs to the creation document; no such state exists until that is built.
 
 Revision 3 sent A6 to `stranded` whether or not the library had a Home. With a Home hint the app is simply a new
 member and takes A4. Without one, `stranded` and its release are not designed yet, so the case is `unknown`.
 
-**`creating`.** Another app's creation is under way. The app compares the configuration digest in the row with its
-own (§7.3). Equal: `settingUp`; it rereads the selector and enters step A again when the answer is `selected`.
-Different: `configurationConflict`. In neither does it create, take over, or sign. What an app may do when a
-creation does not finish belongs to the creation document.
+**`creating`.** Another app's creation is under way. Nothing writes this answer until the creation document is
+built (§7.2). The app compares the configuration digest in the row with its own (§7.3). Equal: `settingUp`.
+Different: `configurationConflict`. In neither does it create, take over, or sign. Both end at a reread of the
+selector, and detection then starts again from the top: at `selected` that is step A; at another `creating` the
+digests are compared again; at `absent` or `unsupported` it is the steps after A, as on a first launch. What an
+app may do when a creation does not finish belongs to the creation document.
 
 **Opening is not joining.** Opening the session lets the machine read what the library holds. Only `joined`
 attaches the library to the app, drains queued items, and asks for sync (§5).
@@ -154,9 +166,9 @@ grant is signed by a controller of the library that the person holds (§8.2).
 
 B0 gathers evidence. It starts nothing and stops nothing.
 
-- **How.** One get with no allowed credential and the platform's immediately-available preference, under a
-  relying party this app is associated with (§11). Before a library is known that is the only relying party the
-  app can name. A `noAnswer` there says nothing about a credential under another relying party. Where the
+- **How.** One get with no allowed credential and the platform's immediately-available preference, under **one**
+  relying party, which the host supplies and the app is associated with (§11). B0 asks no other. A `noAnswer`
+  there says nothing about a credential under another relying party; asking several is out of scope here. Where the
   platform or the host's client has no such preference, B0 is not asked automatically: a sheet at every launch is
   not acceptable, and the passkey is then only a choice the person makes (§2.6).
 - **Nobody is asked.** The challenge is generated on the device. The app contacts no relying party, no Home and no
@@ -191,12 +203,16 @@ C is examined whether or not B0 returned a credential.
 
 ### 2.5 Step B1: passkey admission, and `needsLibrary`
 
-Today's passkey flow starts from an account and a Home's base (§1). B1 starts when both hold:
+Today's passkey flow starts from an account and a Home's base (§1). B1 starts when all three hold:
 
 1. a credential is in hand: kept from B0, or returned by a get the person chose to run;
-2. **exactly one** account and Home exist that the person supplied or confirmed: an invite, a library address
-   they entered or scanned, a library they chose on the screen of step C, or "Continue" with the library's name
-   on a device whose selector names it (§8.2).
+2. **exactly one** account exists that the person supplied or confirmed: an invite, a library address they
+   entered or scanned, a library they chose on the screen of step C, or "Continue" with the library's name on a
+   device whose selector names it (§8.2);
+3. a **candidate** Home for that account is known from the same source. The person does not confirm a Home. The
+   candidate is accepted only once the history fetched from it verifies from seq 1 against the account ID, and
+   `headQuorum` current Homes named by that history give fresh heads (§6.2 rule 4). A candidate that fails either
+   check is not used, and B1 stops (§6.2 rule 5).
 
 Then the person sees "Welcome back" and the flow of §6 runs.
 
@@ -204,7 +220,7 @@ Then the person sees "Welcome back" and the flow of §6 runs.
 The person sees "Welcome back. Open your invite, or scan from a device that has your library."
 
 - Its exits are an invite, a scan or entered address, and the choice of a named library. Each supplies
-  condition 2.
+  conditions 2 and 3.
 - It never creates, and it does not offer creation. A passkey that answers is evidence that a library may exist,
   and the device has no way to show it does not. Whether a person in this state may start a new library, and
   behind what warning, is open (Q5).
@@ -214,6 +230,12 @@ credential that the history lists as a current controller, with the relying part
 names. The credential that answered first is a candidate only. Nothing a hint or the selector says about a passkey
 is used.
 
+- **Several eligible credentials.** Every current WebAuthn controller whose roles and slot allow it to approve is
+  eligible. A later get allows the IDs of all of them under the relying party it names, and the platform chooses.
+- **No eligible credential.** The passkey path is not offered for this library. The fallback is approval by a
+  device that holds the library: the ordinary request, with the comparison (§8.2). This is not a failure and not
+  a stop state.
+
 **Declining.** A get that ends in `noAnswer` during B1 returns to the screen B1 started from. It is not a
 `joinProblem` and not a refusal.
 
@@ -222,7 +244,9 @@ is nobody to ask. A passkey alone does not locate a library in this design (§15
 
 ### 2.6 When nothing is found: the choices
 
-**Entry.** The selector is `absent`, step C offered nothing, and no credential is in hand.
+**Entry.** This app holds nothing, the selector is `absent` or `unsupported`, step C offered nothing, and no
+credential is in hand. An app that holds only a join record at `opening`, with no selector, sees the same screen
+without "Start a new library" (§5.1, C2).
 
 **The person sees.** "Get started", with these choices and no default among them:
 
@@ -231,7 +255,7 @@ is nobody to ask. A passkey alone does not locate a library in this design (§15
 | "I already have a library": use a passkey | A get the person started. A credential: step B1 or `needsLibrary`. `noAnswer`: back to this screen. |
 | "I have an invite" | §2.7 |
 | "Use another library" | §2.7 |
-| "Start a new library" | Creation, as the creation document defines it (§7.1) |
+| "Start a new library" | The host's existing create path, then one insert into the device selector (§7.1). The arbitrated machine of the creation document replaces this later. |
 
 Where the cloud folder was `unavailable`, the screen says that the folder could not be checked, with Retry.
 
@@ -296,14 +320,14 @@ calls** (pairing messages, and confirmation calls bound to the saved account and
 | State | Entry | The person sees | Authority and content | Read-only calls |
 | --- | --- | --- | --- | --- |
 | `waiting` | The request is recorded; no grant yet | The request is waiting; the comparison where one applies | None signed | Pairing messages for the stored request |
-| `confirm` | Two devices compare six digits; or two apps, where approval is by a device key (§8.2) | The digits; match or differ | None signed. A differing code ends the pairing. | Pairing messages |
+| `confirm` | Two devices compare six digits; or two apps, where approval is by a device key (§8.2) | The digits; match or differ | None signed. A differing code ends the pairing: the state returns to `waiting`, where a new comparison is available under the failure limit of spec §7.3. | Pairing messages |
 | `pendingAdmission` | The library on this device holds this device's grant; a Home has not confirmed the member, or cannot be reached | "Waiting for your library to confirm this device", Check Again | None signed. Not joined. | Check Again signs a confirmation call with the member key, bound to the saved account and request |
 | `continue` | The selector names a library with a Home hint and this app holds nothing (§2.2, A4) | "Continue" with the library's name; "Use your passkey", and "Approve from an app or device that has your library" (§8.2) | None until the person chooses. Then this app's own request, signed by its member key. | None |
 | `needsLibrary` | A credential is in hand, and there is not exactly one account and Home that the person confirmed (§2.5) | "Welcome back", with invite, scan and the choice of a named library. Creation is not offered. | None | None |
-| `otherLibrary` | The selector names an account other than the one this app's join record, marker, saved pointer or held files name; or an invite names another | "This device has another library", with both names | None signed, written or published. Ends at the next reread (§9 rule 4). | None |
-| `heldByAnotherApp` | The selector names a library with no Home hint, another app holds it, and this app holds nothing (§2.2, A5; §8.1) | "Your library is in another app on this device", with the way to open it and to add a Home | None | None |
-| `settingUp` | The selector reports a creation under way whose configuration digest equals this app's (§2.2, §7.3) | "Your library is being set up in another app on this device", with progress | None | None |
-| `configurationConflict` | The selector reports a creation under way whose configuration digest differs from this app's (§7.3) | "Another app is setting up your library." Nothing is created. | None | None |
+| `otherLibrary` | The selector names an account other than the one this app's join record, marker, saved pointer or held files name, where the app's row of §5.1 says so (C2, C13; C8 stays joined, with a note); or an invite names another; or this app's create found another library in the selector (§7.1) | "This device has another library", with both names; the way to open the other app; "I have an invite" and "Use another library" (§2.7). Nothing more is designed here (Q10). | None signed, written or published. Terminal until a reread changes its inputs (§9 rule 4). | None |
+| `heldByAnotherApp` | The selector names a library with no Home hint, another app holds it, and this app holds nothing (§2.2, A5; §8.1) | "Your library is in another app on this device", with the way to open it and to add a Home; "I have an invite" and "Use another library" (§2.7) | None. Terminal until a reread changes its inputs. | None |
+| `settingUp` | This app holds nothing, and the selector reports a creation under way whose configuration digest equals this app's (§2.2, §7.3) | "Your library is being set up in another app on this device", with progress | None. Ends at a reread of the selector: detection restarts from the top, also when the selector has become `absent` or `unsupported`. | None |
+| `configurationConflict` | This app holds nothing, and the selector reports a creation under way whose configuration digest differs from this app's (§7.3) | "Another app is setting up your library." Nothing is created. | None. Ends as `settingUp` does. | None |
 | `unsupportedLibrary` | The person's cloud folder holds a library with no Home (§2.4) | "Joining it from this device is not supported yet." | None | None |
 | `cannotHold` | The library's namespaces do not cover what this app declares (§7.3) | A plain explanation. Nothing is created. | None | None |
 | `joinProblem` | A step failed in a way a retry can fix: a write did not land, a transport failed outside the confirmation call, a provider was unavailable, or a Home answered with a code whose disposition is `joinProblem` (§4.1) | A plain problem and Retry | None new. The stage already recorded stays; the next pass rereads the disk. | As the recorded stage allows |
@@ -413,8 +437,8 @@ to the foreground, or Check Again. "Settle" is what happens once the session has
 
 | # | On disk | On a pass | Once opened | Test |
 | --- | --- | --- | --- | --- |
-| C1 | Nothing, no held files | Write join record `opening` for the selector's account, then open. No selector: the screens of §2. For an install with no earlier state this supersedes the existing host's first screen; it is the one intended change of behaviour in this table. | Waiting: record `requested` with the request's digest; `confirm`. | From empty state, the record reads `opening` before any file of the session exists. |
-| C2 | Record `opening`, no saved pointer | Open the selector's account if it is the record's. Another account: begin again for it only if there are no held files; otherwise `otherLibrary`. No selector: the returning screens of §2 (passkey, invite, another library). Creation is not offered and nothing is created. | As C1. A grant here: `unknown`. | Kill between the record and the pointer; relaunch with the same and with another selector, with and without held files. |
+| C1 | Nothing, no held files | The screens of §2: step A and the steps after it decide what is shown. Once the person has confirmed an account ("Continue", an invite, an entered or scanned address, a chosen library), write join record `opening` for that account, then open. For an install with no earlier state this supersedes the existing host's first screen; it is the one intended change of behaviour in this table. | Waiting: record `requested` with the request's digest; `confirm`. | From empty state, the record reads `opening` before any file of the session exists. |
+| C2 | Record `opening`, no saved pointer | Open the selector's account if it is the record's. Another account: begin again for it only if there are no held files; otherwise `otherLibrary`. To begin again is to set the record aside and offer the selector's library as to an app that holds nothing (§2.2); `opening` is rewritten when the person confirms it. No selector (`absent`, `unsupported`, or a creation under way): the returning path, which is the choices of §2.6 without "Start a new library" (passkey, invite, another library). Creation is not offered and nothing is created. | As C1. A grant here: `unknown`. | Kill between the record and the pointer; relaunch with the same and with another selector, with and without held files. |
 | C3 | Record `opening` and saved pointer | Read the stored request **before** the library opens. Missing: `unknown`. Then open. | Waiting: record `requested` with the digest read before opening, which must not have changed. A grant: `unknown`. | Kill after the pointer is saved; delete the stored request; assert `unknown` and that no new request file appears. |
 | C4 | Record `requested` or `approving`, and saved pointer | Check the stored request's digest before the library opens. Missing or different: `unknown`. Then open. | Waiting: `confirm`, or the waiting screen. | Change one byte of the stored request; assert `unknown` before any open. |
 | C5 | The approval step, from C4 | Reread the selector at four points: before writing `approving`; after the request is read; after signing, when the record becomes `granted`; before publishing. Another account at any of them: `otherLibrary`, nothing more signed or published. | — | Switch the selector at each of the four points; assert no marker, record not `admitted`, and for the first two that nothing was signed. Switch back; the join completes. |
@@ -462,10 +486,12 @@ Rules that hold across the rows:
   against the grant a Home holds.
 - **State from earlier releases is specified by rows C9 to C12**, not by a host-supplied reader. The kit reads
   those exact layouts and never rewrites what it cannot read.
-- **Adoption is a stated step, for layouts that predate the admission store only.** Rows C9 and C11, and row C7
-  when its state was written by an existing host, reach `admitted` from a layout that has no generation in the
-  admission store, which §3 would otherwise call `unknown`. New-format C7 already has a live generation and adopts
-  nothing. For an account with a Home, the pass runs two steps in order:
+- **Adoption is a stated step, for layouts that predate the admission store only.** Every row that starts from
+  state written by an earlier host release runs `adoptLegacy` **before** `admitted` is recorded in the new store.
+  That is rows C9 and C11, row C7 when its state was written by an existing host, and rows C6 and C16 when they
+  are reached from such state. Those layouts have no generation in the admission store, which §3 would otherwise
+  call `unknown`. New-format state adopts nothing: it reaches `admitted` through promotion, and then the join row
+  is written (§3). For an account with a Home, the pass runs two steps in order:
   1. `adoptLegacy` (admission design §3.11). It is one store transaction that creates the `root` row, a
      `manifest` with origin `legacy`, and the `pointer` naming it. It creates nothing else.
   2. **A separate, retried step:** the kit writes the join-record row at `admitted`, carrying the digest of the
@@ -473,6 +499,8 @@ Rules that hold across the rows:
 
   Each step is idempotent. A pass on which either did not commit behaves as the row says and runs it again. The
   live-generation check of §3 applies only once both have committed.
+- **Entering `joined` inserts the selector row if the selector is absent** (§7.2). A row that already exists is
+  left as it is.
 - **The guarded legacy reset is kept, and this machine never calls it.** An existing host has a reset of its own
   join state, allowed only when the marker, the saved pointer and every readable record name the same account. A
   kit that replaces that host keeps the rule exactly as narrow. No state of §4 leads to it, `unknown` never offers
@@ -563,13 +591,14 @@ Rules:
    the credential was registered or added**, or **the person's explicit confirmation** of the account. No such
    binding exists today (§15), so in this design the person confirms: by opening an invite, by entering or
    scanning the library's address, or by choosing a named library on a screen. "Continue" with the library's name
-   on a device whose selector names it is such a choice (§8.2).
+   on a device whose selector names it is such a choice (§8.2). The person confirms the account only. A Home is
+   a candidate until rule 4 accepts it.
 2. A user handle is a hint for what to offer (spec §17.4). It is never the confirmation.
 3. More than one candidate account, or none from a trusted source: automatic admission stops in `needsLibrary`.
 4. Before any authority signature, the device verifies the history from seq 1 against the account ID, requires
    that it names the asserting credential as a current controller, and requires fresh signed heads from
-   **`headQuorum` current Homes**, each fetched from that Home's own base (spec §13.4). One Home can show a valid
-   history that it cut short.
+   **`headQuorum` current Homes** named by that history, each fetched from that Home's own base (spec §13.4). One
+   Home can show a valid history that it cut short.
 5. A hint or address that leads nowhere is never treated as "no library". Step B1 then stops; it never leads to
    creation.
 6. No rule assumes one relying party. A credential's relying party is the one its controller's key descriptor
@@ -577,30 +606,54 @@ Rules:
 
 ---
 
-## 7. Creating a library (referenced), and what detection reads of it
+## 7. Creating a library, and the device selector
 
 ### 7.1 The choice
 
 Creating a library is the person's explicit choice, "Start a new library" on the choices screen (§2.6), on a
-platform with a store for the device selector. Nothing in this document creates one, and no answer of §2 leads to
-creation by itself.
+platform with a store for the device selector. No answer of §2 leads to creation by itself.
 
-How a library is created, what the person is told before it is, what happens when several apps try at once, and
-how a device stops using a library whose app is gone are designed in
-[first-run-creation.md](first-run-creation.md). That document is not ready to build.
+**Until the creation document is ready**, the choice does this, in order:
 
-What "Start a new library" does in a build that has this document and not that one is not decided here (Q13).
+1. the host's existing create path runs, unchanged (§1, "Creation with no Home");
+2. when it succeeds, the app inserts the selector row for the new account, under the contract of §7.2;
+3. detection runs again from the top, and the app's own state decides (§5.1).
 
-### 7.2 The device selector, as detection reads it
+**Stated limit.** Nothing arbitrates between two apps that create at the same moment. Each create succeeds in its
+own storage, one insert wins, and the other app finds a row that names another account: its state is
+`otherLibrary`, and the library it created stays in its own storage, unselected and untouched. Nothing is merged
+or deleted. The arbitrated machine of [first-run-creation.md](first-run-creation.md) replaces this later. That
+document also designs what the person is told before a library is created, and how a device stops using a library
+whose app is gone.
 
-The device selector is one value that every entitled app on the device can read. Its store, its row format and
-every write to it belong to the creation document. Detection needs only the answer, which is one of:
+### 7.2 The device selector: a minimal contract
+
+The device selector is one value that every entitled app on the device can read. This section is the minimum that
+detection and an ordinary join need. The creation document extends it with a creation under way, its arbitration
+and release; nothing here depends on that extension.
+
+**The row.** At most one row: `selected(account, app, Home bases)`. The account is the library's ID. The app is
+the one that wrote the row. The Home bases are the library's Homes as that app knew them when it wrote, possibly
+none.
+
+**The one write: insert if absent.** An app inserts the row, in one transaction that succeeds only when the store
+holds no row, at two moments:
+
+- when it becomes `joined` (§9 rule 3), for the joined account;
+- when its own create succeeds (§7.1), for the created account.
+
+If a row already exists the app writes nothing, whatever the row says, and the state is as the tables say. The
+same account is the ordinary case. Another account is the app's row of §5.1: `otherLibrary`, or joined with a note
+in C8. This document defines no update and no removal of the row; those belong to the creation document and to
+Q10.
+
+**What a read answers.**
 
 | Answer | Carries | Meaning |
 | --- | --- | --- |
-| `absent` | — | The store opened and holds no selection |
-| `creating` | a configuration digest | Another app's creation is under way (§2.2) |
-| `selected` | the account ID, the app that holds it, the library's Home bases | This device uses that account |
+| `absent` | — | The store opened and holds no row |
+| `selected` | the account ID, the app that wrote the row, the library's Home bases | This device uses that account |
+| `creating` | a configuration digest | Another app's creation is under way (§2.2). Only the creation document's machine writes it; no build writes it until then. A build that reads it follows §2.2. |
 | `unreadable`, `unavailable`, `unsupported` | — | As §2.1. Never `absent`. |
 
 Rules detection depends on:
@@ -612,9 +665,9 @@ Rules detection depends on:
   `unknown`, and nothing is created.
 - **Every entitled writer is inside the trust boundary.** Any app, extension or older build with the entitlement
   can write the store. That is stated, not prevented (§13 case 4).
-- **Who writes `selected` when no library is created** (an app that joins on a device whose selector was `absent`)
-  is not specified in this revision (Q14). Until it is, step A hits only on a device where creation wrote the
-  selector.
+- **The Home bases are as old as the insert.** The row is not updated when a library gains a Home. A second app
+  may therefore see `heldByAnotherApp` for a library that now has one; its exits are the secondary paths (§4).
+  This is a stated limit of the minimal contract.
 
 ### 7.3 Configuration and namespaces
 
@@ -623,8 +676,9 @@ Rules detection depends on:
 - **Any differing field is a conflict.** An app that finds a creation under way with a digest other than its own
   stops in `configurationConflict` (§4). The digest does not say which field differs (label, namespace list,
   keyring and policy, or Home list), and the app does not guess. It does not race, and it does not create a
-  second library. The state ends when the selector changes: at `selected` the app enters step A; at another
-  `creating` it compares again. An equal digest is `settingUp`.
+  second library. The state ends at a reread of the selector, when detection restarts from the top: at `selected`
+  the app enters step A; at another `creating` it compares again; at `absent` or `unsupported` it takes the steps
+  after A (§2.2). An equal digest is `settingUp`, with the same exits.
 - Namespaces are fixed at genesis, at most 64, and never removed (spec §20). Adding one later is deferred (Q8).
 - Every app of one developer supplies the same canonical namespace list to the kit.
 - An existing library whose namespaces do not cover what an app declares: that app stops in `cannotHold` and
@@ -666,9 +720,10 @@ declares. The grant is signed by a controller of the library that the person hol
 another app lists this one, and no key is shared between the two apps.
 
 **The hint and its confirmation.** The selector's account and Home bases are a hint (§7.2). The person sees
-"Continue" with the library's name, and choosing it is their confirmation of the account (§6.2 rule 1). Everything
-after that rests on the history, verified from seq 1 against the account ID, with heads from `headQuorum` Homes
-(§6.2 rule 4). A hint that does not verify stops; it never leads to creation.
+"Continue" with the library's name, and choosing it is their confirmation of the **account** (§6.2 rule 1). It
+confirms no Home. A Home base from the selector is a **candidate**: it is accepted only once the history fetched
+from it verifies from seq 1 against the account ID, and `headQuorum` current Homes named by that history give
+fresh heads (§6.2 rule 4). A candidate that does not verify is not used; it never leads to creation.
 
 **Whether the library has a passkey is read only from a verified history**, never from the selector and never
 from a get that went unanswered. The second app has such a history once a passkey answered and its history read
@@ -678,10 +733,13 @@ verified. Otherwise the app that holds the library has it.
 
 - The app runs a get with no allowed credential (§2.3) and reads the history with the credential that answers
   (§6.1), using the selector's account and Home as the place to ask.
-- From the verified history it chooses the credential for the remaining steps: a current WebAuthn controller
+- From the verified history it takes the credentials for the remaining steps: every current WebAuthn controller
   whose roles and slot allow it to approve (admission design §4.1, §4.5), under the relying party that
-  controller's descriptor names. Later gets name that credential. So nothing depends on the selector naming a
-  passkey, and a first answer from a credential that can read but not approve is not a failure.
+  controller's descriptor names. With several, a later get allows all of their IDs and the platform chooses. So
+  nothing depends on the selector naming a passkey, and a first answer from a credential that can read but not
+  approve is not a failure.
+- With **no** credential eligible to approve, the passkey path is not offered. The fallback is approval by a
+  device that holds the library, with the comparison (below).
 - The app then approves its own stored request, as the admission design's flow for a new device does (admission
   design §4.3), and the join runs as an admission attempt: `granted`, the Home's confirmation, promotion.
 
@@ -798,14 +856,14 @@ Two rules bind first run whatever is designed later:
 
 | | Apple (iOS, iPadOS, visionOS, macOS) | Android | Web |
 | --- | --- | --- | --- |
-| Store for the device selector | SQLite in the App Group container (creation document) | No shared container between apps. A provider protected by a signature-level permission is one candidate; not designed (Q3). Until it is, the selector is `unsupported`. | None. The browser is always a new device. |
+| Store for the device selector | SQLite in the App Group container (§7.2; extended by the creation document) | No shared container between apps. A provider protected by a signature-level permission is one candidate; not designed (Q3). Until it is, the selector is `unsupported`. | None. The browser is always a new device. |
 | Step A | Yes | When Q3 is settled | Never |
 | Step B0, presence (§2.3) | AuthenticationServices, no allowed credential, immediately-available option. A credential, or `noAnswer`. | Credential Manager, no allowed credential; the immediately-available preference belongs to the host's `CredentialClient`. A credential, or `noAnswer`. | Not asked automatically |
 | Proof that no passkey exists | None (§2.1) | None (§2.1) | None (§2.1) |
 | Relying party association | For each relying party the app uses, the app is listed in that relying party's associated-domains file | For each relying party the app uses, the app is listed in its asset links; the WebAuthn origin is `android:apk-key-hash:` of the signing certificate (`apkKeyHashOrigin`) | The page's origin |
 | Step C | The person's cloud folder | Not designed; `unsupported` | Never |
 | Automatic creation | Never | Never | Never |
-| "Start a new library" (§2.6) | Offered, by the person's choice; how is the creation document | Not offered until Q3 is settled | Not offered by this design; when designed, always with a Home |
+| "Start a new library" (§2.6) | Offered, by the person's choice: the host's existing create, then the selector insert (§7.1) | Not offered until Q3 is settled | Not offered by this design; when designed, always with a Home |
 | A passkey | Offered, never required | Offered, never required | Offered, never required |
 | Requires a Home | No | No on one device; yes across devices | Always |
 
@@ -827,19 +885,19 @@ cannot take step B1 with it.
 
 | Layer | Holds | Does not hold |
 | --- | --- | --- |
-| Rust core | The detection order, every state in §2 and §4, the dispositions of §4.1, the rows of §5, the rules in §9. Pure: inputs in, state and effects out, as the now-playing machine ([now-playing-core.md](now-playing-core.md)). | UI, storage, platform calls, clocks it reads itself |
+| Rust core | The detection order, every state in §2 and §4, the dispositions of §4.1, the rows of §5, the rules in §9. Pure: inputs in, state and effects out, as the now-playing machine ([now-playing-core.md](now-playing-core.md)). In `crates/colophon-core/src/v06/first_run/`, coded from the tables of Appendix A, with one test for each compatibility row and queue rule. No bindings in the first change. | UI, storage, platform calls, clocks it reads itself |
 | Platform adapter | Answers the inputs below with typed results. Carries out effects in order. | Any decision |
 | UI kit (SwiftUI, Compose, web component) | One screen per state. Mounts the WebAuthn presentation context. | Any rule |
 
 Adapter inputs. Every one can also answer `unreadable`, `unavailable` or `unsupported`, and none of those is ever
-mapped to an absent value.
+mapped to an absent value. This table is a summary; the complete list, with every value, is Appendix A.1.
 
 | Input | Typed result |
 | --- | --- |
 | Device selector | `absent`, `creating(digest)`, `selected(account, app, homes)` (§7.2) |
 | Passkey presence | `credential(id, userHandle?)`, `noAnswer(reason)`. The reason is for diagnostics only. No reason is evidence of absence. |
 | Cloud folder | `absent`, `libraries([account])`, `presentNotReadable` |
-| Account resolution | `confirmed(account, home, source)` where the source is an invite, an entered address, a chosen folder, or the selector's library chosen on "Continue"; `none`; `several` |
+| Account resolution | `confirmed(account, candidateHome, source)` where the source is an invite, an entered address, a chosen folder, or the selector's library chosen on "Continue"; `none`; `several` |
 | Own state | join record, marker, saved pointer, stored request digest, grant present, the digest of the request the grant embeds, held files: each `absent`, a value, or `unreadable` |
 | Legacy state | `none`, `emptyMarker(pointer)`, `midJoin(pointer)`, `passkeyJournal(admitted or unfinished)`, unbound queue items |
 | Library's controllers | from a verified history only: each current controller's key ID, form, relying party (for WebAuthn), roles and slot |
@@ -877,7 +935,10 @@ Cases about creation, takeover and release moved to the creation document (§10 
 | 15 | A Home refuses the confirmation call | Exactly one outcome per answer (§4.1). No refusal joins, moves the join record backwards, or deletes. |
 | 16 | Another app's creation is under way | `settingUp` or `configurationConflict` (§2.2). This app does not create, take over or sign. |
 | 17 | The selector, or a hint, is wrong about the library's passkey or its relying party | Not used. The credential and its relying party are taken from the verified history's controllers (§2.5, §8.2). |
-| 18 | The first passkey that answers can read the history but cannot approve | Not a failure. The app chooses an approving controller from the verified history and asks for it (§8.2). |
+| 18 | The first passkey that answers can read the history but cannot approve | Not a failure. The app takes the approving controllers from the verified history and asks for them (§8.2). |
+| 19 | Two apps create a library at the same moment | A stated limit until the creation document is built (§7.1). Each create succeeds in its own storage and one selector insert wins. The other app is `otherLibrary`, with the library it created unselected and untouched. Nothing is merged or deleted. |
+| 20 | A verified history lists no credential that may approve | The passkey path is not offered. Approval by a device that holds the library remains (§2.5). |
+| 21 | The selector's Home base is wrong or hostile | It is a candidate only. It is used once its history verifies against the account the person confirmed and `headQuorum` current Homes named by that history give fresh heads (§8.2). Otherwise it is not used, and nothing is created. |
 
 ---
 
@@ -942,13 +1003,13 @@ Numbers are kept from revision 3 so that earlier reviews still point at the righ
 11. **Platforms without a store for the selector.** The visible design of first run on the web and, until Q3, on
     Android, where this design offers no creation.
 12. **Approval by the device key, to be confirmed.** §8.2 reads the person's alternative to adding a passkey as
-    today's approval by the app that holds the device key, with the comparison. Is that the intended reading?
-13. **"Start a new library" before the creation document is built.** What the choice does in a build that has
-    detection only (§7.1).
-14. **Who writes the selector on a join.** An app that joins a library on a device whose selector was `absent`
-    writes nothing to it in this revision, so step A hits only where creation wrote it (§7.2).
-15. **More than one relying party.** When a host first offers a credential under a second relying party: which
-    relying parties step B0 asks, and in what order (§2.3).
+    today's approval by the app that holds the device key, with the comparison. Is that the intended reading? Not
+    blocking: the path exists either way.
+13. *Closed.* Until the creation document is built, "Start a new library" is the host's existing create followed
+    by the selector insert, with the stated limit of §7.1.
+14. *Closed.* An app inserts the selector row when it becomes `joined` and when its own create succeeds (§7.2).
+15. *Out of scope here.* Step B0 asks one relying party, supplied by the host (§2.3). Which relying parties to
+    ask, and in what order, once a host offers a second one is a later proposal.
 
 ---
 
@@ -981,3 +1042,298 @@ further trust expansion on top of that, and as first drafted it does not work: u
 approve-only key cannot sign a grant; adding it at once needs `addThreshold` control units and the new key's
 possession proof; it has no stated source for the historical epoch shares a grant carries; and notices to other
 devices are not a guaranteed route in 0.5 (spec §17.5), so "shown on the person's other devices" cannot be a rule.
+
+---
+
+## Appendix A. Implementation tables
+
+This appendix adds no design. It restates §2 to §9 as the tables a pure machine is coded from: facts and events
+in, a state and an ordered list of effects out. The machine reads no file, clock or network itself; the adapter
+answers every fact and carries out every effect in the order given (§12). Where tabulating needed a choice the
+text above did not make, the choice is listed in A.7 for review.
+
+A **pass** is a launch, a return to the foreground, Check Again or Retry (§5). On a pass the adapter reads the
+facts of A.1 and the machine evaluates A.3 from row 1.
+
+### A.1 Input facts
+
+Each fact has exactly the values listed. `unreadable` means the thing exists and cannot be read; it is never
+mapped to `absent` (§9 rule 2).
+
+| # | Fact | Symbol | Values | When read |
+| --- | --- | --- | --- | --- |
+| I1 | This app's identifier | `thisApp` | a value | Host constant |
+| I2 | This app's configuration digest (§7.3) | `config` | a value | Host constant |
+| I3 | The relying party for step B0 (§2.3) | `rp` | one value | Host constant |
+| I4 | Whether the platform can ask B0 without a sheet when nothing is there | `silentGet` | `yes`, `no` | Host constant |
+| I5 | Device selector (§7.2) | S | `absent`, `selected(account, app, homes)`, `creating(digest)`, `unreadable`, `unavailable`, `unsupported` | Every pass, and every reread of §9 rule 4 |
+| I6 | Join record (§3) | R | `absent`; `record(account, stage, requestDigest, format)`; `unreadable`. The stage is `opening`, `requested`, `approving`, `granted` or `admitted`. The digest is absent at `opening`. The format is `legacy` or `new` (below). | Every pass |
+| I7 | Marker, or the joined flag in new-format state (§3) | M | `absent`, `empty` (legacy only), `names(account)`, `unreadable` | Every pass |
+| I8 | Saved pointer | P | `absent`, `account`, `unreadable` | Every pass |
+| I9 | Stored request | Rq | `absent`, `digest`, `unreadable` | Every pass, before the session opens; again after it opens where a row says "reread" |
+| I10 | Held files (record or session folders hold any file) | F | `absent`, `present`, `unreadable` | Every pass |
+| I11 | Passkey journal | J | `absent`, `admitted(account)`, `unfinished`, `unreadable` | Every pass, and used only by rows where R is `absent` |
+| I12 | Live generation for the record's account in the admission store (§3) | G | `live` (its manifest names this member), `absent`, `unreadable`, `notApplicable` (an account with no Home, or a build without the admission store, §14.2) | Every pass |
+| I13 | Passkey presence, step B0 (§2.3) | K | `notAsked`, `credential(id, userHandle?)`, `noAnswer(reason)` | Asked on a pass only when nothing is held, S is `absent` or `unsupported`, and `silentGet` is `yes`; otherwise `notAsked`. Also the result of a get the person starts. |
+| I14 | Cloud folder, step C (§2.4) | C | `notAsked`, `absent`, `libraries(list of (account, name, hasHome))`, `presentNotReadable`, `unavailable`, `unreadable`, `unsupported` | Asked on a pass only when nothing is held and S is `absent`; otherwise `notAsked` |
+| I15 | The session, once opened | N | `notOpened`, `waiting` (no grant for this device), `grant(embeddedRequestDigest)`, `unreadable`, `failed` | After the effect `openSession` |
+| I16 | This device's own revocation in the verified history (§4.1) | V | `none`, `revoked` | After the session opens |
+| I17 | A Home's answer to the confirmation call | A | `confirmed`, or one of answers 1 to 24 of §4.1, with `Retry-After` when given | After the effect `askHome` |
+| I18 | Account resolution (§2.5, §2.7) | — | `confirmed(account, candidateHome, source)` with source `invite`, `address`, `folder` or `selector`; `none`; `several` | When the person acts |
+| I19 | Result of a passkey admission attempt, step B1 (admission design) | — | `promoted`, `noAnswer`, `notVerified`, `noQuorum`, `retryable`, `refused(words)` | After the effect `startAttempt` |
+| I20 | The library's controllers, from a verified history only | — | a list of (credential ID, relying party, may approve); the eligible set is those that may approve, and may be empty | With the verified history, in B1 |
+| I21 | Namespace compatibility (§7.3) | — | `covers`, `lacks(list)` | With the verified history |
+| I22 | Pairing (spec §7.3) | — | `digits`, `matched`, `differed(newComparison: yes or no)` | From the pairing layer |
+| I23 | Result of a write the machine requested | — | `ok` (written and read back), `failed`; for the selector insert: `inserted`, `exists(row)`, `failed` | After each write effect |
+| I24 | Result of the host's create (§7.1) | — | `created(account, homes)`, `failed`, `cancelled` | After the effect `runHostCreate` |
+| I25 | A queued item (§5.2) | — | `bound(account)`, `unbound`, `undecodable`; and whether it is already durably in the library | At each drain |
+
+Terms the tables use:
+
+- **Nothing held:** R, M, P, Rq, F and J are all `absent`.
+- **Own account:** the one account that R, M (when it names one), P and J (when `admitted`, and R is `absent`)
+  name. Row 2 guarantees there is only one.
+- **σ, the selector against the own account:** `same` when S is `selected` with the own account; `other` when S
+  is `selected` with another account; `none` when S is `absent`, `unsupported` or `creating`; `unavailable`.
+- **Format.** `new`: the join record is a row of the admission store. `legacy`: the join began in state written
+  by an earlier host release. That is the existing host's record file, and also a record this machine writes
+  while it resumes such state (rows 13, 34 and 36).
+
+### A.2 States and effects
+
+**States.** The fifteen of §4, and five screens of §2 and §5 that §4 does not list. Naming them adds no rule.
+
+| # | State | Defined in |
+| --- | --- | --- |
+| 1 | `detecting` | A pass is being evaluated, or the session is opening. Progress only. |
+| 2 | `choices(offerCreate, folderUnchecked)` | §2.6; with `offerCreate` false it is the returning path of C2 |
+| 3 | `foundLibrary` | §2.4: the libraries found, or download progress |
+| 4 | `needsLibrary` | §2.5, §4 |
+| 5 | `continue` | §2.2 A4, §4, §8.2 |
+| 6 | `welcomeBack` | §2.5: step B1 is running as a passkey admission attempt |
+| 7 | `waiting` | §4 |
+| 8 | `confirm` | §4 |
+| 9 | `pendingAdmission` | §4 |
+| 10 | `passkeyJoinOwned` | §5.1 C12: the host's passkey join screen owns the state |
+| 11 | `otherLibrary` | §4 |
+| 12 | `heldByAnotherApp` | §4 |
+| 13 | `settingUp` | §4 |
+| 14 | `configurationConflict` | §4 |
+| 15 | `unsupportedLibrary` | §4 |
+| 16 | `cannotHold` | §4 |
+| 17 | `joinProblem` | §4 |
+| 18 | `refused(action)` | §4, §4.1; the action is none or Check Again |
+| 19 | `unknown` | §4 |
+| 20 | `joined(legacy, note)` | §4; `legacy` is the state of C9; `note` names another account in the selector (C8) |
+
+**Effects.** The machine may request these and no others. An effect that writes reports I23 before the next
+effect runs.
+
+| # | Effect | Meaning | Ordering rule |
+| --- | --- | --- | --- |
+| X1 | `show(state)` | Show the state's screen (§4) | Last in each list |
+| X2 | `readFacts` | Read I5 to I12 for a pass | First on a pass |
+| X3 | `rereadSelector` | Read I5 again | At every point of §9 rule 4 |
+| X4 | `askPresence(rp)` | The get of step B0, or one the person started | Never before X2 |
+| X5 | `listFolder` | Step C; and, for a chosen library with a Home, reading and verifying its history from the folder | Only when S is `absent` and nothing is held |
+| X6 | `writeRecord(account, stage, digest)` | Write the join record and read it back | Before the first persistent or signing step of the stage (§9 rule 1) |
+| X7 | `openSession(account)` | Open the library's session; reports I15 and I16 | After Rq has been read wherever P exists (§5.1) |
+| X8 | `startAttempt(account, candidateHome, credential)` | Step B1 as a passkey admission attempt; later gets allow every eligible credential ID | After X6 wrote `opening` |
+| X9 | `startPairing` | Begin a comparison for the stored request | Only in `waiting` |
+| X10 | `signGrant` | The approval step of C5: sign the grant and record `granted`, one unit | After X6 wrote `approving`, and after X3 |
+| X11 | `publish` | Publish after an approval (C5) | After X3 |
+| X12 | `askHome` | One history exchange, then one confirmation call with the member key; reports I17 | Never when V is `revoked` |
+| X13 | `adoptLegacy` | Admission design §3.11 | Before X6 writes `admitted` in the new store, for `legacy` format and an account with a Home |
+| X14 | `writeJoinedFlag(account)` | Write the marker or joined flag and read it back | After X6 wrote `admitted`, and after X3 |
+| X15 | `insertSelector(account, thisApp, homes)` | Insert if absent (§7.2); reports I23 | After the joined flag reads back, or after the host's create |
+| X16 | `attach` / `detach` | Attach the library, allow the drain and sync; or stop them | `attach` only in `joined` |
+| X17 | `runHostCreate` | The host's existing create path (§7.1); reports I24 | Only from `choices` with `offerCreate` |
+| X18 | `convertJournal` | C11: the journal at `admitted` becomes record `admitted` | Before X7 |
+| X19 | `markLegacyItems` | Q-8 and Q-9, under the queue lock | Only in `joined` with `legacy` |
+| X20 | `drainItem`, `removeItem`, `discardItem`, `requestSync` | §5.2 | As A.6 |
+
+### A.3 The dispatch table
+
+Rows are evaluated in order and the first match decides. Rows 1 to 37 are evaluated on a pass, before the session
+opens (N is `notOpened`). Rows 38 to 56 are evaluated when a session opened by an earlier row reports N, and each
+names the rows it follows. Row 37 is the catch-all of the first part. In the second part, the rows that follow
+each opening row cover every value of N. "Row" names the case of §2.2 or §5.1 the line implements.
+
+| # | Row | Precondition | Outcome |
+| --- | --- | --- | --- |
+| 1 | C15 | Any of S, R, M, P, Rq, F or G is `unreadable` | `unknown` |
+| 2 | C15 | R, M, P and J (J only when R is `absent`) name more than one account | `unknown` |
+| 3 | §2.1 | Nothing held; S `unavailable` | `joinProblem`, with Retry |
+| 4 | A4, C1 | Nothing held; S `selected`; homes not empty | `continue` |
+| 5 | A5, C1 | Nothing held; S `selected`; homes empty; app is not `thisApp` | `heldByAnotherApp` |
+| 6 | A6, C1 | Nothing held; S `selected`; homes empty; app is `thisApp` | `unknown` |
+| 7 | §2.2 | Nothing held; S `creating(d)`; d equals `config` | `settingUp` |
+| 8 | §2.2 | Nothing held; S `creating(d)`; d differs from `config` | `configurationConflict` |
+| 9 | §2.4 | Nothing held; S `absent`; C `unreadable` | `unknown` |
+| 10 | §2.4, C1 | Nothing held; S `absent`; C `presentNotReadable` or `libraries` | `foundLibrary` |
+| 11 | §2.5, C1 | Nothing held; S `absent` or `unsupported`; K `credential` | `needsLibrary`, with the credential kept |
+| 12 | §2.6, C1 | Nothing held; S `absent` or `unsupported`; none of rows 9 to 11 | `choices`, with `offerCreate` true only when S is `absent`, and `folderUnchecked` true when C is `unavailable` |
+| 13 | C9 | M `empty`; P present; R `absent`, or R `admitted` for the same account | Open the session; then rows 38, 39, 41 to 43 |
+| 14 | C15 | M `empty`; any other combination | `unknown` |
+| 15 | C15 | M names an account; and P `absent`, or R `absent`, or R at a stage before `admitted` | `unknown` |
+| 16 | C15 | M names an account; R `admitted` in `new` format; G `absent` | `unknown` |
+| 17 | C8 | M names an account; R `admitted`; P present | Open the session; then rows 38, 39, 40 |
+| 18 | C15 | M `absent`; R at `requested` or later; P `absent` | `unknown` |
+| 19 | C13, C2 | M `absent`; R present; σ `other`; and not all of: R `opening`, P `absent`, F `absent`, Rq `absent` | `otherLibrary`. Nothing written. |
+| 20 | C2 | M `absent`; R `opening`; P, F and Rq `absent`; σ `other` | Begin again: set the record aside and take the outcome of rows 4 to 6 for the selector's library. `opening` is rewritten for that account only when the person confirms it (T4, T5). |
+| 21 | §2.1 | M `absent`; R present; σ `unavailable` | `joinProblem`, with Retry. The record stays. |
+| 22 | C2 | M `absent`; R `opening`; P `absent`; σ `none` | `choices` with `offerCreate` false |
+| 23 | C2 | M `absent`; R `opening`; P `absent`; σ `same` | Open the session; then rows 38, 39, 45, 46 |
+| 24 | C15, C3 | M `absent`; R `opening`; P present; Rq `absent` | `unknown`. Nothing opened. |
+| 25 | C3 | M `absent`; R `opening`; P present; Rq a digest | Open the session; then rows 38, 39, 45, 47, 48 |
+| 26 | C15, C4, C6 | M `absent`; R `requested`, `approving` or `granted`; P present; Rq `absent` or not the record's digest | `unknown`. Nothing opened. |
+| 27 | C4 | M `absent`; R `requested` or `approving`; P present; Rq equals the record's digest | Open the session; then rows 38, 39, 49 to 51, 54, 55 |
+| 28 | C6 | M `absent`; R `granted`; P present; Rq equals the record's digest | Open the session; then rows 38, 39, 52 to 54, 56 |
+| 29 | C15 | M `absent`; R `admitted` in `new` format; P present; G `absent` | `unknown` |
+| 30 | C7 | M `absent`; R `admitted`; P present | Open the session; then rows 38, 39, 44 |
+| 31 | C13 | M and R `absent`; P present; σ `other` | `otherLibrary`. Nothing written. |
+| 32 | C12 | M and R `absent`; J `unfinished` or `unreadable` | `passkeyJoinOwned`. The machine starts nothing else and touches no file. |
+| 33 | §2.1 | M and R `absent`; P present; σ `unavailable` | `joinProblem`, with Retry |
+| 34 | C11 | M and R `absent`; J `admitted`; P present | `convertJournal`, then open the session; then rows 38, 39, 44 |
+| 35 | C15, C10 | M, R and J `absent`; P present; Rq `absent` | `unknown`. Not restarted as a new join. |
+| 36 | C10 | M, R and J `absent`; P present; Rq a digest | Open the session; then rows 38, 39, 45, 47, 48 |
+| 37 | C15 | **Catch-all:** any combination no earlier row matched | `unknown` |
+| 38 | §4 | After any opening row; N `failed` | `joinProblem`, with Retry |
+| 39 | C15 | After any opening row; N `unreadable`, or a reread of Rq is `unreadable` | `unknown` |
+| 40 | C8 | After row 17 | `joined`; with σ `other`, the note and nothing taken; T25 |
+| 41 | C9 | After row 13; σ `other` | `joined`, `legacy`, with the note. Nothing asked and no upgrade written this pass. |
+| 42 | C9 | After row 13; σ not `other`; Rq `absent`, or V `revoked` | `joined`, `legacy`. No call is built and no upgrade is written. |
+| 43 | C9 | After row 13; otherwise | `joined`, `legacy`; `askHome`; then A.5 |
+| 44 | C7, C11 | After row 30 or 34 | Complete the join: T22 |
+| 45 | C18 | After row 23, 25 or 36, or after the first open of a confirmed account (T4); N `grant` | `unknown` |
+| 46 | C1, C2 | After row 23 or T4; N `waiting` | Write R `requested` with the request's digest; `waiting` |
+| 47 | C15, C3, C10 | After row 25 or 36; N `waiting`; a reread of Rq differs from the digest read before the open | `unknown` |
+| 48 | C3, C10 | After row 25 or 36; N `waiting`; Rq unchanged | Write R `requested` with that digest, in `legacy` format after row 36; `waiting` |
+| 49 | C4 | After row 27; N `waiting` | `waiting` |
+| 50 | C17 | After row 27; N `grant`; R in `new` format | `unknown` |
+| 51 | C15, C16 | After row 27; N `grant(d)`; R in `legacy` format; a reread of Rq, or d, is not the record's digest | `unknown`. Nothing asked. |
+| 52 | C18 | After row 28; N `waiting` | `unknown` |
+| 53 | C15, C6 | After row 28; N `grant(d)`; d is not the record's digest | `unknown`. Nothing asked. |
+| 54 | §4.1 | After row 27 or 28; none of rows 50 to 53; V `revoked` | `refused`, with no action. No call is built. |
+| 55 | C16 | After row 27; none of rows 49 to 51, 54 | `askHome`, without signing again; then A.5 |
+| 56 | C6 | After row 28; none of rows 52 to 54 | `askHome`; then A.5 |
+
+Row C5 is the approval step and row C14 a failed write; both are transitions (T21, T23). Rows C16 to C18 cannot
+be told from C4, C6 and C1 to C3 before the session opens, because the grant is read from the opened library;
+they are rows 45 and 50 to 55.
+
+### A.4 Transitions
+
+"Pass" means: `readFacts`, then A.3 from row 1. Every state not listed has T1 as its only exit.
+
+| # | State | Event | Next state and effects, in order |
+| --- | --- | --- | --- |
+| T1 | Any | Launch, return to the foreground; Check Again or Retry where the state offers one | Pass. Retry after a `Retry-After` is not offered before that time. |
+| T2 | Any, at a reread of §9 rule 4 | `rereadSelector` answers | σ `other`: `otherLibrary`, and nothing more is signed, written or published. `unavailable`: `joinProblem`. `unreadable`: `unknown`. Otherwise the step goes on. After row 43 the state stays `joined`, `legacy`, and only the upgrade is skipped. |
+| T3 | Any screen but `unknown` | An invite is opened, or the person chooses "I have an invite" or "Use another library" (§2.7) | Account resolution (I18). `none` or `several`: the state stays. `confirmed`: if the own account, or S, names another account, `otherLibrary`; otherwise T4, or T5 when a credential is in hand. |
+| T4 | `continue` ("Approve from an app or device that has your library"), or after T3 or T10 | An account is confirmed and no credential is in hand | `writeRecord(account, opening)`; a failed write is `joinProblem`. Then `openSession`; then rows 38, 39, 45, 46. |
+| T5 | `continue` ("Use your passkey"), or after T3 or T10 | An account is confirmed, a candidate Home is known and a credential is in hand | `welcomeBack`: `writeRecord(account, opening)`, then `startAttempt`. From `continue` with no credential kept, `askPresence` runs first; `noAnswer` returns to `continue`. |
+| T6 | `choices` | "I already have a library": the person starts a get | `askPresence`. `credential`: `needsLibrary`. `noAnswer`: `choices`. |
+| T7 | `choices` with `offerCreate` | "Start a new library" | `runHostCreate`. `cancelled`: `choices`. `failed`: `joinProblem`. `created`: T8. |
+| T8 | `detecting`, after T7 | The host's create succeeded | `insertSelector`. `inserted`, or `exists` with the same account: pass. `exists` with another account: `otherLibrary`. Any other existing row: pass. `failed`: `joinProblem`. |
+| T9 | `foundLibrary` | A download finishes or fails, or the folder changes | Pass |
+| T10 | `foundLibrary`, `needsLibrary` | The person chooses a named library | No Home: `unsupportedLibrary`. With a Home: the history is read from the folder and verified from seq 1; verified: T5 when a credential was kept, otherwise T4; not verified: `unknown`. |
+| T11 | `welcomeBack` | Attempt `noAnswer` | Back to the screen B1 started from. No stop state. |
+| T12 | `welcomeBack` | The history verified; namespaces `lacks` | `cannotHold`. Nothing signed. |
+| T13 | `welcomeBack` | The history verified; the eligible set is empty | The passkey path is withdrawn. `openSession`; then rows 38, 39, 45, 46: approval by a device that holds the library. |
+| T14 | `welcomeBack` | Attempt `notVerified` | The candidate Home is not used. Back to the screen B1 started from, with a plain note. Never creation. |
+| T15 | `welcomeBack` | Attempt `noQuorum`, `retryable` or `refused(words)` | `noQuorum`, `retryable`: `joinProblem`. `refused`: `refused`, with no action. |
+| T16 | `welcomeBack` | Attempt `promoted` | `rereadSelector` (T2); `writeRecord(account, admitted)` in the same pass; then steps 4 and 5 of T22 |
+| T17 | `waiting` | The pairing layer reports `digits` | `confirm` |
+| T18 | `confirm` | `matched` | `waiting`: the pairing is confirmed and the grant is awaited |
+| T19 | `confirm` | `differed` | The pairing has ended. `waiting`, with a new comparison offered unless the failure limit of spec §7.3 is reached. |
+| T20 | `waiting` | The session reports that this device's grant arrived | Pass |
+| T21 | `waiting`, row 49 | The person approves the stored request with a controller this device holds (C5) | (1) `rereadSelector`. (2) `writeRecord(approving)`. (3) Read the request; `rereadSelector`. (4) `signGrant`; `rereadSelector`. (5) `rereadSelector`; `publish`. (6) `askHome`; then A.5. Each reread is T2. |
+| T22 | After `askHome` (rows 43, 55, 56, T21); and row 44 | A `confirmed`; or row 44 is reached | (1) `rereadSelector` (T2). (2) For `legacy` format and an account with a Home, `adoptLegacy`. (3) `writeRecord(account, admitted, digest)` in the new store, where it does not hold that already. (4) `writeJoinedFlag`, read back. (5) `joined`: T25. After row 43, the upgrade is written only on a pass where the marking of D3 finished with none left (Q-8). |
+| T23 | Any step of T16, T21 or T22 | A write reports `failed` | `joinProblem`: "couldn't save its progress". Not joined, nothing claimed, no share address saved (C14). The next pass rereads the disk. After row 43 the state stays `joined`, `legacy`. |
+| T24 | After `askHome` | Answer 1 to 24 | A.5 |
+| T25 | `joined`, on entry | — | `insertSelector` when S is `absent`; `attach`; save the share address; then the drain of A.6 |
+| T26 | `joined` | A pass or a reread no longer gives `joined` for the same account over the same session | `detach`; then the state the dispatch gives |
+| T27 | `settingUp`, `configurationConflict` | The selector is reread and its answer changed, including to `absent` or `unsupported` | Pass: detection restarts from the top |
+| T28 | `otherLibrary`, `heldByAnotherApp` | — | Terminal until a pass reads different facts (T1). The screen offers the way to open the other app, which is not a transition, and T3. |
+| T29 | `passkeyJoinOwned` | The host's passkey join screen reports that it finished or was left | Pass |
+| T30 | `pendingAdmission`, `refused` with Check Again, `joinProblem`, `unknown` | Check Again or Retry | Pass: one history exchange and one confirmation call at most (§4.1). Nothing repeats by itself. |
+
+### A.5 Refusal dispositions, by dispatch row
+
+§4.1 is the table. This is how each `askHome` uses it.
+
+| After | `confirmed` | Answers 3 and 4 (`unavailable`, no answer) | Every other answer n |
+| --- | --- | --- | --- |
+| Row 55 (C16), row 56 (C6), T21 (C5) | T22 | Row n of §4.1: `pendingAdmission`, Check Again | Row n of §4.1: its state and its one action |
+| Row 43 (C9) | T22: the upgrade | Stays `joined`, `legacy`; asked again on the next pass | `pendingAdmission` |
+
+In every cell the join record does not move backwards and nothing is deleted (§4.1).
+
+### A.6 The queue
+
+The drain's input is an item, not a pass, so its rules are a table of their own. Accepting an item is outside the
+drain: it never fails because the join is unsettled (Q-1), the inbox keeps its bound of 128 (Q-5), and the saved
+address stays available in every state (Q-10). At each drain the whole staging area is read (Q-6), and for each
+item the first matching line decides.
+
+| # | Rule | Precondition | Outcome |
+| --- | --- | --- | --- |
+| D1 | Q-2 | The state is not `joined` | Nothing is drained. Every item is kept. |
+| D2 | Q-7 | The item is `undecodable` | Discarded, with no notice |
+| D3 | Q-8, Q-9 | The item is `unbound`; the state is `joined` with `legacy` | Marked, under the queue lock, for the saved pointer's account; then evaluated again from D5 |
+| D4 | Q-8 | The item is `unbound`; any other device | Kept, never added, counted in the note |
+| D5 | Q-6 | The item's account is not the joined account | Kept, never signed, removed or reassigned; counted in the note |
+| D6 | Q-4 | The item is already durably in the library | Removed from the queue |
+| D7 | Q-3, Q-4 | Otherwise | One unit, with nothing awaited inside it: check that the state is still `joined`, for the same account, over the same session, and write. Removed once durably in the library. A failed check stops the drain. |
+| D8 | Q-11 | After the last item | Check once more that the state is `joined`, for the same account, over the same session; only then `requestSync` |
+
+### A.7 Resolved while tabulating
+
+Each line is a choice the tables needed and the text did not make. Each follows "own state first" and, where that
+did not decide, the outcome that writes, signs and deletes least.
+
+1. **C1 against A4 to A6.** Both describe an app that holds nothing. The A rows choose the screen; C1 is the
+   write-ahead that follows once the person has confirmed an account (rows 4 to 6, T4, T5). No record is written
+   for an account the person has not confirmed.
+2. **"Holds nothing" includes the stored request.** Held files or a stored request with no record, marker,
+   pointer or journal is `unknown` (row 37).
+3. **The journal is read only when there is no record.** With a record, the record decides. An empty marker with
+   a saved pointer is C9 whatever the journal says (row 13).
+4. **An interrupted C9 upgrade.** An empty marker, a saved pointer and a record at `admitted` is C9 run again,
+   not `unknown` (row 13).
+5. **A selector that names no account.** For an app that holds something, `absent`, `unsupported` and `creating`
+   all count as "no selector". `settingUp` and `configurationConflict` are entered only when nothing is held.
+6. **A selector that is `unavailable`.** `joinProblem` when nothing is held and in every row that has not yet
+   joined (rows 3, 21, 33). C8 and C9 stay joined, and C12 stays with the passkey join screen.
+7. **Order among stops.** Damage in the app's own files (rows 14 to 18) comes before `otherLibrary`;
+   `otherLibrary` (rows 19, 31) comes before a missing or changed stored request (rows 24, 26, 35) and before C12
+   (row 32).
+8. **C2, "begin again".** The record is set aside and the selector's library is offered as to an app that holds
+   nothing. `opening` is rewritten only on the person's confirmation (row 20).
+9. **The selector insert at `joined`.** It is requested on every pass that enters `joined` with the selector
+   `absent`, including C8 and C9 in steady state, not only on the pass that first joins (T25).
+10. **Format of a resumed legacy join.** A record this machine writes while resuming state from an earlier release
+    is `legacy`, so a grant that arrives later is C16 and not C17, and adoption runs before `admitted` (rows 48,
+    55; T22).
+11. **C8 in a legacy layout.** §5.1 names C7, C9, C11, C6 and C16 for adoption, and not C8. Row 17 keeps such an
+    app joined and does not apply the live-generation check to it. Whether and when it is adopted is not decided
+    here.
+12. **This device's own verified revocation.** It is `refused` where a confirmation call would be built (row 54).
+    In C9 no call is built and the app stays as it was (row 42). C8 is not changed by it.
+13. **C9's three answers against §4.1.** `confirmed` is "yes"; answers 3 and 4 are "unreachable"; every other
+    answer is "no" (A.5).
+14. **C9 with another account in the selector.** Joined with the note, as C8, and no upgrade is written on that
+    pass (row 41).
+15. **A candidate Home that fails in B1.** A history that does not verify returns to the screen B1 started from,
+    with a note (T14). Heads that are stale or unreachable are `joinProblem` (T15).
+16. **`cannotHold`.** It is evaluated when B1 holds a verified history, before any authority signature (T12). It
+    is not applied to an app that is already joined.
+17. **The create race.** The app whose insert loses is `otherLibrary` on that pass (T8). On later passes its own
+    state decides, and this document does not say what state the host's create leaves; if that is the state of
+    C8, the app is joined to the library it created, with the note. The arbitrated machine removes the case.
+18. **Other results of the host's create.** A failed create or a failed insert is `joinProblem`; a cancelled
+    create returns to `choices`; an existing row that names no other account leads to an ordinary pass (T7, T8).
+19. **A folder library whose history does not verify.** `unknown` (T10).
+20. **An invite for another library while joined.** `otherLibrary`, as §2.7 says; nothing is written, so the next
+    pass returns to C8 (T3).

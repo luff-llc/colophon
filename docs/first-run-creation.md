@@ -403,10 +403,12 @@ device. Both need a rule. Detection's rule for the general case stands meanwhile
    is shown before a quarantined account's keys and files are deleted.
 3. **The selection store's integrity.** Rows of the admission store are MACed under a root key (admission design
    §3.2). Should the selection store be, given that every entitled app would need the key?
-4. **Who writes the selector when no library is created.** An app that joins a library on a device whose selector
-   was `absent` (detection Q14).
-5. **Before this is built.** What "Start a new library" does in a build that has detection and not this
-   document (detection Q13).
+4. *Answered in detection.* An app that joins a library on a device whose selector was `absent` inserts the
+   `selected` row when it becomes `joined` (detection §7.2). This document must keep that insert-if-absent write
+   working beside the machine of §3.
+5. *Answered in detection.* Until this is built, "Start a new library" is the host's existing create followed by
+   the same insert, with a stated limit when two apps create at once (detection §7.1). The machine of §3 replaces
+   it.
 6. **Platforms without a selection store.** Android (detection Q3) and the web (detection Q11).
 
 ---
