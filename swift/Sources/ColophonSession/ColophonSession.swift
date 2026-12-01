@@ -104,6 +104,13 @@ import Observation
         restoreTask = task
         await task.value
     }
+    /// Change this session's read scope, including subsequent syncs and reopens.
+    public func setReadScope(_ scope: AccountReadScope) async throws {
+        let lease = context, generation = lockGeneration
+        let snapshot = try await worker.setReadScope(scope)
+        if canPublish(lease, generation) { apply(snapshot) }
+    }
+
     public func refresh() async { await refresh(coalescing: false) }
     /// `coalescing`: a refresh for a hint (the folder watcher, the end of an exchange) while the session is ready lists
     /// the folder once and reconciles only when it holds something the engine has not read, or the engine holds
@@ -397,10 +404,10 @@ import Observation
         await restore()
         guard hasUsableContent else { throw SessionError.notReady }
         let lease = context
-        let observed = namespaceRevisions[namespace, default: 0]
+        let observed = namespaceRevisions[namespace]
         do {
             let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
-            guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
+            guard context == lease, hasUsableContent, namespaceRevisions[namespace] == observed else { throw SessionError.staleRevision }
             return bytes
         } catch {
             if context == lease { handleCommandError(error) }
@@ -414,11 +421,11 @@ import Observation
         await restore()
         guard hasUsableContent else { throw SessionError.notReady }
         let lease = context
-        let observed = namespaceRevisions[namespace, default: 0]
+        let observed = namespaceRevisions[namespace]
         do {
             let bytes = try await worker.view(namespace: namespace)
             if let afterViewForTests { await afterViewForTests() }
-            guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
+            guard context == lease, hasUsableContent, namespaceRevisions[namespace] == observed else { throw SessionError.staleRevision }
             return bytes
         } catch {
             if context == lease { handleCommandError(error) }
@@ -861,7 +868,7 @@ import Observation
     private func apply(_ snapshot: SessionSnapshot, whileSuspended: Bool = false) {
         guard !suspended || whileSuspended, snapshot.revision >= revision else { return }
         if homesConfigured, snapshot.revision != revision || snapshot.phase != phase { Task { [syncSignal] in await syncSignal.fire() } }
-        let changed = Set(snapshot.namespaceRevisions.keys.filter { namespaceRevisions[$0] != snapshot.namespaceRevisions[$0] })
+        let changed = Set(namespaceRevisions.keys).union(snapshot.namespaceRevisions.keys).filter { namespaceRevisions[$0] != snapshot.namespaceRevisions[$0] }
         let lost = !snapshot.usable
         phase = snapshot.phase; revision = snapshot.revision; namespaceRevisions = snapshot.namespaceRevisions
         if snapshot.phase.isStopped { syncState = .disabled }

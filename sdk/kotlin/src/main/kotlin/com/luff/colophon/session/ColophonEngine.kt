@@ -3,6 +3,7 @@ package com.luff.colophon.session
 import com.luff.colophon.AccountAction
 import com.luff.colophon.AccountCreation
 import com.luff.colophon.AccountDenialReason
+import com.luff.colophon.AccountReadScopeKind
 import com.luff.colophon.AccountEngine
 import com.luff.colophon.AccountException
 import com.luff.colophon.AccountIdentity
@@ -15,6 +16,30 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+
+/** The namespace content to read alongside the account's authority history. */
+sealed interface AccountReadScope {
+    object All : AccountReadScope
+    object AuthorityOnly : AccountReadScope
+    /** Empty reads only authority history. */
+    data class Namespaces(val names: List<String>) : AccountReadScope
+
+    companion object {
+        internal fun legacy(names: List<String>): AccountReadScope =
+            if (names.isEmpty()) All else Namespaces(names)
+    }
+}
+
+internal val AccountReadScope.isAuthorityOnly get() =
+    this == AccountReadScope.AuthorityOnly || this is AccountReadScope.Namespaces && names.isEmpty()
+
+private val AccountReadScope.kind get() = when (this) {
+    AccountReadScope.All -> AccountReadScopeKind.ALL
+    AccountReadScope.AuthorityOnly -> AccountReadScopeKind.AUTHORITY_ONLY
+    is AccountReadScope.Namespaces -> AccountReadScopeKind.NAMESPACES
+}
+
+private val AccountReadScope.namespaceList get() = (this as? AccountReadScope.Namespaces)?.names.orEmpty()
 
 /** The typed code of every engine error (`malformed`, `refused:<reason>`, `denied:<reason>`, ...). */
 val AccountException.code: String
@@ -55,10 +80,16 @@ class ColophonEngine private constructor(val account: String, val identity: Acco
         suspend fun open(label: String = "colophon-engine", source: HostSource, listing: List<ListedPath>, identity: AccountIdentity,
                          account: String, namespaces: List<String> = listOf(), batch: ULong = 0u, saved: SavedState? = null,
                          deviceKey: SecretBytes, nowMs: Long): ColophonEngine {
+            return open(label, source, listing, identity, account, AccountReadScope.legacy(namespaces), batch, saved, deviceKey, nowMs)
+        }
+
+        suspend fun open(label: String = "colophon-engine", source: HostSource, listing: List<ListedPath>, identity: AccountIdentity,
+                         account: String, readScope: AccountReadScope, batch: ULong = 0u, saved: SavedState? = null,
+                         deviceKey: SecretBytes, nowMs: Long): ColophonEngine {
             val e = ColophonEngine(account, identity, label)
             withContext(e.lane) {
                 e.engine = deviceKey.lend { key ->
-                    AccountEngine.open(source, listing, identity, account, namespaces, batch,
+                    AccountEngine.openScoped(source, listing, identity, account, readScope.kind, readScope.namespaceList, batch,
                         saved ?: SavedState(ByteArray(0), ByteArray(0), listOf()), key, nowMs)
                 }
             }
@@ -72,8 +103,14 @@ class ColophonEngine private constructor(val account: String, val identity: Acco
         suspend fun openCreated(creation: AccountCreation, label: String = "colophon-engine", source: HostSource, listing: List<ListedPath>,
                                 account: String, identity: AccountIdentity, namespaces: List<String> = listOf(), batch: ULong = 0u,
                                 deviceKey: SecretBytes, nowMs: Long): ColophonEngine {
+            return openCreated(creation, label, source, listing, account, identity, AccountReadScope.legacy(namespaces), batch, deviceKey, nowMs)
+        }
+
+        suspend fun openCreated(creation: AccountCreation, label: String = "colophon-engine", source: HostSource, listing: List<ListedPath>,
+                                account: String, identity: AccountIdentity, readScope: AccountReadScope, batch: ULong = 0u,
+                                deviceKey: SecretBytes, nowMs: Long): ColophonEngine {
             val e = ColophonEngine(account, identity, label)
-            withContext(e.lane) { e.engine = deviceKey.lend { key -> creation.openEngine(source, listing, namespaces, batch, key, nowMs) } }
+            withContext(e.lane) { e.engine = deviceKey.lend { key -> creation.openEngineScoped(source, listing, readScope.kind, readScope.namespaceList, batch, key, nowMs) } }
             return e
         }
     }
@@ -83,6 +120,9 @@ class ColophonEngine private constructor(val account: String, val identity: Acco
         val e = engine ?: throw AccountException.Locked("locked", "this engine was locked or discarded; open a new one")
         body(e)
     }
+
+    suspend fun setReadScope(scope: AccountReadScope): Changes =
+        run { it.setReadScopeExplicit(scope.kind, scope.namespaceList) }
 
     val isLocked: Boolean get() = engine == null
 

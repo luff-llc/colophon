@@ -317,7 +317,7 @@ public struct ColophonJoin: Sendable {
 
     /// The files of an accepted history, stored where they are missing; one already stored must hold the same bytes.
     private static func store(_ files: [String: Data], request: Data, member: String, medium: any RecordMedium) async throws {
-        let held = Set(try medium.listing().map(\.path))
+        let held = Set(try medium.authorityListing().map(\.path))
         var writes: [MediumWrite] = []
         for (path, bytes) in files.sorted(by: { $0.key < $1.key }) {
             if held.contains(path) {
@@ -330,7 +330,7 @@ public struct ColophonJoin: Sendable {
     }
 
     private static func holdsExactly(_ files: [String: Data], medium: any RecordMedium) async throws {
-        let authority = Set(try medium.listing().map(\.path).filter { $0.hasPrefix("authority/") })
+        let authority = Set(try medium.listing(prefix: "authority/").map(\.path))
         let expected = Set(files.keys.filter { $0.hasPrefix("authority/") })
         guard authority == expected, try files.allSatisfy({ try medium.read($0.key) == $0.value }) else {
             throw JoinError.rejected(code: "refused:conflict", detail: "the session's storage holds another history")

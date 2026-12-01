@@ -341,9 +341,26 @@ impl AccountEngine {
         key: Vec<u8>,
         now_ms: i64,
     ) -> R<Self> {
+        Self::open_scoped_inner(
+            host, listing, identity, account, AccountReadScopeKind::legacy(&namespaces),
+            namespaces, batch, saved, key, now_ms,
+        )
+    }
+    pub(crate) fn open_scoped_inner(
+        host: Box<dyn HostSource>,
+        listing: Vec<ListedPath>,
+        identity: AccountIdentity,
+        account: String,
+        scope: AccountReadScopeKind,
+        namespaces: Vec<String>,
+        batch: u64,
+        saved: SavedState,
+        key: Vec<u8>,
+        now_ms: i64,
+    ) -> R<Self> {
         let saved = saved_in(saved);
         let identity = identity_of(&identity);
-        Self::open_with(host, listing, account, namespaces, batch, key, |src, paths, options| {
+        Self::open_with(host, listing, account, scope, namespaces, batch, key, |src, paths, options| {
             let saved = saved?;
             Ok(Engine::open(src, paths, identity?, options, saved.as_ref(), now_ms)?)
         })
@@ -354,13 +371,14 @@ impl AccountEngine {
         host: Box<dyn HostSource>,
         listing: Vec<ListedPath>,
         created: colophon_core::v05::account::Account,
+        scope: AccountReadScopeKind,
         namespaces: Vec<String>,
         batch: u64,
         key: Vec<u8>,
         now_ms: i64,
     ) -> R<Self> {
         let account = created.id().as_str().to_string();
-        Self::open_with(host, listing, account, namespaces, batch, key, |src, paths, options| {
+        Self::open_with(host, listing, account, scope, namespaces, batch, key, |src, paths, options| {
             Ok(Engine::open_created(src, paths, created, options, now_ms)?)
         })
     }
@@ -368,6 +386,7 @@ impl AccountEngine {
         host: Box<dyn HostSource>,
         listing: Vec<ListedPath>,
         account: String,
+        scope: AccountReadScopeKind,
         namespaces: Vec<String>,
         batch: u64,
         mut key: Vec<u8>,
@@ -376,7 +395,7 @@ impl AccountEngine {
         let r = guard(|| {
             let k = fixed::<32>(&key, "the sealed-state key")?;
             list_len(&listing, "the listing")?;
-            let ns = names(namespaces, "namespaces")?;
+            let scope = scope.to_core(namespaces)?;
             let versions: Versions = Arc::new(Mutex::new(HashMap::new()));
             let fault: HostFault = Arc::new(Mutex::new(None));
             let mut paths = Vec::with_capacity(listing.len());
@@ -388,8 +407,7 @@ impl AccountEngine {
                     paths.push(l.path);
                 }
             }
-            let mut options = EngineOptions::new(&account, k);
-            options.namespaces = ns;
+            let mut options = EngineOptions::new(&account, k).with_read_scope(scope);
             options.batch = usize::try_from(if batch == 0 { DEFAULT_BATCH } else { batch })
                 .map_err(|_| AccountError::bound("batch"))?;
             let busy: super::InCallback = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -1541,6 +1559,25 @@ impl AccountEngine {
     ) -> Result<Arc<Self>, AccountError> {
         Self::open_inner(
             source, listing, identity, account, namespaces, batch, saved, key, now_ms,
+        )
+        .map(Arc::new)
+    }
+    /// Open with an explicit read scope. All and AuthorityOnly take an empty namespace list.
+    #[uniffi::constructor]
+    pub fn open_scoped(
+        source: Box<dyn HostSource>,
+        listing: Vec<ListedPath>,
+        identity: AccountIdentity,
+        account: String,
+        scope: AccountReadScopeKind,
+        namespaces: Vec<String>,
+        batch: u64,
+        saved: SavedState,
+        key: Vec<u8>,
+        now_ms: i64,
+    ) -> Result<Arc<Self>, AccountError> {
+        Self::open_scoped_inner(
+            source, listing, identity, account, scope, namespaces, batch, saved, key, now_ms,
         )
         .map(Arc::new)
     }

@@ -42,6 +42,9 @@ public protocol RecordMedium: Sendable {
     /// Every path held, with versions, in one batch. A listing that cannot be completed throws: an
     /// error is never an empty store.
     func listing() throws -> [MediumEntry]
+    /// Authority history, receipts, heads and membership requests. A remote-backed medium can
+    /// enumerate these directories without bringing any namespace content onto the device.
+    func authorityListing() throws -> [MediumEntry]
     func listing(prefix: String) throws -> [MediumEntry]
     /// The exact bytes at `path`. Missing or unreadable throws `StorageError.unavailable`.
     func read(_ path: String) throws -> Data
@@ -57,12 +60,20 @@ public protocol RecordMedium: Sendable {
 }
 
 public extension RecordMedium {
+    func authorityListing() throws -> [MediumEntry] {
+        try listing().filter { entry in
+            entry.path.split(separator: "/").first.map { RecordPaths.authorityRoots.contains(String($0)) } ?? false
+        }
+    }
+
     func listing(prefix: String) throws -> [MediumEntry] {
         try listing().filter { $0.path.hasPrefix(prefix) }
     }
 }
 
 public enum RecordPaths {
+    static let authorityRoots: Set<String> = ["authority", "predecessor", "transitions", "vetoes", "heads", "receipts", "requests"]
+
     /// The maximum size of one stored object (docs/bindings-05.md §5: a request or entry blob is 40 MiB).
     public static let maximumBytes = 40 * 1024 * 1024
 

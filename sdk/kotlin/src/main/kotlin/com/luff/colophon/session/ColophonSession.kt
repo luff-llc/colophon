@@ -130,6 +130,13 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         startSyncLoop(); startDueLoop()
     }
 
+    /** Change this session's scope, including subsequent syncs and reopens. */
+    suspend fun setReadScope(readScope: AccountReadScope): Unit = facade {
+        val lease = context
+        val snapshot = worker.setReadScope(readScope)
+        if (lease == context) apply(snapshot)
+    }
+
     suspend fun refresh() = refresh(false)
     private suspend fun refresh(preservingCommandFailure: Boolean): Unit = facade {
         restore()
@@ -325,10 +332,10 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         restore()
         if (!hasUsableContent) throw SessionError.NotReady()
         val lease = context
-        val observed = _state.value.namespaceRevisions[namespace] ?: 0u
+        val observed = _state.value.namespaceRevisions[namespace]
         try {
             val result = worker.query(namespace, name, argumentsJson)
-            if (context != lease || !hasUsableContent || (_state.value.namespaceRevisions[namespace] ?: 0u) != observed) throw SessionError.StaleRevision()
+            if (context != lease || !hasUsableContent || _state.value.namespaceRevisions[namespace] != observed) throw SessionError.StaleRevision()
             result
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { if (context == lease) handleCommandError(e); throw e }
@@ -339,11 +346,11 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         if (!hasUsableContent) throw SessionError.NotReady()
         // Fenced as `query` is: a fold that returns after the session locked, lost access or changed account is stale.
         val lease = context
-        val observed = _state.value.namespaceRevisions[namespace] ?: 0u
+        val observed = _state.value.namespaceRevisions[namespace]
         try {
             val result = worker.view(namespace)
             afterViewForTests?.invoke()
-            if (context != lease || !hasUsableContent || (_state.value.namespaceRevisions[namespace] ?: 0u) != observed) throw SessionError.StaleRevision()
+            if (context != lease || !hasUsableContent || _state.value.namespaceRevisions[namespace] != observed) throw SessionError.StaleRevision()
             result
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { if (context == lease) handleCommandError(e); throw e }

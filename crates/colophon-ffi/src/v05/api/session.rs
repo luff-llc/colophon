@@ -629,6 +629,15 @@ impl AccountEngine {
         let n = names(namespaces, "namespaces")?;
         self.run(|e| Ok(cv::changes(&e.set_read_scope(n)?)))
     }
+    /// Switch to an explicit read scope. The engine reads newly selected content from its source.
+    pub fn set_read_scope_explicit(
+        &self,
+        scope: AccountReadScopeKind,
+        namespaces: Vec<String>,
+    ) -> Result<Changes, AccountError> {
+        let scope = scope.to_core(namespaces)?;
+        self.run(|e| Ok(cv::changes(&e.set_read_scope_explicit(scope)?)))
+    }
     /// Forget the vault seed, every epoch key and the device key, and the opened plaintext the
     /// account keeps. The engine then refuses to unlock, load or save: open a new one.
     pub fn lock(&self) -> Result<Changes, AccountError> {

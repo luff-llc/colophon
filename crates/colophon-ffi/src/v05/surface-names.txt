@@ -12,6 +12,7 @@ AccountBlobWriter.push
 AccountCopyWrite.steps
 AccountCreation.begin
 AccountCreation.open_engine
+AccountCreation.open_engine_scoped
 AccountCreation.prf_requests
 AccountCreation.provide_prf
 AccountCreation.provide_signatures
@@ -100,6 +101,7 @@ AccountEngine.notices
 AccountEngine.open
 AccountEngine.open_blob_chunk
 AccountEngine.open_info
+AccountEngine.open_scoped
 AccountEngine.operation_at_json
 AccountEngine.owed_shares
 AccountEngine.pending
@@ -120,6 +122,7 @@ AccountEngine.revisions
 AccountEngine.save
 AccountEngine.session_account
 AccountEngine.set_read_scope
+AccountEngine.set_read_scope_explicit
 AccountEngine.slots
 AccountEngine.source_faults
 AccountEngine.stale_live
@@ -308,6 +311,9 @@ enum:AccountMemberKind.App
 enum:AccountMemberKind.Device
 enum:AccountMemberKind.Server
 enum:AccountMemberKind.Unknown
+enum:AccountReadScopeKind.All
+enum:AccountReadScopeKind.AuthorityOnly
+enum:AccountReadScopeKind.Namespaces
 enum:ActionKind.AddController
 enum:ActionKind.AddSlot
 enum:ActionKind.Approve

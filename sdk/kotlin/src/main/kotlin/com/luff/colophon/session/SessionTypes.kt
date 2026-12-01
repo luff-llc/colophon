@@ -189,6 +189,8 @@ class SessionConfiguration(
     /** The clock in milliseconds, for tests. Everything the engine judges by time uses it. */
     val now: () -> Long = { System.currentTimeMillis() },
 ) {
+    /** Set before constructing the session. Null uses the legacy library namespace list (empty reads all). */
+    var readScope: AccountReadScope? = null
     val libraryNamespaces: List<String> = libraryNamespaces ?: namespaces
 }
 

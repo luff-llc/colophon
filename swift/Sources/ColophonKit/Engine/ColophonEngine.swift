@@ -1,6 +1,39 @@
 import Dispatch
 import Foundation
 
+/// The namespace content a replica reads in addition to the account's authority history.
+public enum AccountReadScope: Sendable, Equatable {
+    case all
+    case authorityOnly
+    /// An explicit selection of namespaces. Empty reads only authority history.
+    case namespaces([String])
+
+    package static func legacy(_ names: [String]) -> Self {
+        names.isEmpty ? .all : .namespaces(names)
+    }
+
+    package var isAuthorityOnly: Bool {
+        switch self {
+        case .all: false
+        case .authorityOnly: true
+        case .namespaces(let names): names.isEmpty
+        }
+    }
+
+    var kind: AccountReadScopeKind {
+        switch self {
+        case .all: .all
+        case .authorityOnly: .authorityOnly
+        case .namespaces: .namespaces
+        }
+    }
+
+    var names: [String] {
+        if case .namespaces(let names) = self { return names }
+        return []
+    }
+}
+
 /// One engine on one serial executor.
 ///
 /// Every `AccountEngine` call is synchronous and may be slow (a resumed open of 10,000 records is
@@ -33,8 +66,16 @@ public actor ColophonEngine {
     public static func open(label: String = "org.luff.colophon.engine", source: any HostSource, listing: [ListedPath],
                             identity: AccountIdentity, account: String, namespaces: [String] = [], batch: UInt64 = 0,
                             saved: SavedState? = nil, deviceKey: SecretBytes, nowMs: Int64) async throws -> ColophonEngine {
+        try await open(label: label, source: source, listing: listing, identity: identity, account: account,
+            readScope: .legacy(namespaces), batch: batch, saved: saved, deviceKey: deviceKey, nowMs: nowMs)
+    }
+
+    /// Open an account with an explicit scope, including when resuming its checkpoint.
+    public static func open(label: String = "org.luff.colophon.engine", source: any HostSource, listing: [ListedPath],
+                            identity: AccountIdentity, account: String, readScope: AccountReadScope, batch: UInt64 = 0,
+                            saved: SavedState? = nil, deviceKey: SecretBytes, nowMs: Int64) async throws -> ColophonEngine {
         let engine = ColophonEngine(label: label, account: account, identity: identity)
-        try await engine.start(source: source, listing: listing, namespaces: namespaces, batch: batch, saved: saved, deviceKey: deviceKey, nowMs: nowMs)
+        try await engine.start(source: source, listing: listing, readScope: readScope, batch: batch, saved: saved, deviceKey: deviceKey, nowMs: nowMs)
         return engine
     }
 
@@ -43,16 +84,24 @@ public actor ColophonEngine {
     public static func openCreated(_ creation: AccountCreation, label: String = "org.luff.colophon.engine", source: any HostSource,
                                    listing: [ListedPath], account: String, identity: AccountIdentity, namespaces: [String] = [],
                                    batch: UInt64 = 0, deviceKey: SecretBytes, nowMs: Int64) async throws -> ColophonEngine {
+        try await openCreated(creation, label: label, source: source, listing: listing, account: account, identity: identity,
+            readScope: .legacy(namespaces), batch: batch, deviceKey: deviceKey, nowMs: nowMs)
+    }
+
+    /// Open a newly created account with an explicit read scope.
+    public static func openCreated(_ creation: AccountCreation, label: String = "org.luff.colophon.engine", source: any HostSource,
+                                   listing: [ListedPath], account: String, identity: AccountIdentity, readScope: AccountReadScope,
+                                   batch: UInt64 = 0, deviceKey: SecretBytes, nowMs: Int64) async throws -> ColophonEngine {
         let engine = ColophonEngine(label: label, account: account, identity: identity)
-        try await engine.startCreated(creation, source: source, listing: listing, namespaces: namespaces, batch: batch, deviceKey: deviceKey, nowMs: nowMs)
+        try await engine.startCreated(creation, source: source, listing: listing, readScope: readScope, batch: batch, deviceKey: deviceKey, nowMs: nowMs)
         return engine
     }
 
-    private func startCreated(_ creation: AccountCreation, source: any HostSource, listing: [ListedPath], namespaces: [String], batch: UInt64,
+    private func startCreated(_ creation: AccountCreation, source: any HostSource, listing: [ListedPath], readScope: AccountReadScope, batch: UInt64,
                               deviceKey: SecretBytes, nowMs: Int64) throws {
         do {
             box.engine = try deviceKey.withUnsafeData { key in
-                try creation.openEngine(source: source, listing: listing, namespaces: namespaces, batch: batch, key: key, nowMs: nowMs)
+                try creation.openEngineScoped(source: source, listing: listing, scope: readScope.kind, namespaces: readScope.names, batch: batch, key: key, nowMs: nowMs)
             }
         } catch { throw ColophonError.wrap(error) }
     }
@@ -62,13 +111,13 @@ public actor ColophonEngine {
         self.account = account; self.identity = identity
     }
 
-    private func start(source: any HostSource, listing: [ListedPath], namespaces: [String], batch: UInt64, saved: SavedState?,
+    private func start(source: any HostSource, listing: [ListedPath], readScope: AccountReadScope, batch: UInt64, saved: SavedState?,
                        deviceKey: SecretBytes, nowMs: Int64) throws {
         do {
             let identity = identity, account = account
             box.engine = try deviceKey.withUnsafeData { key in
-                try AccountEngine.open(source: source, listing: listing, identity: identity, account: account,
-                    namespaces: namespaces, batch: batch, saved: saved ?? SavedState(verifier: Data(), checkpoint: Data(), parts: []),
+                try AccountEngine.openScoped(source: source, listing: listing, identity: identity, account: account,
+                    scope: readScope.kind, namespaces: readScope.names, batch: batch, saved: saved ?? SavedState(verifier: Data(), checkpoint: Data(), parts: []),
                     key: key, nowMs: nowMs)
             }
         } catch { throw ColophonError.wrap(error) }
@@ -81,6 +130,11 @@ public actor ColophonEngine {
             throw ColophonError.locked(code: "locked", detail: "this engine was locked or discarded; open a new one")
         }
         do { return try body(engine) } catch { throw ColophonError.wrap(error) }
+    }
+
+    /// Apply a scope change to this engine and its home exchanges.
+    @discardableResult public func setReadScope(_ scope: AccountReadScope) throws -> Changes {
+        try run { try $0.setReadScopeExplicit(scope: scope.kind, namespaces: scope.names) }
     }
 
     public var isLocked: Bool { box.engine == nil }

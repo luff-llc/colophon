@@ -85,6 +85,29 @@ macro_rules! cenum {
 }
 
 cenum! {
+    /// Namespace content to read alongside the account's authority history.
+    pub enum AccountReadScopeKind { All, AuthorityOnly, Namespaces }
+}
+
+impl AccountReadScopeKind {
+    pub(crate) fn legacy(namespaces: &[String]) -> Self {
+        if namespaces.is_empty() { Self::All } else { Self::Namespaces }
+    }
+
+    pub(crate) fn to_core(self, namespaces: Vec<String>) -> R<colophon_core::v05::engine::ReadScope> {
+        use colophon_core::v05::engine::ReadScope;
+        let namespaces = names(namespaces, "namespaces")?;
+        match (self, namespaces.is_empty()) {
+            (Self::All, true) => Ok(ReadScope::All),
+            (Self::AuthorityOnly, true) => Ok(ReadScope::AuthorityOnly),
+            (Self::Namespaces, false) => Ok(ReadScope::Namespaces(namespaces)),
+            (Self::Namespaces, true) => Ok(ReadScope::AuthorityOnly),
+            (_, false) => Err(AccountError::bad("only Namespaces takes namespace names")),
+        }
+    }
+}
+
+cenum! {
     /// What a signature is for in a batch.
     pub enum StepRole { Primary, Cosignature, Possession, Handover }
 }

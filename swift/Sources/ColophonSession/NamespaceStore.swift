@@ -35,8 +35,9 @@ import Observation
             guard let self, lost || changed.contains(namespace) else { return }
             generation &+= 1
             revision = self.session.namespaceRevisions[namespace, default: 0]
-            if lost { results = [:]; useOrder = []; inFlight = [:] }
-            state = lost ? .unavailable : .idle
+            let inaccessible = lost || self.session.namespaceRevisions[namespace] == nil
+            if inaccessible { results = [:]; useOrder = []; inFlight = [:] }
+            state = inaccessible ? .unavailable : .idle
         }
     }
     /// Named-query mode avoids taking a compatibility whole-state projection.

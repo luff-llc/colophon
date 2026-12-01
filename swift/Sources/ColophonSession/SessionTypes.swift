@@ -154,6 +154,8 @@ public struct SessionConfiguration: Sendable {
     /// request's terms then carry them, beside `records` when `namespaces` is not empty (a member that only signs calls,
     /// such as a test rig, asks for no namespace). `ColophonSession.signCall` signs only for what is asked here.
     public let services: [ServiceTerms]
+    /// The replica's read scope. Nil uses the legacy library namespace list (empty reads all).
+    public let readScope: AccountReadScope?
     public let libraryNamespaces: [String]
     public let location: StorageLocation
     public let privateContainer: URL
@@ -190,7 +192,8 @@ public struct SessionConfiguration: Sendable {
                 enrollment: EnrollmentPolicy = .pairing, homes: [HomeConfiguration] = [], createWithoutHome: Bool = false, additionalControllers: [AdditionalController] = [],
                 deviceSecrets: any DeviceSecretStore = KeychainDeviceSecrets(), recoveryDelay: Int? = nil,
                 history: HistoryAccess? = nil, headQuorum: Int? = nil,
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                readScope: AccountReadScope? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.readScope = readScope
         self.history = history; self.headQuorum = headQuorum
         self.ownerController = ownerController; self.homes = homes; self.createWithoutHome = createWithoutHome
         self.additionalControllers = additionalControllers

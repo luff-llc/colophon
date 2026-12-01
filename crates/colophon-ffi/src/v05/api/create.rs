@@ -258,6 +258,18 @@ impl AccountCreation {
         key: Vec<u8>,
         now_ms: i64,
     ) -> R<super::engine::AccountEngine> {
+        self.open_engine_scoped_inner(source, listing, AccountReadScopeKind::legacy(&namespaces), namespaces, batch, key, now_ms)
+    }
+    pub(crate) fn open_engine_scoped_inner(
+        &self,
+        source: Box<dyn super::HostSource>,
+        listing: Vec<ListedPath>,
+        scope: AccountReadScopeKind,
+        namespaces: Vec<String>,
+        batch: u64,
+        key: Vec<u8>,
+        now_ms: i64,
+    ) -> R<super::engine::AccountEngine> {
         let mut key = key;
         let taken = guard(|| {
             let mut g = self.st.lock()?;
@@ -279,7 +291,7 @@ impl AccountCreation {
             }
         };
         super::engine::AccountEngine::open_created_inner(
-            source, listing, *account, namespaces, batch, key, now_ms,
+            source, listing, *account, scope, namespaces, batch, key, now_ms,
         )
     }
 }
@@ -302,6 +314,20 @@ impl AccountCreation {
         now_ms: i64,
     ) -> Result<std::sync::Arc<super::engine::AccountEngine>, AccountError> {
         self.open_engine_inner(source, listing, namespaces, batch, key, now_ms)
+            .map(std::sync::Arc::new)
+    }
+    /// Open the finished creation with an explicit read scope.
+    pub fn open_engine_scoped(
+        &self,
+        source: Box<dyn super::HostSource>,
+        listing: Vec<ListedPath>,
+        scope: AccountReadScopeKind,
+        namespaces: Vec<String>,
+        batch: u64,
+        key: Vec<u8>,
+        now_ms: i64,
+    ) -> Result<std::sync::Arc<super::engine::AccountEngine>, AccountError> {
+        self.open_engine_scoped_inner(source, listing, scope, namespaces, batch, key, now_ms)
             .map(std::sync::Arc::new)
     }
     /// Start a creation as `identity` (a controller of the new keyring, or a member the account

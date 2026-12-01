@@ -37,6 +37,7 @@ mod pairing;
 mod session;
 #[macro_use]
 mod sessions;
+#[cfg(feature = "domain-podcasts")]
 mod now_playing;
 mod stream;
 mod successor;
@@ -49,6 +50,7 @@ pub use engine::{AccountBlobWriter, AccountEngine, AccountLiveWrite};
 pub use fault::{AccountError, REFUSAL_REASONS};
 pub use join::*;
 pub use moving::AccountMove;
+#[cfg(feature = "domain-podcasts")]
 pub use now_playing::*;
 pub use pairing::{AccountPairing, PairingFailureLimiter, PairingTransferKey};
 pub use session::{

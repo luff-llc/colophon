@@ -153,6 +153,18 @@ device starts (`existing_receive_commitment`, `existing_scan_qr`, `scan_request`
 
 ### `AccountEngine`
 
+To follow authority history on an existing account without reading namespace records or live data,
+use `open_scoped` with `AccountReadScopeKind.AuthorityOnly` and an empty list. It accepts the same
+arguments as `open` with the scope kind immediately before `namespaces`. Use
+`set_read_scope_explicit(kind, namespaces)` to switch a running engine. `All` takes an empty list
+and `Namespaces` takes the names to read (empty selects authority only). The legacy `open` and `set_read_scope` retain their
+empty-list-means-all convention. `AccountCreation.open_engine_scoped` provides the same choice
+when opening a finished creation.
+
+For the full Apple SDK, pass `readScope: .authorityOnly` to `SessionConfiguration`.
+For the full Android SDK, set `configuration.readScope = AccountReadScope.AuthorityOnly`
+before constructing the session. Both sessions expose `setReadScope` for later changes.
+
 `open(source, listing: list<ListedPath>, identity: AccountIdentity, account, namespaces, batch, saved:
 SavedState, key, now_ms)` (`identity` is a record: `kind` Controller or Member and the 32-hex key `id`;
 `listing` carries each path's content version in one batch, an empty version meaning none; empty

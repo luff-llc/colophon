@@ -123,6 +123,17 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     private val lane: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1, "colophon-session")
     /** Internal so a test can hold it: an operation queued behind it stays in flight exactly as long as the test says. */
     internal val gate = Mutex()
+    private var readScope = configuration.readScope
+    private val effectiveScope get() = readScope ?: AccountReadScope.legacy(configuration.libraryNamespaces)
+    private val ownerScope get() = readScope ?: AccountReadScope.All
+
+    private fun visibleNamespaces(member: AccountMember?): List<String> = when (val scope = readScope) {
+        null -> configuration.libraryNamespaces
+        AccountReadScope.All -> member?.grant?.namespaces.orEmpty()
+        AccountReadScope.AuthorityOnly -> emptyList()
+        is AccountReadScope.Namespaces -> scope.names
+    }
+
     private var memberKeys: AsyncKeyProvider = SessionKeys(configuration.keys)
     @Volatile private var engine: ColophonEngine? = null
         set(value) { field = value; if (value == null) memberOpened = false }
@@ -191,6 +202,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
 
     // Opening
 
+    suspend fun setReadScope(scope: AccountReadScope): SessionSnapshot = gated {
+        engine?.setReadScope(scope)
+        readScope = scope
+        reconcile()
+    }
+
     suspend fun restore(): SessionSnapshot = gated { reconcile() }
     suspend fun refresh(): SessionSnapshot = gated { reconcile() }
 
@@ -257,7 +274,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val opened = configuration.deviceSecrets.key(account).use { key ->
             ColophonEngine.open(source = MediumSource(storage()), listing = listed(entries),
                 identity = AccountIdentity(AccountIdentityKind.MEMBER, keyId), account = account,
-                namespaces = configuration.libraryNamespaces, saved = saved, deviceKey = key, nowMs = nowMs)
+                readScope = effectiveScope, saved = saved, deviceKey = key, nowMs = nowMs)
         }
         if (locked) { opened.lock(); throw AccountException.Locked("locked", "the session was locked while it opened") }
         engine = opened; accountId = account
@@ -332,9 +349,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val revisions = LinkedHashMap<String, ULong>()
         if (standing.kind == StandingKind.MEMBER && standing.member?.revokedAt == null) {
             for (r in engine.run { it.revisions() }) {
-                if (r.namespace in configuration.libraryNamespaces && engine.run { it.access(r.namespace) } == null) revisions[r.namespace] = r.revision
+                if (r.namespace in visibleNamespaces(standing.member) && engine.run { it.access(r.namespace) } == null) revisions[r.namespace] = r.revision
             }
-            if (revisions.isNotEmpty()) revisions["colophon.authority"] = engine.run { it.headSeq() }
+            if (readScope?.isAuthorityOnly == true || revisions.isNotEmpty()) revisions["colophon.authority"] = engine.run { it.headSeq() }
         }
         return snapshot(SessionPhase.Stopped(stop.seq.toLong(), stop.layout?.toLong()), members, revisions = revisions, homes = homes)
     }
@@ -357,7 +374,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             }
             StandingKind.CONTROLLER -> phase = SessionPhase.Failed(SessionFailure.Other("this identity is a controller, not a member"))
             StandingKind.MEMBER -> {
-                val readiness = memberReadiness(standing.member, nowMs, configuration.libraryNamespaces) { namespace ->
+                val readiness = memberReadiness(standing.member, nowMs, visibleNamespaces(standing.member)) { namespace ->
                     engine.run { it.access(namespace) }
                 }
                 phase = readiness.first
@@ -673,7 +690,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val owner = tracked(configuration.deviceSecrets.key(account).use { key ->
             ColophonEngine.open(label = "colophon-owner", source = MediumSource(storage()), listing = listed(entries),
                 identity = AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId), account = account,
-                namespaces = listOf(), saved = null, deviceKey = key, nowMs = nowMs)
+                readScope = ownerScope, saved = null, deviceKey = key, nowMs = nowMs)
         })
         try {
             if (owner.run { it.controllers() }.none { it.id == ownerId }) throw SessionError.OwnerRequired()
@@ -776,7 +793,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val owner = tracked(configuration.deviceSecrets.key(account).use { secret ->
             ColophonEngine.open(label = "colophon-owner", source = MediumSource(storage()), listing = listed(storage().listing()),
                 identity = AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId), account = account,
-                namespaces = listOf(), saved = null, deviceKey = secret, nowMs = nowMs)
+                readScope = ownerScope, saved = null, deviceKey = secret, nowMs = nowMs)
         })
         try {
             owner.run { it.acceptSeedTransfer(key, pairing, sealed) }
@@ -956,7 +973,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             val owner = tracked(configuration.deviceSecrets.key(created.account).use { key ->
                 ColophonEngine.openCreated(creation, label = "colophon-owner", source = MediumSource(storage()), listing = listed(storage().listing()),
                     account = created.account, identity = AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId),
-                    namespaces = configuration.libraryNamespaces, deviceKey = key, nowMs = nowMs)
+                    readScope = effectiveScope, deviceKey = key, nowMs = nowMs)
             })
             setUpFirstDevice(owner, created.account, ownerId, custody)
         }

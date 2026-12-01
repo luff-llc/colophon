@@ -100,6 +100,18 @@ actor SessionWorker {
     private let queue = DispatchSerialQueue(label: "org.luff.colophon.session", qos: .userInitiated, autoreleaseFrequency: .workItem)
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     let configuration: SessionConfiguration
+    private var readScope: AccountReadScope?
+    private var effectiveScope: AccountReadScope { readScope ?? .legacy(configuration.libraryNamespaces) }
+    private var ownerScope: AccountReadScope { readScope ?? .all }
+
+    private func visibleNamespaces(_ member: AccountMember?) -> [String] {
+        switch readScope {
+        case nil: configuration.libraryNamespaces
+        case .all: member?.grant?.namespaces ?? []
+        case .authorityOnly: []
+        case .namespaces(let names): names
+        }
+    }
     private var memberKeys: any AsyncKeyProvider
     private var medium: (any RecordMedium)?
     private var engine: ColophonEngine? { didSet { if engine == nil { memberOpened = false } } }
@@ -143,6 +155,7 @@ actor SessionWorker {
     private var homeConfigurations: [HomeConfiguration] { configuration.homes + appointedHomes }
 
     init(configuration: SessionConfiguration) {
+        self.readScope = configuration.readScope
         self.configuration = configuration; memberKeys = SessionKeys(base: configuration.keys)
         journalURL = configuration.privateContainer.appendingPathComponent("session.json")
         cache = CheckpointCache(privateContainer: configuration.privateContainer)
@@ -253,6 +266,11 @@ actor SessionWorker {
 
     // MARK: Storage
 
+    private func scopedListing() throws -> [MediumEntry] {
+        let medium = try storage()
+        return try readScope?.isAuthorityOnly == true ? medium.authorityListing() : medium.listing()
+    }
+
     func storage() throws -> any RecordMedium {
         if let medium { return medium }
         let resolved = try configuration.location.resolve(); medium = resolved; return resolved
@@ -347,6 +365,14 @@ actor SessionWorker {
 
     // MARK: Opening
 
+    func setReadScope(_ scope: AccountReadScope) async throws -> SessionSnapshot {
+        try await gated {
+            if let engine { try await engine.setReadScope(scope) }
+            readScope = scope
+            return try await reconcile()
+        }
+    }
+
     func restore() async throws -> SessionSnapshot { try await gated { try await reconcile() } }
     func refresh() async throws -> SessionSnapshot { try await gated { try await reconcile() } }
 
@@ -372,8 +398,7 @@ actor SessionWorker {
         try loadJournal()
         if journal.left { return snapshot(phase: .noLibrary) }
         if locked { return snapshot(phase: .locked) }
-        let medium = try storage()
-        let entries = try given ?? medium.listing()
+        let entries = try given ?? scopedListing()
         guard entries.contains(where: { $0.path.hasPrefix("authority/") }) else {
             if journal.account != nil { throw StorageError.unavailable("Selected library is unavailable") }
             return snapshot(phase: .noLibrary)
@@ -417,7 +442,7 @@ actor SessionWorker {
         let key = try configuration.deviceSecrets.key(for: account)
         let source = MediumSource(try storage())
         let opened = try await ColophonEngine.open(source: source, listing: listed(entries),
-            identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.libraryNamespaces,
+            identity: AccountIdentity(kind: .member, id: keyID), account: account, readScope: effectiveScope,
             saved: saved, deviceKey: key, nowMs: nowMs)
         engine = opened; accountID = account; engineSource = source
         // Without a baseline the next reconcile refreshes in full: never a reason to fail this one. A read the open
@@ -568,7 +593,7 @@ actor SessionWorker {
         case .controller:
             phase = .failed(error: .other(detail: "this identity is a controller, not a member"))
         case .member:
-            let readiness = try await memberReadiness(standing.member, nowMs: nowMs, namespaces: configuration.libraryNamespaces) { namespace in
+            let readiness = try await memberReadiness(standing.member, nowMs: nowMs, namespaces: visibleNamespaces(standing.member)) { namespace in
                 try await engine.run { try $0.access(namespace: namespace) }
             }
             phase = readiness.phase
@@ -610,10 +635,10 @@ actor SessionWorker {
         let homes = try await engine.run { try $0.homes() }
         var revisions: [String: UInt64] = [:]
         if standing.kind == .member, standing.member?.revokedAt == nil {
-            for r in try await engine.run({ try $0.revisions() }) where configuration.libraryNamespaces.contains(r.namespace) {
+            for r in try await engine.run({ try $0.revisions() }) where visibleNamespaces(standing.member).contains(r.namespace) {
                 if try await engine.run({ try $0.access(namespace: r.namespace) }) == nil { revisions[r.namespace] = r.revision }
             }
-            if !revisions.isEmpty { revisions["colophon.authority"] = try await engine.run { try $0.headSeq() } }
+            if readScope?.isAuthorityOnly == true || !revisions.isEmpty { revisions["colophon.authority"] = try await engine.run { try $0.headSeq() } }
         }
         return snapshot(phase: .stopped(seq: stop.seq, layout: stop.layout), members: members, revisions: revisions, homes: homes)
     }
@@ -977,10 +1002,10 @@ actor SessionWorker {
         guard let account = accountID else { throw SessionError.notReady }
         let custody = try await ownerCustody()
         let ownerID = try await KeyCustody.keyID(of: configuration.ownerController)
-        let entries = try storage().listing()
+        let entries = try scopedListing()
         let key = try configuration.deviceSecrets.key(for: account)
         let owner = try await ColophonEngine.open(label: "org.luff.colophon.owner", source: MediumSource(try storage()), listing: listed(entries),
-            identity: AccountIdentity(kind: .controller, id: ownerID), account: account, namespaces: [],
+            identity: AccountIdentity(kind: .controller, id: ownerID), account: account, readScope: ownerScope,
             saved: nil, deviceKey: key, nowMs: nowMs)
         do {
             guard try await owner.run({ try $0.controllers() }).contains(where: { $0.id == ownerID }) else { throw SessionError.ownerRequired }
@@ -1115,14 +1140,14 @@ actor SessionWorker {
     /// The new device's half: takes the seed, builds this controller's own slot so it unlocks alone from now on.
     func acceptSeedTransfer(key: PairingTransferKey, pairing: AccountPairing, sealed: SealedSeed, label: String) async throws -> SessionSnapshot {
         try await gated {
-            guard let account = accountID ?? journal.account ?? (try? discoverAccount(try storage().listing())) else { throw SessionError.notReady }
+            guard let account = accountID ?? journal.account ?? (try? discoverAccount(try scopedListing())) else { throw SessionError.notReady }
             accountID = account
             let custody = try await ownerCustody()
             let ownerID = try await KeyCustody.keyID(of: configuration.ownerController)
             let secret = try configuration.deviceSecrets.key(for: account)
             let owner = try await ColophonEngine.open(label: "org.luff.colophon.owner", source: MediumSource(try storage()),
-                listing: listed(try storage().listing()), identity: AccountIdentity(kind: .controller, id: ownerID), account: account,
-                namespaces: [], saved: nil, deviceKey: secret, nowMs: nowMs)
+                listing: listed(try scopedListing()), identity: AccountIdentity(kind: .controller, id: ownerID), account: account,
+                readScope: ownerScope, saved: nil, deviceKey: secret, nowMs: nowMs)
             do {
                 _ = try await owner.run { try $0.acceptSeedTransfer(key: key, pairing: pairing, sealed: sealed) }
                 _ = try await owner.run { try $0.load() }
@@ -1305,7 +1330,7 @@ actor SessionWorker {
     func create() async throws -> SessionSnapshot {
         try await gated {
             try loadJournal()
-            guard engine == nil, journal.account == nil, try storage().listing().allSatisfy({ !$0.path.hasPrefix("authority/") }) else {
+            guard engine == nil, journal.account == nil, try scopedListing().allSatisfy({ !$0.path.hasPrefix("authority/") }) else {
                 throw SessionError.destinationChanged
             }
             guard !configuration.homes.isEmpty || configuration.createWithoutHome else { throw SessionError.noHome }
@@ -1346,8 +1371,8 @@ actor SessionWorker {
             try saveJournal()
             // The creation's own engine: unlocked as the creation left it, so the owner is asked once at first run.
             let owner = try await ColophonEngine.openCreated(creation, label: "org.luff.colophon.owner", source: MediumSource(try storage()),
-                listing: listed(try storage().listing()), account: created.account, identity: AccountIdentity(kind: .controller, id: ownerID),
-                namespaces: configuration.libraryNamespaces, deviceKey: try configuration.deviceSecrets.key(for: created.account), nowMs: nowMs)
+                listing: listed(try scopedListing()), account: created.account, identity: AccountIdentity(kind: .controller, id: ownerID),
+                readScope: effectiveScope, deviceKey: try configuration.deviceSecrets.key(for: created.account), nowMs: nowMs)
             try await setUpFirstDevice(owner, account: created.account, ownerID: ownerID, custody: custody)
             return try await reconcile()
         }
@@ -1725,7 +1750,7 @@ actor SessionWorker {
         try await gated {
             do {
                 try loadJournal()
-                let entries = try storage().listing()
+                let entries = try scopedListing()
                 if let engine, !locked, !journal.left, phaseIsReady, exchanges > 0 || !unpublished, await engineHasRead(entries, engine) {
                     if unpublished { deferredHint = true }
                     coalescedRefreshes += 1
@@ -1781,7 +1806,7 @@ actor SessionWorker {
         // a fork, a head or a record another device or the file provider put there while an earlier home ran).
         var folderRead = try await gated { () -> Bool in
             guard engine == nil else { return false }
-            let entries = try storage().listing()
+            let entries = try scopedListing()
             _ = try await reconcileMarked(entries)
             return true
         }
@@ -1811,7 +1836,7 @@ actor SessionWorker {
             let laterHome = folderRead
             folderRead = try await gated { () -> Bool in
                 guard self.engine === engine else { throw SessionError.destinationChanged }
-                let entries = try storage().listing()
+                let entries = try scopedListing()
                 try await advance(engine, to: nowMs)
                 let covered = await engineHasRead(entries, engine)
                 if !laterHome || !covered {
