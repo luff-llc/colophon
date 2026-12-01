@@ -1,8 +1,8 @@
 # Migrating from 0.5 to 0.6
 
 **Status:** draft for 0.6.0, which is not released. It describes `main` as it builds today
-(`0.6.0-dev`). Lines marked `TODO(verify)` are statements that were not checked against the code
-or a run, and must be settled before the release.
+(`0.6.0-dev`), plus one change that is not on `main` yet and is marked as such (§2.1, the passkey
+join and recovery calls).
 
 0.6 is additive to 0.5. No 0.5 object, verdict or path changes, and the 0.5 spec stays at
 revision 18. A 0.5 app keeps syncing with a 0.6 home by polling, and a 0.6 app keeps syncing with
@@ -14,15 +14,29 @@ The 0.5.7 starting point is assumed. For an app on 0.5.6 or earlier, read the
 [changelog](../CHANGELOG.md) entries up to 0.5.7 first: a 0.5.6 home refuses every passkey-signed
 history read, for example.
 
+## Breaking changes at a glance
+
+| Change | Who | What to do |
+| --- | --- | --- |
+| A relay with home slots runs on Bun only | Operators who start `relay/server.js` under Node with a home configured | Start it with Bun, or use the image, which already carries Bun (§3.1) |
+| The relay and the home module are upgraded together | Operators who deploy the two separately | Deploy one build of both (§3.1) |
+| `/healthz` can answer 503 | Operators whose platform restarts unhealthy containers | Expect a restart when the volume stalls or fills; alert on it (§3.5) |
+| Readiness is stricter | Apps that open a session for a service, identity-only or provisional member | Handle `denied` where the app handled `ready` (§2.1) |
+| The passkey join and recovery calls take a required `accept` step (not on `main` yet) | Apps that call `approveOwnJoinWithPasskey` or `recoverWithPasskey` | Pass the new step (§2.1) |
+| The Android AAR is named by version | Android builds that name the file | Use the name the build script prints (§2.1) |
+| `ColophonListeningKit` depends on `ColophonHosts` and links `sqlite3` | Swift apps that use the listening kit | Nothing in the manifest; allow the linked library (§2.1) |
+| `HOME_PURPOSES` has four entries | Rust code that uses `colophon-core` directly | Update the array's type or length (§2.1) |
+
 ## 1. What does not change
 
 - **Formats and rules.** Authority entries, records, heads, calls, receipts, blobs and every
   verdict are as in 0.5, revision 18. An account, its history and a device's stored state need no
   conversion.
 - **The session API.** `ColophonSession`, `ColophonJoin`, `ColophonEngine` and their
-  configuration keep their 0.5.7 signatures in Swift, Kotlin and JavaScript. No public
-  declaration of the generated bindings (`ColophonKit`, `com.luff.colophon`) was removed or
-  changed; 0.6 only adds to them.
+  configuration keep their 0.5.7 signatures in Swift, Kotlin and JavaScript on `main`, and no
+  public declaration of the generated bindings (`ColophonKit`, `com.luff.colophon`) was removed
+  or changed; 0.6 only adds to them. The one exception is still to land: the passkey join and
+  recovery calls (§2.1). How this was checked, and what the check cannot show, is in §2.6.
 - **Polling.** `GET {base}/changes` keeps its cursor and its long poll, `GET {base}/pending` and
   every other 0.5 request behave as before, and `GET {base}` publishes no new field.
 - **The exchange.** A host's handling of the engine's steps is unchanged. Batch reads arrive as
@@ -35,8 +49,18 @@ history read, for example.
 
 ### 2.1 What you must change
 
-Nothing in source for an app that uses the sessions as documented. Four things can still reach
-you.
+No source change, unless the app calls the passkey join or recovery calls. Five things can
+reach you.
+
+**The passkey join and recovery calls take a required `accept` step.** This lands with the
+passkey join change and is not on `main` yet. It affects `ColophonJoin.approveOwnJoinWithPasskey`
+and `ColophonJoin.recoverWithPasskey` in Swift and Kotlin: a call without the new step will not
+compile.
+
+`PLACEHOLDER (passkey join change): the final signature of the accept step, with before and after snippets for Swift and Kotlin, goes here once that change is merged.`
+
+What to do: nothing until that change is merged; then add the step at each call site. An app
+that calls neither function is not affected.
 
 **Readiness is stricter.** A member that is missing, revoked, provisional or expired is now
 `denied` before any namespace is asked about. In 0.5.7 the sessions judged readiness only by
@@ -46,7 +70,7 @@ namespace), or one whose grant shares no namespace with `libraryNamespaces`, cou
 once the time is past `expires`.
 
 If your app opens a session for an identity-only or service member, handle `denied` where it
-handled `ready`. See "A namespace this member was never granted" in [session.md](session.md) and
+handled `ready`: show the member as signed out or expired, not as an empty library. See "A namespace this member was never granted" in [session.md](session.md) and
 [js-session.md](js-session.md).
 
 **The Android AAR has a new file name.** `scripts/build-android.sh` names the artifact from the
@@ -64,12 +88,14 @@ After:
 implementation(files("libs/colophon-android-<version>.aar")) // the name the script printed
 ```
 
-The script also writes a `colophon-<version>.aar` copy beside it.
+The script also writes a `colophon-<version>.aar` copy beside it. What to do: change the file
+name wherever a build or a script names it.
 
 **Swift: `ColophonListeningKit` now builds `ColophonHosts`.** The listening kit carries the
 `now-playing` cell, so it depends on `ColophonHosts`, which links the system `sqlite3`. An app
 that already uses `ColophonListeningKit` changes nothing in its manifest; its build gains that
-target and that linked library.
+target and that linked library. What to do: nothing in source. If your build restricts linked
+system libraries, allow `sqlite3`.
 
 `Package.swift`, before:
 
@@ -83,8 +109,9 @@ After:
 .target(name: "ColophonListeningKit", dependencies: ["ColophonSession", "ColophonHosts", "ColophonKit"], path: "swift/Sources/ColophonListeningKit"),
 ```
 
-**Rust: `HOME_PURPOSES` has four entries.** Code that uses `colophon-core` directly and names the
-array's type or length changes with it.
+**Rust: `HOME_PURPOSES` has four entries.** What to do: code that uses `colophon-core` directly
+and names the array's type or length changes with it; code that only iterates it or calls
+`contains` needs nothing.
 
 Before:
 
@@ -98,17 +125,9 @@ After:
 pub const HOME_PURPOSES: [&str; 4] = [HISTORY_READ, HOME_READ, HOME_WRITE, HOME_STREAM];
 ```
 
-TODO(verify): no other public item of `colophon-core`, `colophon-ffi` or `colophon-wasm` changed
-its signature. The check behind this section compared declarations that were removed or rewritten
-on one line between `v0.5.7` and `main`; it did not run a semver tool, and a signature spread over
-several lines could have escaped it.
-
 The minimum platform versions are unchanged: the Swift tools version and platforms in
 `Package.swift`, the Android library's `minSdk`, and `engines` in `js/package.json`
-(`node >= 24`) are as in 0.5.7.
-
-TODO(verify): the Bun version the JavaScript hosts and the relay need. The hosts' tests ran
-under Bun 1.4; no minimum is declared.
+(`node >= 24`) are as in 0.5.7. For Bun, see §3.1.
 
 ### 2.2 What you get without changing anything
 
@@ -203,13 +222,36 @@ Sessions need a 0.6 home: frames travel only through the home's stream.
 
 ### 2.5 Mixed versions of one app
 
-- A 0.5 device and a 0.6 device of one account sync with each other as two 0.5 devices do.
-- A 0.5 device takes no part in a session. It neither sees the holder nor pauses when another
-  device takes the role, so during a rollout a 0.6 device can start playing while a 0.5 device
-  still plays.
+Not yet checked with a shipped 0.5 app. What the drafts say:
 
-TODO(verify): how a host should present a cell while some of the account's devices are still on
-0.5. The drafts define no signal for "this member cannot join sessions".
+- A 0.5 device and a 0.6 device of one account keep syncing with each other, the 0.5 device by
+  polling. The sessions draft is additive: "a 0.5 host that ignores this document stays
+  conformant with 0.5".
+- A 0.5 device does not join sessions. It has no session key, sends no frame and receives none,
+  so a cell exists only among the account's 0.6 devices, and a host shows the cell's holder and
+  presence only for those. A 0.5 device neither sees the holder nor pauses when a 0.6 device
+  takes the role.
+- The drafts define no signal for "this member cannot join sessions". A host cannot tell a 0.5
+  device from a 0.6 device that is offline; both are simply absent from the cell.
+
+### 2.6 How the public surface was compared
+
+The comparison between `v0.5.7` and `main` was a declaration-level diff, not a semver tool, and
+it is not a guarantee.
+
+| Surface | How | Result |
+| --- | --- | --- |
+| Rust crates (`colophon-core`, `colophon-ffi`, `colophon-wasm`, `colophon-home-wasm`) | Every `pub` function, constant, static, type, struct, enum, trait and field declaration in `src`, with multi-line signatures joined | 1 changed (`HOME_PURPOSES`, above), 824 added, none removed |
+| Binding export names | `crates/colophon-ffi/src/v05/surface-names.txt`, the list both binding crates must produce | 295 added, none removed |
+| Generated Swift and Kotlin bindings | Declaration lines of `ColophonBindings.swift` and `colophon_ffi.kt` | None removed or changed |
+| Swift session sources | Files changed under `swift/Sources` outside the generated bindings | One, `SessionWorker.swift`, which is internal; the rest are new files |
+| Kotlin session sources | Files changed under `com.luff.colophon.session` | Internal members only: two gained `@JvmSynthetic`, which hides them from Java callers; `ColophonEngine` gained one internal function |
+| JavaScript | `js/package.json` exports and `js/src/session` | Two exports added (`./hosts`, `./listening`), one type added (`AtomicPrivateStore`), none removed |
+
+What this cannot show: a change of behaviour behind an unchanged signature (readiness, above, is
+one), a changed enum variant or generic bound that the line-level comparison missed, and anything
+in the surfaces that have no pinned baseline at `v0.5.7` (the Swift `ColophonHosts` public API
+file and the Kotlin surface rules are new in 0.6).
 
 ## 3. A home operator
 
@@ -225,19 +267,54 @@ upgrade the home first if apps are waiting for them.
 2. **Upgrade the relay and the home module together.** They ship as one build: three module
    answers changed shape in 0.6, and the relay relies on the module it ships with
    ([relay/README.md](../relay/README.md)). The container image already holds both.
-3. **Run it on Bun.** A relay with home slots refuses to start on another runtime, because the
-   stream uses Bun's built-in WebSocket server. The image runs Bun. If you ran `relay/server.js`
-   under Node with a home slot, switch to `bun relay/server.js`.
+3. **Run it on Bun.** A relay with a home module configured refuses to start on another
+   runtime, because the stream uses Bun's built-in WebSocket server. Which deployments this
+   touches:
+   - **The published image: not affected.** It already carries Bun (1.4.5) and starts the relay
+     with it.
+   - **`bun relay/server.js`: not affected.**
+   - **`node relay/server.js` with a home key and module configured: affected.** It exits at
+     start-up with a message naming Bun. Start it with `bun relay/server.js`; the configuration,
+     environment and data directory are the same.
+   - **A relay with only 0.3 token slots: not affected.** It needs no stream and still runs on
+     Node.
+
+   CI runs the relay and the JavaScript host tests on Bun 1.4.4, and the image carries 1.4.5.
+   Those are the versions tested; nothing lower was.
 4. **Deploy by version or commit**, not `:main` or `:latest`, so a restart never changes what
    runs. An image is published only after CI passed on its commit.
 5. **Check `/healthz`** and, if you use it, `/metrics`.
 
-TODO(verify): a 0.5.7 data directory opens unchanged under a 0.6 home, and what happens when a
-0.6 home is rolled back to 0.5.7 over the same directory. 0.6 adds files to a slot (`routes.json`,
-`notices.jsonl`), and no test of an upgrade or a downgrade across the two versions was found.
+**The image** is `ghcr.io/luff-llc/colophon-home`. A final tag `vX.Y.Z` publishes `:X.Y.Z`, so
+0.6.0 is `ghcr.io/luff-llc/colophon-home:0.6.0`; a release candidate tag publishes its own
+version only, and a push to `main` publishes `:main` and `:sha-<commit>`.
 
-TODO(verify): the image name and registry visibility for 0.6.0. The workflow publishes to
-`ghcr.io/<owner>/colophon-home`; whether the package is public was not checked.
+**A 0.5.7 data directory opens unchanged, and a rollback loses nothing.** One home directory was
+served in turn by the 0.5.7 relay and module, the 0.6 relay and module, 0.5.7 again and 0.6
+again, with 0.5.7 clients throughout and the relay killed between phases. It was run for an
+account with members-only history and for one with public history:
+
+- **Upgrade.** The 0.6 home opened the 0.5.7 directory as it was. A device that had never synced
+  read every record and a two-chunk blob back from it, and two devices wrote and read through it
+  with no fault. The change feed had the same entries as before the upgrade.
+- **What 0.6 adds to a slot.** `routes.json` appears with the first registered route and
+  `notices.jsonl` with the first queued notice. `home-state.json`, `log.jsonl` and `replay.log`
+  keep their 0.5.7 formats; a stream ticket call is one more row in `replay.log`.
+- **Rollback.** The 0.5.7 relay opened the directory 0.6 had written, replay log included, and
+  served every record written under 0.6. A transition submitted under 0.6 was still pending with
+  its due time. Clients wrote and read with no fault. `GET {base}/routes` and
+  `POST {base}/stream/ticket` answer 404, as they always did on 0.5.7. `routes.json` and
+  `notices.jsonl` are left on disk byte for byte: 0.5.7 neither reads nor writes them.
+- **Forward again.** The 0.6 home served the routes registered before the rollback and
+  everything written while rolled back.
+
+So a rollback needs no step beyond stopping one build and starting the other on the same
+directory. While rolled back there is no stream, no session and no route upkeep, and objects the
+home receipts queue no notice ([known issues](known-issues.md)).
+
+What the run did not cover: several homes per account, provisioned slots and the operator API, a
+suspended slot, the container entry point and its lock, a large library, and a graceful stop (the
+relay was killed, which is the harder case). The relay ran on Bun 1.4.5 on macOS.
 
 ### 3.2 0.5 clients against a 0.6 home
 
@@ -268,10 +345,9 @@ other request. The ticket is in the query string.
 - **Connection caps.** 4 connections per principal and 64 per account by default; the home
   answers 429 past them. The caps are per home, not per proxy.
 
-TODO(verify): tested configurations for specific proxies and platforms (Caddy, nginx, Traefik,
-tunnels, a platform's edge). The self-hosting guide covers TLS termination and the client address
-header but has no section on the stream, and no run of the stream behind a proxy was found. The
-advice above follows from the stream's own limits, not from a proxy test.
+No proxy configuration has been tested for the stream ([known issues](known-issues.md)). The
+points above follow from the stream's own limits: what is required of any proxy is that it
+passes the WebSocket upgrade and has an idle timeout above the 20 s heartbeat.
 
 The stream is served on the public listener. The private listener
 (`COLOPHON_PRIVATE_LISTEN`) serves provisioning, the operator API and `/healthz` only.
@@ -293,7 +369,9 @@ the Compose file now sets it.
 
 - **`/healthz` can answer 503** `{"ok":false,"failing":["container lock"]}` while the container
   lock's heartbeat fails or has stalled for more than 11 s. The home keeps serving; an
-  orchestrator that restarts unhealthy containers will restart it. The image's health check runs
+  orchestrator that restarts unhealthy containers will restart it. What to do: treat it as a
+  storage alarm (a full, read-only or stalled volume), and decide whether your platform should
+  restart on it; a restart does not fix a full disk. The image's health check runs
   once a minute (it was every 30 s).
 - **Session traffic is new load.** A home forwards each session frame to every other subscribed
   connection of the account, at most 63. With the default caps one account can cause about
@@ -314,6 +392,8 @@ For an app:
 
 - [ ] If any session is opened for an identity-only, service or provisional member, handle
       `denied`.
+- [ ] If the app calls `approveOwnJoinWithPasskey` or `recoverWithPasskey`, add the `accept`
+      step once the passkey join change is merged.
 - [ ] Update the Android AAR's file name where it is written down.
 - [ ] Decide whether to start a `HomeStreamHost`; keep the poll timer while it is `polling`.
 - [ ] For a cell, pick a durable claim store, or write one for Node, Bun or the JVM.
