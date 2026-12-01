@@ -289,7 +289,7 @@ pub(super) fn specs() -> &'static [Spec] {
             }
             let mut schema=json!({"type":"object","required":required.split_whitespace().collect::<Vec<_>>(),"properties":properties,"additionalProperties":true});
             if name=="addAttachment" {schema["oneOf"]=json!([{"required":["blob"],"properties":{"blob":blob_schema(),"source":{"type":"null"}}},{"required":["source"],"properties":{"source":source_schema(),"blob":{"type":"null"}}}]);}
-            Spec{name:name.into(),description:description.into(),input_schema:schema}
+            Spec{name:name.into(),description:description.into(),input_schema:schema,effect:None}
         }).collect()
     })
 }

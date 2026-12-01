@@ -14,6 +14,43 @@ pub struct Spec {
     pub description: String,
     /// JSON Schema for the input object; unknown fields are retained.
     pub input_schema: Value,
+    /// What calling this tool does for the session that listed it. Set only on the tool list
+    /// ([`crate::v05::account::Account::tools`]); a module's own specs leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<Effect>,
+}
+
+/// What calling a listed tool does for the member it was listed for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effect {
+    /// A query: answers from the folded state and signs nothing.
+    Read,
+    /// A record the member may write: folded once admitted.
+    Write,
+    /// A §11.6 proposal: folded only when a member who may write the kind accepts it.
+    Propose,
+}
+
+/// How a domain offers one of its operation kinds to `agent` and `server` members. Apps and
+/// devices are governed by their grant alone.
+///
+/// The policy is enforced in two places only: the tool list ([`crate::v05::account::Account::tools`])
+/// and the tool-call dispatcher ([`crate::v05::account::Account::begin_tool_call`]). It is not an
+/// admission rule: verifiers do not check it, and a member that signs through the lower-level
+/// write path is bound by its grant and by the role fence ([`role_allows`]) alone. The security
+/// boundary today is the grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentPolicy {
+    /// Governed by the grant alone.
+    Allowed,
+    /// Offered and dispatched as a proposal, even under a `write` grant: edits that replace a
+    /// person's words. A record of the kind written through the lower-level write path under a
+    /// `write` grant is still admitted.
+    ProposeOnly,
+    /// Not offered or dispatched, whatever the grant. Admission is decided by the grant and the
+    /// role fence, not by this policy.
+    Withheld,
 }
 /// A domain is pure: fold already-admitted operations in their supplied deterministic order.
 pub trait DomainModule {
@@ -33,6 +70,7 @@ pub trait DomainModule {
             name: "read".into(),
             description: format!("Read {} (compatibility full view)", self.namespace()),
             input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
+            effect: None,
         }];
         let (single, pages): (&[&str], &[&str]) = match self.namespace() {
             "reading.saved" => (&["item"], &["items", "conflicts", "invalid"]),
@@ -63,6 +101,25 @@ pub trait DomainModule {
 
     /// Fold known kinds, retaining unknown payload fields and ignoring unknown kinds.
     fn fold(&self, operations: &[OperationView]) -> Value;
+
+    /// The explicit agent policy of each operation kind. Every kind in [`Self::operations`]
+    /// must be named here; a kind left out is withheld from agents.
+    fn agent_policies(&self) -> &'static [(&'static str, AgentPolicy)] {
+        &[]
+    }
+    /// How `kind` is offered to agent and server members. Defaults to [`AgentPolicy::Withheld`]
+    /// for a kind [`Self::agent_policies`] does not name.
+    fn agent_policy(&self, kind: &str) -> AgentPolicy {
+        self.agent_policies()
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map_or(AgentPolicy::Withheld, |(_, p)| *p)
+    }
+    /// Kinds only an app or device may sign or have folded through the role fence
+    /// ([`role_allows`]). Changing this changes which histories are admitted.
+    fn role_fenced(&self, _kind: &str) -> bool {
+        false
+    }
 }
 /// Authenticated operation delivered in deterministic admitted order.
 pub type AdmittedOperation = OperationView;
@@ -89,6 +146,7 @@ fn spec(name: &str, description: &str, required: &[&str], properties: Value) -> 
         name: name.into(),
         description: description.into(),
         input_schema: json!({"type":"object","required":required,"properties":properties,"additionalProperties":true}),
+        effect: None,
     }
 }
 /// Validate the JSON Schema subset used by the built-in tool specs, including nested arrays.
@@ -286,7 +344,8 @@ impl AuthorContext {
         }
     }
 }
-/// Role fence used before signing, in tool filtering and during authenticated replay.
+/// Role fence used before signing, in tool filtering and during authenticated replay. The
+/// protected kinds are each module's [`DomainModule::role_fenced`].
 pub fn role_allows(namespace: &str, kind: &str, member: crate::model::MemberKind) -> bool {
     if matches!(
         member,
@@ -298,25 +357,22 @@ pub fn role_allows(namespace: &str, kind: &str, member: crate::model::MemberKind
         return true;
     }
     if kind == "colophon.resolveHistorical" {
-        return matches!(
-            member,
-            crate::model::MemberKind::App | crate::model::MemberKind::Device
-        );
+        return false;
     }
-    let protected = match namespace {
-        "reading.books" => kind == "setCopyLoan",
-        "notes" => kind == "reviewProposal",
-        "reading.saved" => {
-            crate::domains::saved::protected_kind(kind)
-                && module(namespace).is_some_and(|m| m.operations().iter().any(|s| s.name == kind))
-        }
-        _ => false,
-    };
-    !protected
-        || matches!(
-            member,
-            crate::model::MemberKind::App | crate::model::MemberKind::Device
-        )
+    !module(namespace).is_some_and(|m| m.role_fenced(kind))
+}
+
+/// How `kind` in `namespace` is offered to a member of kind `member` on the tool surface. Apps
+/// and devices are always [`AgentPolicy::Allowed`]; a kind of an unknown namespace is withheld
+/// from agents and servers.
+pub fn agent_policy(namespace: &str, kind: &str, member: crate::model::MemberKind) -> AgentPolicy {
+    if matches!(
+        member,
+        crate::model::MemberKind::App | crate::model::MemberKind::Device
+    ) {
+        return AgentPolicy::Allowed;
+    }
+    module(namespace).map_or(AgentPolicy::Withheld, |m| m.agent_policy(kind))
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct State {
@@ -469,5 +525,118 @@ mod input_tests {
         }
         assert!(validate_input(&json!({"type":"null"}), &Value::Null));
         assert!(!validate_input(&json!({"type":"null"}), &json!("text")));
+    }
+}
+
+#[cfg(test)]
+mod agent_policy_tests {
+    use super::*;
+    use crate::model::MemberKind;
+
+    const KINDS: [MemberKind; 4] = [
+        MemberKind::Device,
+        MemberKind::App,
+        MemberKind::Agent,
+        MemberKind::Server,
+    ];
+
+    /// The fence as it stood before the modules declared it, kept to pin its behaviour.
+    fn previous_role_allows(namespace: &str, kind: &str, member: MemberKind) -> bool {
+        if matches!(member, MemberKind::App | MemberKind::Device) {
+            return true;
+        }
+        if matches!(kind, "colophon.blobPublish" | "colophon.blobReference") {
+            return true;
+        }
+        if kind == "colophon.resolveHistorical" {
+            return false;
+        }
+        let protected = match namespace {
+            "reading.books" => kind == "setCopyLoan",
+            "notes" => kind == "reviewProposal",
+            "reading.saved" => {
+                crate::domains::saved::protected_kind(kind)
+                    && module(namespace)
+                        .is_some_and(|m| m.operations().iter().any(|s| s.name == kind))
+            }
+            _ => false,
+        };
+        !protected
+    }
+
+    #[test]
+    fn every_operation_kind_has_an_explicit_agent_policy() {
+        for ns in NAMESPACES {
+            let m = module(ns).expect("built-in module");
+            let ops: Vec<String> = m.operations().into_iter().map(|s| s.name).collect();
+            for op in &ops {
+                let named = m.agent_policies().iter().filter(|(k, _)| *k == op.as_str()).count();
+                assert_eq!(named, 1, "{ns}: {op} needs exactly one agent policy entry");
+            }
+            for (k, _) in m.agent_policies() {
+                assert!(ops.iter().any(|o| o.as_str() == *k), "{ns}: {k} is not an operation");
+            }
+        }
+    }
+
+    #[test]
+    fn role_fence_is_unchanged_and_fenced_kinds_are_withheld() {
+        let mut kinds: Vec<(String, String)> = Vec::new();
+        for ns in NAMESPACES.iter().copied().chain(["other.namespace"]) {
+            let ops = module(ns).map(|m| m.operations()).unwrap_or_default();
+            for op in ops.iter().map(|s| s.name.clone()).chain(
+                [
+                    "colophon.blobPublish",
+                    "colophon.blobReference",
+                    "colophon.resolveHistorical",
+                    "colophon.accept",
+                    "unknownKind",
+                ]
+                .map(String::from),
+            ) {
+                kinds.push((ns.to_string(), op));
+            }
+        }
+        for (ns, op) in &kinds {
+            for member in KINDS {
+                assert_eq!(
+                    role_allows(ns, op, member),
+                    previous_role_allows(ns, op, member),
+                    "{ns} {op} {member:?}"
+                );
+                if !role_allows(ns, op, member) && !op.starts_with("colophon.") {
+                    assert_eq!(agent_policy(ns, op, member), AgentPolicy::Withheld);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn agent_visible_kinds_are_unchanged_except_the_books_table() {
+        for ns in NAMESPACES {
+            for spec in module(ns).expect("built-in module").operations() {
+                let policy = agent_policy(ns, &spec.name, MemberKind::Agent);
+                let before = role_allows(ns, &spec.name, MemberKind::Agent);
+                if ns == "reading.books" {
+                    continue;
+                }
+                assert_eq!(policy == AgentPolicy::Allowed, before, "{ns} {}", spec.name);
+                assert_eq!(
+                    agent_policy(ns, &spec.name, MemberKind::Device),
+                    AgentPolicy::Allowed
+                );
+            }
+        }
+        let books = |k: &str| agent_policy("reading.books", k, MemberKind::Agent);
+        assert_eq!(books("addNote"), AgentPolicy::Allowed);
+        assert_eq!(books("editNote"), AgentPolicy::ProposeOnly);
+        assert_eq!(books("resolveNote"), AgentPolicy::ProposeOnly);
+        assert_eq!(books("deleteBook"), AgentPolicy::Withheld);
+        assert_eq!(books("deleteNote"), AgentPolicy::Withheld);
+        assert_eq!(books("setCopyLoan"), AgentPolicy::Withheld);
+        assert_eq!(
+            agent_policy("other.namespace", "anything", MemberKind::Agent),
+            AgentPolicy::Withheld
+        );
     }
 }

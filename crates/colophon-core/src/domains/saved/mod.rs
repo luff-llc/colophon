@@ -265,6 +265,39 @@ impl DomainModule for ReadingSaved {
             _ => operation_spec(k).map(|_| "updated saved reading"),
         }
     }
+    fn agent_policies(&self) -> &'static [(&'static str, crate::domain::AgentPolicy)] {
+        use crate::domain::AgentPolicy::{Allowed, Withheld};
+        // Allowed exactly where `protected_kind` is false.
+        &[
+            ("capture", Allowed),
+            ("setState", Allowed),
+            ("editMetadata", Allowed),
+            ("followFeed", Allowed),
+            ("unfollowFeed", Allowed),
+            ("organizeFeed", Allowed),
+            ("refreshFeed", Allowed),
+            ("delete", Withheld),
+            ("retainSource", Withheld),
+            ("selectSource", Withheld),
+            ("position", Withheld),
+            ("reviseAnnotation", Withheld),
+            ("tagAnnotations", Withheld),
+            ("reviseView", Withheld),
+            ("changeReview", Withheld),
+            ("keepAnswer", Withheld),
+            ("setAnswerVisibility", Withheld),
+            ("reviseConnection", Withheld),
+            ("setMagazineSubscription", Withheld),
+            ("retainSourceMetadata", Withheld),
+            ("attachOriginal", Withheld),
+            ("retainImages", Withheld),
+            ("captureReading", Withheld),
+            ("selectReadingCheckpoint", Withheld),
+        ]
+    }
+    fn role_fenced(&self, kind: &str) -> bool {
+        protected_kind(kind) && operation_spec(kind).is_some()
+    }
     fn operations(&self) -> Vec<Spec> {
         specs::operations()
     }

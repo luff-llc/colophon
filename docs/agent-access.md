@@ -1,0 +1,464 @@
+# Agent access: one CLI and tool surface for every domain
+
+**Status:** proposed draft, 2026-11-29. Nothing here is implemented. It extends
+[Colophon 0.5](../spec/colophon-0.5.md) §9–§11 and the 0.6 work in
+[hosts-06](hosts-06.md) and [the stream design](colophon-0.6-stream.md); it changes no wire format.
+
+## 1. The problem
+
+A person's agents (a coding CLI on a laptop, a long-running assistant on a home server) should be
+able to read and write the same library the person's apps use: save a link, log a finished book,
+add a note, look something up. Today they can't, on the current protocol:
+
+- The protocol already has what is needed: `agent` members whose records are signed and shown as
+  written by AI (§9.1), terms scoped by namespace, access and kind (§10), proposals that a person's
+  device accepts or declines (§11.6), and a role fence that keeps some kinds for apps and devices
+  (`domain::role_allows`).
+- The core already derives a tool list from the domain modules, filtered by the caller's grant and
+  kind (`Account::tools`).
+- But the only `colophon` CLI and MCP server are the 0.1 Swift reference, which reads a shared
+  folder rather than a home. There is no 0.5 agent host, no `call(tool, input)` in the Rust core
+  (the JS session composes it from `perform` and `query`), and a member with `propose` access is
+  shown no operation tools at all.
+
+The result is that each app has grown its own agent path beside the protocol: a local command that
+writes an app's database directly, with the author recorded as a string the caller supplies. Those
+paths have no scoping, no expiry, no revocation and no proof of who wrote what, and they do not
+reach the person's phone.
+
+## 2. What this adds
+
+One implementation, in Rust, used by every domain and every agent harness.
+
+| Piece | Where | What it is |
+| --- | --- | --- |
+| `call(tool, input)` | `colophon-core` | Sans-IO dispatcher from a tool name to a query, a write or a proposal. |
+| Tool effects | `colophon-core` | Each tool spec says whether calling it reads, writes or proposes for this member. |
+| `colophon` | new crate `crates/colophon-cli` (`[[bin]]`) | The command-line program and its small IO host: key file, replica on disk, HTTP to the home, polling now and the 0.6 stream later. It links the core directly, not the FFI. `colophon mcp` serves the same tools over stdio. |
+| Agent surface check | conformance | Vectors that pin the tool list and call outcomes per grant, so every binding agrees. |
+
+No domain gets its own agent CLI. A domain contributes operation and query specs, as it does now,
+and those become tools for a browser, a terminal and an MCP client alike. The JS session's
+`tools()` and `call()` move onto the core dispatcher so there is one behaviour, not two.
+
+## 3. Core changes
+
+### 3.1 Tool effects
+
+`Spec` gains an `effect` and the list covers `propose` access:
+
+```json
+{"name":"reading.books__setPlan","description":"…","inputSchema":{…},
+ "effect":"propose"}
+```
+
+- `effect` is `read` for a query, `write` when the member may write the kind, and `propose` when
+  the member holds `propose` access or the domain makes the kind `ProposeOnly`. Terms hold one
+  entry per namespace, so `kinds` limits both levels. A kind the grant's `kinds` excludes, or the
+  domain withholds, is not listed.
+- A tool the grant does not cover is absent rather than listed and refused, as today.
+- The list is a pure function of the account state and the member, so it is conformance-testable.
+
+### 3.2 `call`
+
+```rust
+pub fn begin_tool_call(&mut self, tool: &str, input: Value, request_id: Option<&str>, seed: Seed)
+    -> Result<Outcome<ToolCall>>;      // Done(result) | Sign(pending) | InFlight { operation }
+pub fn finish_tool_call(&mut self, pending: PendingToolCall, signatures: Signatures)
+    -> Result<ToolFinished>;           // the records to store and publish, and the result
+
+pub enum CallResult {
+    Read { value: Value },                          // the query's answer
+    Written { namespace: String, operation: OperationId },
+    Proposed { namespace: String, proposal: OperationId }, // awaiting colophon.accept / decline
+}
+
+// The member-local request ledger, persisted by the host beside the replica.
+pub fn tool_ledger(&self) -> Vec<ToolLedgerEntry>;
+pub fn restore_tool_ledger(&mut self, entries: Vec<ToolLedgerEntry>) -> Result<Vec<String>>;
+pub fn settle_tool_calls(&mut self) -> Vec<String>;
+pub fn release_tool_call(&mut self, request_id: &str) -> ToolRelease;
+pub fn prune_tool_receipts(&mut self, before_ms: i64) -> usize;
+```
+
+The core holds no keys, so a call that signs is a begin and a finish, like every other write.
+
+- The name resolves to exactly one of: a named query or an operation kind. Should a domain ever
+  use one name for both, the query wins, and the tool list shows only the query. Resolving
+  proposals (`colophon.accept`, `colophon.decline`) is not offered to agents.
+- Input is bounded before it is hashed or validated, by what the record it becomes can carry:
+  its canonical encoding is at most the largest payload that fits a record once wrapped in the
+  plaintext, sealed and carried as base64 in the header and the record (about 9 MiB), and it
+  nests at most 63 containers deep, since the plaintext object adds one. Past either, the call
+  is refused `invalidPayload`; within both, the record never fails later for size or depth.
+- Input is validated against the spec before anything is signed. A refusal carries the same
+  reason codes a merge would give (`outOfScope`, `invalidPayload`, `budget…`), so an agent learns
+  why without writing a record.
+- `request_id` makes a call repeatable. The member keeps a local ledger of request IDs, each with
+  a digest of the tool and input and either a reservation (prepared, not finished) or a receipt
+  (finished). Only a finished write or proposal has a receipt; a refusal or a failed finish is
+  not stored, so the same call can be asked again. Reads keep nothing.
+  - The digest is SHA-256 of the core's canonical JSON of `{"input","tool"}`: object keys sorted
+    recursively by their UTF-8 bytes, no insignificant whitespace, numbers as serde_json writes
+    them, and strings exactly as given (not Unicode-normalised). Inputs that differ only in key
+    order are the same call; inputs that differ in a string's normalisation are not.
+  - `begin_tool_call` reserves a new request ID for the record it prepares. The host saves the
+    ledger **before** it signs. While the reservation stands, the same ID with the same input is
+    answered `InFlight` and nothing is prepared; the same ID with different input is refused
+    `conflict`, reserved or finished.
+  - `finish_tool_call` turns the reservation into a receipt in the same state change that yields
+    the record. The host stores the record and the ledger together, then publishes. A retry with
+    the same ID and input then returns the receipt without signing again.
+  - After a crash or a restore, a reservation whose record the replica holds is settled into a
+    receipt. One whose record is absent stays reserved until the host has synced this member's
+    own records from the home and still does not find it; the host then releases it and the call
+    can be prepared again. A receipt is never written before the record is signed and finished.
+- A call prepared on a chain tip that has moved by the time it finishes (another of the member's
+  records finished first) is refused `fork` at finish and yields no record, so two calls in
+  flight do not fork the member's author chain. A host still signs one call per member and
+  namespace at a time, as §11.2 requires of every writer.
+- The ledger holds at most 4,096 request IDs. At capacity a new request ID is refused
+  `unavailable` and nothing is evicted; held IDs are still answered and calls without an ID are
+  unaffected. The host decides how long receipts are kept and prunes them. **At-most-once holds
+  only for request IDs still in the ledger.**
+- Trust model: the ledger is the member's own local state, kept by the host process that also
+  holds the key. Restoring an older ledger, or tampering by that process, can suppress a call or
+  let it run twice. The ledger protects against retries, not against a hostile host. Restoring
+  a ledger checks its shape, not its authenticity, so these remain host-trust and liveness risks:
+  a forged `finished` result is returned as the outcome of a call that never ran; a rolled-back
+  ledger forgets receipts and lets their calls run again; a reservation released before its
+  record arrives (published by an earlier attempt but not yet synced) lets the call run twice;
+  and a ledger filled with abandoned reservations refuses every new request ID until the host
+  releases them.
+- Operation IDs and nonces stay random: deriving them from a request ID would reuse a nonce if a
+  first attempt was signed but never stored.
+- Request IDs are one mechanism for every domain. Domains do not add their own command ID
+  fields. The ledger is local to one member on one machine; a receipt that other devices can
+  verify would be part of the signed record, which is a spec revision.
+- A write under `propose` access becomes a proposal record (§11.6). It is never folded until a
+  device or app accepts it, and it is attributed to the agent with `acceptedBy` when it is.
+
+### 3.3 What domains must declare
+
+The role fence is a `match` inside `domain.rs` today. It moves into each domain module so the rule
+sits beside the kinds it governs:
+
+```rust
+fn agent_policy(&self, kind: &str) -> AgentPolicy; // Allowed | ProposeOnly | Withheld
+```
+
+- `Withheld`: not offered to an agent or server on the tool surface, whatever the grant (today's
+  protected kinds: deletions of a person's records, `setCopyLoan`, `reviewProposal`).
+- `ProposeOnly`: offered and dispatched only as a proposal, even under a `write` grant. Suggested
+  for edits that overwrite a person's own words.
+- `Allowed`: governed by the grant alone.
+
+Agent policy is enforced in two places: the tool list and the tool-call dispatcher. It governs
+what the list offers and what `call` will sign. It is not an admission rule, and verifiers do not
+enforce it: 0.5 admission checks terms, not this policy, so a member that signs a record through
+the lower-level write path is bound by its grant and by today's protected kinds only. The
+security boundary today is the grant. Making the policy an admission rule is a spec revision
+(open question 6).
+
+A kind a module does not name is `Withheld`. A domain opts each kind in, so a kind added later
+(a restore, an import, a checkpoint) does not reach agents by default. The existing domains list
+their kinds so that what agents can do today does not change.
+
+Two rules for domain authors follow from attribution being signed:
+
+1. **An agent's output is its own kind of record.** A summary, an enrichment or a recommendation is
+   written by a kind that says so, and a domain's projection keeps it apart from what the person
+   wrote. A domain must not offer a tool that lets an agent author a record that later reads as the
+   person's note or decision.
+2. **A payload never claims an author.** Who wrote a record is the signer. Kinds do not carry
+   `actor`, `author` or `confirmedByUser` fields that a caller fills in.
+3. **Asking is the person's; answering is the agent's.** Work an agent does on request (answer a
+   question about an item, summarise it, enrich it, recommend something) is modelled as a pair: a
+   request kind that is `Withheld` from agents, and a response kind that is `Allowed`, linked to
+   the request and superseded by appending, never by overwriting. Each such domain offers an
+   "unanswered requests" query so a restarted harness catches up without replaying history. A
+   dispatcher can turn pending requests into work for whichever agent holds the grant.
+4. **An agent's source never displaces the person's.** Where a domain keeps several versions of
+   something (a captured page, an extraction), an agent may add a version attributed to itself;
+   choosing it over one a person's device captured is `ProposeOnly`.
+
+## 4. The agent host
+
+The host inside `colophon-cli` does only what a platform must, in the same shape as the other 0.6
+hosts:
+
+- **Members.** One machine user may run several agents against one account. Each is its own
+  member with its own key, replica and lock under `~/.colophon/<account>/<member>/`, chosen with
+  `--as <label>` or `COLOPHON_MEMBER`. One process writes per member key.
+- **Key.** A software signing and agreement key, generated on `join`, stored in the member's
+  directory with mode 0600, or in the OS keychain where one exists. The
+  request states `custody: software`. The key never leaves the machine and is never printed.
+- **Replica.** The agent's verified copy of the namespaces it may read, in the member's directory, opened by one process at a time with a lock file. Checkpoints (0.6 W1)
+  make a cold start one verified checkpoint plus the recent suffix.
+- **Transport.** HTTPS to the account's home using signed calls (§12). Polling on 0.5; the 0.6
+  reliable stream when the home offers it, through the core's stream codec rather than a second
+  client. TLS is the platform's.
+- **Blobs.** The host uploads and fetches blobs; the core sees only blob references.
+- **No app secrets.** The host holds nothing but its own key and what its grant lets it read.
+
+## 5. The `colophon` command
+
+```
+colophon join <home-url-or-invite> --label "Assistant on the home server" \
+              --ask reading.books:write --ask reading.saved:propose [--kinds …]
+colophon status                 # members on this machine; for each: terms, expiry, writes left, sync
+colophon tools [--json]         # the tool list for this member, with effects
+colophon call <tool> [--input '{…}' | --input -] [--request-id <id>] [--blob <field>=@<file>]
+colophon query <tool> [args]    # sugar for read tools; pages with --cursor/--limit
+colophon sync                   # catch up once and exit
+colophon watch [<namespace>…] [--kinds <kind>,…]   # one JSON line per change, until interrupted
+colophon blob get <ref> [-o <file>]   # read a blob the grant covers
+colophon proposals [--mine]     # proposals and how each was resolved
+colophon log [--mine]           # what this member wrote
+colophon leave                  # drop the key and replica; ask a device to revoke
+colophon mcp                    # serve the same tools over stdio (tools/list, tools/call)
+```
+
+- **Invites.** `join` accepts an invite, `{"home","account","seq","head"}` from a device of the
+  account, as a plain string or file; it does not depend on any app's join link. The invite pins
+  the account and the head of its history, so it must itself reach the agent over a channel the
+  person trusts (typed, pasted, or copied on the same machine).
+- **A bare home URL is trust on first use.** `join` then takes the account and head from the
+  home's public head, prints a notice and a short fingerprint of both, and goes on only when the
+  person confirms on a terminal or passes `--accept-unpinned`; the JSON says `"pinned": false`.
+  The approving device's pairing check still binds the request to the person's own account. A
+  hostile home can make the CLI report that it joined an account the home controls, and it then
+  receives the member's public keys, the terms asked for and the signed request, and whatever
+  the agent writes afterwards goes to that account; it cannot obtain
+  the member's secret keys or any signature other than those the protocol sends it.
+- **Polling** respects the home's rate limits: it backs off on refusal and uses batch reads where
+  the home offers them. Development and tests run against a staging home, never a production one.
+- **Joining** follows §9.1 exactly. `join` creates the key, sends the membership request and shows
+  a pairing code; a person approves on a device, where they see the label, the terms asked for and
+  the expiry, and may narrow them. The CLI cannot approve itself and there is no path that joins
+  from a member ID or a token alone.
+- **Output** is JSON on stdout when stdout is not a terminal or `--json` is given; one object per
+  call, one line per `watch` event. Diagnostics go to stderr.
+- **Exit codes** distinguish success (0), a refusal with a reason code (2), not joined or expired
+  (3), and transport failure (4), so a script can tell "ask the person" from "retry".
+- **`watch`** is how an agent keeps another system in step: each line names the namespace, the
+  operation, its author kind and the changed object IDs. A consumer keeps its own cursor; `watch
+  --since <cursor>` resumes.
+- **Blobs.** `--blob field=@file` uploads the file and puts its reference in the named input
+  field before the call is validated; a file over the domain's limit is a refusal, not a partial
+  write. `blob get` is the read side, so an agent can read the document it is asked about.
+- **`mcp`** exposes exactly `tools` and `call`. Tool names, schemas and outcomes are the same
+  bytes as the CLI's.
+
+### 5.1 Agents that cannot run a program
+
+A chat app or a hosted assistant cannot hold a key file or run `colophon`. It reaches the same
+tools through a hosted MCP endpoint (the relay), where the person signs in and one of their devices
+stays the signer: the relay forwards `tools` and `call` to the device or to a member the person
+has enrolled for that purpose, and never holds a key for the account. Tool names, schemas, effects
+and outcomes are identical to the CLI's because both sit on the core dispatcher. The relay's own
+protocol is outside this document.
+
+### 5.2 Through a five-verb door
+
+Some agent connections offer a small fixed set of verbs for every source (`sources`, `find`,
+`read`, `add`, `ask`), where a source contributes nouns and never new verbs. A Colophon account
+presents itself through such a door as a projection of the same tool list, not a second
+vocabulary. Each tool spec carries the door verb it answers to:
+
+| Door verb | Colophon tools |
+| --- | --- |
+| `sources` | The namespaces the caller's terms cover, with access level and expiry. |
+| `find` | Paged queries (`books`, `items`, …). |
+| `read` | Single-object queries (`book`, `note`, …) and blob reads. |
+| `add` | Kinds that create an object (`addBook`, `capture`, `addNote`, `recommend`, …). |
+| `ask` | Request kinds (§3.3 rule 3), where the caller is entitled to ask. |
+
+Kinds that change existing state (`setPlan`, `setState`, `editBook`) have no verb among the five.
+They are reachable by direct membership, and through a door only once it offers an action verb.
+A door holds no right: effects, policy and refusals are decided by the core exactly as for the
+CLI.
+
+## 6. Terms an agent is given
+
+The approval screen offers three plain levels per namespace, mapping onto §10:
+
+| Level | Terms | Meaning |
+| --- | --- | --- |
+| Read | `read` | The agent can look things up. |
+| Suggest | `propose` | The agent's changes wait for the person. |
+| Write | `write`, usually with `kinds` | The agent's changes apply at once, marked as written by AI. |
+
+**Narrow grants by default (proposed for 0.6.0).** Verifiers enforce a grant's `kinds` today;
+they do not enforce agent policy (§3.3). So the tooling asks for, and approvers grant, only the
+kinds the level needs:
+
+- `--ask <namespace>:write` requests `write` with `kinds` set to the domain's `Allowed` kinds,
+  never the whole namespace. A withheld kind signed by that agent, by any program, is then
+  refused `outOfScope` by every reader, with no change to the protocol.
+- `--ask <namespace>:propose` requests `propose` with `kinds` set to the `Allowed` and
+  `ProposeOnly` kinds.
+- Terms hold one entry per namespace, so one grant cannot write some kinds and only propose
+  others. An agent given Write does not get the `ProposeOnly` kinds at all; a person who wants
+  both approves Suggest, or names the extra kinds deliberately.
+- `--kinds` narrows further. Asking for a kind outside the default set is possible and is shown
+  to the approver as an exception, kind by kind.
+- An app's approval screen applies the same defaults when it builds the grant, and shows the
+  kinds behind each level on request. It warns before granting a namespace without `kinds`.
+
+This protects against the tooling's own mistakes and against an agent that bypasses the CLI. It
+does not protect against a grant a person deliberately made broad. Enforcing agent policy in
+verifiers is a separate, larger change ([proposal](agent-policy-admission.md)).
+
+- **Expiry.** The default stays 7 days. A long-running assistant needs renewal that is not a
+  re-pairing: before expiry the agent files a renewal request under its existing key, and any
+  device may approve it in one step, seeing what the agent wrote since the last approval. A person
+  may choose a longer period for a named agent. Renewal reuses §9's request and grant; it needs a
+  host rule, not a new record kind. *(Open: whether a standing agent may be granted no expiry.)*
+- **Retries.** The CLI keeps request receipts for 30 days by default and prunes older ones;
+  the period is a setting. At-most-once holds for a request ID only while its receipt is kept.
+- **Budget.** `writes` bounds how much an agent can add between approvals. `status` reports what
+  is left; the refusal is `budget…`, exit code 2.
+- **Revocation** is the existing removal. `leave` asks for it; a device can do it unasked.
+- **Sub-agents.** `depth` stays 1 by default. Attenuated sub-grants remain out of scope here.
+
+## 7. Using it from an app's catalog
+
+An app that supports agents says so in its feature catalog: `agent` is a platform alongside the
+phone and the desktop, and each feature names the tool or tools that reach it there, the same way
+it names the screens that reach it on a phone.
+The parity gate then checks two things: every catalogued agent tool exists in the pinned Colophon
+with the stated effect, and no domain kind is reachable by agents without a catalog entry. The
+agent path is reviewed like any other platform, not discovered after the fact.
+
+## 8. Domain vocabularies
+
+Each domain owns its own table. The interface asks only that the table exists and follows §3.3.
+
+### 8.1 `reading.books`
+
+Kinds exist today ([reading.books](domains/reading.books.md)). Agent policy proposed:
+
+| Tool | Agent policy | Notes |
+| --- | --- | --- |
+| `books`, `book`, `bookCounts`, `bookNotes`, `note`, `readings`, `catalogMembership`, `conflicts` | read | |
+| `addBook` | Allowed | The common case: "I bought this", "add this to my list". |
+| `setPlan` | Allowed | Start, pause, finish, read again. Covered by `expect`. |
+| `position` | Allowed | |
+| `addNote` | Allowed | Signed as the agent's. Shown as written by AI. |
+| `editBook` | Allowed | Metadata only. |
+| `editNote`, `resolveNote` | ProposeOnly | They replace a person's words. |
+| `deleteBook`, `deleteNote`, `setCopyLoan` | Withheld | |
+
+Gaps a book tracker needs before it can replace an existing agent-driven one, to be settled in the
+domain document, not here:
+
+- **Holding.** Whether the person owns, borrowed or wants a copy, and in which format (print,
+  ebook, audiobook). Today this has no kind; "acquire" cannot be expressed.
+- **Shelving.** Tags and a personal priority.
+- **Recommendations.** An agent's suggested books, as their own records that never become a
+  reading plan unless the person takes one up (rule 1 in §3.3).
+
+### 8.2 `reading.saved`
+
+Provisional, from the domain's owners; names follow the proposed kinds in
+[reading.saved](domains/reading.saved.md) and map onto what the core exposes.
+
+| Tool | Agent policy | Notes |
+| --- | --- | --- |
+| Items, sources, source text, annotations, feeds, views, pending requests, answers | read | Source text uses the blob read path. |
+| `capture` | Allowed | Fetching stays with a device unless the agent also retains a source. |
+| `retainSource`, `retainSourceMetadata`, `retainImages` | Allowed | The agent's own source version (rule 4). |
+| `selectSource`, `attachOriginal` | ProposeOnly | Changes what the person reads. |
+| `setState` | Allowed | Archive is allowed; delete is not. |
+| `editMetadata` | Allowed | Except `summary`: summaries are responses (rule 3). |
+| `position` | Withheld | Reading position is the person's. |
+| `reviseAnnotation` (create; any change to the agent's own threads), `tagAnnotations` | Allowed | Shown as written by AI, apart from the person's. |
+| `reviseAnnotation` on the person's threads | ProposeOnly | |
+| `followFeed`, `organizeFeed`, `reviseView`, `reviseConnection` | ProposeOnly | |
+| `refreshFeed` | Allowed | |
+| `unfollowFeed`, `changeReview`, `keepAnswer`, `setAnswerVisibility`, `setMagazineSubscription`, deletion and restore kinds, capture checkpoints | Withheld | |
+
+The domain also needs request and response kinds (rule 3), specified in its own document.
+
+### 8.3 Shapes shared across domains
+
+Domains stay separate namespaces with separate grants, so a person can use one app without the
+others. What they share is the shape of the things people carry between apps. A tool that returns
+one of these shapes returns the same fields in every domain, so an agent, or another app, reads a
+book's notes and an article's notes, or a year of books and a year of articles, with one piece of
+code.
+
+**Reference.** How any record points at a record in another namespace:
+`{namespace, kind, id, revision?, locator?}`. A reference gives no right; following it needs a
+grant for that namespace. `locator` is the place inside the thing:
+`{source?, page?, passage?, offsetUTF16?, length?, time?}`. Where a thing has several captured
+versions, `source` names the version the anchor was made against; an anchor without it is
+meaningless once the thing is captured again.
+
+**Note.** `{ref, about:Reference, text?, quote?, tags, created, revision, conflict, writtenBy}`.
+`text` is Markdown; a highlight is a `quote` with no `text`. `ref` is the stable identity (a
+thread, where a domain keeps revisions) and `revision` its current head; `conflict` is true when
+there are concurrent heads, rather than one being picked silently. `writtenBy` is the signer's
+member ID, kind and label. Resolved and deleted notes are left out unless asked for. Every domain that holds
+notes answers `notes(about?, since?, cursor?, limit?)` with this row: book notes in
+`reading.books`, annotations in `reading.saved`, cells in `notes`.
+
+- A note lives where it was written. A notes app shows notes from other namespaces by query, not
+  by copy, when the person has both.
+- Moving a note into a notebook is a new cell whose `source` is a Reference to the original and
+  carries the original's `writtenBy`, so the link back survives and a note written by AI still
+  says so after the move.
+- A domain's note kinds accept `about` only for objects in their own namespace. Notes about
+  nothing in particular belong to `notes`.
+
+**Reading.** One entry of reading history:
+`{about:Reference, title, creator?, medium:book|article|document|audio, status, added, started?,
+finished?, fraction?, position?:Locator, at}`. `status` uses one vocabulary: `planned`, `reading`, `paused`,
+`finished`, `doneEnough`, `abandoned`. Each domain maps its own states onto it (a saved item's
+`inProgress` is `reading`; a book's `wantToRead` is `planned`) and keeps its own richer state for
+its own app. Every domain that tracks reading answers
+`history(status?, since?, until?, cursor?, limit?)` with this row, newest first. Rereads are
+separate entries. `added` is when the thing entered the library, so "saved and never started" is
+answerable. `fraction` is given only where the domain knows the length; it is never guessed, and
+`position` always carries the raw place. Whether something is kept or archived is not a reading
+status and stays in the domain's own queries.
+
+These three are read shapes. They add no kinds and change no stored record, so a domain adopts
+them by adding queries. Through a five-verb door they are the nouns `note` and `reading`.
+
+## 9. Order of work
+
+1. **Core:** `effect` on specs, `agent_policy` on modules, `call` with request IDs, conformance
+   vectors for the tool list and call outcomes under read, propose and write grants.
+2. **Host and CLI on polling:** `join`, `status`, `tools`, `call`, `query`, `sync`, `log`,
+   `proposals`, `leave`, against a 0.5-compatible home.
+3. **`mcp`,** reusing the dispatcher.
+4. **Stream:** `watch` and live proposals on the 0.6 reliable stream.
+5. **Renewal** for standing agents.
+6. **Domain gaps** (§8) in their own documents and releases.
+
+Steps 1–3 need nothing from 0.6 on the wire and can be built and tested on `main` now. They ship
+in the 0.6 release rather than as a 0.5 patch. New kinds go through spec changes with conformance
+vectors, each in its domain's document.
+
+Moving an existing library in from another system is not agent work. Agents never hold `import`;
+a migration is run by an app or device, or as an import the person approves, so that a person's
+earlier records are not signed as an agent's.
+
+## 10. Open questions
+
+1. May a standing agent hold a grant with no expiry, or is a long renewable period the limit?
+2. Should `ProposeOnly` be overridable per agent by the person, or fixed by the domain?
+3. Does a home-side agent (one that runs where the home runs) remain an `agent` member with a
+   software key, or does it wait for the `server` kind's custody modes?
+4. *(Decided: an agent with `write` and `colophon.accept` for a kind may accept its own
+   proposal, as 0.5 allows.)* May a membership be approved through a signed approval made elsewhere (a work board the
+   person already uses to approve agent work) rather than a pairing code shown on a device? §9.1
+   requires a confirmed pairing for every grant, so this would need either a pairing step inside
+   that flow or a spec change.
+5. How are proposals surfaced to the person when no app for that namespace is installed?
+   Suggested: any app holding the namespace, or the home's web surface, can resolve them, and an
+   unresolved proposal expires visibly rather than waiting forever.
+6. Should agent policy become an admission rule, so a withheld kind signed by an agent is refused
+   by every reader, rather than a rule of the tool surface?
