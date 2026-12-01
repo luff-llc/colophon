@@ -95,7 +95,8 @@ pub trait AppDomain: Send + Sync + 'static {
         baseline: bool,
     );
 
-    /// Answer a named query from the current projection.
+    /// Return the successful value described by the query's result schema. The account
+    /// wraps named results with their revision. A compatibility `read` returns its raw view.
     fn query(&self, namespace: &str, state: &Value, name: &str, args: &Value) -> Result<Value>;
 
     /// Optional command-specific validation in addition to the schema's basic shape checks.

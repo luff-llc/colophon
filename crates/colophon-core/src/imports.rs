@@ -128,6 +128,7 @@ impl ImportState {
         &self.namespace
     }
 
+    #[cfg(feature = "domain-podcasts")]
     pub(crate) fn can_insert_retained(&self) -> bool {
         self.batches.is_empty() && self.alternatives.is_empty() && self.invalid.is_empty()
     }
