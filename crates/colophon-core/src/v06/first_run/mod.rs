@@ -3,3 +3,6 @@
 mod types;
 
 pub use types::*;
+
+mod machine;
+pub use machine::{FirstRun, Outcome};
