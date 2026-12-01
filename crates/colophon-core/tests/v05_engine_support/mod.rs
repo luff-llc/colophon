@@ -34,8 +34,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const T0: i64 = 1_794_384_000_000; // 2026-11-11T08:00:00Z
 pub const SEC: i64 = 1_000;
 pub const HOUR: i64 = 3_600 * SEC;
-pub const RP: &str = "id.luff.works";
-pub const ORIGIN: &str = "https://id.luff.works";
+pub const RP: &str = "id.example.com";
+pub const ORIGIN: &str = "https://id.example.com";
 
 pub fn b64(b: &[u8]) -> String {
     STANDARD.encode(b)

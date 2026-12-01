@@ -168,7 +168,8 @@ fn a_passkey_reads_the_history_before_its_device_is_a_member() {
     let path = history_page_path(0);
     // Not from a subdomain of the rp that is no authority origin of the descriptor: the general
     // rule allows it, the home's history read does not.
-    let call = passkey_read(&account, &passkey, &point, "https://keys.id.luff.works", genesis, &path, fresh_request_id());
+    let subdomain_origin = format!("https://keys.{RP}");
+    let call = passkey_read(&account, &passkey, &point, &subdomain_origin, genesis, &path, fresh_request_id());
     let (s, b) = get_with(&a, &path, Some(&call));
     assert_eq!((s, result(&b)), (403, json!("refused:origin")));
     // Not from another relying party's origin at all.
