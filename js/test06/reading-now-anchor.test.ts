@@ -34,7 +34,7 @@ interface Effect { kind: glue.ReadingNowEffectKind; command?: string; bytes: Uin
 /** A machine of this module, its presence effects collected. */
 function machine(label: string): { core: glue.ReadingNowCore; presences: string[]; carry(step: glue.ReadingNowStep): void } {
   const options = new glue.ReadingNowOptions(label, glue.NowPlayingHandoffPolicy.Automatic, true);
-  const core = new glue.ReadingNowCore('a'.repeat(64), glue.session_default_policy(), options, undefined, new Uint8Array(16).fill(7));
+  const core = new glue.ReadingNowCore('a'.repeat(64), glue.session_default_policy(), options, undefined, undefined, new Uint8Array(16).fill(7));
   const presences: string[] = [];
   return { core, presences, carry: step => { for (const e of plain<{ effects: Effect[] }>(step).effects) if (e.kind === glue.ReadingNowEffectKind.Cell && e.command === 'presence') presences.push(text(e.bytes)); } };
 }
@@ -129,8 +129,12 @@ describe('the reading-now vectors, through the wasm module', () => {
     // 0.6 has no cell registry: the machine refuses a policy whose fold or take is not the declared one.
     const base = JSON.parse(glue.session_default_policy()) as Record<string, unknown>;
     const make = (policy: Record<string, unknown>): unknown =>
-      new glue.ReadingNowCore('a'.repeat(64), JSON.stringify(policy), new glue.ReadingNowOptions('Encoder', glue.NowPlayingHandoffPolicy.Automatic, true), undefined, new Uint8Array(16));
+      new glue.ReadingNowCore('a'.repeat(64), JSON.stringify(policy), new glue.ReadingNowOptions('Encoder', glue.NowPlayingHandoffPolicy.Automatic, true), undefined, undefined, new Uint8Array(16));
     expect(code(() => make({ ...base, fold: 'append' }))).toBe('readingNow:policy');
     expect(code(() => make({ ...base, beatMs: 400, holderTimeoutMs: 1500, askTimeoutMs: 300 }))).toBe('valid');
+    // The cadences are floors: an interval below them is refused.
+    const quick = (publish: bigint | undefined, write: bigint | undefined): unknown => new glue.ReadingNowCore('a'.repeat(64), glue.session_default_policy(),
+      new glue.ReadingNowOptions('Encoder', glue.NowPlayingHandoffPolicy.Automatic, true, undefined, publish, write), undefined, undefined, new Uint8Array(16));
+    expect([code(() => quick(499n, undefined)), code(() => quick(undefined, 299_999n)), code(() => quick(500n, 300_000n))]).toEqual(['readingNow:interval', 'readingNow:interval', 'valid']);
   });
 });

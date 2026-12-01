@@ -78,7 +78,7 @@ export interface ReadingNowOpenWithParams {
   stream?: ReadingNowStream;
   streamLive?: boolean;
   /** Makes the machine (default `new glue.ReadingNowCore`). */
-  core?: (member: string, policyJson: string, options: glue.ReadingNowOptions, restored: Uint8Array | undefined, seed: Uint8Array) => ReadingNowCoreLike;
+  core?: (member: string, policyJson: string, options: glue.ReadingNowOptions, restored: Uint8Array | undefined, recorded: Uint8Array | undefined, seed: Uint8Array) => ReadingNowCoreLike;
   /** Opens the cell host (default `SessionCellHost.open`). */
   openHost?: (options: CellHostOptions, listener: (event: CellHostEvent) => void) => Promise<ReadingNowHost>;
 }
@@ -192,9 +192,9 @@ export class ReadingNowSession {
     const options = new glue.ReadingNowOptions(o.label, handoff(this.policyChoice), live,
       optionalBig(o.requestTimeoutMs), optionalBig(o.publishIntervalMs), optionalBig(o.writeIntervalMs));
     const seed = crypto.getRandomValues(new Uint8Array(16));
-    const makeCore = params.core ?? ((member, policy, opts, restored, idSeed) => new glue.ReadingNowCore(member, policy, opts, restored, idSeed));
+    const makeCore = params.core ?? ((member, policy, opts, restored, recorded, idSeed) => new glue.ReadingNowCore(member, policy, opts, restored, recorded, idSeed));
     try {
-      this.core = makeCore(this.member, this.policy ?? glue.session_default_policy(), options, o.restoredAnchor, seed);
+      this.core = makeCore(this.member, this.policy ?? glue.session_default_policy(), options, o.restoredAnchor, o.recordedAnchor, seed);
     } catch (error) {
       throw codingError(error);
     } finally {
@@ -360,7 +360,7 @@ export class ReadingNowSession {
   cancelRequest(): void { this.enqueue(() => (this.core.cancel_request(undefined, this.now()))); }
   /** Runs what is overdue now (call it when the page becomes visible: its timers may have been throttled). */
   checkNow(): void { this.enqueue(() => (this.core.tick(this.now()))); }
-  /** The app leaves the foreground or is about to be suspended: a moved place this device writes is written now. */
+  /** The app leaves the foreground or is about to be suspended: a place this device reached and has not written is written now. */
   flush(): void { this.enqueue(() => (this.core.flush(this.now()))); }
   /** The stream's state changed (the stream's own listener calls it; tests without a stream call it directly). */
   streamChanged(live: boolean): void { this.enqueue(() => (this.core.stream(live, this.now()))); }

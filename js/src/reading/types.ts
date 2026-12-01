@@ -81,9 +81,9 @@ export interface ReadingNowState {
   /** A `requestReading()` is waiting for the holder. */
   readonly requesting: boolean;
   /**
-   * Whether this device writes passive `position` records for the book of its own place: the holder, a device that
-   * could hold but cannot reach the others, or any writer when the cell's anchor names another book. The session
-   * asks for each write with a `writePosition` event; the app never decides when.
+   * Whether this device writes passive `position` records (on the write interval) for the book of its own place: the
+   * holder, a device that could hold but cannot reach the others, or any writer when the cell's anchor names another
+   * book. The session asks for each write with a `writePosition` event; the app never decides when.
    */
   readonly writesPassivePosition: boolean;
 }
@@ -155,7 +155,10 @@ export type ReadingNowEvent =
   | { type: 'stepBack'; reason: ReadingNowStepBackReason }
   /**
    * Write this place durably now, as one `position` operation of `reading.books` with these `fields` and the book's
-   * `id` (`anchor.book`). Sent at a stop and at most every write interval while reading; never per page turn.
+   * `id` (`anchor.book`). Sent at a stop, at most every write interval while this device is the passive writer, and
+   * whenever a place this device reached would otherwise be dropped or replaced unwritten; never per page turn. Until
+   * the cell has been opened the session assumes this member may write records: a write the account refuses is not
+   * an error.
    */
   | { type: 'writePosition'; anchor: ReadingNowAnchor; fields: ReadingNowPositionFields }
   /** An ask was not passed (the core refused, the stopped anchor's publish failed, or `noStoppedAnchor`). This device still holds the role. */
@@ -186,15 +189,21 @@ export interface ReadingNowOptions {
   /** Default `automatic`. */
   handoffPolicy?: ReadingNowHandoffPolicy;
   /**
-   * The anchor the app kept from its last run (`ReadingNowSession.keptAnchor()`), or seeded from the book's record
-   * (`seedReadingNowAnchor`), as it is now: not `reading` unless the book is open.
+   * The anchor the app kept from its last run (`ReadingNowSession.keptAnchor()`), as it is now: not `reading` unless
+   * the book is open. It is a place this device reached and may never have written (the last run may have ended
+   * before the write interval), so it is taken as unwritten unless `recordedAnchor` names the same place.
    */
   restoredAnchor?: Uint8Array;
+  /**
+   * The place the book's durable record holds now (`seedReadingNowAnchor`). It is what is known to be written; with
+   * no kept anchor it is also where this device starts. Give both whenever the app has them.
+   */
+  recordedAnchor?: Uint8Array;
   /** How long `requestReading()` waits for the holder before it answers `readLocally` (`noAnswer`). Default 18 s with the default policy. */
   requestTimeoutMs?: number;
-  /** The least time between two published anchors of one book while reading (default 500). */
+  /** The least time between two published anchors of one book while reading (default and least 500; less is refused). */
   publishIntervalMs?: number;
-  /** The longest a moved place stays unwritten while this device writes passive positions (default 300,000). */
+  /** The longest a moved place stays unwritten while this device writes passive positions (default and least 300,000; less is refused). */
   writeIntervalMs?: number;
   /**
    * The cell policy as JSON. Every member of the cell must use the same one; leave it unset outside tests. A policy

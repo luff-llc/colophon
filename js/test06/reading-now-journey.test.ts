@@ -221,6 +221,60 @@ test('here keeps this device\'s place and offers the holder\'s; continue opens a
   }
 }, 120_000);
 
+test('a place read while cut off is written when the device comes back as a follower, before continue replaces it', async () => {
+  const w = await world(host, { namespaces: BOTH });
+  const { a, b } = w;
+  const closing: { close(): void }[] = [];
+  try {
+    a.startStream(); b.startStream();
+    await a.when('A\'s stream is live', () => a.stream.live);
+    await b.when('B\'s stream is live', () => b.stream.live);
+    const rnA = await openReading(a, 'Phone'); const rnB = await openReading(b, 'Tablet');
+    closing.push(rnA.session, rnB.session);
+    await a.when('A\'s cell is available', () => rnA.session.state.availability.kind === 'available');
+    await b.when('B\'s cell is available', () => rnB.session.state.availability.kind === 'available');
+    expect((await rnA.session.requestReading()).kind).toBe('read');
+    rnA.session.update(place(5));
+    await b.when('B mirrors page 5', () => rnB.session.state.lastAnchor?.page === 5);
+
+    // B loses its network. The person opens the book there: handoff is unavailable, so B reads locally from the
+    // last place it knew, on to page 30. B is the writer of its own place now, with a write due in five minutes.
+    b.network.down();
+    await b.when('B\'s stream is down', () => !b.stream.live);
+    const local = await rnB.session.requestReading();
+    expect(local).toEqual({ kind: 'readLocally', reason: { kind: 'streamDown' }, start: { source: { kind: 'local' }, anchor: anchor(5, true), publisher: a.id, lastKnown: false } });
+    for (const page of [28, 29, 30]) rnB.session.update(place(page));
+    expect(rnB.session.state.writesPassivePosition).toBe(true);
+    expect(kinds(rnB.events, 'writePosition')).toEqual([]);
+
+    // The network returns long before that write is due. B is a follower of A's book again and no longer its
+    // writer: the pending write is not dropped, it is asked for now.
+    b.network.restore();
+    b.stream.retryNow();
+    await b.when('B is asked to write page 30', () => kinds(rnB.events, 'writePosition').length === 1, 30_000);
+    expect(kinds(rnB.events, 'writePosition').map(e => e.type === 'writePosition' && e.anchor)).toEqual([anchor(30, true)]);
+    await b.when('B follows A again', () => rnB.session.state.holder?.id === a.id && rnB.session.state.writesPassivePosition === false, 30_000);
+
+    // The person opens the book afresh on B: `continue` replaces B's place with A's. Page 30 was never the cell's
+    // state and is offered to nobody; it is not lost, because it was written first, once.
+    const start = startOf(await rnB.session.requestReading());
+    expect(start).toEqual({ source: { kind: 'passed', from: a.id }, anchor: anchor(5, false), publisher: a.id, lastKnown: false });
+    expect(kinds(rnB.events, 'writePosition').length).toBe(1);
+    expect(kinds(rnB.events, 'otherState')).toEqual([]);
+
+    // Two requests waiting together: the person turns to page 40 on A (`here`), then opens the book afresh
+    // (`continue`) before the role arrives. The latest decides; both are answered alike; page 40 is written first.
+    rnA.session.update(place(40));
+    const [first, second] = await Promise.all([rnA.session.requestReading({ intent: 'here' }), rnA.session.requestReading()]);
+    expect(first).toEqual(second);
+    expect(startOf(second).source).toEqual({ kind: 'passed', from: b.id });
+    expect(kinds(rnA.events, 'writePosition').map(e => e.type === 'writePosition' && e.anchor).at(-1)).toEqual(anchor(40, true));
+  } finally {
+    for (const s of closing) s.close();
+    await w.stop();
+  }
+}, 120_000);
+
 test('a member entitled to one namespace cannot join the other cell, and its own cell works', async () => {
   // A may write both namespaces; B asked for, and was approved with, `listening.podcasts` only.
   const w = await world(host, { namespaces: BOTH, secondNamespaces: ['listening.podcasts'] });

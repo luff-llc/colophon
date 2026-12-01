@@ -38,7 +38,8 @@ cenum! {
 }
 record! { js = "ReadingNowOptions";
     /// How the machine is set up. `label` is this device's name for the others; `stream_live`
-    /// the carrier's state at construction. Absent durations take the defaults.
+    /// the carrier's state at construction. Absent durations take the defaults; a publish
+    /// interval below 500 ms or a write interval below 300,000 ms is refused.
     pub struct ReadingNowCoreOptions {
         pub label: String,
         pub handoff_policy: NowPlayingCoreHandoffPolicy,
@@ -236,24 +237,32 @@ impl ReadingNowCore {
         policy_json: String,
         options: ReadingNowCoreOptions,
         restored_anchor: Option<Vec<u8>>,
+        recorded_anchor: Option<Vec<u8>>,
         id_seed: Vec<u8>,
     ) -> R<Self> {
         let mut id_seed = id_seed;
         let r = guard(|| {
             let policy: Policy = strict!(Policy, &policy_json, "the cell policy")?;
             let restored = restored_anchor.as_deref().map(anchor_in).transpose()?;
+            let recorded = recorded_anchor.as_deref().map(anchor_in).transpose()?;
             let seed = fixed::<16>(&id_seed, "the id seed")?;
             let o = rn::Options {
                 label: options.label,
                 handoff_policy: policy_in(options.handoff_policy),
                 restored_anchor: restored,
+                recorded_anchor: recorded,
                 stream_live: options.stream_live,
                 request_timeout_ms: options.request_timeout_ms,
                 publish_interval_ms: options.publish_interval_ms,
                 write_interval_ms: options.write_interval_ms,
             };
             let m = rn::ReadingNow::new(&member, &policy, o, seed).map_err(|e| AccountError::Malformed {
-                code: if e == rn::OptionsError::Policy { "readingNow:policy" } else { "readingNow:options" }.into(),
+                code: match e {
+                    rn::OptionsError::Policy => "readingNow:policy",
+                    rn::OptionsError::Interval => "readingNow:interval",
+                    _ => "readingNow:options",
+                }
+                .into(),
                 detail: e.to_string(),
             })?;
             Ok(Self { s: Cell::new(m) })
@@ -363,7 +372,7 @@ impl ReadingNowCore {
     pub fn cancel_request(&self, request: Option<u64>, now_ms: u64) -> Result<ReadingNowStep, AccountError> {
         self.plain(|m| m.cancel_request(request, now_ms))
     }
-    /// The application leaves the foreground: a moved place this device is the passive writer of
+    /// The application leaves the foreground: a place this device reached and has not written
     /// is written now (a `WritePosition` effect).
     pub fn flush(&self, now_ms: u64) -> Result<ReadingNowStep, AccountError> {
         self.plain(|m| m.flush(now_ms))
@@ -421,20 +430,23 @@ impl ReadingNowCore {
 #[uniffi::export]
 impl ReadingNowCore {
     /// A machine for `member` under `policy_json` (the cell policy the endpoint uses), with
-    /// `options`, the anchor the application kept or seeded (`restored_anchor`, canonical bytes)
-    /// and `id_seed` (16 random bytes, new on every process start; wiped). A policy that is not
-    /// the cell's declared one (`fold` `latest`, `take` `free`) is `readingNow:policy`; a label
-    /// that breaks the text rule is `readingNow:options`; a kept anchor that is not canonical is
-    /// `readingNow:<code>`.
+    /// `options`, the anchor the application kept from its last run (`restored_anchor`), the
+    /// anchor seeded from the book's record (`recorded_anchor`, `reading_now_seed_anchor`), both
+    /// canonical bytes, and `id_seed` (16 random bytes, new on every process start; wiped). A
+    /// kept place the record does not hold is taken as unwritten. A policy that is not the
+    /// cell's declared one (`fold` `latest`, `take` `free`) is `readingNow:policy`; an interval
+    /// below the cell's cadence is `readingNow:interval`; a label that breaks the text rule is
+    /// `readingNow:options`; an anchor that is not canonical is `readingNow:<code>`.
     #[uniffi::constructor]
     pub fn new(
         member: String,
         policy_json: String,
         options: ReadingNowCoreOptions,
         restored_anchor: Option<Vec<u8>>,
+        recorded_anchor: Option<Vec<u8>>,
         id_seed: Vec<u8>,
     ) -> Result<std::sync::Arc<Self>, AccountError> {
-        Self::new_inner(member, policy_json, options, restored_anchor, id_seed).map(std::sync::Arc::new)
+        Self::new_inner(member, policy_json, options, restored_anchor, recorded_anchor, id_seed).map(std::sync::Arc::new)
     }
 }
 #[cfg(feature = "web05")]
@@ -447,9 +459,10 @@ impl ReadingNowCore {
         policy_json: String,
         options: ReadingNowCoreOptions,
         restored_anchor: Option<Vec<u8>>,
+        recorded_anchor: Option<Vec<u8>>,
         id_seed: Vec<u8>,
     ) -> Result<ReadingNowCore, AccountError> {
-        Self::new_inner(member, policy_json, options, restored_anchor, id_seed)
+        Self::new_inner(member, policy_json, options, restored_anchor, recorded_anchor, id_seed)
     }
 }
 

@@ -163,7 +163,7 @@ fn rn_options() -> ReadingNowCoreOptions {
 #[test]
 fn the_reading_now_machine_crosses_as_records_and_its_commands_are_endpoint_json() {
     let policy = session_default_policy().unwrap();
-    let m = ReadingNowCore::new("aaaa".into(), policy.clone(), rn_options(), None, vec![9; 16]).unwrap();
+    let m = ReadingNowCore::new("aaaa".into(), policy.clone(), rn_options(), None, None, vec![9; 16]).unwrap();
     let view = NowPlayingCellView { holder: None, is_holder: false, gated: false, entitled: true, can_write: true };
     let s = m.opened(view, None, None, 1_000).unwrap();
     let presence = s.effects.iter().find(|e| e.kind == ReadingNowEffectKind::Cell).unwrap();
@@ -224,14 +224,28 @@ fn the_reading_now_machine_crosses_as_records_and_its_commands_are_endpoint_json
     assert_eq!(seeded, br#"{"book":"book-1","locator":null,"page":500,"progress":500000,"reading":false}"#.to_vec());
     // A label that breaks the text rule, and a policy the cell does not declare, are refused.
     let bad_label = ReadingNowCoreOptions { label: " ".into(), ..rn_options() };
-    match ReadingNowCore::new("aaaa".into(), policy.clone(), bad_label, None, vec![9; 16]) {
+    match ReadingNowCore::new("aaaa".into(), policy.clone(), bad_label, None, None, vec![9; 16]) {
         Err(AccountError::Malformed { code, .. }) => assert_eq!(code, "readingNow:options"),
         _ => panic!("a blank label was accepted"),
     }
     let append = policy.replace(r#""fold":"latest""#, r#""fold":"append""#);
     assert_ne!(append, policy);
-    match ReadingNowCore::new("aaaa".into(), append, rn_options(), None, vec![9; 16]) {
+    match ReadingNowCore::new("aaaa".into(), append, rn_options(), None, None, vec![9; 16]) {
         Err(AccountError::Malformed { code, .. }) => assert_eq!(code, "readingNow:policy"),
         _ => panic!("an undeclared policy was accepted"),
     }
+    let quick = ReadingNowCoreOptions { write_interval_ms: Some(1_000), ..rn_options() };
+    match ReadingNowCore::new("aaaa".into(), policy.clone(), quick, None, None, vec![9; 16]) {
+        Err(AccountError::Malformed { code, .. }) => assert_eq!(code, "readingNow:interval"),
+        _ => panic!("a write interval below the floor was accepted"),
+    }
+    // A kept place the record does not hold is unwritten: a device that starts as a follower of
+    // that book is asked to write it.
+    let kept = br#"{"book":"book-1","locator":null,"page":7,"progress":7000,"reading":false}"#.to_vec();
+    let recorded = br#"{"book":"book-1","locator":null,"page":5,"progress":5000,"reading":false}"#.to_vec();
+    let m = ReadingNowCore::new("aaaa".into(), policy, rn_options(), Some(kept.clone()), Some(recorded.clone()), vec![9; 16]).unwrap();
+    let view = NowPlayingCellView { holder: Some("bbbb".into()), is_holder: false, gated: false, entitled: true, can_write: true };
+    let s = m.opened(view, None, Some(recorded), 1_000).unwrap();
+    let write = s.effects.iter().find(|e| e.kind == ReadingNowEffectKind::WritePosition).unwrap();
+    assert_eq!(write.bytes, kept);
 }

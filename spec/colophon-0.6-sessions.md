@@ -665,8 +665,17 @@ republished on a timer: the holder's `beat` (§S6) keeps the role alive. A membe
 decides which anchor is the account's current place, and which device writes that book's place as the person
 reads: only the holder writes passive `position` records for the anchor's book. A member that cannot reach the
 others (§S0 rule 1) writes its own; a member reading a book other than the anchor's writes that book's; a member
-that may not write `reading.books` writes none. A device that reads for this account SHOULD hold this cell and
-SHOULD keep its last anchor. A device that yields or passes MUST stop writing passive positions for that book
+that may not write `reading.books` writes none. A passive write is made at a stop (stepping back, closing the
+book, leaving the foreground, closing) and otherwise no more often than every 300,000 ms, never per page turn. A
+device that reads for this account SHOULD hold this cell and SHOULD keep its last anchor.
+
+**No dropped place.** A place a device reached by its own reading (not one it opened at because another member
+passed it, and not a page it only mirrors from the holder) MUST NOT be dropped or overwritten while it is
+unwritten. Before a device stops being the passive writer of its place with a write pending, replaces its place
+with another member's, or closes, it writes that place if it differs from the last place it knows to be
+written. A place a device kept from an earlier run counts as unwritten unless the record holds the same place.
+A device that does not yet know whether it may write `reading.books` assumes it may; a refused write is not an
+error. A device that yields or passes MUST stop writing passive positions for that book
 and MUST stop publishing; it need not close the book, and it SHOULD write the place it had reached. A device
 that passes publishes its stopped place with `reading: false` as a final `msg` and puts the same anchor in the
 `pass` snapshot. As in §S12, a pass always carries a canonical stopped anchor and is sent only once that final
@@ -675,10 +684,16 @@ and keeps the role; while a holder is passing it answers any other ask with `dec
 answers an `ask` without waiting for a person.
 
 A device that becomes holder because its application asked starts in one of two ways, which the application
-chooses when it asks. To **continue**, the default, it opens at the state the role came with, exactly. To read
+chooses when it asks. To **continue**, the default, it opens at the state the role came with, exactly (after a
+take, at the last anchor it knew of the cell), having first written its own place if that was unwritten. To read
 **here**, it keeps the place its application reported and publishes that; the state the role came with (or, after
 a take, the last anchor it knew of the former holder) is then given to its application to offer, and is never
-applied silently. A device that becomes holder without its application waiting for it follows §S12: it publishes
+applied silently. When several requests of one device wait together, the latest one decides which of the two it
+is, and all of them are answered alike; a request that is cancelled or refused changes no other.
+
+A place the application reports while this device is passing, before the final `msg` has been ordered, belongs
+to the handover: the device publishes its stopped place again there, and the `pass` carries that one. A place
+reported after the `pass` is sent stays this device's own under "No dropped place". A device that becomes holder without its application waiting for it follows §S12: it publishes
 its own anchor if the state is its own (the state it supplied itself with its join or its take, not replaced
 since by another member's state), or if its application was told to read locally while it waited; otherwise it
 publishes the state it received with `reading: false`. A holder that the rules of §S5 make holder again (it
