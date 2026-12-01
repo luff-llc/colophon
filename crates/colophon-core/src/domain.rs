@@ -43,12 +43,15 @@ pub trait DomainModule {
             input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
         }];
         let (single, pages): (&[&str], &[&str]) = match self.namespace() {
+            #[cfg(feature = "domain-saved")]
             "reading.saved" => (&["item"], &["items", "conflicts", "invalid"]),
             // Avoid names already used by write tools (episode and queue).
+            #[cfg(feature = "domain-podcasts")]
             "listening.podcasts" => (
                 &["show", "getEpisode"],
                 &["shows", "episodes", "getQueue", "conflicts", "invalid"],
             ),
+            #[cfg(feature = "domain-notes")]
             "notes" => (
                 &["notebook", "note"],
                 &["notebooks", "notes", "conflicts", "invalid"],
@@ -462,7 +465,9 @@ pub fn role_allows(namespace: &str, kind: &str, member: crate::model::MemberKind
         );
     }
     let protected = match namespace {
+        #[cfg(feature = "domain-books")]
         "reading.books" => kind == "setCopyLoan",
+        #[cfg(feature = "domain-notes")]
         "notes" => kind == "reviewProposal",
         #[cfg(feature = "domain-saved")]
         "reading.saved" => {

@@ -612,29 +612,36 @@ pub(crate) fn query_specs() -> Vec<crate::domain::Spec> {
 }
 
 pub(crate) fn creates_identity(namespace: &str, kind: &str, payload: &Value) -> bool {
-    matches!(
-        (namespace, kind),
-        ("reading.books", "addBook" | "addNote")
-            | ("reading.saved", "capture")
-            | ("notes", "createNotebook" | "addNote")
-            | ("listening.podcasts", "addNote")
-    ) || matches!(
-        (namespace, kind),
-        ("notes", "putCell" | "putEntry") | ("listening.podcasts", "follow")
-    ) && payload.get("expect").is_some_and(Value::is_null)
+    match (namespace, kind, payload) {
+        #[cfg(feature = "domain-books")]
+        ("reading.books", "addBook" | "addNote", _) => true,
+        #[cfg(feature = "domain-saved")]
+        ("reading.saved", "capture", _) => true,
+        #[cfg(feature = "domain-notes")]
+        ("notes", "createNotebook" | "addNote", _) => true,
+        #[cfg(feature = "domain-notes")]
+        ("notes", "putCell" | "putEntry", value) => value.get("expect").is_some_and(Value::is_null),
+        #[cfg(feature = "domain-podcasts")]
+        ("listening.podcasts", "addNote", _) => true,
+        #[cfg(feature = "domain-podcasts")]
+        ("listening.podcasts", "follow", value) => value.get("expect").is_some_and(Value::is_null),
+        _ => false,
+    }
 }
 
 /// Category used by the common identity reservation index. The namespace supplies the outer scope.
 pub fn identity_category(namespace: &str, kind: &str) -> &'static str {
-    match namespace {
-        "reading.books" => {
+    match (namespace, kind) {
+        #[cfg(feature = "domain-books")]
+        ("reading.books", kind) => {
             if kind.contains("Note") {
                 "note"
             } else {
                 "book"
             }
         }
-        "notes" => match kind {
+        #[cfg(feature = "domain-notes")]
+        ("notes", kind) => match kind {
             "createNotebook" | "renameNotebook" | "archiveNotebook" => "notebook",
             "putEntry" | "resolveEntry" => "entry",
             "proposeEntry" | "reviewProposal" => "proposal",
@@ -642,14 +649,16 @@ pub fn identity_category(namespace: &str, kind: &str) -> &'static str {
             "recordOutput" => "run",
             _ => "cell",
         },
-        "listening.podcasts" => match kind {
+        #[cfg(feature = "domain-podcasts")]
+        ("listening.podcasts", kind) => match kind {
             "follow" | "unfollow" | "editShow" => "show",
             "addNote" | "editNote" | "resolveNote" | "deleteNote" => "note",
             "putPlaylist" | "deletePlaylist" => "playlist",
             "queue" => "queue",
             _ => "episode",
         },
-        "reading.saved" => match kind {
+        #[cfg(feature = "domain-saved")]
+        ("reading.saved", kind) => match kind {
             "followFeed" | "unfollowFeed" | "organizeFeed" | "refreshFeed" => "feed",
             "retainSource" | "selectSource" => "source",
             "retainSourceMetadata" | "attachOriginal" => "sourceMetadata",
