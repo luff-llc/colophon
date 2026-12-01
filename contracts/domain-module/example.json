@@ -1,0 +1,45 @@
+{
+  "format": "colophon/domain-module/1",
+  "modules": [
+    {
+      "moduleId": "example.bookmarks",
+      "rulesVersion": 1,
+      "cacheVersion": 1,
+      "namespaces": [
+        {
+          "namespace": "example.bookmarks",
+          "operations": [
+            {
+              "name": "save",
+              "description": "Save a bookmark by ID.",
+              "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string" }, "url": { "type": "string" } },
+                "required": ["id", "url"],
+                "additionalProperties": true
+              }
+            }
+          ],
+          "queries": [
+            {
+              "name": "bookmark",
+              "description": "Return a bookmark by ID, or null when it is absent.",
+              "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string" } },
+                "required": ["id"],
+                "additionalProperties": false
+              },
+              "resultSchema": {
+                "type": ["object", "null"],
+                "properties": { "id": { "type": "string" }, "url": { "type": "string" } },
+                "required": ["id", "url"],
+                "additionalProperties": true
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
