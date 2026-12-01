@@ -324,6 +324,16 @@ fn operation_of(path: &str) -> Option<&str> {
 }
 
 impl Account {
+    /// Whether a fully qualified name resolves to a domain tool, regardless of member access.
+    pub fn has_tool(tool: &str) -> bool {
+        let Some((ns, name)) = tool.split_once("__") else {
+            return false;
+        };
+        domain::module(ns).is_some_and(|module| {
+            resolve(&query_specs(module.as_ref()), &module.operations(), name).is_some()
+        })
+    }
+
     /// Begin a call of a tool from [`Account::tools`] (`<namespace>__<name>`) with `input`.
     ///
     /// The input must be an object whose canonical encoding is at most

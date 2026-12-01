@@ -1242,11 +1242,21 @@ fn an_agent_uses_its_tools_over_mcp() {
         invalid["result"]["structuredContent"]["reason"],
         "invalidPayload"
     );
-    // A tool not on the list is a JSON-RPC error.
+    // A known tool outside the grant is a tool error. Only an unknown name is a JSON-RPC error.
     let withheld = ask(json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
         "params": {"name": "reading.books__deleteBook", "arguments": {"id": "b1"}}}))
     .unwrap();
-    assert_eq!(withheld["error"]["code"], INVALID_PARAMS);
+    assert_eq!(withheld["result"]["isError"], true, "{withheld}");
+    assert_eq!(withheld["result"]["structuredContent"]["reason"], "outOfScope");
+    let outside = ask(json!({"jsonrpc": "2.0", "id": 70, "method": "tools/call",
+        "params": {"name": "notes__notebooks"}}))
+    .unwrap();
+    assert_eq!(outside["result"]["isError"], true, "{outside}");
+    assert_eq!(outside["result"]["structuredContent"]["reason"], "outOfScope");
+    let unknown = ask(json!({"jsonrpc": "2.0", "id": 71, "method": "tools/call",
+        "params": {"name": "reading.books__nothing"}}))
+    .unwrap();
+    assert_eq!(unknown["error"]["code"], INVALID_PARAMS);
     assert_eq!(rig.home_ops(), ops);
     // A read.
     let books = ask(json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call",
@@ -1261,6 +1271,16 @@ fn an_agent_uses_its_tools_over_mcp() {
     let busy = rig.cli(&["--as", "helper", "tools"]).unwrap_err();
     assert!(busy.detail().contains("in use"), "{busy}");
     drop(server);
+    for (name, input, reply) in [
+        ("reading.books__deleteBook", r#"{"id":"b1"}"#, withheld),
+        ("notes__notebooks", "{}", outside),
+    ] {
+        let refused = rig
+            .cli(&["--as", "helper", "call", name, "--input", input])
+            .unwrap_err();
+        assert_eq!(refused.exit_code(), 2);
+        assert_eq!(refused.to_json(), reply["result"]["structuredContent"]);
+    }
     // Released; the CLI answers the same request ID with the same JSON.
     let cli_again = rig.ok(&[
         "--as",
