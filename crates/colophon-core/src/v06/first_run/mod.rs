@@ -11,9 +11,16 @@
 //! An adapter answers or abandons every operation. A launch or a return to the
 //! foreground waits for the one outstanding, so an operation that will never report
 //! (it timed out, its sheet was torn down, its state was lost) is answered with
-//! [`Event::Abandoned`]: the effect then ends as its own failure does and releases
-//! nothing. No operation survives the process. After a restart the host makes a new
-//! machine, which knows nothing of the old one and starts from the facts on disk.
+//! [`Event::Abandoned`]. Abandoned is no information; failed is information. A result
+//! that says an effect failed is evidence, and the tables act on it. An abandoned
+//! operation releases nothing and proves nothing: a library that is attached stays
+//! attached, and where the outcome cannot be known the machine reads the facts again.
+//! No operation survives the process. After a restart the host makes a new machine,
+//! which knows nothing of the old one and starts from the facts on disk.
+//!
+//! When the person chooses a library from the cloud folder, the history that was
+//! verified there is the one to use: the attempt that follows starts from the history
+//! whose head [`FirstRun::verified_head`] reports, not from one fetched afresh.
 //! Each A.3 outcome identifies the deciding row.
 
 mod machine;

@@ -401,6 +401,7 @@ fn post(row: u8) -> Outcome {
         50 => 37,
         51..=53 | 57 => 27,
         54..=56 | 58 => 28,
+        59 => 23,
         _ => panic!("row {row}"),
     };
     let m = opening(origin, |f| {
@@ -411,6 +412,9 @@ fn post(row: u8) -> Outcome {
         };
         if row == 44 {
             f.request = req();
+        }
+        if row == 59 {
+            f.generation = Generation::Live;
         }
         if matches!(row, 53 | 57) {
             f.record = JoinRecord::Record(record(Stage::Approving("d".into()), Format::Legacy));
@@ -509,6 +513,7 @@ mod first_run_dispatch {
         row_56: 56, refused(Action::None), [];
         row_57: 57, Detecting, [ask_home()];
         row_58: 58, Detecting, [ask_home()];
+        row_59: 59, Detecting, [ask_home()];
     );
 }
 
@@ -1932,7 +1937,7 @@ fn preconditions(f: &Facts) -> [bool; 38] {
         true,
     ]
 }
-fn check_partition(out: Outcome, first: u8, predicates: &[bool], seen: &mut [bool; 58]) {
+fn check_partition(out: Outcome, first: u8, predicates: &[bool], seen: &mut [bool; 59]) {
     let fired = out.row.unwrap();
     let effective: Vec<_> = predicates
         .iter()
@@ -1974,7 +1979,7 @@ mod first_run_totality {
     use super::*;
     #[test]
     fn before_open() {
-        let mut seen = [false; 58];
+        let mut seen = [false; 59];
         let mut check =
             |f: &Facts| check_partition(pass(f.clone()), 1, &preconditions(f), &mut seen);
         let mut records = vec![JoinRecord::Absent, JoinRecord::Unreadable];
@@ -2074,17 +2079,25 @@ mod first_run_totality {
     }
     #[test]
     fn after_open() {
-        let mut seen = [false; 58];
+        let mut seen = [false; 59];
         // Each reachable opening continuation, both formats, both sides of
         // every digest comparison, each I15 report, I16, and selector relation.
         // T4 follows the same rows as 23, without the selector precondition.
         for from in [4, 13, 17, 23, 25, 27, 28, 30, 35, 37] {
             for format in [Format::Legacy, Format::New] {
                 for selector in selectors() {
-                    for before in [StoredRequest::Absent, req()] {
+                    for (before, live) in [
+                        (StoredRequest::Absent, false),
+                        (req(), false),
+                        (StoredRequest::Absent, true),
+                        (req(), true),
+                    ] {
                         let mut f = before_facts(from);
                         f.selector = selector.clone();
                         f.request = before.clone();
+                        if live {
+                            f.generation = Generation::Live;
+                        }
                         if let JoinRecord::Record(r) = &mut f.record {
                             r.format = format;
                         }
@@ -2125,6 +2138,21 @@ mod first_run_totality {
                                     let grant = matches!(n, OpenedSession::Grant(_));
                                     let other = matches!(&selector, Selector::Row(SelectorRow::Selected { account,.. }) if account != "a");
                                     let changed = reread != before;
+                                    // Row 59 is listed last and comes first: row 46
+                                    // names it as its exception.
+                                    let fits = |q: &StoredRequest| match (&n, q) {
+                                        (OpenedSession::Grant(d), StoredRequest::Digest(x)) => {
+                                            d == x
+                                        }
+                                        (OpenedSession::Grant(_), StoredRequest::Absent) => true,
+                                        _ => false,
+                                    };
+                                    let unheard = matches!(from, 23 | 25)
+                                        && format == Format::New
+                                        && live
+                                        && !revoked
+                                        && fits(&before)
+                                        && fits(&reread);
                                     let predicates = [
                                         n == OpenedSession::Failed,
                                         n == OpenedSession::Unreadable
@@ -2137,7 +2165,7 @@ mod first_run_totality {
                                                 || revoked),
                                         from == 13,
                                         matches!(from, 30 | 35),
-                                        matches!(from, 4 | 23 | 25 | 37) && grant,
+                                        matches!(from, 4 | 23 | 25 | 37) && grant && !unheard,
                                         matches!(from, 4 | 23)
                                             && waiting
                                             && reread == StoredRequest::Absent,
@@ -2155,6 +2183,7 @@ mod first_run_totality {
                                         matches!(from, 27 | 28) && revoked,
                                         from == 27,
                                         from == 28,
+                                        unheard,
                                     ];
                                     check_partition(
                                         m.clone().opened_with(r),
@@ -2250,7 +2279,7 @@ fn events() -> Vec<Event> {
 fn machines() -> Vec<FirstRun> {
     let mut cases: Vec<_> = (1..=38)
         .map(screen)
-        .chain((39..=58).map(|r| post(r).machine))
+        .chain((39..=59).map(|r| post(r).machine))
         .collect();
     cases.extend([
         creating(),
@@ -2284,7 +2313,7 @@ mod first_run_invariants {
     }
     #[test]
     fn detection_never_deletes() {
-        for row in 1..=58 {
+        for row in 1..=59 {
             let out = if row <= 38 {
                 pass(before_facts(row))
             } else {
@@ -2367,6 +2396,12 @@ mod first_run_invariants {
     }
 }
 
+/// C8 in steady state: the facts of a joined app whose selector names its library.
+fn steady() -> Facts {
+    let mut f = before_facts(17);
+    f.selector = same();
+    f
+}
 fn chosen_library() -> FirstRun {
     screen(10)
         .on(Event::ChooseLibrary {
@@ -2426,7 +2461,7 @@ fn awaiting() -> Vec<(&'static str, FirstRun, State, Vec<Effect>, bool)> {
         (
             "listFolder, a chosen library",
             chosen_library(),
-            Unknown,
+            FoundLibrary,
             vec![],
             true,
         ),
@@ -2458,7 +2493,21 @@ fn awaiting() -> Vec<(&'static str, FirstRun, State, Vec<Effect>, bool)> {
             vec![],
             true,
         ),
-        ("startAttempt", welcome(), JoinProblem, vec![], true),
+        // An abandoned attempt is itself a pass, so a launch meanwhile adds none.
+        (
+            "startAttempt",
+            welcome(),
+            Detecting,
+            vec![Effect::ReadFacts],
+            false,
+        ),
+        (
+            "openSession while joined",
+            post(41).machine.pass_with(steady()).machine,
+            joined(false, false),
+            vec![],
+            true,
+        ),
         (
             "rereadSelector, T21",
             approving(),
@@ -3233,5 +3282,78 @@ mod first_run_correlation {
                 m.clone().on(e);
             }
         }
+    }
+    #[test]
+    fn an_abandoned_attempt_is_settled_by_the_facts() {
+        // No screen is chosen from memory: the facts are read, and the note goes with
+        // whatever screen they give.
+        let m = step(
+            welcome(),
+            Event::Abandoned,
+            Detecting,
+            vec![Effect::ReadFacts],
+        );
+        // Only `opening` was written, and the selector names nothing: row 22.
+        let out = m.clone().on(Event::FactsRead(before_facts(22)));
+        assert_eq!(out.row, Some(22));
+        let stopped = exact(out, choices(false, false), vec![]);
+        assert_eq!(stopped.note(), Some(&Note::PasskeyNotFinished));
+        // Only `opening` was written, and the selector names the library: row 23.
+        let out = m.clone().on(Event::FactsRead(before_facts(23)));
+        assert_eq!(out.row, Some(23));
+        exact(out, Detecting, vec![opened()]);
+        // The attempt was promoted and the machine never heard: the record is still at
+        // `opening`, the admission store has the live generation, and the library holds
+        // the grant. A Home is asked, and the join ends as any other does.
+        let mut f = before_facts(23);
+        f.generation = Generation::Live;
+        let m = m.on(Event::FactsRead(f)).machine;
+        let out = m.opened_with(report(grant()));
+        assert_eq!(out.row, Some(59));
+        let m = exact(out, Detecting, vec![ask_home()]);
+        let m = step(m, confirmed(true), Detecting, vec![Effect::RereadSelector]);
+        let m = step(
+            m,
+            reread(same()),
+            Detecting,
+            vec![write(Stage::Admitted("d".into()), Format::New)],
+        );
+        let m = step(
+            m,
+            ok(),
+            Detecting,
+            vec![Effect::WriteJoinedFlag("a".into())],
+        );
+        step(m, ok(), joined(false, false), vec![Effect::Attach(key())]);
+    }
+    #[test]
+    fn an_abandoned_open_keeps_an_attached_library() {
+        let reopening = || post(41).machine.pass_with(steady()).machine;
+        // No report: still joined, over the same session, and nothing is asked.
+        let m = step(reopening(), Event::Abandoned, joined(false, false), vec![]);
+        assert_eq!(m.session(), Some(&key()));
+        // The next pass opens again.
+        let out = m.pass_with(steady());
+        assert_eq!(out.row, Some(17));
+        exact(out, Detecting, vec![opened()]);
+        // A report that the session failed or cannot be read is evidence: rows 39, 40.
+        for (result, state) in [
+            (OpenedSession::Failed, JoinProblem),
+            (OpenedSession::Unreadable, Unknown),
+        ] {
+            step(
+                reopening(),
+                Event::SessionReported(report(result)),
+                state,
+                vec![Effect::Detach],
+            );
+        }
+        // With nothing attached there is nothing to keep: Retry, as for a failed open.
+        step(
+            opening(17, |f| f.selector = same()),
+            Event::Abandoned,
+            JoinProblem,
+            vec![],
+        );
     }
 }

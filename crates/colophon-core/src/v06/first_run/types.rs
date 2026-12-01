@@ -545,6 +545,8 @@ pub enum Note {
     HistoryNotVerified,
     /// T15. The admission attempt was refused, with what it said, as received.
     AttemptRefused(String),
+    /// T32. The passkey step did not finish. The screen is the one the facts gave.
+    PasskeyNotFinished,
 }
 /// A.2 states 1–20. Joined.legacy identifies C9 specifically.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -766,8 +768,8 @@ pub enum Event {
         verified: bool,
     },
     /// T32. The adapter gave the outstanding operation up: it timed out, its sheet was
-    /// torn down, or the state it needed was lost. The effect ends as its own failure
-    /// does, and nothing that depended on its result is released.
+    /// torn down, or the state it needed was lost. It says nothing about what happened:
+    /// nothing that depended on the result is released, and nothing is taken as failed.
     Abandoned,
     /// T11, T14–T16. The result of the admission attempt.
     Attempt(Attempt),

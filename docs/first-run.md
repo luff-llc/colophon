@@ -463,7 +463,7 @@ to the foreground, or Check Again. "Settle" is what happens once the session has
 | C15 | Any `unknown` combination of §4 | Nothing written, signed or asked. Sync stopped. The library and the queue drain closed. | — | One case per bullet of §4, each asserting no file changed. |
 | C16 | **State written by an existing host:** record `requested` or `approving`, and this device's grant is already in the library | Resumes **without signing again**. The stored request must hash to the record's request digest before the session opens. Missing or different: `unknown`, nothing opened or signed. Then the session is restored. | The session is no longer waiting for approval, so the grant branch runs. The record must be valid, name this account and be at `requested` or later; the stored request must match the digest again; and the request the grant embeds must have that same digest (§9 rule 7). Otherwise `unknown`. Then one history exchange with a Home, the one needed to confirm the grant, and a confirmation call with the device's member key; no passkey is used. That exchange is not a request for sync: no content records are exchanged and the queue is not drained. Yes: reread the selector, record `admitted`, then write the marker. Any other answer: its row of §4.1, and the same next pass. | Kill after the grant is stored and before `granted` is saved, from `requested` and from `approving`. Relaunch: one grant in the library, and the app joins. |
 | C17 | **New-format state:** record `requested` or `approving`, and a grant is present | `unknown`. In the new format, signing, storing and recording `granted` are one recorded unit (admission design §3.5, `verified`), so this half-state is damage. It is not repaired. | — | Write the half-state into a new-format store; assert `unknown` and that no file changed. |
-| C18 | Record `opening`, or no record, and a grant is present; or record `granted` and no grant in the library | `unknown`, in either format. | — | One case each; assert no file changed. |
+| C18 | Record `opening`, or no record, and a grant is present; or record `granted` and no grant in the library | `unknown`, in either format. One exception: new-format state at `opening` whose admission store holds the live generation is a promotion that was not recorded, and a Home is asked (Appendix A.3, row 59). | — | One case each; assert no file changed. |
 
 **C16 is confirmed against the existing host's code.** It is deliberate there: the save of `granted` after an
 approval is allowed to fail, because `approving` settles the same way on the next pass, and a crash-point test
@@ -1098,7 +1098,7 @@ mapped to `absent` (§9 rule 2).
 | I24 | Result of the host's create (§7.1) | — | `created(account, homes)`, `failed`, `cancelled` | After the effect `runHostCreate` |
 | I25 | A queued item (§5.2) | — | `bound(account)`, `unbound`, `undecodable`; and whether it is already durably in the library | At each drain |
 | I26 | The history of a library the person chose, read from the folder (§2.4) | — | `verified(account, head)`, or not verified. It names the account whose history was read and the head it was verified up to. | After the effect `listFolder(account)` |
-| I27 | An operation the adapter gave up | — | `abandoned`: the effect timed out, its sheet was torn down, or the state it needed was lost | In place of any result |
+| I27 | An operation the adapter gave up | — | `abandoned`: the effect timed out, its sheet was torn down, or the state it needed was lost. It is no information about what happened; `failed` is information. | In place of any result |
 
 Terms the tables use:
 
@@ -1178,7 +1178,7 @@ for exactly that, never for the session or account it happens to have open.
 ### A.3 The dispatch table
 
 Rows are evaluated in order and the first match decides. Rows 1 to 38 are evaluated on a pass, before the session
-opens (N is `notOpened`). Rows 39 to 58 are evaluated when a session opened by an earlier row reports N, and each
+opens (N is `notOpened`). Rows 39 to 59 are evaluated when a session opened by an earlier row reports N, and each
 names the rows it follows. Row 38 is the catch-all of the first part. In the second part, the rows that follow
 each opening row cover every value of N. "Row" names the case of §2.2 or §5.1 the line implements.
 
@@ -1229,7 +1229,7 @@ each opening row cover every value of N. "Row" names the case of §2.2 or §5.1 
 | 43 | C9 | After row 13; σ not `other`; and Rq `absent`, or V `revoked`, or R `absent` with J `unfinished`, `unreadable` or `admitted` for another account | `joined`, `legacy`. No call is built and no upgrade is written. |
 | 44 | C9 | After row 13; otherwise | `joined`, `legacy`; `askHome`; then A.5 |
 | 45 | C7, C11 | After row 30 or 35 | Complete the join: T22 |
-| 46 | C18 | After row 23, 25 or 37, or after the first open of a confirmed account (T4); N `grant` | `unknown` |
+| 46 | C18 | After row 23, 25 or 37, or after the first open of a confirmed account (T4); N `grant`; and not the case of row 59 | `unknown` |
 | 47 | C15 | After row 23 or T4; N `waiting`; a reread of Rq is `absent` | `unknown`. Nothing written: there is no request to record. |
 | 48 | C1, C2 | After row 23 or T4; N `waiting`; Rq a digest | Write R `requested` with the request's digest; `waiting` |
 | 49 | C15, C3, C10 | After row 25 or 37; N `waiting`; a reread of Rq differs from the digest read before the open | `unknown` |
@@ -1242,8 +1242,9 @@ each opening row cover every value of N. "Row" names the case of §2.2 or §5.1 
 | 56 | §4.1 | After row 27 or 28; none of rows 52 to 55; V `revoked` | `refused`, with no action. No call is built. |
 | 57 | C16 | After row 27; none of rows 51 to 53, 56 | `askHome`, without signing again; then A.5 |
 | 58 | C6 | After row 28; none of rows 54 to 56 | `askHome`; then A.5 |
+| 59 | T16, T32 | After row 23 or 25; N `grant(d)`; R in `new` format; G `live`; V `none`; and Rq, before the open and reread, is `absent` or d | A promotion this machine was never told of (the attempt was abandoned, or the app stopped before T16 wrote `admitted`). Nothing is taken from G: `askHome` for d; then A.5, and T22 writes `admitted` over `opening`. This row is the one exception to row 46 and is evaluated before it. |
 
-A session report that names another account than the one the row opened is not evaluated by rows 39 to 58 at
+A session report that names another account than the one the row opened is not evaluated by rows 39 to 59 at
 all: it is `unknown`, and nothing is written (A.1, Operation).
 
 Row C5 is the approval step and row C14 a failed write; both are transitions (T21, T23). Rows C16 to C18 cannot
@@ -1265,7 +1266,7 @@ they are rows 46 and 52 to 57.
 | T7 | `choices` with `offerCreate` | "Start a new library" | `runHostCreate`. `cancelled`: `choices`. `failed`: `joinProblem`. `created`: T8. |
 | T8 | `detecting`, after T7 | The host's create succeeded | `insertSelector`. `inserted`, or `exists` with the same account: pass. `exists` with another account: `otherLibrary`. Any other existing row: pass. `failed`: `joinProblem`. |
 | T9 | `foundLibrary`, `needsLibrary` | A download finishes or fails, or the folder changes | Pass |
-| T10 | `foundLibrary` | The person chooses a library that the folder listed | No Home: `unsupportedLibrary`. With a Home: `listFolder(account)` reads that library's history from the folder and verifies it from seq 1. Verified, for that account, with the head it was verified up to: T5 when a credential was kept, otherwise T4; the head is kept for the steps that follow. Not verified, another account's history, or no head: `unknown`. |
+| T10 | `foundLibrary` | The person chooses a library that the folder listed | No Home: `unsupportedLibrary`. With a Home: `listFolder(account)` reads that library's history from the folder and verifies it from seq 1. Verified, for that account, with the head it was verified up to: T5 when a credential was kept, otherwise T4. The head is kept, and the host uses that same verified history for the attempt that follows: it does not fetch another and trust it in its place. Not verified, another account's history, or no head: `unknown`. |
 | T11 | `welcomeBack` | Attempt `noAnswer`; or `noImmediateAnswer` when the button of T31 was already used for this attempt | Back to the screen B1 started from. No stop state. Nothing is asked again until the person chooses. A first `noImmediateAnswer` stays on `welcomeBack` and offers the button of T31. |
 | T12 | `welcomeBack` | The history verified; namespaces `lacks` | `cannotHold`. Nothing signed. |
 | T13 | `welcomeBack` | The history verified; the eligible set is empty, whether or not the history lists controllers that may not approve | The passkey path is withdrawn. `openSession`; then rows 39, 40, 46 to 48: approval by a device that holds the library. |
@@ -1277,7 +1278,7 @@ they are rows 46 and 52 to 57.
 | T19 | `confirm` | `differed` | The pairing has ended. `waiting`, with a new comparison offered unless the failure limit of spec §7.3 is reached. |
 | T20 | `waiting` | The session reports that this device's grant arrived | Pass |
 | T21 | `waiting`, row 51 | The person approves the stored request with a controller this device holds (C5) | (1) `rereadSelector`. (2) `writeRecord(approving)`. (3) Read the request; `rereadSelector`. (4) `signGrant`; `rereadSelector`. (5) `rereadSelector`; `publish`. (6) `askHome`; then A.5. Each reread is T2. |
-| T22 | After `askHome` (rows 44, 57, 58, T21); and row 45 | A `confirmed`; or row 45 is reached | (1) `rereadSelector` (T2). (2) For `legacy` format and an account with a Home, `adoptLegacy`. (3) `writeRecord(account, admitted, digest)` in the new store, where it does not hold that already. (4) `writeJoinedFlag`, read back. (5) `joined`: T25. After row 44, the upgrade is written only on a pass where the marking of D3 finished with none left (Q-8). |
+| T22 | After `askHome` (rows 44, 57, 58, 59, T21); and row 45 | A `confirmed`; or row 45 is reached | (1) `rereadSelector` (T2). (2) For `legacy` format and an account with a Home, `adoptLegacy`. (3) `writeRecord(account, admitted, digest)` in the new store, where it does not hold that already. (4) `writeJoinedFlag`, read back. (5) `joined`: T25. After row 44, the upgrade is written only on a pass where the marking of D3 finished with none left (Q-8). |
 | T23 | Any write, signature or publication of T16, T21 or T22. The selector insert of T25 is not one of them. | It reports `failed` | `joinProblem`: "couldn't save its progress". Not joined, nothing claimed, no share address saved (C14). The next pass rereads the disk. After row 44 the state stays `joined`, `legacy`. |
 | T24 | After `askHome` | Answer 1 to 24 | A.5 |
 | T25 | `joined`, on entry | — | `insertSelector` when S is `absent`; then `attach`, save the share address, and the drain of A.6. The insert never keeps a joined app out of its library: `failed` attaches all the same, and the insert is asked again on the next pass that finds no row (A.7 item 9); `exists` with another account is `joined`, with the note. After row 44 a failed insert or another account's row skips the upgrade on that pass. `attach` is asked on entry and when the session changed, not on a pass that stays joined over the same session. |
@@ -1287,7 +1288,7 @@ they are rows 46 and 52 to 57.
 | T29 | `passkeyJoinOwned` | The host's passkey join screen reports that it finished or was left | Pass |
 | T30 | `pendingAdmission`, `refused` with Check Again, `joinProblem`, `unknown` | Check Again or Retry | Pass: one history exchange and one confirmation call at most (§4.1). Nothing repeats by itself. |
 | T31 | `welcomeBack`, after a first `noImmediateAnswer` | The person presses "Use your passkey" | `startAttempt` with `sheet`: the ordinary passkey sheet for the first eligible credential. Offered once for an attempt; no other event presents the sheet. Its results are those of T11 to T16. |
-| T32 | Any, with a result outstanding | The adapter reports the operation `abandoned` (I27) | The effect ends as its own failure does, and nothing that waited for its result is released. `readFacts`: `joinProblem`, with Retry; a library that is attached stays `joined` and attached. `askPresence`: as `noAnswer`. `listFolder`: as `unavailable`; for a chosen library, `unknown`. `openSession`: as N `failed` (row 39). Any write, `signGrant`, `publish`, `adoptLegacy`, `convertJournal`: T23. `startAttempt`: as `retryable` (T15), because how far the attempt went is not known and the next pass rereads the disk. `askHome`: as answer 4 of §4.1. `rereadSelector`: as `unavailable` (T2). `runHostCreate` and the insert after it: as `failed` (T7, T8). The insert at `joined`: as `failed` (T25), so the library is attached. A launch or a return to the foreground remembered meanwhile (T1) then runs. |
+| T32 | Any, with a result outstanding | The adapter reports the operation `abandoned` (I27) | Abandoned is no information, where `failed` is information. Nothing that waited for the result is released, nothing is taken as having failed, and a library that is attached stays attached. `readFacts`, and `openSession` on a pass over a library that is attached: the state stays `joined` over the same session, with no effect, and the next pass tries again. `readFacts` or `openSession` with nothing attached: `joinProblem`, with Retry. `startAttempt`: a pass. No screen is chosen from memory; the person lands on the screen the facts give, with a plain note that the passkey step did not finish. A promotion the machine never heard of is then row 59, and a record still at `opening` is row 22 or 23. `askPresence`: as `noAnswer`. `listFolder`: the folder could not be checked, as `unavailable`; for a chosen library the listing stays, and nothing is verified. Any write, `signGrant`, `publish`, `adoptLegacy`, `convertJournal`: nothing is claimed and the next pass rereads the disk, as T23; after row 44 the state stays `joined`, `legacy`. `askHome`: as answer 4 of §4.1, a Home that has not answered. `rereadSelector`: the step stops, as for `unavailable` (T2). `runHostCreate` and the insert after it: `joinProblem`; the next pass reads what the create left. The insert at `joined`: the library is attached (T25). A launch or a return to the foreground remembered meanwhile (T1) then runs. |
 
 ### A.5 Refusal dispositions, by dispatch row
 
@@ -1295,7 +1296,7 @@ they are rows 46 and 52 to 57.
 
 | After | `confirmed` | Answers 3 and 4 (`unavailable`, no answer) | Every other answer n |
 | --- | --- | --- | --- |
-| Row 57 (C16), row 58 (C6), T21 (C5) | T22 | Row n of §4.1: `pendingAdmission`, Check Again | Row n of §4.1: its state and its one action |
+| Row 57 (C16), row 58 (C6), row 59, T21 (C5) | T22 | Row n of §4.1: `pendingAdmission`, Check Again | Row n of §4.1: its state and its one action |
 | Row 44 (C9) | T22: the upgrade | Stays `joined`, `legacy`; asked again on the next pass | `pendingAdmission` |
 
 In every cell the join record does not move backwards and nothing is deleted (§4.1).
@@ -1389,8 +1390,15 @@ did not decide, the outcome that writes, signs and deletes least.
 29. **The history of a chosen library.** The effect names the account, and its result names the account and the
     head that was verified (I26, T10). An operation ID alone would let a history of another library confirm the
     one the person chose.
-30. **An effect that never reports.** The adapter reports it abandoned, and the effect ends as its failure does
-    (T32). An abandoned attempt is `joinProblem` and not a return to the screen it started from: it may have gone
-    further than the machine was told, and only a pass that rereads the disk can say.
+30. **An effect that never reports.** The adapter reports it abandoned (T32). Abandoned is no information and
+    `failed` is information: an abandoned open or read leaves an attached library attached, where a session that
+    reports `failed` or `unreadable` is evidence and takes rows 39 and 40. An abandoned attempt is neither an
+    error screen nor a return to the screen it started from. It may have gone further than the machine was told,
+    so a pass reads the facts and they decide.
 31. **Launch and foreground together.** The second is covered by the pass that is still reading its facts and is
     dropped (T1). Once the facts are read, a later one is remembered as one pass.
+32. **A promotion the machine was never told of.** The record is at `opening`, the admission store holds the live
+    generation, and the library holds this device's grant. C18 alone would make that `unknown` and leave a person
+    who finished the passkey step with a dead end. Row 59 asks a Home with the member key instead and completes
+    the join on its answer; the live generation is the reason to ask, never the authority to join. In legacy
+    format, or without the live generation, C18 stands.

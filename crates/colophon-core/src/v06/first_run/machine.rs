@@ -192,6 +192,7 @@ pub struct FirstRun {
     sheet_used: bool,
     folder_head: Option<String>,
     resume: Option<State>,
+    carried: Option<Note>,
 }
 
 /// The result of one pure step. A.3 decisions carry their original row number.
@@ -286,6 +287,7 @@ impl FirstRun {
             sheet_used: false,
             folder_head: None,
             resume: None,
+            carried: None,
             digits: None,
         }
     }
@@ -656,14 +658,14 @@ impl FirstRun {
         self.join = None;
         self.retry_after = None;
         self.refusal = None;
-        self.note = None;
+        // A note about how the last step ended goes with the screen the facts give.
+        self.note = self.carried.take();
         self.digits = None;
         self.comparison_available = true;
         self.attempt = None;
         self.sheet_offered = false;
         self.sheet_used = false;
         self.folder_head = None;
-        self.resume = None;
         match decision {
             Decision::Screen(row, state) => {
                 self.facts = Some(facts);
@@ -767,10 +769,28 @@ impl FirstRun {
         if matches!(origin, Admitted | Journal) {
             return self.guard(Guard::Admit).numbered(45);
         }
-        if matches!(origin, NoPointer | WithPointer | MidJoin | Confirmed)
-            && matches!(report.result, Grant(_))
-        {
-            return self.screen(State::Unknown).numbered(46);
+        if let Grant(d) = &report.result {
+            if matches!(origin, NoPointer | WithPointer | MidJoin | Confirmed) {
+                // Row 59: a promotion this machine was never told of. The record is
+                // still at `opening`, and the admission store holds a live generation
+                // that names this member. Nothing is taken from that: a Home is asked.
+                let fits = |q: &StoredRequest| match q {
+                    StoredRequest::Absent => true,
+                    StoredRequest::Digest(x) => x == d,
+                    StoredRequest::Unreadable => false,
+                };
+                let unheard = matches!(origin, NoPointer | WithPointer)
+                    && j.format == Format::New
+                    && f.generation == Generation::Live
+                    && report.revocation == Revocation::None
+                    && fits(&f.request)
+                    && fits(&report.request);
+                if !unheard {
+                    return self.screen(State::Unknown).numbered(46);
+                }
+                j.digest = Some(d.clone());
+                return self.ask_home().numbered(59);
+            }
         }
         if matches!(origin, NoPointer | Confirmed) {
             // No request is recorded until its digest can be read.
@@ -867,7 +887,8 @@ pub fn disposition(code: &RefusalCode) -> (State, Action) {
 impl FirstRun {
     fn pass(mut self) -> Outcome {
         self.deferred = false;
-        // If the facts are never read, a library that is attached stays as it was.
+        // If the pass is given up before it learns anything, a library that is attached
+        // stays as it was.
         self.resume = match (&self.state, &self.attached) {
             (State::Joined { .. }, Some(_)) => Some(self.state.clone()),
             _ => None,
@@ -1203,8 +1224,9 @@ impl FirstRun {
         }
     }
 
-    /// T32. The adapter gave the outstanding operation up. Each effect ends as its own
-    /// failure does, and nothing that depended on its result is released.
+    /// T32. The adapter gave the outstanding operation up. That says nothing about what
+    /// happened, so nothing that depended on its result is released, nothing is taken
+    /// as having failed, and a library that is attached stays attached.
     fn abandoned(mut self) -> Outcome {
         match self.pending.clone() {
             Pending::Idle => self.unchanged(),
@@ -1220,10 +1242,17 @@ impl FirstRun {
             }
             // Step C: the folder could not be checked.
             Pending::ListFolder => self.apply(Event::Folder(CloudFolder::Unavailable)),
-            // T10: nothing verified.
-            Pending::FolderHistory(_) => self.screen(State::Unknown),
-            // Row 39: the session did not open.
-            Pending::Opening(_) => self.screen(State::JoinProblem),
+            // T10: nothing was verified and nothing was found wrong. The listing stays.
+            Pending::FolderHistory(_) => {
+                let state = self.state.clone();
+                self.screen(state)
+            }
+            // No report is not a failed open. A library that is attached stays attached,
+            // and the next pass opens again; otherwise there is nothing to show but Retry.
+            Pending::Opening(_) => match self.resume.take() {
+                Some(state) if self.attached.is_some() => self.screen(state),
+                _ => self.screen(State::JoinProblem),
+            },
             // T23: nothing is claimed that was not written and read back.
             Pending::Convert
             | Pending::WriteOpening(..)
@@ -1234,8 +1263,12 @@ impl FirstRun {
             | Pending::Adopt
             | Pending::WriteAdmitted
             | Pending::WriteFlag => self.written(WriteResult::Failed),
-            // T15: how far the attempt went is not known; the next pass rereads the disk.
-            Pending::Attempt => self.apply(Event::Attempt(Attempt::Retryable)),
+            // How far the attempt went is not known, and no screen can be chosen from
+            // memory. The facts decide: a pass, with a note for the screen it gives.
+            Pending::Attempt => {
+                self.carried = Some(Note::PasskeyNotFinished);
+                self.pass()
+            }
             // §4.1 answer 4: a Home that did not answer has not confirmed.
             Pending::Home => {
                 let Some(binding) = self.binding() else {
