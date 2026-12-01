@@ -120,10 +120,6 @@ pub(crate) struct ImportState {
     invalid: BTreeSet<String>,
 }
 impl ImportState {
-    pub(crate) fn revision(&self) -> &str {
-        &self.revision
-    }
-
     pub(crate) fn namespace(&self) -> &str {
         &self.namespace
     }
@@ -132,6 +128,7 @@ impl ImportState {
     pub(crate) fn can_insert_retained(&self) -> bool {
         self.batches.is_empty() && self.alternatives.is_empty() && self.invalid.is_empty()
     }
+    #[cfg(feature = "domain-podcasts")]
     pub(crate) fn bind_admitted_prefix(&mut self, prefix: String) {
         self.revision = prefix;
     }

@@ -39,12 +39,12 @@ Choose the app namespace when creating the account. Layout 2 fixes the set
 of namespaces at genesis.
 
 An app reducer returns its successful domain value from `AppDomain::query`.
-The engine supplies the revision and value wrapper for a named query. The
-common binding adds the account outcome. For example, a successful bookmark
-lookup yields `{"ok":true,"value":{"revision":"…","value":{"id":"a","url":"…"}}}`.
-The innermost value follows `resultSchema`. A compatibility `read` query
-returns the raw full view. Stock domains retain their existing legacy query
-aliases and result envelopes.
+The common binding places that value directly in the account outcome. For
+example, a bookmark lookup can return
+`{"ok":true,"value":{"id":"a","url":"…"}}`. Here the object with `id` and
+`url` follows `resultSchema`. For stock queries that return a revision and
+value inside this outcome, the result schema describes that complete inner
+object. Stock domains retain their existing query aliases and result envelopes.
 
 Implement `AppDomain::validate_command` for constraints beyond the core's
 basic input-shape checks. The module receives authenticated author context
