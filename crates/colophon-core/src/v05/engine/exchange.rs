@@ -359,6 +359,7 @@ enum Phase {
     PullAuthority,
     PushAuthority,
     Pending,
+    PredecessorOnly,
     Changes,
     PushBlobs,
     Records,
@@ -497,6 +498,25 @@ pub struct SavedHome {
 }
 
 impl State {
+    /// Restart passes before any request from the old selection can be answered. The
+    /// namespace change feed must be listed from the beginning, including after widening.
+    /// Authority progress, home credentials and rollback witnesses are scope-independent.
+    pub(crate) fn scope_changed(&mut self) {
+        for h in self.homes.values_mut() {
+            *h = Home {
+                pending_after: h.pending_after,
+                acked: h.acked,
+                bearer: h.bearer.take(),
+                require_read: h.require_read,
+                require_write: h.require_write,
+                sent_receipts: std::mem::take(&mut h.sent_receipts),
+                home_live: std::mem::take(&mut h.home_live),
+                batch: h.batch,
+                ..Home::default()
+            };
+        }
+    }
+
     pub(crate) fn export(&self) -> BTreeMap<String, SavedHome> {
         self.homes
             .iter()
@@ -793,6 +813,8 @@ impl<S: RecordSource> Engine<S> {
                 Phase::Head => Phase::PullAuthority,
                 Phase::PullAuthority => Phase::PushAuthority,
                 Phase::PushAuthority => Phase::Pending,
+                Phase::Pending if self.options.reads_authority_only() => Phase::PredecessorOnly,
+                Phase::PredecessorOnly => Phase::Done,
                 Phase::Pending => Phase::Changes,
                 Phase::Changes => Phase::PushBlobs,
                 Phase::PushBlobs => Phase::Records,
@@ -943,6 +965,7 @@ impl<S: RecordSource> Engine<S> {
                 );
                 self.plan_push_pending(home)?;
             }
+            Phase::PredecessorOnly => self.plan_predecessor(home, endpoint),
             Phase::Changes => {
                 let cursor = self.home_mut(home).changes_cursor.clone();
                 let p = self.changes_path(cursor.as_deref());
@@ -1337,7 +1360,7 @@ impl<S: RecordSource> Engine<S> {
                 Some(paths::Kind::Op { namespace, .. }) => {
                     !blobs && super::in_scope(&self.options, &namespace)
                 }
-                Some(paths::Kind::History) => !blobs,
+                Some(paths::Kind::History) => !blobs && super::path_in_scope(&self.options, p),
                 _ => false,
             })
             .cloned()
@@ -1378,7 +1401,7 @@ impl<S: RecordSource> Engine<S> {
             BTreeSet::new()
         };
         for p in self.local_paths(blobs) {
-            if remote.contains_key(&p) {
+            if remote.contains_key(&p) || (blobs && !chunks.contains(&p)) {
                 continue;
             }
             let http_path = format!("/records/{p}");
@@ -1403,7 +1426,7 @@ impl<S: RecordSource> Engine<S> {
             // or held record (not junk), evidence whose signature verifies, a chunk an
             // admitted manifest names. A same-body twin that does not verify is never pushed.
             let ok = if blobs {
-                chunks.contains(&p)
+                true
             } else if matches!(paths::classify(&p), Some(paths::Kind::History)) {
                 self.history_is_valid(&p, &bytes)
             } else {
@@ -1725,6 +1748,9 @@ impl<S: RecordSource> Engine<S> {
     ) -> Result<usize> {
         self.check_ready()?;
         self.account.refuse_call_if_stopped()?;
+        if !super::in_scope(&self.options, namespace) {
+            return Err(crate::v05::Failure::Unavailable("namespace is outside the read scope".into()));
+        }
         let manifest = match self.blob_manifest(namespace, digest)? {
             crate::model::Outcome::Success { value, .. } => value,
             crate::model::Outcome::Failure { detail, .. } => {
@@ -2728,12 +2754,10 @@ impl<S: RecordSource> Engine<S> {
                 };
                 // A record or slot of a namespace this replica does not read is never pulled
                 // or compared with: it is not remembered.
-                if let paths::Kind::Op { namespace, .. } | paths::Kind::Live { namespace, .. } =
-                    &kind
+                if matches!(kind, paths::Kind::Op { .. } | paths::Kind::Live { .. } | paths::Kind::History)
+                    && !super::path_in_scope(options, p)
                 {
-                    if !super::in_scope(options, namespace) {
-                        continue;
-                    }
+                    continue;
                 }
                 if !crate::v05::encoding::is_lower_hex(sha, 64) {
                     continue;

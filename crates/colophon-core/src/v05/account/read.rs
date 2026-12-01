@@ -878,6 +878,9 @@ impl Account {
         if !self.d.auth.namespaces().iter().any(|n| n == namespace) {
             return deny("notGranted", "The account declares no such namespace");
         }
+        if self.scope.as_ref().is_some_and(|names| !names.contains(namespace)) {
+            return deny("notReadable", "The namespace is outside this replica's read scope");
+        }
         match &self.me {
             Identity::Controller(id) => {
                 if !self.d.auth.state().keyring().controllers.contains_key(id) {

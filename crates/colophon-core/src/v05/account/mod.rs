@@ -666,10 +666,39 @@ fn path_in_scope(scope: &Option<BTreeSet<String>>, path: &str) -> bool {
     let Some(set) = scope else {
         return true;
     };
+    if set.is_empty() {
+        return false;
+    }
     let mut parts = path.split('/');
     match (parts.next(), parts.next(), parts.next()) {
         (Some("ops" | "state"), Some(_), Some(ns)) => set.contains(ns),
         _ => true,
+    }
+}
+
+/// Device-local selection of the records a replica holds. All selections follow authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadScope {
+    /// Read records and live slots from every namespace.
+    All,
+    /// Read the account history, heads, predecessor and pending authority objects only.
+    AuthorityOnly,
+    /// Read these namespaces. An explicitly empty selection holds no namespace records.
+    Namespaces(Vec<String>),
+}
+
+impl ReadScope {
+    fn namespace_set(&self) -> Result<Option<BTreeSet<String>>> {
+        match self {
+            Self::All => Ok(None),
+            Self::AuthorityOnly => Ok(Some(BTreeSet::new())),
+            Self::Namespaces(names) => {
+                for n in names {
+                    require(crate::v05::terms::valid_namespace(n), "invalid namespace in the read scope")?;
+                }
+                Ok(Some(names.iter().cloned().collect()))
+            }
+        }
     }
 }
 
@@ -691,8 +720,22 @@ impl Account {
         me: Identity,
         now_ms: i64,
     ) -> Result<Self> {
+        Self::open_scoped(objects, records, stored, me, now_ms, ReadScope::All)
+    }
+
+    /// Open over the supplied authority and only the records in the explicit local scope.
+    pub fn open_scoped(
+        objects: Objects,
+        mut records: Vec<HeldRecord>,
+        stored: Option<(&[u8], &[u8; 32])>,
+        me: Identity,
+        now_ms: i64,
+        scope: ReadScope,
+    ) -> Result<Self> {
         check_identity(&me)?;
         crate::v05::write::check_issued(now_ms)?;
+        let scope = scope.namespace_set()?;
+        records.retain(|r| path_in_scope(&scope, &r.path));
         let given = Incoming { objects, records };
         check_bounds(&Objects::default(), &[], &given)?;
         if let Some((bytes, _)) = stored {
@@ -709,14 +752,14 @@ impl Account {
                 // carry over the head marks (local memory no replay can recompute).
                 stored::Stored::Unreadable(old) => Persisted::rebuild(&given.objects, &old, now_ms),
             };
-            let tried = Self::open_with(&given, persisted, &me, now_ms)
+            let tried = Self::open_with(&given, persisted, &me, now_ms, scope.clone())
                 .ok()
                 .filter(|a| a.d.auth.account().as_str() == account);
             if let Some(a) = tried {
                 return Ok(a);
             }
         }
-        Self::open_with(&given, Persisted::default(), &me, now_ms)
+        Self::open_with(&given, Persisted::default(), &me, now_ms, scope)
     }
 
     fn open_with(
@@ -724,6 +767,7 @@ impl Account {
         persisted: Persisted,
         me: &Identity,
         now_ms: i64,
+        scope: Option<BTreeSet<String>>,
     ) -> Result<Self> {
         let mut all = Objects::default();
         if let Some(p) = persisted.objects() {
@@ -741,7 +785,6 @@ impl Account {
         let mut held = Vec::new();
         union_records(&mut held, &given.records);
         let seeds = SeedRing::default();
-        let scope = None;
         let d = Derived::build(
             &Inputs {
                 objects: &all,
@@ -1945,6 +1988,9 @@ impl Account {
     pub fn session_epochs(&self, namespace: &str) -> crate::v06::session::codec::SessionEpochs {
         let account = self.id();
         let mut out = crate::v06::session::codec::SessionEpochs::new(namespace);
+        if self.scope.as_ref().is_some_and(|names| !names.contains(namespace)) {
+            return out;
+        }
         for k in self
             .d
             .keys
@@ -1957,18 +2003,16 @@ impl Account {
     }
     /// Restrict which namespaces this session folds and unlocks (as 0.4's read scope).
     pub fn set_read_scope(&mut self, namespaces: Vec<String>) -> Result<Changes> {
-        for n in &namespaces {
-            require(
-                crate::v05::terms::valid_namespace(n),
-                "invalid namespace in the read scope",
-            )?;
-        }
+        self.set_read_scope_explicit(ReadScope::Namespaces(namespaces))
+    }
+
+    /// Change the local record selection, retaining the same authority history.
+    pub fn set_read_scope_explicit(&mut self, scope: ReadScope) -> Result<Changes> {
+        let new_scope = scope.namespace_set()?;
         // What a reader holds is what it reads: records of a namespace out of the scope are
         // dropped (a header it holds can decide the standing of another namespace's records,
         // through a revoked member's kept walk, so a replica that once read a namespace and one
         // that never did must not differ). Widening the scope reads them again.
-        let set: BTreeSet<String> = namespaces.into_iter().collect();
-        let new_scope = Some(set.clone());
         let in_scope = |path: &str| path_in_scope(&new_scope, path);
         let kept: Vec<HeldRecord> = self
             .records
@@ -1982,11 +2026,14 @@ impl Account {
             .filter(|r| in_scope(&r.path))
             .cloned()
             .collect();
-        let old = self.scope.replace(set);
+        let old = std::mem::replace(&mut self.scope, new_scope);
         let old_records = std::mem::replace(&mut self.records, kept);
         let old_live = std::mem::replace(&mut self.live, kept_live);
         match self.rebuild_in_place() {
-            Ok(c) => Ok(c),
+            Ok(c) => {
+                self.fold_seed.retain(|name, _| self.scope.as_ref().is_none_or(|ns| ns.contains(name)));
+                Ok(c)
+            }
             Err(e) => {
                 self.scope = old;
                 self.records = old_records;

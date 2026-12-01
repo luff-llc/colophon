@@ -2039,6 +2039,9 @@ impl Account {
                         .next()
                         .ok_or_else(|| malformed("signature"))?,
                 )?;
+                if !super::path_in_scope(&self.scope, &done.path) {
+                    return Err(Failure::Refused(Reason::OutOfScope));
+                }
                 let rec = HeldRecord {
                     path: done.path,
                     bytes: done.envelope,

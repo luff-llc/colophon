@@ -363,6 +363,9 @@ impl<S: RecordSource> Engine<S> {
         signature: SignatureResult,
     ) -> Result<LiveWritten> {
         self.check_ready()?;
+        if !super::path_in_scope(&self.options, &pending.state_path) {
+            return Err(crate::v05::Failure::Refused(crate::v05::Reason::OutOfScope));
+        }
         // A live write prepared before the stop is not finished (§1 "A stop").
         self.account.refuse_if_stopped()?;
         require(

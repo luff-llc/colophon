@@ -25,6 +25,7 @@
 //! repeating any signature check or decryption (`v05::records::JudgeCache`). The result equals
 //! a full judgement; `tests/v05_account_engine.rs` shows it over shuffled arrival orders.
 pub use crate::engine::RecordSource;
+pub use crate::v05::account::ReadScope;
 use crate::model::{Denial, LedgerEntry, OperationView, Outcome};
 use crate::v05::account::{Account, Changes, Identity, Incoming, Status};
 use crate::v05::history::Objects;
@@ -64,7 +65,9 @@ pub struct EngineOptions {
     /// The host's device-held 32-byte key for sealed state. It never leaves the engine:
     /// `Debug` redacts it and no accessor returns it.
     checkpoint_key: [u8; 32],
-    /// Namespaces this replica reads. Empty means every namespace.
+    authority_only: bool,
+    /// Legacy namespace selection. Empty reads all by default. Use `with_read_scope` to
+    /// request authority only.
     pub namespaces: Vec<String>,
     /// Records read and merged per batch (1..=65,536): one judgement per batch.
     pub batch: usize,
@@ -76,8 +79,54 @@ impl EngineOptions {
             account: account.to_string(),
             checkpoint_key,
             namespaces: Vec::new(),
+            authority_only: false,
             batch: 16_384,
         }
+    }
+
+    /// Set the local record selection before the source or checkpoint is read.
+    pub fn with_read_scope(mut self, scope: ReadScope) -> Self {
+        self.set_scope(scope);
+        self
+    }
+
+    fn set_scope(&mut self, scope: ReadScope) {
+        self.authority_only = match &scope {
+            ReadScope::All => false,
+            ReadScope::AuthorityOnly => true,
+            ReadScope::Namespaces(names) => names.is_empty(),
+        };
+        self.namespaces = match scope {
+            ReadScope::Namespaces(names) => names,
+            _ => Vec::new(),
+        };
+    }
+
+    /// The effective record selection, including directly assigned legacy namespaces.
+    pub fn read_scope(&self) -> ReadScope {
+        if !self.namespaces.is_empty() {
+            ReadScope::Namespaces(self.namespaces.clone())
+        } else if self.authority_only {
+            ReadScope::AuthorityOnly
+        } else {
+            ReadScope::All
+        }
+    }
+
+    fn reads_authority_only(&self) -> bool {
+        self.authority_only && self.namespaces.is_empty()
+    }
+
+    fn checkpoint_scope(&self) -> Vec<String> {
+        if self.reads_authority_only() {
+            // ':' cannot occur in a namespace. Existing full and selective checkpoints keep
+            // their original authenticated headers, including [] for the full selection.
+            return vec!["scope:authority-only".into()];
+        }
+        let mut names = self.namespaces.clone();
+        names.sort();
+        names.dedup();
+        names
     }
 }
 /// A copy of the device key held on the stack for the length of one call, wiped when it goes
@@ -294,7 +343,22 @@ fn read_source<S: RecordSource>(
 }
 
 fn in_scope(options: &EngineOptions, ns: &str) -> bool {
-    options.namespaces.is_empty() || options.namespaces.iter().any(|n| n == ns)
+    if options.namespaces.is_empty() {
+        !options.authority_only
+    } else {
+        options.namespaces.iter().any(|n| n == ns)
+    }
+}
+
+/// Can this path be read or audited under the current selection?
+fn path_in_scope(options: &EngineOptions, path: &str) -> bool {
+    match paths::classify(path) {
+        Some(Kind::Op { namespace, .. } | Kind::Live { namespace, .. }) => in_scope(options, &namespace),
+        Some(Kind::History) => path.split('/').nth(2).is_some_and(|ns| in_scope(options, ns)),
+        Some(Kind::Blob(_)) => !options.reads_authority_only(),
+        Some(kind) => is_authority_side(&kind),
+        None => false,
+    }
 }
 
 /// Validate and classify a listing; remember it and queue the records and live slots in scope
@@ -465,9 +529,7 @@ impl<S: RecordSource> Engine<S> {
             hold_object(&mut ix, &mut objects, k, p, bytes, version);
         }
         let key = KeyCopy(options.checkpoint_key);
-        let mut scope = options.namespaces.clone();
-        scope.sort();
-        scope.dedup();
+        let scope = options.checkpoint_scope();
         let mut mode = OpenMode::Cold;
         let mut body = None;
         if let Some(s) = saved {
@@ -489,20 +551,18 @@ impl<S: RecordSource> Engine<S> {
                 }
             }
         }
-        let mut account = Account::open(
+        let mut account = Account::open_scoped(
             objects,
             Vec::new(),
             saved.map(|s| (s.verifier.as_slice(), &key.0)),
             me.clone(),
             now_ms,
+            options.read_scope(),
         )?;
         require(
             account.id().as_str() == options.account,
             "the source holds another account",
         )?;
-        if !options.namespaces.is_empty() {
-            account.set_read_scope(options.namespaces.clone())?;
-        }
         let mut restored = BTreeMap::new();
         let mut restored_revisions = None;
         let mut live_witness = BTreeMap::new();
@@ -519,6 +579,9 @@ impl<S: RecordSource> Engine<S> {
             let mut folds = Vec::new();
             if let Some(sv) = saved {
                 for (ns, bytes) in &sv.parts {
+                    if !in_scope(&options, ns) {
+                        continue;
+                    }
                     let mut ps = scope.clone();
                     ps.push(format!("ns:{ns}"));
                     let part = seal::open(bytes, &options.account, &me, &ps, &key.0)
@@ -626,19 +689,10 @@ impl<S: RecordSource> Engine<S> {
         )?;
         let mut created = created;
         created.advance(now_ms)?;
-        if !e.options.namespaces.is_empty() {
-            created.set_read_scope(e.options.namespaces.clone())?;
-        }
+        created.set_read_scope_explicit(e.options.read_scope())?;
         e.account = created;
         e.load()?;
         Ok(e)
-    }
-
-    fn scope(&self) -> Vec<String> {
-        let mut s = self.options.namespaces.clone();
-        s.sort();
-        s.dedup();
-        s
     }
 
     fn refresh_stats(&mut self) {
@@ -811,6 +865,7 @@ impl<S: RecordSource> Engine<S> {
             .keys()
             .chain(self.ix.live_have.keys())
             .chain(listing.iter())
+            .filter(|p| path_in_scope(&self.options, p))
             .cloned()
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -1098,7 +1153,7 @@ impl<S: RecordSource> Engine<S> {
     /// unevaluated. (The fold here still counts what it reads: the engine does not yet refuse
     /// the contributions themselves, which the report lists as not done.)
     pub fn budget_scope_unavailable(&self) -> Vec<String> {
-        if self.options.namespaces.is_empty() {
+        if self.options.namespaces.is_empty() && !self.options.authority_only {
             return Vec::new();
         }
         self.account
@@ -1459,23 +1514,35 @@ impl<S: RecordSource> Engine<S> {
     /// of a namespace newly in scope are read from the source now. An empty list reads every
     /// namespace.
     pub fn set_read_scope(&mut self, namespaces: Vec<String>) -> Result<Changes> {
-        self.check_usable()?;
-        let all = self.account.record_authority().namespaces().to_vec();
-        let wanted = if namespaces.is_empty() {
-            all
+        let scope = if namespaces.is_empty() {
+            ReadScope::All
         } else {
-            namespaces.clone()
+            ReadScope::Namespaces(namespaces)
         };
-        let mut c = self.account.set_read_scope(wanted)?;
-        self.options.namespaces = namespaces;
-        // The account dropped what is out of scope: those paths are unread again.
+        self.set_read_scope_explicit(scope)
+    }
+
+    /// Switch to a local read scope. A changed selection restarts each home's pass and
+    /// change-feed cursor. Late answers from the former selection are rejected.
+    pub fn set_read_scope_explicit(&mut self, scope: ReadScope) -> Result<Changes> {
+        self.check_usable()?;
+        let old = self.options.checkpoint_scope();
+        let mut c = self.account.set_read_scope_explicit(scope.clone())?;
+        self.options.set_scope(scope);
+        if self.options.checkpoint_scope() != old {
+            self.exchange.scope_changed();
+            self.restored_revisions = None;
+            self.verify_cursor = 0;
+            self.retain.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        }
         let options = &self.options;
-        self.ix.have.retain(|p, _| {
-            !matches!(paths::classify(p), Some(Kind::Op { namespace, .. }) if !in_scope(options, &namespace))
-        });
-        self.ix.live_have.retain(|p, _| {
-            !matches!(paths::classify(p), Some(Kind::Live { namespace, .. }) if !in_scope(options, &namespace))
-        });
+        let keep = |p: &str| path_in_scope(options, p);
+        self.ix.have.retain(|p, _| keep(p));
+        self.ix.live_have.retain(|p, _| keep(p));
+        self.ix.unread.retain(|p| keep(p));
+        self.missing.retain(|p| keep(p));
+        self.restored.retain(|p, _| keep(p));
+        self.repull.retain(|p| keep(p));
         let listing: Vec<String> = self.ix.listing.iter().cloned().collect();
         classify_listing(
             &self.options,
@@ -1803,7 +1870,7 @@ impl<S: RecordSource> Engine<S> {
         h.update(nonce_seed);
         h.update(b"colophon/engine-checkpoint-nonce");
         let seed2: [u8; 32] = h.finalize().into();
-        let scope = self.scope();
+        let scope = self.options.checkpoint_scope();
         let checkpoint = seal::seal(
             &plain,
             &self.options.account,
@@ -1864,7 +1931,9 @@ impl<S: RecordSource> Engine<S> {
     /// integrity error (0.3 §7.1): queries and writes fail until the host opens a fresh engine.
     pub fn verify_batch(&mut self, limit: usize) -> Result<VerificationProgress> {
         self.check_ready()?;
-        let all: Vec<String> = self.ix.have.keys().cloned().collect();
+        let all: Vec<String> = self.ix.have.keys()
+            .filter(|p| path_in_scope(&self.options, p))
+            .cloned().collect();
         if self.verify_cursor >= all.len() {
             self.verify_cursor = 0;
         }

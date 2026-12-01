@@ -405,7 +405,9 @@ impl Derived {
                     keys.insert(k)?;
                     continue;
                 }
-                if !readable(&auth, inputs.me, ns) {
+                if inputs.scope.as_ref().is_some_and(|names| !names.contains(ns))
+                    || !readable(&auth, inputs.me, ns)
+                {
                     continue;
                 }
                 for seed in inputs.seeds.iter() {
