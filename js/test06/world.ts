@@ -1,6 +1,5 @@
-// The end-to-end world: a real home (relay/server.js on Bun with the Rust home module, as test05 starts it), an
-// account with two members A and B entitled to write `listening.podcasts`, each with its own `ColophonSession`, a
-// `HomeStreamHost` over a real WebSocket, and a `now-playing` cell. A's network can be cut and restored.
+// End-to-end devices with independent sessions and WebSockets to a real Bun home. The default
+// account has two members of listening.podcasts/now-playing. Each network can be cut and restored.
 import { accountOf, CellSession, HomeStreamHost, transportOf, webSocketFactory, type CellEvent, type CellHostEvent, type CellHostOptions, type SocketFactory } from '../src/hosts/index.js';
 import { glue, HomeTransportError, MemoryMedium, plain, type Home, type HomeTransport } from '../src/session/index.js';
 import { authorityOnly, settle, untilApproved } from '../test05/journey.ts';
@@ -45,9 +44,11 @@ export class Member {
   readonly store: TestStore;
   readonly log: { at: number; event: CellHostEvent }[] = [];
   readonly events: { at: number; event: CellEvent }[] = [];
+  stopTracing = (): void => {};
   /** The application's own state (its last anchor), kept to supply on join after a restart (§S12). */
   appState: Uint8Array | undefined;
-  constructor(readonly name: string, readonly device: Device, readonly relay: RelayHome) { this.store = new TestStore(); }
+  constructor(readonly name: string, readonly device: Device, readonly relay: RelayHome,
+    readonly namespace = NAMESPACE, readonly cellName = CELL) { this.store = new TestStore(); }
   get id(): string { return this.device.session.memberId as string; }
   startStream(): void {
     const session = this.device.session;
@@ -59,11 +60,13 @@ export class Member {
     this.stream.start();
   }
   async join(policy?: string): Promise<CellSession> {
-    const options: CellHostOptions = { account: accountOf(this.device.session), carrier: this.stream, namespace: NAMESPACE, cell: CELL, store: this.store, state: () => this.appState };
+    const options: CellHostOptions = { account: accountOf(this.device.session), carrier: this.stream, namespace: this.namespace, cell: this.cellName, store: this.store, state: () => this.appState };
     if (policy !== undefined) options.policy = policy;
     this.cell = await CellSession.join(options);
-    this.cell.host.on(event => this.log.push({ at: performance.now(), event }));
-    this.cell.events(event => this.events.push({ at: performance.now(), event }));
+    this.stopTracing();
+    const stopLog = this.cell.host.on(event => this.log.push({ at: performance.now(), event }));
+    const stopEvents = this.cell.events(event => this.events.push({ at: performance.now(), event }));
+    this.stopTracing = () => { stopLog(); stopEvents(); };
     return this.cell;
   }
   /** Resolves with the first event (after `since`) matching `match`, waiting up to `ms`. */
@@ -90,34 +93,41 @@ export class Member {
   close(): void { try { this.cell?.close(); } catch { /* closed */ } try { this.stream?.stop(); } catch { /* stopped */ } this.device.close(); }
 }
 
-/**
- * A home and two members of one account, both write-entitled to `listening.podcasts`. B holds the same owner key as A
- * (one person's two devices), so B can revoke A. The history is public, so a revoked A can still read its revocation.
- */
-export async function world(host: BunRelayHost): Promise<{ relay: RelayHome; a: Member; b: Member; stop(): Promise<void> }> {
+/** A home and independently admitted devices. The first two share the owner key for the revocation scenarios. */
+export async function world(host: BunRelayHost, { namespace = NAMESPACE, cell = CELL, peers = 2 } = {}) {
+  assert(Number.isSafeInteger(peers) && peers >= 2 && peers <= 64, 'expected 2–64 members');
   const tag = crypto.randomUUID().slice(0, 8);
   const relay = await RelayHome.make(host, `https://home-0.test/v1/accounts/js06-${tag}`);
+  const members: Member[] = [];
   // The relay runs on a test clock set by each request; keep it moving so its rate buckets refill and timers run.
   const clockTimer = setInterval(() => { void host.touchClock(relay.port); }, 20);
-  const first = await Device.make({ namespaces: [NAMESPACE], history: 'public', homes: [{ endpoint: `${relay.base}/`, label: 'Relay', transport: relay.transport(),
-    request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
-  await first.session.create();
-  first.session.stopSync();
-  equal(first.session.phase.kind, 'ready', `A is ready: ${first.describe()}`);
-  assert(await settle(first), () => first.describe());
-  const second = await Device.make({ medium: authorityOnly(first.medium as MemoryMedium), owner: first.owner, namespaces: [NAMESPACE],
-    homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
-  await second.session.restore();
-  second.session.stopSync();
-  await approveByScan(second.session, first.session);
-  assert(await settle(first), () => first.describe());
-  await untilApproved(second);
-  assert(await settle(second), () => second.describe());
-  const a = new Member('A', first, relay); const b = new Member('B', second, relay);
-  return {
-    relay, a, b,
-    stop: async () => { clearInterval(clockTimer); a.close(); b.close(); },
-  };
+  const stop = async () => { clearInterval(clockTimer); for (const member of members) member.close(); };
+  try {
+    const first = await Device.make({ namespaces: [namespace], history: 'public', homes: [{ endpoint: `${relay.base}/`, label: 'Relay', transport: relay.transport(),
+      request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+    const a = new Member('A', first, relay, namespace, cell);
+    members.push(a);
+    await first.session.create();
+    first.session.stopSync();
+    equal(first.session.phase.kind, 'ready', `A is ready: ${first.describe()}`);
+    assert(await settle(first), () => first.describe());
+    for (let i = 1; i < peers; i++) {
+      const device = await Device.make({ medium: authorityOnly(first.medium as MemoryMedium), owner: i === 1 ? first.owner : undefined,
+        namespaces: [namespace], homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
+      members.push(new Member(i === 1 ? 'B' : `observer-${i - 1}`, device, relay, namespace, cell));
+      await device.session.restore();
+      device.session.stopSync();
+      await approveByScan(device.session, first.session);
+      assert(await settle(first), () => first.describe());
+      await untilApproved(device);
+    }
+    // Earlier joiners need the later grants before they can authenticate the other members' frames.
+    for (const { device } of members.slice(1)) assert(await settle(device), () => device.describe());
+    return { relay, a, b: members[1]!, members, stop };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
 }
 
 /** The `now-playing` anchor (sessions §S12). */

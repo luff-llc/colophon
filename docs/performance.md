@@ -1,5 +1,7 @@
 # Build profiles
 
+For the multiplayer factory workload, see the [Foundry real-time benchmark](foundry-realtime.md).
+
 Native Apple, Android and Rust server builds use `--release`: LTO with `opt-level = 3`.
 The server-side Bun module, `colophon-home-wasm`, also uses this speed-focused profile.
 The browser `@colophon/core` module uses `--profile release-wasm`, which inherits release
