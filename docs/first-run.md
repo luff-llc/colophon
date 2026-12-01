@@ -301,9 +301,9 @@ the machine (§4). It is not a stage of the join record, and no rule below compa
 
 Consequences:
 
-1. **The attempt row is never the joined record.** It is gone after promotion. The join record is written
-   `admitted` in the same pass that sees promotion commit, and it is the join record and marker that later passes
-   read. For an account with a Home, a join record at `admitted` must agree with the admission store: a live
+1. **The attempt row is never the joined record.** It is gone after promotion. Promotion writes the join record at
+   `admitted` in the same transaction that makes the generation live (§14.2), and it is the join record and marker
+   that later passes read. For an account with a Home, a join record at `admitted` must agree with the admission store: a live
    generation for that account whose manifest names this member. Disagreement is `unknown`.
 2. **Accounts with no Home do not use attempts** (admission design §8.1). The earlier sentence "with no Home the
    record alone decides" is withdrawn; see Q1.
@@ -1120,13 +1120,18 @@ Terms the tables use:
 - **σ, the selector against the own account:** `same` when S is `selected` with the own account; `other` when S
   is `selected` with another account; `none` when S is `absent`, `unsupported` or `creating`; `unavailable`.
 - **Operation.** Every effect that reports a result is issued with an operation ID of its own, and the adapter
-  hands the result back under that ID. The ID is opaque and is never issued twice. A result under any other ID,
+  hands the result back under that ID. The ID is opaque and is never issued twice: it is the machine's instance
+  value, 16 random bytes that the host draws when it makes the machine, and a counter that never wraps. Two
+  machines therefore never issue the same ID, and a result meant for a machine the host has replaced is foreign
+  to its successor. Were the counter ever spent, no further effect would be requested and the state would be
+  `unknown`. A result under any other ID,
   including an earlier one of the same machine, is not used and releases nothing. A result under the right ID
   that names another account, session or request than the effect did is `unknown`, and nothing is written; after
   row 44 the state stays `joined`, `legacy`, and only the upgrade is given up (A.7 item 24).
 - **Answer or abandon.** The adapter answers every operation, or reports it abandoned (I27, T32). Nothing else
   ends an operation: a launch or a return to the foreground waits for it (T1). No operation outlives the process.
-  After a restart the host makes a new machine, which starts from the facts on disk and knows no earlier ID.
+  After a restart the host makes a new machine, with a new instance value, which starts from the facts on disk
+  and accepts no earlier ID.
 - **Format.** `new`: the join record is a row of the admission store. `legacy`: the join began in state written
   by an earlier host release. That is the existing host's record file, and also a record this machine writes
   while it resumes such state (rows 13, 35 and 37).
@@ -1282,14 +1287,14 @@ they are rows 46 and 52 to 57.
 | T13 | `welcomeBack` | The history verified; the eligible set is empty, whether or not the history lists controllers that may not approve | The passkey path is withdrawn. `openSession`; then rows 39, 40, 46 to 48: approval by a device that holds the library. |
 | T14 | `welcomeBack` | Attempt `notVerified` | The candidate Home is not used. Back to the screen B1 started from, with a plain note. Never creation. |
 | T15 | `welcomeBack` | Attempt `noQuorum`, `retryable` or `refused(words)` | `noQuorum`, `retryable`: `joinProblem`. `refused`: `refused`, with no action. |
-| T16 | `welcomeBack` | Attempt `promoted` | `rereadSelector` (T2); `writeRecord(account, admitted)` in the same pass; then steps 4 and 5 of T22 |
+| T16 | `welcomeBack` | Attempt `promoted`, for the account that was confirmed | `rereadSelector` (T2); then a pass. Promotion has already written the record at `admitted` with its live generation (§14.2), so the disk knows more than the machine does: the pass reads it and completes the join through row 30 and T22 (the joined flag, then `joined`). The machine writes no record here. A promotion it was told of and one it never heard of take the same path. If the facts still show `opening`, the store or the adapter broke its contract, and the pass ends in C18, `unknown` (row 46). |
 | T17 | `waiting` | The pairing layer reports `digits` | `confirm` |
 | T18 | `confirm` | `matched` | `waiting`: the pairing is confirmed and the grant is awaited |
 | T19 | `confirm` | `differed` | The pairing has ended. `waiting`, with a new comparison offered unless the failure limit of spec §7.3 is reached. |
 | T20 | `waiting` | The session reports that this device's grant arrived | Pass |
 | T21 | `waiting`, row 51 | The person approves the stored request with a controller this device holds (C5) | (1) `rereadSelector`. (2) `writeRecord(approving)`. (3) Read the request; `rereadSelector`. (4) `signGrant`; `rereadSelector`. (5) `rereadSelector`; `publish`. (6) `askHome`; then A.5. Each reread is T2. |
 | T22 | After `askHome` (rows 44, 57, 58, T21); and row 45 | A `confirmed`; or row 45 is reached | (1) `rereadSelector` (T2). (2) For `legacy` format and an account with a Home, `adoptLegacy`. (3) `writeRecord(account, admitted, digest)` in the new store, where it does not hold that already. (4) `writeJoinedFlag`, read back. (5) `joined`: T25. After row 44, the upgrade is written only on a pass where the marking of D3 finished with none left (Q-8). |
-| T23 | Any write, signature or publication of T16, T21 or T22. The selector insert of T25 is not one of them. | It reports `failed` | `joinProblem`: "couldn't save its progress". Not joined, nothing claimed, no share address saved (C14). The next pass rereads the disk. After row 44 the state stays `joined`, `legacy`. |
+| T23 | Any write, signature or publication of T21 or T22. The selector insert of T25 is not one of them. | It reports `failed` | `joinProblem`: "couldn't save its progress". Not joined, nothing claimed, no share address saved (C14). The next pass rereads the disk. After row 44 the state stays `joined`, `legacy`. |
 | T24 | After `askHome` | Answer 1 to 24 | A.5 |
 | T25 | `joined`, on entry | — | `insertSelector` when S is `absent`; then `attach`, save the share address, and the drain of A.6. The insert never keeps a joined app out of its library: `failed` attaches all the same, and the insert is asked again on the next pass that finds no row (A.7 item 9); `exists` with another account is `joined`, with the note. After row 44 a failed insert or another account's row skips the upgrade on that pass. `attach` is asked on entry and when the session changed, not on a pass that stays joined over the same session. |
 | T26 | `joined` | A pass or a reread no longer gives `joined` for the same account over the same session | `detach`; then the state the dispatch gives |
@@ -1411,3 +1416,8 @@ did not decide, the outcome that writes, signs and deletes least.
     `admitted` stage together with the live generation (§14.2), so the pass finds `admitted` and completes the
     join (row 30). A record still at `opening` with a grant in the library is C18, `unknown`, in either format: it
     is what a planted grant looks like, and the live generation is no reason to treat it otherwise.
+33. **A promotion is read, not written.** After `promoted` the machine rereads the selector and runs a pass (T16).
+    Writing `admitted` itself would require the record to be at `opening`, which an atomic promotion (§14.2) has
+    already changed, so a join that succeeded would show a problem until the next pass.
+34. **Operation IDs across machines.** An ID carries the machine's instance value (A.1, Operation). A counter
+    alone starts again with every machine, and the first result of the old machine would be taken by the new one.

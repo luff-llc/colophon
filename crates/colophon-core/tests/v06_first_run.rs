@@ -3,6 +3,10 @@
 #![allow(clippy::unwrap_used)]
 use colophon_core::v06::first_run::*;
 
+/// The instance value of every machine under test, and that of a machine it replaced.
+const INSTANCE: [u8; 16] = [7; 16];
+const ANOTHER: [u8; 16] = [9; 16];
+
 fn host() -> Host {
     Host {
         this_app: "self".into(),
@@ -234,9 +238,10 @@ fn is_result(e: &Event) -> bool {
             | Event::Written(_)
     )
 }
-/// An operation ID that no machine here waits for: another machine's first.
+/// An operation ID that no machine here waits for: the first of a machine made with
+/// another instance value.
 fn spent() -> OperationId {
-    FirstRun::transition(FirstRun::new(host()), Event::Launch)
+    FirstRun::transition(FirstRun::new(host(), ANOTHER), Event::Launch)
         .operation
         .unwrap()
 }
@@ -286,7 +291,7 @@ impl Drive for FirstRun {
     }
 }
 fn pass(f: Facts) -> Outcome {
-    FirstRun::new(host()).pass_with(f)
+    FirstRun::new(host(), INSTANCE).pass_with(f)
 }
 
 fn exact(out: Outcome, state: State, mut effects: Vec<Effect>) -> FirstRun {
@@ -565,7 +570,7 @@ mod first_run_transitions {
     fn t01_pass() {
         for event in [Event::Launch, Event::Foreground] {
             let m = step(
-                FirstRun::new(host()),
+                FirstRun::new(host(), INSTANCE),
                 event,
                 Detecting,
                 vec![Effect::ReadFacts],
@@ -834,25 +839,54 @@ mod first_run_transitions {
     }
     #[test]
     fn t16_promoted() {
+        // A promotion is recorded by the store, not by this machine: the record is at
+        // `admitted` with its live generation before the result arrives. The machine
+        // rereads the selector and then the facts, and writes no record of its own.
+        let promoted_machine = || {
+            let m = step(
+                welcome(),
+                promoted(),
+                Detecting,
+                vec![Effect::RereadSelector],
+            );
+            step(m, reread(same()), Detecting, vec![Effect::ReadFacts])
+        };
+        let mut f = before_facts(30);
+        f.selector = same();
+        let out = promoted_machine().on(Event::FactsRead(f));
+        assert_eq!(out.row, Some(30));
+        let m = exact(out, Detecting, vec![opened()]);
+        let out = m.opened_with(report(grant()));
+        assert_eq!(out.row, Some(45));
+        let m = exact(out, Detecting, vec![Effect::RereadSelector]);
+        let m = step(
+            m,
+            reread(same()),
+            Detecting,
+            vec![Effect::WriteJoinedFlag("a".into())],
+        );
+        step(m, ok(), joined(false, false), vec![Effect::Attach(key())]);
+        // A store or adapter that reports a promotion and leaves the record at
+        // `opening` broke its contract. The facts say C18: `unknown`, nothing written.
+        let out = promoted_machine().on(Event::FactsRead(before_facts(23)));
+        assert_eq!(out.row, Some(23));
+        let m = exact(out, Detecting, vec![opened()]);
+        let out = m.opened_with(report(grant()));
+        assert_eq!(out.row, Some(46));
+        exact(out, Unknown, vec![]);
+        // The reread still stops the step (T2).
         let m = step(
             welcome(),
             promoted(),
             Detecting,
             vec![Effect::RereadSelector],
         );
-        let m = step(
+        step(
             m,
-            reread(same()),
-            Detecting,
-            vec![write(Stage::Admitted("d".into()), Format::New)],
+            reread(selected("b", "other", true)),
+            OtherLibrary,
+            vec![],
         );
-        let m = step(
-            m,
-            ok(),
-            Detecting,
-            vec![Effect::WriteJoinedFlag("a".into())],
-        );
-        step(m, ok(), joined(false, false), vec![Effect::Attach(key())]);
     }
     #[test]
     fn t17_digits() {
@@ -998,20 +1032,6 @@ mod first_run_transitions {
             ok(),
             Detecting,
             vec![Effect::WriteJoinedFlag("a".into())],
-        );
-        fails(m);
-        // T16: the record at admitted after a promotion.
-        let m = step(
-            welcome(),
-            promoted(),
-            Detecting,
-            vec![Effect::RereadSelector],
-        );
-        let m = step(
-            m,
-            reread(same()),
-            Detecting,
-            vec![write(Stage::Admitted("d".into()), Format::New)],
         );
         fails(m);
     }
@@ -1602,7 +1622,7 @@ mod first_run_resolutions {
     fn a7_09_insert_on_each_joined_pass() {
         for origin in [13, 17] {
             let f = before_facts(origin);
-            let mut m = FirstRun::new(host());
+            let mut m = FirstRun::new(host(), INSTANCE);
             for pass in 0..2 {
                 let out = m.pass_with(f.clone()).machine.opened_with(report(grant()));
                 m = exact(out, joined(origin == 13, false), vec![insert()]);
@@ -2396,7 +2416,7 @@ fn chosen_library() -> FirstRun {
 fn awaiting() -> Vec<(&'static str, FirstRun, State, Vec<Effect>, bool)> {
     use State::*;
     let run = |m: FirstRun, events: Vec<Event>| events.into_iter().fold(m, |m, e| m.on(e).machine);
-    let launched = || FirstRun::new(host()).on(Event::Launch).machine;
+    let launched = || FirstRun::new(host(), INSTANCE).on(Event::Launch).machine;
     let mut unasked = empty();
     unasked.folder = CloudFolder::NotAsked;
     let silent = run(launched(), vec![Event::FactsRead(unasked)]);
@@ -2732,7 +2752,7 @@ mod first_run_rulings {
             silent_get: false,
             ..host()
         };
-        let m = FirstRun::new(quiet).on(Event::Launch).machine;
+        let m = FirstRun::new(quiet, INSTANCE).on(Event::Launch).machine;
         let mut f = empty();
         f.folder = CloudFolder::NotAsked;
         step(
@@ -2776,7 +2796,7 @@ mod first_run_deferred_pass {
         // Both arrive as the app starts. The second is covered by the pass that is
         // reading its facts: it is dropped, not remembered, and one pass runs.
         let m = step(
-            FirstRun::new(host()),
+            FirstRun::new(host(), INSTANCE),
             Event::Launch,
             Detecting,
             vec![Effect::ReadFacts],
@@ -2807,7 +2827,7 @@ mod first_run_deferred_pass {
     #[test]
     fn read_facts_and_the_automatic_questions() {
         // A pass is already under way: the event is covered by it.
-        let m = FirstRun::new(host()).on(Event::Launch).machine;
+        let m = FirstRun::new(host(), INSTANCE).on(Event::Launch).machine;
         let m = held(m);
         let mut f = empty();
         f.folder = CloudFolder::NotAsked;
@@ -2861,26 +2881,14 @@ mod first_run_deferred_pass {
     #[test]
     fn start_attempt() {
         then_pass(held(welcome()), Event::Attempt(Attempt::NoAnswer), vec![]);
-        // A promoted attempt is recorded before the pass runs.
+        // A promoted attempt ends in a pass of its own, so the remembered one adds none.
         let m = step(
             held(welcome()),
             promoted(),
             Detecting,
             vec![Effect::RereadSelector],
         );
-        let m = step(
-            held(m),
-            reread(same()),
-            Detecting,
-            vec![write(Stage::Admitted("d".into()), Format::New)],
-        );
-        let m = step(
-            held(m),
-            ok(),
-            Detecting,
-            vec![Effect::WriteJoinedFlag("a".into())],
-        );
-        then_pass(held(m), ok(), vec![Effect::Attach(key())]);
+        then_pass(held(m), reread(same()), vec![]);
     }
     #[test]
     fn run_host_create_and_its_insert() {
@@ -3116,12 +3124,6 @@ mod first_run_correlation {
             prior(&m.on(reread(same()))),
             Some(record(Stage::Requested("d".into()), Format::New))
         );
-        // T16: `admitted` over the `opening` this machine wrote and saw read back.
-        let m = welcome().on(promoted()).machine;
-        assert_eq!(
-            prior(&m.on(reread(same()))),
-            Some(record(Stage::Opening, Format::New))
-        );
         // T22 after an approval on this device: `admitted` over `granted`.
         let mut m = post(51).machine.on(Event::Approve).machine;
         for e in [
@@ -3145,18 +3147,8 @@ mod first_run_correlation {
     fn a_foreign_operation_changes_nothing() {
         // Whatever the result says, under an ID the machine does not wait for it leaves
         // the machine and its effects exactly as they were.
-        let second = FirstRun::new(host())
-            .on(Event::Launch)
-            .machine
-            .on(Event::FactsRead(before_facts(13)))
-            .operation
-            .unwrap();
         for (name, m, ..) in awaiting() {
-            let foreign = if m.operation() == Some(spent()) {
-                second
-            } else {
-                spent()
-            };
+            let foreign = spent();
             let results = events().into_iter().filter(is_result).chain([
                 Event::Abandoned,
                 verified(),
@@ -3202,7 +3194,9 @@ mod first_run_correlation {
             .machine
             .on(reread(same()))
             .machine;
-        let admitting = welcome().on(promoted()).machine.on(reread(same())).machine;
+        let admitting = [confirmed(true), reread(same()), ok()]
+            .into_iter()
+            .fold(post(57).machine, |m, e| m.on(e).machine);
         for m in [
             screen(4).on(Event::ContinueWithDevice).machine,
             post(48).machine,
@@ -3360,5 +3354,41 @@ mod first_run_correlation {
             JoinProblem,
             vec![],
         );
+    }
+    #[test]
+    fn two_machines_never_share_an_operation() {
+        // The host replaces one machine with another. Both have issued one operation,
+        // so their counters are equal; only the instance value tells the IDs apart.
+        let old = FirstRun::new(host(), ANOTHER).on(Event::Launch).machine;
+        let new = FirstRun::new(host(), INSTANCE).on(Event::Launch).machine;
+        let late = old.operation().unwrap();
+        assert_ne!(Some(late), new.operation());
+        for result in [Event::FactsRead(before_facts(13)), Event::Abandoned] {
+            same_machine(new.clone().answer(late, result), &new);
+        }
+        // Each still answers its own.
+        let out = new
+            .clone()
+            .answer(new.operation().unwrap(), Event::Abandoned);
+        exact(out, JoinProblem, vec![]);
+        // Two machines made with the same value are one machine's two copies: the
+        // host draws a new value for each.
+        let copy = FirstRun::new(host(), INSTANCE).on(Event::Launch).machine;
+        assert_eq!(copy.operation(), new.operation());
+    }
+    #[test]
+    fn the_operation_counter_never_wraps() {
+        // With no ID left to issue, nothing is asked for: no effect, and `unknown`.
+        let mut m = FirstRun::new(host(), INSTANCE);
+        m.set_operation_counter_for_tests(u64::MAX - 1);
+        let last = step(m, Event::Launch, Detecting, vec![Effect::ReadFacts]);
+        let out = last.on(Event::FactsRead(before_facts(13)));
+        assert_eq!(out.operation, None);
+        let m = exact(out, Unknown, vec![]);
+        for e in [Event::Launch, Event::CheckAgain] {
+            let out = m.clone().on(e);
+            assert_eq!(out.operation, None);
+            exact(out, Unknown, vec![]);
+        }
     }
 }

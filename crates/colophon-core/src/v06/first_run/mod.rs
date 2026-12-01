@@ -5,6 +5,11 @@
 //! that result to [`FirstRun::answer`] under the step's [`Outcome::operation`]. A result
 //! under any other ID is not used, so a late or repeated answer releases nothing.
 //!
+//! Make each machine with 16 random bytes of its own ([`FirstRun::new`]). They are part
+//! of every operation ID it issues, so the IDs of two machines never meet: when the host
+//! replaces a machine, a result still on its way to the old one is foreign to the new
+//! one. The machine draws nothing itself and stays pure.
+//!
 //! Every effect that signs, publishes, asks a Home or writes a record names the account,
 //! session and request it is for. Carry it out for exactly those.
 //!

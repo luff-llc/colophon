@@ -185,6 +185,7 @@ pub struct FirstRun {
     note: Option<Note>,
     deferred: bool,
     digits: Option<String>,
+    instance: [u8; 16],
     next_operation: u64,
     awaiting: Option<OperationId>,
     attempt: Option<(Confirmed, Vec<u8>)>,
@@ -263,9 +264,15 @@ fn is_result(event: &Event) -> bool {
 
 impl FirstRun {
     /// Initial state before the launch event.
-    pub fn new(host: Host) -> Self {
+    ///
+    /// `instance` is 16 random bytes that the host draws for this machine and uses for
+    /// no other. It makes this machine's operation IDs different from those of every
+    /// other machine, including the one it replaces, so a late result that was meant for
+    /// that one is not accepted here.
+    pub fn new(host: Host, instance: [u8; 16]) -> Self {
         Self {
             host,
+            instance,
             state: State::Detecting,
             facts: None,
             pending: Pending::Idle,
@@ -356,7 +363,18 @@ impl FirstRun {
         self.comparison_available
     }
 
+    /// Test support: start the operation counter at `next`, to reach exhaustion.
+    #[doc(hidden)]
+    pub fn set_operation_counter_for_tests(&mut self, next: u64) {
+        self.next_operation = next;
+    }
+
     fn step(mut self, state: State, pending: Pending, mut effects: Vec<Effect>) -> Outcome {
+        // An ID is never issued twice. If the counter were ever spent, nothing more
+        // could be asked for, and nothing is: no effect, and `unknown`.
+        if pending != Pending::Idle && self.next_operation == u64::MAX {
+            return self.step(State::Unknown, Pending::Idle, vec![]);
+        }
         // T26 keeps the attachment through a reread that may still return C8/C9
         // for the same account. Every other settled route stops the old session.
         let checking_attachment = match pending {
@@ -376,12 +394,16 @@ impl FirstRun {
         }
         self.state = state.clone();
         // Every continuation waits for one result, under an ID of its own. An ID is
-        // never issued twice, so an answer to an earlier operation matches nothing.
+        // never issued twice, here or by another machine, so an answer to an earlier
+        // operation or to another machine's matches nothing.
         self.awaiting = if pending == Pending::Idle {
             None
         } else {
-            self.next_operation = self.next_operation.wrapping_add(1);
-            Some(OperationId(self.next_operation))
+            self.next_operation = self.next_operation.saturating_add(1);
+            Some(OperationId {
+                instance: self.instance,
+                counter: self.next_operation,
+            })
         };
         let operation = self.awaiting;
         self.pending = pending;
@@ -1080,7 +1102,11 @@ impl FirstRun {
                 let state = self.state.clone();
                 self.bound(state, Pending::Adopt, Effect::AdoptLegacy)
             }
-            Guard::Admit | Guard::Promoted => self.admit(),
+            Guard::Admit => self.admit(),
+            // T16: promotion wrote the record at `admitted` with its live generation.
+            // The disk knows more than this machine does, so the facts are read again
+            // and the tables complete the join. Nothing is written from memory here.
+            Guard::Promoted => self.pass(),
         }
     }
 

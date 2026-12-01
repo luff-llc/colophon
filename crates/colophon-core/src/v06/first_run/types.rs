@@ -270,8 +270,15 @@ pub struct SessionKey {
 /// ([`super::Outcome::operation`]) and the adapter hands it back, unchanged, with the
 /// result ([`super::FirstRun::answer`]). It has no other meaning and cannot be made up:
 /// a result under any other ID releases nothing.
+///
+/// An ID is the machine's instance value and a counter within it. No machine issues one
+/// twice, and two machines never issue the same one, so a result meant for a machine the
+/// host has since replaced is foreign to its successor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
-pub struct OperationId(pub(super) u64);
+pub struct OperationId {
+    pub(super) instance: [u8; 16],
+    pub(super) counter: u64,
+}
 
 /// What a signing or confirming effect is for. The adapter carries the effect out for
 /// exactly this account, session and request, never for whatever it has open, and
