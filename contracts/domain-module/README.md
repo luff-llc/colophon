@@ -50,3 +50,9 @@ Implement `AppDomain::validate_command` for constraints beyond the core's
 basic input-shape checks. The module receives authenticated author context
 for both native writes and import children. A missing module or
 unrecognized operation leaves signed history available for syncing and replay.
+
+For a readable namespace, `domain_capability_json` reports `available`,
+`missingModule`, or `partiallyUnderstood`. Partial support includes the
+affected record count, unknown command names (including import children),
+unsupported app command payloads, and unknown plaintext versions. These
+diagnostics describe what this reader understood from the admitted data.
