@@ -1,7 +1,8 @@
 # A `reading-now` cell: the second session workload (design)
 
 **Status:** agreed design for Colophon 0.6; stage 1 (the Rust machine, codec, vectors and tests, §7) is
-implemented, stages 2 and 3 are not. It defines a second cell, `reading.books/reading-now`, on the
+implemented; stage 2 (the bindings, the JavaScript kit and its journeys over a real home, and §S13 of the
+sessions spec) is on the branch that follows it; stage 3 is not. It defines a second cell, `reading.books/reading-now`, on the
 session machinery that `listening.podcasts/now-playing` already uses
 ([sessions §S12](../spec/colophon-0.6-sessions.md#s12-cell-listeningpodcastsnow-playing),
 [now-playing-core.md](now-playing-core.md), [now-playing.md](now-playing.md)). It adds no protocol: no frame
@@ -292,11 +293,16 @@ today: `ColophonListeningKit` is one target holding both the records commands an
 depends on `ColophonSession`, `ColophonHosts` and `ColophonKit`. Reading does not copy that; splitting the
 listening kit the same way is a separate change.
 
-**The Swift kit's contract** adds to [now-playing.md](now-playing.md)'s:
+**The kits' contract** (JavaScript in `js/src/reading/`, Swift to come) adds to [now-playing.md](now-playing.md)'s:
 
 - Carry out `WritePosition` with `ColophonBooksKit`'s `Position` and the fields the core gives.
 - Present a start with `lastKnown` as the last known place.
 - A request is `continue` unless the application passes `here`.
+- A record may be ahead of the cell. A page turned on the former holder after its pass was sent cannot travel
+  with the pass (§5): that device writes it, and the new holder sees it only as a newer `position` record
+  arriving through ordinary sync. An application that meets a record of the cell's book further on than the
+  cell's anchor, written by another device, may offer it ("You were further on the other device") exactly as
+  it offers an `OtherState`; it never applies it silently, and it is not an error.
 - The member key signs this cell's own delegation at three moments: when the cell is opened, when its host is
   rebuilt, and at each renewal (an hour before the delegation ends, 24 hours by default). With a signer that
   asks the person, each is a request for this cell, separate from any other cell's (§8). Open the cell while
