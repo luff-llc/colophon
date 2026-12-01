@@ -220,7 +220,8 @@ struct ColophonKeysTests {
                 #expect(starts == 1)
                 completed = scope
             }
-            #expect(try WebAuthnPresentationContext.current?.capturedWindow() === hostWindow)
+            let current = try WebAuthnPresentationContext.current?.capturedWindow()
+            #expect(current === hostWindow)
         }
         let expired = try #require(completed)
         #expect(throws: CancellationError.self) { try expired.capturedWindow() }

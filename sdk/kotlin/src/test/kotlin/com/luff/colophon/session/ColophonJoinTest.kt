@@ -135,9 +135,9 @@ class ColophonJoinTest {
             refusedByHome("unavailable") { ColophonJoin(joiner.configuration, account, base, seq + 10, head).fetchHistory() }
             // Another account at this home: the home holds no history for it.
             val stranger = Device(homes = listOf(HomeConfiguration("$base/", transport = relay.transport())), createWithoutHome = false).also { devices.add(it) }
-            val other = ColophonJoin(stranger.configuration, "cd".repeat(32), base, seq, head)
-            other.request()
-            refusedByHome("unavailable") { other.fetchHistory() }
+            val strangerJoin = ColophonJoin(stranger.configuration, "cd".repeat(32), base, seq, head)
+            strangerJoin.request()
+            refusedByHome("unavailable") { strangerJoin.fetchHistory() }
 
             // The owner scans the request and approves it; the joiner is then admitted through the home.
             val scanned = owner.session.scanRequest(request)
