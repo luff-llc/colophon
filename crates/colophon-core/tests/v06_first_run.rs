@@ -567,6 +567,20 @@ mod first_run_transitions {
         );
     }
     #[test]
+    fn t11_declined_after_a_second_confirmation() {
+        // T3 during B1 restarts the attempt for the same account. Declining it still
+        // returns to the screen B1 first started from, never to a `welcomeBack` with
+        // no attempt running.
+        let m = step(
+            welcome(),
+            Event::Resolve(Resolution::Confirmed(target("a"))),
+            WelcomeBack,
+            vec![write(Stage::Opening, Format::New)],
+        );
+        let m = step(m, ok(), WelcomeBack, vec![attempt()]);
+        step(m, Event::Attempt(Attempt::NoAnswer), Continue, vec![]);
+    }
+    #[test]
     fn t12_namespaces() {
         step(
             welcome(),

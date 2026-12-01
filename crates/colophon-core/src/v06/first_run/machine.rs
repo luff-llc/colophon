@@ -785,7 +785,11 @@ impl FirstRun {
         {
             return self.screen(State::Unknown);
         }
-        self.origin = Some(self.state.clone());
+        // T11, T14: a declined or unverified attempt returns to the screen B1 started from.
+        // A confirmation made while an attempt is running keeps that first screen.
+        if self.state != State::WelcomeBack {
+            self.origin = Some(self.state.clone());
+        }
         let format = if begin_again {
             Format::New
         } else {
@@ -802,7 +806,7 @@ impl FirstRun {
             digest: None,
             admitted_in_new: false,
             session: None,
-            homes: vec![target.candidate_home.clone()],
+            homes: vec![],
             revocation: Revocation::None,
         });
         let state = if credential.is_some() {
