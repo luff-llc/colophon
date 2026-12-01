@@ -99,10 +99,9 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         try reading { root in
             var result: [MediumEntry] = []
             for name in RecordPaths.authorityRoots {
-                if let child = try childDirectory(root, name, path: name, create: false, allowNonDirectory: true),
-                   child.openPath()?.split(separator: "/").last == Substring(name) {
-                    try list(child, prefix: name + "/", into: &result)
-                }
+                guard let child = try childDirectory(root, name, path: name, create: false, allowNonDirectory: true) else { continue }
+                let storedName = child.openPath()?.split(separator: "/").last.map(String.init) ?? name
+                if storedName == name { try list(child, prefix: name + "/", into: &result) }
             }
             return result.sorted { $0.path < $1.path }
         } ?? []

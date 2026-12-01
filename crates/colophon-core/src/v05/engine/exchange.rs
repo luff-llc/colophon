@@ -724,6 +724,7 @@ impl<S: RecordSource> Engine<S> {
             .first()
             .map(|e| base_of(e))
             .ok_or_else(|| malformed("the home names no endpoint"))?;
+        let authority_only = self.options.reads_authority_only();
         loop {
             let h = self.exchange.homes.entry(home.to_string()).or_default();
             if h.inflight.is_some() {
@@ -813,7 +814,7 @@ impl<S: RecordSource> Engine<S> {
                 Phase::Head => Phase::PullAuthority,
                 Phase::PullAuthority => Phase::PushAuthority,
                 Phase::PushAuthority => Phase::Pending,
-                Phase::Pending if self.options.reads_authority_only() => Phase::PredecessorOnly,
+                Phase::Pending if authority_only => Phase::PredecessorOnly,
                 Phase::PredecessorOnly => Phase::Done,
                 Phase::Pending => Phase::Changes,
                 Phase::Changes => Phase::PushBlobs,

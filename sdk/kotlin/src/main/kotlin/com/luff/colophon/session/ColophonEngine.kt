@@ -22,7 +22,9 @@ sealed interface AccountReadScope {
     object All : AccountReadScope
     object AuthorityOnly : AccountReadScope
     /** Empty reads only authority history. */
-    data class Namespaces(val names: List<String>) : AccountReadScope
+    class Namespaces(names: List<String>) : AccountReadScope {
+        val names: List<String> = java.util.Collections.unmodifiableList(ArrayList(names))
+    }
 
     companion object {
         internal fun legacy(names: List<String>): AccountReadScope =
