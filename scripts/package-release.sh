@@ -2,7 +2,7 @@
 # Packages what an app consumes, from one commit, into dist/release/<version>/ with SHA256SUMS
 # and manifest.json. It builds; it never signs and never publishes. See docs/release-packaging.md.
 #
-#   scripts/package-release.sh [--only apple|android|js|home]... [--verify] [--allow-dirty] [--force]
+#   scripts/package-release.sh [--only apple|android|js|home]... [--profile full|slim] [--verify] [--allow-dirty] [--force]
 #
 #   apple    ColophonFFI-<version>.xcframework.zip   (scripts/build-apple.sh)
 #   android  colophon-android-<version>.aar           (scripts/build-android.sh)
@@ -12,6 +12,8 @@
 #
 #   --only X       build only X (repeatable, or comma-separated). Default: all four. The
 #                  directory then holds only what this run built.
+#   --profile slim  build the domain-free SDKs (Apple Swift package, Android AAR and JS package)
+#                  in a separate <version>-slim directory. Default: full.
 #   --verify       build twice, each pass from its own clean export with its own target, Cargo,
 #                  Gradle and npm directories (the second pass offline for Cargo), and fail with
 #                  a per-file summary when a checksum differs.
@@ -138,9 +140,15 @@ build_apple() {
   check_generated "$gen"
   stage="$TMPDIR/apple-stage"
   rm -rf "$stage"; mkdir -p "$stage"
-  cp -R sdk/apple/ColophonFFI.xcframework "$stage/ColophonFFI.xcframework"
+  cp -R "$apple_package/ColophonFFI.xcframework" "$stage/ColophonFFI.xcframework"
   sort_xcframework_plist "$stage/ColophonFFI.xcframework/Info.plist"
   file="ColophonFFI-$RELEASE_VERSION.xcframework.zip"
+  if [[ "$COLOPHON_SDK_PROFILE" == slim ]]; then
+    # The slim SwiftPM distribution includes the Swift bindings for this exact binary.
+    cp "$apple_package/Package.swift" "$stage/"
+    cp -R "$apple_package/Sources" "$stage/"
+    file="ColophonIdentity-$RELEASE_VERSION.zip"
+  fi
   # SwiftPM binary targets expect the .xcframework directory at the top of the zip.
   zip_tree "$stage" "$out/$file"
   rm -rf "$stage"
@@ -166,8 +174,8 @@ build_android() {
   info="$TMPDIR/android-info"
   BUILD_INFO_FILE="$info" bash scripts/build-android.sh
   check_generated "$gen"
-  file="colophon-android-$RELEASE_VERSION.aar"
-  cp sdk/android/build/outputs/aar/colophon-android-release.aar "$out/$file"
+  file="$android_artifact-$RELEASE_VERSION.aar"
+  cp "$android_build/outputs/aar/colophon-android-release.aar" "$out/$file"
   chmod 0644 "$out/$file"
   ndk="$(grep '^ndk=' "$info" | cut -d= -f2-)"
   java_home="$(grep '^java_home=' "$info" | cut -d= -f2-)"
@@ -185,12 +193,13 @@ $(json_str kotlin): $(json_str "$(sed -n 's/.*kotlin("android") version "\(.*\)"
 }
 
 build_js() {
-  local out="$1" file tc packed
+  local out="$1" file tc packed package_dir=js
   # node_modules always comes from the lock (integrity hashes), never from an earlier install.
   (cd js && npm ci --ignore-scripts --no-audit --no-fund)
   # The browser package uses release-wasm (size); native and home builds use release (speed).
-  bash js/scripts/build.sh
-  packed="$(cd js && npm pack --silent --pack-destination "$out")"
+  bash js/scripts/build.sh "$COLOPHON_SDK_PROFILE"
+  if [[ "$COLOPHON_SDK_PROFILE" == slim ]]; then package_dir=js/slim; fi
+  packed="$(cd "$package_dir" && npm pack --silent --pack-destination "$out")"
   file="$(echo "$packed" | tail -n 1)"
   chmod 0644 "$out/$file"
   tc="$(rust_tools),
@@ -225,6 +234,7 @@ if [[ "${1:-}" == --pass ]]; then
         CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER GRADLE_OPTS JAVA_TOOL_OPTIONS _JAVA_OPTIONS
   pass_arts="$2" pass_dir="$3"
   cd "$pass_dir/src"
+  source scripts/native-profile.sh
   set_rustflags
   # Pass a fetches every crate Cargo.lock names (all targets); pass b is offline on a copy.
   if [[ "$RELEASE_PASS" == a ]]; then cargo fetch --locked; fi
@@ -242,11 +252,15 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 all=(apple android js home)
 only=()
+profile=full
 verify=0
 allow_dirty=0
 force=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --profile) [[ $# -ge 2 ]] || die "--profile needs a value"
+               profile="$2"; shift 2 ;;
+    --profile=*) profile="${1#--profile=}"; shift ;;
     --only) [[ $# -ge 2 ]] || die "--only needs a value"
             IFS=, read -r -a parts <<<"$2"; only+=("${parts[@]}"); shift 2 ;;
     --only=*) IFS=, read -r -a parts <<<"${1#--only=}"; only+=("${parts[@]}"); shift ;;
@@ -257,8 +271,14 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+case "$profile" in
+  full) ;;
+  slim) all=(apple android js) ;;
+  *) die "unknown profile: $profile" ;;
+esac
 [[ ${#only[@]} -gt 0 ]] || only=("${all[@]}")
 for o in "${only[@]}"; do
+  if [[ "$profile" == slim && "$o" == home ]]; then die "the home has no slim SDK profile"; fi
   case "$o" in apple|android|js|home) ;; *) echo "unknown artefact: $o" >&2; exit 2 ;; esac
 done
 selected=()
@@ -363,9 +383,11 @@ say "exporting $commit$( [[ $dirty == true ]] && echo ' with working-tree change
 export_source "$run/a/src"
 inputs_sha="$(input_digest "$run/a/src")"
 if [[ "$dirty" == true ]]; then version="$describe-dirty-${inputs_sha:0:12}"; else version="$describe"; fi
-dest="$root/dist/release/$version"
-if [[ -e "$dest" && "$force" != 1 ]]; then die "dist/release/$version exists; pass --force to replace it"; fi
-marker="$root/dist/release/$version.FAILED"
+directory="$version"
+if [[ "$profile" == slim ]]; then directory="$version-slim"; fi
+dest="$root/dist/release/$directory"
+if [[ -e "$dest" && "$force" != 1 ]]; then die "dist/release/$directory exists; pass --force to replace it"; fi
+marker="$dest.FAILED"
 rm -f "$marker"
 
 # One pass in a sanitized environment with its own HOME, Cargo home, Gradle home, npm cache,
@@ -397,7 +419,7 @@ run_pass() {
     VISIONOS_TOOLCHAIN="$visionos_tc" SKIP_VISIONOS="${SKIP_VISIONOS:-0}" RELEASE_NO_INSTALL=1
     CARGO_TARGET_DIR="$dir/target" GRADLE_USER_HOME="$dir/gradle-home"
     npm_config_cache="$dir/npm-cache" npm_config_userconfig="$dir/npmrc-user" npm_config_globalconfig="$dir/npmrc-global"
-    npm_config_update_notifier=false RELEASE_VERSION="$version" RELEASE_PASS="$p" RELEASE_DIRTY="$dirty"
+    npm_config_update_notifier=false RELEASE_VERSION="$version" COLOPHON_SDK_PROFILE="$profile" RELEASE_PASS="$p" RELEASE_DIRTY="$dirty"
   )
   if [[ "$p" == b ]]; then envs+=(CARGO_NET_OFFLINE=true); fi
   for v in ANDROID_HOME ANDROID_NDK_HOME JAVA_HOME DEVELOPER_DIR CARGO_BUILD_JOBS PRESSROOM_THREADS \
@@ -481,7 +503,7 @@ for art in "${selected[@]}"; do
     fi
   fi
 done
-[[ "$failed" == 0 ]] || die "verify FAILED; nothing was written to dist/release/$version"
+[[ "$failed" == 0 ]] || die "verify FAILED; nothing was written to dist/release/$directory"
 
 # Only now: SHA256SUMS and manifest.json for exactly what this run built, then one move.
 out="$run/a/out"
@@ -510,6 +532,7 @@ done
   echo "{"
   echo "  $(json_str name): $(json_str colophon),"
   echo "  $(json_str version): $(json_str "$version"),"
+  echo "  $(json_str sdk_profile): $(json_str "$profile"),"
   echo "  $(json_str commit): $(json_str "$commit"),"
   echo "  $(json_str dirty): $dirty,"
   echo "  $(json_str inputs_sha256): $(json_str "$inputs_sha"),"
@@ -528,6 +551,6 @@ done
 rm -rf "$out/.parts"
 if [[ -e "$dest" ]]; then mv "$dest" "$run/replaced"; fi
 mv "$out" "$dest"
-say "wrote dist/release/$version"
+say "wrote dist/release/$directory"
 cat "$dest/SHA256SUMS"
 if [[ "$verify" == 1 ]]; then say "verify: every selected artefact reproduced bit for bit"; fi

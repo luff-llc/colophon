@@ -6,6 +6,12 @@ plugins {
 group = "org.luff.colophon"
 version = "0.6.0-dev"
 
+val sdkProfile = providers.gradleProperty("colophon.profile").orElse("full").get()
+require(sdkProfile in setOf("full", "slim")) { "colophon.profile must be full or slim" }
+val slim = sdkProfile == "slim"
+if (slim) layout.buildDirectory.set(layout.projectDirectory.dir("build/slim"))
+val nativeLibraries = if (slim) layout.projectDirectory.dir("native/slim/jni") else layout.projectDirectory.dir("native/jni")
+
 // The ABIs packaged (`-Pcolophon.abis=arm64-v8a` builds only what an arm64 emulator or device needs).
 val abis: List<String> = (findProperty("colophon.abis") as String?)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
     ?: listOf("arm64-v8a", "x86_64")
@@ -34,9 +40,15 @@ android {
     }
     sourceSets {
         getByName("main") {
-            kotlin.srcDir("../kotlin/src/main/kotlin")
+            if (slim) {
+                manifest.srcFile("src/slim/AndroidManifest.xml")
+                kotlin.setSrcDirs(listOf("native/slim/kotlin"))
+                java.setSrcDirs(emptyList<String>())
+            } else {
+                kotlin.srcDir("../kotlin/src/main/kotlin")
+            }
             // Outside layout.buildDirectory so `clean` cannot drop the cargo-ndk libraries.
-            jniLibs.srcDir(layout.projectDirectory.dir("native/jni"))
+            jniLibs.setSrcDirs(listOf(nativeLibraries))
         }
         // The surface rules (shared with the JVM module's ApiSurfaceTest), checked over this library's classes.
         getByName("test") { kotlin.srcDir("../kotlin/src/surface/kotlin") }
@@ -73,11 +85,13 @@ android {
 kotlin { jvmToolchain(17) }
 
 dependencies {
-    implementation("androidx.credentials:credentials:1.5.0")
-    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+    if (!slim) {
+        implementation("androidx.credentials:credentials:1.5.0")
+        implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+        implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
+        implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    }
     implementation("net.java.dev.jna:jna:5.18.1@aar")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     testImplementation("net.java.dev.jna:jna:5.18.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
@@ -89,7 +103,7 @@ dependencies {
 }
 
 val checkNativeLibs = tasks.register("checkNativeLibs") {
-    val nativeDir = layout.projectDirectory.dir("native/jni").asFile
+    val nativeDir = nativeLibraries.asFile
     doLast {
         for (abi in abis) {
             val so = nativeDir.resolve("$abi/libcolophon_ffi.so")

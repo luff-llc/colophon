@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
+source scripts/native-profile.sh
 # Prerequisites: JDK 17, Android command-line SDK + NDK, cargo-ndk, and these Rust targets.
 # ANDROID_HOME / ANDROID_NDK_HOME default to the machine's installed SDK when present.
 if [[ -z "${ANDROID_HOME:-}" && -n "${ANDROID_SDK_ROOT:-}" ]]; then
@@ -50,25 +51,26 @@ else
   rustup target add aarch64-linux-android x86_64-linux-android
 fi
 # The host generator and generated sources must match the native library exactly.
-bash scripts/generate-bindings.sh
+LANGUAGES=kotlin bash scripts/generate-bindings.sh
+# Full libraries go in sdk/android/native/jni, slim libraries in their own directory.
 # Staged outside Gradle build/ so clean cannot package an AAR with no JNI libraries.
-jni="$PWD/sdk/android/native/jni"
+jni="$PWD/$android_jni"
 mkdir -p "$jni"
-cargo ndk -t arm64-v8a -t x86_64 --platform 33 -o "$jni" build --locked -p colophon-ffi --release
-sdk/android/gradlew -p sdk/android --no-daemon assembleRelease
-aar_src="sdk/android/build/outputs/aar/colophon-android-release.aar"
+cargo ndk -t arm64-v8a -t x86_64 --platform 33 -o "$jni" build --locked -p colophon-ffi "${native_features[@]}" --lib --release
+sdk/android/gradlew -p sdk/android --no-daemon "-Pcolophon.profile=${COLOPHON_SDK_PROFILE:-full}" assembleRelease
+aar_src="$android_build/outputs/aar/colophon-android-release.aar"
 if [[ ! -f "$aar_src" ]]; then
   echo 'Gradle did not produce the release AAR' >&2
   exit 1
 fi
-mkdir -p sdk/android/build
+mkdir -p "$android_build"
 # The Android project declares its own package version (it does not read Cargo.toml).
 version=$(sed -nE 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"([^"[:space:]]+)"[[:space:]]*$/\1/p' sdk/android/build.gradle.kts)
 [[ -n "$version" && "$version" != *$'\n'* && "$version" != *'/'* ]] || { echo 'Cannot read Android package version' >&2; exit 1; }
-aar="sdk/android/build/colophon-android-$version.aar"
+aar="$android_build/$android_artifact-$version.aar"
 cp "$aar_src" "$aar"
 # Keep the compatibility alias used by earlier packaging docs.
-cp "$aar" "sdk/android/build/colophon-$version.aar"
+if [[ "${COLOPHON_SDK_PROFILE:-full}" == full ]]; then cp "$aar" "sdk/android/build/colophon-$version.aar"; fi
 echo "Built $aar"
 unzip -l "$aar" | sed -n '1,80p'
 echo 'App dependencies: org.jetbrains.kotlin:kotlin-stdlib:2.2.21, net.java.dev.jna:jna:5.18.1@aar, org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'

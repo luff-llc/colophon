@@ -139,3 +139,23 @@ owner's decision. If it is added, it goes after `--verify`, as a separate step o
 and any platform signature the owner wants. A detached signature (an `.asc` for Maven Central)
 leaves the artefact as it is. `codesign` on the XCFramework changes the file, so the signed copy
 gets its own checksum, and the unsigned checksums stay the ones anyone can reproduce.
+
+## Slim SDKs
+
+`scripts/package-release.sh --profile slim` builds the Apple, Android and JavaScript SDKs into
+`dist/release/<version>-slim/`. The manifest records the selected profile. `--only` and
+`--verify` work for each of these SDKs. The default release command continues to build the
+full products and the home.
+
+| Platform | Build or dependency | Use in an app |
+| --- | --- | --- |
+| Rust | `colophon-core` with `default-features = false` (add `parallel` for parallel verification) | Use the account and engine APIs. The default registry in this build has no built-in domains. |
+| Apple | `COLOPHON_SDK_PROFILE=slim bash scripts/build-apple.sh` | Add the local Swift package at `sdk/apple/slim`, or unzip `ColophonIdentity-<version>.zip` and add that package. Import `ColophonIdentity`. It includes the generated Swift API and matching XCFramework. |
+| Android | `COLOPHON_SDK_PROFILE=slim bash scripts/build-android.sh` | Add `colophon-android-slim-<version>.aar` and `net.java.dev.jna:jna:5.18.1@aar` to the app. The AAR contains the Kotlin bindings in `com.luff.colophon` and the native libraries for arm64-v8a and x86_64. |
+| JavaScript | From `js`, run `npm ci`, `npm run build:slim` and `npm pack ./slim`. | Install the resulting `@colophon/core-slim` tarball and import its session API from the package root. |
+
+Choose one SDK profile per app. The native slim packages expose the generated `AccountEngine`
+API, including scoped opening and switching. They exclude the legacy native API, the bundled
+domain reducers and the now-playing cell. Existing account histories keep their layout-specific
+protocol rules. The read scope is a separate, device-local choice a caller can make with either
+profile.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds sdk/apple/ColophonFFI.xcframework (macOS, iOS device and simulator, visionOS device and
 # simulator) from the 0.5 exports in crates/colophon-ffi, with the zero-on-free allocator on (the
-# crate's default features: native05 + zero-on-free; never pass --no-default-features here).
+# full profile also includes the legacy surface and bundled domains).
 # The framework is a local build product (it is git-ignored); the generated Swift is committed.
 #
 #   APPLE_TARGET_ROOT  where the per-slice target directories go (default: $CARGO_TARGET_DIR/apple,
@@ -15,6 +15,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
+source scripts/native-profile.sh
 source_hash="$(bash scripts/apple-provenance.sh "$PWD" hash)"
 root="${APPLE_TARGET_ROOT:-${CARGO_TARGET_DIR:-$PWD/target}/apple}"
 tc=()
@@ -27,11 +28,11 @@ fi
 if [[ -n "${APPLE_TOOLCHAIN:-}" ]]; then export RUSTUP_TOOLCHAIN="$APPLE_TOOLCHAIN"; fi
 LANGUAGES=swift bash scripts/generate-bindings.sh
 unset RUSTUP_TOOLCHAIN
-out="$PWD/sdk/apple"
+out="$PWD/$apple_package"
 staging="$root/headers"
 mkdir -p "$out" "$staging"
-cp swift/Sources/ColophonKit/Generated/ColophonFFI.h "$staging/"
-cp swift/Sources/ColophonKit/Generated/ColophonFFI.modulemap "$staging/module.modulemap"
+cp "$swift_generated/ColophonFFI.h" "$staging/"
+cp "$swift_generated/ColophonFFI.modulemap" "$staging/module.modulemap"
 args=()
 for target in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim; do
   if ! rustup target list --installed ${tc[@]+"${tc[@]}"} | grep -qx "$target"; then
@@ -43,7 +44,7 @@ for target in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim; do
   # load ("mis-aligned LINKEDIT string pool"). The toolchain's default minimums (macOS 11,
   # iOS 14 or lower) are below the SDK's floors, so the static slices link cleanly into apps.
   CARGO_TARGET_DIR="$root/$target" \
-    "${cargo_cmd[@]}" build --locked -p colophon-ffi --release --target "$target"
+    "${cargo_cmd[@]}" build --locked -p colophon-ffi "${native_features[@]}" --lib --release --target "$target"
   args+=(-library "$root/$target/$target/release/libcolophon_ffi.a" -headers "$staging")
 done
 if [[ "${SKIP_VISIONOS:-0}" != 1 ]]; then
@@ -57,7 +58,7 @@ if [[ "${SKIP_VISIONOS:-0}" != 1 ]]; then
     if [[ "$target" == *-sim ]]; then sdk=xrsimulator; else sdk=xros; fi
     SDKROOT="$(xcrun --sdk "$sdk" --show-sdk-path)" XROS_DEPLOYMENT_TARGET=26.0 \
       CARGO_TARGET_DIR="$root/$target" rustup run "$nightly" cargo build --locked -Zbuild-std=std,panic_abort \
-        -p colophon-ffi --release --target "$target"
+        -p colophon-ffi "${native_features[@]}" --lib --release --target "$target"
     args+=(-library "$root/$target/$target/release/libcolophon_ffi.a" -headers "$staging")
   done
 fi

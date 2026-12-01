@@ -23,3 +23,6 @@ dist/
 /sdk/kotlin/.kotlin/
 
 /sdk/apple/ColophonFFI.source-hash
+/sdk/apple/slim/*.xcframework/
+/sdk/apple/slim/ColophonFFI.source-hash
+/sdk/apple/slim/Sources/
