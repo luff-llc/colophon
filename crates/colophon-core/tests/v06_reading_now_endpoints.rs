@@ -1,0 +1,647 @@
+//! The reading-now machine driven against real session endpoints, in process, over a home
+//! carrier that delivers every frame after 20 ms: the adapter loop written as a test, on the cell
+//! `reading.books/reading-now`. This is stage 1 of the gate of `docs/reading-now-cell.md` §7: the
+//! role passes mid-reading and back with no lost place, a holder that vanishes is taken over, two
+//! devices read offline and reconnect, a follower without write access never asks, and a property
+//! test over random reading, requests and cut links.
+//!
+//! "No lost place" is checked wherever a pass happens, by the harness itself: the bytes of the
+//! passer's final ordered message, the `pass` snapshot, the state the new holder starts with and
+//! the start its application is given are equal; and a device that steps back has written the
+//! last place it reached while it held the role.
+#![allow(clippy::unwrap_used)]
+mod v06_codec_support;
+
+use colophon_core::v05::terms::Access;
+use colophon_core::v06::now_playing::PauseReason;
+use colophon_core::v06::reading_now::*;
+use colophon_core::v06::session::codec::{CellId, EpochTable};
+use colophon_core::v06::session::endpoint::{Effect as EpEffect, Endpoint, Step};
+use colophon_core::v06::session::keys::SessionAccount;
+use colophon_core::v06::session::{Bytes, Command, Event, Policy, Via};
+use std::collections::VecDeque;
+use v06_codec_support::{clock, host_sign, member, t0, Rng, ACCOUNT, EPOCH_KEY};
+
+fn cell() -> CellId {
+    CellId::new(ACCOUNT, NAMESPACE, CELL)
+}
+fn epochs() -> EpochTable {
+    EpochTable::new().with(NAMESPACE, 1, EPOCH_KEY)
+}
+/// Members 1 to 3 write `reading.books`; member 4 only reads it.
+fn account() -> SessionAccount {
+    let mut view = SessionAccount::new(ACCOUNT);
+    for seed in 1..=3 {
+        view = view.with_member(&member(seed).point, 0, None, &[(NAMESPACE, Access::Write)]);
+    }
+    view.with_member(&member(4).point, 0, None, &[(NAMESPACE, Access::Read)])
+}
+
+fn anchor(page: u64, reading: bool) -> Anchor {
+    Anchor::new("book-1", page * 1_000, Some(page), Some(&format!("loc-{page}")), reading).unwrap()
+}
+fn place(page: u64) -> Place {
+    Place {
+        book: "book-1".into(),
+        progress: page * 1_000,
+        page: Some(page),
+        locator: Some(format!("loc-{page}")),
+        reading: true,
+    }
+}
+
+/// A device: its endpoint, its machine, and what its application was told.
+struct Device {
+    id: String,
+    ep: Endpoint,
+    rn: ReadingNow,
+    stops: Vec<StepBackReason>,
+    /// The places the application was asked to write durably.
+    writes: Vec<Anchor>,
+    outcomes: Vec<(u64, Outcome)>,
+    others: Vec<(Option<Anchor>, String)>,
+    /// The names of the commands the machine issued.
+    commands: Vec<&'static str>,
+    /// The payloads of this device's publishes, and of its passes.
+    published: Vec<Vec<u8>>,
+    passes: Vec<Vec<u8>>,
+    /// The state this device started with each time it became holder by a pass, and who passed.
+    passed_in: Vec<(Vec<u8>, String)>,
+    /// The last place this device reported while it held the role, not yet seen written.
+    reached: Option<Anchor>,
+    closed: bool,
+}
+
+struct Flight {
+    at: u64,
+    to: usize,
+    bytes: Vec<u8>,
+}
+
+struct World {
+    d: Vec<Device>,
+    flights: Vec<Flight>,
+    now: u64,
+    /// A device whose link is cut sends and receives nothing.
+    cut: Vec<bool>,
+}
+
+fn view_of(ep: &Endpoint) -> CellView {
+    let m = ep.machine();
+    CellView {
+        holder: m.holder().map(str::to_owned),
+        is_holder: m.is_holder(),
+        gated: m.view().gated,
+        entitled: ep.entitled(),
+        can_write: m.can_write(),
+    }
+}
+
+fn make(seed: u8, random: u8, options: impl FnOnce(&mut Options)) -> Device {
+    let m = member(seed);
+    let mut ep = Endpoint::new(
+        cell(),
+        &m.id,
+        Policy::default(),
+        None,
+        account(),
+        &mut [random; 32],
+        [random ^ 0x5a; 16],
+        clock(0),
+    )
+    .unwrap();
+    let body = ep.begin_delegation(t0(), t0() + 86_400_000).unwrap();
+    ep.finish_delegation(&body, &host_sign(&m, &body), clock(0)).unwrap();
+    let mut o = Options::new(&format!("device {seed}"));
+    options(&mut o);
+    let rn = ReadingNow::new(&m.id, &Policy::default(), o, [random; 16]).unwrap();
+    Device {
+        id: m.id,
+        ep,
+        rn,
+        stops: Vec::new(),
+        writes: Vec::new(),
+        outcomes: Vec::new(),
+        others: Vec::new(),
+        commands: Vec::new(),
+        published: Vec::new(),
+        passes: Vec::new(),
+        passed_in: Vec::new(),
+        reached: None,
+        closed: false,
+    }
+}
+
+impl World {
+    fn new(d: Vec<Device>) -> Self {
+        let n = d.len();
+        let mut w = Self { d, flights: Vec::new(), now: 1_000, cut: vec![false; n] };
+        for i in 0..n {
+            w.join(i);
+        }
+        w.run_until(2_000);
+        w
+    }
+    fn index(&self, id: &str) -> usize {
+        self.d.iter().position(|d| d.id == id).unwrap()
+    }
+    fn post(&mut self, from: usize, step: Step) -> Vec<Event> {
+        let mut events = Vec::new();
+        for e in step.effects {
+            match e {
+                EpEffect::Send { bytes, .. } => {
+                    if self.cut[from] {
+                        continue;
+                    }
+                    for to in 0..self.d.len() {
+                        if to != from {
+                            self.flights.push(Flight { at: self.now + 20, to, bytes: bytes.clone() });
+                        }
+                    }
+                }
+                EpEffect::Event(ev) => events.push(ev),
+                EpEffect::Persist { .. } => {}
+                EpEffect::Unsent { kind, error } => panic!("unsent {kind}: {error}"),
+            }
+        }
+        events
+    }
+    /// The machine gets the view, then each event of the step; the harness checks every start
+    /// by a pass against what the passer published and passed.
+    fn deliver(&mut self, i: usize, events: Vec<Event>) -> VecDeque<Effect> {
+        let now = self.now;
+        let view = view_of(&self.d[i].ep);
+        let mut fx: VecDeque<Effect> = self.d[i].rn.cell_view(view, now).into();
+        for ev in events {
+            if let Event::BecameHolder { claim, snapshot, via: Via::Pass } = &ev {
+                let from = claim.via.clone().unwrap();
+                let passer = &self.d[self.index(&from)];
+                assert!(
+                    passer.passes.contains(&snapshot.0),
+                    "a holder starts with bytes its passer never passed"
+                );
+                self.d[i].passed_in.push((snapshot.0.clone(), from));
+            }
+            fx.extend(self.d[i].rn.cell_event(ev, now));
+        }
+        fx
+    }
+    /// An endpoint step: its frames go out, then the machine gets the view and each event.
+    fn after_step(&mut self, i: usize, step: Step) {
+        let events = self.post(i, step);
+        let fx = self.deliver(i, events);
+        self.carry(i, fx);
+    }
+    /// The adapter: carry out the machine's effects in order.
+    fn carry(&mut self, i: usize, mut fx: VecDeque<Effect>) {
+        let now = self.now;
+        while let Some(e) = fx.pop_front() {
+            match e {
+                Effect::Cell { id, command } => {
+                    self.d[i].commands.push(command.name());
+                    match &command {
+                        CellCommand::Publish { payload, .. } => self.d[i].published.push(payload.0.clone()),
+                        CellCommand::Pass { snapshot, .. } => {
+                            // The pass carries the bytes of this device's final ordered message,
+                            // and they are a stopped place.
+                            assert_eq!(self.d[i].published.last(), Some(&snapshot.0));
+                            assert_eq!(self.d[i].ep.machine().state().0, snapshot.0, "the final message was ordered");
+                            assert!(!Anchor::decode(&snapshot.0).unwrap().reading());
+                            self.d[i].passes.push(snapshot.0.clone());
+                        }
+                        _ => {}
+                    }
+                    let step = self.d[i].ep.command(command.to_core(), clock(now), &epochs());
+                    let events = self.post(i, step);
+                    fx.extend(self.deliver(i, events));
+                    fx.extend(self.d[i].rn.command_result(id, None, now));
+                }
+                Effect::StepBack { reason } => {
+                    let d = &mut self.d[i];
+                    d.stops.push(reason);
+                    // Stepping back writes the place this device reached while it held the role,
+                    // unless it is written already: the write is the next effect.
+                    if let Some(reached) = d.reached.take() {
+                        let next = match fx.front() {
+                            Some(Effect::WritePosition { anchor }) => Some(anchor.clone()),
+                            _ => None,
+                        };
+                        let written = next.as_ref().or(d.writes.last());
+                        assert!(
+                            written.is_some_and(|w| w.same_place(&reached)),
+                            "a place reached while holding was not written at the step back: {reached:?}"
+                        );
+                    }
+                }
+                Effect::WritePosition { anchor } => self.d[i].writes.push(anchor),
+                Effect::Resolved { request, outcome } => {
+                    if let Outcome::Read { start: Some(s) } = &outcome {
+                        if let StartSource::Passed { from } = &s.source {
+                            // The application opens at exactly the state the role came with.
+                            let (bytes, passer) = self.d[i].passed_in.last().unwrap();
+                            assert_eq!((&s.anchor.encode(), from), (bytes, passer));
+                            assert!(!s.last_known);
+                        }
+                    }
+                    self.d[i].outcomes.push((request, outcome));
+                }
+                Effect::OtherState { anchor, from } => self.d[i].others.push((anchor, from.id)),
+                Effect::CloseCell => self.d[i].closed = true,
+                Effect::RequestRefused { .. }
+                | Effect::PassFailed { .. }
+                | Effect::AvailabilityChanged { .. }
+                | Effect::StateChanged => {}
+            }
+        }
+    }
+    fn join(&mut self, i: usize) {
+        let state = self.d[i].rn.join_state().map(Bytes);
+        let step = self.d[i].ep.command(Command::Join { state }, clock(self.now), &epochs());
+        self.post(i, step);
+        let ep = &self.d[i].ep;
+        let st = ep.machine().state().0.clone();
+        let opened = CellOpened { view: view_of(ep), persisted: None, state: (!st.is_empty()).then_some(st) };
+        let fx = self.d[i].rn.opened(opened, self.now);
+        self.carry(i, fx.into());
+    }
+    fn request(&mut self, i: usize, intent: Intent) -> u64 {
+        let (id, fx) = self.d[i].rn.request_reading(intent, self.now);
+        self.carry(i, fx.into());
+        id.unwrap()
+    }
+    /// The person turns to `page` on device `i`.
+    fn turn(&mut self, i: usize, page: u64) {
+        self.report(i, place(page));
+    }
+    fn report(&mut self, i: usize, p: Place) {
+        let fx = self.d[i].rn.update(&p, self.now).unwrap();
+        if self.d[i].rn.state().is_holder {
+            self.d[i].reached = self.d[i].rn.state().local_anchor;
+        }
+        self.carry(i, fx.into());
+    }
+    /// Device `i` loses its network: frames stop both ways, and its hosts say so.
+    fn cut(&mut self, i: usize) {
+        self.cut[i] = true;
+        let step = self.d[i].ep.link_down(clock(self.now), &epochs());
+        self.after_step(i, step);
+        let fx = self.d[i].rn.stream(false, self.now);
+        self.carry(i, fx.into());
+    }
+    fn restore(&mut self, i: usize) {
+        self.cut[i] = false;
+        let step = self.d[i].ep.link_up(clock(self.now), &epochs());
+        self.after_step(i, step);
+        let fx = self.d[i].rn.stream(true, self.now);
+        self.carry(i, fx.into());
+    }
+    fn outcome(&self, i: usize, id: u64) -> Option<&Outcome> {
+        self.d[i].outcomes.iter().find(|(r, _)| *r == id).map(|(_, o)| o)
+    }
+    fn run_until(&mut self, until: u64) {
+        while self.now < until {
+            self.now += 10;
+            let now = self.now;
+            let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.flights).into_iter().partition(|f| f.at <= now);
+            self.flights = rest;
+            for f in due {
+                if self.cut[f.to] || self.d[f.to].closed {
+                    continue;
+                }
+                let step = self.d[f.to].ep.receive(&f.bytes, clock(now), &epochs());
+                self.after_step(f.to, step);
+            }
+            for i in 0..self.d.len() {
+                if self.d[i].closed {
+                    continue;
+                }
+                if self.d[i].ep.next_deadline().is_some_and(|d| d <= now) {
+                    let step = self.d[i].ep.tick(clock(now), &epochs());
+                    self.after_step(i, step);
+                }
+                if self.d[i].rn.next_deadline().is_some_and(|d| d <= now) {
+                    let fx = self.d[i].rn.tick(now);
+                    self.carry(i, fx.into());
+                }
+            }
+        }
+    }
+    fn run(&mut self, ms: u64) {
+        self.run_until(self.now + ms);
+    }
+    fn holder(&self, i: usize) -> Option<String> {
+        self.d[i].ep.machine().holder().map(str::to_owned)
+    }
+    fn last_anchor(&self, i: usize) -> Option<Anchor> {
+        self.d[i].rn.state().last_anchor
+    }
+}
+
+fn start_of(o: Option<&Outcome>) -> Start {
+    match o {
+        Some(Outcome::Read { start: Some(s) }) | Some(Outcome::ReadLocally { start: Some(s), .. }) => s.clone(),
+        o => panic!("no start: {o:?}"),
+    }
+}
+
+/// Device 0 holds the cell and has read to page 5; device 1 follows.
+fn a_reads() -> World {
+    let mut w = World::new(vec![make(1, 31, |_| {}), make(2, 32, |_| {})]);
+    let id = w.request(0, Intent::Continue);
+    w.run(500);
+    assert!(matches!(w.outcome(0, id), Some(Outcome::Read { start: None })), "{:?}", w.d[0].outcomes);
+    for page in 1..=5 {
+        w.turn(0, page);
+        w.run(700);
+    }
+    assert_eq!(w.holder(1), Some(w.d[0].id.clone()));
+    assert_eq!(w.last_anchor(1), Some(anchor(5, true)), "the follower mirrors the holder's page");
+    w
+}
+
+#[test]
+fn the_role_passes_mid_reading_and_back_with_no_lost_place() {
+    let mut w = a_reads();
+    let (a, b) = (w.d[0].id.clone(), w.d[1].id.clone());
+    // The person opens the book on b.
+    let id = w.request(1, Intent::Continue);
+    w.run(3_000);
+    let start = start_of(w.outcome(1, id));
+    assert!(matches!(w.outcome(1, id), Some(Outcome::Read { .. })));
+    assert_eq!(start.source, StartSource::Passed { from: a.clone() });
+    assert_eq!(start.anchor, anchor(5, false), "b opens at a's exact stopped place");
+    // Final message bytes = pass snapshot = b's starting state = b's start.
+    let stopped = anchor(5, false).encode();
+    assert_eq!(w.d[0].published.last(), Some(&stopped));
+    assert_eq!(w.d[0].passes, std::slice::from_ref(&stopped));
+    assert_eq!(w.d[1].passed_in, [(stopped, a.clone())]);
+    // a stepped back once and wrote that place once; b wrote nothing on receiving the role.
+    assert!(matches!(&w.d[0].stops[..], [PauseReason::Passed { to }] if to.id == b));
+    assert_eq!(w.d[0].writes, [anchor(5, false)]);
+    assert!(w.d[1].writes.is_empty());
+    assert_eq!((w.holder(0), w.holder(1)), (Some(b.clone()), Some(b.clone())));
+    assert!(w.d[1].rn.state().is_holder && !w.d[0].rn.state().is_holder);
+    assert!(!w.d[0].rn.state().writes_passive_position && w.d[1].rn.state().writes_passive_position);
+
+    // b reads on; a, the former holder, publishes nothing and mirrors each page.
+    let a_published = w.d[0].published.len();
+    for page in 6..=9 {
+        w.turn(1, page);
+        w.run(700);
+        assert_eq!(w.last_anchor(0), Some(anchor(page, true)));
+    }
+    assert_eq!(w.d[0].published.len(), a_published, "a former holder publishes nothing");
+
+    // The person goes back to a: the role returns with b's place.
+    let id = w.request(0, Intent::Continue);
+    w.run(3_000);
+    let start = start_of(w.outcome(0, id));
+    assert_eq!(start.source, StartSource::Passed { from: b.clone() });
+    assert_eq!(start.anchor, anchor(9, false), "a resumes at b's exact stopped place");
+    let stopped = anchor(9, false).encode();
+    assert_eq!(w.d[1].published.last(), Some(&stopped));
+    assert_eq!(w.d[1].passes, std::slice::from_ref(&stopped));
+    assert_eq!(w.d[0].passed_in, [(stopped, b.clone())]);
+    assert!(matches!(&w.d[1].stops[..], [PauseReason::Passed { to }] if to.id == a));
+    assert_eq!(w.d[1].writes, [anchor(9, false)]);
+    // Exactly one step back per loss on each side, and the cell shows a reading at page 9.
+    assert_eq!((w.d[0].stops.len(), w.d[1].stops.len()), (1, 1));
+    assert_eq!(w.d[0].writes, [anchor(5, false)]);
+    w.run(2_000);
+    assert_eq!((w.holder(0), w.holder(1)), (Some(a.clone()), Some(a)));
+    assert_eq!(w.last_anchor(1), Some(anchor(9, true)));
+    assert!(w.d[0].others.is_empty() && w.d[1].others.is_empty());
+}
+
+#[test]
+fn a_holder_that_vanishes_is_taken_over_and_its_place_is_offered_when_it_returns() {
+    let mut w = a_reads();
+    let (a, b) = (w.d[0].id.clone(), w.d[1].id.clone());
+    // a loses its network and reads on to page 7. Nothing prevents it.
+    w.cut(0);
+    w.turn(0, 6);
+    w.run(1_000);
+    w.turn(0, 7);
+    assert!(w.d[0].rn.state().is_holder && w.d[0].stops.is_empty());
+    // The person opens the book on b: the holder answers nothing, so b takes from the last
+    // anchor it applied, page 5.
+    let id = w.request(1, Intent::Continue);
+    w.run(5_000);
+    let start = start_of(w.outcome(1, id));
+    assert!(matches!(w.outcome(1, id), Some(Outcome::Read { .. })), "{:?}", w.d[1].outcomes);
+    assert_eq!(start.source, StartSource::Taken { from: Some(a.clone()) });
+    assert_eq!(start.anchor, anchor(5, true));
+    assert!(!start.last_known, "received from the cell in this session");
+    assert!(w.d[1].rn.state().is_holder);
+    w.turn(1, 20);
+    w.run(20_000);
+    // a comes back: it yields, steps back once and writes the place it reached; b's application
+    // is offered it.
+    w.restore(0);
+    w.run(20_000);
+    assert_eq!((w.holder(0), w.holder(1)), (Some(b.clone()), Some(b)));
+    assert!(matches!(&w.d[0].stops[..], [PauseReason::Displaced { .. }]), "{:?}", w.d[0].stops);
+    assert_eq!(w.d[0].writes.last(), Some(&anchor(7, false)));
+    assert!(!w.d[0].rn.state().is_holder);
+    assert!(
+        w.d[1].others.iter().any(|(p, from)| *from == a && p.as_ref().is_some_and(|p| p.page() == Some(7))),
+        "{:?}",
+        w.d[1].others
+    );
+    // The cell keeps b's place: nothing was applied silently.
+    assert_eq!(w.last_anchor(0), Some(anchor(20, true)));
+    assert!(w.d[1].stops.is_empty());
+}
+
+#[test]
+fn a_device_with_only_a_record_starts_from_it_as_the_last_known_place() {
+    // Nobody is in the session: the place comes from the record this device seeded its anchor
+    // from, which may be a write interval old.
+    let seeded = Anchor::from_record("book-1", 0.2, Some(200), None, false).unwrap();
+    let kept = seeded.clone();
+    let mut w = World::new(vec![make(1, 71, |o| o.restored_anchor = Some(kept)), make(2, 72, |_| {})]);
+    let id = w.request(0, Intent::Continue);
+    w.run(1_000);
+    let start = start_of(w.outcome(0, id));
+    assert!(matches!(start.source, StartSource::Taken { .. }));
+    assert_eq!(start.anchor, seeded);
+    assert!(start.last_known);
+    assert_eq!(w.last_anchor(1), Some(seeded.with_reading(true)));
+}
+
+#[test]
+fn two_devices_read_offline_and_neither_place_is_lost_on_reconnecting() {
+    let fast_writes = |o: &mut Options| o.write_interval_ms = Some(5_000);
+    let mut w = World::new(vec![make(1, 41, fast_writes), make(2, 42, fast_writes)]);
+    let (a, b) = (w.d[0].id.clone(), w.d[1].id.clone());
+    let id = w.request(0, Intent::Continue);
+    w.run(500);
+    assert!(matches!(w.outcome(0, id), Some(Outcome::Read { .. })));
+    w.turn(0, 5);
+    w.run(2_000);
+    // Both lose the network. a, the holder, reads to page 10.
+    w.cut(0);
+    w.cut(1);
+    for page in 6..=10 {
+        w.turn(0, page);
+        w.run(2_000);
+    }
+    // The person opens the book on b: handoff is unavailable, so b reads locally from the last
+    // place it knew, and reads on to page 30.
+    let id = w.request(1, Intent::Continue);
+    assert!(matches!(w.outcome(1, id), Some(Outcome::ReadLocally { reason: Unavailable::StreamDown, .. })));
+    assert_eq!(start_of(w.outcome(1, id)).anchor, anchor(5, true));
+    for page in [28, 29, 30] {
+        w.turn(1, page);
+        w.run(6_000);
+    }
+    // Each wrote its own place while cut off; nobody stepped back.
+    assert!(w.d[0].writes.iter().any(|p| p.page() == Some(10)), "{:?}", w.d[0].writes);
+    assert!(w.d[1].writes.iter().any(|p| p.page() == Some(30)), "{:?}", w.d[1].writes);
+    assert!(w.d[0].stops.is_empty() && w.d[1].stops.is_empty());
+    assert!(w.d[0].rn.state().writes_passive_position && w.d[1].rn.state().writes_passive_position);
+
+    // Both reconnect. The cell settles on one holder; b, where nobody asked, stops writing.
+    w.restore(0);
+    w.restore(1);
+    w.run(10_000);
+    assert_eq!((w.holder(0), w.holder(1)), (Some(a.clone()), Some(a.clone())));
+    assert!(!w.d[1].rn.state().writes_passive_position);
+    // The person turns a page on b: b asks for the role for the place it is at.
+    w.turn(1, 31);
+    let id = w.request(1, Intent::Here);
+    w.run(5_000);
+    let start = start_of(w.outcome(1, id));
+    assert!(matches!(w.outcome(1, id), Some(Outcome::Read { .. })), "{:?}", w.d[1].outcomes);
+    assert_eq!(start.source, StartSource::Here);
+    assert_eq!(start.anchor, anchor(31, true), "b keeps its own place");
+    // Exactly one holder, publishing b's place; a's place was written by a and is offered at b.
+    assert_eq!((w.holder(0), w.holder(1)), (Some(b.clone()), Some(b)));
+    assert!(w.d[1].rn.state().is_holder && !w.d[0].rn.state().is_holder);
+    assert_eq!(w.last_anchor(0), Some(anchor(31, true)));
+    assert!(matches!(&w.d[0].stops[..], [PauseReason::Passed { .. }]), "{:?}", w.d[0].stops);
+    // (a wrote page 10 while it was cut off, so stepping back had nothing new to write.)
+    assert!(w.d[0].writes.last().is_some_and(|p| p.same_place(&anchor(10, false))), "{:?}", w.d[0].writes);
+    assert_eq!(w.d[1].others, [(Some(anchor(10, false)), a)]);
+    assert!(w.d[1].stops.is_empty());
+}
+
+#[test]
+fn a_follower_without_write_access_never_asks_and_the_holder_is_undisturbed() {
+    let mut w = World::new(vec![make(1, 51, |_| {}), make(4, 54, |_| {})]);
+    let a = w.d[0].id.clone();
+    let id = w.request(0, Intent::Continue);
+    w.run(500);
+    assert!(matches!(w.outcome(0, id), Some(Outcome::Read { .. })));
+    w.turn(0, 5);
+    w.run(2_000);
+    // The reader follows and mirrors.
+    assert_eq!(w.holder(1), Some(a.clone()));
+    assert_eq!(w.last_anchor(1), Some(anchor(5, true)));
+    assert_eq!(w.d[1].rn.state().availability, Availability::Unavailable { reason: Unavailable::ReadOnly });
+    // Its navigation, of either kind, is answered at once and puts nothing on the wire.
+    w.turn(1, 6);
+    for intent in [Intent::Continue, Intent::Here] {
+        let id = w.request(1, intent);
+        assert!(
+            matches!(w.outcome(1, id), Some(Outcome::ReadLocally { reason: Unavailable::ReadOnly, .. })),
+            "{:?}",
+            w.d[1].outcomes
+        );
+    }
+    w.report(1, Place { reading: false, ..place(6) });
+    w.run(20_000);
+    assert!(w.d[1].commands.iter().all(|c| *c == "presence"), "{:?}", w.d[1].commands);
+    assert!(w.d[1].writes.is_empty(), "a member that cannot write records writes none");
+    // The holder never heard an ask: it holds, never stepped back, and the cell keeps its place.
+    assert!(w.d[0].rn.state().is_holder && w.d[0].stops.is_empty() && w.d[0].passes.is_empty());
+    assert_eq!((w.holder(0), w.holder(1)), (Some(a.clone()), Some(a)));
+    assert_eq!(w.last_anchor(1), Some(anchor(5, true)));
+}
+
+#[test]
+fn the_holder_declines_when_it_has_nothing_to_pass() {
+    let mut w = World::new(vec![make(1, 61, |_| {}), make(2, 62, |_| {})]);
+    let a = w.d[0].id.clone();
+    let id = w.request(0, Intent::Continue);
+    w.run(500);
+    assert!(matches!(w.outcome(0, id), Some(Outcome::Read { start: None })));
+    let asked = w.request(1, Intent::Continue);
+    w.run(3_000);
+    match w.outcome(1, asked) {
+        Some(Outcome::Declined { by }) => assert_eq!(by.id, a),
+        o => panic!("{o:?}"),
+    }
+    assert!(w.d[0].rn.state().is_holder && w.d[0].stops.is_empty());
+    assert_eq!(w.holder(1), Some(a));
+}
+
+/// Random reading on three devices: page turns, both kinds of request, cut and restored links,
+/// and time. The harness checks every pass and every step back as they happen (`carry`,
+/// `deliver`); at the end, with every link restored, one holder remains and all agree on it.
+#[test]
+fn no_place_is_lost_whatever_the_order_of_reading_requests_and_cut_links() {
+    for seed in 1..=16u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let fast_writes = |o: &mut Options| o.write_interval_ms = Some(4_000);
+        let mut w = World::new(vec![make(1, 81, fast_writes), make(2, 82, fast_writes), make(3, 83, fast_writes)]);
+        let mut page = [0u64; 3];
+        let mut requests: Vec<(usize, u64)> = Vec::new();
+        let mut passes = 0;
+        for _ in 0..120 {
+            let i = rng.below(3) as usize;
+            match rng.below(10) {
+                0..=3 => {
+                    // The person reads on device i: on a device that is not the reader, a page
+                    // turn is deliberate navigation.
+                    page[i] += 1 + rng.below(3);
+                    w.turn(i, 100 * (i as u64 + 1) + page[i]);
+                    if !w.d[i].rn.state().is_holder && !w.d[i].rn.state().requesting {
+                        requests.push((i, w.request(i, Intent::Here)));
+                    }
+                }
+                4 | 5 => {
+                    if !w.d[i].rn.state().requesting {
+                        requests.push((i, w.request(i, Intent::Continue)));
+                    }
+                }
+                6 if !w.cut[i] => w.cut(i),
+                7 if w.cut[i] => w.restore(i),
+                _ => {}
+            }
+            w.run(10 + rng.below(2_500));
+            let total: usize = w.d.iter().map(|d| d.passes.len()).sum();
+            passes = passes.max(total);
+        }
+        // Everything reconnects and settles.
+        for i in 0..3 {
+            if w.cut[i] {
+                w.restore(i);
+            }
+        }
+        w.run(60_000);
+        let holders: Vec<Option<String>> = (0..3).map(|i| w.holder(i)).collect();
+        assert!(holders[0].is_some(), "seed {seed}: somebody asked, so somebody holds");
+        assert!(holders.iter().all(|h| *h == holders[0]), "seed {seed}: {holders:?}");
+        let h = w.index(holders[0].as_deref().unwrap());
+        for i in 0..3 {
+            assert_eq!(w.d[i].rn.state().is_holder, i == h, "seed {seed}: device {i}");
+            // The cell's place is the holder's own, on every device.
+            assert_eq!(w.last_anchor(i), w.last_anchor(h), "seed {seed}: device {i}");
+            assert!(!w.d[i].rn.state().requesting, "seed {seed}: device {i} still waits");
+        }
+        // Every request was answered exactly once.
+        for (i, id) in &requests {
+            let n = w.d[*i].outcomes.iter().filter(|(r, _)| r == id).count();
+            assert_eq!(n, 1, "seed {seed}: request {id} of device {i} answered {n} times");
+        }
+        // A device that is not the holder has written the last place it reached as holder (the
+        // harness checked each step back); the holder's is the cell's state.
+        for i in 0..3 {
+            if i != h {
+                assert!(w.d[i].reached.is_none(), "seed {seed}: device {i} holds an unwritten place");
+            }
+        }
+        assert!(passes > 0, "seed {seed}: the role never passed");
+    }
+}

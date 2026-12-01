@@ -14,7 +14,7 @@
 //! translation; `tests/v06_now_playing_vectors.rs` replays all of it.
 
 mod anchor;
-mod json;
+pub(crate) mod json;
 mod machine;
 mod projection;
 mod types;
