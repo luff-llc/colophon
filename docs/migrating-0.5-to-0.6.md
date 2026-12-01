@@ -1,8 +1,8 @@
 # Migrating from 0.5 to 0.6
 
 **Status:** draft for 0.6.0, which is not released. It describes `main` as it builds today
-(`0.6.0-dev`), plus one change that is not on `main` yet and is marked as such (§2.1, the passkey
-join and recovery calls).
+(`0.6.0-dev`), plus one change that is not on `main`: the passkey join and recovery calls of
+pull request #151, marked "in #151" wherever it appears (§2.1).
 
 0.6 is additive to 0.5. No 0.5 object, verdict or path changes, and the 0.5 spec stays at
 revision 18. A 0.5 app keeps syncing with a 0.6 home by polling, and a 0.6 app keeps syncing with
@@ -22,7 +22,7 @@ history read, for example.
 | The relay and the home module are upgraded together | Operators who deploy the two separately | Deploy one build of both (§3.1) |
 | `/healthz` can answer 503 | Operators whose platform restarts unhealthy containers | Expect a restart when the volume stalls or fills; alert on it (§3.5) |
 | Readiness is stricter | Apps that open a session for a service, identity-only or provisional member | Handle `denied` where the app handled `ready` (§2.1) |
-| The passkey join and recovery calls take a required `accept` step, and `approveOwnJoinWithPasskey` no longer creates a request (not on `main` yet) | Apps that call `approveOwnJoinWithPasskey` or `recoverWithPasskey` | Pass `accept`; make the request first (§2.1) |
+| The passkey join and recovery calls take a required `accept` step, and `approveOwnJoinWithPasskey` no longer creates a request (in #151, open) | Apps that call `approveOwnJoinWithPasskey` or `recoverWithPasskey`, or match `JoinError`, `KeyProviderError` or `KeyOutcome` exhaustively | Pass `accept`; make the request first; add the new cases (§2.1) |
 | The Android AAR is named by version | Android builds that name the file | Use the name the build script prints (§2.1) |
 | `ColophonListeningKit` depends on `ColophonHosts` and links `sqlite3` | Swift apps that use the listening kit | Nothing in the manifest; allow the linked library (§2.1) |
 | `HOME_PURPOSES` has four entries | Rust code that uses `colophon-core` directly | Update the array's type or length (§2.1) |
@@ -36,7 +36,7 @@ history read, for example.
   configuration keep their 0.5.7 signatures in Swift, Kotlin and JavaScript on `main`, and no
   public declaration of the generated bindings (`ColophonKit`, `com.luff.colophon`) was removed
   or changed; 0.6 only adds to them. The one exception is still to land: the passkey join and
-  recovery calls (§2.1). How this was checked, and what the check cannot show, is in §2.6.
+  recovery calls, in #151 (§2.1). How this was checked, and what the check cannot show, is in §2.6.
 - **Polling.** `GET {base}/changes` keeps its cursor and its long poll, `GET {base}/pending` and
   every other 0.5 request behave as before, and `GET {base}` publishes no new field.
 - **The exchange.** A host's handling of the engine's steps is unchanged. Batch reads arrive as
@@ -52,23 +52,29 @@ history read, for example.
 No source change, unless the app calls the passkey join or recovery calls. Five things can
 reach you.
 
-**The passkey join and recovery calls take a required `accept` step.** This lands with the
-passkey join change and is not on `main` yet; the signatures below are as they stand on that
-branch and may still change before it merges.
+**The passkey join and recovery calls take a required `accept` step (in #151).** This is in
+pull request #151, which is open and not on `main`. Until it merges, treat the names below as
+that pull request's, not as released API.
 
-`accept` is new and has no default, so a call without it does not compile. It is called once,
-after the library's history is verified and before anything is signed or written, with the
-account, policy, homes and namespaces from that history. Return `true` to continue; returning
-`false` throws `JoinError.notAccepted`.
+Swift (`ColophonJoin`):
 
-Swift, before:
+- `approveOwnJoinWithPasskey(_:ownerKeyID:identification:accept:open:)`:
+  `identification: PasskeyPresence? = nil` is added, and
+  `accept: @MainActor (PasskeyHistory) async throws -> Bool` is required.
+- `recoverWithPasskey(configuration:account:home:passkey:ownerKeyID:accept:open:)`: `accept` is
+  required.
+- New `JoinError` cases: `missingRequest`, `identificationNotCompleted`, `notAccepted`,
+  `historyChanged`.
+- New `KeyProviderError` cases: `busy`, `presentationTimedOut`.
+
+Before, on `main`:
 
 ```swift
 ColophonJoin.approveOwnJoinWithPasskey(_ passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil,
     open: @MainActor (OwnerPasskey) async throws -> ColophonSession) async throws -> ColophonSession
 ```
 
-After:
+After, in #151:
 
 ```swift
 ColophonJoin.approveOwnJoinWithPasskey(_ passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil,
@@ -77,42 +83,45 @@ ColophonJoin.approveOwnJoinWithPasskey(_ passkey: any PasskeyAuthenticator, owne
     open: @MainActor (OwnerPasskey) async throws -> ColophonSession) async throws -> ColophonSession
 ```
 
-The static `ColophonJoin.recoverWithPasskey(configuration:account:home:passkey:ownerKeyID:open:)`
-gains the same parameter before `open`:
+Kotlin and Android:
 
-```swift
-ColophonJoin.recoverWithPasskey(configuration:account:home:passkey:ownerKeyID: = nil,
-    accept: @MainActor (PasskeyHistory) async throws -> Bool,
-    open:) async throws -> ColophonSession
-```
+- The same two calls: `identification: PasskeyPresence? = null`, and a required
+  `accept: suspend (PasskeyHistory) -> Boolean`.
+- New `JoinError` subclasses: `MissingRequest`, `IdentificationNotCompleted`, `NotAccepted`,
+  `HistoryChanged`.
+- New `KeyOutcome.BUSY`.
 
-Kotlin, after:
+How it behaves:
 
-```kotlin
-approveOwnJoinWithPasskey(passkey, ownerKeyId = null, identification: PasskeyPresence? = null,
-    accept: suspend (PasskeyHistory) -> Boolean, open: suspend (OwnerPasskey) -> ColophonSession)
-
-recoverWithPasskey(configuration, account, home, passkey, ownerKeyId = null,
-    accept: suspend (PasskeyHistory) -> Boolean, open: ...)
-```
-
-**`approveOwnJoinWithPasskey` no longer creates a request.** It throws `JoinError.missingRequest`
-unless the app made one first. `existingRequest(memberID:)` reads a stored request without
-creating one.
+- `accept` has no default, so a call without it does not compile. It runs once, after the
+  history verifies and before any grant is signed. Returning `false` fails the call with
+  `notAccepted`; an error `accept` throws is rethrown unchanged.
+- `historyChanged` means the session no longer holds the history that was reviewed: run the
+  join again.
+- The device's own request must exist first. `approveOwnJoinWithPasskey` no longer creates one
+  and fails with `missingRequest` without it; the request is not removed when the person
+  refuses.
+- One passkey ceremony runs at a time per presentation context; a second fails with `busy`.
+- On Apple platforms the wait to present is bounded at ten seconds, including a scene that is
+  slow to become active (`presentationTimedOut`).
 
 What to do:
 
-- Add `accept` at each call site. Show the person what the verified history says (the account,
-  its policy, its homes and the namespaces) and return their answer. Handle
-  `JoinError.notAccepted` as a cancelled join, not as a failure.
-- Before `approveOwnJoinWithPasskey`, make the request, or check for one with
-  `existingRequest(memberID:)`, and handle `JoinError.missingRequest`.
-- An app that calls neither function is not affected.
+- Add `accept` at each call site. Show the person what the verified history says and return
+  their answer. Treat `notAccepted` as a cancelled join, not as a failure.
+- Make the device's request before `approveOwnJoinWithPasskey`, or look for one with
+  `existingRequest(memberID:)`, and handle `missingRequest`.
+- Handle `historyChanged` by running the join again, and `busy` by waiting for the ceremony in
+  progress.
+- If your `switch` over `JoinError`, `KeyProviderError` or `KeyOutcome` is exhaustive, add the
+  new cases.
+- An app that calls neither function, and matches none of those types exhaustively, is not
+  affected.
 
-Additive in the same change, with nothing to do unless you want them: `keyPresence()` on the
-Keychain, Keystore and WebCrypto key stores (`present`, `absent`, `unreadable`);
-`DiscoverablePasskeys.checkPresence()`; and the kit mounts the passkey sheet itself, so an app
-need not supply a presentation context.
+Additive in #151, with nothing to do unless you want them: `keyPresence()` on the Keychain,
+Keystore and WebCrypto key stores (`present`, `absent`, `unreadable`);
+`DiscoverablePasskeys.checkPresence()`; `existingRequest(memberID:)`; and the Swift session UI
+mounts the passkey presentation context itself.
 
 **Readiness is stricter.** A member that is missing, revoked, provisional or expired is now
 `denied` before any namespace is asked about. In 0.5.7 the sessions judged readiness only by
@@ -448,8 +457,8 @@ For an app:
 
 - [ ] If any session is opened for an identity-only, service or provisional member, handle
       `denied`.
-- [ ] If the app calls `approveOwnJoinWithPasskey` or `recoverWithPasskey`, add the `accept`
-      step and make the join request first, once the passkey join change is merged.
+- [ ] If the app calls `approveOwnJoinWithPasskey` or `recoverWithPasskey`: add `accept`, make
+      the device's request first, and handle the new `JoinError` cases (in #151, open).
 - [ ] Update the Android AAR's file name where it is written down.
 - [ ] Decide whether to start a `HomeStreamHost`; keep the poll timer while it is `polling`.
 - [ ] For a cell, pick a durable claim store, or write one for Node, Bun or the JVM.
