@@ -102,13 +102,14 @@ This page lists the implementation gaps beside them, and the limits of what 0.6 
 - **A home rolled back to 0.5.7 keeps its 0.6 files and ignores them.** The rollback was run
   and lost nothing (migrating §3.1): 0.5.7 opens the directory, serves every record, and leaves
   `routes.json` and `notices.jsonl` untouched. While rolled back, `/routes` and `/stream`
-  answer 404, and a transition, veto or suspend the home receipts queues no notice, so
-  `notices.jsonl` has no line for it after the home returns to 0.6. A route whose principal
-  lost its standing meanwhile stays listed until the next authority commit under 0.6.
+  answer 404. Inferred, not exercised: a transition, veto or suspend the home receipts while
+  rolled back queues no notice, so `notices.jsonl` has no line for it after the home returns
+  to 0.6 (0.5.7 has no notice queue; the run submitted no such object while rolled back). Also
+  inferred: a route whose principal lost its standing meanwhile stays listed until the next
+  authority commit under 0.6.
   Procedure: stop the 0.6 build, start 0.5.7 on the same directory; to return, do the reverse.
   Delete neither file.
-- **Bun 1.4.4 and 1.4.5 are the tested versions** (CI and the image). No minimum is declared
-  and nothing lower was run.
+- **Bun: tested on 1.4.4 (CI) and 1.4.5 (image).** No minimum is declared.
 - **Notices are queued, not delivered.** The home registers routes and writes `notices.jsonl`;
   no delivery sender is built in, and signed notice payloads are out of scope (stream §6).
 - **Batched record writes do not exist.** A home takes records one `PUT` at a time; only reads

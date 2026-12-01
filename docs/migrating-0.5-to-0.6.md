@@ -22,7 +22,7 @@ history read, for example.
 | The relay and the home module are upgraded together | Operators who deploy the two separately | Deploy one build of both (§3.1) |
 | `/healthz` can answer 503 | Operators whose platform restarts unhealthy containers | Expect a restart when the volume stalls or fills; alert on it (§3.5) |
 | Readiness is stricter | Apps that open a session for a service, identity-only or provisional member | Handle `denied` where the app handled `ready` (§2.1) |
-| The passkey join and recovery calls take a required `accept` step (not on `main` yet) | Apps that call `approveOwnJoinWithPasskey` or `recoverWithPasskey` | Pass the new step (§2.1) |
+| The passkey join and recovery calls take a required `accept` step, and `approveOwnJoinWithPasskey` no longer creates a request (not on `main` yet) | Apps that call `approveOwnJoinWithPasskey` or `recoverWithPasskey` | Pass `accept`; make the request first (§2.1) |
 | The Android AAR is named by version | Android builds that name the file | Use the name the build script prints (§2.1) |
 | `ColophonListeningKit` depends on `ColophonHosts` and links `sqlite3` | Swift apps that use the listening kit | Nothing in the manifest; allow the linked library (§2.1) |
 | `HOME_PURPOSES` has four entries | Rust code that uses `colophon-core` directly | Update the array's type or length (§2.1) |
@@ -53,14 +53,66 @@ No source change, unless the app calls the passkey join or recovery calls. Five 
 reach you.
 
 **The passkey join and recovery calls take a required `accept` step.** This lands with the
-passkey join change and is not on `main` yet. It affects `ColophonJoin.approveOwnJoinWithPasskey`
-and `ColophonJoin.recoverWithPasskey` in Swift and Kotlin: a call without the new step will not
-compile.
+passkey join change and is not on `main` yet; the signatures below are as they stand on that
+branch and may still change before it merges.
 
-`PLACEHOLDER (passkey join change): the final signature of the accept step, with before and after snippets for Swift and Kotlin, goes here once that change is merged.`
+`accept` is new and has no default, so a call without it does not compile. It is called once,
+after the library's history is verified and before anything is signed or written, with the
+account, policy, homes and namespaces from that history. Return `true` to continue; returning
+`false` throws `JoinError.notAccepted`.
 
-What to do: nothing until that change is merged; then add the step at each call site. An app
-that calls neither function is not affected.
+Swift, before:
+
+```swift
+ColophonJoin.approveOwnJoinWithPasskey(_ passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil,
+    open: @MainActor (OwnerPasskey) async throws -> ColophonSession) async throws -> ColophonSession
+```
+
+After:
+
+```swift
+ColophonJoin.approveOwnJoinWithPasskey(_ passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil,
+    identification: PasskeyPresence? = nil,
+    accept: @MainActor (PasskeyHistory) async throws -> Bool,
+    open: @MainActor (OwnerPasskey) async throws -> ColophonSession) async throws -> ColophonSession
+```
+
+The static `ColophonJoin.recoverWithPasskey(configuration:account:home:passkey:ownerKeyID:open:)`
+gains the same parameter before `open`:
+
+```swift
+ColophonJoin.recoverWithPasskey(configuration:account:home:passkey:ownerKeyID: = nil,
+    accept: @MainActor (PasskeyHistory) async throws -> Bool,
+    open:) async throws -> ColophonSession
+```
+
+Kotlin, after:
+
+```kotlin
+approveOwnJoinWithPasskey(passkey, ownerKeyId = null, identification: PasskeyPresence? = null,
+    accept: suspend (PasskeyHistory) -> Boolean, open: suspend (OwnerPasskey) -> ColophonSession)
+
+recoverWithPasskey(configuration, account, home, passkey, ownerKeyId = null,
+    accept: suspend (PasskeyHistory) -> Boolean, open: ...)
+```
+
+**`approveOwnJoinWithPasskey` no longer creates a request.** It throws `JoinError.missingRequest`
+unless the app made one first. `existingRequest(memberID:)` reads a stored request without
+creating one.
+
+What to do:
+
+- Add `accept` at each call site. Show the person what the verified history says (the account,
+  its policy, its homes and the namespaces) and return their answer. Handle
+  `JoinError.notAccepted` as a cancelled join, not as a failure.
+- Before `approveOwnJoinWithPasskey`, make the request, or check for one with
+  `existingRequest(memberID:)`, and handle `JoinError.missingRequest`.
+- An app that calls neither function is not affected.
+
+Additive in the same change, with nothing to do unless you want them: `keyPresence()` on the
+Keychain, Keystore and WebCrypto key stores (`present`, `absent`, `unreadable`);
+`DiscoverablePasskeys.checkPresence()`; and the kit mounts the passkey sheet itself, so an app
+need not supply a presentation context.
 
 **Readiness is stricter.** A member that is missing, revoked, provisional or expired is now
 `denied` before any namespace is asked about. In 0.5.7 the sessions judged readiness only by
@@ -279,8 +331,7 @@ upgrade the home first if apps are waiting for them.
    - **A relay with only 0.3 token slots: not affected.** It needs no stream and still runs on
      Node.
 
-   CI runs the relay and the JavaScript host tests on Bun 1.4.4, and the image carries 1.4.5.
-   Those are the versions tested; nothing lower was.
+   Bun: tested on 1.4.4 (CI) and 1.4.5 (image).
 4. **Deploy by version or commit**, not `:main` or `:latest`, so a restart never changes what
    runs. An image is published only after CI passed on its commit.
 5. **Check `/healthz`** and, if you use it, `/metrics`.
@@ -309,8 +360,13 @@ account with members-only history and for one with public history:
   everything written while rolled back.
 
 So a rollback needs no step beyond stopping one build and starting the other on the same
-directory. While rolled back there is no stream, no session and no route upkeep, and objects the
-home receipts queue no notice ([known issues](known-issues.md)).
+directory. While rolled back there is no stream, no session and no route upkeep, and, by inference
+rather than by test, objects the home receipts queue no notice ([known issues](known-issues.md)).
+
+The run is `scripts/test-home-upgrade.sh`, an opt-in script that no CI job runs. It exports
+`v0.5.7` into a temporary directory, builds both home modules and repeats the four phases for
+each history policy; run it again before a release, and after any change to what a home keeps
+on disk.
 
 What the run did not cover: several homes per account, provisioned slots and the operator API, a
 suspended slot, the container entry point and its lock, a large library, and a graceful stop (the
@@ -393,7 +449,7 @@ For an app:
 - [ ] If any session is opened for an identity-only, service or provisional member, handle
       `denied`.
 - [ ] If the app calls `approveOwnJoinWithPasskey` or `recoverWithPasskey`, add the `accept`
-      step once the passkey join change is merged.
+      step and make the join request first, once the passkey join change is merged.
 - [ ] Update the Android AAR's file name where it is written down.
 - [ ] Decide whether to start a `HomeStreamHost`; keep the poll timer while it is `polling`.
 - [ ] For a cell, pick a durable claim store, or write one for Node, Bun or the JVM.
