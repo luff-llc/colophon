@@ -75,8 +75,46 @@ fn refused(action: Action) -> State {
 fn opened() -> Effect {
     Effect::OpenSession("a".into())
 }
+/// A write, without its precondition: `exact` compares the record written, and
+/// `write_preconditions` checks what each write must find.
 fn write(stage: Stage, format: Format) -> Effect {
-    Effect::WriteRecord(record(stage, format))
+    Effect::WriteRecord {
+        record: record(stage, format),
+        prior: None,
+    }
+}
+fn binding() -> Binding {
+    Binding {
+        account: "a".into(),
+        session: "s".into(),
+        digest: "d".into(),
+    }
+}
+fn ask_home() -> Effect {
+    Effect::AskHome(binding())
+}
+fn sign() -> Effect {
+    Effect::SignGrant(binding())
+}
+fn publish() -> Effect {
+    Effect::Publish(binding())
+}
+fn adopt() -> Effect {
+    Effect::AdoptLegacy(binding())
+}
+fn convert() -> Effect {
+    Effect::ConvertJournal {
+        account: "a".into(),
+        digest: "d".into(),
+    }
+}
+fn promoted() -> Event {
+    Event::Attempt(Attempt::Promoted {
+        account: "a".into(),
+        session: "s".into(),
+        homes: homes(),
+        digest: "d".into(),
+    })
 }
 fn insert() -> Effect {
     Effect::InsertSelector {
@@ -96,7 +134,8 @@ fn attempt() -> Effect {
     Effect::StartAttempt {
         account: "a".into(),
         candidate_home: "candidate".into(),
-        credential: credential(),
+        credential_id: credential().id,
+        sheet: false,
     }
 }
 fn ok() -> Event {
@@ -115,6 +154,7 @@ fn confirmed(marking_complete: bool) -> Event {
     Event::Home {
         answer: HomeAnswer::Confirmed,
         marking_complete,
+        binding: binding(),
     }
 }
 fn answer(code: RefusalCode) -> Event {
@@ -124,10 +164,12 @@ fn answer(code: RefusalCode) -> Event {
             retry_after: Some(10),
         },
         marking_complete: true,
+        binding: binding(),
     }
 }
 fn report(result: OpenedSession) -> SessionReport {
     SessionReport {
+        account: "a".into(),
         result,
         session: "s".into(),
         homes: homes(),
@@ -138,21 +180,98 @@ fn report(result: OpenedSession) -> SessionReport {
 fn grant() -> OpenedSession {
     OpenedSession::Grant("d".into())
 }
+/// The events that are the result of an effect.
+fn is_result(e: &Event) -> bool {
+    matches!(
+        e,
+        Event::FactsRead(_)
+            | Event::SessionReported(_)
+            | Event::Presence(_)
+            | Event::Folder(_)
+            | Event::SelectorRead { .. }
+            | Event::Created(_)
+            | Event::Inserted(_)
+            | Event::FolderVerified(_)
+            | Event::Attempt(_)
+            | Event::VerifiedHistory { .. }
+            | Event::Home { .. }
+            | Event::Written(_)
+    )
+}
+/// An operation ID that no machine here waits for: another machine's first.
+fn spent() -> OperationId {
+    FirstRun::transition(FirstRun::new(host()), Event::Launch)
+        .operation
+        .unwrap()
+}
+
+/// The adapter's side of a pass and of an opened session, as events.
+trait Drive {
+    /// One event, as an adapter delivers it: a result goes back under the ID of the
+    /// operation that is outstanding. With none outstanding it is unsolicited, and
+    /// carries an ID nothing waits for.
+    fn on(self, e: Event) -> Outcome;
+    /// One pass: a launch, the facts, and the answers to the get and the listing the
+    /// machine asks for. A fixture that says `NotAsked` is answered with nothing found.
+    fn pass_with(self, f: Facts) -> Outcome;
+    /// The session the machine asked for reports.
+    fn opened_with(self, r: SessionReport) -> Outcome;
+}
+impl Drive for FirstRun {
+    fn on(self, e: Event) -> Outcome {
+        if is_result(&e) {
+            let operation = self.operation().unwrap_or_else(spent);
+            self.answer(operation, e)
+        } else {
+            FirstRun::transition(self, e)
+        }
+    }
+    fn pass_with(self, f: Facts) -> Outcome {
+        let m = self.on(Event::Launch).machine;
+        let mut out = m.on(Event::FactsRead(f));
+        if out.effects.contains(&Effect::AskPresence("rp".into())) {
+            out = out
+                .machine
+                .on(Event::Presence(Presence::NoAnswer(String::new())));
+        }
+        if out.effects.contains(&Effect::ListFolder) {
+            out = out.machine.on(Event::Folder(CloudFolder::Absent));
+        }
+        out
+    }
+    fn opened_with(self, r: SessionReport) -> Outcome {
+        self.on(Event::SessionReported(r))
+    }
+}
 fn pass(f: Facts) -> Outcome {
-    FirstRun::new(host()).dispatch_before(f)
+    FirstRun::new(host()).pass_with(f)
 }
 
 fn exact(out: Outcome, state: State, mut effects: Vec<Effect>) -> FirstRun {
     effects.push(Effect::Show(state.clone()));
-    assert_eq!(out.effects, effects, "row {:?}", out.row);
+    let actual: Vec<Effect> = out
+        .effects
+        .iter()
+        .cloned()
+        .map(|e| match e {
+            Effect::WriteRecord { record, .. } => Effect::WriteRecord {
+                record,
+                prior: None,
+            },
+            e => e,
+        })
+        .collect();
+    assert_eq!(actual, effects, "row {:?}", out.row);
+    // One effect at most reports a result, and it is the one that carries the ID.
+    assert_eq!(out.operation, out.machine.operation());
     assert_eq!(out.machine.state(), &state);
     out.machine
 }
 fn step(m: FirstRun, event: Event, state: State, effects: Vec<Effect>) -> FirstRun {
-    exact(m.transition(event), state, effects)
+    exact(m.on(event), state, effects)
 }
 fn unchanged(m: FirstRun, event: Event) {
-    let out = m.clone().transition(event);
+    let out = m.clone().on(event);
     assert!(out.effects.is_empty());
     assert_eq!(out.machine, m);
 }
@@ -170,7 +289,7 @@ fn before_facts(row: u8) -> Facts {
     if let Some(stage) = stage {
         f.record = JoinRecord::Record(record(stage, New));
     }
-    if matches!(row, 13 | 16 | 17 | 19 | 24..=36) {
+    if matches!(row, 13 | 16 | 17 | 19 | 24..=37) {
         f.pointer = SavedPointer::Account("a".into());
     }
     if matches!(row, 17 | 30) {
@@ -179,7 +298,7 @@ fn before_facts(row: u8) -> Facts {
     if matches!(row, 16 | 29) {
         f.generation = Generation::Absent;
     }
-    if matches!(row, 25 | 27 | 28 | 34 | 36) {
+    if matches!(row, 25 | 27 | 28 | 35 | 37) {
         f.request = req();
     }
     match row {
@@ -206,8 +325,8 @@ fn before_facts(row: u8) -> Facts {
         19 | 20 | 31 => f.selector = selected("b", "other", true),
         23 => f.selector = same(),
         32 => f.journal = Journal::Unreadable,
-        34 => f.journal = Journal::Admitted("a".into()),
-        37 => f.files = HeldFiles::Present,
+        34 | 35 => f.journal = Journal::Admitted("a".into()),
+        38 => f.files = HeldFiles::Present,
         _ => {}
     }
     f
@@ -217,7 +336,7 @@ fn opening(row: u8, configure: impl FnOnce(&mut Facts)) -> FirstRun {
     configure(&mut facts);
     let out = pass(facts);
     assert_eq!(out.row, Some(row));
-    if row == 34 {
+    if row == 35 {
         step(out.machine, ok(), State::Detecting, vec![opened()])
     } else {
         out.machine
@@ -231,44 +350,47 @@ fn before_case(row: u8, state: State, effects: Vec<Effect>) {
 }
 fn post(row: u8) -> Outcome {
     let origin = match row {
-        38..=40 => 17,
-        41..=43 => 13,
-        44 => 30,
-        45 => 25,
-        46 => 23,
-        47 => 25,
-        48 => 36,
-        49..=51 | 55 => 27,
-        52..=54 | 56 => 28,
+        39..=41 => 17,
+        42..=44 => 13,
+        45 => 30,
+        46 => 25,
+        47 | 48 => 23,
+        49 => 25,
+        50 => 37,
+        51..=53 | 57 => 27,
+        54..=56 | 58 => 28,
         _ => panic!("row {row}"),
     };
     let m = opening(origin, |f| {
-        f.selector = if row == 41 {
+        f.selector = if row == 42 {
             selected("b", "other", true)
         } else {
             same()
         };
-        if row == 43 {
+        if row == 44 {
             f.request = req();
         }
-        if matches!(row, 51 | 55) {
+        if matches!(row, 53 | 57) {
             f.record = JoinRecord::Record(record(Stage::Approving("d".into()), Format::Legacy));
         }
     });
     let mut r = report(match row {
-        38 => OpenedSession::Failed,
-        39 => OpenedSession::Unreadable,
-        40..=44 | 46..=49 | 52 => OpenedSession::Waiting,
-        53 => OpenedSession::Grant("x".into()),
+        39 => OpenedSession::Failed,
+        40 => OpenedSession::Unreadable,
+        41..=45 | 47..=51 | 54 => OpenedSession::Waiting,
+        55 => OpenedSession::Grant("x".into()),
         _ => grant(),
     });
-    if matches!(row, 47 | 51) {
+    if row == 47 {
+        r.request = StoredRequest::Absent;
+    }
+    if matches!(row, 49 | 53) {
         r.request = StoredRequest::Digest("x".into());
     }
-    if row == 54 {
+    if row == 56 {
         r.revocation = Revocation::Revoked;
     }
-    m.dispatch_after(r)
+    m.opened_with(r)
 }
 fn after_case(row: u8, state: State, effects: Vec<Effect>) {
     let out = post(row);
@@ -318,31 +440,33 @@ mod first_run_dispatch {
         row_31: 31, OtherLibrary, [];
         row_32: 32, PasskeyJoinOwned, [];
         row_33: 33, JoinProblem, [];
-        row_34: 34, Detecting, [Effect::ConvertJournal];
-        row_35: 35, Unknown, [];
-        row_36: 36, Detecting, [opened()];
-        row_37: 37, Unknown, [];
+        row_34: 34, Unknown, [];
+        row_35: 35, Detecting, [convert()];
+        row_36: 36, Unknown, [];
+        row_37: 37, Detecting, [opened()];
+        row_38: 38, Unknown, [];
     );
     rows!(after_case;
-        row_38: 38, JoinProblem, [];
-        row_39: 39, Unknown, [];
-        row_40: 40, joined(false, false), [Effect::Attach(key())];
-        row_41: 41, joined(true, true), [Effect::Attach(key())];
-        row_42: 42, joined(true, false), [Effect::Attach(key())];
-        row_43: 43, joined(true, false), [Effect::Attach(key()), Effect::AskHome];
-        row_44: 44, Detecting, [Effect::RereadSelector];
-        row_45: 45, Unknown, [];
-        row_46: 46, Detecting, [write(Stage::Requested("d".into()), Format::New)];
+        row_39: 39, JoinProblem, [];
+        row_40: 40, Unknown, [];
+        row_41: 41, joined(false, false), [Effect::Attach(key())];
+        row_42: 42, joined(true, true), [Effect::Attach(key())];
+        row_43: 43, joined(true, false), [Effect::Attach(key())];
+        row_44: 44, joined(true, false), [Effect::Attach(key()), ask_home()];
+        row_45: 45, Detecting, [Effect::RereadSelector];
+        row_46: 46, Unknown, [];
         row_47: 47, Unknown, [];
-        row_48: 48, Detecting, [write(Stage::Requested("d".into()), Format::Legacy)];
-        row_49: 49, Waiting, [];
-        row_50: 50, Unknown, [];
-        row_51: 51, Unknown, [];
+        row_48: 48, Detecting, [write(Stage::Requested("d".into()), Format::New)];
+        row_49: 49, Unknown, [];
+        row_50: 50, Detecting, [write(Stage::Requested("d".into()), Format::Legacy)];
+        row_51: 51, Waiting, [];
         row_52: 52, Unknown, [];
         row_53: 53, Unknown, [];
-        row_54: 54, refused(Action::None), [];
-        row_55: 55, Detecting, [Effect::AskHome];
-        row_56: 56, Detecting, [Effect::AskHome];
+        row_54: 54, Unknown, [];
+        row_55: 55, Unknown, [];
+        row_56: 56, refused(Action::None), [];
+        row_57: 57, Detecting, [ask_home()];
+        row_58: 58, Detecting, [ask_home()];
     );
 }
 
@@ -385,7 +509,7 @@ fn inserting() -> FirstRun {
 }
 fn compare() -> FirstRun {
     step(
-        post(49).machine,
+        post(51).machine,
         Event::Pairing(Pairing::Digits("123456".into())),
         State::Confirm,
         vec![],
@@ -433,7 +557,7 @@ mod first_run_transitions {
             (Selector::Unavailable, JoinProblem),
             (Selector::Unreadable, Unknown),
         ] {
-            step(post(44).machine, reread(s), state, vec![]);
+            step(post(45).machine, reread(s), state, vec![]);
         }
     }
     #[test]
@@ -473,12 +597,12 @@ mod first_run_transitions {
             vec![],
         );
         let m = step(m, ok(), Detecting, vec![opened()]);
-        assert_eq!(m.dispatch_after(report(grant())).row, Some(45));
+        assert_eq!(m.opened_with(report(grant())).row, Some(46));
     }
     #[test]
     fn t05_write_before_attempt() {
         assert_eq!(welcome().state(), &WelcomeBack);
-        let m = screen(4).transition(Event::UsePasskey).machine;
+        let m = screen(4).on(Event::UsePasskey).machine;
         step(
             m,
             Event::Presence(Presence::NoAnswer("dismissed".into())),
@@ -523,12 +647,14 @@ mod first_run_transitions {
     }
     #[test]
     fn t09_folder_changed() {
-        step(
-            screen(10),
-            Event::FolderChanged,
-            Detecting,
-            vec![Effect::ReadFacts],
-        );
+        for row in [10, 11] {
+            step(
+                screen(row),
+                Event::FolderChanged,
+                Detecting,
+                vec![Effect::ReadFacts],
+            );
+        }
     }
     #[test]
     fn t10_choose_library() {
@@ -541,18 +667,30 @@ mod first_run_transitions {
             UnsupportedLibrary,
             vec![],
         );
+        let choose = || Event::ChooseLibrary {
+            account: "a".into(),
+            candidate_home: Some("candidate".into()),
+        };
+        let mut f = before_facts(10);
+        f.presence = Presence::Credential(credential());
         let m = step(
-            screen(11),
-            Event::ChooseLibrary {
-                account: "a".into(),
-                candidate_home: Some("candidate".into()),
-            },
-            NeedsLibrary,
+            pass(f).machine,
+            choose(),
+            FoundLibrary,
             vec![Effect::ListFolder],
         );
         step(
             m,
             Event::FolderVerified(true),
+            WelcomeBack,
+            vec![write(Stage::Opening, Format::New)],
+        );
+        // `needsLibrary` has no listing to choose from. The person reaches a library
+        // there through T3, and a library that appears is a pass (T9).
+        unchanged(screen(11), choose());
+        step(
+            screen(11),
+            Event::Resolve(Resolution::Confirmed(target("a"))),
             WelcomeBack,
             vec![write(Stage::Opening, Format::New)],
         );
@@ -603,21 +741,41 @@ mod first_run_transitions {
             Detecting,
             vec![opened()],
         );
-        assert_eq!(
-            m.dispatch_after(report(OpenedSession::Waiting)).row,
-            Some(46)
+        assert_eq!(m.opened_with(report(OpenedSession::Waiting)).row, Some(48));
+    }
+    #[test]
+    fn t13_controllers_that_may_not_approve() {
+        let controller = |id: u8, may_approve| Controller {
+            credential_id: vec![id],
+            relying_party: "rp".into(),
+            may_approve,
+        };
+        let history = |controllers| Event::VerifiedHistory {
+            controllers,
+            namespaces: Namespaces::Covers,
+        };
+        // The credential that answered is listed, and may read but not approve.
+        step(
+            welcome(),
+            history(vec![controller(1, false), controller(9, false)]),
+            Detecting,
+            vec![opened()],
+        );
+        // One that may approve keeps the attempt going; the machine asks for nothing.
+        unchanged(
+            welcome(),
+            history(vec![controller(1, false), controller(9, true)]),
         );
     }
     #[test]
     fn t14_unverified() {
-        assert!(step(
+        let m = step(
             welcome(),
             Event::Attempt(Attempt::NotVerified),
             Continue,
-            vec![]
-        )
-        .words()
-        .is_some());
+            vec![],
+        );
+        assert_eq!(m.note(), Some(&Note::HistoryNotVerified));
     }
     #[test]
     fn t15_attempt_stops() {
@@ -630,17 +788,13 @@ mod first_run_transitions {
             refused(Action::None),
             vec![],
         );
-        assert_eq!(m.words(), Some("reason"));
+        assert_eq!(m.note(), Some(&Note::AttemptRefused("reason".into())));
     }
     #[test]
     fn t16_promoted() {
         let m = step(
             welcome(),
-            Event::Attempt(Attempt::Promoted {
-                session: "s".into(),
-                homes: homes(),
-                digest: "d".into(),
-            }),
+            promoted(),
             Detecting,
             vec![Effect::RereadSelector],
         );
@@ -688,7 +842,7 @@ mod first_run_transitions {
     #[test]
     fn t20_grant_arrived() {
         step(
-            post(49).machine,
+            post(51).machine,
             Event::GrantArrived,
             Detecting,
             vec![Effect::ReadFacts],
@@ -697,7 +851,7 @@ mod first_run_transitions {
     #[test]
     fn t21_four_rereads() {
         let mut m = step(
-            post(49).machine,
+            post(51).machine,
             Event::Approve,
             Detecting,
             vec![Effect::RereadSelector],
@@ -712,23 +866,23 @@ mod first_run_transitions {
         );
         m = step(m, ok(), Detecting, vec![Effect::RereadSelector]);
         step(m.clone(), stop.clone(), OtherLibrary, vec![]);
-        m = step(m, reread(same()), Detecting, vec![Effect::SignGrant]);
+        m = step(m, reread(same()), Detecting, vec![sign()]);
         m = step(m, ok(), Detecting, vec![Effect::RereadSelector]);
         step(m.clone(), stop.clone(), OtherLibrary, vec![]);
         m = step(m, reread(same()), Detecting, vec![Effect::RereadSelector]);
         step(m.clone(), stop, OtherLibrary, vec![]);
-        m = step(m, reread(same()), Detecting, vec![Effect::Publish]);
-        step(m, ok(), Detecting, vec![Effect::AskHome]);
+        m = step(m, reread(same()), Detecting, vec![publish()]);
+        step(m, ok(), Detecting, vec![ask_home()]);
     }
     #[test]
     fn t22_durable_flag() {
         let m = step(
-            post(55).machine,
+            post(57).machine,
             confirmed(true),
             Detecting,
             vec![Effect::RereadSelector],
         );
-        let m = step(m, reread(same()), Detecting, vec![Effect::AdoptLegacy]);
+        let m = step(m, reread(same()), Detecting, vec![adopt()]);
         let m = step(
             m,
             ok(),
@@ -746,17 +900,120 @@ mod first_run_transitions {
     #[test]
     fn t23_failed_marker() {
         let m = step(
-            post(44).machine,
+            post(45).machine,
             reread(same()),
             Detecting,
             vec![Effect::WriteJoinedFlag("a".into())],
         );
-        step(m, Event::Written(WriteResult::Failed), JoinProblem, vec![]);
+        let m = step(m, Event::Written(WriteResult::Failed), JoinProblem, vec![]);
+        assert_eq!(m.note(), Some(&Note::ProgressNotSaved));
+    }
+    #[test]
+    fn t23_each_step_failing() {
+        let fails = |m: FirstRun| {
+            let m = step(m, Event::Written(WriteResult::Failed), JoinProblem, vec![]);
+            assert_eq!(m.note(), Some(&Note::ProgressNotSaved));
+        };
+        // T21: the record at approving, the signature, the publication.
+        let m = step(
+            post(51).machine,
+            Event::Approve,
+            Detecting,
+            vec![Effect::RereadSelector],
+        );
+        let m = step(
+            m,
+            reread(same()),
+            Detecting,
+            vec![write(Stage::Approving("d".into()), Format::New)],
+        );
+        fails(m.clone());
+        let m = step(m, ok(), Detecting, vec![Effect::RereadSelector]);
+        let m = step(m, reread(same()), Detecting, vec![sign()]);
+        fails(m.clone());
+        let m = step(m, ok(), Detecting, vec![Effect::RereadSelector]);
+        let m = step(m, reread(same()), Detecting, vec![Effect::RereadSelector]);
+        let m = step(m, reread(same()), Detecting, vec![publish()]);
+        fails(m);
+        // T22: adoption, the record at admitted, the joined flag.
+        let m = step(
+            post(57).machine,
+            confirmed(true),
+            Detecting,
+            vec![Effect::RereadSelector],
+        );
+        let m = step(m, reread(same()), Detecting, vec![adopt()]);
+        fails(m.clone());
+        let m = step(
+            m,
+            ok(),
+            Detecting,
+            vec![write(Stage::Admitted("d".into()), Format::New)],
+        );
+        fails(m.clone());
+        let m = step(
+            m,
+            ok(),
+            Detecting,
+            vec![Effect::WriteJoinedFlag("a".into())],
+        );
+        fails(m);
+        // T16: the record at admitted after a promotion.
+        let m = step(
+            welcome(),
+            promoted(),
+            Detecting,
+            vec![Effect::RereadSelector],
+        );
+        let m = step(
+            m,
+            reread(same()),
+            Detecting,
+            vec![write(Stage::Admitted("d".into()), Format::New)],
+        );
+        fails(m);
+    }
+    #[test]
+    fn t22_legacy_upgrade_stops_and_failures() {
+        // After row 44 the device stays joined, legacy, whatever stops the upgrade.
+        let legacy = joined(true, false);
+        let m = step(
+            post(44).machine,
+            confirmed(true),
+            legacy.clone(),
+            vec![Effect::RereadSelector],
+        );
+        for (selector, note) in [
+            (selected("b", "other", true), true),
+            (Selector::Unavailable, false),
+            (Selector::Unreadable, false),
+        ] {
+            step(m.clone(), reread(selector), joined(true, note), vec![]);
+        }
+        let failed = || Event::Written(WriteResult::Failed);
+        let m = step(m, reread(same()), legacy.clone(), vec![adopt()]);
+        step(m.clone(), failed(), legacy.clone(), vec![]);
+        let m = step(
+            m,
+            ok(),
+            legacy.clone(),
+            vec![write(Stage::Admitted("d".into()), Format::New)],
+        );
+        step(m.clone(), failed(), legacy.clone(), vec![]);
+        let m = step(
+            m,
+            ok(),
+            legacy.clone(),
+            vec![Effect::WriteJoinedFlag("a".into())],
+        );
+        step(m.clone(), failed(), legacy, vec![]);
+        // The library is attached already, so the upgrade attaches nothing.
+        step(m, ok(), joined(false, false), vec![]);
     }
     #[test]
     fn t24_refusal() {
         let m = step(
-            post(56).machine,
+            post(58).machine,
             answer(RefusalCode::Window),
             JoinProblem,
             vec![],
@@ -772,7 +1029,7 @@ mod first_run_transitions {
     }
     #[test]
     fn t25_attach_after_insert() {
-        let m = opening(17, |_| {}).dispatch_after(report(grant())).machine;
+        let m = opening(17, |_| {}).opened_with(report(grant())).machine;
         step(
             m,
             Event::Inserted(InsertResult::Inserted),
@@ -781,10 +1038,36 @@ mod first_run_transitions {
         );
     }
     #[test]
+    fn t25_a_failed_insert_still_attaches() {
+        // The selector is a hint: a joined app is not kept out of its library because
+        // the row could not be written. The insert is asked again on the next pass.
+        for (origin, legacy) in [(17, false), (13, true)] {
+            let m = opening(origin, |_| {}).opened_with(report(grant())).machine;
+            step(
+                m,
+                Event::Inserted(InsertResult::Failed),
+                joined(legacy, false),
+                vec![Effect::Attach(key())],
+            );
+        }
+        let m = opening(17, |_| {}).opened_with(report(grant())).machine;
+        let row = SelectorRow::Selected {
+            account: "b".into(),
+            app: "other".into(),
+            homes: homes(),
+        };
+        step(
+            m,
+            Event::Inserted(InsertResult::Exists(row)),
+            joined(false, true),
+            vec![Effect::Attach(key())],
+        );
+    }
+    #[test]
     fn t26_detach() {
-        let m = post(40).machine;
+        let m = post(41).machine;
         exact(
-            m.clone().dispatch_before(before_facts(1)),
+            m.clone().pass_with(before_facts(1)),
             Unknown,
             vec![Effect::Detach],
         );
@@ -797,7 +1080,7 @@ mod first_run_transitions {
             ..key()
         };
         exact(
-            m.dispatch_before(f).machine.dispatch_after(r),
+            m.pass_with(f).machine.opened_with(r),
             joined(false, false),
             vec![Effect::Detach, Effect::Attach(attached)],
         );
@@ -832,10 +1115,10 @@ mod first_run_transitions {
     #[test]
     fn t30_check_again() {
         for code in [RefusalCode::NotGranted, RefusalCode::Expired] {
-            let m = post(56).machine.transition(answer(code)).machine;
+            let m = post(58).machine.on(answer(code)).machine;
             step(m, Event::CheckAgain, Detecting, vec![Effect::ReadFacts]);
         }
-        unchanged(post(54).machine, Event::CheckAgain);
+        unchanged(post(56).machine, Event::CheckAgain);
     }
 }
 
@@ -880,7 +1163,7 @@ mod first_run_queue {
     fn d2_undecodable() {
         check(
             2,
-            post(40).machine,
+            post(41).machine,
             item(Item::Undecodable, false),
             vec![Effect::DiscardItem],
             false,
@@ -890,7 +1173,7 @@ mod first_run_queue {
     #[test]
     fn d3_mark_and_reevaluate() {
         for durable in [false, true] {
-            let m = post(42).machine;
+            let m = post(43).machine;
             check(
                 3,
                 m.clone(),
@@ -911,7 +1194,7 @@ mod first_run_queue {
     fn d4_unbound() {
         check(
             4,
-            post(40).machine,
+            post(41).machine,
             item(Item::Unbound, true),
             vec![],
             true,
@@ -922,7 +1205,7 @@ mod first_run_queue {
     fn d5_other_account() {
         check(
             5,
-            post(40).machine,
+            post(41).machine,
             item(Item::Bound("b".into()), true),
             vec![],
             true,
@@ -933,7 +1216,7 @@ mod first_run_queue {
     fn d6_durable() {
         check(
             6,
-            post(40).machine,
+            post(41).machine,
             item(bound(), true),
             vec![Effect::RemoveItem],
             false,
@@ -942,7 +1225,7 @@ mod first_run_queue {
     }
     #[test]
     fn d7_atomic_write() {
-        let m = post(40).machine;
+        let m = post(41).machine;
         check(
             7,
             m.clone(),
@@ -959,8 +1242,108 @@ mod first_run_queue {
         assert!(out.stop && out.effects.is_empty());
     }
     #[test]
+    fn q1_q10_nothing_is_drained_or_removed_unless_joined() {
+        // Accepting an item is the inbox's work and never depends on the join (Q-1,
+        // Q-10). The machine's part: outside `joined` every item is kept as it is.
+        for m in machines() {
+            if matches!(m.state(), State::Joined { .. }) && m.session().is_some() {
+                continue;
+            }
+            for it in [
+                bound(),
+                Item::Bound("b".into()),
+                Item::Unbound,
+                Item::Undecodable,
+            ] {
+                for durable in [false, true] {
+                    check(1, m.clone(), item(it.clone(), durable), vec![], false, true);
+                }
+            }
+            check(1, m, QueueInput::End, vec![], false, true);
+        }
+    }
+    #[test]
+    fn q5_q6_mismatches_never_crowd_out_a_match() {
+        // 200 items for another account, more than the inbox's bound of 128, are all
+        // kept and counted; the drain has no limit of its own and reaches the match.
+        let m = post(41).machine;
+        let mut counted = 0;
+        for _ in 0..200 {
+            let out = m.queue(&key(), item(Item::Bound("b".into()), false));
+            assert_eq!((out.row, out.stop), (5, false));
+            assert!(out.effects.is_empty());
+            counted += usize::from(out.counted);
+        }
+        assert_eq!(counted, 200);
+        check(
+            7,
+            m.clone(),
+            item(bound(), false),
+            vec![Effect::DrainItem(key())],
+            false,
+            false,
+        );
+        check(
+            8,
+            m,
+            QueueInput::End,
+            vec![Effect::RequestSync(key())],
+            false,
+            false,
+        );
+    }
+    #[test]
+    fn q8_q9_marking_survives_a_crash_before_the_upgrade() {
+        let mark = || vec![Effect::MarkLegacyItems("a".into())];
+        // The Home says yes while unbound items are left: no upgrade on this pass.
+        let m = step(
+            post(44).machine,
+            confirmed(false),
+            joined(true, false),
+            vec![],
+        );
+        check(
+            3,
+            m.clone(),
+            item(Item::Unbound, false),
+            mark(),
+            false,
+            false,
+        );
+        // An item once marked is bound, and is never marked again.
+        check(
+            7,
+            m.clone(),
+            item(bound(), false),
+            vec![Effect::DrainItem(key())],
+            false,
+            false,
+        );
+        // The next launch is still legacy, marks the rest, and asks again.
+        let mut f = before_facts(13);
+        f.request = req();
+        f.selector = same();
+        let out = m.pass_with(f).machine.opened_with(report(grant()));
+        assert_eq!(out.row, Some(44));
+        let m = exact(out, joined(true, false), vec![ask_home()]);
+        check(
+            3,
+            m.clone(),
+            item(Item::Unbound, true),
+            mark(),
+            false,
+            false,
+        );
+        step(
+            m,
+            confirmed(true),
+            joined(true, false),
+            vec![Effect::RereadSelector],
+        );
+    }
+    #[test]
     fn d8_final_check() {
-        let m = post(40).machine;
+        let m = post(41).machine;
         check(
             8,
             m.clone(),
@@ -1013,7 +1396,7 @@ mod first_run_dispositions {
             $(#[test] fn $name() {
                 let code = codes()[$index-1].clone();
                 assert_eq!(disposition(&code), ($state, Action::$action));
-                let m = step(post(56).machine, answer(code.clone()), $state, vec![]);
+                let m = step(post(58).machine, answer(code.clone()), $state, vec![]);
                 assert_eq!(m.refusal(), Some(&code));
             })+
         }
@@ -1076,7 +1459,7 @@ mod first_run_resolutions {
                 ..empty()
             },
         ] {
-            assert_eq!(pass(f).row, Some(37));
+            assert_eq!(pass(f).row, Some(38));
         }
     }
     #[test]
@@ -1086,19 +1469,22 @@ mod first_run_resolutions {
             Journal::Unfinished,
             Journal::Admitted("b".into()),
         ] {
-            let mut f = before_facts(27);
-            f.journal = journal.clone();
-            assert_eq!(pass(f).row, Some(27));
-            let mut f = before_facts(13);
-            f.journal = journal;
-            // Row 2 still rejects a different admitted account before row 13.
-            let row = if matches!(f.journal, Journal::Admitted(_)) {
-                2
-            } else {
-                13
-            };
-            assert_eq!(pass(f).row, Some(row));
+            for row in [27, 13] {
+                // With a record the record decides; and C9 holds whatever the journal
+                // says, also when it names another account.
+                let mut f = before_facts(row);
+                f.journal = journal.clone();
+                let out = pass(f);
+                assert_eq!(out.row, Some(row));
+                exact(out, Detecting, vec![opened()]);
+            }
         }
+        // Outside C9 an admitted journal is part of the app's own account (row 2).
+        let mut f = before_facts(35);
+        f.journal = Journal::Admitted("b".into());
+        let out = pass(f);
+        assert_eq!(out.row, Some(2));
+        exact(out, Unknown, vec![]);
     }
     #[test]
     fn a7_04_interrupted_upgrade() {
@@ -1124,9 +1510,9 @@ mod first_run_resolutions {
             exact(pass(before_facts(row)), JoinProblem, vec![]);
         }
         for (row, legacy) in [(13, true), (17, false)] {
-            let out = opening(row, |f| f.selector = Selector::Unavailable)
-                .dispatch_after(report(grant()));
-            assert_eq!(out.machine.state(), &joined(legacy, false));
+            let out =
+                opening(row, |f| f.selector = Selector::Unavailable).opened_with(report(grant()));
+            exact(out, joined(legacy, false), vec![Effect::Attach(key())]);
         }
         let mut f = before_facts(32);
         f.selector = Selector::Unavailable;
@@ -1141,7 +1527,8 @@ mod first_run_resolutions {
             (18, 18),
             (24, 19),
             (26, 19),
-            (35, 31),
+            (34, 31),
+            (36, 31),
         ] {
             let mut f = before_facts(fixture);
             f.selector = selected("b", "other", true);
@@ -1163,7 +1550,10 @@ mod first_run_resolutions {
             m,
             Event::ContinueWithDevice,
             Detecting,
-            vec![Effect::WriteRecord(r)],
+            vec![Effect::WriteRecord {
+                record: r,
+                prior: None,
+            }],
         );
     }
     #[test]
@@ -1171,38 +1561,43 @@ mod first_run_resolutions {
         for origin in [13, 17] {
             let f = before_facts(origin);
             let mut m = FirstRun::new(host());
-            for _ in 0..2 {
-                let out = m
-                    .dispatch_before(f.clone())
-                    .machine
-                    .dispatch_after(report(grant()));
+            for pass in 0..2 {
+                let out = m.pass_with(f.clone()).machine.opened_with(report(grant()));
                 m = exact(out, joined(origin == 13, false), vec![insert()]);
+                // The library is attached on entry. A later pass over the same
+                // session asks for the insert again and attaches nothing.
+                let attach = if pass == 0 {
+                    vec![Effect::Attach(key())]
+                } else {
+                    vec![]
+                };
                 m = step(
                     m,
                     Event::Inserted(InsertResult::Inserted),
                     joined(origin == 13, false),
-                    vec![Effect::Attach(key())],
+                    attach,
                 );
             }
         }
     }
     #[test]
     fn a7_10_legacy_resume() {
-        let out = post(48);
-        let [Effect::WriteRecord(r), Effect::Show(_)] = out.effects.as_slice() else {
+        let out = post(50);
+        let [Effect::WriteRecord { record: r, .. }, Effect::Show(_)] = out.effects.as_slice()
+        else {
             panic!("missing requested record")
         };
-        let mut f = before_facts(36);
+        let mut f = before_facts(37);
         f.record = JoinRecord::Record(r.clone());
-        let out = pass(f).machine.dispatch_after(report(grant()));
-        assert_eq!(out.row, Some(55));
+        let out = pass(f).machine.opened_with(report(grant()));
+        assert_eq!(out.row, Some(57));
         let m = step(
             out.machine,
             confirmed(true),
             Detecting,
             vec![Effect::RereadSelector],
         );
-        step(m, reread(same()), Detecting, vec![Effect::AdoptLegacy]);
+        step(m, reread(same()), Detecting, vec![adopt()]);
     }
     #[test]
     fn a7_11_legacy_c8_without_generation() {
@@ -1211,26 +1606,30 @@ mod first_run_resolutions {
             f.generation = Generation::Absent;
             f.selector = same();
         })
-        .dispatch_after(report(grant()));
+        .opened_with(report(grant()));
         exact(out, joined(false, false), vec![Effect::Attach(key())]);
     }
     #[test]
     fn a7_12_local_revocation() {
-        for (origin, row) in [(28, 54), (13, 42), (17, 40)] {
+        for (origin, row, state, effects) in [
+            (28, 56, refused(Action::None), vec![]),
+            (13, 43, joined(true, false), vec![Effect::Attach(key())]),
+            (17, 41, joined(false, false), vec![Effect::Attach(key())]),
+        ] {
             let mut r = report(grant());
             r.revocation = Revocation::Revoked;
             let out = opening(origin, |f| {
                 f.request = req();
                 f.selector = same();
             })
-            .dispatch_after(r);
+            .opened_with(r);
             assert_eq!(out.row, Some(row));
-            assert!(!out.effects.contains(&Effect::AskHome));
+            exact(out, state, effects);
         }
     }
     #[test]
     fn a7_13_c9_home_answers() {
-        let m = post(43).machine;
+        let m = post(44).machine;
         for code in codes() {
             if matches!(code, RefusalCode::Unavailable | RefusalCode::NoAnswer) {
                 step(m.clone(), answer(code), joined(true, false), vec![]);
@@ -1250,12 +1649,7 @@ mod first_run_resolutions {
             joined(true, false),
             vec![Effect::RereadSelector],
         );
-        let m = step(
-            m,
-            reread(same()),
-            joined(true, false),
-            vec![Effect::AdoptLegacy],
-        );
+        let m = step(m, reread(same()), joined(true, false), vec![adopt()]);
         step(
             m,
             Event::Written(WriteResult::Failed),
@@ -1269,7 +1663,7 @@ mod first_run_resolutions {
             f.request = req();
             f.selector = selected("b", "other", true);
         })
-        .dispatch_after(report(grant()));
+        .opened_with(report(grant()));
         exact(out, joined(true, true), vec![Effect::Attach(key())]);
     }
     #[test]
@@ -1280,7 +1674,7 @@ mod first_run_resolutions {
             Continue,
             vec![],
         );
-        assert!(m.words().is_some());
+        assert_eq!(m.note(), Some(&Note::HistoryNotVerified));
         step(
             welcome(),
             Event::Attempt(Attempt::NoQuorum),
@@ -1295,7 +1689,7 @@ mod first_run_resolutions {
             namespaces: Namespaces::Lacks(vec![]),
         };
         step(welcome(), e.clone(), CannotHold, vec![]);
-        unchanged(post(40).machine, e);
+        unchanged(post(41).machine, e);
     }
     #[test]
     fn a7_17_create_race_then_c8() {
@@ -1312,7 +1706,7 @@ mod first_run_resolutions {
         let mut f = before_facts(17);
         f.selector = other;
         exact(
-            m.dispatch_before(f).machine.dispatch_after(report(grant())),
+            m.pass_with(f).machine.opened_with(report(grant())),
             joined(false, true),
             vec![Effect::Attach(key())],
         );
@@ -1356,7 +1750,7 @@ mod first_run_resolutions {
     #[test]
     fn a7_19_folder_verification_failure() {
         let m = screen(10)
-            .transition(Event::ChooseLibrary {
+            .on(Event::ChooseLibrary {
                 account: "a".into(),
                 candidate_home: Some("candidate".into()),
             })
@@ -1366,27 +1760,23 @@ mod first_run_resolutions {
     #[test]
     fn a7_20_other_invite_while_joined() {
         let m = step(
-            post(40).machine,
+            post(41).machine,
             Event::Resolve(Resolution::Confirmed(target("b"))),
             OtherLibrary,
             vec![Effect::Detach],
         );
         let mut f = before_facts(17);
         f.selector = same();
-        assert_eq!(
-            m.dispatch_before(f)
-                .machine
-                .dispatch_after(report(grant()))
-                .row,
-            Some(40)
-        );
+        let out = m.pass_with(f).machine.opened_with(report(grant()));
+        assert_eq!(out.row, Some(41));
+        exact(out, joined(false, false), vec![Effect::Attach(key())]);
     }
 }
 
 /// Independent literal preconditions. Broad predicates (including the catch-all)
 /// overlap deliberately. A row is effective iff it matches and every earlier
 /// predicate is false. Compare that partition with the public dispatch.
-fn preconditions(f: &Facts) -> [bool; 37] {
+fn preconditions(f: &Facts) -> [bool; 38] {
     use Stage::*;
     let r = match &f.record {
         JoinRecord::Record(r) => Some(r),
@@ -1422,7 +1812,7 @@ fn preconditions(f: &Facts) -> [bool; 37] {
     if let SavedPointer::Account(a) = &f.pointer {
         names.push(a);
     }
-    if no_record {
+    if no_record && !(f.marker == Marker::Empty && p) {
         if let Journal::Admitted(a) = &f.journal {
             names.push(a);
         }
@@ -1493,13 +1883,14 @@ fn preconditions(f: &Facts) -> [bool; 37] {
         no_marker && no_record && p && other,
         no_marker && no_record && matches!(f.journal, Journal::Unreadable | Journal::Unfinished),
         no_marker && no_record && p && unavailable,
-        no_marker && no_record && p && matches!(f.journal, Journal::Admitted(_)),
+        no_marker && no_record && p && matches!(f.journal, Journal::Admitted(_)) && missing,
+        no_marker && no_record && p && matches!(f.journal, Journal::Admitted(_)) && digest,
         no_marker && no_record && no_journal && p && missing,
         no_marker && no_record && no_journal && p && digest,
         true,
     ]
 }
-fn check_partition(out: Outcome, first: u8, predicates: &[bool], seen: &mut [bool; 56]) {
+fn check_partition(out: Outcome, first: u8, predicates: &[bool], seen: &mut [bool; 58]) {
     let fired = out.row.unwrap();
     let effective: Vec<_> = predicates
         .iter()
@@ -1511,7 +1902,7 @@ fn check_partition(out: Outcome, first: u8, predicates: &[bool], seen: &mut [boo
     seen[usize::from(fired - 1)] = true;
     assert!(!out.effects.contains(&Effect::RunHostCreate));
     if matches!(out.machine.state(), State::Joined { .. }) {
-        assert!((40..=43).contains(&fired));
+        assert!((41..=44).contains(&fired));
     }
 }
 
@@ -1541,7 +1932,7 @@ mod first_run_totality {
     use super::*;
     #[test]
     fn before_open() {
-        let mut seen = [false; 56];
+        let mut seen = [false; 58];
         let mut check =
             |f: &Facts| check_partition(pass(f.clone()), 1, &preconditions(f), &mut seen);
         let mut records = vec![JoinRecord::Absent, JoinRecord::Unreadable];
@@ -1637,15 +2028,15 @@ mod first_run_totality {
                 }
             }
         }
-        assert!(seen[..37].iter().all(|matched| *matched));
+        assert!(seen[..38].iter().all(|matched| *matched));
     }
     #[test]
     fn after_open() {
-        let mut seen = [false; 56];
+        let mut seen = [false; 58];
         // Each reachable opening continuation, both formats, both sides of
         // every digest comparison, each I15 report, I16, and selector relation.
         // T4 follows the same rows as 23, without the selector precondition.
-        for from in [4, 13, 17, 23, 25, 27, 28, 30, 34, 36] {
+        for from in [4, 13, 17, 23, 25, 27, 28, 30, 35, 37] {
             for format in [Format::Legacy, Format::New] {
                 for selector in selectors() {
                     for before in [StoredRequest::Absent, req()] {
@@ -1661,14 +2052,10 @@ mod first_run_totality {
                         }
                         let mut m = out.machine;
                         if from == 4 {
-                            m = m
-                                .transition(Event::ContinueWithDevice)
-                                .machine
-                                .transition(ok())
-                                .machine;
+                            m = m.on(Event::ContinueWithDevice).machine.on(ok()).machine;
                         }
-                        if from == 34 {
-                            m = m.transition(ok()).machine;
+                        if from == 35 {
+                            m = m.on(ok()).machine;
                         }
                         if m.state() != &State::Detecting {
                             continue;
@@ -1707,11 +2094,14 @@ mod first_run_totality {
                                                 || reread == StoredRequest::Absent
                                                 || revoked),
                                         from == 13,
-                                        matches!(from, 30 | 34),
-                                        matches!(from, 4 | 23 | 25 | 36) && grant,
+                                        matches!(from, 30 | 35),
+                                        matches!(from, 4 | 23 | 25 | 37) && grant,
+                                        matches!(from, 4 | 23)
+                                            && waiting
+                                            && reread == StoredRequest::Absent,
                                         matches!(from, 4 | 23) && waiting,
-                                        matches!(from, 25 | 36) && waiting && changed,
-                                        matches!(from, 25 | 36) && waiting && !changed,
+                                        matches!(from, 25 | 37) && waiting && changed,
+                                        matches!(from, 25 | 37) && waiting && !changed,
                                         from == 27 && waiting,
                                         from == 27 && grant && format == Format::New,
                                         from == 27
@@ -1725,8 +2115,8 @@ mod first_run_totality {
                                         from == 28,
                                     ];
                                     check_partition(
-                                        m.clone().dispatch_after(r),
-                                        38,
+                                        m.clone().opened_with(r),
+                                        39,
                                         &predicates,
                                         &mut seen,
                                     );
@@ -1737,7 +2127,7 @@ mod first_run_totality {
                 }
             }
         }
-        assert!(seen[37..].iter().all(|matched| *matched));
+        assert!(seen[38..].iter().all(|matched| *matched));
     }
 }
 
@@ -1750,20 +2140,20 @@ fn check_detection_effect(e: &Effect) {
         | Effect::RereadSelector
         | Effect::AskPresence(_)
         | Effect::ListFolder
-        | Effect::WriteRecord(_)
+        | Effect::WriteRecord { .. }
         | Effect::OpenSession(_)
         | Effect::StartAttempt { .. }
         | Effect::StartPairing
-        | Effect::SignGrant
-        | Effect::Publish
-        | Effect::AskHome
-        | Effect::AdoptLegacy
+        | Effect::SignGrant(_)
+        | Effect::Publish(_)
+        | Effect::AskHome(_)
+        | Effect::AdoptLegacy(_)
         | Effect::WriteJoinedFlag(_)
         | Effect::InsertSelector { .. }
         | Effect::Attach(_)
         | Effect::Detach
         | Effect::RunHostCreate
-        | Effect::ConvertJournal => {}
+        | Effect::ConvertJournal { .. } => {}
         Effect::MarkLegacyItems(_)
         | Effect::DrainItem(_)
         | Effect::RemoveItem
@@ -1799,11 +2189,7 @@ fn events() -> Vec<Event> {
             candidate_home: Some("candidate".into()),
         },
         Event::FolderVerified(true),
-        Event::Attempt(Attempt::Promoted {
-            session: "s".into(),
-            homes: homes(),
-            digest: "d".into(),
-        }),
+        promoted(),
         Event::VerifiedHistory {
             controllers: vec![],
             namespaces: Namespaces::Covers,
@@ -1820,16 +2206,16 @@ fn events() -> Vec<Event> {
     ]
 }
 fn machines() -> Vec<FirstRun> {
-    let mut cases: Vec<_> = (1..=37)
+    let mut cases: Vec<_> = (1..=38)
         .map(screen)
-        .chain((38..=56).map(|r| post(r).machine))
+        .chain((39..=58).map(|r| post(r).machine))
         .collect();
     cases.extend([
         creating(),
         inserting(),
         welcome(),
         compare(),
-        post(49).machine.transition(Event::Approve).machine,
+        post(51).machine.on(Event::Approve).machine,
     ]);
     cases
 }
@@ -1840,7 +2226,7 @@ mod first_run_invariants {
     fn creation_requires_explicit_choice() {
         for m in machines() {
             for e in events() {
-                let out = m.clone().transition(e.clone());
+                let out = m.clone().on(e.clone());
                 if out.effects.contains(&Effect::RunHostCreate) {
                     assert_eq!(e, Event::StartNewLibrary);
                     assert!(matches!(
@@ -1856,8 +2242,8 @@ mod first_run_invariants {
     }
     #[test]
     fn detection_never_deletes() {
-        for row in 1..=56 {
-            let out = if row <= 37 {
+        for row in 1..=58 {
+            let out = if row <= 38 {
                 pass(before_facts(row))
             } else {
                 post(row)
@@ -1867,7 +2253,7 @@ mod first_run_invariants {
         for m in machines() {
             for e in events() {
                 m.clone()
-                    .transition(e)
+                    .on(e)
                     .effects
                     .iter()
                     .for_each(check_detection_effect);
@@ -1876,7 +2262,7 @@ mod first_run_invariants {
     }
     #[test]
     fn unreadable_stops_join_work() {
-        for row in 1..=37 {
+        for row in 1..=38 {
             for damage in 0..7 {
                 let mut f = before_facts(row);
                 match damage {
@@ -1892,44 +2278,36 @@ mod first_run_invariants {
                 for e in events() {
                     assert!(m
                         .clone()
-                        .transition(e)
+                        .on(e)
                         .effects
                         .iter()
                         .all(|e| matches!(e, Effect::ReadFacts | Effect::Show(_))));
                 }
             }
         }
-        // I11 has its own ownership row; C9 can open but cannot upgrade an
-        // unreadable journal. With R present the journal is never consulted.
-        let m = opening(13, |f| {
-            f.journal = Journal::Unreadable;
-            f.request = req();
-        });
-        exact(m.dispatch_after(report(grant())), State::Unknown, vec![]);
+        // I11 has its own ownership row. With R present the journal is never consulted.
         exact(pass(before_facts(32)), State::PasskeyJoinOwned, vec![]);
     }
     #[test]
     fn joined_requires_a_marker() {
         for m in machines() {
             for e in events() {
-                let out = m.clone().transition(e);
-                if !matches!(m.state(), State::Joined { .. }) && !matches!(out.row, Some(40..=43)) {
+                let out = m.clone().on(e);
+                if !matches!(m.state(), State::Joined { .. }) && !matches!(out.row, Some(41..=44)) {
                     assert!(!matches!(out.machine.state(), State::Joined { .. }));
                 }
             }
         }
-        for from in [30, 34] {
-            let m = opening(from, |_| {})
-                .dispatch_after(report(grant()))
-                .machine;
-            let mut out = m.transition(reread(same()));
+        for from in [30, 35] {
+            let m = opening(from, |_| {}).opened_with(report(grant())).machine;
+            let mut out = m.on(reread(same()));
             while !out.effects.contains(&Effect::WriteJoinedFlag("a".into())) {
                 assert!(out
                     .effects
                     .iter()
-                    .any(|e| matches!(e, Effect::AdoptLegacy | Effect::WriteRecord(_))));
+                    .any(|e| matches!(e, Effect::AdoptLegacy(_) | Effect::WriteRecord { .. })));
                 assert!(!matches!(out.machine.state(), State::Joined { .. }));
-                out = out.machine.transition(ok());
+                out = out.machine.on(ok());
             }
             step(
                 out.machine.clone(),
@@ -1947,42 +2325,533 @@ mod first_run_invariants {
     }
 }
 
-mod first_run_spec_questions {
+/// Events that only the person causes.
+fn persons(e: &Event) -> bool {
+    matches!(
+        e,
+        Event::CheckAgain
+            | Event::Retry { .. }
+            | Event::Resolve(_)
+            | Event::ContinueWithDevice
+            | Event::UsePasskey
+            | Event::StartNewLibrary
+            | Event::ChooseLibrary { .. }
+            | Event::StartPairing
+            | Event::Approve
+    )
+}
+fn asks_for_a_passkey(effects: &[Effect]) -> bool {
+    effects
+        .iter()
+        .any(|e| matches!(e, Effect::AskPresence(_) | Effect::StartAttempt { .. }))
+}
+
+mod first_run_rulings {
     use super::*;
     #[test]
     fn absent_digests() {
-        let mut f = before_facts(34);
-        f.request = StoredRequest::Absent;
-        exact(pass(f), State::Unknown, vec![]);
+        // Rows 34 and 47: no record is written without the request's digest.
+        exact(pass(before_facts(34)), State::Unknown, vec![]);
         let mut r = report(OpenedSession::Waiting);
         r.request = StoredRequest::Absent;
-        exact(
-            opening(23, |_| {}).dispatch_after(r),
-            State::Unknown,
+        exact(opening(23, |_| {}).opened_with(r), State::Unknown, vec![]);
+    }
+    #[test]
+    fn open_journal_keeps_c9_joined_without_the_upgrade() {
+        // Row 43: an unfinished or unreadable journal belongs to the passkey join
+        // screen, and one that names another account is not this library's. The device
+        // stays joined; no call is built and no upgrade written.
+        for journal in [
+            Journal::Unfinished,
+            Journal::Unreadable,
+            Journal::Admitted("b".into()),
+        ] {
+            let out = opening(13, |f| {
+                f.journal = journal.clone();
+                f.request = req();
+                f.selector = same();
+            })
+            .opened_with(report(grant()));
+            assert_eq!(out.row, Some(43));
+            exact(out, joined(true, false), vec![Effect::Attach(key())]);
+        }
+    }
+    #[test]
+    fn confirming_the_same_account_keeps_progress() {
+        // T3: a record at requested, granted or admitted is never rewritten as
+        // `opening`, and a joined app is not detached.
+        let confirm = || Event::Resolve(Resolution::Confirmed(target("a")));
+        let pending = post(58).machine.on(answer(RefusalCode::NotGranted)).machine;
+        assert_eq!(pending.state(), &State::PendingAdmission);
+        let unsaved = post(45)
+            .machine
+            .on(reread(same()))
+            .machine
+            .on(Event::Written(WriteResult::Failed))
+            .machine;
+        assert_eq!(unsaved.state(), &State::JoinProblem);
+        let unavailable = opening(17, |f| f.selector = Selector::Unavailable)
+            .opened_with(report(grant()))
+            .machine;
+        assert_eq!(unavailable.state(), &joined(false, false));
+        for m in [
+            post(51).machine,
+            post(56).machine,
+            pending,
+            unsaved,
+            post(41).machine,
+            post(43).machine,
+            unavailable,
+            screen(32),
+        ] {
+            unchanged(m, confirm());
+        }
+    }
+    #[test]
+    fn passkey_is_asked_only_by_the_person() {
+        // No get and no attempt starts from a launch, an answer or a report.
+        for m in machines() {
+            for e in events().into_iter().filter(|e| !persons(e)) {
+                let out = m.clone().on(e.clone());
+                assert!(
+                    !asks_for_a_passkey(&out.effects),
+                    "{e:?} in {:?}",
+                    m.state()
+                );
+            }
+        }
+        // T11: when no eligible credential answers, the screen is shown again and
+        // nothing is asked until the person presses its button.
+        let m = step(
+            welcome(),
+            Event::Attempt(Attempt::NoAnswer),
+            State::Continue,
+            vec![],
+        );
+        for e in events().into_iter().filter(|e| !persons(e)) {
+            assert!(!asks_for_a_passkey(&m.clone().on(e).effects));
+        }
+        step(
+            m,
+            Event::UsePasskey,
+            State::WelcomeBack,
+            vec![write(Stage::Opening, Format::New)],
+        );
+        // T31: the ordinary sheet is a button. Only the person's press presents it,
+        // and one attempt offers it once.
+        let m = step(
+            welcome(),
+            Event::Attempt(Attempt::NoImmediateAnswer),
+            State::WelcomeBack,
+            vec![],
+        );
+        assert!(m.passkey_sheet_offered());
+        assert_eq!(m.operation(), None);
+        for e in events().into_iter().filter(|e| !persons(e)) {
+            assert!(!asks_for_a_passkey(&m.clone().on(e).effects));
+        }
+        let sheet = Effect::StartAttempt {
+            account: "a".into(),
+            candidate_home: "candidate".into(),
+            credential_id: credential().id,
+            sheet: true,
+        };
+        let m = step(m, Event::UsePasskey, State::WelcomeBack, vec![sheet]);
+        assert!(!m.passkey_sheet_offered());
+        let m = step(
+            m,
+            Event::Attempt(Attempt::NoImmediateAnswer),
+            State::Continue,
+            vec![],
+        );
+        assert!(!m.passkey_sheet_offered());
+        // Where the platform cannot ask without a sheet, a pass asks nothing.
+        let quiet = Host {
+            silent_get: false,
+            ..host()
+        };
+        let m = FirstRun::new(quiet).on(Event::Launch).machine;
+        let mut f = empty();
+        f.folder = CloudFolder::NotAsked;
+        step(
+            m,
+            Event::FactsRead(f),
+            State::Detecting,
+            vec![Effect::ListFolder],
+        );
+    }
+}
+
+/// T1: a launch or a return to the foreground while a result is outstanding starts
+/// nothing. It is one remembered pass, run when the step in progress has settled.
+mod first_run_deferred_pass {
+    use super::*;
+    use State::*;
+    /// Both events, twice over, while `m` awaits a result: nothing is requested.
+    fn held(m: FirstRun) -> FirstRun {
+        let mut last = m;
+        for e in [Event::Launch, Event::Foreground, Event::Launch] {
+            let out = last.clone().on(e);
+            assert!(out.effects.is_empty(), "{:?}", out.effects);
+            assert_eq!(out.machine.state(), last.state());
+            assert_eq!(out.machine.operation(), last.operation());
+            last = out.machine;
+        }
+        last
+    }
+    /// The answer settles the step, and the one remembered pass follows it.
+    fn then_pass(m: FirstRun, answer: Event, mut effects: Vec<Effect>) -> FirstRun {
+        effects.push(Effect::ReadFacts);
+        let m = step(m, answer, Detecting, effects);
+        // The pass was remembered once: when it ends, no other follows.
+        let out = m.clone().on(Event::FactsRead(before_facts(1)));
+        assert_eq!(out.machine.state(), &Unknown);
+        assert!(!out.effects.contains(&Effect::ReadFacts));
+        m
+    }
+    fn chosen() -> FirstRun {
+        screen(10)
+            .on(Event::ChooseLibrary {
+                account: "a".into(),
+                candidate_home: Some("candidate".into()),
+            })
+            .machine
+    }
+    #[test]
+    fn read_facts_and_the_automatic_questions() {
+        // A pass is already under way: the event is covered by it.
+        let m = FirstRun::new(host()).on(Event::Launch).machine;
+        let m = held(m);
+        let mut f = empty();
+        f.folder = CloudFolder::NotAsked;
+        let m = step(
+            m,
+            Event::FactsRead(f),
+            Detecting,
+            vec![Effect::AskPresence("rp".into())],
+        );
+        let m = step(
+            held(m),
+            Event::Presence(Presence::NoAnswer(String::new())),
+            Detecting,
+            vec![Effect::ListFolder],
+        );
+        step(
+            held(m),
+            Event::Folder(CloudFolder::Absent),
+            choices(true, false),
             vec![],
         );
     }
     #[test]
-    fn secondary_paths_preserve_progress() {
-        step(
-            post(49).machine,
-            Event::Resolve(Resolution::Confirmed(target("a"))),
-            State::Unknown,
+    fn ask_presence() {
+        for row in [4, 12] {
+            let m = screen(row).on(Event::UsePasskey).machine;
+            then_pass(
+                held(m),
+                Event::Presence(Presence::NoAnswer(String::new())),
+                vec![],
+            );
+        }
+    }
+    #[test]
+    fn write_opening_and_open_session() {
+        let m = screen(4).on(Event::ContinueWithDevice).machine;
+        then_pass(held(m.clone()), Event::Written(WriteResult::Failed), vec![]);
+        let m = step(held(m), ok(), Detecting, vec![opened()]);
+        then_pass(
+            held(m),
+            Event::SessionReported(report(OpenedSession::Failed)),
             vec![],
         );
-        let f = Facts {
-            selector: Selector::Unsupported,
-            presence: Presence::Credential(credential()),
-            ..empty()
-        };
-        step(
-            pass(f).machine,
-            Event::ChooseLibrary {
-                account: "a".into(),
-                candidate_home: Some("candidate".into()),
-            },
-            State::Unknown,
+        let m = held(opening(17, |f| f.selector = same()));
+        then_pass(
+            m,
+            Event::SessionReported(report(grant())),
+            vec![Effect::Attach(key())],
+        );
+    }
+    #[test]
+    fn start_attempt() {
+        then_pass(held(welcome()), Event::Attempt(Attempt::NoAnswer), vec![]);
+        // A promoted attempt is recorded before the pass runs.
+        let m = step(
+            held(welcome()),
+            promoted(),
+            Detecting,
+            vec![Effect::RereadSelector],
+        );
+        let m = step(
+            held(m),
+            reread(same()),
+            Detecting,
+            vec![write(Stage::Admitted("d".into()), Format::New)],
+        );
+        let m = step(
+            held(m),
+            ok(),
+            Detecting,
+            vec![Effect::WriteJoinedFlag("a".into())],
+        );
+        then_pass(held(m), ok(), vec![Effect::Attach(key())]);
+    }
+    #[test]
+    fn run_host_create_and_its_insert() {
+        then_pass(
+            held(creating()),
+            Event::Created(CreateResult::Cancelled),
             vec![],
+        );
+        let m = step(
+            held(creating()),
+            Event::Created(CreateResult::Created {
+                account: "a".into(),
+                homes: homes(),
+            }),
+            Detecting,
+            vec![insert()],
+        );
+        // The insert's result is a pass already: the remembered one is not added.
+        then_pass(held(m), Event::Inserted(InsertResult::Inserted), vec![]);
+    }
+    #[test]
+    fn each_step_of_the_approval() {
+        let start = || post(51).machine.on(Event::Approve).machine;
+        // A stop at a reread settles the step.
+        then_pass(held(start()), reread(selected("b", "other", true)), vec![]);
+        // Otherwise the approval runs to its end: nothing is left signed and unpublished.
+        let m = step(
+            held(start()),
+            reread(same()),
+            Detecting,
+            vec![write(Stage::Approving("d".into()), Format::New)],
+        );
+        let m = step(held(m), ok(), Detecting, vec![Effect::RereadSelector]);
+        let m = step(held(m), reread(same()), Detecting, vec![sign()]);
+        let m = step(held(m), ok(), Detecting, vec![Effect::RereadSelector]);
+        let m = step(
+            held(m),
+            reread(same()),
+            Detecting,
+            vec![Effect::RereadSelector],
+        );
+        let m = step(held(m), reread(same()), Detecting, vec![publish()]);
+        let m = step(held(m), ok(), Detecting, vec![ask_home()]);
+        then_pass(held(m), answer(RefusalCode::NotGranted), vec![]);
+    }
+    #[test]
+    fn ask_home_and_the_steps_of_admission() {
+        then_pass(held(post(58).machine), answer(RefusalCode::Expired), vec![]);
+        let m = step(
+            held(post(57).machine),
+            confirmed(true),
+            Detecting,
+            vec![Effect::RereadSelector],
+        );
+        let m = step(held(m), reread(same()), Detecting, vec![adopt()]);
+        let m = step(
+            held(m),
+            ok(),
+            Detecting,
+            vec![write(Stage::Admitted("d".into()), Format::New)],
+        );
+        let m = step(
+            held(m),
+            ok(),
+            Detecting,
+            vec![Effect::WriteJoinedFlag("a".into())],
+        );
+        then_pass(held(m), ok(), vec![Effect::Attach(key())]);
+        // The legacy upgrade's call: the device stays joined and attached.
+        then_pass(
+            held(post(44).machine),
+            answer(RefusalCode::NoAnswer),
+            vec![],
+        );
+    }
+    #[test]
+    fn convert_journal_and_write_requested() {
+        let m = held(pass(before_facts(35)).machine);
+        step(m, ok(), Detecting, vec![opened()]);
+        then_pass(held(post(48).machine), ok(), vec![]);
+    }
+    #[test]
+    fn insert_selector_on_entry_to_joined() {
+        let m = opening(17, |_| {}).opened_with(report(grant())).machine;
+        then_pass(
+            held(m),
+            Event::Inserted(InsertResult::Inserted),
+            vec![Effect::Attach(key())],
+        );
+    }
+    #[test]
+    fn folder_history() {
+        then_pass(held(chosen()), Event::FolderVerified(false), vec![]);
+    }
+}
+
+/// A result is used only for the operation it answers, and only when it is about the
+/// account and session that operation named. These do not go through the row tables.
+mod first_run_correlation {
+    use super::*;
+    use State::*;
+    fn same_machine(out: Outcome, m: &FirstRun) {
+        assert!(out.effects.is_empty(), "{:?}", out.effects);
+        assert_eq!(out.operation, None);
+        assert_eq!(&out.machine, m);
+    }
+    #[test]
+    fn a_session_of_another_account_is_not_used() {
+        // Record `granted` for account a; the adapter opens b's session by mistake.
+        for origin in [13, 17, 23, 25, 27, 28, 30, 37] {
+            let m = opening(origin, |f| f.selector = same());
+            let mut r = report(grant());
+            r.account = "b".into();
+            r.session = "of-b".into();
+            let out = m.opened_with(r);
+            assert_eq!(out.row, None);
+            exact(out, Unknown, vec![]);
+        }
+    }
+    #[test]
+    fn a_home_answer_for_another_call_confirms_nothing() {
+        for other in [
+            Binding {
+                account: "b".into(),
+                ..binding()
+            },
+            Binding {
+                session: "of-b".into(),
+                ..binding()
+            },
+            Binding {
+                digest: "x".into(),
+                ..binding()
+            },
+        ] {
+            let yes = || Event::Home {
+                answer: HomeAnswer::Confirmed,
+                marking_complete: true,
+                binding: other.clone(),
+            };
+            for row in [57, 58] {
+                step(post(row).machine, yes(), Unknown, vec![]);
+            }
+            // A legacy device stays joined; only the upgrade is given up.
+            step(post(44).machine, yes(), joined(true, false), vec![]);
+        }
+    }
+    #[test]
+    fn a_promotion_in_another_account_admits_nothing() {
+        let other = Event::Attempt(Attempt::Promoted {
+            account: "b".into(),
+            session: "of-b".into(),
+            homes: homes(),
+            digest: "d".into(),
+        });
+        step(welcome(), other, Unknown, vec![]);
+    }
+    #[test]
+    fn a_late_acknowledgement_releases_nothing() {
+        // The write for the first confirmation is outstanding when the person
+        // confirms again. Its acknowledgement must not start the second attempt.
+        let m = screen(4).on(Event::UsePasskey).machine;
+        let m = m
+            .on(Event::Presence(Presence::Credential(credential())))
+            .machine;
+        let first = m.operation().unwrap();
+        let m = step(
+            m,
+            Event::Resolve(Resolution::Confirmed(target("a"))),
+            WelcomeBack,
+            vec![write(Stage::Opening, Format::New)],
+        );
+        let second = m.operation().unwrap();
+        assert_ne!(first, second);
+        same_machine(m.clone().answer(first, ok()), &m);
+        exact(m.answer(second, ok()), WelcomeBack, vec![attempt()]);
+    }
+    #[test]
+    fn a_result_is_accepted_only_under_its_operation() {
+        let m = screen(4).on(Event::ContinueWithDevice).machine;
+        let operation = m.operation().unwrap();
+        // Not as a plain event, not under another ID, and no event as a result.
+        same_machine(FirstRun::transition(m.clone(), ok()), &m);
+        same_machine(m.clone().answer(spent(), ok()), &m);
+        same_machine(m.clone().answer(operation, Event::Launch), &m);
+        // A result of another kind than the one awaited releases nothing either.
+        same_machine(m.clone().answer(operation, reread(same())), &m);
+        exact(m.answer(operation, ok()), Detecting, vec![opened()]);
+    }
+    #[test]
+    fn every_awaited_effect_has_an_operation_of_its_own() {
+        let mut seen = vec![];
+        let mut note = |m: &FirstRun| {
+            let operation = m.operation().unwrap();
+            assert!(!seen.contains(&operation));
+            seen.push(operation);
+        };
+        let mut m = post(51).machine.on(Event::Approve).machine;
+        note(&m);
+        for e in [
+            reread(same()),
+            ok(),
+            reread(same()),
+            ok(),
+            reread(same()),
+            reread(same()),
+            ok(),
+        ] {
+            let earlier = m.clone();
+            m = m.on(e.clone()).machine;
+            note(&m);
+            // The step that was just answered cannot be answered again.
+            let again = m.clone().answer(earlier.operation().unwrap(), e);
+            same_machine(again, &m);
+        }
+        // A settled machine waits for nothing.
+        let m = m.on(answer(RefusalCode::NotGranted)).machine;
+        assert_eq!(m.operation(), None);
+    }
+    #[test]
+    fn write_preconditions() {
+        let prior = |out: &Outcome| match out.effects.first() {
+            Some(Effect::WriteRecord { prior, .. }) => prior.clone(),
+            other => panic!("not a write: {other:?}"),
+        };
+        // From nothing: no record may exist.
+        assert_eq!(prior(&screen(4).on(Event::ContinueWithDevice)), None);
+        // Row 48: `requested` over the record at `opening` that the pass read.
+        assert_eq!(prior(&post(48)), Some(record(Stage::Opening, Format::New)));
+        // T21: `approving` over `requested`.
+        let m = post(51).machine.on(Event::Approve).machine;
+        assert_eq!(
+            prior(&m.on(reread(same()))),
+            Some(record(Stage::Requested("d".into()), Format::New))
+        );
+        // T16: `admitted` over the `opening` this machine wrote and saw read back.
+        let m = welcome().on(promoted()).machine;
+        assert_eq!(
+            prior(&m.on(reread(same()))),
+            Some(record(Stage::Opening, Format::New))
+        );
+        // T22 after an approval on this device: `admitted` over `granted`.
+        let mut m = post(51).machine.on(Event::Approve).machine;
+        for e in [
+            reread(same()),
+            ok(),
+            reread(same()),
+            ok(),
+            reread(same()),
+            reread(same()),
+            ok(),
+            confirmed(true),
+        ] {
+            m = m.on(e).machine;
+        }
+        assert_eq!(
+            prior(&m.on(reread(same()))),
+            Some(record(Stage::Granted("d".into()), Format::New))
         );
     }
 }

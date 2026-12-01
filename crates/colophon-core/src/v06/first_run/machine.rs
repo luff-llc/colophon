@@ -32,13 +32,25 @@ impl Facts {
                 SavedPointer::Account(a) => Some(a),
                 _ => None,
             },
+            // A.7.3: once the C9 shape matches, the journal is not part of the app's
+            // own account. It must not stop a legacy app that is joined and working.
             match (&self.record, &self.journal) {
-                (JoinRecord::Absent, Journal::Admitted(a)) => Some(a),
+                (JoinRecord::Absent, Journal::Admitted(a)) if !self.legacy_joined() => Some(a),
                 _ => None,
             },
         ]
         .into_iter()
         .flatten()
+    }
+
+    /// C9: an empty marker and a saved pointer, with no record or one at `admitted`.
+    fn legacy_joined(&self) -> bool {
+        self.marker == Marker::Empty
+            && matches!(self.pointer, SavedPointer::Account(_))
+            && !self
+                .record()
+                .is_some_and(|r| !matches!(r.stage, Stage::Admitted(_)))
+            && self.record != JoinRecord::Unreadable
     }
 
     fn record(&self) -> Option<&Record> {
@@ -93,8 +105,8 @@ impl Opening {
             Self::Requested => 27,
             Self::Granted => 28,
             Self::Admitted => 30,
-            Self::Journal => 34,
-            Self::MidJoin => 36,
+            Self::Journal => 35,
+            Self::MidJoin => 37,
             Self::Confirmed => return None,
         })
     }
@@ -110,6 +122,11 @@ struct Join {
     homes: Vec<String>,
     session: Option<String>,
     revocation: Revocation,
+    /// The join record as this app last read or wrote it: the precondition of the
+    /// next write (§9 rule 5).
+    recorded: Option<Record>,
+    /// The record a write in progress will leave, once it reports.
+    writing: Option<Record>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,13 +177,19 @@ pub struct FirstRun {
     attached: Option<SessionKey>,
     origin: Option<State>,
     create_conflict: Option<String>,
-    from_49: bool,
+    awaiting_approval: bool,
     legacy_upgrade: bool,
     comparison_available: bool,
     retry_after: Option<u64>,
     refusal: Option<RefusalCode>,
-    words: Option<String>,
+    note: Option<Note>,
+    deferred: bool,
     digits: Option<String>,
+    next_operation: u64,
+    awaiting: Option<OperationId>,
+    attempt: Option<(Confirmed, Vec<u8>)>,
+    sheet_offered: bool,
+    sheet_used: bool,
 }
 
 /// The result of one pure step. A.3 decisions carry their original row number.
@@ -176,6 +199,9 @@ pub struct Outcome {
     pub machine: FirstRun,
     /// What the adapter carries out, in order. The screen to show is last.
     pub effects: Vec<Effect>,
+    /// The operation the adapter must answer. At most one effect of a step reports a
+    /// result; its result is given to [`FirstRun::answer`] with this ID, unchanged.
+    pub operation: Option<OperationId>,
     /// The A.3 row that decided, when the step was a dispatch.
     pub row: Option<u8>,
 }
@@ -185,6 +211,50 @@ impl Outcome {
         self.row = Some(row);
         self
     }
+
+    /// T1: runs the one remembered pass when the step has settled.
+    fn settled(self) -> Self {
+        if !(self.machine.deferred && self.machine.pending == Pending::Idle) {
+            return self;
+        }
+        let Outcome {
+            machine,
+            mut effects,
+            row,
+            ..
+        } = self;
+        // X1: one screen, last. The pass replaces the screen the step settled on.
+        if matches!(effects.last(), Some(Effect::Show(_))) {
+            effects.pop();
+        }
+        let next = machine.pass();
+        effects.extend(next.effects);
+        Outcome {
+            machine: next.machine,
+            effects,
+            operation: next.operation,
+            row,
+        }
+    }
+}
+
+/// The events that report the result of an effect.
+fn is_result(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::FactsRead(_)
+            | Event::SessionReported(_)
+            | Event::Presence(_)
+            | Event::Folder(_)
+            | Event::SelectorRead { .. }
+            | Event::Created(_)
+            | Event::Inserted(_)
+            | Event::FolderVerified(_)
+            | Event::Attempt(_)
+            | Event::VerifiedHistory { .. }
+            | Event::Home { .. }
+            | Event::Written(_)
+    )
 }
 
 impl FirstRun {
@@ -199,12 +269,18 @@ impl FirstRun {
             attached: None,
             origin: None,
             create_conflict: None,
-            from_49: false,
+            awaiting_approval: false,
             legacy_upgrade: false,
             comparison_available: true,
             retry_after: None,
             refusal: None,
-            words: None,
+            note: None,
+            deferred: false,
+            next_operation: 0,
+            awaiting: None,
+            attempt: None,
+            sheet_offered: false,
+            sheet_used: false,
             digits: None,
         }
     }
@@ -244,9 +320,19 @@ impl FirstRun {
     pub fn refusal(&self) -> Option<&RefusalCode> {
         self.refusal.as_ref()
     }
-    /// A plain note for the present screen: what an attempt's refusal said, or what failed.
-    pub fn words(&self) -> Option<&str> {
-        self.words.as_deref()
+    /// A note for the present screen, for the host to word and localise.
+    pub fn note(&self) -> Option<&Note> {
+        self.note.as_ref()
+    }
+    /// The operation whose result is outstanding, if any.
+    pub fn operation(&self) -> Option<OperationId> {
+        self.awaiting
+    }
+    /// Whether `welcomeBack` shows the button for the ordinary passkey sheet. The sheet
+    /// is presented only when the person presses it ([`Event::UsePasskey`]), once for
+    /// an attempt.
+    pub fn passkey_sheet_offered(&self) -> bool {
+        self.state == State::WelcomeBack && self.sheet_offered
     }
     /// The digits to compare, in `confirm`.
     pub fn digits(&self) -> Option<&str> {
@@ -276,11 +362,21 @@ impl FirstRun {
             effects.insert(0, Effect::Detach);
         }
         self.state = state.clone();
+        // Every continuation waits for one result, under an ID of its own. An ID is
+        // never issued twice, so an answer to an earlier operation matches nothing.
+        self.awaiting = if pending == Pending::Idle {
+            None
+        } else {
+            self.next_operation = self.next_operation.wrapping_add(1);
+            Some(OperationId(self.next_operation))
+        };
+        let operation = self.awaiting;
         self.pending = pending;
         effects.push(Effect::Show(state));
         Outcome {
             machine: self,
             effects,
+            operation,
             row: None,
         }
     }
@@ -297,8 +393,31 @@ impl FirstRun {
         Outcome {
             machine: self,
             effects: vec![],
+            operation: None,
             row: None,
         }
+    }
+
+    /// What a signing or confirming effect is bound to. Without all three nothing
+    /// is asked.
+    fn binding(&self) -> Option<Binding> {
+        let j = self.join.as_ref()?;
+        Some(Binding {
+            account: j.account.clone(),
+            session: j.session.clone()?,
+            digest: j.digest.clone()?,
+        })
+    }
+
+    fn bound(self, state: State, pending: Pending, effect: fn(Binding) -> Effect) -> Outcome {
+        let Some(binding) = self.binding() else {
+            return self.screen(State::Unknown);
+        };
+        self.issue(state, pending, effect(binding))
+    }
+
+    fn ask_home(self) -> Outcome {
+        self.bound(State::Detecting, Pending::Home, Effect::AskHome)
     }
 
     fn joined(mut self, legacy: bool, ask: bool) -> Outcome {
@@ -329,21 +448,24 @@ impl FirstRun {
         } else {
             Pending::Idle
         };
-        self.legacy_upgrade = ask;
+        let call = if ask { self.binding() } else { None };
+        self.legacy_upgrade = call.is_some();
         if insert {
             // X15 reports before X16. The durable flag already establishes this screen.
             return self.step(State::Joined { legacy, note }, pending, effects);
         }
-        self.attached = Some(key.clone());
-        effects.push(Effect::Attach(key));
-        if ask {
-            effects.push(Effect::AskHome);
+        if self.attached.as_ref() != Some(&key) {
+            self.attached = Some(key.clone());
+            effects.push(Effect::Attach(key));
         }
-        self.step(
-            State::Joined { legacy, note },
-            if ask { Pending::Home } else { pending },
-            effects,
-        )
+        let pending = match call {
+            Some(binding) => {
+                effects.push(Effect::AskHome(binding));
+                Pending::Home
+            }
+            None => pending,
+        };
+        self.step(State::Joined { legacy, note }, pending, effects)
     }
 
     fn guard(self, guard: Guard) -> Outcome {
@@ -371,15 +493,14 @@ fn selected(host: &Host, app: &str, homes: &[String]) -> (u8, State) {
     }
 }
 
-/// A.3 first-match partition. The catch-all is reached only after row 36.
+/// A.3 first-match partition. The catch-all is reached only after row 37.
 fn before(host: &Host, f: &Facts) -> Decision {
     use Decision::{Open, Screen};
     use State::*;
     if f.unreadable() {
         return Screen(1, Unknown);
     }
-    // SPEC-QUESTION: A.7.3 says C9 ignores the journal, while row 2 includes
-    // an admitted journal when R is absent. Conflicting named accounts stop here.
+    // Row 2 counts an admitted journal only outside C9 (A.7.3).
     let mut accounts = f.accounts();
     if let Some(first) = accounts.next() {
         if accounts.any(|a| a != first) {
@@ -499,30 +620,37 @@ fn before(host: &Host, f: &Facts) -> Decision {
             return Screen(33, JoinProblem);
         }
         if matches!(f.journal, Journal::Admitted(_)) {
+            // The admitted record carries the stored request's digest.
+            if f.request == StoredRequest::Absent {
+                return Screen(34, Unknown);
+            }
             return Open(Opening::Journal, a.clone());
         }
         if f.request == StoredRequest::Absent {
-            return Screen(35, Unknown);
+            return Screen(36, Unknown);
         }
         return Open(Opening::MidJoin, a.clone());
     }
-    Screen(37, Unknown)
+    Screen(38, Unknown)
 }
 
 impl FirstRun {
-    /// A.3 rows 1–37, given a completed pass (I15 is implicitly notOpened).
-    pub fn dispatch_before(mut self, facts: Facts) -> Outcome {
+    /// A.3 rows 1–38, given a completed pass (I15 is implicitly notOpened).
+    pub(crate) fn dispatch_before(mut self, facts: Facts) -> Outcome {
         let decision = before(&self.host, &facts);
         self.create_conflict = None;
-        self.from_49 = false;
+        self.awaiting_approval = false;
         self.legacy_upgrade = false;
         self.origin = None;
         self.join = None;
         self.retry_after = None;
         self.refusal = None;
-        self.words = None;
+        self.note = None;
         self.digits = None;
         self.comparison_available = true;
+        self.attempt = None;
+        self.sheet_offered = false;
+        self.sheet_used = false;
         match decision {
             Decision::Screen(row, state) => {
                 self.facts = Some(facts);
@@ -537,6 +665,7 @@ impl FirstRun {
                             StoredRequest::Digest(d) => Some(d.clone()),
                             _ => None,
                         });
+                let convert = digest.clone();
                 self.join = Some(Join {
                     account: account.clone(),
                     format: r.map_or(Format::Legacy, |r| r.format),
@@ -547,16 +676,20 @@ impl FirstRun {
                     homes: vec![],
                     session: None,
                     revocation: Revocation::None,
+                    recorded: r.cloned(),
+                    writing: None,
                 });
-                // SPEC-QUESTION: row 34 converts J to an admitted record, but I11
-                // supplies no request digest when I9 is absent. Stop before X18.
-                let missing_request = facts.request == StoredRequest::Absent;
                 self.facts = Some(facts);
-                if origin == Opening::Journal && missing_request {
-                    return self.screen(State::Unknown).numbered(34);
-                }
                 let mut outcome = if origin == Opening::Journal {
-                    self.issue(State::Detecting, Pending::Convert, Effect::ConvertJournal)
+                    // Row 35 requires the stored request, so the digest is in hand.
+                    let Some(digest) = convert else {
+                        return self.screen(State::Unknown);
+                    };
+                    self.issue(
+                        State::Detecting,
+                        Pending::Convert,
+                        Effect::ConvertJournal { account, digest },
+                    )
                 } else {
                     self.issue(
                         State::Detecting,
@@ -570,8 +703,8 @@ impl FirstRun {
         }
     }
 
-    /// A.3 rows 38–56. Only a machine awaiting X7 accepts a session report.
-    pub fn dispatch_after(mut self, report: SessionReport) -> Outcome {
+    /// A.3 rows 39–58. Only a machine awaiting X7 accepts a session report.
+    pub(crate) fn dispatch_after(mut self, report: SessionReport) -> Outcome {
         use OpenedSession::*;
         use Opening::*;
         let Pending::Opening(origin) = self.pending else {
@@ -580,89 +713,97 @@ impl FirstRun {
         let (Some(j), Some(f)) = (&mut self.join, &self.facts) else {
             return self.screen(State::Unknown);
         };
+        // The report is for the account that was asked for, or it is not used at all.
+        if report.account != j.account {
+            return self.screen(State::Unknown);
+        }
         j.homes = report.homes;
         j.session = Some(report.session);
         j.revocation = report.revocation;
         if report.result == Failed {
-            return self.screen(State::JoinProblem).numbered(38);
+            return self.screen(State::JoinProblem).numbered(39);
         }
         if report.result == Unreadable || report.request == StoredRequest::Unreadable {
-            return self.screen(State::Unknown).numbered(39);
+            return self.screen(State::Unknown).numbered(40);
         }
         if origin == NamedMarker {
-            return self.joined(false, false).numbered(40);
+            return self.joined(false, false).numbered(41);
         }
         if origin == EmptyMarker {
             if other_account(&f.selector, &j.account).is_some() {
-                return self.joined(true, false).numbered(41);
+                return self.joined(true, false).numbered(42);
             }
+            // The upgrade writes a record, which would hide a journal that the passkey
+            // join screen still owns or that names another account. Such a device
+            // stays joined and is not upgraded.
+            let journal_open = f.record == JoinRecord::Absent
+                && match &f.journal {
+                    super::Journal::Absent => false,
+                    super::Journal::Admitted(a) => a != &j.account,
+                    super::Journal::Unfinished | super::Journal::Unreadable => true,
+                };
             if f.request == StoredRequest::Absent
                 || report.request == StoredRequest::Absent
                 || report.revocation == Revocation::Revoked
+                || journal_open
             {
-                return self.joined(true, false).numbered(42);
+                return self.joined(true, false).numbered(43);
             }
-            // SPEC-QUESTION: A.7.3 lets C9 open despite an unreadable J. With
-            // no record to supersede J, do not sign X12 or write an upgrade.
-            if f.record == JoinRecord::Absent && f.journal == super::Journal::Unreadable {
-                return self.screen(State::Unknown).numbered(43);
-            }
-            return self.joined(true, true).numbered(43);
+            return self.joined(true, true).numbered(44);
         }
         if matches!(origin, Admitted | Journal) {
-            return self.guard(Guard::Admit).numbered(44);
+            return self.guard(Guard::Admit).numbered(45);
         }
         if matches!(origin, NoPointer | WithPointer | MidJoin | Confirmed)
             && matches!(report.result, Grant(_))
         {
-            return self.screen(State::Unknown).numbered(45);
+            return self.screen(State::Unknown).numbered(46);
         }
         if matches!(origin, NoPointer | Confirmed) {
-            // SPEC-QUESTION: row 46 needs a digest, but I9 can still be absent after
-            // opening. Do not record a request until the adapter can read its digest.
-            return self.requested(report.request).numbered(46);
-        }
-        if matches!(origin, WithPointer | MidJoin) {
-            if report.request != f.request {
+            // No request is recorded until its digest can be read.
+            if report.request == StoredRequest::Absent {
                 return self.screen(State::Unknown).numbered(47);
             }
             return self.requested(report.request).numbered(48);
         }
+        if matches!(origin, WithPointer | MidJoin) {
+            if report.request != f.request {
+                return self.screen(State::Unknown).numbered(49);
+            }
+            return self.requested(report.request).numbered(50);
+        }
         if origin == Requested && report.result == Waiting {
-            self.from_49 = true;
-            return self.screen(State::Waiting).numbered(49);
+            self.awaiting_approval = true;
+            return self.screen(State::Waiting).numbered(51);
         }
         if origin == Requested && j.format == Format::New {
-            return self.screen(State::Unknown).numbered(50);
+            return self.screen(State::Unknown).numbered(52);
         }
         if let Grant(d) = &report.result {
             if origin == Requested
                 && (j.digest.as_ref() != Some(d)
                     || report.request != StoredRequest::Digest(d.clone()))
             {
-                return self.screen(State::Unknown).numbered(51);
+                return self.screen(State::Unknown).numbered(53);
             }
         }
         if origin == Granted && report.result == Waiting {
-            return self.screen(State::Unknown).numbered(52);
+            return self.screen(State::Unknown).numbered(54);
         }
         if matches!(&report.result, Grant(d) if origin == Granted && j.digest.as_ref() != Some(d)) {
-            return self.screen(State::Unknown).numbered(53);
+            return self.screen(State::Unknown).numbered(55);
         }
         if report.revocation == Revocation::Revoked {
             return self
                 .screen(State::Refused {
                     action: Action::None,
                 })
-                .numbered(54);
+                .numbered(56);
         }
         if origin == Requested {
-            return self
-                .issue(State::Detecting, Pending::Home, Effect::AskHome)
-                .numbered(55);
+            return self.ask_home().numbered(57);
         }
-        self.issue(State::Detecting, Pending::Home, Effect::AskHome)
-            .numbered(56)
+        self.ask_home().numbered(58)
     }
 
     fn requested(mut self, request: StoredRequest) -> Outcome {
@@ -675,10 +816,12 @@ impl FirstRun {
             stage: Stage::Requested(d),
             format: j.format,
         };
+        let prior = j.recorded.clone();
+        j.writing = Some(record.clone());
         self.issue(
             State::Detecting,
             Pending::WriteRequested,
-            Effect::WriteRecord(record),
+            Effect::WriteRecord { record, prior },
         )
     }
 }
@@ -709,7 +852,8 @@ pub fn disposition(code: &RefusalCode) -> (State, Action) {
 }
 
 impl FirstRun {
-    fn pass(self) -> Outcome {
+    fn pass(mut self) -> Outcome {
+        self.deferred = false;
         self.issue(State::Detecting, Pending::Facts, Effect::ReadFacts)
     }
 
@@ -770,21 +914,24 @@ impl FirstRun {
         {
             return self.screen(State::OtherLibrary);
         }
+        // T3: confirming the account this app already has progress for changes nothing.
+        // A record past `opening` is never rewritten, and a joined app stays attached.
+        if self.join.as_ref().is_some_and(|j| j.digest.is_some())
+            || f.record().is_some_and(|r| r.stage != Stage::Opening)
+            || matches!(self.state, State::Joined { .. } | State::PasskeyJoinOwned)
+        {
+            return self.unchanged();
+        }
         if f.unreadable() || (f.record == JoinRecord::Absent && f.journal == Journal::Unreadable) {
             return self.screen(State::Unknown);
         }
         if f.selector == Selector::Unavailable {
             return self.screen(State::JoinProblem);
         }
-        // SPEC-QUESTION: T3 also permits confirming the current account on a screen
-        // with a durable request or admission. T4 would overwrite it with opening.
-        // Preserve the record until a pass reconciles it.
-        if self.join.as_ref().is_some_and(|j| j.digest.is_some())
-            || f.record().is_some_and(|r| r.stage != Stage::Opening)
-            || matches!(self.state, State::Joined { .. } | State::PasskeyJoinOwned)
-        {
-            return self.screen(State::Unknown);
-        }
+        self.note = None;
+        self.attempt = None;
+        self.sheet_offered = false;
+        self.sheet_used = false;
         // T11, T14: a declined or unverified attempt returns to the screen B1 started from.
         // A confirmation made while an attempt is running keeps that first screen.
         if self.state != State::WelcomeBack {
@@ -800,6 +947,7 @@ impl FirstRun {
             format,
             stage: Stage::Opening,
         };
+        let prior = f.record().cloned();
         self.join = Some(Join {
             account: target.account.clone(),
             format,
@@ -808,6 +956,8 @@ impl FirstRun {
             session: None,
             homes: vec![],
             revocation: Revocation::None,
+            recorded: prior.clone(),
+            writing: Some(record.clone()),
         });
         let state = if credential.is_some() {
             State::WelcomeBack
@@ -817,12 +967,12 @@ impl FirstRun {
         self.issue(
             state,
             Pending::WriteOpening(target, credential),
-            Effect::WriteRecord(record),
+            Effect::WriteRecord { record, prior },
         )
     }
 
-    fn write_stage(self, stage: Stage, format: Format, next: Pending) -> Outcome {
-        let Some(j) = &self.join else {
+    fn write_stage(mut self, stage: Stage, format: Format, next: Pending) -> Outcome {
+        let Some(j) = &mut self.join else {
             return self.screen(State::Unknown);
         };
         let record = Record {
@@ -830,12 +980,14 @@ impl FirstRun {
             format,
             stage,
         };
+        let prior = j.recorded.clone();
+        j.writing = Some(record.clone());
         let state = if self.legacy_upgrade {
             self.state.clone()
         } else {
             State::Detecting
         };
-        self.issue(state, next, Effect::WriteRecord(record))
+        self.issue(state, next, Effect::WriteRecord { record, prior })
     }
 
     fn write_flag(self) -> Outcome {
@@ -895,12 +1047,12 @@ impl FirstRun {
                 self.write_stage(Stage::Approving(d), format, Pending::WriteApproving)
             }
             Guard::Sign if request != StoredRequest::Digest(d) => self.screen(State::Unknown),
-            Guard::Sign => self.issue(State::Detecting, Pending::Sign, Effect::SignGrant),
+            Guard::Sign => self.bound(State::Detecting, Pending::Sign, Effect::SignGrant),
             Guard::AfterSign => self.guard(Guard::Publish),
-            Guard::Publish => self.issue(State::Detecting, Pending::Publish, Effect::Publish),
+            Guard::Publish => self.bound(State::Detecting, Pending::Publish, Effect::Publish),
             Guard::Admit if j.format == Format::Legacy && !j.homes.is_empty() => {
                 let state = self.state.clone();
-                self.issue(state, Pending::Adopt, Effect::AdoptLegacy)
+                self.bound(state, Pending::Adopt, Effect::AdoptLegacy)
             }
             Guard::Admit | Guard::Promoted => self.admit(),
         }
@@ -921,16 +1073,42 @@ impl FirstRun {
             _ => return self.unchanged(),
         }
         if result == WriteResult::Failed {
-            self.words = Some("Could not save join progress.".into());
+            self.note = Some(Note::ProgressNotSaved);
+            if let Some(j) = &mut self.join {
+                j.writing = None;
+            }
             if self.legacy_upgrade {
                 self.legacy_upgrade = false;
                 return self.screen(state);
             }
             return self.screen(State::JoinProblem);
         }
-        let Some(j) = &self.join else {
+        let Some(j) = &mut self.join else {
             return self.screen(State::Unknown);
         };
+        // What the record now says is the precondition of the next write.
+        let written = j.writing.take();
+        match (&self.pending, j.digest.clone()) {
+            (Pending::Convert, Some(d)) => {
+                j.recorded = Some(Record {
+                    account: j.account.clone(),
+                    stage: Stage::Admitted(d),
+                    format: Format::Legacy,
+                });
+            }
+            (Pending::Sign, Some(d)) => {
+                j.recorded = Some(Record {
+                    account: j.account.clone(),
+                    stage: Stage::Granted(d),
+                    format: j.format,
+                });
+            }
+            _ => {
+                if let Some(record) = written {
+                    j.recorded = Some(record);
+                }
+            }
+        }
         let account = j.account.clone();
         match self.pending.clone() {
             Pending::Convert => self.issue(
@@ -938,15 +1116,21 @@ impl FirstRun {
                 Pending::Opening(Opening::Journal),
                 Effect::OpenSession(account),
             ),
-            Pending::WriteOpening(target, Some(credential)) => self.issue(
-                State::WelcomeBack,
-                Pending::Attempt,
-                Effect::StartAttempt {
-                    account,
-                    candidate_home: target.candidate_home,
-                    credential,
-                },
-            ),
+            Pending::WriteOpening(target, Some(credential)) => {
+                // Only the credential ID goes on. The user handle is a hint for what
+                // to offer and is never part of an attempt (§6.2 rule 2).
+                self.attempt = Some((target.clone(), credential.id.clone()));
+                self.issue(
+                    State::WelcomeBack,
+                    Pending::Attempt,
+                    Effect::StartAttempt {
+                        account,
+                        candidate_home: target.candidate_home,
+                        credential_id: credential.id,
+                        sheet: false,
+                    },
+                )
+            }
             Pending::WriteOpening(_, None) => self.issue(
                 State::Detecting,
                 Pending::Opening(Opening::Confirmed),
@@ -955,7 +1139,7 @@ impl FirstRun {
             Pending::WriteRequested => self.screen(State::Waiting),
             Pending::WriteApproving => self.guard(Guard::Sign),
             Pending::Sign => self.guard(Guard::AfterSign),
-            Pending::Publish => self.issue(State::Detecting, Pending::Home, Effect::AskHome),
+            Pending::Publish => self.ask_home(),
             Pending::Adopt => self.admit(),
             Pending::WriteAdmitted => self.write_flag(),
             Pending::WriteFlag => self.joined(false, false),
@@ -963,7 +1147,16 @@ impl FirstRun {
         }
     }
 
-    fn home(mut self, answer: HomeAnswer, marking_complete: bool) -> Outcome {
+    fn home(mut self, answer: HomeAnswer, marking_complete: bool, binding: Binding) -> Outcome {
+        // An answer about another account, session or request confirms nothing here.
+        if self.binding().as_ref() != Some(&binding) {
+            if self.legacy_upgrade {
+                self.legacy_upgrade = false;
+                let state = self.state.clone();
+                return self.screen(state);
+            }
+            return self.screen(State::Unknown);
+        }
         match answer {
             HomeAnswer::Confirmed if self.legacy_upgrade && !marking_complete => {
                 self.legacy_upgrade = false;
@@ -1038,40 +1231,79 @@ impl FirstRun {
         let State::Joined { legacy, .. } = self.state else {
             return self.screen(State::Unknown);
         };
-        match result {
-            InsertResult::Failed if !legacy => self.screen(State::JoinProblem),
-            result => {
-                let failed = result == InsertResult::Failed;
-                let note = if let InsertResult::Exists(row) = result {
-                    let selector = Selector::Row(row);
-                    let note = other_account(&selector, &key.account).cloned();
-                    if let Some(f) = &mut self.facts {
-                        f.selector = selector;
-                    }
-                    note
-                } else {
-                    None
-                };
-                self.legacy_upgrade &= note.is_none() && !failed;
-                self.attached = Some(key.clone());
-                let mut effects = vec![Effect::Attach(key)];
-                let pending = if self.legacy_upgrade {
-                    effects.push(Effect::AskHome);
-                    Pending::Home
-                } else {
-                    Pending::Idle
-                };
-                self.step(State::Joined { legacy, note }, pending, effects)
+        // T25: the selector is a hint. A failed insert keeps no joined app out of its
+        // library; the insert is requested again on the next pass that finds no row.
+        let failed = result == InsertResult::Failed;
+        let note = if let InsertResult::Exists(row) = result {
+            let selector = Selector::Row(row);
+            let note = other_account(&selector, &key.account).cloned();
+            if let Some(f) = &mut self.facts {
+                f.selector = selector;
             }
+            note
+        } else {
+            None
+        };
+        self.legacy_upgrade &= note.is_none() && !failed;
+        let mut effects = Vec::new();
+        if self.attached.as_ref() != Some(&key) {
+            self.attached = Some(key.clone());
+            effects.push(Effect::Attach(key));
         }
+        let call = if self.legacy_upgrade {
+            self.binding()
+        } else {
+            None
+        };
+        self.legacy_upgrade = call.is_some();
+        let pending = match call {
+            Some(binding) => {
+                effects.push(Effect::AskHome(binding));
+                Pending::Home
+            }
+            None => Pending::Idle,
+        };
+        self.step(State::Joined { legacy, note }, pending, effects)
     }
 
     /// A.4. Apply one event. A write or selector reread releases at most the
     /// next dependent command. Unsolicited replies have no effects.
-    pub fn transition(mut self, event: Event) -> Outcome {
+    ///
+    /// A launch or a return to the foreground while a result is outstanding starts
+    /// nothing. It is remembered as one pass, which runs once the step in progress has
+    /// been answered and nothing more is outstanding (T1).
+    ///
+    /// This takes what the person and the platform do. The result of an effect is not
+    /// accepted here: it goes to [`FirstRun::answer`] with its operation ID.
+    pub fn transition(self, event: Event) -> Outcome {
+        if is_result(&event) {
+            return self.unchanged();
+        }
+        self.apply(event).settled()
+    }
+
+    /// The result of the effect issued as `operation`. A result for any other
+    /// operation, including one this machine issued earlier and no longer waits for,
+    /// has no effect and releases nothing.
+    pub fn answer(self, operation: OperationId, result: Event) -> Outcome {
+        if self.awaiting != Some(operation) || !is_result(&result) {
+            return self.unchanged();
+        }
+        self.apply(result).settled()
+    }
+
+    fn apply(mut self, event: Event) -> Outcome {
         use Event::*;
         match event {
-            Launch | Foreground => self.pass(),
+            Launch | Foreground => match self.pending {
+                Pending::Idle => self.pass(),
+                // A pass is already reading its facts.
+                Pending::Facts | Pending::SilentPresence | Pending::ListFolder => self.unchanged(),
+                _ => {
+                    self.deferred = true;
+                    self.unchanged()
+                }
+            },
             SessionReported(report) => self.dispatch_after(report),
             CheckAgain
                 if matches!(
@@ -1142,6 +1374,28 @@ impl FirstRun {
                 };
                 self.confirmed(target, None)
             }
+            // T31: the ordinary sheet, on the person's press, once for an attempt.
+            UsePasskey
+                if self.state == State::WelcomeBack
+                    && self.pending == Pending::Idle
+                    && self.sheet_offered =>
+            {
+                self.sheet_offered = false;
+                self.sheet_used = true;
+                let Some((target, credential_id)) = self.attempt.clone() else {
+                    return self.screen(State::Unknown);
+                };
+                self.issue(
+                    State::WelcomeBack,
+                    Pending::Attempt,
+                    Effect::StartAttempt {
+                        account: target.account,
+                        candidate_home: target.candidate_home,
+                        credential_id,
+                        sheet: true,
+                    },
+                )
+            }
             UsePasskey
                 if matches!(self.state, State::Choices { .. } | State::Continue)
                     && self.pending == Pending::Idle =>
@@ -1190,30 +1444,29 @@ impl FirstRun {
             }
             Created(r) if self.pending == Pending::Create => self.created(r),
             Inserted(r) => self.inserted(r),
-            FolderChanged if self.state == State::FoundLibrary => self.pass(),
+            FolderChanged if matches!(self.state, State::FoundLibrary | State::NeedsLibrary) => {
+                self.pass()
+            }
             ChooseLibrary {
                 account,
                 candidate_home,
-            } if matches!(self.state, State::FoundLibrary | State::NeedsLibrary) => {
-                if self.state == State::FoundLibrary {
-                    let Some(CloudFolder::Libraries(libraries)) =
-                        self.facts.as_ref().map(|f| &f.folder)
-                    else {
-                        return self.unchanged();
-                    };
-                    let Some(chosen) = libraries.iter().find(|l| l.account == account) else {
-                        return self.unchanged();
-                    };
-                    if !chosen.has_home {
-                        return self.screen(State::UnsupportedLibrary);
-                    }
+            } if self.state == State::FoundLibrary => {
+                let Some(CloudFolder::Libraries(libraries)) =
+                    self.facts.as_ref().map(|f| &f.folder)
+                else {
+                    return self.unchanged();
+                };
+                let Some(chosen) = libraries.iter().find(|l| l.account == account) else {
+                    return self.unchanged();
+                };
+                if !chosen.has_home {
+                    return self.screen(State::UnsupportedLibrary);
                 }
                 let Some(candidate_home) = candidate_home else {
                     return self.screen(State::UnsupportedLibrary);
                 };
-                // SPEC-QUESTION: T10 names needsLibrary even where X5 cannot
-                // read a folder (unsupported selector or held state). Without a
-                // permitted history read, the library cannot be verified.
+                // X5: the folder is read only when S is absent and nothing is held,
+                // which row 10 already required of this screen.
                 if !self
                     .facts
                     .as_ref()
@@ -1245,8 +1498,18 @@ impl FirstRun {
             Attempt(a) if self.pending == Pending::Attempt => match a {
                 super::Attempt::NoAnswer | super::Attempt::NotVerified => {
                     if a == super::Attempt::NotVerified {
-                        self.words = Some("The library history could not be verified.".into());
+                        self.note = Some(Note::HistoryNotVerified);
                     }
+                    let state = self.origin.take().unwrap_or(State::Unknown);
+                    self.screen(state)
+                }
+                // No eligible credential answered an immediate-only get. Nothing was
+                // shown, and nothing is: the screen offers the sheet as a button.
+                super::Attempt::NoImmediateAnswer if !self.sheet_used && self.attempt.is_some() => {
+                    self.sheet_offered = true;
+                    self.screen(State::WelcomeBack)
+                }
+                super::Attempt::NoImmediateAnswer => {
                     let state = self.origin.take().unwrap_or(State::Unknown);
                     self.screen(state)
                 }
@@ -1254,12 +1517,13 @@ impl FirstRun {
                     self.screen(State::JoinProblem)
                 }
                 super::Attempt::Refused(words) => {
-                    self.words = Some(words);
+                    self.note = Some(Note::AttemptRefused(words));
                     self.screen(State::Refused {
                         action: Action::None,
                     })
                 }
                 super::Attempt::Promoted {
+                    account,
                     session,
                     homes,
                     digest,
@@ -1267,6 +1531,10 @@ impl FirstRun {
                     let Some(j) = &mut self.join else {
                         return self.screen(State::Unknown);
                     };
+                    // A promotion for another account admits nothing here.
+                    if account != j.account {
+                        return self.screen(State::Unknown);
+                    }
                     j.session = Some(session);
                     j.homes = homes;
                     j.digest = Some(digest);
@@ -1314,7 +1582,7 @@ impl FirstRun {
                 self.screen(State::Waiting)
             }
             GrantArrived if self.state == State::Waiting => self.pass(),
-            Approve if self.state == State::Waiting && self.from_49 => {
+            Approve if self.state == State::Waiting && self.awaiting_approval => {
                 if self
                     .join
                     .as_ref()
@@ -1329,7 +1597,8 @@ impl FirstRun {
             Home {
                 answer,
                 marking_complete,
-            } if self.pending == Pending::Home => self.home(answer, marking_complete),
+                binding,
+            } if self.pending == Pending::Home => self.home(answer, marking_complete, binding),
             Written(result) => self.written(result),
             SelectorChanged
                 if matches!(self.state, State::SettingUp | State::ConfigurationConflict) =>

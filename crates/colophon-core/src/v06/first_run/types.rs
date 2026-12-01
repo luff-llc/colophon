@@ -266,10 +266,34 @@ pub struct SessionKey {
     pub session: String,
 }
 
+/// The name of one effect that reports a result. The machine issues it with the effect
+/// ([`super::Outcome::operation`]) and the adapter hands it back, unchanged, with the
+/// result ([`super::FirstRun::answer`]). It has no other meaning and cannot be made up:
+/// a result under any other ID releases nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub struct OperationId(pub(super) u64);
+
+/// What a signing or confirming effect is for. The adapter carries the effect out for
+/// exactly this account, session and request, never for whatever it has open, and
+/// echoes the three with a Home's answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Binding {
+    /// The account.
+    pub account: String,
+    /// The adapter's identifier for the opened session.
+    pub session: String,
+    /// The digest of the stored request.
+    pub digest: String,
+}
+
 /// I15, I16 and associated observations. The session identifier is stable across a
 /// reread of the same session. Homes come from the opened library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionReport {
+    /// The account of the session the adapter opened. A report for any other account
+    /// than the one asked for is `unknown`.
+    pub account: String,
     /// I15. What the opened session reports.
     pub result: OpenedSession,
     /// The adapter's identifier for this session.
@@ -388,6 +412,8 @@ pub enum Resolution {
 pub enum Attempt {
     /// The attempt was promoted: this device is a member.
     Promoted {
+        /// The account the attempt was promoted in.
+        account: String,
         /// The adapter's identifier for the promoted session.
         session: String,
         /// The library's Home bases, from the verified history.
@@ -397,6 +423,9 @@ pub enum Attempt {
     },
     /// A get was dismissed, declined or unanswered.
     NoAnswer,
+    /// The history verified and no eligible credential answered an immediate-only get.
+    /// Nothing was shown to the person.
+    NoImmediateAnswer,
     /// The history from the candidate Home did not verify.
     NotVerified,
     /// Too few current Homes gave fresh heads.
@@ -505,6 +534,18 @@ pub enum Action {
     /// Retry: one pass per press.
     Retry,
 }
+/// A note that goes with the present screen. The host words and localises it; the machine
+/// holds no copy of its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Note {
+    /// T23. A write did not land: the app could not save its progress.
+    ProgressNotSaved,
+    /// T14. The candidate Home's history did not verify, and that Home was not used.
+    HistoryNotVerified,
+    /// T15. The admission attempt was refused, with what it said, as received.
+    AttemptRefused(String),
+}
 /// A.2 states 1–20. Joined.legacy identifies C9 specifically.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(
@@ -569,7 +610,8 @@ pub enum State {
 }
 
 /// X1–X20, in appendix order. Attach includes saving the share address and
-/// beginning the whole-area drain (T25). Queue effects apply to the current item.
+/// beginning the whole-area drain (T25); it is requested on entry to `joined` and when
+/// the session changes, not on every pass. Queue effects apply to the current item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     /// X1. Show the state's screen.
@@ -582,8 +624,14 @@ pub enum Effect {
     AskPresence(String),
     /// X5. List the cloud folder, or read and verify a chosen library's history from it.
     ListFolder,
-    /// X6. Write the join record and read it back.
-    WriteRecord(Record),
+    /// X6. Write the join record and read it back, only if the stored record is still
+    /// `prior` (none: no record exists). Anything else there fails the write.
+    WriteRecord {
+        /// The record to write.
+        record: Record,
+        /// The record this app last read or wrote, in whichever store holds it.
+        prior: Option<Record>,
+    },
     /// X7. Open the session of this account.
     OpenSession(String),
     /// X8. Begin step B1 as a passkey admission attempt.
@@ -592,19 +640,25 @@ pub enum Effect {
         account: String,
         /// The candidate Home to ask first.
         candidate_home: String,
-        /// The credential that answered. A candidate only; later gets name controllers from the verified history.
-        credential: Credential,
+        /// The ID of the credential that answered. A candidate only: later gets name
+        /// controllers from the verified history.
+        credential_id: Vec<u8>,
+        /// False: every get is immediate-only and names one eligible credential, so
+        /// nothing is shown when none answers. True: the person pressed the button,
+        /// and the ordinary sheet is presented for the first eligible credential.
+        sheet: bool,
     },
     /// X9. Begin a comparison for the stored request.
     StartPairing,
-    /// X10. Sign the grant and record `granted`, as one unit.
-    SignGrant,
-    /// X11. Publish after an approval.
-    Publish,
-    /// X12. One history exchange, then one confirmation call with the member key.
-    AskHome,
-    /// X13. Adopt a layout that predates the admission store.
-    AdoptLegacy,
+    /// X10. Sign the grant for this request and record `granted`, as one unit.
+    SignGrant(Binding),
+    /// X11. Publish after an approval, over this session.
+    Publish(Binding),
+    /// X12. One history exchange, then one confirmation call with the member key, for
+    /// this account and request.
+    AskHome(Binding),
+    /// X13. Adopt a layout that predates the admission store, for this account.
+    AdoptLegacy(Binding),
     /// X14. Write the marker or joined flag for this account and read it back.
     WriteJoinedFlag(String),
     /// X15. Insert the selector row if the store holds none.
@@ -623,7 +677,12 @@ pub enum Effect {
     /// X17. Run the host's existing create path.
     RunHostCreate,
     /// X18. Turn the journal at `admitted` into a record at `admitted`.
-    ConvertJournal,
+    ConvertJournal {
+        /// The account the journal and the saved pointer name.
+        account: String,
+        /// The digest of the stored request, which the record carries.
+        digest: String,
+    },
     /// X19. Mark the unbound item for this account, under the queue lock.
     MarkLegacyItems(String),
     /// X20. Check the session is still this one and write the item, as one unit.
@@ -636,14 +695,16 @@ pub enum Effect {
     RequestSync(SessionKey),
 }
 
-/// A.4. Replies belong to the machine snapshot that requested the effect.
-/// An adapter discards late replies from an abandoned pass.
+/// A.4. What the person and the platform do goes to [`super::FirstRun::transition`]. The
+/// result of an effect goes to [`super::FirstRun::answer`], with the operation ID the
+/// effect was issued under; the variants that are results say which effect they answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)]
 pub enum Event {
-    /// T1. The app was launched.
+    /// T1. The app was launched. While a result is outstanding this starts nothing and is
+    /// remembered as one pass.
     Launch,
-    /// T1. The app returned to the foreground.
+    /// T1. The app returned to the foreground. Remembered as `Launch` is.
     Foreground,
     /// T1, T30. The person pressed Check Again.
     CheckAgain,
@@ -674,7 +735,8 @@ pub enum Event {
     /// T4. The person chose approval by an app or device that has the library, for the
     /// library the selector offers.
     ContinueWithDevice,
-    /// T5, T6. The person chose to use a passkey.
+    /// T5, T6, T31. The person chose to use a passkey, or pressed the button for the
+    /// ordinary passkey sheet in `welcomeBack`.
     UsePasskey,
     /// T7. The person chose "Start a new library".
     StartNewLibrary,
@@ -682,9 +744,10 @@ pub enum Event {
     Created(CreateResult),
     /// X15. The result of the selector insert.
     Inserted(InsertResult),
-    /// T9. A download finished or failed, or the folder changed.
+    /// T9. A download finished or failed, or the folder changed, in `foundLibrary` or
+    /// `needsLibrary`.
     FolderChanged,
-    /// T10. The person chose a named library.
+    /// T10. The person chose a named library in `foundLibrary`.
     ChooseLibrary {
         /// The chosen library's account.
         account: String,
@@ -716,6 +779,8 @@ pub enum Event {
         answer: HomeAnswer,
         /// Whether marking under Q-8 finished with no unbound item left.
         marking_complete: bool,
+        /// What the call was made for, echoed from the effect.
+        binding: Binding,
     },
     /// I23. The result of the write, signature or publication just requested.
     Written(WriteResult),

@@ -1,7 +1,14 @@
 //! First-run detection and join recovery (docs/first-run.md, Appendix A).
-//! Drive [`FirstRun::transition`] with adapter answers. Completed fact sets and
-//! session reports can also be dispatched directly. Each A.3 outcome identifies
-//! the deciding row. A write must report its result before dependent work starts.
+//!
+//! Give [`FirstRun::transition`] what the person and the platform do. Each step returns
+//! the effects to carry out, in order, and at most one of them reports a result: hand
+//! that result to [`FirstRun::answer`] under the step's [`Outcome::operation`]. A result
+//! under any other ID is not used, so a late or repeated answer releases nothing.
+//!
+//! Every effect that signs, publishes, asks a Home or writes a record names the account,
+//! session and request it is for. Carry it out for exactly those. Always report the
+//! result: a launch or a return to the foreground waits for the one outstanding.
+//! Each A.3 outcome identifies the deciding row.
 
 mod machine;
 mod types;
