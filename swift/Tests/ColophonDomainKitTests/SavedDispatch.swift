@@ -210,4 +210,67 @@ enum SavedTestDispatch {
         default: throw SessionError.invalidCommand
         }
     }
+    static func normalize(name: String, result: Data) throws -> Data {
+        switch name {
+        case "items": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.ItemsQuery.Value>.self, from: result))
+        case "item": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.ItemQuery.Value>.self, from: result))
+        case "readingCounts": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.ReadingCountsQuery.Value>.self, from: result))
+        case "sources": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.SourcesQuery.Value>.self, from: result))
+        case "getPosition": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.PositionQuery.Value>.self, from: result))
+        case "annotations": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.AnnotationsQuery.Value>.self, from: result))
+        case "annotation": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.AnnotationQuery.Value>.self, from: result))
+        case "annotationHistory": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.AnnotationHistoryQuery.Value>.self, from: result))
+        case "feeds": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.FeedsQuery.Value>.self, from: result))
+        case "feedEntries": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.FeedEntriesQuery.Value>.self, from: result))
+        case "savedViews": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.SavedViewsQuery.Value>.self, from: result))
+        case "savedView": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.SavedViewQuery.Value>.self, from: result))
+        case "reviewQueue": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.ReviewQueueQuery.Value>.self, from: result))
+        case "reviewHistory": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.ReviewHistoryQuery.Value>.self, from: result))
+        case "answers": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.AnswersQuery.Value>.self, from: result))
+        case "answer": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.AnswerQuery.Value>.self, from: result))
+        case "connections": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.ConnectionsQuery.Value>.self, from: result))
+        case "subscriptions": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.SubscriptionsQuery.Value>.self, from: result))
+        case "conflicts": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.ConflictsQuery.Value>.self, from: result))
+        case "invalid": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonSavedKit.InvalidQuery.Value>.self, from: result))
+        default: throw SessionError.invalidCommand
+        }
+    }
+    static func enumValue(type: String, value: Data) throws -> Data {
+        switch type {
+        case "CaptureConsumption": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.CaptureConsumption.self, from: value))
+        case "CaptureRetention": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.CaptureRetention.self, from: value))
+        case "SetStateState": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.SetStateState.self, from: value))
+        case "RetainSourceManifestMediaType": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.RetainSourceManifestMediaType.self, from: value))
+        case "PositionPositionPageKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.PositionPositionPageKind.self, from: value))
+        case "PositionPositionPassageKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.PositionPositionPassageKind.self, from: value))
+        case "ReviseAnnotationAction": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.ReviseAnnotationAction.self, from: value))
+        case "ReviseAnnotationAnchorTextKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.ReviseAnnotationAnchorTextKind.self, from: value))
+        case "ReviseAnnotationAnchorItemKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.ReviseAnnotationAnchorItemKind.self, from: value))
+        case "ReviseAnnotationAnchorUnresolvedKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.ReviseAnnotationAnchorUnresolvedKind.self, from: value))
+        case "ReviseViewQueryAvailability": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.ReviseViewQueryAvailability.self, from: value))
+        case "ReviseViewQueryDirection": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.ReviseViewQueryDirection.self, from: value))
+        case "ReviseViewQueryKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.ReviseViewQueryKind.self, from: value))
+        case "ReviseViewQueryShelf": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.ReviseViewQueryShelf.self, from: value))
+        case "ReviseViewQuerySort": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.ReviseViewQuerySort.self, from: value))
+        case "ReviseViewQuerySourceStatus": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.ReviseViewQuerySourceStatus.self, from: value))
+        case "ChangeReviewAction": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.ChangeReviewAction.self, from: value))
+        case "ReviseConnectionRelation": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.ReviseConnectionRelation.self, from: value))
+        case "SetMagazineSubscriptionPlan": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.SetMagazineSubscriptionPlan.self, from: value))
+        case "SetMagazineSubscriptionStatus": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.SetMagazineSubscriptionStatus.self, from: value))
+        case "RetainSourceMetadataKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.RetainSourceMetadataKind.self, from: value))
+        case "RetainSourceMetadataValueVariant2Format": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.RetainSourceMetadataValueVariant2Format.self, from: value))
+        case "RetainImagesAssetsElementMime": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.RetainImagesAssetsElementMime.self, from: value))
+        case "RetainImagesCoverageResultsElementOutcome": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.RetainImagesCoverageResultsElementOutcome.self, from: value))
+        case "SavedViewFilterAvailability": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.SavedViewFilterAvailability.self, from: value))
+        case "SavedViewFilterConsumption": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.SavedViewFilterConsumption.self, from: value))
+        case "SavedViewFilterDirection": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.SavedViewFilterDirection.self, from: value))
+        case "SavedViewFilterKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.SavedViewFilterKind.self, from: value))
+        case "SavedViewFilterRetention": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.SavedViewFilterRetention.self, from: value))
+        case "SavedViewFilterShelf": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.SavedViewFilterShelf.self, from: value))
+        case "SavedViewFilterSort": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.SavedViewFilterSort.self, from: value))
+        case "SavedViewFilterSourceStatus": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.SavedViewFilterSourceStatus.self, from: value))
+        case "SourcesQueryKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonSavedKit.SourcesQueryKind.self, from: value))
+        default: throw SessionError.invalidCommand
+        }
+    }
 }

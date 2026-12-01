@@ -31879,6 +31879,40 @@ public func accountWebauthnPrfInput(salt: Data)throws  -> Data  {
 })
 }
 /**
+ * Compute the canonical reading.saved identity for an image candidate. A candidate whose
+ * identity fields are missing or of the wrong type is refused as malformed.
+ */
+public func savedImageCandidateId(candidateJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_saved_image_candidate_id(
+        FfiConverterString.lower(candidateJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * Compute the canonical reading.saved identity from a source manifest. A manifest whose
+ * identity fields are missing or of the wrong type is refused as malformed.
+ */
+public func savedSourceId(manifestJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_saved_source_id(
+        FfiConverterString.lower(manifestJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * Check the source manifest's structure and identity. Blob bytes are verified by the host.
+ */
+public func savedVerifySourceManifest(manifestJson: String)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_saved_verify_source_manifest(
+        FfiConverterString.lower(manifestJson),uniffiCallStatus
+    )
+}
+}
+/**
  * The stream's WebSocket limits (core `WsConfig::default`).
  */
 public func websocketDefaultConfig() -> WebSocketConfig  {
@@ -32028,6 +32062,15 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input() != 20595) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_saved_image_candidate_id() != 62813) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_saved_source_id() != 50931) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_saved_verify_source_manifest() != 29977) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_websocket_default_config() != 22133) {

@@ -23,7 +23,7 @@ public struct Follow: ListeningDomainCommand {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
         id = try c.decode(String.self, forKey: .init("id"))
-        title = c.contains(.init("title")) ? try c.decode(String.self, forKey: .init("title")) : nil
+        title = try c.decodeIfPresent(String.self, forKey: .init("title"))
         url = try c.decode(String.self, forKey: .init("url"))
         additionalFields = [:]
         let known: Set<String> = ["expect", "id", "title", "url"]
@@ -91,9 +91,9 @@ public struct EditShow: ListeningDomainCommand {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
         id = try c.decode(String.self, forKey: .init("id"))
-        skipIntro = c.contains(.init("skipIntro")) ? try c.decode(Double.self, forKey: .init("skipIntro")) : nil
-        skipOutro = c.contains(.init("skipOutro")) ? try c.decode(Double.self, forKey: .init("skipOutro")) : nil
-        title = c.contains(.init("title")) ? try c.decode(String.self, forKey: .init("title")) : nil
+        skipIntro = try c.decodeIfPresent(Double.self, forKey: .init("skipIntro"))
+        skipOutro = try c.decodeIfPresent(Double.self, forKey: .init("skipOutro"))
+        title = try c.decodeIfPresent(String.self, forKey: .init("title"))
         additionalFields = [:]
         let known: Set<String> = ["expect", "id", "skipIntro", "skipOutro", "title"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -159,7 +159,7 @@ public struct SetPreferencesChangesElement: Codable, Hashable, Sendable {
         expect = try c.decode(DomainNullable<String>.self, forKey: .init("expect"))
         field = try c.decode(String.self, forKey: .init("field"))
         scope = try c.decode(SetPreferencesChangesElementScope.self, forKey: .init("scope"))
-        target = c.contains(.init("target")) ? try c.decode(String.self, forKey: .init("target")) : nil
+        target = try c.decodeIfPresent(String.self, forKey: .init("target"))
         value = try c.decode(DomainNullable<SetPreferencesChangesElementValue>.self, forKey: .init("value"))
         additionalFields = [:]
         let known: Set<String> = ["expect", "field", "scope", "target", "value"]
@@ -273,12 +273,12 @@ public struct Position: ListeningDomainCommand {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        duration = c.contains(.init("duration")) ? try c.decode(Double.self, forKey: .init("duration")) : nil
+        duration = try c.decodeIfPresent(Double.self, forKey: .init("duration"))
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
         id = try c.decode(String.self, forKey: .init("id"))
         seconds = try c.decode(Double.self, forKey: .init("seconds"))
-        seek = c.contains(.init("seek")) ? try c.decode(Bool.self, forKey: .init("seek")) : nil
-        show = c.contains(.init("show")) ? try c.decode(String.self, forKey: .init("show")) : nil
+        seek = try c.decodeIfPresent(Bool.self, forKey: .init("seek"))
+        show = try c.decodeIfPresent(String.self, forKey: .init("show"))
         additionalFields = [:]
         let known: Set<String> = ["duration", "expect", "id", "seconds", "seek", "show"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -320,7 +320,7 @@ public struct RecoverPosition: ListeningDomainCommand {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        duration = c.contains(.init("duration")) ? try c.decode(Double.self, forKey: .init("duration")) : nil
+        duration = try c.decodeIfPresent(Double.self, forKey: .init("duration"))
         expectedPosition = try c.decode(DomainNullable<String>.self, forKey: .init("expectedPosition"))
         expectedState = try c.decode(DomainNullable<String>.self, forKey: .init("expectedState"))
         id = try c.decode(String.self, forKey: .init("id"))
@@ -377,16 +377,16 @@ public struct QueueMetadataElement: Codable, Hashable, Sendable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         audioURL = try c.decode(String.self, forKey: .init("audioURL"))
-        duration = c.contains(.init("duration")) ? try c.decode(Double.self, forKey: .init("duration")) : nil
+        duration = try c.decodeIfPresent(Double.self, forKey: .init("duration"))
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
         feed = try c.decode(String.self, forKey: .init("feed"))
         guid = try c.decode(String.self, forKey: .init("guid"))
         id = try c.decode(String.self, forKey: .init("id"))
-        published = c.contains(.init("published")) ? try c.decode(String.self, forKey: .init("published")) : nil
+        published = try c.decodeIfPresent(String.self, forKey: .init("published"))
         show = try c.decode(String.self, forKey: .init("show"))
         showTitle = try c.decode(String.self, forKey: .init("showTitle"))
         title = try c.decode(String.self, forKey: .init("title"))
-        transcriptExcerpt = c.contains(.init("transcriptExcerpt")) ? try c.decode(String.self, forKey: .init("transcriptExcerpt")) : nil
+        transcriptExcerpt = try c.decodeIfPresent(String.self, forKey: .init("transcriptExcerpt"))
         additionalFields = [:]
         let known: Set<String> = ["audioURL", "duration", "expect", "feed", "guid", "id", "published", "show", "showTitle", "title", "transcriptExcerpt"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -427,7 +427,7 @@ public struct Queue: ListeningDomainCommand {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         episodes = try c.decode([String].self, forKey: .init("episodes"))
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
-        metadata = c.contains(.init("metadata")) ? try c.decode([QueueMetadataElement].self, forKey: .init("metadata")) : nil
+        metadata = try c.decodeIfPresent([QueueMetadataElement].self, forKey: .init("metadata"))
         additionalFields = [:]
         let known: Set<String> = ["episodes", "expect", "metadata"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -474,17 +474,17 @@ public struct Episode: ListeningDomainCommand {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        audioURL = c.contains(.init("audioURL")) ? try c.decode(String.self, forKey: .init("audioURL")) : nil
-        duration = c.contains(.init("duration")) ? try c.decode(Double.self, forKey: .init("duration")) : nil
+        audioURL = try c.decodeIfPresent(String.self, forKey: .init("audioURL"))
+        duration = try c.decodeIfPresent(Double.self, forKey: .init("duration"))
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
-        feed = c.contains(.init("feed")) ? try c.decode(String.self, forKey: .init("feed")) : nil
-        guid = c.contains(.init("guid")) ? try c.decode(String.self, forKey: .init("guid")) : nil
+        feed = try c.decodeIfPresent(String.self, forKey: .init("feed"))
+        guid = try c.decodeIfPresent(String.self, forKey: .init("guid"))
         id = try c.decode(String.self, forKey: .init("id"))
-        published = c.contains(.init("published")) ? try c.decode(String.self, forKey: .init("published")) : nil
-        show = c.contains(.init("show")) ? try c.decode(String.self, forKey: .init("show")) : nil
-        showTitle = c.contains(.init("showTitle")) ? try c.decode(String.self, forKey: .init("showTitle")) : nil
-        title = c.contains(.init("title")) ? try c.decode(String.self, forKey: .init("title")) : nil
-        transcriptExcerpt = c.contains(.init("transcriptExcerpt")) ? try c.decode(String.self, forKey: .init("transcriptExcerpt")) : nil
+        published = try c.decodeIfPresent(String.self, forKey: .init("published"))
+        show = try c.decodeIfPresent(String.self, forKey: .init("show"))
+        showTitle = try c.decodeIfPresent(String.self, forKey: .init("showTitle"))
+        title = try c.decodeIfPresent(String.self, forKey: .init("title"))
+        transcriptExcerpt = try c.decodeIfPresent(String.self, forKey: .init("transcriptExcerpt"))
         additionalFields = [:]
         let known: Set<String> = ["audioURL", "duration", "expect", "feed", "guid", "id", "published", "show", "showTitle", "title", "transcriptExcerpt"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -650,10 +650,10 @@ public struct AddNoteAnchorReference: Codable, Hashable, Sendable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         blob = try c.decode(AddNoteAnchorReferenceBlob.self, forKey: .init("blob"))
-        episode = c.contains(.init("episode")) ? try c.decode(String.self, forKey: .init("episode")) : nil
-        libraryID = c.contains(.init("libraryID")) ? try c.decode(String.self, forKey: .init("libraryID")) : nil
+        episode = try c.decodeIfPresent(String.self, forKey: .init("episode"))
+        libraryID = try c.decodeIfPresent(String.self, forKey: .init("libraryID"))
         revision = try c.decode(String.self, forKey: .init("revision"))
-        show = c.contains(.init("show")) ? try c.decode(String.self, forKey: .init("show")) : nil
+        show = try c.decodeIfPresent(String.self, forKey: .init("show"))
         transcript = try c.decode(String.self, forKey: .init("transcript"))
         additionalFields = [:]
         let known: Set<String> = ["blob", "episode", "libraryID", "revision", "show", "transcript"]
@@ -778,12 +778,12 @@ public struct AddNote: ListeningDomainCommand {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        anchor = c.contains(.init("anchor")) ? try c.decode(AddNoteAnchor.self, forKey: .init("anchor")) : nil
-        capture = c.contains(.init("capture")) ? try c.decode(AddNoteCapture.self, forKey: .init("capture")) : nil
+        anchor = try c.decodeIfPresent(AddNoteAnchor.self, forKey: .init("anchor"))
+        capture = try c.decodeIfPresent(AddNoteCapture.self, forKey: .init("capture"))
         episode = try c.decode(String.self, forKey: .init("episode"))
         id = try c.decode(String.self, forKey: .init("id"))
-        quote = c.contains(.init("quote")) ? try c.decode(String.self, forKey: .init("quote")) : nil
-        seconds = c.contains(.init("seconds")) ? try c.decode(Double.self, forKey: .init("seconds")) : nil
+        quote = try c.decodeIfPresent(String.self, forKey: .init("quote"))
+        seconds = try c.decodeIfPresent(Double.self, forKey: .init("seconds"))
         show = try c.decode(String.self, forKey: .init("show"))
         text = try c.decode(String.self, forKey: .init("text"))
         additionalFields = [:]
@@ -965,7 +965,7 @@ public struct SetSegments: ListeningDomainCommand {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        detector = c.contains(.init("detector")) ? try c.decode(String.self, forKey: .init("detector")) : nil
+        detector = try c.decodeIfPresent(String.self, forKey: .init("detector"))
         episode = try c.decode(String.self, forKey: .init("episode"))
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
         recording = try c.decode(String.self, forKey: .init("recording"))
@@ -1021,9 +1021,9 @@ public struct SaveTranscript: ListeningDomainCommand {
         blob = try c.decode(AddNoteAnchorReferenceBlob.self, forKey: .init("blob"))
         episode = try c.decode(String.self, forKey: .init("episode"))
         id = try c.decode(String.self, forKey: .init("id"))
-        language = c.contains(.init("language")) ? try c.decode(String.self, forKey: .init("language")) : nil
+        language = try c.decodeIfPresent(String.self, forKey: .init("language"))
         receipt = c.contains(.init("receipt")) ? try c.decode(DomainJSON.self, forKey: .init("receipt")) : nil
-        recording = c.contains(.init("recording")) ? try c.decode(String.self, forKey: .init("recording")) : nil
+        recording = try c.decodeIfPresent(String.self, forKey: .init("recording"))
         show = try c.decode(String.self, forKey: .init("show"))
         source = try c.decode(String.self, forKey: .init("source"))
         timed = try c.decode(Bool.self, forKey: .init("timed"))
@@ -1102,7 +1102,7 @@ public struct SetChapters: ListeningDomainCommand {
         entries = try c.decode([SetChaptersEntriesElement].self, forKey: .init("entries"))
         episode = try c.decode(String.self, forKey: .init("episode"))
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
-        origin = c.contains(.init("origin")) ? try c.decode(String.self, forKey: .init("origin")) : nil
+        origin = try c.decodeIfPresent(String.self, forKey: .init("origin"))
         recording = try c.decode(String.self, forKey: .init("recording"))
         show = try c.decode(String.self, forKey: .init("show"))
         source = try c.decode(String.self, forKey: .init("source"))
@@ -1183,22 +1183,22 @@ public struct SavePlaylist: ListeningDomainCommand {
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
-        allShows = c.contains(.init("allShows")) ? try c.decode(Bool.self, forKey: .init("allShows")) : nil
-        archived = c.contains(.init("archived")) ? try c.decode(Bool.self, forKey: .init("archived")) : nil
-        episodes = c.contains(.init("episodes")) ? try c.decode([String].self, forKey: .init("episodes")) : nil
-        excluded = c.contains(.init("excluded")) ? try c.decode([String].self, forKey: .init("excluded")) : nil
+        allShows = try c.decodeIfPresent(Bool.self, forKey: .init("allShows"))
+        archived = try c.decodeIfPresent(Bool.self, forKey: .init("archived"))
+        episodes = try c.decodeIfPresent([String].self, forKey: .init("episodes"))
+        excluded = try c.decodeIfPresent([String].self, forKey: .init("excluded"))
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
         id = try c.decode(String.self, forKey: .init("id"))
-        includeFinished = c.contains(.init("includeFinished")) ? try c.decode(Bool.self, forKey: .init("includeFinished")) : nil
-        included = c.contains(.init("included")) ? try c.decode([String].self, forKey: .init("included")) : nil
-        maxMinutes = c.contains(.init("maxMinutes")) ? try c.decode(Int.self, forKey: .init("maxMinutes")) : nil
+        includeFinished = try c.decodeIfPresent(Bool.self, forKey: .init("includeFinished"))
+        included = try c.decodeIfPresent([String].self, forKey: .init("included"))
+        maxMinutes = try c.decodeIfPresent(Int.self, forKey: .init("maxMinutes"))
         mode = try c.decode(SavePlaylistMode.self, forKey: .init("mode"))
         name = try c.decode(String.self, forKey: .init("name"))
-        order = c.contains(.init("order")) ? try c.decode(SavePlaylistOrder.self, forKey: .init("order")) : nil
-        pinned = c.contains(.init("pinned")) ? try c.decode([String].self, forKey: .init("pinned")) : nil
-        progress = c.contains(.init("progress")) ? try c.decode(SavePlaylistProgress.self, forKey: .init("progress")) : nil
-        shows = c.contains(.init("shows")) ? try c.decode([String].self, forKey: .init("shows")) : nil
-        titleContains = c.contains(.init("titleContains")) ? try c.decode(String.self, forKey: .init("titleContains")) : nil
+        order = try c.decodeIfPresent(SavePlaylistOrder.self, forKey: .init("order"))
+        pinned = try c.decodeIfPresent([String].self, forKey: .init("pinned"))
+        progress = try c.decodeIfPresent(SavePlaylistProgress.self, forKey: .init("progress"))
+        shows = try c.decodeIfPresent([String].self, forKey: .init("shows"))
+        titleContains = try c.decodeIfPresent(String.self, forKey: .init("titleContains"))
         additionalFields = [:]
         let known: Set<String> = ["allShows", "archived", "episodes", "excluded", "expect", "id", "includeFinished", "included", "maxMinutes", "mode", "name", "order", "pinned", "progress", "shows", "titleContains"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -1670,7 +1670,7 @@ public struct AcceptContext: ListeningDomainCommand {
         contributionID = try c.decode(String.self, forKey: .init("contributionID"))
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
         id = try c.decode(String.self, forKey: .init("id"))
-        note = c.contains(.init("note")) ? try c.decode(String.self, forKey: .init("note")) : nil
+        note = try c.decodeIfPresent(String.self, forKey: .init("note"))
         proposal = try c.decode(String.self, forKey: .init("proposal"))
         reference = try c.decode(AddNoteAnchorReference.self, forKey: .init("reference"))
         additionalFields = [:]

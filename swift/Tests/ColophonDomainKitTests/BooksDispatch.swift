@@ -108,4 +108,27 @@ enum BooksTestDispatch {
         default: throw SessionError.invalidCommand
         }
     }
+    static func normalize(name: String, result: Data) throws -> Data {
+        switch name {
+        case "books": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonBooksKit.BooksQuery.Value>.self, from: result))
+        case "book": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonBooksKit.BookQuery.Value>.self, from: result))
+        case "bookCounts": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonBooksKit.BookCountsQuery.Value>.self, from: result))
+        case "bookNotes": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonBooksKit.BookNotesQuery.Value>.self, from: result))
+        case "note": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonBooksKit.NoteQuery.Value>.self, from: result))
+        case "readings": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonBooksKit.ReadingsQuery.Value>.self, from: result))
+        case "catalogMembership": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonBooksKit.CatalogMembershipQuery.Value>.self, from: result))
+        case "conflicts": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonBooksKit.ConflictsQuery.Value>.self, from: result))
+        case "invalid": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonBooksKit.InvalidQuery.Value>.self, from: result))
+        default: throw SessionError.invalidCommand
+        }
+    }
+    static func enumValue(type: String, value: Data) throws -> Data {
+        switch type {
+        case "SetPlanStatus": return try JSONEncoder().encode(JSONDecoder().decode(ColophonBooksKit.SetPlanStatus.self, from: value))
+        case "SetCopyLoanStatus": return try JSONEncoder().encode(JSONDecoder().decode(ColophonBooksKit.SetCopyLoanStatus.self, from: value))
+        case "BooksQueryStatus": return try JSONEncoder().encode(JSONDecoder().decode(ColophonBooksKit.BooksQueryStatus.self, from: value))
+        case "BookNotesQueryOrder": return try JSONEncoder().encode(JSONDecoder().decode(ColophonBooksKit.BookNotesQueryOrder.self, from: value))
+        default: throw SessionError.invalidCommand
+        }
+    }
 }

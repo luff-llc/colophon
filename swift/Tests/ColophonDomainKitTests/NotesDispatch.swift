@@ -135,4 +135,33 @@ enum NotesTestDispatch {
         default: throw SessionError.invalidCommand
         }
     }
+    static func normalize(name: String, result: Data) throws -> Data {
+        switch name {
+        case "notebooks": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonNotesKit.NotebooksQuery.Value>.self, from: result))
+        case "notebook": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonNotesKit.NotebookQuery.Value>.self, from: result))
+        case "entries": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonNotesKit.EntriesQuery.Value>.self, from: result))
+        case "entry": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonNotesKit.EntryQuery.Value>.self, from: result))
+        case "cells": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonNotesKit.CellsQuery.Value>.self, from: result))
+        case "cell": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonNotesKit.CellQuery.Value>.self, from: result))
+        case "attachments": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonNotesKit.AttachmentsQuery.Value>.self, from: result))
+        case "proposals": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonNotesKit.ProposalsQuery.Value>.self, from: result))
+        case "contentDetail": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonNotesKit.ContentDetailQuery.Value>.self, from: result))
+        case "noteCounts": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonNotesKit.NoteCountsQuery.Value>.self, from: result))
+        case "conflicts": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonNotesKit.ConflictsQuery.Value>.self, from: result))
+        case "invalid": return try JSONEncoder().encode(JSONDecoder().decode(DomainQueryResult<ColophonNotesKit.InvalidQuery.Value>.self, from: result))
+        default: throw SessionError.invalidCommand
+        }
+    }
+    static func enumValue(type: String, value: Data) throws -> Data {
+        switch type {
+        case "CreateNotebookKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonNotesKit.CreateNotebookKind.self, from: value))
+        case "PutCellKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonNotesKit.PutCellKind.self, from: value))
+        case "AddAttachmentRole": return try JSONEncoder().encode(JSONDecoder().decode(ColophonNotesKit.AddAttachmentRole.self, from: value))
+        case "AddAttachmentSourceWebKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonNotesKit.AddAttachmentSourceWebKind.self, from: value))
+        case "AddAttachmentSourceLibraryKind": return try JSONEncoder().encode(JSONDecoder().decode(ColophonNotesKit.AddAttachmentSourceLibraryKind.self, from: value))
+        case "ProposalsQueryStatus": return try JSONEncoder().encode(JSONDecoder().decode(ColophonNotesKit.ProposalsQueryStatus.self, from: value))
+        case "ContentDetailQueryCategory": return try JSONEncoder().encode(JSONDecoder().decode(ColophonNotesKit.ContentDetailQueryCategory.self, from: value))
+        default: throw SessionError.invalidCommand
+        }
+    }
 }

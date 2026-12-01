@@ -1,0 +1,6 @@
+{
+  "reading.books": {"kind":"addBook","payload":{"id":"b","title":"Book","creator":"Writer","pages":100,"future":{"kept":true}}},
+  "listening.podcasts": {"kind":"follow","payload":{"id":"show","url":"https://example.org/feed","title":"Show"}},
+  "reading.saved": {"kind":"capture","payload":{"id":"item","title":"Document","consumption":null,"retention":"saved"}},
+  "notes": {"kind":"createNotebook","payload":{"id":"b","title":"Notebook","kind":"seminar","topic":null}}
+}

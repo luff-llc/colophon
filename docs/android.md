@@ -112,8 +112,9 @@ session.state.collect { render(it.phase, it.notices) }                    // pen
   on both when the digits differ; `abandonApproval` to cancel). One ceremony at a time and five failures an hour, kept in a
   sealed ledger in the private directory, as `docs/session.md` describes. The new device learns its approval through the
   home (`syncNow()`).
-* **Reads**: `query(namespace, name, argumentsJson)` and `view(namespace)`; there is no typed domain kit in Kotlin yet
-  (the Swift `ColophonSavedKit` has no Kotlin twin): an app passes the payload JSON its domain defines.
+* **Reads**: `query(namespace, name, argumentsJson)` and `view(namespace)`. The generated kits in
+  `com.luff.colophon.{saved,books,podcasts,notes}` build typed commands and queries for the built-in domains
+  ([domain-kits.md](domain-kits.md)); other domains pass the payload JSON they define.
 * **Blobs**: `putBlob(bytes | file, ...)`, `blobAvailability`, `blobData`, `prefetchBlob`, `downloadRequiredBlobs`,
   `setBlobReference`. A required blob arrives with the exchange, an optional one when asked.
 * **What a person must see**: `notices.pending` (with `vetoable`), `veto(digest)`, `proposeTransition(json)`,
@@ -185,7 +186,7 @@ home module and runs every JVM test in `sdk/kotlin` (the 0.4 wrappers too), then
 * **Pairing and seed transfer** (`addController`, `transferSeed`, `acceptSeedTransfer`) are ported from Swift but not
   exercised by a Kotlin test; the core's own journeys cover them through the exports.
 * Delivery-route registration is a host callback (the relay offers none). No ingress inbox, no Swift-move session
-  steps, no typed domain kits in Kotlin.
+  steps.
 * A Kotlin `FolderMedium` assumes one process per folder (Android app-private storage); it takes no file lock.
 * **Known gap: the spec §6.4 warnings before creation.** This session does not yet give the §6.4 warnings before the genesis is written: it exposes `soleDevice` after creation. The warnings stay normative for a host (a person must see them before an account is created). Until the session gives them, an app checks these conditions from the creation parameters: no home, a separate recovery unit and no home, one home, every control key on one device, exactly one recovery unit and warns before it calls create. Spec §21.1 lists this among what 0.5.0 does not do.
 

@@ -19,7 +19,7 @@ engine's; the session only chooses what to show and what to call next. The contr
 | `ColophonKeys` | Passkeys (`PasskeyProvider`, `SecurityKeyProvider`) with `authorityOrigins` at registration, the protocol descriptor (`KeyDescriptor.view`), `user.id` per spec §17.4 (`PasskeyProvider.userID(account:)`), Secure Enclave owner keys. |
 | `ColophonSession` | The session, the gate's source, blobs, the in-flight exchange loop, the owner operations. |
 | `ColophonSessionUI` | `LibraryGate` and its states, `NoticesView`. |
-| `ColophonSavedKit`, `ColophonBooksKit`, `ColophonListeningKit`, `ColophonNotesKit` | Typed commands and queries over `session.perform` and `session.query`. Unchanged by 0.5. |
+| `ColophonSavedKit`, `ColophonBooksKit`, `ColophonListeningKit`, `ColophonNotesKit` | Typed commands and queries over `session.perform` and `session.query`. Unchanged by 0.5. Kotlin and TypeScript have generated twins ([domain-kits.md](domain-kits.md)). |
 | `ColophonMigration` | The session-level steps of the Swift move (below). |
 
 ## Configuration
