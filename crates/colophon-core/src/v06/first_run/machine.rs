@@ -363,12 +363,6 @@ impl FirstRun {
         self.comparison_available
     }
 
-    /// Test support: start the operation counter at `next`, to reach exhaustion.
-    #[doc(hidden)]
-    pub fn set_operation_counter_for_tests(&mut self, next: u64) {
-        self.next_operation = next;
-    }
-
     fn step(mut self, state: State, pending: Pending, mut effects: Vec<Effect>) -> Outcome {
         // An ID is never issued twice. If the counter were ever spent, nothing more
         // could be asked for, and nothing is: no effect, and `unknown`.
@@ -1796,6 +1790,65 @@ impl FirstRun {
             Item::Bound(a) if a != session.account => result(5, vec![], true),
             Item::Bound(_) if durable => result(6, vec![Effect::RemoveItem], false),
             Item::Bound(_) => result(7, vec![Effect::DrainItem(expected.clone())], false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// C9 on disk: a pass that goes on to open a session, which needs a second ID.
+    fn legacy_joined_facts() -> Facts {
+        Facts {
+            selector: Selector::Absent,
+            record: JoinRecord::Absent,
+            marker: Marker::Empty,
+            pointer: SavedPointer::Account("a".into()),
+            request: StoredRequest::Absent,
+            files: HeldFiles::Absent,
+            journal: Journal::Absent,
+            generation: Generation::NotApplicable,
+            presence: Presence::NotAsked,
+            folder: CloudFolder::Absent,
+        }
+    }
+
+    /// The counter can be moved only from inside this module. Nothing public does it:
+    /// an ID that a host could wind back would be an ID issued twice.
+    #[test]
+    fn the_operation_counter_never_wraps() {
+        let host = Host {
+            this_app: "self".into(),
+            config: "cfg".into(),
+            rp: "rp".into(),
+            silent_get: true,
+        };
+        let mut machine = FirstRun::new(host, [7; 16]);
+        machine.next_operation = u64::MAX - 1;
+        // One ID is left, and the pass takes it.
+        let out = machine.transition(Event::Launch);
+        assert_eq!(
+            out.effects,
+            vec![Effect::ReadFacts, Effect::Show(State::Detecting)]
+        );
+        let Some(last) = out.operation else {
+            panic!("the last operation was not issued");
+        };
+        // Opening the session would need another. Nothing is asked for: `unknown`.
+        let out = out
+            .machine
+            .answer(last, Event::FactsRead(legacy_joined_facts()));
+        assert_eq!(out.operation, None);
+        assert_eq!(out.effects, vec![Effect::Show(State::Unknown)]);
+        let spent = out.machine;
+        assert_eq!(spent.operation(), None);
+        // And nothing is asked for afterwards either.
+        for event in [Event::Launch, Event::CheckAgain] {
+            let out = spent.clone().transition(event);
+            assert_eq!(out.operation, None);
+            assert_eq!(out.effects, vec![Effect::Show(State::Unknown)]);
+            assert_eq!(out.machine.state(), &State::Unknown);
         }
     }
 }

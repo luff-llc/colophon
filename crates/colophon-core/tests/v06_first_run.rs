@@ -3376,19 +3376,4 @@ mod first_run_correlation {
         let copy = FirstRun::new(host(), INSTANCE).on(Event::Launch).machine;
         assert_eq!(copy.operation(), new.operation());
     }
-    #[test]
-    fn the_operation_counter_never_wraps() {
-        // With no ID left to issue, nothing is asked for: no effect, and `unknown`.
-        let mut m = FirstRun::new(host(), INSTANCE);
-        m.set_operation_counter_for_tests(u64::MAX - 1);
-        let last = step(m, Event::Launch, Detecting, vec![Effect::ReadFacts]);
-        let out = last.on(Event::FactsRead(before_facts(13)));
-        assert_eq!(out.operation, None);
-        let m = exact(out, Unknown, vec![]);
-        for e in [Event::Launch, Event::CheckAgain] {
-            let out = m.clone().on(e);
-            assert_eq!(out.operation, None);
-            exact(out, Unknown, vec![]);
-        }
-    }
 }
