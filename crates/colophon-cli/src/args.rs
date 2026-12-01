@@ -618,7 +618,14 @@ mod tests {
         kinds.sort();
         assert_eq!(
             kinds,
-            set(&["addBook", "addNote", "editBook", "position", "setPlan"]),
+            set(&[
+                "addBook",
+                "addNote",
+                "editBook",
+                "position",
+                "setHolding",
+                "setPlan"
+            ]),
             "exactly the Allowed kinds"
         );
         for k in [
@@ -642,6 +649,7 @@ mod tests {
                 "editNote",
                 "position",
                 "resolveNote",
+                "setHolding",
                 "setPlan"
             ])
         );
