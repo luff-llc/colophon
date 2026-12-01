@@ -2,6 +2,12 @@
 //! Host calls always happen outside the session mutex. Prepared actions are optimistic:
 //! a changed session rejects their commit, so a suspended signer cannot overwrite newer authority.
 mod import_storage;
+#[cfg(all(
+    feature = "domain-books",
+    feature = "domain-podcasts",
+    feature = "domain-saved",
+    feature = "domain-notes"
+))]
 mod migration;
 pub use import_storage::*;
 mod storage_engine;
@@ -14,6 +20,12 @@ use colophon_core::{
     model::{self, Outcome},
 };
 pub use keys::*;
+#[cfg(all(
+    feature = "domain-books",
+    feature = "domain-podcasts",
+    feature = "domain-saved",
+    feature = "domain-notes"
+))]
 pub use migration::*;
 use std::sync::{
     atomic::{AtomicU64, Ordering},

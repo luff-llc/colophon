@@ -6,7 +6,12 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["parallel"]
+default = ["parallel", "builtin-domains"]
+builtin-domains = ["domain-books", "domain-saved", "domain-notes", "domain-podcasts"]
+domain-books = []
+domain-saved = []
+domain-notes = []
+domain-podcasts = []
 parallel = []
 # Per-thread counts of history verifications and recording-entry builds, for tests that bound
 # work by counting (v05::history::work). Off in every shipped build.

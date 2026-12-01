@@ -460,7 +460,7 @@ impl Account {
                 }
             }
         }
-        Ok(Destination::from_batches(batches))
+        Ok(Destination::from_batches(batches, self.registry.clone()))
     }
 
     /// Finish a copy: the plan reconciled with what this account actually holds (see

@@ -341,6 +341,7 @@ impl Account {
         self.seeds.lock();
         let d = Derived::build(
             &Inputs {
+                registry: &self.registry,
                 objects: &self.objects,
                 records: &self.records,
                 live: &self.live,

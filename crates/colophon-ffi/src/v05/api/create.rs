@@ -7,6 +7,7 @@ use super::engine::identity_of as identity_of_record;
 use super::fault::AccountError;
 use super::types::*;
 use super::{guard, Cell};
+use colophon_core::domain::DomainRegistry;
 use colophon_core::v05::account::{
     default_policy, Account, CreateParams as CoreParams, CreateProgress, Creation,
 };
@@ -90,11 +91,14 @@ fn account_stores(a: &Account) -> R<Vec<Store>> {
 }
 
 impl AccountCreation {
-    fn begin_inner(
+    /// Start a creation with this app's statically supplied domain registry. An engine
+    /// opened from the completed creation inherits that registry.
+    pub fn begin_with_registry(
         params: CreateParams,
         identity_of: AccountIdentity,
         now_ms: i64,
         entropy: Vec<u8>,
+        registry: DomainRegistry,
     ) -> R<Self> {
         let mut entropy = entropy;
         let r = guard(|| {
@@ -145,7 +149,12 @@ impl AccountCreation {
                 entropy: seeds[1],
                 epoch_seed: seeds[2],
             };
-            let c = Creation::begin(p, identity_of_record(&identity_of)?, now_ms)?;
+            let c = Creation::begin_with_registry(
+                p,
+                identity_of_record(&identity_of)?,
+                now_ms,
+                registry,
+            )?;
             let stage = if c.prf_requests().is_empty() {
                 CreateStage::Genesis
             } else {
@@ -314,7 +323,8 @@ impl AccountCreation {
         now_ms: i64,
         entropy: Vec<u8>,
     ) -> Result<std::sync::Arc<Self>, AccountError> {
-        Self::begin_inner(params, identity, now_ms, entropy).map(std::sync::Arc::new)
+        Self::begin_with_registry(params, identity, now_ms, entropy, DomainRegistry::default())
+            .map(std::sync::Arc::new)
     }
 }
 #[cfg(feature = "web05")]
@@ -327,7 +337,7 @@ impl AccountCreation {
         now_ms: i64,
         entropy: Vec<u8>,
     ) -> Result<AccountCreation, AccountError> {
-        Self::begin_inner(params, identity, now_ms, entropy)
+        Self::begin_with_registry(params, identity, now_ms, entropy, DomainRegistry::default())
     }
 }
 

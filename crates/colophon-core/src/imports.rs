@@ -120,6 +120,14 @@ pub(crate) struct ImportState {
     invalid: BTreeSet<String>,
 }
 impl ImportState {
+    pub(crate) fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    pub(crate) fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
     pub(crate) fn can_insert_retained(&self) -> bool {
         self.batches.is_empty() && self.alternatives.is_empty() && self.invalid.is_empty()
     }
@@ -195,28 +203,16 @@ impl ImportState {
                 "Nested engine command",
             )?;
             ensure(child.payload.is_object(), "Invalid import child payload")?;
-            let spec = crate::domain::module(&self.namespace)
-                .and_then(|m| m.operations().into_iter().find(|s| s.name == child.kind))
-                .ok_or_else(|| Error("Unknown import child kind".into()))?;
             ensure(
-                crate::domain::validate_input(&spec.input_schema, &child.payload),
-                "Invalid import child schema",
+                projection.valid_import_child(&self.namespace, &child.kind, &child.payload),
+                "Unknown import child kind or invalid child payload",
             )?;
-            if self.namespace == "notes" {
-                ensure(
-                    crate::domains::notes::validate_payload(&child.kind, &child.payload),
-                    "Invalid notes import child",
-                )?;
-            }
-            if creates_identity(&self.namespace, &child.kind, &child.payload) {
+            if projection.creates_identity(&self.namespace, &child.kind, &child.payload) {
                 if let Some(id) = child.payload["id"].as_str() {
+                    let category = projection.identity_category(&self.namespace, &child.kind);
                     ensure(
-                        !projection
-                            .identity_exists(identity_category(&self.namespace, &child.kind), id)
-                            && !self.occupied.contains(&identity_key(
-                                identity_category(&self.namespace, &child.kind),
-                                id,
-                            )),
+                        !projection.identity_exists(category, id)
+                            && !self.occupied.contains(&identity_key(category, id)),
                         "Destination identity occupied; use occurrence_id",
                     )?;
                 }
@@ -270,6 +266,14 @@ impl ImportState {
                 self.invalid.insert(op.id.clone());
                 return;
             };
+            if batch
+                .children
+                .iter()
+                .any(|child| !projection.app_role_allows(&child.kind, context.kind))
+            {
+                self.invalid.insert(op.id.clone());
+                return;
+            }
             if self.batches.contains_key(&batch.key) {
                 return;
             }
@@ -303,7 +307,7 @@ impl ImportState {
                 child_op.payload = child.payload.clone();
                 if let Some(id) = child.payload["id"].as_str() {
                     self.occupied.insert(identity_key(
-                        identity_category(&self.namespace, &child.kind),
+                        projection.identity_category(&self.namespace, &child.kind),
                         id,
                     ));
                 }
@@ -410,10 +414,10 @@ impl ImportState {
             let blob = blob.to_owned();
             self.mark_required(&blob, &op.payload);
         } else {
-            if creates_identity(&self.namespace, &op.kind, &op.payload)
+            if projection.creates_identity(&self.namespace, &op.kind, &op.payload)
                 && op.payload["id"].as_str().is_some_and(|id| {
                     self.reserved.contains(&identity_key(
-                        identity_category(&self.namespace, &op.kind),
+                        projection.identity_category(&self.namespace, &op.kind),
                         id,
                     ))
                 })
@@ -421,15 +425,13 @@ impl ImportState {
                 self.invalid.insert(op.id.clone());
                 return;
             }
-            if self.namespace == "reading.saved"
-                && !crate::domain::role_allows(&self.namespace, &op.kind, context.kind)
-            {
+            if !projection.native_role_allows(&op.kind, context.kind) {
                 self.invalid.insert(op.id.clone());
                 return;
             }
             if let Some(id) = op.payload["id"].as_str() {
                 self.occupied.insert(identity_key(
-                    identity_category(&self.namespace, &op.kind),
+                    projection.identity_category(&self.namespace, &op.kind),
                     id,
                 ));
             }

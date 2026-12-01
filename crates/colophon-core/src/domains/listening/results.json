@@ -1,0 +1,788 @@
+{
+  "queries": {
+    "shows": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/ShowRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "show": {"$ref": "#/$defs/ShowDetail"},
+    "episodes": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/EpisodeRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "episodeDetail": {"$ref": "#/$defs/EpisodeDetail"},
+    "getEpisode": {"anyOf": [{"$ref": "#/$defs/RawEpisode"}, {"type": "null"}]},
+    "getQueue": {"$ref": "#/$defs/QueuePage"},
+    "playbackContext": {"$ref": "#/$defs/PlaybackContext"},
+    "playlists": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/PlaylistRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "playlist": {"$ref": "#/$defs/PlaylistDetail"},
+    "notes": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/PodcastNoteRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "note": {"$ref": "#/$defs/NoteDetail"},
+    "recordingContent": {"$ref": "#/$defs/RecordingPage"},
+    "recordings": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/RecordingSummary"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "preferences": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/PreferenceRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "transcripts": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/TranscriptRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "history": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/EpisodeRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "jobs": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/JobRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "contributions": {"$ref": "#/$defs/ContributionResult"},
+    "listeningCounts": {"$ref": "#/$defs/ListeningCounts"},
+    "conflicts": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/ConflictRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "invalid": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"type": "string"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "read": {
+      "type": "object",
+      "properties": {
+        "shows": {"type": "array", "items": {"type": "object"}},
+        "episodes": {"type": "array", "items": {"type": "object"}},
+        "queue": {"type": "object"},
+        "notes": {"type": "array", "items": {"type": "object"}},
+        "playlists": {"type": "array", "items": {"type": "object"}},
+        "transcripts": {"type": "array", "items": {"type": "object"}},
+        "jobs": {"type": "array", "items": {"type": "object"}},
+        "contributions": {"type": "array", "items": {"type": "object"}},
+        "preferences": {"type": "object"},
+        "recordings": {"type": "object"},
+        "receipts": {"type": "object"},
+        "conflicts": {"type": "array", "items": {"type": "object"}},
+        "invalid": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": [
+        "shows",
+        "episodes",
+        "queue",
+        "notes",
+        "playlists",
+        "transcripts",
+        "jobs",
+        "contributions",
+        "preferences",
+        "recordings",
+        "receipts",
+        "conflicts",
+        "invalid"
+      ]
+    }
+  },
+  "$defs": {
+    "EpisodeHeads": {
+      "type": "object",
+      "properties": {
+        "metadata": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "position": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": []
+    },
+    "EpisodeMetadata": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "episode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "show": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "feed": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "guid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "showTitle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "audioURL": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "duration": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "published": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transcriptExcerpt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": []
+    },
+    "EpisodeDetail": {
+      "type": "object",
+      "properties": {
+        "row": {
+          "$ref": "#/$defs/EpisodeRow"
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EpisodeMetadata"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "heads": {
+          "$ref": "#/$defs/EpisodeHeads"
+        },
+        "extensions": {
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "row",
+        "heads",
+        "extensions"
+      ]
+    },
+    "AnswerClaim": {
+      "type": "object",
+      "properties": {
+        "text": {"type": "string"},
+        "citations": {"type": "array", "items": {"$ref": "#/$defs/TranscriptAnchor"}}
+      },
+      "required": ["text", "citations"]
+    },
+    "Attribution": {
+      "type": "object",
+      "properties": {
+        "id": {"type": ["string", "null"]},
+        "revision": {"type": "string"},
+        "author": {"type": "string"},
+        "authorLabel": {"type": "string"},
+        "origin": {"type": "string"},
+        "clock": {"type": "integer"}
+      },
+      "required": ["revision", "author", "authorLabel", "origin", "clock"]
+    },
+    "BlobDescriptor": {
+      "type": "object",
+      "properties": {"digest": {"type": "string"}, "size": {"type": "integer"}, "mediaType": {"type": "string"}},
+      "required": ["digest", "size", "mediaType"]
+    },
+    "CaptureDescriptor": {
+      "type": "object",
+      "properties": {
+        "requestID": {"type": "string"},
+        "originalText": {"type": "string"},
+        "voice": {"anyOf": [{"$ref": "#/$defs/BlobDescriptor"}, {"type": "null"}]},
+        "voiceMimeType": {"type": ["string", "null"]},
+        "surroundingText": {"type": ["string", "null"]},
+        "targetAgentID": {"type": ["string", "null"]}
+      },
+      "required": ["requestID", "originalText"]
+    },
+    "ConflictAttribution": {
+      "type": "object",
+      "properties": {
+        "author": {"type": "string"},
+        "authorLabel": {"type": "string"},
+        "origin": {"type": "string"},
+        "clock": {"type": "integer"}
+      },
+      "required": ["author", "authorLabel", "origin", "clock"]
+    },
+    "ConflictRow": {
+      "type": "object",
+      "properties": {
+        "operation": {"type": ["string", "null"]},
+        "revision": {"type": ["string", "null"]},
+        "id": {"type": ["string", "null"]},
+        "component": {"type": "string"},
+        "expected": {},
+        "found": {},
+        "candidate": {},
+        "author": {"type": ["string", "null"]},
+        "authorLabel": {"type": ["string", "null"]},
+        "origin": {"type": ["string", "null"]},
+        "clock": {"type": ["integer", "null"]},
+        "historical": {"type": "boolean"},
+        "outcome": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"]},
+        "resolved": {"type": ["boolean", "null"]},
+        "attribution": {"anyOf": [{"$ref": "#/$defs/ConflictAttribution"}, {"type": "null"}]}
+      },
+      "required": ["component", "candidate", "historical"]
+    },
+    "ContributionDetail": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "kind": {"type": ["string", "null"]},
+        "question": {"type": ["string", "null"]},
+        "text": {"type": ["string", "null"]},
+        "claims": {"type": ["array", "null"], "items": {"$ref": "#/$defs/AnswerClaim"}},
+        "reference": {"anyOf": [{"$ref": "#/$defs/TranscriptReference"}, {"type": "null"}]},
+        "proposalRevision": {"type": ["string", "null"]},
+        "acceptanceRevision": {"type": ["string", "null"]},
+        "author": {"type": ["string", "null"]},
+        "origin": {"type": ["string", "null"]},
+        "sourceStatus": {"type": ["string", "null"]}
+      },
+      "required": ["id"]
+    },
+    "ContributionResult": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "rows": {"type": "array", "items": {"$ref": "#/$defs/ContributionRow"}},
+            "next": {"type": ["string", "null"]},
+            "total": {"type": "integer"}
+          },
+          "required": ["rows", "total"]
+        },
+        {"$ref": "#/$defs/ContributionDetail"}
+      ]
+    },
+    "ContributionRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "textPreview": {"type": ["string", "null"]},
+        "question": {"type": ["string", "null"]},
+        "reference": {"anyOf": [{"$ref": "#/$defs/TranscriptReference"}, {"type": "null"}]},
+        "proposalRevision": {"type": ["string", "null"]},
+        "acceptanceRevision": {"type": ["string", "null"]},
+        "author": {"type": "string"},
+        "origin": {"type": "string"},
+        "sourceStatus": {"type": ["string", "null"]},
+        "claimCount": {"type": ["integer", "null"]},
+        "truncated": {"type": ["boolean", "null"]}
+      },
+      "required": ["id", "author", "origin"]
+    },
+    "EpisodeRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "show": {"type": ["string", "null"]},
+        "title": {"type": ["string", "null"]},
+        "showTitle": {"type": ["string", "null"]},
+        "seconds": {"type": "number"},
+        "duration": {"type": ["number", "null"]},
+        "consumption": {"type": ["string", "null"]},
+        "updated": {"type": ["string", "null"]},
+        "positionRevision": {"type": ["string", "null"]},
+        "stateRevision": {"type": ["string", "null"]},
+        "metadataAvailable": {"type": "boolean"},
+        "transcriptAvailable": {"type": "boolean"},
+        "noteCount": {"type": "integer"},
+        "positionBaseline": {"type": ["boolean", "null"]},
+        "stateBaseline": {"type": ["boolean", "null"]}
+      },
+      "required": ["id", "seconds", "metadataAvailable", "transcriptAvailable", "noteCount"]
+    },
+    "JobRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "kind": {"type": "string"},
+        "requestRevision": {"type": "string"},
+        "worker": {"type": ["string", "null"]},
+        "status": {"type": "string"},
+        "responseRevision": {"type": ["string", "null"]},
+        "sourceRefs": {},
+        "deadline": {"type": ["string", "null"]}
+      },
+      "required": ["id", "kind", "requestRevision", "status"]
+    },
+    "ListeningCounts": {
+      "type": "object",
+      "properties": {
+        "followed": {"type": "integer"},
+        "episodes": {"type": "integer"},
+        "inProgress": {"type": "integer"},
+        "finished": {"type": "integer"},
+        "queued": {"type": "integer"},
+        "notes": {"type": "integer"},
+        "transcripts": {"type": "integer"},
+        "pendingJobs": {"type": "integer"},
+        "conflicts": {"type": "integer"}
+      },
+      "required": [
+        "followed",
+        "episodes",
+        "inProgress",
+        "finished",
+        "queued",
+        "notes",
+        "transcripts",
+        "pendingJobs",
+        "conflicts"
+      ]
+    },
+    "NoteDetail": {
+      "type": "object",
+      "properties": {
+        "note": {"$ref": "#/$defs/Attribution"},
+        "text": {"type": "string"},
+        "quote": {"type": ["string", "null"]},
+        "anchor": {"anyOf": [{"$ref": "#/$defs/TranscriptAnchor"}, {"type": "null"}]},
+        "capture": {"anyOf": [{"$ref": "#/$defs/CaptureDescriptor"}, {"type": "null"}]},
+        "creationRevision": {"type": "string"},
+        "creation": {"anyOf": [{"$ref": "#/$defs/Attribution"}, {"type": "null"}]},
+        "lastTextEditor": {"$ref": "#/$defs/Attribution"},
+        "alternativeCount": {"type": "integer"}
+      },
+      "required": ["note", "text", "creationRevision", "lastTextEditor", "alternativeCount"]
+    },
+    "PlaybackContext": {
+      "type": "object",
+      "properties": {
+        "episode": {"$ref": "#/$defs/EpisodeRow"},
+        "queueHead": {"type": ["string", "null"]},
+        "next": {"anyOf": [{"$ref": "#/$defs/EpisodeRow"}, {"type": "null"}]},
+        "preferences": {"type": "object", "additionalProperties": {}},
+        "preferenceHeads": {"type": "object", "additionalProperties": {"type": "string"}},
+        "segmentHead": {"type": ["string", "null"]},
+        "chapterHead": {"type": ["string", "null"]},
+        "transcriptID": {"type": ["string", "null"]}
+      },
+      "required": ["episode", "preferences", "preferenceHeads"]
+    },
+    "PlaylistDetail": {
+      "type": "object",
+      "properties": {
+        "rule": {"$ref": "#/$defs/PlaylistRule"},
+        "revision": {"type": "string"},
+        "alternativeCount": {"type": "integer"},
+        "extensions": {"type": ["object", "null"], "additionalProperties": {}}
+      },
+      "required": ["rule", "revision", "alternativeCount"]
+    },
+    "PlaylistRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "mode": {"type": "string"},
+        "revision": {"type": "string"},
+        "alternativeCount": {"type": "integer"}
+      },
+      "required": ["id", "name", "mode", "revision", "alternativeCount"]
+    },
+    "PlaylistRule": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "mode": {"type": "string"},
+        "allShows": {"type": "boolean"},
+        "includeFinished": {"type": "boolean"},
+        "archived": {"type": "boolean"},
+        "shows": {"type": "array", "items": {"type": "string"}},
+        "episodes": {"type": "array", "items": {"type": "string"}},
+        "excluded": {"type": "array", "items": {"type": "string"}},
+        "pinned": {"type": "array", "items": {"type": "string"}},
+        "included": {"type": "array", "items": {"type": "string"}},
+        "order": {"type": "string"},
+        "progress": {"type": "string"},
+        "maxMinutes": {"type": ["integer", "null"]},
+        "titleContains": {"type": ["string", "null"]}
+      },
+      "required": [
+        "id",
+        "name",
+        "mode",
+        "allShows",
+        "includeFinished",
+        "archived",
+        "shows",
+        "episodes",
+        "excluded",
+        "pinned",
+        "included",
+        "order",
+        "progress"
+      ]
+    },
+    "PodcastNoteRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "episode": {"type": "string"},
+        "seconds": {"type": ["number", "null"]},
+        "textPreview": {"type": "string"},
+        "quotePreview": {"type": ["string", "null"]},
+        "revision": {"type": "string"},
+        "creationRevision": {"type": "string"},
+        "created": {"type": ["string", "null"]},
+        "authorLabel": {"type": "string"},
+        "origin": {"type": "string"},
+        "anchorClaimed": {"type": "boolean"},
+        "alternativeCount": {"type": "integer"},
+        "truncated": {"type": ["boolean", "null"]}
+      },
+      "required": [
+        "id",
+        "episode",
+        "textPreview",
+        "revision",
+        "creationRevision",
+        "authorLabel",
+        "origin",
+        "anchorClaimed",
+        "alternativeCount"
+      ]
+    },
+    "PreferenceRow": {
+      "type": "object",
+      "properties": {
+        "key": {"type": "string"},
+        "scope": {"type": "string"},
+        "target": {"type": ["string", "null"]},
+        "field": {"type": "string"},
+        "value": {},
+        "revision": {"type": "string"},
+        "author": {"type": "string"},
+        "authorLabel": {"type": "string"},
+        "origin": {"type": "string"}
+      },
+      "required": ["key", "scope", "field", "revision", "author", "authorLabel", "origin"]
+    },
+    "QueuePage": {
+      "type": "object",
+      "properties": {
+        "head": {"type": ["string", "null"]},
+        "page": {
+          "type": "object",
+          "properties": {
+            "rows": {"type": "array", "items": {"$ref": "#/$defs/EpisodeRow"}},
+            "next": {"type": ["string", "null"]},
+            "total": {"type": "integer"}
+          },
+          "required": ["rows", "total"]
+        }
+      },
+      "required": ["page"]
+    },
+    "RawEpisode": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "show": {"type": ["string", "null"]},
+        "title": {"type": ["string", "null"]},
+        "seconds": {"type": ["number", "null"]},
+        "duration": {"type": ["number", "null"]},
+        "metadataRevision": {"type": ["string", "null"]},
+        "positionRevision": {"type": ["string", "null"]},
+        "consumption": {"type": ["string", "null"]},
+        "stateRevision": {"type": ["string", "null"]}
+      },
+      "required": ["id"]
+    },
+    "RecordingPage": {
+      "type": "object",
+      "properties": {
+        "head": {"type": ["string", "null"]},
+        "source": {"type": ["string", "null"]},
+        "contentOrigin": {"type": ["string", "null"]},
+        "page": {
+          "type": "object",
+          "properties": {
+            "rows": {"type": "array", "items": {"$ref": "#/$defs/RecordingRow"}},
+            "next": {"type": ["string", "null"]},
+            "total": {"type": "integer"}
+          },
+          "required": ["rows", "total"]
+        }
+      },
+      "required": ["page"]
+    },
+    "RecordingRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "start": {"type": "number"},
+        "end": {"type": ["number", "null"]},
+        "kind": {"type": ["string", "null"]},
+        "title": {"type": ["string", "null"]}
+      },
+      "required": ["id", "start"]
+    },
+    "RecordingSummary": {
+      "type": "object",
+      "properties": {
+        "episode": {"type": "string"},
+        "show": {"type": ["string", "null"]},
+        "recording": {"type": "string"},
+        "kind": {"type": "string"},
+        "head": {"type": ["string", "null"]},
+        "source": {"type": ["string", "null"]},
+        "contentOrigin": {"type": ["string", "null"]},
+        "personReviewed": {"type": ["boolean", "null"]},
+        "count": {"type": "integer"}
+      },
+      "required": ["episode", "recording", "kind", "count"]
+    },
+    "ShowDetail": {
+      "type": "object",
+      "properties": {
+        "show": {"$ref": "#/$defs/ShowValue"},
+        "skipIntro": {"type": ["number", "null"]},
+        "skipOutro": {"type": ["number", "null"]},
+        "episodeCount": {"type": "integer"}
+      },
+      "required": ["show", "episodeCount"]
+    },
+    "ShowRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "title": {"type": "string"},
+        "url": {"type": "string"},
+        "following": {"type": "boolean"},
+        "revision": {"type": "string"}
+      },
+      "required": ["id", "title", "url", "following", "revision"]
+    },
+    "ShowValue": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "title": {"type": "string"},
+        "url": {"type": "string"},
+        "following": {"type": "boolean"},
+        "revision": {"type": "string"},
+        "author": {"type": "string"},
+        "authorLabel": {"type": "string"},
+        "origin": {"type": "string"},
+        "clock": {"type": "integer"},
+        "skipIntro": {"type": ["number", "null"]},
+        "skipOutro": {"type": ["number", "null"]},
+        "extensions": {"type": ["object", "null"], "additionalProperties": {}}
+      },
+      "required": ["id", "title", "url", "following", "revision", "author", "authorLabel", "origin", "clock"]
+    },
+    "TranscriptAnchor": {
+      "type": "object",
+      "properties": {
+        "reference": {"$ref": "#/$defs/TranscriptReference"},
+        "startUTF16": {"type": "integer"},
+        "lengthUTF16": {"type": "integer"},
+        "quote": {"type": "string"}
+      },
+      "required": ["reference", "startUTF16", "lengthUTF16", "quote"]
+    },
+    "TranscriptReference": {
+      "type": "object",
+      "properties": {
+        "transcript": {"type": "string"},
+        "revision": {"type": "string"},
+        "blob": {"$ref": "#/$defs/BlobDescriptor"},
+        "episode": {"type": ["string", "null"]},
+        "show": {"type": ["string", "null"]},
+        "libraryID": {"type": ["string", "null"]}
+      },
+      "required": ["transcript", "revision", "blob"]
+    },
+    "TranscriptRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "episode": {"type": "string"},
+        "blob": {"$ref": "#/$defs/BlobDescriptor"},
+        "source": {"type": "string"},
+        "timed": {"type": "boolean"},
+        "recording": {"type": ["string", "null"]},
+        "language": {"type": ["string", "null"]},
+        "selected": {"type": "boolean"},
+        "revision": {"type": "string"},
+        "sourceStatus": {"type": ["string", "null"]}
+      },
+      "required": ["id", "episode", "blob", "source", "timed", "selected", "revision"]
+    }
+  }
+}

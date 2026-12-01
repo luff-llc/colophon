@@ -38,7 +38,7 @@ use super::signature::verify_raw;
 use super::swift_slots::{SwiftEpochKey, SwiftLibrary};
 use super::write::succession::MigratedNamespace;
 use super::{malformed, require, Result};
-use crate::domain::{AuthorContext, ProjectionState};
+use crate::domain::{AuthorContext, DomainRegistry, ProjectionState};
 use crate::imports::ImportState;
 use crate::model::OperationView;
 use serde_json::{json, Value};
@@ -571,6 +571,7 @@ impl DestinationBatch {
 /// What the destination holds, in its fold order.
 #[derive(Clone, Default)]
 pub struct Destination {
+    registry: DomainRegistry,
     batches: Vec<DestinationBatch>,
 }
 impl Destination {
@@ -585,8 +586,16 @@ impl Destination {
     pub fn empty() -> Self {
         Self::default()
     }
-    pub(crate) fn from_batches(batches: Vec<DestinationBatch>) -> Self {
-        Self { batches }
+    /// An empty destination using the supplied statically linked modules.
+    pub fn empty_with_registry(registry: DomainRegistry) -> Self {
+        Self {
+            registry,
+            batches: Vec::new(),
+        }
+    }
+
+    pub(crate) fn from_batches(batches: Vec<DestinationBatch>, registry: DomainRegistry) -> Self {
+        Self { batches, registry }
     }
 }
 impl std::fmt::Debug for Destination {
@@ -636,10 +645,10 @@ struct Scratch {
     n: u64,
 }
 impl Scratch {
-    fn new(namespace: &str) -> Self {
+    fn new(namespace: &str, registry: &DomainRegistry) -> Self {
         Self {
             import: ImportState::new(namespace),
-            projection: ProjectionState::new(namespace),
+            projection: ProjectionState::with_registry(namespace, registry),
             ctx: AuthorContext {
                 kind: crate::model::MemberKind::Device,
                 library: "0".repeat(32),
@@ -947,7 +956,7 @@ impl CopyPlan {
             list.sort_by(|a, b| {
                 (a.op.clock, &a.author, &a.op.id).cmp(&(b.op.clock, &b.author, &b.op.id))
             });
-            let mut scratch = Scratch::new(&ns);
+            let mut scratch = Scratch::new(&ns, &destination.registry);
             // What the destination already holds, in its own order, is the state the next
             // batch is judged against.
             for b in destination

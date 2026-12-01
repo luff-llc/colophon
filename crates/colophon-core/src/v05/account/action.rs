@@ -1659,7 +1659,7 @@ impl Account {
             .ok_or(Failure::Refused(Reason::NotGranted))?;
         if !kind.starts_with("colophon.") {
             require(
-                crate::domain::role_allows(
+                self.registry.role_allows(
                     namespace,
                     kind,
                     super::derived::model_kind(&member.request.kind),
@@ -1667,14 +1667,10 @@ impl Account {
                 "an authenticated app or device is required for this kind",
             )?;
         }
-        if let Some(module) = crate::domain::module(namespace) {
-            if let Some(spec) = module.operations().iter().find(|s| s.name == kind) {
-                require(
-                    crate::domain::validate_input(&spec.input_schema, &payload),
-                    "the payload does not match the operation schema",
-                )?;
-            }
-        }
+        require(
+            self.registry.check_command(namespace, kind, &payload) != Some(false),
+            "the payload does not match the operation schema",
+        )?;
         let latest = self.d.auth.latest_epoch(namespace);
         if latest == 0
             || self

@@ -9,7 +9,13 @@ rust-version.workspace = true
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-default = ["native05", "zero-on-free"]
+default = ["native05", "zero-on-free", "parallel", "builtin-domains"]
+parallel = ["colophon-core/parallel"]
+builtin-domains = ["domain-books", "domain-saved", "domain-podcasts", "domain-notes"]
+domain-books = ["colophon-core/domain-books"]
+domain-saved = ["colophon-core/domain-saved"]
+domain-podcasts = ["colophon-core/domain-podcasts"]
+domain-notes = ["colophon-core/domain-notes"]
 # The 0.5 export attributes (UniFFI). The wasm crate compiles the same sources with `web05`.
 native05 = []
 # Declared so the shared sources compile cleanly here; the wasm crate is where it is on.
@@ -22,7 +28,7 @@ zero-on-free = []
 
 [dependencies]
 zeroize.workspace = true
-colophon-core = { path = "../colophon-core", version = "=0.6.0-dev" }
+colophon-core = { path = "../colophon-core", version = "=0.6.0-dev", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 uniffi = { version = "=0.32.2", default-features = false }

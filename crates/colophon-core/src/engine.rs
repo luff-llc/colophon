@@ -47,9 +47,15 @@ pub(crate) struct Namespace {
 }
 impl Namespace {
     pub fn new(ns: &str) -> Self {
+        Self::from_state(State::new(ns))
+    }
+    pub(crate) fn with_registry(ns: &str, registry: &crate::domain::DomainRegistry) -> Self {
+        Self::from_state(State::with_registry(ns, registry))
+    }
+    fn from_state(state: State) -> Self {
         Self {
             revision: 0,
-            state: State::new(ns),
+            state,
             order: Vec::new(),
             hashes: vec![[0; 32]],
             clock: 0,

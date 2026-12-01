@@ -10,6 +10,7 @@
 //! [`Creation`] and, afterwards, the [`Account`]; it is never returned.
 use super::{Account, Identity};
 use crate::crypto::Entropy;
+use crate::domain::DomainRegistry;
 use crate::v05::descriptor::{Controller, Role};
 use crate::v05::history::Objects;
 use crate::v05::records::EpochKeys;
@@ -98,6 +99,7 @@ pub fn default_policy() -> Value {
 
 /// A creation in progress.
 pub struct Creation {
+    registry: DomainRegistry,
     params: CreateParams,
     me: Identity,
     now_ms: i64,
@@ -148,6 +150,16 @@ impl Creation {
     /// Start a creation at the clock `now_ms`, to be opened as `me` (a controller of the new
     /// keyring, or a member the account will have).
     pub fn begin(params: CreateParams, me: Identity, now_ms: i64) -> Result<Self> {
+        Self::begin_with_registry(params, me, now_ms, DomainRegistry::default())
+    }
+
+    /// Start creation with the domain modules to retain on the resulting account.
+    pub fn begin_with_registry(
+        params: CreateParams,
+        me: Identity,
+        now_ms: i64,
+        registry: DomainRegistry,
+    ) -> Result<Self> {
         crate::v05::write::check_issued(now_ms)?;
         require(
             (1..=200).contains(&params.label.len()),
@@ -198,6 +210,7 @@ impl Creation {
             .flat_map(|b| b.prf_requests().iter().cloned())
             .collect();
         let c = Self {
+            registry,
             params,
             me,
             now_ms,
@@ -234,6 +247,7 @@ impl Creation {
     /// opened again and checked, and the genesis body is made.
     pub fn provide_prf(self, mut results: Vec<PrfResult>) -> Result<Self> {
         let Self {
+            registry,
             params,
             me,
             now_ms,
@@ -285,6 +299,7 @@ impl Creation {
             now_ms,
         )?;
         Ok(Self {
+            registry,
             params,
             me,
             now_ms,
@@ -300,6 +315,7 @@ impl Creation {
     /// second round (the first `rekey`) when namespaces are declared; then the account.
     pub fn provide_signatures(self, signatures: Vec<SignatureResult>) -> Result<CreateProgress> {
         let Self {
+            registry,
             params,
             me,
             now_ms,
@@ -315,7 +331,7 @@ impl Creation {
                     ..Objects::default()
                 };
                 if params.namespaces.is_empty() {
-                    let account = open_created(objects, me, now_ms, seed)?;
+                    let account = open_created(objects, me, now_ms, seed, registry)?;
                     return Ok(CreateProgress::Done(Box::new(account)));
                 }
                 let (batch, keys) = prepare_rekey(
@@ -328,6 +344,7 @@ impl Creation {
                 )?;
                 let steps = batch.steps().to_vec();
                 Ok(CreateProgress::Continue(Box::new(Self {
+                    registry,
                     params,
                     me,
                     now_ms,
@@ -351,15 +368,21 @@ impl Creation {
                     .entries
                     .extend(records.entries.iter().map(|(_, e)| e.clone()));
                 drop(keys);
-                let account = open_created(objects, me, now_ms, seed)?;
+                let account = open_created(objects, me, now_ms, seed, registry)?;
                 Ok(CreateProgress::Done(Box::new(account)))
             }
         }
     }
 }
 
-fn open_created(objects: Objects, me: Identity, now_ms: i64, seed: VaultSeed) -> Result<Account> {
-    let mut account = Account::open(objects, Vec::new(), None, me, now_ms)?;
+fn open_created(
+    objects: Objects,
+    me: Identity,
+    now_ms: i64,
+    seed: VaultSeed,
+    registry: DomainRegistry,
+) -> Result<Account> {
+    let mut account = Account::open_with_registry(objects, Vec::new(), None, me, now_ms, registry)?;
     let id = account.id().clone();
     account.adopt_seed(seed, &id)?;
     Ok(account)

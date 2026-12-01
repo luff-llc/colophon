@@ -51,6 +51,7 @@ pub(super) const SNAPSHOTS_KEPT: usize = 2;
 
 /// What a [`Derived`] is built from.
 pub(super) struct Inputs<'a> {
+    pub registry: &'a crate::domain::DomainRegistry,
     pub objects: &'a Objects,
     pub records: &'a [HeldRecord],
     pub live: &'a [HeldRecord],
@@ -139,6 +140,7 @@ pub(super) struct Overlaid {
 }
 
 pub(super) struct Derived {
+    registry: crate::domain::DomainRegistry,
     /// The pending transitions and vetoes among `effective` that verify against the state.
     pub verified_pending: BTreeSet<Vec<u8>>,
     /// The held objects with one envelope per pending transition and veto body: several
@@ -444,6 +446,7 @@ impl Derived {
         let windex = WriteIndex::of(&judgement, &auth);
         let head_order = Self::head_order_of(&live);
         let mut derived = Self {
+            registry: inputs.registry.clone(),
             effective,
             verified_pending,
             verdict,
@@ -679,7 +682,7 @@ impl Derived {
                 // and the snapshots after it are gone with the operations they covered.
                 let (state, from) = match f.fold.checkpoints.pop() {
                     Some(s) => (s.state, s.position),
-                    None => (crate::domain::State::new(&ns), 0),
+                    None => (crate::domain::State::with_registry(&ns, &self.registry), 0),
                 };
                 let mut tail: Vec<FoldItem> = Vec::new();
                 for i in from..f.keys.len() {
@@ -971,7 +974,7 @@ impl Derived {
         let (mut state, from) = match snap {
             Some(s) => (s.state.clone(), s.position),
             None if p == base.keys.len() => (base.fold.state.clone(), p),
-            None => (crate::domain::State::new(ns), 0),
+            None => (crate::domain::State::with_registry(ns, &self.registry), 0),
         };
         let mut h = base.fold.hashes.get(from).copied()?;
         let mut tail: Vec<OperationView> = Vec::new();
@@ -999,7 +1002,7 @@ impl Derived {
         let _ = h;
         Some(Overlaid {
             fold: {
-                let mut n = crate::engine::Namespace::new(ns);
+                let mut n = crate::engine::Namespace::with_registry(ns, &self.registry);
                 n.state = state;
                 n
             },
@@ -1065,7 +1068,7 @@ impl Derived {
             };
             let (mut fold, mut admitted, start) = match chosen {
                 Some(f) => (f.fold.clone(), f.admitted.clone(), f.fold.order.len()),
-                None => (Namespace::new(&ns), Vec::new(), 0),
+                None => (Namespace::with_registry(&ns, &self.registry), Vec::new(), 0),
             };
             // Snapshots are copies of the state, so a fold from far back lays down only those
             // it will keep: at the multiples of the interval in the last `SNAPSHOTS_KEPT`.
@@ -1343,7 +1346,7 @@ pub(super) fn reference_merged(d: &Derived, ns: &str) -> Option<(u64, String, St
         every: 0,
         retain: 0,
     };
-    let mut fold = Namespace::new(ns);
+    let mut fold = Namespace::with_registry(ns, &d.registry);
     let mut admitted = Vec::new();
     for (k, v, c) in &ops {
         fold.append(&k.3, v, c.clone(), &policy);
