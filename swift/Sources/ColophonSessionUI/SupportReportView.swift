@@ -1,6 +1,7 @@
 import SwiftUI
 
 public struct SupportReportView: View {
+    @StateObject private var passkeys = LibraryKeyPresentation()
     let session: any LibrarySessionSource
     @State private var report = ""
     public init(session: any LibrarySessionSource) { self.session = session }
@@ -20,6 +21,7 @@ public struct SupportReportView: View {
                     .accessibilityIdentifier("support.report.refresh")
             }
         }.formStyle(.grouped).navigationTitle("Support Report").task { prepare() }
+        .libraryKeyPresentation(passkeys, identity: session.context)
     }
     private func prepare() { report = (try? SupportReport(session: session).text()) ?? "Report unavailable" }
 }

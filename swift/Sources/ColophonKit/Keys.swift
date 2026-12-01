@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import Security
 
 /// Async providers can suspend for authentication, a KMS, or platform key-store work.
@@ -127,11 +128,23 @@ public final class SecureEnclaveKeys: KeyProvider, AsyncKeyProvider, Sendable {
     }
 
     /// Restore opaque, device-bound CryptoKit key references from host-protected storage.
-    public init(signingReference: Data, agreementReference: Data) throws {
+    public convenience init(signingReference: Data, agreementReference: Data) throws {
+        try self.init(signingReference: signingReference, agreementReference: agreementReference, checkingAccess: false)
+    }
+
+    package init(signingReference: Data, agreementReference: Data, checkingAccess: Bool) throws {
         guard SecureEnclave.isAvailable else { throw KeyError.secureEnclaveUnavailable }
-        storage = .enclave(
-            try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: signingReference),
-            try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: agreementReference))
+        let context = checkingAccess ? LAContext() : nil
+        context?.interactionNotAllowed = true
+        let signing = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: signingReference, authenticationContext: context)
+        let agreement = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: agreementReference, authenticationContext: context)
+        if checkingAccess {
+            // Reopening a handle can succeed before access control allows private-key use.
+            // Discard both results inside CryptoKit. No signature or secret leaves the probe.
+            _ = try signing.signature(for: Data("Colophon key presence".utf8))
+            _ = try agreement.sharedSecretFromKeyAgreement(with: agreement.publicKey)
+        }
+        storage = .enclave(signing, agreement)
     }
 
     /// Present only after explicit software fallback. It is never persisted by the SDK.

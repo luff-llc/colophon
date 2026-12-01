@@ -1,4 +1,7 @@
 import AuthenticationServices
+#if os(macOS)
+import AppKit
+#endif
 import ColophonKit
 import CryptoKit
 import Foundation
@@ -145,6 +148,41 @@ struct ColophonKeysTests {
         context.disappear()
         await #expect(throws: CancellationError.self) { try await context.perform { 1 } }
     }
+
+    #if os(macOS)
+    @MainActor @Test func nestedKitActionUsesItsOwnWindowAndExpiresOnReturn() async throws {
+        _ = NSApplication.shared
+        let host = WebAuthnPresentationContext(readinessOverride: { _ in true })
+        let kit = WebAuthnPresentationContext(readinessOverride: { _ in true })
+        let hostWindow = ASPresentationAnchor(), kitWindow = ASPresentationAnchor()
+        host.mount(hostWindow)
+        host.appear()
+        kit.appear()
+        var completed: WebAuthnPresentationContext.Scope?
+        try await host.perform {
+            await kit.withCeremonyScope {
+                // A view task can begin just before its native window attaches.
+                kit.mount(kitWindow)
+                let scope = WebAuthnPresentationContext.current
+                #expect(kit.presentationAnchor === kitWindow)
+                #expect((try? scope?.capturedWindow()) === kitWindow)
+                var starts = 0
+                _ = scope?.enqueuePresentation({ starts += 1 }, onFailure: { _ in Issue.record("Presentation failed") })
+                #expect(starts == 1)
+                completed = scope
+            }
+            #expect(try WebAuthnPresentationContext.current?.capturedWindow() === hostWindow)
+        }
+        let expired = try #require(completed)
+        #expect(throws: CancellationError.self) { try expired.capturedWindow() }
+        await kit.withCeremonyScope {
+            kit.mount(hostWindow)
+            #expect(throws: CancellationError.self) { try WebAuthnPresentationContext.current?.capturedWindow() }
+        }
+        kit.disappear()
+        #expect(kit.presentationAnchor == nil)
+    }
+    #endif
 
     @Test func malformedRegistrationRemainsACoreError() async throws {
         #expect(throws: (any Error).self) { try KeyDescriptor(attestationObject: Data([0]), relyingParty: "keys.example") }

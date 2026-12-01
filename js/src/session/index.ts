@@ -7,7 +7,7 @@ export * from './errors.js';
 export * from './records.js';
 export { SecretBytes, withEntropy } from './secrets.js';
 export { MemoryMedium, RecordPaths, type MediumEntry, type MediumWrite, type RecordMedium } from './medium.js';
-export { IndexedDBMedium, IndexedDBPrivateStore, WebCryptoDeviceSecrets, WebCryptoKeyStore, type StoredKeyPairs } from './indexeddb.js';
+export { IndexedDBMedium, IndexedDBPrivateStore, WebCryptoDeviceSecrets, WebCryptoKeyStore, type KeyPresence, type StoredKeyPairs } from './indexeddb.js';
 export { MemoryDeviceSecrets, MemoryPrivateStore, type AtomicPrivateStore, type DeviceSecretStore, type PrivateStore } from './private.js';
 export { KeyCustody, WebCryptoKeyProvider, keyDescriptorOf, keyIdOf, type AsyncKeyProvider, type KeyAssertion } from './keys.js';
 export { PasskeyProvider, type CredentialClient, type PasskeyRegistration } from './passkey.js';

@@ -126,10 +126,14 @@ class SessionInstrumentedTest {
         aliases += "$prefix.signing"
         aliases += "$prefix.agreement"
         val deferred = KeystoreKeys.openOrCreate(context, prefix)
+        assertEquals(KeyPresence.ABSENT, deferred.keyPresence())
         val before = keystore()
         assertFalse(before.containsAlias("$prefix.signing"))
         assertFalse(before.containsAlias("$prefix.agreement"))
         assertEquals(65, deferred.signingPublicKey().size)
+        assertEquals(KeyPresence.PRESENT, deferred.keyPresence())
+        val requiringPresence = KeystoreKeys.openOrCreate(context, prefix, KeystorePresence(30))
+        assertEquals(KeyPresence.UNREADABLE, requiringPresence.keyPresence())
         val created = keystore()
         assertTrue(created.containsAlias("$prefix.signing"))
         assertTrue(created.containsAlias("$prefix.agreement"))
@@ -220,6 +224,9 @@ class SessionInstrumentedTest {
         assertTrue(store.containsAlias("$brokenPrefix.signing"))
         assertTrue(store.containsAlias("$brokenPrefix.agreement"))
         store.deleteEntry("$brokenPrefix.agreement")
+        assertEquals(KeyPresence.UNREADABLE, created.keyPresence())
+        assertTrue(store.containsAlias("$brokenPrefix.signing"))
+        assertFalse(store.containsAlias("$brokenPrefix.agreement"))
         val incomplete = KeystoreKeys.openOrCreate(context, brokenPrefix)
         try {
             session.rejoin(incomplete)

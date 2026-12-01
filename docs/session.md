@@ -22,6 +22,20 @@ engine's; the session only chooses what to show and what to call next. The contr
 | `ColophonSavedKit`, `ColophonBooksKit`, `ColophonListeningKit`, `ColophonNotesKit` | Typed commands and queries over `session.perform` and `session.query`. Unchanged by 0.5. |
 | `ColophonMigration` | The session-level steps of the Swift move (below). |
 
+## Presenting passkeys
+
+Every public `ColophonSessionUI` view mounts its own WebAuthn presentation context. Actions started by the gate,
+settings, or a kit sheet present in that view's window. With nested views the innermost context wins. A host can
+keep an existing `.webAuthnPresentation(context, identity: session.context)` for its own actions. Mounting a
+context only supplies a window. Each ceremony presents once.
+
+For a custom SwiftUI action, import `ColophonKeys` and read
+`@Environment(\.webAuthnPresentationContext) private var presentation` in a descendant of the kit or of the host's
+modifier. Wrap the complete action in `try await presentation.perform { … }` after unwrapping the context.
+Outside the kit, mount the modifier on the view that starts the action. On the main actor,
+`presentation.presentationAnchor` gives the native `ASPresentationAnchor?` while that view is mounted and
+presented. A native host can also pass its window to `mount(_:)` and call `appear()` and `disappear()` with its view.
+
 ## Configuration
 
 ```swift
@@ -382,6 +396,13 @@ a `description` or a `Codable` output.
 `KeychainKeys` is a Secure Enclave identity in production. Its software backend exists only in debug and simulator builds
 (`#if DEBUG || targetEnvironment(simulator)`), keeps the scalars in a fixed binary layout (never JSON) and decodes them per
 operation (nothing cached).
+
+`await keys.keyPresence()` reads the Keychain item for the configured service and account and decodes both keys
+without prompting or changing the item. It returns `KeyPresence.present` on success, `.absent` only when the
+Keychain reports the item missing, and `.unreadable` for an access failure or invalid key material. Each call
+checks storage even if the provider has already loaded the identity. For enclave keys the probe tries signing
+and agreement with user interaction disabled and discards both results. For a separately stored owner,
+`SecureEnclaveOwnerKey.load(tag:)` already loads existing handles and throws on failure.
 
 ## Public differences from the 0.4 session
 

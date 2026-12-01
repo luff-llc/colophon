@@ -1,6 +1,7 @@
 import SwiftUI
 
 public struct PairingCodeView: View {
+    @StateObject private var passkeys = LibraryKeyPresentation()
     public let code: String
     public init(code: String) { self.code = code }
     public var body: some View {
@@ -12,6 +13,7 @@ public struct PairingCodeView: View {
             .accessibilityLabel("Pairing code")
             .accessibilityValue(code.map(String.init).joined(separator: " "))
             .accessibilityIdentifier("library.pairingCode")
+            .libraryKeyPresentation(passkeys, identity: code)
     }
 }
 

@@ -17,20 +17,19 @@ import UIKit
 
   @MainActor struct Scope {
     fileprivate let context: WebAuthnPresentationContext
-    fileprivate weak var window: ASPresentationAnchor?
     fileprivate let generation: UUID
     fileprivate let isCurrent: @MainActor @Sendable () -> Bool
     fileprivate let lifetime = Lifetime()
 
     func checkCurrent() throws {
       try Task.checkCancellation()
-      guard lifetime.isCurrent, isCurrent(), context.isPresented, context.generation == generation,
-        let window, context.window === window else { throw CancellationError() }
+      guard lifetime.isCurrent, isCurrent(), context.generation == generation,
+        context.presentationAnchor != nil else { throw CancellationError() }
     }
 
     func capturedWindow() throws -> ASPresentationAnchor {
       try checkCurrent()
-      guard let window else { throw CancellationError() }
+      guard let window = context.presentationAnchor else { throw CancellationError() }
       return window
     }
 
@@ -64,6 +63,7 @@ import UIKit
 
   private let readinessOverride: (@MainActor (ASPresentationAnchor) throws -> Bool)?
   private weak var window: ASPresentationAnchor?
+  private var hasMountedWindow = false
   private var generation = UUID()
   private var isPresented = false
   private var pendingPresentations: [UUID: (Scope, @MainActor () -> Void, @MainActor (Error) -> Void)] = [:]
@@ -90,9 +90,15 @@ import UIKit
 
   deinit { NotificationCenter.default.removeObserver(self) }
 
+  /// The originating window while its host is mounted and presented.
+  public var presentationAnchor: ASPresentationAnchor? { isPresented ? window : nil }
+
   /// Binds this context to an AppKit or UIKit host window.
   public func mount(_ window: ASPresentationAnchor?) {
-    if self.window !== window { generation = UUID() }
+    // A SwiftUI task may start before its probe first attaches. It can use that first window,
+    // but detaching or replacing a previously mounted window invalidates every older scope.
+    if hasMountedWindow && (window == nil || self.window !== window) { generation = UUID() }
+    hasMountedWindow = window != nil
     self.window = window
     update()
   }
@@ -117,6 +123,14 @@ import UIKit
     mount(nil)
   }
 
+  /// Kit actions also do work that needs no window (including background refresh). Only a
+  /// ceremony checks the captured scope. An unstructured task cannot use it after the action ends.
+  package func withCeremonyScope(_ operation: @MainActor () async -> Void) async {
+    let scope = Scope(context: self, generation: generation, isCurrent: { true })
+    defer { scope.finish() }
+    await Self.$current.withValue(scope) { await operation() }
+  }
+
   /// Runs a complete key action in this host's mounted window for the selected session.
   ///
   /// Mount this context with `View.webAuthnPresentation(_:identity:)` before starting the action.
@@ -128,10 +142,10 @@ import UIKit
     operation: @escaping @MainActor () async throws -> T) async throws -> T
   {
     guard isPresented else { throw CancellationError() }
-    guard let window else {
+    guard window != nil else {
       throw KeyProviderError.unsupportedHere
     }
-    let scope = Scope(context: self, window: window, generation: generation, isCurrent: isCurrent)
+    let scope = Scope(context: self, generation: generation, isCurrent: isCurrent)
     // The native lifecycle can cancel between ceremonies too, while a presence prompt is
     // open. Keep that bridge's task handle, propagate caller cancellation, and remove it on exit.
     let task = Task { @MainActor in
@@ -161,8 +175,7 @@ import UIKit
   /// A temporarily inactive scene is normal after AuthenticationServices or Face ID.
   /// A background, disconnected, replaced or unmounted window must never receive the next prompt.
   private func ready(_ scope: Scope) throws -> Bool {
-    try scope.checkCurrent()
-    guard let window = scope.window else { throw CancellationError() }
+    let window = try scope.capturedWindow()
     if let readinessOverride { return try readinessOverride(window) }
     #if os(macOS)
     guard !NSApp.isHidden, window.isVisible, !window.isMiniaturized else { throw CancellationError() }
