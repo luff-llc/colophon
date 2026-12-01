@@ -600,18 +600,18 @@ mod tests {
         let body = [9u8; 32];
         for high_s in [false, true] {
             let s = a
-                .assertion(&body, "id.luff.works", "https://id.luff.works", 0x05, high_s)
+                .assertion(&body, "id.example.com", "https://id.example.com", 0x05, high_s)
                 .expect("an assertion");
             let ad = &s.assertion.authenticator_data;
             let cd = &s.assertion.client_data;
-            let all = passkey_points(&body, "id.luff.works", ad, cd, &s.signature, None).expect("points");
+            let all = passkey_points(&body, "id.example.com", ad, cd, &s.signature, None).expect("points");
             assert!(all.contains(&point), "the passkey's point is a candidate");
             assert!(all.len() <= 4);
             let id = crate::v05::ids::key_id(&point);
-            let one = passkey_points(&body, "id.luff.works", ad, cd, &s.signature, Some(&id)).expect("the point");
+            let one = passkey_points(&body, "id.example.com", ad, cd, &s.signature, Some(&id)).expect("the point");
             assert_eq!(one, vec![point.clone()]);
             let other = "00".repeat(16);
-            let code = passkey_points(&body, "id.luff.works", ad, cd, &s.signature, Some(&other))
+            let code = passkey_points(&body, "id.example.com", ad, cd, &s.signature, Some(&other))
                 .err()
                 .map(|e| e.code());
             assert_eq!(code.as_deref(), Some("badSignature"));
@@ -623,32 +623,32 @@ mod tests {
         let (a, _) = passkey();
         let body = [9u8; 32];
         let s = a
-            .assertion(&body, "id.luff.works", "https://id.luff.works", 0x05, false)
+            .assertion(&body, "id.example.com", "https://id.example.com", 0x05, false)
             .expect("an assertion");
         let (ad, cd) = (&s.assertion.authenticator_data, &s.assertion.client_data);
         let code = |r: Result<Vec<Vec<u8>>>| r.err().map(|e| e.code());
         // Another relying party, another challenge, no user presence, a broken signature.
         assert_eq!(code(passkey_points(&body, "evil.example", ad, cd, &s.signature, None)).as_deref(), Some("badSignature"));
-        assert_eq!(code(passkey_points(&[8u8; 32], "id.luff.works", ad, cd, &s.signature, None)).as_deref(), Some("badSignature"));
+        assert_eq!(code(passkey_points(&[8u8; 32], "id.example.com", ad, cd, &s.signature, None)).as_deref(), Some("badSignature"));
         let absent = a
-            .assertion(&body, "id.luff.works", "https://id.luff.works", 0x04, false)
+            .assertion(&body, "id.example.com", "https://id.example.com", 0x04, false)
             .expect("an assertion");
         assert_eq!(
-            code(passkey_points(&body, "id.luff.works", &absent.assertion.authenticator_data, &absent.assertion.client_data, &absent.signature, None)).as_deref(),
+            code(passkey_points(&body, "id.example.com", &absent.assertion.authenticator_data, &absent.assertion.client_data, &absent.signature, None)).as_deref(),
             Some("badSignature")
         );
         let mut der = s.signature.clone();
         der.push(0);
-        assert_eq!(code(passkey_points(&body, "id.luff.works", ad, cd, &der, None)).as_deref(), Some("badSignature"));
+        assert_eq!(code(passkey_points(&body, "id.example.com", ad, cd, &der, None)).as_deref(), Some("badSignature"));
         // A registration's clientData is not a get.
         let create = crate::v05::encoding::canonical(&serde_json::json!({
             "type": "webauthn.create",
             "challenge": crate::v05::signature::challenge(&body),
-            "origin": "https://id.luff.works",
+            "origin": "https://id.example.com",
         }))
         .expect("json");
         let c = a.sign_bytes(ad.clone(), create.clone(), false).expect("bytes");
-        assert_eq!(code(passkey_points(&body, "id.luff.works", ad, &create, &c.signature, None)).as_deref(), Some("badSignature"));
+        assert_eq!(code(passkey_points(&body, "id.example.com", ad, &create, &c.signature, None)).as_deref(), Some("badSignature"));
     }
 
     #[test]
@@ -673,7 +673,7 @@ mod tests {
         assert_eq!(body["asOf"]["digest"], account.as_str());
         assert!(p.step().challenge().is_some(), "the step asks for an assertion");
         let s = a
-            .assertion(p.step().body(), "id.luff.works", "https://id.luff.works", 0x05, false)
+            .assertion(p.step().body(), "id.example.com", "https://id.example.com", 0x05, false)
             .expect("an assertion");
         let raw = SignatureResult { signature: s.signature.clone(), assertion: None };
         assert!(finish_history_read(&p, &raw).is_err(), "a passkey read needs its assertion");
@@ -687,7 +687,7 @@ mod tests {
         // Possession is checked: an assertion by another key is refused.
         let other = crate::keys::testing::SyntheticAuthenticator::from_scalar(&[2; 32]).expect("another");
         let o = other
-            .assertion(p.step().body(), "id.luff.works", "https://id.luff.works", 0x05, false)
+            .assertion(p.step().body(), "id.example.com", "https://id.example.com", 0x05, false)
             .expect("an assertion");
         let wrong = SignatureResult {
             signature: o.signature,

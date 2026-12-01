@@ -17,7 +17,7 @@ final class TestPasskey: AsyncKeyProvider, @unchecked Sendable {
     private var signatures = 0
     var prfRequests: Int { lock.withLock { salts } }
     var ownerSignatures: Int { lock.withLock { signatures } }
-    init(rp: String = "id.luff.works", credential: Data = Data([1, 2, 3])) { self.rp = rp; self.credential = credential }
+    init(rp: String = "id.example.com", credential: Data = Data([1, 2, 3])) { self.rp = rp; self.credential = credential }
     var form: KeyForm { .webauthn }
     var supportsPRF: Bool { true }
     static func prfOutput(_ salt: Data) -> SecretBytes { SecretBytes(copying: SHA256.hash(data: Data("test-prf".utf8) + salt)) }

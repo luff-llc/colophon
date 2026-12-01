@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * A software WebAuthn authenticator for tests: the assertions a platform passkey makes (authenticator data with UP and
  * UV, client data over the core's challenge, a DER signature) and a deterministic PRF. A test double, not a key store.
  */
-class TestPasskey(val rp: String = "id.luff.works", val credential: ByteArray = byteArrayOf(1, 2, 3)) : AsyncKeyProvider {
+class TestPasskey(val rp: String = "id.example.com", val credential: ByteArray = byteArrayOf(1, 2, 3)) : AsyncKeyProvider {
     private val key = P256.generate()
     private val signing = P256.point(key.public as ECPublicKey)
     private val assertions = AtomicInteger()

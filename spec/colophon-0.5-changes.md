@@ -455,14 +455,14 @@ text now states.
 
 ### B.3 The contract's origin layout
 
-The contract puts authority ceremonies and PRF on `keys.id.luff.works`, calls on
-`sign.id.luff.works`, and nothing scripted on the bare `id.luff.works`. Against §3.2 and §4.3:
+The contract puts authority ceremonies and PRF on `keys.id.example.com`, calls on
+`sign.id.example.com`, and nothing scripted on the bare `id.example.com`. Against §3.2 and §4.3:
 
-- **Signatures: sound.** `authorityOrigins` listing only `https://keys.id.luff.works`, the bare
-  `https://id.luff.works` (for native-app assertions) and native platform origins means the call
+- **Signatures: sound.** `authorityOrigins` listing only `https://keys.id.example.com`, the bare
+  `https://id.example.com` (for native-app assertions) and native platform origins means the call
   origin can never produce an authority signature.
 - **Vault access: not separated, and it can't be.** PRF is available to every origin a browser
-  lets use the `rp`, which includes `sign.id.luff.works`. The call origin can therefore open every
+  lets use the `rp`, which includes `sign.id.example.com`. The call origin can therefore open every
   `prf` slot. This is now normative (§3.2): ceremony and call origins under one `rp` separate
   authority signatures, not vault access. The only way to keep call-origin code from the vault is
   a different `rp`, which means different passkeys. The contract's §5.6 already says this; it
