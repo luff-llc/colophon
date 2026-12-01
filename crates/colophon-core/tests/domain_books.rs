@@ -362,7 +362,7 @@ fn validation_boundaries_and_generated_specs() {
         &json!({"id":"legacy:b","pages":null,"publicationYear":-1})
     ));
     assert_eq!(ReadingBooks.operations().len(), 11);
-    assert_eq!(ReadingBooks.queries().len(), 10);
+    assert_eq!(ReadingBooks.queries().len(), 11);
     let mut s = BooksState::default();
     apply(&mut s, 1, "unknown", json!({}));
     assert_eq!(q(&s, "invalid", json!({}))["value"]["total"], 0);
@@ -398,6 +398,38 @@ fn compact_book_rows_keep_only_shelf_fields() {
     assert_eq!(row["revision"], "op-00004");
     assert_eq!(row["holding"], json!({"ownership":"owned","format":"print"}));
     assert!(row.get("finishedYear").is_none());
+}
+
+#[test]
+fn note_search_pages_live_current_text_across_books() {
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(&mut s, 2, "addBook", json!({"id":"b2","title":"Another Book","creator":""}));
+    apply(&mut s, 3, "addBook", json!({"id":"b3","title":"Removed Book","creator":""}));
+    for (n, id, book, text) in [
+        (4, "first", "b", "A café in winter"),
+        (5, "second", "b2", "The CAFÉ closes"),
+        (6, "quote", "b", "Unrelated"),
+        (7, "removed-note", "b", "A café"),
+        (8, "removed-book", "b3", "A café"),
+    ] {
+        apply(&mut s, n, "addNote", json!({"id":id,"book":book,"text":text,"quote":"café"}));
+    }
+    apply(&mut s, 9, "deleteNote", json!({"id":"removed-note"}));
+    apply(&mut s, 10, "deleteBook", json!({"id":"b3"}));
+    apply(&mut s, 11, "editNote", json!({"id":"quote","text":"A café","expect":"stale"}));
+    let first = q(&s, "searchNotes", json!({"search":"CaFÉ","limit":1}));
+    assert_eq!(first["value"]["total"], 2);
+    assert_eq!(first["value"]["rows"], json!([
+        {"id":"second","book":"b2","bookTitle":"Another Book","textPreview":"The CAFÉ closes"}
+    ]));
+    let cursor = &first["value"]["next"];
+    let second = q(&s, "searchNotes", json!({"search":"CaFÉ","limit":1,"cursor":cursor}));
+    assert_eq!(second["value"]["total"], 2);
+    assert_eq!(second["value"]["rows"][0]["id"], "first");
+    assert!(second["value"]["next"].is_null());
+    let mismatch = q(&s, "searchNotes", json!({"search":"other","limit":1,"cursor":cursor}));
+    assert_eq!(mismatch["reason"], "invalidArgument");
 }
 
 #[test]

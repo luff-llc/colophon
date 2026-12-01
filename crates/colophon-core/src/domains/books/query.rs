@@ -3,24 +3,25 @@ use std::ops::Bound::{Excluded, Unbounded};
 const CAP: usize = 1024 * 1024;
 const PREVIEW: usize = 512;
 pub(super) fn specs() -> Vec<Spec> {
-    ["read","books","book","bookCounts","bookNotes","note","readings","catalogMembership","conflicts","invalid"].into_iter().map(|name|{
+    ["read","books","book","bookCounts","bookNotes","searchNotes","note","readings","catalogMembership","conflicts","invalid"].into_iter().map(|name|{
         let mut props=json!({});let mut required=vec![];
-        if ["books","bookNotes","readings","conflicts","invalid"].contains(&name){props=json!({"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50}});}
+        if ["books","bookNotes","searchNotes","readings","conflicts","invalid"].contains(&name){props=json!({"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50}});}
         match name {
             "books"=>{
                 props["status"]=json!({"type":"string","enum":specs::STATUSES});
                 props["finishedYear"]=json!({"type":["integer","null"],"minimum":1,"maximum":9999});
-                props["search"]=json!({"type":"string","maxLength":4096});
+                props["search"]=json!({"type":"string","maxLength":4096,"description":"Case-insensitive substring in title, creator, or ISBN"});
                 props["ownership"]=json!({"type":"string","enum":specs::OWNERSHIPS,"description":"Filter by declared copy ownership"});
                 props["fields"]=json!({"type":"string","enum":["compact"],"description":"Return only identity, reading status, ownership, finish date and year, and note count"});
             },
             "book"|"note"=>{props["id"]=json!({"type":"string","minLength":1,"maxLength":1024});required.push("id");},
             "bookNotes"|"readings"=>{props["book"]=json!({"type":"string","minLength":1,"maxLength":1024});required.push("book");if name=="bookNotes"{props["order"]=json!({"type":"string","enum":["oldest","newest"],"default":"newest"});}},
+            "searchNotes"=>{props["search"]=json!({"type":"string","maxLength":4096});required.push("search");},
             "conflicts"=>{props["object"]=json!({"type":"string","minLength":1,"maxLength":1024});required.push("object");},
             "catalogMembership"=>{props["keys"]=json!({"type":"array","maxItems":100,"items":{"type":"string","maxLength":4096}});required.push("keys");},
             _=>{},
         }
-        Spec{name:name.into(),description:match name{"books"=>"Page books by immutable addition order, newest first; explicit null year selects undated","book"=>"Book detail and component heads without notes or reading history","bookCounts"=>"Maintained shelf status, finished-year and conflict counts","bookNotes"=>"Bounded note previews for one book","note"=>"Full note editor value without alternatives","readings"=>"Reading history, newest first","catalogMembership"=>"Batch catalog membership, at most 100 keys and IDs per key","conflicts"=>"Attributed alternatives and retained conflict history for one object","invalid"=>"Page invalid operation diagnostics",_=>"Compatibility full projection; use bounded queries for UI"}.into(),input_schema:json!({"type":"object","properties":props,"required":required,"additionalProperties":false}),effect:None}
+        Spec{name:name.into(),description:match name{"books"=>"Page books by immutable addition order, newest first; explicit null year selects undated","book"=>"Book detail and component heads without notes or reading history","bookCounts"=>"Maintained shelf status, finished-year and conflict counts","bookNotes"=>"Bounded note previews for one book","searchNotes"=>"Match a case-insensitive substring in the current text of live notes on live books; excludes quotes, locations and alternatives. Results are newest first.","note"=>"Full note editor value without alternatives","readings"=>"Reading history, newest first","catalogMembership"=>"Batch catalog membership, at most 100 keys and IDs per key","conflicts"=>"Attributed alternatives and retained conflict history for one object","invalid"=>"Page invalid operation diagnostics",_=>"Compatibility full projection; use bounded queries for UI"}.into(),input_schema:json!({"type":"object","properties":props,"required":required,"additionalProperties":false}),effect:None}
     }).collect()
 }
 fn failure(reason: &str) -> Value {
@@ -207,7 +208,7 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> crate::Resu
             return Ok(failure("staleCursor"));
         }
         let after = cursor["after"].clone();
-        if if ["books", "bookNotes"].contains(&name) {
+        if if ["books", "bookNotes", "searchNotes"].contains(&name) {
             serde_json::from_value::<Order>(after.clone()).is_err()
         } else {
             after.as_u64().is_none()
@@ -290,6 +291,25 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> crate::Resu
         }
         "bookCounts" => {
             json!({"total":state.indexes.get("all").map_or(0,BTreeSet::len),"byStatus":state.by_status.iter().filter(|(_,n)|**n>0).collect::<BTreeMap<_,_>>(),"finishedYears":state.years.iter().rev().filter(|(_,n)|**n>0).map(|(y,n)|json!({"year":y.parse::<i64>().ok(),"count":n})).collect::<Vec<_>>(),"conflicts":state.active_conflicts})
+        }
+        "searchNotes" => {
+            let search = s(args, "search").to_lowercase();
+            let matched = state
+                .notes
+                .values()
+                .filter(|n| {
+                    !n.deleted
+                        && state.books.get(s(&n.value, "book")).is_some_and(|b| !b.deleted)
+                        && s(&n.value, "text").to_lowercase().contains(&search)
+                })
+                .map(|n| n.added.clone())
+                .collect();
+            page.set(Some(&matched), false, |k| {
+                let n = &state.notes[&k.3];
+                let b = &state.books[s(&n.value, "book")];
+                let (text, _) = preview(&n.value["text"]);
+                json!({"id":n.value["id"],"book":n.value["book"],"bookTitle":b.value["title"],"textPreview":text})
+            })
         }
         "bookNotes" | "readings" => {
             let Some(b) = state.books.get(s(args, "book")) else {
