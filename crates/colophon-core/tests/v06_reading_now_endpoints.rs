@@ -527,6 +527,53 @@ fn two_devices_read_offline_and_neither_place_is_lost_on_reconnecting() {
 }
 
 #[test]
+fn here_never_drops_the_holders_place() {
+    // By a pass. a holds at page 5; the person turns to page 30 on b, which asks for the role
+    // for the place it is at.
+    let mut w = a_reads();
+    let (a, b) = (w.d[0].id.clone(), w.d[1].id.clone());
+    w.turn(1, 30);
+    let id = w.request(1, Intent::Here);
+    w.run(3_000);
+    let start = start_of(w.outcome(1, id));
+    assert!(matches!(w.outcome(1, id), Some(Outcome::Read { .. })), "{:?}", w.d[1].outcomes);
+    assert_eq!((start.source, start.anchor), (StartSource::Here, anchor(30, true)));
+    // The holder's place is written durably by the device that reached it, and offered to the
+    // person where they now read. b does not write a place it never reached.
+    assert!(matches!(&w.d[0].stops[..], [PauseReason::Passed { to }] if to.id == b));
+    assert_eq!(w.d[0].writes, [anchor(5, false)]);
+    assert_eq!(w.d[1].others, [(Some(anchor(5, false)), a.clone())]);
+    assert!(w.d[1].writes.iter().all(|p| p.page() != Some(5)), "{:?}", w.d[1].writes);
+    assert_eq!(w.last_anchor(0), Some(anchor(30, true)));
+
+    // By a take. a is cut off at page 5 and reads on to page 7; b asks for its own place.
+    let mut w = a_reads();
+    let (a, b) = (w.d[0].id.clone(), w.d[1].id.clone());
+    w.cut(0);
+    w.turn(0, 7);
+    w.turn(1, 40);
+    let id = w.request(1, Intent::Here);
+    w.run(5_000);
+    let start = start_of(w.outcome(1, id));
+    assert!(matches!(w.outcome(1, id), Some(Outcome::Read { .. })), "{:?}", w.d[1].outcomes);
+    assert_eq!((start.source, start.anchor), (StartSource::Here, anchor(40, true)));
+    // What b knew of the holder's place is offered at once.
+    assert_eq!(w.d[1].others, [(Some(anchor(5, true)), a.clone())]);
+    // When a returns, the place it reached is written by a and offered at b too.
+    w.restore(0);
+    w.run(20_000);
+    assert_eq!((w.holder(0), w.holder(1)), (Some(b.clone()), Some(b)));
+    assert!(matches!(&w.d[0].stops[..], [PauseReason::Displaced { .. }]), "{:?}", w.d[0].stops);
+    assert_eq!(w.d[0].writes.last(), Some(&anchor(7, false)));
+    assert!(
+        w.d[1].others.iter().any(|(p, from)| *from == a && p.as_ref().is_some_and(|p| p.page() == Some(7))),
+        "{:?}",
+        w.d[1].others
+    );
+    assert_eq!(w.last_anchor(0), Some(anchor(40, true)), "the cell keeps the place of the device being read on");
+}
+
+#[test]
 fn a_follower_without_write_access_never_asks_and_the_holder_is_undisturbed() {
     let mut w = World::new(vec![make(1, 51, |_| {}), make(4, 54, |_| {})]);
     let a = w.d[0].id.clone();

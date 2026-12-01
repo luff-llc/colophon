@@ -698,6 +698,8 @@ fn a_lapsed_holder_is_taken_over_from_its_last_anchor_unchanged() {
 
 #[test]
 fn asking_for_this_devices_place_keeps_it_and_offers_the_received_one() {
+    // A request that does not say otherwise continues where the account is.
+    assert_eq!(Intent::default(), Intent::Continue);
     // By a pass: this device is at page 30, the holder stopped at 20.
     let mut r = Rig::new();
     r.following(&anchor(18, true));
