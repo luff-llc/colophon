@@ -99,19 +99,23 @@ Ordered lane (`msg` payload and snapshot) and presence lane, with the applicatio
 **The intent of a request.** Pressing Play always means "continue where the account is". Navigation in a book
 means one of two things, and only the application knows which, so `request_reading` takes it:
 
-- `continue`: the person opened the book and wants the account's place. A pass or a take answers `read` at the
-  received place.
+- `continue`, the default: the person opened the book and wants the account's place. A pass or a take answers
+  `read` at the received place. Every kit exposes `continue` as what a request means when the application does
+  not say; `here` is always asked for by name.
 - `here`: the person is reading at this device's reported place (a page turn or a jump on a follower, or after
   reading offline). On gaining the role the device keeps its own place and publishes it; a different received
   place is delivered as `OtherState`. This is what journey 3 relies on. With no place reported it is `continue`.
+  `here` never drops the holder's place: the holder writes it durably when it steps back, and it is offered to
+  the person on the device they now read on (`here_never_drops_the_holders_place` in
+  `tests/v06_reading_now_endpoints.rs`, by a pass and by a take).
 
-**Two rules of its own.** A place can be stale in ways a clock-stamped position cannot, so the machine adds:
+**Two rules of its own.** A place can be stale in ways a clock-stamped position cannot, so the machine adds
+two rules, found by the property test over real endpoints and pinned in `tests/v06_reading_now_machine.rs`:
 
-- A holder that the core makes holder again (it renewed its claim) goes on from its own place. The state that
-  comes with the renewal is the last anchor published, which a page turn still waiting for the publish interval
-  has already left behind.
-- The state a device finds right after joining with its own kept anchor is that anchor, not the cell's place.
-  It is not shown as the cell's, and a take from it is marked last known (§5).
+| Rule | Test name |
+| --- | --- |
+| A holder that the core makes holder again (it renewed its claim) goes on from its own place. The state that comes with the renewal is the last anchor published, which a page turn still waiting for the publish interval has already left behind | `a_holder_made_holder_again_goes_on_from_its_own_place` |
+| The state a device finds right after joining with its own kept anchor is that anchor, not the cell's place. It is not shown as the cell's, and a take from it is marked last known (§5) | `a_join_with_this_devices_own_anchor_is_not_the_cells_place` |
 
 **Role rules both machines share.** `ReadingNow` is written beside `NowPlaying`, not by generalising it. So that
 a later extraction of the common part is a pure move, each shared rule has a test of the same name in both
@@ -186,7 +190,11 @@ extension property that repeats what it belongs to:
 
 A device seeding an anchor from a record keeps the locator only when `readingNow.progress` equals
 `round(fraction × 1,000,000)` and `readingNow.page` equals the record's `page`; otherwise it drops the locator
-and uses `progress` and `page`. The core does both conversions (`Anchor::position_fields`,
+and uses `progress` and `page`. A writer outside the cell makes the locator stale by design: a progress edit
+made by hand, or any `position` that does not carry the extension, moves the fraction and says nothing of the
+locator, so the locator no longer describes the recorded place and must not be used
+(`a_position_without_the_extension_leaves_an_older_locator_which_seeding_drops`).
+The core does both conversions (`Anchor::position_fields`,
 `Anchor::from_record`), so no kit repeats them. Tests in `tests/domain_books.rs` show the mismatch the reducer
 allows, that two `position` operations arriving out of order leave both values from the same operation, and
 that `book(id)` returns the extension.
@@ -230,9 +238,15 @@ today: `ColophonListeningKit` is one target holding both the records commands an
 depends on `ColophonSession`, `ColophonHosts` and `ColophonKit`. Reading does not copy that; splitting the
 listening kit the same way is a separate change.
 
-**The Swift kit's contract** adds to [now-playing.md](now-playing.md)'s: carry out `WritePosition` with
-`ColophonBooksKit`'s `Position` and the fields the core gives; present a start with `lastKnown` as the last
-known place; and the delegation rule of §8.
+**The Swift kit's contract** adds to [now-playing.md](now-playing.md)'s:
+
+- Carry out `WritePosition` with `ColophonBooksKit`'s `Position` and the fields the core gives.
+- Present a start with `lastKnown` as the last known place.
+- A request is `continue` unless the application passes `here`.
+- The member key signs this cell's own delegation at three moments: when the cell is opened, when its host is
+  rebuilt, and at each renewal (an hour before the delegation ends, 24 hours by default). With a signer that
+  asks the person, each is a request for this cell, separate from any other cell's (§8). Open the cell while
+  the person is present.
 
 ## 7. Meeting the gate
 
@@ -293,8 +307,10 @@ key through `signRaw`, which asks the person nothing ([hosts-06.md](hosts-06.md)
 signer there is no prompt. An application that supplies a raw signer which does ask (a hardware key, a
 biometric check) is asked once per cell at each of those moments, and must answer within the 30 s bound or the
 open fails. The Swift kit's contract therefore says: open the cell while the person is present (when a book is
-opened, not in the background), and expect one request per cell, not per account. This is read from the host
-documentation and code; it has not been observed on a device.
+opened, not in the background), and expect one request per cell, not per account.
+
+**Not observed on a device.** This is read from the host documentation and code. Nobody has watched a second
+cell being opened on a device with a signer that asks.
 
 Three things did not fit cleanly. None is a wire change:
 
