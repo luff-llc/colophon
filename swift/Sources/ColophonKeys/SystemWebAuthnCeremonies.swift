@@ -160,7 +160,14 @@ public struct SystemWebAuthnCeremonies: WebAuthnCeremonies {
     guard let presentation = WebAuthnPresentationContext.current else {
       throw KeyProviderError.unsupportedHere
     }
-    let window = try await presentation.windowWhenMounted()
+    return try await presentation.withCeremony { window in
+      try await present(request, in: window, scope: presentation, preferImmediatelyAvailable: preferImmediatelyAvailable)
+    }
+  }
+
+  @MainActor private static func present(_ request: ASAuthorizationRequest, in window: ASPresentationAnchor,
+    scope presentation: WebAuthnPresentationContext.Scope, preferImmediatelyAvailable: Bool) async throws -> ASAuthorization
+  {
     let coordinator = Coordinator(presentationWindow: window)
     let controller = ASAuthorizationController(authorizationRequests: [request])
     coordinator.controller = controller

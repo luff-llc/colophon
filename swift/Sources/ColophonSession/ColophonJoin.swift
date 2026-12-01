@@ -37,6 +37,8 @@ public struct AdmittedHistory: Sendable, Equatable {
 /// controller. It has no public initialiser.
 public struct PasskeyHistory: Sendable {
     public let accountID: String
+    let headSequence: UInt64
+    let headDigest: String
     public let policy: Policy
     /// Current Homes, including a Home whose removal is still pending.
     public let homes: [Home]
@@ -50,6 +52,12 @@ public struct PasskeyHistory: Sendable {
     public let signerController: PasskeyControllerView
     /// Every current WebAuthn controller at the tip, the signer included.
     public let controllers: [PasskeyControllerView]
+
+    func checkHead(_ engine: AccountEngine) throws {
+        guard try engine.headSeq() == headSequence, try engine.headDigest() == headDigest else {
+            throw JoinError.historyChanged
+        }
+    }
 }
 
 /// Why a join at an invite's head failed. Anything here is an error, never "not admitted".
@@ -65,8 +73,10 @@ public enum JoinError: Error, Equatable, Sendable {
     case otherRequest(path: String)
     case missingRequest(path: String)
     case identificationNotCompleted(PasskeyPresence.Reason)
-    /// The host declined the verified account or its acceptance callback threw.
+    /// The host declined the verified account.
     case notAccepted
+    /// The session no longer holds the authority head the host reviewed.
+    case historyChanged
 }
 
 /// Joining an account at an invite's head (Colophon 0.5.2): a device that holds only the account ID, the home's base, the
@@ -319,13 +329,15 @@ public struct ColophonJoin: Sendable {
                 deviceKey: SecretBytes.random(count: 32), nowMs: verifiedAt)
             do {
                 let history = try await engine.run { engine in
-                    guard try engine.headSeq() == UInt64(files.count) else {
+                    let sequence = try engine.headSeq()
+                    guard sequence == UInt64(files.count) else {
                         throw JoinError.rejected(code: "unavailable", detail: "the account view did not reach the verified head")
                     }
                     let current = Set(try engine.members().filter {
                         $0.home && !$0.provisional && $0.revokedAt == nil && ($0.expiresMs ?? Int64.max) >= verifiedAt
                     }.map(\.id))
-                    return try PasskeyHistory(accountID: account, policy: engine.policy(), homes: engine.homes().filter { current.contains($0.id) },
+                    return try PasskeyHistory(accountID: account, headSequence: sequence, headDigest: engine.headDigest(),
+                                              policy: engine.policy(), homes: engine.homes().filter { current.contains($0.id) },
                                               namespaces: engine.revisions().map(\.namespace), files: files, signer: signer,
                                               signerController: verdict.signer, controllers: verdict.controllers)
                 }
@@ -347,7 +359,11 @@ public struct ColophonJoin: Sendable {
     /// The passkey must hold `approve` or `control` and a slot of its own (a `recover`-only key proposes recovery with a
     /// delay instead, which this does not do): otherwise `JoinError.rejected` `refused:outOfScope` before storing history or signing a grant.
     ///
-    /// Start with `request()`. Returning false or throwing from `accept` ends approval with `JoinError.notAccepted`.
+    /// The device's own request must already exist. It is the same request another approver could approve.
+    /// Creating it with `request()` signs with the device's member key and writes a local file. It grants nothing
+    /// and the file remains if review is refused. Until `accept` returns true, the owner passkey signs only for
+    /// the history read and no grant is written. Returning false throws `JoinError.notAccepted`. Errors thrown
+    /// by `accept` propagate unchanged.
     @MainActor public func approveOwnJoinWithPasskey(_ passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil,
                                                      identification: PasskeyPresence? = nil,
                                                      accept: @MainActor (PasskeyHistory) async throws -> Bool,
@@ -368,10 +384,9 @@ public struct ColophonJoin: Sendable {
         guard history.signerController.ownSlot else {
             throw JoinError.rejected(code: "refused:outOfScope", detail: "the passkey holds no slot of its own")
         }
-        let accepted: Bool
-        do { accepted = try await accept(history) } catch { throw JoinError.notAccepted }
-        guard accepted else { throw JoinError.notAccepted }
+        let accepted = try await accept(history)
         try Task.checkCancellation()
+        guard accepted else { throw JoinError.notAccepted }
         return history
     }
 
@@ -389,10 +404,8 @@ public struct ColophonJoin: Sendable {
         guard try await KeyCustody.keyID(of: session.worker.configuration.keys) == member else {
             throw JoinError.rejected(code: "refused:conflict", detail: "the session's member key is not this device's")
         }
-        // The session must sign on exactly the history verified here: its storage holds every
-        // verified entry, byte for byte, and no other authority entry.
         try await Self.holdsExactly(history.files, medium: try session.worker.configuration.location.resolve())
-        try await session.approveOwnRequest(expected: request, account: account)
+        try await session.approveOwnRequest(expected: request, account: account, reviewed: history)
         // Returned once the home holds the grant: this member's own key then reads the history there.
         for _ in 0..<Self.attempts {
             await session.syncNow()
@@ -418,7 +431,7 @@ public struct ColophonJoin: Sendable {
         let authority = Set(try medium.listing().map(\.path).filter { $0.hasPrefix("authority/") })
         let expected = Set(files.keys.filter { $0.hasPrefix("authority/") })
         guard authority == expected, try files.allSatisfy({ try medium.read($0.key) == $0.value }) else {
-            throw JoinError.rejected(code: "refused:conflict", detail: "the session's storage holds another history")
+            throw JoinError.historyChanged
         }
     }
 

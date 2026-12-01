@@ -674,7 +674,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     // Owner operations
 
     /** Opens a controller engine for the owner, unlocks it by the owner's slot, runs `body`, locks it. */
-    private suspend fun <T> withOwner(body: suspend (ColophonEngine, KeyCustody, String) -> T): T {
+    private suspend fun <T> withOwner(reviewed: PasskeyHistory? = null, body: suspend (ColophonEngine, KeyCustody, String) -> T): T {
         val account = accountId ?: throw SessionError.NotReady()
         val custody = ownerCustody()
         val ownerId = KeyCustody.keyId(configuration.ownerController)
@@ -685,6 +685,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 namespaces = listOf(), saved = null, deviceKey = key, nowMs = nowMs)
         })
         try {
+            // This private controller engine stays at this head through slot unlock and grant signing.
+            if (reviewed != null) owner.run(reviewed::checkHead)
             if (owner.run { it.controllers() }.none { it.id == ownerId }) throw SessionError.OwnerRequired()
             unlockOwner(owner, custody, ownerId)
             return body(owner, custody, ownerId)
@@ -709,9 +711,13 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
 
     /** Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). Any other pairing is refused; it is spent whatever the answer. */
-    suspend fun approve(request: AccessRequest, pairing: AccountPairing, terms: String?): SessionSnapshot = gated {
+    suspend fun approve(request: AccessRequest, pairing: AccountPairing, terms: String?, reviewed: PasskeyHistory? = null): SessionSnapshot = gated {
         if (engine == null) reconcile()
-        withOwner { owner, custody, ownerId ->
+        if (reviewed != null) {
+            val sessionEngine = engine ?: throw JoinError.HistoryChanged()
+            sessionEngine.run(reviewed::checkHead)
+        }
+        withOwner(reviewed) { owner, custody, ownerId ->
             val signers = signers(owner, ownerId, SignerNeed.MEMBER)
             val t = terms ?: request.termsJson
             owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginApprove(request.record, t, signers, pairing, it) } }

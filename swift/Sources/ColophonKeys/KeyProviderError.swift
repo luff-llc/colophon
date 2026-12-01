@@ -5,6 +5,10 @@ import Security
 
 /// Portable F2 outcomes for Apple key operations. Protocol validation errors remain core errors.
 public enum KeyProviderError: String, Error, Sendable, Equatable {
+    /// Another key ceremony or action holds this presentation context.
+    case busy
+    /// The originating window did not become available in time.
+    case presentationTimedOut
     /// The person or originating action cancelled the operation.
     case cancelled
     /// Authentication did not establish the person's presence.

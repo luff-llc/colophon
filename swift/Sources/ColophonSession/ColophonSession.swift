@@ -278,11 +278,11 @@ import Observation
             return try SessionWorker.narrowed(requestTerms: records, grant: services)
         })
     }
-    private func approve(_ request: AccessRequest, pairing: AccountPairing, terms: () throws -> String?) async throws {
+    private func approve(_ request: AccessRequest, pairing: AccountPairing, reviewed: PasskeyHistory? = nil, terms: () throws -> String?) async throws {
         await restore()
         let lease = context
         do {
-            let snapshot = try await worker.approve(request, pairing: pairing, terms: try terms())
+            let snapshot = try await worker.approve(request, pairing: pairing, terms: try terms(), reviewed: reviewed)
             if lease == context { apply(snapshot) }
         } catch { if lease == context { handleCommandError(error) }; throw error }
     }
@@ -298,16 +298,16 @@ import Observation
         try await approveRestoredRequest(expected: expected)
     }
 
-    func approveOwnRequest(expected: Data, account: String) async throws {
+    func approveOwnRequest(expected: Data, account: String, reviewed: PasskeyHistory? = nil) async throws {
         guard try await worker.resumeOwnRequest() == expected else { throw SessionError.invalidCommand }
         await restore()
         if libraryID != account {
             throw JoinError.rejected(code: "refused:conflict", detail: "the session opened another account")
         }
-        try await approveRestoredRequest(expected: expected)
+        try await approveRestoredRequest(expected: expected, reviewed: reviewed)
     }
 
-    private func approveRestoredRequest(expected: Data?) async throws {
+    private func approveRestoredRequest(expected: Data?, reviewed: PasskeyHistory? = nil) async throws {
         guard phase == .waitingForApproval else { throw SessionError.invalidCommand }
         guard let member = memberID else { throw SessionError.notReady }
         let raw: Data
@@ -315,7 +315,7 @@ import Observation
         if let expected, raw != expected { throw SessionError.invalidCommand }
         let scanned = try await scanRequest(raw)
         guard scanned.request.id == member else { throw SessionError.invalidCommand }
-        try await approve(scanned.request, pairing: scanned.pairing)
+        try await approve(scanned.request, pairing: scanned.pairing, reviewed: reviewed, terms: { nil })
     }
 
     // MARK: Calls for services (§12)

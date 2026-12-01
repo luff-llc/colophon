@@ -59,6 +59,23 @@ private struct PresenceCeremonies: WebAuthnCeremonies {
         catch let JoinError.refused(status, c) { #expect(status == 403 && c == code, "\(status) \(c ?? "-")") }
         catch { Issue.record("expected \(code), got \(error)") }
     }
+    private final class ReviewFailure: Error {}
+
+    private func expectRefusal(_ failure: (any Error)?, _ approve: @MainActor () async throws -> ColophonSession) async {
+        do {
+            _ = try await approve()
+            Issue.record("approval continued after refusal")
+        } catch {
+            if let original = failure as? ReviewFailure {
+                #expect(error as? ReviewFailure === original)
+            } else if failure is CancellationError {
+                #expect(error is CancellationError)
+            } else {
+                #expect(error as? JoinError == .notAccepted)
+            }
+        }
+    }
+
     private func owner(_ relay: RelayHome, passkey: TestPasskey, roles: [ControllerRole]) -> Device {
         Device(homes: [HomeConfiguration(endpoint: home, request: { account in
             try relay.start(account: account)
@@ -81,6 +98,14 @@ private struct PresenceCeremonies: WebAuthnCeremonies {
         let passkeys = DiscoverablePasskeys(rp: key.rp, ceremonies: PresenceCeremonies(key: key, failure: .cancelled))
         guard case .notCompleted(.noResponse) = await passkeys.checkPresence() else {
             Issue.record("expected an incomplete presence check"); return
+        }
+    }
+
+    @Test func presenceReportsABusyPresentation() async {
+        let key = TestPasskey()
+        let passkeys = DiscoverablePasskeys(rp: key.rp, ceremonies: PresenceCeremonies(key: key, failure: .busy))
+        guard case .notCompleted(.busy) = await passkeys.checkPresence() else {
+            Issue.record("expected the presentation to be busy"); return
         }
     }
 
@@ -235,20 +260,22 @@ private struct PresenceCeremonies: WebAuthnCeremonies {
         let auth = TestPasskeyAuthenticator(passkey: passkey)
         let unlocks = passkey.prfRequests
         let signatures = passkey.ownerSignatures
-        for throwsError in [false, true] {
-            await #expect(throws: JoinError.notAccepted) {
+        let failures: [(any Error)?] = [nil, ReviewFailure(), CancellationError()]
+        for failure in failures {
+            await expectRefusal(failure) {
                 try await ColophonJoin.recoverWithPasskey(configuration: joiner.configuration, account: account, home: home,
                                                          passkey: auth, accept: { history in
                     #expect(history.accountID == account)
                     #expect(joiner.medium.snapshot().isEmpty && memberKeys.signs == 0)
-                    if throwsError { throw CancellationError() }
+                    if let failure { throw failure }
                     return false
                 }) { _ in Issue.record("opened after refusal"); return joiner.session }
             }
             #expect(joiner.medium.snapshot().isEmpty && memberKeys.signs == 0)
             #expect(passkey.prfRequests == unlocks && passkey.ownerSignatures == signatures)
         }
-        _ = try await join.request()
+        let request = try await join.request()
+        let memberID = try await join.memberID()
         #expect(try await join.fetchHistory() == .notAdmitted)
         let otherAccount = Data(String(repeating: "f", count: 64).utf8)
         let discoverable = DiscoverablePasskeys(rp: auth.rp, ceremonies: PresenceCeremonies(key: passkey, userHandle: otherAccount))
@@ -296,22 +323,23 @@ private struct PresenceCeremonies: WebAuthnCeremonies {
         let verifiedWithoutOwnerID = try await join.readHistoryWithPasskey(auth, identification: .credential(hinted))
         #expect(verifiedWithoutOwnerID.accountID == account && verifiedWithoutOwnerID.signerController.id == passkeyID)
         let memberSigns = memberKeys.signs
-        for throwsError in [false, true] {
+        for failure in failures {
             let before = passkey.assertCount
             var reviewed = false
-            await #expect(throws: JoinError.notAccepted) {
+            await expectRefusal(failure) {
                 try await join.approveOwnJoinWithPasskey(auth, ownerKeyID: passkeyID, identification: selected, accept: { verified in
                     reviewed = true
                     #expect(verified.policy == read.policy && verified.homes == read.homes)
                     #expect(verified.namespaces == read.namespaces && verified.accountID == account)
                     #expect(verified.signerController == read.signerController)
-                    if throwsError { throw CancellationError() }
+                    if let failure { throw failure }
                     return false
                 }) { _ in Issue.record("opened after refusal"); return joiner.session }
             }
             #expect(reviewed && passkey.assertCount == before + 1)
             #expect(passkey.prfRequests == unlocks && passkey.ownerSignatures == signatures)
             #expect(memberKeys.signs == memberSigns)
+            #expect(try await join.existingRequest(memberID: memberID) == request)
             #expect(joiner.medium.snapshot().keys.allSatisfy { !$0.hasPrefix("authority/") })
         }
         // A session whose owner is not the passkey that read the history.
@@ -321,6 +349,34 @@ private struct PresenceCeremonies: WebAuthnCeremonies {
                        createWithoutHome: false, keys: memberKeys).session
             }
         }
+        // Deliver another device's signed entry during restore, after the opened store passed its file check.
+        let writer = Device(medium: owner.medium.copy(), member: owner.member, owner: owner.owner)
+        let recovering = fresh(relay)
+        let receiving = Device(medium: recovering.medium, member: recovering.member, ownerKey: passkey)
+        let recovery = ColophonJoin.recovery(configuration: recovering.configuration, account: account, home: home)
+        let requestPath = OwnRequest.path(try await recovery.memberID())
+        await #expect(throws: JoinError.historyChanged) {
+            try await ColophonJoin.recoverWithPasskey(configuration: recovering.configuration, account: account, home: home,
+                passkey: auth, ownerKeyID: passkeyID, accept: { $0.accountID == account }) { _ in
+                try await writer.session.addController(SoftwareKeys(), label: "Another controller")
+                let added = writer.medium.snapshot().filter { $0.key.hasPrefix("authority/") && read.files[$0.key] == nil }
+                try #require(added.count == 1)
+                let (path, bytes) = try #require(added.first)
+                let medium = receiving.medium
+                medium.setReadHook { reading in
+                    if reading == requestPath {
+                        medium.setReadHook(nil)
+                        medium.put(path, bytes)
+                    }
+                }
+                return receiving.session
+            }
+        }
+        #expect(passkey.prfRequests == unlocks && passkey.ownerSignatures == signatures)
+        #expect(receiving.medium.snapshot().filter { $0.key.hasPrefix("authority/") }
+                == writer.medium.snapshot().filter { $0.key.hasPrefix("authority/") })
+        #expect(try await recovery.fetchHistory() == .notAdmitted)
+
         var kept: Device?
         let known = PasskeyIdentification(credentialID: passkey.credential, signingKey: passkey.key.publicKey.x963Representation)
         let session = try await join.approveOwnJoinWithPasskey(auth, ownerKeyID: passkeyID, identification: .credential(known), accept: { $0.accountID == account }) { _ in

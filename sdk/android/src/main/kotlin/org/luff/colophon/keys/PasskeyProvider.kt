@@ -68,19 +68,20 @@ class PasskeyProvider private constructor(descriptor: ByteArray, private val cre
         suspend fun register(rp: String, rpName: String, userID: ByteArray, userName: String, displayName: String,
                              credentials: CredentialClient, challenge: ByteArray = ByteArray(32).also(SecureRandom()::nextBytes)): PasskeyProvider {
             val request = """{"rp":{"id":${keyQuote(rp)},"name":${keyQuote(rpName)}},"user":{"id":"${url(userID)}","name":${keyQuote(userName)},"displayName":${keyQuote(displayName)}},"challenge":"${url(challenge)}","pubKeyCredParams":[{"type":"public-key","alg":-7}],"attestation":"none","authenticatorSelection":{"userVerification":"required","residentKey":"required","requireResidentKey":true},"extensions":{"prf":{}}}"""
-            val result = keyObject(keyCall { credentials.create(request) }.toByteArray())
+            val client = credentials.exclusive()
+            val result = keyObject(keyCall { client.create(request) }.toByteArray())
             val attestation = decode(required(obj(result, "response"), "attestationObject"))
             val key = parseRegistration(attestation, rp)
             if (!decode(required(result, "rawId")).contentEquals(Base64.getDecoder().decode(required(keyObject(key), "credential")))) {
                 keyFailure(KeyOutcome.CREDENTIAL_MISSING, "Registration credential does not match attestation")
             }
-            return PasskeyProvider(key, credentials)
+            return PasskeyProvider(key, client)
         }
 
         /** Restore the core-validated descriptor persisted by the host, without registering again. */
         fun restore(descriptor: ByteArray, credentials: CredentialClient): PasskeyProvider {
             require(required(keyObject(descriptor), "form") == "webauthn") { "Expected WebAuthn descriptor" }
-            return PasskeyProvider(descriptor, credentials)
+            return PasskeyProvider(descriptor, credentials.exclusive())
         }
     }
 }
@@ -92,7 +93,9 @@ class PasskeyProvider private constructor(descriptor: ByteArray, private val cre
  * otherwise it allows only that credential. Once the history names the passkey, restore it with
  * [PasskeyProvider.restore] from [com.luff.colophon.session.OwnerPasskey.registrationDescriptor].
  */
-class CredentialManagerPasskeys(override val rp: String, private val credentials: CredentialClient) : PasskeyAuthenticator {
+class CredentialManagerPasskeys(override val rp: String, credentials: CredentialClient) : PasskeyAuthenticator {
+    private val credentials = credentials.exclusive()
+
     /** One local discoverable assertion. NoCredentialException also covers withheld consent. */
     suspend fun checkPresence(): PasskeyPresence {
         return try {
@@ -107,6 +110,7 @@ class CredentialManagerPasskeys(override val rp: String, private val credentials
                 else -> keyOutcome(e)
             }
             val reason = when (outcome) {
+                KeyOutcome.BUSY -> PasskeyPresence.Reason.BUSY
                 KeyOutcome.CANCELLED -> PasskeyPresence.Reason.CANCELLED
                 KeyOutcome.CREDENTIAL_MISSING -> PasskeyPresence.Reason.NO_RESPONSE
                 else -> PasskeyPresence.Reason.FAILED

@@ -242,21 +242,21 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         approveRestoredRequest(expected)
     }
 
-    internal suspend fun approveOwnRequest(expected: ByteArray, account: String) {
+    internal suspend fun approveOwnRequest(expected: ByteArray, account: String, reviewed: PasskeyHistory? = null) {
         if (!worker.resumeOwnRequest().contentEquals(expected)) throw SessionError.InvalidCommand()
         restore()
         if (libraryId != account) throw JoinError.Rejected("refused:conflict", "the session opened another account")
-        approveRestoredRequest(expected)
+        approveRestoredRequest(expected, reviewed)
     }
 
-    private suspend fun approveRestoredRequest(expected: ByteArray?) {
+    private suspend fun approveRestoredRequest(expected: ByteArray?, reviewed: PasskeyHistory? = null) {
         if (phase != SessionPhase.WaitingForApproval) throw SessionError.InvalidCommand()
         val member = memberId ?: throw SessionError.NotReady()
         val raw = try { worker.exportRequest() } catch (_: JoinError.MissingRequest) { throw SessionError.InvalidCommand() }
         if (expected != null && !raw.contentEquals(expected)) throw SessionError.InvalidCommand()
         val scanned = scanRequest(raw)
         if (scanned.request.id != member) throw SessionError.InvalidCommand()
-        approve(scanned.request, scanned.pairing)
+        owner { worker.approve(scanned.request, scanned.pairing, terms = null, reviewed = reviewed) }
     }
 
     // Calls for services (§12)

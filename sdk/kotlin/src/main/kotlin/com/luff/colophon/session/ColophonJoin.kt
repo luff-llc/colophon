@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.AccountEngine
 import com.luff.colophon.AccountIdentity
 import com.luff.colophon.AccountIdentityKind
 import com.luff.colophon.Home
@@ -137,7 +138,7 @@ class PasskeyIdentification private constructor(credential: ByteArray, userHandl
 sealed class PasskeyPresence {
     class Credential(val identification: PasskeyIdentification) : PasskeyPresence()
     class NotCompleted(val reason: Reason) : PasskeyPresence()
-    enum class Reason { NO_RESPONSE, CANCELLED, FAILED }
+    enum class Reason { NO_RESPONSE, CANCELLED, FAILED, BUSY }
 }
 
 /**
@@ -161,6 +162,8 @@ interface PasskeyAuthenticator {
  */
 class PasskeyHistory private constructor(
     val accountId: String,
+    @get:JvmSynthetic internal val headSequence: ULong,
+    @get:JvmSynthetic internal val headDigest: String,
     val policy: Policy,
     val homes: List<Home>,
     val namespaces: List<String>,
@@ -176,10 +179,14 @@ class PasskeyHistory private constructor(
     /** The files to store (`authority/<seq, eight digits>.json`) before a session is opened (copies). */
     val files: Map<String, ByteArray> get() = held.mapValues { it.value.copyOf() }
 
+    @JvmSynthetic internal fun checkHead(engine: AccountEngine) {
+        if (engine.headSeq() != headSequence || engine.headDigest() != headDigest) throw JoinError.HistoryChanged()
+    }
+
     internal companion object {
-        @JvmSynthetic internal fun accepted(account: String, policy: Policy, homes: List<Home>, namespaces: List<String>,
+        @JvmSynthetic internal fun accepted(account: String, headSequence: ULong, headDigest: String, policy: Policy, homes: List<Home>, namespaces: List<String>,
                                             files: Map<String, ByteArray>, signer: OwnerPasskey, signerController: PasskeyControllerView,
-                                            controllers: List<PasskeyControllerView>) = PasskeyHistory(account, policy, homes, namespaces, files, signer, signerController, controllers)
+                                            controllers: List<PasskeyControllerView>) = PasskeyHistory(account, headSequence, headDigest, policy, homes, namespaces, files, signer, signerController, controllers)
     }
 }
 
@@ -198,6 +205,7 @@ sealed class JoinError(message: String) : Exception(message) {
     class OtherRequest(val path: String) : JoinError("the request at $path is for another account")
     class MissingRequest(val path: String) : JoinError("the request at $path is absent")
     class IdentificationNotCompleted(val reason: PasskeyPresence.Reason) : JoinError("passkey identification did not complete: $reason")
+    class HistoryChanged : JoinError("the session no longer holds the reviewed authority head")
     class NotAccepted(cause: Exception? = null) : JoinError("the verified account was not accepted") {
         init { initCause(cause) }
     }
@@ -353,7 +361,11 @@ class ColophonJoin(
      * The passkey must hold `approve` or `control` and a slot of its own (a `recover`-only key proposes recovery with a
      * delay instead, which this does not do): otherwise [JoinError.Rejected] `refused:outOfScope` before storing history or signing a grant.
      *
-     * Start with [request]. Returning false or throwing from [accept] ends approval with [JoinError.NotAccepted].
+     * The device's own request must already exist. It is the same request another approver could approve.
+     * Creating it with [request] signs with the device's member key and writes a local file. It grants nothing
+     * and the file remains if review is refused. Until [accept] returns true, the owner passkey signs only for
+     * the history read and no grant is written. Returning false throws [JoinError.NotAccepted]. Errors thrown
+     * by [accept] propagate unchanged.
      */
     suspend fun approveOwnJoinWithPasskey(
         passkey: PasskeyAuthenticator,
@@ -376,9 +388,9 @@ class ColophonJoin(
             throw JoinError.Rejected("refused:outOfScope", "the passkey holds neither approve nor control")
         }
         if (!history.signerController.ownSlot) throw JoinError.Rejected("refused:outOfScope", "the passkey holds no slot of its own")
-        val accepted = try { accept(history) } catch (e: Exception) { throw JoinError.NotAccepted(e) }
-        if (!accepted) throw JoinError.NotAccepted()
+        val accepted = accept(history)
         currentCoroutineContext().ensureActive()
+        if (!accepted) throw JoinError.NotAccepted()
         return history
     }
 
@@ -392,15 +404,13 @@ class ColophonJoin(
         val owner = KeyCustody.keyId(session.worker.configuration.ownerController)
         if (owner != history.signerController.id) throw JoinError.Rejected("refused:conflict", "the session's owner controller is not this passkey")
         if (KeyCustody.keyId(session.worker.configuration.keys) != member) throw JoinError.Rejected("refused:conflict", "the session's member key is not this device's")
-        // The session must sign on exactly the history verified here: its medium holds every
-        // verified entry, byte for byte, and no other authority entry.
         val opened = session.worker.configuration.medium
         val authority = opened.listing().map { it.path }.filter { it.startsWith("authority/") }.toSet()
         if (authority != history.files.keys.filter { it.startsWith("authority/") }.toSet() ||
             history.files.any { (path, bytes) -> !opened.read(path).contentEquals(bytes) }) {
-            throw JoinError.Rejected("refused:conflict", "the session's store holds another history")
+            throw JoinError.HistoryChanged()
         }
-        session.approveOwnRequest(request, account)
+        session.approveOwnRequest(request, account, history)
         // Returned once the home holds the grant: this member's own key then reads the history there.
         repeat(ATTEMPTS) {
             session.syncNow()
@@ -470,11 +480,12 @@ class ColophonJoin(
             }
             try {
                 return engine.run { e ->
-                    if (e.headSeq() != files.size.toULong()) throw JoinError.Rejected("unavailable", "the account view did not reach the verified head")
+                    val sequence = e.headSeq()
+                    if (sequence != files.size.toULong()) throw JoinError.Rejected("unavailable", "the account view did not reach the verified head")
                     val current = e.members().filter {
                         it.home && !it.provisional && it.revokedAt == null && (it.expiresMs ?: Long.MAX_VALUE) >= verifiedAt
                     }.map { it.id }.toSet()
-                    PasskeyHistory.accepted(account, e.policy(), e.homes().filter { it.id in current }, e.revisions().map { it.namespace },
+                    PasskeyHistory.accepted(account, sequence, e.headDigest(), e.policy(), e.homes().filter { it.id in current }, e.revisions().map { it.namespace },
                         files, signer, verdict.signer, verdict.controllers)
                 }
             } finally { engine.lock() }

@@ -985,7 +985,7 @@ actor SessionWorker {
     /// Opens a controller engine for the owner, unlocks it by the owner's slot, runs `body`, locks it.
     /// A passkey owner is asked once per call (the PRF ceremony). The owner key must be a controller of the account.
     func withOwnerForMove<T: Sendable>(_ body: (ColophonEngine, KeyCustody, String) async throws -> T) async throws -> T { try await withOwner(body) }
-    private func withOwner<T: Sendable>(_ body: (ColophonEngine, KeyCustody, String) async throws -> T) async throws -> T {
+    private func withOwner<T: Sendable>(reviewed: PasskeyHistory? = nil, _ body: (ColophonEngine, KeyCustody, String) async throws -> T) async throws -> T {
         guard let account = accountID else { throw SessionError.notReady }
         let custody = try await ownerCustody()
         let ownerID = try await KeyCustody.keyID(of: configuration.ownerController)
@@ -995,6 +995,8 @@ actor SessionWorker {
             identity: AccountIdentity(kind: .controller, id: ownerID), account: account, namespaces: [],
             saved: nil, deviceKey: key, nowMs: nowMs)
         do {
+            // This private controller engine stays at this head through slot unlock and grant signing.
+            if let reviewed { try await owner.run { try reviewed.checkHead($0) } }
             guard try await owner.run({ try $0.controllers() }).contains(where: { $0.id == ownerID }) else { throw SessionError.ownerRequired }
             try await unlockOwner(owner, custody: custody, ownerID: ownerID)
             let result = try await body(owner, custody, ownerID)
@@ -1023,10 +1025,14 @@ actor SessionWorker {
 
     /// Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). The core
     /// refuses any other pairing; it is spent whatever the answer.
-    func approve(_ request: AccessRequest, pairing: AccountPairing, terms: String?) async throws -> SessionSnapshot {
+    func approve(_ request: AccessRequest, pairing: AccountPairing, terms: String?, reviewed: PasskeyHistory? = nil) async throws -> SessionSnapshot {
         try await gated {
             if engine == nil { _ = try await reconcile() }
-            try await withOwner { owner, custody, ownerID in
+            if let reviewed {
+                guard let engine else { throw JoinError.historyChanged }
+                try await engine.run { try reviewed.checkHead($0) }
+            }
+            try await withOwner(reviewed: reviewed) { owner, custody, ownerID in
                 let signers = try await signers(owner, ownerID: ownerID, need: .member)
                 let terms = terms ?? request.termsJSON
                 let written = try await owner.execute(custody: custody) { engine in try withEntropy(32) { try engine.beginApprove(request: request.record, termsJson: terms, signers: signers, pairing: pairing, entropy: $0) } }

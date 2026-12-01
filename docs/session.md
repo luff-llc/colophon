@@ -196,7 +196,9 @@ that holds its own verified revocation is `denied`, as before.
 
 ### Joining with the account’s passkey
 
-Call `join.request()` when the person starts a join. Save the member ID if the app will resume later.
+Call `join.request()` when the person starts a join. It signs with this device’s member key and writes
+the same local request another approver could approve. The request grants nothing and remains on disk
+if the person declines review. Save the member ID if the app will resume later.
 `join.existingRequest(memberID:)` (Kotlin `existingRequest(memberId)`) looks up that ID without opening a key
 or signing a request. Only an absent file returns `nil` or `null`. A storage or parsing failure throws.
 `fetchHistory()` and `approveOwnJoinWithPasskey` require the original request. If it is missing, they throw
@@ -212,7 +214,8 @@ optional user handle. The SDK verifies the requested account and its controller 
 A `notCompleted` result never proves absence.
 Apple reports dismissal and an unavailable credential alike as `noResponse`. Android reports
 `NoCredentialException` as `NO_RESPONSE` (which includes withheld consent) and explicit cancellation
-as `CANCELLED`.
+as `CANCELLED`. A presence check that overlaps another ceremony on the same context reports
+`notCompleted(.busy)` (Android `NotCompleted(BUSY)`).
 
 Pass the presence result to `readHistoryWithPasskey` or `approveOwnJoinWithPasskey` as `identification`. The SDK reuses the selected
 credential and checks the earlier assertion against the relying party. An incomplete result throws
@@ -242,10 +245,13 @@ In these examples the host supplies the review UI and opens the session with the
 Both approval and one-call recovery require an `accept` callback. It receives the same `PasskeyHistory` that a standalone
 `readHistoryWithPasskey` returns. Its policy includes the member rule and thresholds, its Homes carry their
 endpoints and status, and its namespaces include every declaration at the verified head. The signer’s
-controller view includes its roles and whether it holds its own slot. Returning false or throwing from
-the callback yields `JoinError.notAccepted` (Kotlin `JoinError.NotAccepted`) before storing the history,
-opening the slot, or signing the grant. One-call recovery signs and stores a new member request only after
-the callback returns true. The passkey assertions used to read the history take place before review.
+controller view includes its roles and whether it holds its own slot. Returning false yields
+`JoinError.notAccepted` (Kotlin `JoinError.NotAccepted`). An error thrown by the callback propagates
+unchanged, including cancellation. Only the assertions used to read the history take place before
+review. Acceptance precedes storing the history, opening the slot, and signing or writing the grant.
+One-call recovery also waits for acceptance before creating the member request. If the session’s authority
+sequence or digest differs from the reviewed head, approval throws `JoinError.historyChanged`
+(Kotlin `JoinError.HistoryChanged`) and writes no grant.
 
 ## Refresh and the exchange with each home
 

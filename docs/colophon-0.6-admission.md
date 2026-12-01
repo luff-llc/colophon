@@ -69,6 +69,9 @@ That is sufficient. The same passkey admits a device from any other member devic
 
 ### 1.1 What 0.5.7 provides (verified in code)
 
+This section records the original 0.5.7 behavior. The current SDK requires review before approval
+and binds the grant to the reviewed head. [Current join and recovery sequence](session.md#joining-with-the-accounts-passkey).
+
 - `ColophonJoin.readHistoryWithPasskey`, in Kotlin
   `sdk/kotlin/src/main/kotlin/com/luff/colophon/session/ColophonJoin.kt` and Swift
   `swift/Sources/ColophonSession/ColophonJoin.swift`, reads and verifies the history with

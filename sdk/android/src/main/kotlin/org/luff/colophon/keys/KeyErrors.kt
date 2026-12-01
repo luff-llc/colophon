@@ -6,7 +6,7 @@ import java.util.concurrent.CancellationException
 /** Portable outcomes carried in BindingException.KeyProvider across the W5 callback. */
 enum class KeyOutcome(val value: String) {
     CANCELLED("cancelled"), PRESENCE_FAILED("presenceFailed"), UNSUPPORTED_HERE("unsupportedHere"),
-    CREDENTIAL_MISSING("credentialMissing"), HARDWARE_UNAVAILABLE("hardwareUnavailable"),
+    CREDENTIAL_MISSING("credentialMissing"), HARDWARE_UNAVAILABLE("hardwareUnavailable"), BUSY("busy"),
 }
 
 /** Read a portable provider outcome, including after a trip across the native callback. */

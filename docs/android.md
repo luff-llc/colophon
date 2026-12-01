@@ -81,9 +81,10 @@ session.state.collect { render(it.phase, it.notices) }                    // pen
   the current aliases on every call and leaves them untouched.
 * **Reviewing a passkey join.** Supply `accept = { history -> … }` to `approveOwnJoinWithPasskey` and
   `recoverWithPasskey`. Return true after the person reviews the verified account and controller.
-  Returning false or throwing yields `JoinError.NotAccepted` before storing history, opening the session,
-  unlocking the slot, or signing the grant. One-call recovery also waits for acceptance before creating
-  the member request. A resumed join requires its original request. [Swift and Kotlin examples](session.md#joining-with-the-accounts-passkey).
+  Returning false yields `JoinError.NotAccepted`. A thrown error propagates unchanged, including cancellation.
+  Both end review before storing history, opening the session, unlocking the slot, or signing the grant.
+  A change to the reviewed authority head before signing yields `JoinError.HistoryChanged`.
+  One-call recovery waits for acceptance before creating the member request. A resumed join requires its original request. [Swift and Kotlin examples](session.md#joining-with-the-accounts-passkey).
 * **The passkey's origins.** `PasskeyController` puts every platform origin of `authorityOrigins` (the app's
   `android:apk-key-hash:...` from `appPasskeyOrigins`) into the descriptor's `origins` too: the core admits a platform
   authority origin only when `origins` names it (spec §3.1). `AndroidSessionTest.anAndroidAppOriginCreatesAndApproves`

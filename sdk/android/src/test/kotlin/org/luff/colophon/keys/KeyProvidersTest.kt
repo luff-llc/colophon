@@ -7,6 +7,10 @@ import java.security.ProviderException
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import java.util.concurrent.CancellationException
+import android.content.ContextWrapper
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.Assert.*
@@ -85,6 +89,53 @@ class KeyProvidersTest {
             assertEquals(reason, (passkeys.checkPresence() as PasskeyPresence.NotCompleted).reason)
         }
         assertEquals(3, challenges.distinct().size)
+    }
+
+    @Test(timeout = 10_000) fun concurrentCeremoniesOnOneContextAreRefused() = runBlocking<Unit> {
+        val context = ContextWrapper(null)
+        for (cancel in listOf(false, true)) {
+            val started = CompletableDeferred<Unit>()
+            val finish = CompletableDeferred<String>()
+            val client = object : CredentialClient {
+                override suspend fun create(requestJson: String): String {
+                    started.complete(Unit)
+                    return finish.await()
+                }
+                override suspend fun get(requestJson: String): String = "assertion"
+            }
+            val first = async { ExclusiveCredentialClient(context, client).create("request") }
+            started.await()
+            val other = ExclusiveCredentialClient(context, client)
+            val error = assertFailsWith<BindingException.KeyProvider> { other.get("request", true) }
+            assertEquals(KeyOutcome.BUSY, keyOutcome(error))
+            val passkeys = CredentialManagerPasskeys("keys.example", other)
+            assertEquals(PasskeyPresence.Reason.BUSY, (passkeys.checkPresence() as PasskeyPresence.NotCompleted).reason)
+            if (cancel) first.cancelAndJoin() else {
+                finish.complete("registration")
+                assertEquals("registration", first.await())
+            }
+            assertEquals("assertion", other.get("request"))
+        }
+    }
+    @Test(timeout = 10_000) fun providersSharingACustomClientShareItsLease() = runBlocking<Unit> {
+        val entered = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val client = object : CredentialClient {
+            override suspend fun create(requestJson: String): String = error("unexpected registration")
+            override suspend fun get(requestJson: String): String {
+                entered.complete(Unit)
+                finish.await()
+                return """{"rawId":"AQ","response":{"signature":"AQ","authenticatorData":"Ag","clientDataJSON":"Aw"}}"""
+            }
+        }
+        val first = async { CredentialManagerPasskeys("keys.example", client).get("AQ", null) }
+        entered.await()
+        val error = assertFailsWith<BindingException.KeyProvider> {
+            PasskeyProvider.register("keys.example", "Keys", byteArrayOf(1), "user", "User", client)
+        }
+        assertEquals(KeyOutcome.BUSY, keyOutcome(error))
+        finish.complete(Unit)
+        assertArrayEquals(byteArrayOf(1), first.await().credential)
     }
 
     @Test fun registrationAssertionAndSlotOpening(): Unit = runBlocking {

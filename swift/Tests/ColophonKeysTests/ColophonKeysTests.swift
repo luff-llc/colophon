@@ -201,6 +201,79 @@ struct ColophonKeysTests {
         }
     }
 
+    enum WindowWaitEnd: CaseIterable { case mount, cancel, timeout, dismantle }
+
+    @MainActor @Test(.timeLimit(.minutes(1)), arguments: WindowWaitEnd.allCases)
+    func waitingCeremonyHoldsAndReleasesItsLease(_ end: WindowWaitEnd) async throws {
+        let (scheduled, schedule) = AsyncStream<Duration>.makeStream()
+        let (ticks, tick) = AsyncStream<Duration>.makeStream()
+        let (advanced, advance) = AsyncStream<Void>.makeStream()
+        defer { schedule.finish(); tick.finish(); advance.finish() }
+        let context = WebAuthnPresentationContext(readinessOverride: { _ in true }, sleep: { duration in
+            schedule.yield(duration)
+            var elapsed = Duration.zero
+            for await delta in ticks {
+                elapsed += delta
+                if elapsed >= duration { break }
+                advance.yield(())
+            }
+            try Task.checkCancellation()
+        })
+        let anchor = window()
+        context.appear()
+        await context.withCeremonyScope {
+            guard let scope = WebAuthnPresentationContext.current else { Issue.record("missing scope"); return }
+            let first = Task { try await scope.withCeremony { $0 === anchor } }
+            var timers = scheduled.makeAsyncIterator()
+            let duration = await timers.next()
+            #expect(duration == .seconds(10))
+            await #expect(throws: KeyProviderError.busy) { try await scope.withCeremony { _ in true } }
+            await #expect(throws: KeyProviderError.busy) { try await context.perform { true } }
+
+            tick.yield(.seconds(9))
+            for await _ in advanced { break }
+            switch end {
+            case .mount:
+                context.mount(anchor)
+                do { #expect(try await first.value) }
+                catch { Issue.record("late mount failed: \(error)") }
+            case .cancel:
+                first.cancel()
+                await #expect(throws: CancellationError.self) { try await first.value }
+            case .timeout:
+                tick.yield(.seconds(1))
+                await #expect(throws: KeyProviderError.presentationTimedOut) { try await first.value }
+            case .dismantle:
+                context.unmount(nil)
+                await #expect(throws: CancellationError.self) { try await first.value }
+            }
+        }
+        context.mount(anchor)
+        let succeeded = try await context.perform { try WebAuthnPresentationContext.current?.capturedWindow() === anchor }
+        #expect(succeeded)
+    }
+
+    @MainActor @Test(.timeLimit(.minutes(1))) func mountedActionRefusesAConcurrentAction() async throws {
+        let context = WebAuthnPresentationContext(readinessOverride: { _ in true })
+        let anchor = window()
+        context.mount(anchor)
+        context.appear()
+        let (started, start) = AsyncStream<Void>.makeStream()
+        let (finished, finish) = AsyncStream<Void>.makeStream()
+        defer { start.finish(); finish.finish() }
+        let first = Task {
+            try await context.perform {
+                start.yield(())
+                for await _ in finished { break }
+                return try WebAuthnPresentationContext.current?.capturedWindow() === anchor
+            }
+        }
+        for await _ in started { break }
+        await #expect(throws: KeyProviderError.busy) { try await context.perform { true } }
+        finish.yield(())
+        #expect(try await first.value)
+    }
+
     @MainActor @Test func nestedKitActionUsesItsOwnWindowAndExpiresOnReturn() async throws {
         let host = WebAuthnPresentationContext(readinessOverride: { _ in true })
         let kit = WebAuthnPresentationContext(readinessOverride: { _ in true })

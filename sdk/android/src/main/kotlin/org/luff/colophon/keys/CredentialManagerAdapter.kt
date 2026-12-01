@@ -27,9 +27,32 @@ import java.util.concurrent.CancellationException
  * credential (this needs `CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS`, which the library's manifest declares);
  * before 14 it waits the fixed fallback. A get for any other passkey is never delayed.
  */
-class CredentialManagerAdapter(private val context: Context,
-                               private val manager: CredentialManager = CredentialManager.create(context),
-                               readyWait: PasskeyReadyWait = PasskeyReadyWait()) : CredentialClient {
+class CredentialManagerAdapter(context: Context, manager: CredentialManager = CredentialManager.create(context),
+                               readyWait: PasskeyReadyWait = PasskeyReadyWait()) :
+    CredentialClient by ExclusiveCredentialClient(context, PlatformCredentials(context, manager, readyWait))
+
+// A custom client's identity is its presentation context. Platform adapters already guard the supplied context.
+internal fun CredentialClient.exclusive(): CredentialClient =
+    if (this is CredentialManagerAdapter || this is ExclusiveCredentialClient) this else ExclusiveCredentialClient(this, this)
+
+internal class ExclusiveCredentialClient(private val context: Any, private val client: CredentialClient) : CredentialClient {
+    private companion object {
+        val active = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+    }
+
+    private suspend fun <T> present(block: suspend () -> T): T {
+        if (!synchronized(active) { active.add(context) }) keyFailure(KeyOutcome.BUSY, "Another credential ceremony is in progress")
+        try { return block() } finally { synchronized(active) { active.remove(context) } }
+    }
+
+    override suspend fun create(requestJson: String): String = present { client.create(requestJson) }
+    override suspend fun get(requestJson: String): String = present { client.get(requestJson) }
+    override suspend fun get(requestJson: String, preferImmediatelyAvailable: Boolean): String =
+        present { client.get(requestJson, preferImmediatelyAvailable) }
+}
+
+private class PlatformCredentials(private val context: Context, private val manager: CredentialManager,
+                                  readyWait: PasskeyReadyWait) : CredentialClient {
     private val created = CreatedPasskeys(readyWait, CreatedPasskeys.processWide)
 
     override suspend fun create(requestJson: String): String = ceremony {

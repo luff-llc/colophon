@@ -62,6 +62,8 @@ public struct DiscoverablePasskeys: PasskeyAuthenticator {
     }
 
     /// Performs one discoverable get with a fresh local challenge and no PRF or allowed credentials.
+    /// The platform cannot distinguish dismissal from an unavailable credential. Both yield `noResponse`,
+    /// and neither means that no passkey exists.
     public func checkPresence() async -> PasskeyPresence {
         do {
             try Task.checkCancellation()
@@ -74,6 +76,7 @@ public struct DiscoverablePasskeys: PasskeyAuthenticator {
             return .credential(PasskeyIdentification(body: body, assertion: assertion, userHandle: result.userHandle))
         } catch {
             switch KeyProviderError.map(error) {
+            case .busy: return .notCompleted(.busy)
             case .cancelled, .credentialMissing: return .notCompleted(.noResponse)
             default: return .notCompleted(.failed)
             }

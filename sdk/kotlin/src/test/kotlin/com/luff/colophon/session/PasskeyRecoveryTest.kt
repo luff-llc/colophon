@@ -2,6 +2,8 @@ package com.luff.colophon.session
 
 import com.luff.colophon.ControllerRole
 import com.luff.colophon.HttpRequest
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -9,6 +11,8 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.test.assertIs
+import kotlin.test.assertSame
 import kotlin.test.fail
 
 /**
@@ -206,22 +210,25 @@ class PasskeyRecoveryTest {
             val auth = passkey.authenticator()
             val unlocks = passkey.prfRequests
             val signatures = passkey.ownerSignatures
-            for (throwsError in listOf(false, true)) {
-                assertFailsWith<JoinError.NotAccepted> {
+            val failures = listOf(null, IllegalStateException("review failed"), CancellationException("review cancelled"))
+            for (failure in failures) {
+                val error = assertFailsWith<Exception> {
                     ColophonJoin.recoverWithPasskey(joiner.configuration, account, "$base/", auth, accept = { history ->
                         assertEquals(account, history.accountId)
                         assertTrue(joiner.medium.snapshot().isEmpty())
                         assertEquals(0, memberKeys.signs.get())
-                        if (throwsError) error("review dismissed")
+                        if (failure != null) throw failure
                         false
                     }) { fail("opened after refusal") }
                 }
+                if (failure == null) assertIs<JoinError.NotAccepted>(error) else assertSame(failure, error)
                 assertTrue(joiner.medium.snapshot().isEmpty())
                 assertEquals(0, memberKeys.signs.get())
                 assertEquals(unlocks, passkey.prfRequests)
                 assertEquals(signatures, passkey.ownerSignatures)
             }
-            join.request()
+            val request = join.request()
+            val memberId = join.memberId()
             assertEquals(JoinHistory.NotAdmitted, join.fetchHistory())
             val id = KeyCustody.keyId(passkey)
             val (body, challenge) = PasskeyIdentification.localChallenge()
@@ -261,10 +268,10 @@ class PasskeyRecoveryTest {
             assertEquals(account, verifiedWithoutOwnerId.accountId)
             assertEquals(id, verifiedWithoutOwnerId.signerController.id)
             val memberSigns = memberKeys.signs.get()
-            for (throwsError in listOf(false, true)) {
+            for (failure in failures) {
                 val gets = passkey.assertCount
                 var reviewed = false
-                assertFailsWith<JoinError.NotAccepted> {
+                val error = assertFailsWith<Exception> {
                     join.approveOwnJoinWithPasskey(auth, id, selected, accept = { verified ->
                         reviewed = true
                         assertEquals(read.policy, verified.policy)
@@ -273,14 +280,16 @@ class PasskeyRecoveryTest {
                         assertEquals(account, verified.accountId)
                         assertEquals(read.signerController.roles, verified.signerController.roles)
                         assertEquals(id, verified.signerController.id)
-                        if (throwsError) error("review dismissed")
+                        if (failure != null) throw failure
                         false
                     }) { fail("opened after refusal") }
                 }
+                if (failure == null) assertIs<JoinError.NotAccepted>(error) else assertSame(failure, error)
                 assertTrue(reviewed)
                 assertEquals(unlocks, passkey.prfRequests)
                 assertEquals(signatures, passkey.ownerSignatures)
                 assertEquals(memberSigns, memberKeys.signs.get())
+                assertContentEquals(request, join.existingRequest(memberId))
                 assertEquals(gets + 1, passkey.assertCount)
                 assertTrue(joiner.medium.snapshot().keys.none { it.startsWith("authority/") })
             }
@@ -291,6 +300,34 @@ class PasskeyRecoveryTest {
                         createWithoutHome = false).also { devices.add(it) }.session
                 }
             }
+            // Deliver another device's signed entry during restore, after the opened store passed its file check.
+            val writer = Device(medium = owner.medium.copy(), member = owner.member, owner = owner.owner).also { devices.add(it) }
+            val recovering = Device(homes = listOf(HomeConfiguration("$base/", transport = relay.transport())),
+                createWithoutHome = false).also { devices.add(it) }
+            val receiving = recovering.medium
+            val recovery = ColophonJoin.recovery(recovering.configuration, account, base)
+            val requestPath = OwnRequest.path(recovery.memberId())
+            assertFailsWith<JoinError.HistoryChanged> {
+                ColophonJoin.recoverWithPasskey(recovering.configuration, account, base, auth, id, accept = { it.accountId == account }) {
+                    writer.session.addController(SoftwareKeys(), "Another controller")
+                    val added = writer.medium.snapshot().filterKeys { it.startsWith("authority/") && it !in read.files }.entries.single()
+                    val pending = AtomicBoolean(true)
+                    val storage = object : RecordMedium by receiving {
+                        override fun read(path: String): ByteArray {
+                            if (path == requestPath && pending.getAndSet(false)) receiving.put(added.key, added.value)
+                            return receiving.read(path)
+                        }
+                    }
+                    Device(medium = receiving, storage = storage, member = recovering.member, ownerKey = passkey).also { devices.add(it) }.session
+                }
+            }
+            assertEquals(unlocks, passkey.prfRequests)
+            assertEquals(signatures, passkey.ownerSignatures)
+            val authority = writer.medium.snapshot().filterKeys { it.startsWith("authority/") }
+            assertEquals(authority.keys, receiving.snapshot().keys.filter { it.startsWith("authority/") }.toSet())
+            for ((path, bytes) in authority) assertContentEquals(bytes, receiving.read(path))
+            assertEquals(JoinHistory.NotAdmitted, recovery.fetchHistory())
+
             val known = PasskeyPresence.Credential(PasskeyIdentification(passkey.credential, passkey.publicKeys().signing))
             val session = join.approveOwnJoinWithPasskey(auth, id, known, accept = { it.accountId == account }) { _ ->
                 Device(keys = memberKeys, medium = joiner.medium, ownerKey = passkey,

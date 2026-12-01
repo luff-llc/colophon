@@ -41,6 +41,16 @@ import UIKit
       return window
     }
 
+    func withCeremony<T>(_ operation: @MainActor (ASPresentationAnchor) async throws -> T) async throws -> T {
+      guard !context.ceremonyInFlight, context.activeAction == nil || context.activeAction === lifetime else {
+        throw KeyProviderError.busy
+      }
+      context.ceremonyInFlight = true
+      defer { context.ceremonyInFlight = false }
+      let window = try await windowWhenMounted()
+      return try await operation(window)
+    }
+
     func windowWhenMounted() async throws -> ASPresentationAnchor {
       try Task.checkCancellation()
       if let window = try mountedWindow() { return window }
@@ -51,7 +61,7 @@ import UIKit
         }
       } onCancel: {
         Task { @MainActor in
-          if let (_, _, fail) = context.pendingPresentations.removeValue(forKey: id) { fail(CancellationError()) }
+          context.takePending(id)?.fail(CancellationError())
         }
       }
       return try capturedWindow()
@@ -64,13 +74,23 @@ import UIKit
         onFailure(CancellationError())
         return id
       }
-      context.pendingPresentations[id] = (self, start, onFailure)
+      context.pendingPresentations[id] = Pending(scope: self, start: start, fail: onFailure)
       // Check readiness and start the presentation in the same MainActor turn.
       context.update()
+      if context.pendingPresentations[id] != nil {
+        context.pendingPresentations[id]?.timeout = Task { @MainActor in
+          do {
+            try await context.sleep(context.mountTimeout)
+            context.takePending(id)?.fail(KeyProviderError.presentationTimedOut)
+          } catch {
+            context.takePending(id)?.fail(error)
+          }
+        }
+      }
       return id
     }
 
-    func removePendingPresentation(_ id: UUID) { context.pendingPresentations[id] = nil }
+    func removePendingPresentation(_ id: UUID) { _ = context.takePending(id) }
 
     func observeInvalidation(_ cancel: @escaping @MainActor () -> Void) -> UUID {
       let id = UUID()
@@ -94,14 +114,28 @@ import UIKit
   private var generation = UUID()
   // nil until the first appearance, false after dismissal.
   private var isPresented: Bool?
-  private var pendingPresentations: [UUID: (Scope, @MainActor () -> Void, @MainActor (Error) -> Void)] = [:]
+  private struct Pending {
+    let scope: Scope
+    let start: @MainActor () -> Void
+    let fail: @MainActor (Error) -> Void
+    var timeout: Task<Void, Never>?
+  }
+
+  private var activeAction: Lifetime?
+  private var ceremonyInFlight = false
+  private let mountTimeout: Duration
+  private let sleep: @MainActor (Duration) async throws -> Void
+  private var pendingPresentations: [UUID: Pending] = [:]
   private var invalidationHandlers: [UUID: (Scope, @MainActor () -> Void)] = [:]
 
   /// Creates a context for one visible host view and its originating window.
   public override convenience init() { self.init(readinessOverride: nil) }
 
   /// Internal deterministic readiness seam. Scope/window/session validation is never overridden.
-  init(readinessOverride: (@MainActor (ASPresentationAnchor) throws -> Bool)?) {
+  init(readinessOverride: (@MainActor (ASPresentationAnchor) throws -> Bool)?, mountTimeout: Duration = .seconds(10),
+    sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+    self.mountTimeout = mountTimeout
+    self.sleep = sleep
     self.readinessOverride = readinessOverride
     super.init()
     #if os(macOS)
@@ -151,7 +185,7 @@ import UIKit
 
   func unmount(_ window: ASPresentationAnchor?) {
     guard self.window === window else { return }
-    mount(nil)
+    if hasMountedWindow { mount(nil) } else { invalidate() }
   }
 
   /// Kit actions also do work that needs no window (including background refresh). Only a
@@ -168,11 +202,16 @@ import UIKit
   /// Keep all prompts for one action inside `operation`; the window and session stay bound
   /// across suspension. Cancellation, disappearance or replacement invalidates the action.
   /// - Returns: The operation's result while the originating presentation is still current.
-  /// - Throws: The operation's error or `CancellationError` if the originating presentation expires.
+  /// - Throws: `KeyProviderError.busy` if another action or ceremony holds the context,
+  ///   `KeyProviderError.presentationTimedOut` after ten seconds waiting for a window,
+  ///   `CancellationError` if the presentation expires, or the operation's error.
   public func perform<T: Sendable>(isCurrent: @escaping @MainActor @Sendable () -> Bool = { true },
     operation: @escaping @MainActor () async throws -> T) async throws -> T
   {
+    guard activeAction == nil, !ceremonyInFlight else { throw KeyProviderError.busy }
     let scope = Scope(context: self, generation: generation, isCurrent: isCurrent)
+    activeAction = scope.lifetime
+    defer { activeAction = nil }
     // The native lifecycle can cancel between ceremonies too, while a presence prompt is
     // open. Keep that bridge's task handle, propagate caller cancellation, and remove it on exit.
     let task = Task { @MainActor in
@@ -239,15 +278,19 @@ import UIKit
     update()
   }
 
+  private func takePending(_ id: UUID) -> Pending? {
+    let pending = pendingPresentations.removeValue(forKey: id)
+    pending?.timeout?.cancel()
+    return pending
+  }
+
   private func update() {
-    for (id, (scope, start, onFailure)) in Array(pendingPresentations) {
+    for (id, pending) in Array(pendingPresentations) {
       guard pendingPresentations[id] != nil else { continue }
       do {
-        if try ready(scope), pendingPresentations.removeValue(forKey: id) != nil {
-          start()
-        }
+        if try ready(pending.scope) { takePending(id)?.start() }
       } catch {
-        if pendingPresentations.removeValue(forKey: id) != nil { onFailure(error) }
+        takePending(id)?.fail(error)
       }
     }
     for (id, (scope, cancel)) in Array(invalidationHandlers) {

@@ -59,8 +59,10 @@ public enum PasskeyPresence: Sendable {
     case notCompleted(Reason)
 
     public enum Reason: Sendable, Equatable {
-        /// AuthenticationServices can give the same answer for dismissal and no available credential.
+        /// The platform cannot distinguish dismissal from an unavailable credential. Neither means no passkey exists.
         case noResponse
+        /// Another ceremony holds the presentation context.
+        case busy
         case failed
     }
 }
