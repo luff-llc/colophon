@@ -671,11 +671,17 @@ device that reads for this account SHOULD hold this cell and SHOULD keep its las
 
 **No dropped place.** A place a device reached by its own reading (not one it opened at because another member
 passed it, and not a page it only mirrors from the holder) MUST NOT be dropped or overwritten while it is
-unwritten. Before a device stops being the passive writer of its place with a write pending, replaces its place
-with another member's, or closes, it writes that place if it differs from the last place it knows to be
-written. A place a device kept from an earlier run counts as unwritten unless the record holds the same place.
-A device that does not yet know whether it may write `reading.books` assumes it may; a refused write is not an
-error. A device that yields or passes MUST stop writing passive positions for that book
+unwritten. Before a device replaces its place with another member's (a state it opens at, a page it mirrors),
+stops being the passive writer of its place, or closes, it writes that place if it is not known to be written;
+and it writes it when it yields, including after its own pass, for a page it reached since it stopped. Whatever
+its role, a device writes a place it reached no later than 300,000 ms after it left the last written place
+behind. A place counts as written only when its write was done: a failed write leaves it unwritten, to be
+written again. A place a device kept from an earlier run counts as unwritten unless the record holds the same
+place. A device that does not yet know whether it may write `reading.books` assumes it may; a refused write is
+not an error. A page a former holder reaches after its `pass` was sent reaches the new holder only as a newer
+record; an application MAY offer it as it offers a displaced holder's state.
+
+A device that yields or passes MUST stop writing passive positions for that book
 and MUST stop publishing; it need not close the book, and it SHOULD write the place it had reached. A device
 that passes publishes its stopped place with `reading: false` as a final `msg` and puts the same anchor in the
 `pass` snapshot. As in §S12, a pass always carries a canonical stopped anchor and is sent only once that final
