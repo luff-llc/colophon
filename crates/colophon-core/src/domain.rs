@@ -599,10 +599,8 @@ impl State {
         }
     }
     pub(crate) fn bind_admitted_prefix(&mut self, digest: [u8; 32]) {
-        if matches!(self.projection, ProjectionState::App { .. }) {
-            self.sidecar
-                .bind_admitted_prefix(crate::records::hex(&digest));
-        }
+        #[cfg(not(feature = "domain-podcasts"))]
+        let _ = digest;
         #[cfg(feature = "domain-podcasts")]
         if let ProjectionState::Podcasts(state) = &mut self.projection {
             self.sidecar
@@ -633,11 +631,7 @@ impl State {
         if let Some(value) = self.sidecar.query(name, args, &self.projection)? {
             return Ok(value);
         }
-        let value = self.projection.query(name, args)?;
-        if name != "read" && matches!(&self.projection, ProjectionState::App { .. }) {
-            return Ok(json!({ "revision": self.sidecar.revision(), "value": value }));
-        }
-        Ok(value)
+        self.projection.query(name, args)
     }
     pub(crate) fn validate_import(&self, payload: &Value) -> crate::Result<()> {
         self.sidecar

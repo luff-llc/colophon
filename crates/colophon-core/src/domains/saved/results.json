@@ -3,128 +3,344 @@
     "items": {
       "type": "object",
       "properties": {
-        "rows": {"type": "array", "items": {"$ref": "#/$defs/ItemRow"}},
-        "next": {"type": ["string", "null"]},
-        "total": {"type": "integer"}
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": {"type": "array", "items": {"$ref": "#/$defs/ItemRow"}},
+                "next": {"type": ["string", "null"]},
+                "total": {"type": "integer"}
+              },
+              "required": ["rows", "total"]
+            },
+            {"$ref": "#/$defs/QueryOutcome"}
+          ]
+        }
       },
-      "required": ["rows", "total"]
+      "required": ["revision", "value"]
     },
-    "item": {"$ref": "#/$defs/ItemDetail"},
-    "readingCounts": {"$ref": "#/$defs/ReadingCounts"},
+    "item": {
+      "type": "object",
+      "properties": {
+        "revision": {"type": "string"},
+        "value": {"anyOf": [{"$ref": "#/$defs/ItemDetail"}, {"$ref": "#/$defs/QueryOutcome"}]}
+      },
+      "required": ["revision", "value"]
+    },
+    "readingCounts": {
+      "type": "object",
+      "properties": {
+        "revision": {"type": "string"},
+        "value": {"anyOf": [{"$ref": "#/$defs/ReadingCounts"}, {"$ref": "#/$defs/QueryOutcome"}]}
+      },
+      "required": ["revision", "value"]
+    },
     "sources": {
       "type": "object",
       "properties": {
-        "rows": {"type": "array", "items": {"$ref": "#/$defs/SourceRow"}},
-        "next": {"type": ["string", "null"]},
-        "total": {"type": "integer"}
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": {"type": "array", "items": {"$ref": "#/$defs/SourceRow"}},
+                "next": {"type": ["string", "null"]},
+                "total": {"type": "integer"}
+              },
+              "required": ["rows", "total"]
+            },
+            {"$ref": "#/$defs/QueryOutcome"}
+          ]
+        }
       },
-      "required": ["rows", "total"]
+      "required": ["revision", "value"]
     },
-    "getPosition": {"anyOf": [{"$ref": "#/$defs/PositionValue"}, {"type": "null"}]},
+    "getPosition": {
+      "type": "object",
+      "properties": {
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [{"anyOf": [{"$ref": "#/$defs/PositionValue"}, {"type": "null"}]}, {"$ref": "#/$defs/QueryOutcome"}]
+        }
+      },
+      "required": ["revision", "value"]
+    },
     "annotations": {
       "type": "object",
       "properties": {
-        "rows": {"type": "array", "items": {"$ref": "#/$defs/AnnotationRow"}},
-        "next": {"type": ["string", "null"]},
-        "total": {"type": "integer"}
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": {"type": "array", "items": {"$ref": "#/$defs/AnnotationRow"}},
+                "next": {"type": ["string", "null"]},
+                "total": {"type": "integer"}
+              },
+              "required": ["rows", "total"]
+            },
+            {"$ref": "#/$defs/QueryOutcome"}
+          ]
+        }
       },
-      "required": ["rows", "total"]
+      "required": ["revision", "value"]
     },
-    "annotation": {"$ref": "#/$defs/AnnotationDetail"},
+    "annotation": {
+      "type": "object",
+      "properties": {
+        "revision": {"type": "string"},
+        "value": {"anyOf": [{"$ref": "#/$defs/AnnotationDetail"}, {"$ref": "#/$defs/QueryOutcome"}]}
+      },
+      "required": ["revision", "value"]
+    },
     "annotationHistory": {
       "type": "object",
       "properties": {
-        "rows": {"type": "array", "items": {"$ref": "#/$defs/AnnotationRevision"}},
-        "next": {"type": ["string", "null"]},
-        "total": {"type": "integer"}
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": {"type": "array", "items": {"$ref": "#/$defs/AnnotationRevision"}},
+                "next": {"type": ["string", "null"]},
+                "total": {"type": "integer"}
+              },
+              "required": ["rows", "total"]
+            },
+            {"$ref": "#/$defs/QueryOutcome"}
+          ]
+        }
       },
-      "required": ["rows", "total"]
+      "required": ["revision", "value"]
     },
     "feeds": {
       "type": "object",
       "properties": {
-        "rows": {"type": "array", "items": {"$ref": "#/$defs/FeedRow"}},
-        "next": {"type": ["string", "null"]},
-        "total": {"type": "integer"}
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": {"type": "array", "items": {"$ref": "#/$defs/FeedRow"}},
+                "next": {"type": ["string", "null"]},
+                "total": {"type": "integer"}
+              },
+              "required": ["rows", "total"]
+            },
+            {"$ref": "#/$defs/QueryOutcome"}
+          ]
+        }
       },
-      "required": ["rows", "total"]
+      "required": ["revision", "value"]
     },
     "feedEntries": {
       "type": "object",
       "properties": {
-        "rows": {"type": "array", "items": {"$ref": "#/$defs/FeedEntryRow"}},
-        "next": {"type": ["string", "null"]},
-        "total": {"type": "integer"}
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": {"type": "array", "items": {"$ref": "#/$defs/FeedEntryRow"}},
+                "next": {"type": ["string", "null"]},
+                "total": {"type": "integer"}
+              },
+              "required": ["rows", "total"]
+            },
+            {"$ref": "#/$defs/QueryOutcome"}
+          ]
+        }
       },
-      "required": ["rows", "total"]
+      "required": ["revision", "value"]
     },
     "savedViews": {
       "type": "object",
       "properties": {
-        "rows": {"type": "array", "items": {"$ref": "#/$defs/SavedViewRow"}},
-        "next": {"type": ["string", "null"]},
-        "total": {"type": "integer"}
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": {"type": "array", "items": {"$ref": "#/$defs/SavedViewRow"}},
+                "next": {"type": ["string", "null"]},
+                "total": {"type": "integer"}
+              },
+              "required": ["rows", "total"]
+            },
+            {"$ref": "#/$defs/QueryOutcome"}
+          ]
+        }
       },
-      "required": ["rows", "total"]
+      "required": ["revision", "value"]
     },
-    "savedView": {"$ref": "#/$defs/SavedViewDetail"},
-    "reviewQueue": {"$ref": "#/$defs/ReviewQueue"},
+    "savedView": {
+      "type": "object",
+      "properties": {
+        "revision": {"type": "string"},
+        "value": {"anyOf": [{"$ref": "#/$defs/SavedViewDetail"}, {"$ref": "#/$defs/QueryOutcome"}]}
+      },
+      "required": ["revision", "value"]
+    },
+    "reviewQueue": {
+      "type": "object",
+      "properties": {
+        "revision": {"type": "string"},
+        "value": {"anyOf": [{"$ref": "#/$defs/ReviewQueue"}, {"$ref": "#/$defs/QueryOutcome"}]}
+      },
+      "required": ["revision", "value"]
+    },
     "reviewHistory": {
       "type": "object",
       "properties": {
-        "rows": {"type": "array", "items": {"$ref": "#/$defs/ReviewRow"}},
-        "next": {"type": ["string", "null"]},
-        "total": {"type": "integer"}
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": {"type": "array", "items": {"$ref": "#/$defs/ReviewRow"}},
+                "next": {"type": ["string", "null"]},
+                "total": {"type": "integer"}
+              },
+              "required": ["rows", "total"]
+            },
+            {"$ref": "#/$defs/QueryOutcome"}
+          ]
+        }
       },
-      "required": ["rows", "total"]
+      "required": ["revision", "value"]
     },
     "answers": {
       "type": "object",
       "properties": {
-        "rows": {"type": "array", "items": {"$ref": "#/$defs/AnswerRow"}},
-        "next": {"type": ["string", "null"]},
-        "total": {"type": "integer"}
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": {"type": "array", "items": {"$ref": "#/$defs/AnswerRow"}},
+                "next": {"type": ["string", "null"]},
+                "total": {"type": "integer"}
+              },
+              "required": ["rows", "total"]
+            },
+            {"$ref": "#/$defs/QueryOutcome"}
+          ]
+        }
       },
-      "required": ["rows", "total"]
+      "required": ["revision", "value"]
     },
-    "answer": {"$ref": "#/$defs/AnswerDetail"},
+    "answer": {
+      "type": "object",
+      "properties": {
+        "revision": {"type": "string"},
+        "value": {"anyOf": [{"$ref": "#/$defs/AnswerDetail"}, {"$ref": "#/$defs/QueryOutcome"}]}
+      },
+      "required": ["revision", "value"]
+    },
     "connections": {
       "type": "object",
       "properties": {
-        "rows": {"type": "array", "items": {"$ref": "#/$defs/ConnectionRow"}},
-        "next": {"type": ["string", "null"]},
-        "total": {"type": "integer"}
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": {"type": "array", "items": {"$ref": "#/$defs/ConnectionRow"}},
+                "next": {"type": ["string", "null"]},
+                "total": {"type": "integer"}
+              },
+              "required": ["rows", "total"]
+            },
+            {"$ref": "#/$defs/QueryOutcome"}
+          ]
+        }
       },
-      "required": ["rows", "total"]
+      "required": ["revision", "value"]
     },
     "subscriptions": {
       "type": "object",
       "properties": {
-        "rows": {"type": "array", "items": {"$ref": "#/$defs/SubscriptionRow"}},
-        "next": {"type": ["string", "null"]},
-        "total": {"type": "integer"}
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": {"type": "array", "items": {"$ref": "#/$defs/SubscriptionRow"}},
+                "next": {"type": ["string", "null"]},
+                "total": {"type": "integer"}
+              },
+              "required": ["rows", "total"]
+            },
+            {"$ref": "#/$defs/QueryOutcome"}
+          ]
+        }
       },
-      "required": ["rows", "total"]
+      "required": ["revision", "value"]
     },
     "conflicts": {
       "type": "object",
       "properties": {
-        "rows": {"type": "array", "items": {"$ref": "#/$defs/ConflictRow"}},
-        "next": {"type": ["string", "null"]},
-        "total": {"type": "integer"}
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": {"type": "array", "items": {"$ref": "#/$defs/ConflictRow"}},
+                "next": {"type": ["string", "null"]},
+                "total": {"type": "integer"}
+              },
+              "required": ["rows", "total"]
+            },
+            {"$ref": "#/$defs/QueryOutcome"}
+          ]
+        }
       },
-      "required": ["rows", "total"]
+      "required": ["revision", "value"]
     },
     "invalid": {
       "type": "object",
       "properties": {
-        "rows": {"type": "array", "items": {"$ref": "#/$defs/DiagnosticRow"}},
-        "next": {"type": ["string", "null"]},
-        "total": {"type": "integer"}
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": {"type": "array", "items": {"$ref": "#/$defs/DiagnosticRow"}},
+                "next": {"type": ["string", "null"]},
+                "total": {"type": "integer"}
+              },
+              "required": ["rows", "total"]
+            },
+            {"$ref": "#/$defs/QueryOutcome"}
+          ]
+        }
       },
-      "required": ["rows", "total"]
+      "required": ["revision", "value"]
     },
-    "position": {"anyOf": [{"$ref": "#/$defs/PositionValue"}, {"type": "null"}]},
+    "position": {
+      "type": "object",
+      "properties": {
+        "revision": {"type": "string"},
+        "value": {
+          "anyOf": [{"anyOf": [{"$ref": "#/$defs/PositionValue"}, {"type": "null"}]}, {"$ref": "#/$defs/QueryOutcome"}]
+        }
+      },
+      "required": ["revision", "value"]
+    },
     "read": {
       "type": "object",
       "properties": {
@@ -732,6 +948,14 @@
         "origin",
         "clock"
       ]
+    },
+    "QueryOutcome": {
+      "type": "object",
+      "properties": {
+        "outcome": {"type": "string", "enum": ["deleted", "notFound", "staleCursor", "unavailable"]},
+        "reason": {"type": "string"}
+      },
+      "required": ["outcome"]
     }
   }
 }
