@@ -12,6 +12,7 @@ pub(super) fn specs() -> Vec<Spec> {
                 props["finishedYear"]=json!({"type":["integer","null"],"minimum":1,"maximum":9999});
                 props["search"]=json!({"type":"string","maxLength":4096});
                 props["ownership"]=json!({"type":"string","enum":specs::OWNERSHIPS,"description":"Filter by declared copy ownership"});
+                props["fields"]=json!({"type":"string","enum":["compact"],"description":"Return only identity, reading status, ownership, finish date and year, and note count"});
             },
             "book"|"note"=>{props["id"]=json!({"type":"string","minLength":1,"maxLength":1024});required.push("id");},
             "bookNotes"|"readings"=>{props["book"]=json!({"type":"string","minLength":1,"maxLength":1024});required.push("book");if name=="bookNotes"{props["order"]=json!({"type":"string","enum":["oldest","newest"],"default":"newest"});}},
@@ -45,6 +46,7 @@ fn normalize(name: &str, args: &Value) -> Option<Value> {
             "cursor" => v.as_str().is_some_and(|s| s.len() <= 65536),
             "status" => v.as_str().is_some_and(|s| specs::STATUSES.contains(&s)),
             "ownership" => v.as_str().is_some_and(|s| specs::OWNERSHIPS.contains(&s)),
+            "fields" => v == "compact",
             "finishedYear" => v.is_null() || v.as_u64().is_some_and(|n| (1..=9999).contains(&n)),
             "search" => v.as_str().is_some_and(|s| s.len() <= 4096),
             "order" => v == "oldest" || v == "newest",
@@ -154,10 +156,19 @@ fn preview(v: &Value) -> (Value, bool) {
     }
     (v.clone(), false)
 }
-fn book_row(state: &BooksState, b: &Book) -> Value {
-    let mut row = json!({"id":b.value["id"],"title":b.value["title"],"creator":b.value["creator"],"status":b.current()["status"],"fraction":b.value.get("fraction").cloned().unwrap_or(json!(0)),"noteCount":b.note_count,"conflictCount":state.book_conflicts.get(s(&b.value,"id")).copied().unwrap_or(0),"revision":b.value["revision"]});
+fn book_row(state: &BooksState, b: &Book, compact: bool) -> Value {
+    let mut row = json!({"id":b.value["id"],"title":b.value["title"],"creator":b.value["creator"],"status":b.current()["status"],"noteCount":b.note_count});
+    patch(&mut row, b.current(), &["finished"]);
+    if compact {
+        row["ownership"] = json!(b.holding.as_ref().and_then(|h| h["ownership"].as_str()));
+        row["finishedYear"] = json!(year(b.current()));
+        return row;
+    }
+    row["fraction"] = b.value.get("fraction").cloned().unwrap_or(json!(0));
+    row["conflictCount"] = json!(state.book_conflicts.get(s(&b.value, "id")).copied().unwrap_or(0));
+    row["revision"] = b.value["revision"].clone();
     patch(&mut row, &b.value, &["isbn", "coverID", "page", "pages"]);
-    patch(&mut row, b.current(), &["started", "finished"]);
+    patch(&mut row, b.current(), &["started"]);
     if let Some(holding) = &b.holding {
         row["holding"] = holding.clone();
     }
@@ -255,8 +266,10 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> crate::Resu
             let set = state.indexes.get(&key);
             let search = s(args, "search").to_lowercase();
             let ownership = args["ownership"].as_str();
+            let compact = args["fields"] == "compact";
+            let row = |k: &Order| book_row(state, &state.books[&k.3], compact);
             if search.is_empty() && ownership.is_none() {
-                page.set(set, false, |k| book_row(state, &state.books[&k.3]))
+                page.set(set, false, row)
             } else {
                 let filtered = set
                     .into_iter()
@@ -272,9 +285,7 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> crate::Resu
                     })
                     .cloned()
                     .collect();
-                page.set(Some(&filtered), false, |k| {
-                    book_row(state, &state.books[&k.3])
-                })
+                page.set(Some(&filtered), false, row)
             }
         }
         "bookCounts" => {

@@ -370,6 +370,37 @@ fn validation_boundaries_and_generated_specs() {
     assert_eq!(q(&s, "invalid", json!({}))["value"]["total"], 1);
 }
 #[test]
+fn compact_book_rows_keep_only_shelf_fields() {
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(
+        &mut s,
+        2,
+        "setHolding",
+        json!({"id":"b","ownership":"owned","format":"print"}),
+    );
+    apply(
+        &mut s,
+        3,
+        "setPlan",
+        json!({"id":"b","status":"finished","finished":"2026-11-06"}),
+    );
+    apply(&mut s, 4, "addNote", json!({"id":"n","book":"b","text":"Note"}));
+    let compact = q(&s, "books", json!({"fields":"compact","ownership":"owned"}));
+    assert_eq!(
+        compact["value"]["rows"],
+        json!([{"id":"b","title":"Book","creator":"Writer","status":"finished",
+            "ownership":"owned","finished":"2026-11-06","finishedYear":2026,"noteCount":1}])
+    );
+    let full = q(&s, "books", json!({}));
+    let row = &full["value"]["rows"][0];
+    assert_eq!(row["fraction"], 0);
+    assert_eq!(row["revision"], "op-00004");
+    assert_eq!(row["holding"], json!({"ownership":"owned","format":"print"}));
+    assert!(row.get("finishedYear").is_none());
+}
+
+#[test]
 fn paging_filters_counts_membership_and_bounded_previews() {
     let mut s = BooksState::default();
     for i in 1..=123 {
