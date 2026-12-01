@@ -82,7 +82,10 @@ android {
     }
 }
 
-kotlin { jvmToolchain(17) }
+kotlin {
+    jvmToolchain(17)
+    if (slim) sourceSets.named("main") { kotlin.setSrcDirs(listOf("native/slim/kotlin")) }
+}
 
 dependencies {
     if (!slim) {

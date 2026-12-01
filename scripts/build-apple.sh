@@ -18,6 +18,7 @@ export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 source scripts/native-profile.sh
 source_hash="$(bash scripts/apple-provenance.sh "$PWD" hash)"
 root="${APPLE_TARGET_ROOT:-${CARGO_TARGET_DIR:-$PWD/target}/apple}"
+if [[ "${COLOPHON_SDK_PROFILE:-full}" == slim ]]; then root="$root/slim"; fi
 tc=()
 cargo_cmd=(cargo)
 if [[ -n "${APPLE_TOOLCHAIN:-}" ]]; then

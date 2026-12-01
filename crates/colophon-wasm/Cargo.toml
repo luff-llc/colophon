@@ -9,9 +9,14 @@ rust-version.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["web05", "zero-on-free", "legacy", "bundled-domains"]
+default = ["web05", "zero-on-free", "parallel", "builtin-domains", "legacy"]
 legacy = []
-bundled-domains = ["colophon-core/builtin-domains"]
+parallel = ["colophon-core/parallel"]
+builtin-domains = ["domain-books", "domain-saved", "domain-podcasts", "domain-notes"]
+domain-books = ["colophon-core/domain-books"]
+domain-saved = ["colophon-core/domain-saved"]
+domain-podcasts = ["colophon-core/domain-podcasts"]
+domain-notes = ["colophon-core/domain-notes"]
 # The 0.5 export attributes (wasm-bindgen) of the sources shared with `colophon-ffi`.
 web05 = []
 native05 = []
@@ -19,7 +24,7 @@ native05 = []
 zero-on-free = []
 
 [dependencies]
-colophon-core = { path = "../colophon-core", version = "=0.6.0-dev", default-features = false, features = ["parallel"] }
+colophon-core = { path = "../colophon-core", version = "=0.6.0-dev", default-features = false }
 wasm-bindgen.workspace = true
 serde_json.workspace = true
 
