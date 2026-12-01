@@ -141,9 +141,9 @@ import ColophonKeys
         await refusedByHome("refused:fork") { _ = try await ColophonJoin(configuration: joiner.configuration, account: account, home: home, seq: seq, head: String(repeating: "ab", count: 32)).fetchHistory() }
         await refusedByHome("unavailable") { _ = try await ColophonJoin(configuration: joiner.configuration, account: account, home: home, seq: seq + 10, head: head).fetchHistory() }
         let stranger = Device(homes: [HomeConfiguration(endpoint: URL(string: base + "/")!, transport: relay.transport())], createWithoutHome: false)
-        let other = ColophonJoin(configuration: stranger.configuration, account: String(repeating: "cd", count: 32), home: home, seq: seq, head: head)
-        _ = try await other.request()
-        await refusedByHome("unavailable") { _ = try await other.fetchHistory() }
+        let strangerJoin = ColophonJoin(configuration: stranger.configuration, account: String(repeating: "cd", count: 32), home: home, seq: seq, head: head)
+        _ = try await strangerJoin.request()
+        await refusedByHome("unavailable") { _ = try await strangerJoin.fetchHistory() }
 
         // The owner scans the request and approves it; the joiner is then admitted through the home.
         let scanned = try await owner.session.scanRequest(request)
