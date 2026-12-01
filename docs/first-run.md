@@ -231,7 +231,11 @@ names. The credential that answered first is a candidate only. Nothing a hint or
 is used.
 
 - **Several eligible credentials.** Every current WebAuthn controller whose roles and slot allow it to approve is
-  eligible. A later get allows the IDs of all of them under the relying party it names, and the platform chooses.
+  eligible. They are tried one at a time in a stable order (the order the verified history lists them): each get
+  is immediate-only and names exactly one credential under the relying party its descriptor names. The first that
+  answers is used. A get that names no credential, or several, is never shown at this step, so the platform never
+  offers a passkey the history does not list. When none answers immediately, the person is offered the ordinary
+  passkey sheet for the first eligible credential, once.
 - **No eligible credential.** The passkey path is not offered for this library. The fallback is approval by a
   device that holds the library: the ordinary request, with the comparison (§8.2). This is not a failure and not
   a stop state.
@@ -735,9 +739,9 @@ verified. Otherwise the app that holds the library has it.
   (§6.1), using the selector's account and Home as the place to ask.
 - From the verified history it takes the credentials for the remaining steps: every current WebAuthn controller
   whose roles and slot allow it to approve (admission design §4.1, §4.5), under the relying party that
-  controller's descriptor names. With several, a later get allows all of their IDs and the platform chooses. So
-  nothing depends on the selector naming a passkey, and a first answer from a credential that can read but not
-  approve is not a failure.
+  controller's descriptor names. With several, they are tried in the history's order, each with an
+  immediate-only get that names one credential (§2.5). So nothing depends on the selector naming a passkey, and
+  a first answer from a credential that can read but not approve is not a failure.
 - With **no** credential eligible to approve, the passkey path is not offered. The fallback is approval by a
   device that holds the library, with the comparison (below).
 - The app then approves its own stored request, as the admission design's flow for a new device does (admission
@@ -921,7 +925,7 @@ Cases about creation, takeover and release moved to the creation document (§10 
 | 1 | The selector is changed between a read and a signature | The selector is advisory (§9 rule 5). §9 rule 4 rereads at each named point, and another account there stops in `otherLibrary`: no new work is started. A write whose last reread came before the change may still commit, and be published, as the first account's work. The outbox commit refuses a write whose account is not the session's. No write is ever signed into the newly selected account. |
 | 2 | A passkey that controls a decoy account, or a second account made by mistake | The history verifies, so verification is not the defence. The account must come from the person's confirmation (§6.2). Several candidates or none: `needsLibrary`. |
 | 3 | One Home serves a valid, truncated history | Heads from `headQuorum` current Homes are required before any authority signature (§6.2 rule 4). |
-| 4 | An entitled writer (an extension, an older build) writes or removes the selector | The selector is a hint (§7.2). A false account cannot be joined without a controller of it: on path 1 of §8.2 the person's passkey must be a current controller in the verified history, and where a device key approves, the approving app holds no controller of a false account and the comparison fails. A selector that names a decoy the person's passkey does control is case 2: the defence is the person's choice of the library by name on "Continue", which is weaker than an invite or a scanned address. A removed selector can lead an app to offer creation, which the person must still choose. Every entitled writer is inside this trust boundary; that is stated, not prevented. |
+| 4 | An entitled writer (an extension, an older build) writes or removes the selector | The selector is a hint (§7.2). A false account cannot be joined without a controller of it: on path 1 of §8.2 the person's passkey must be a current controller in the verified history, and where a device key approves, the approving app holds no controller of a false account and the comparison fails. A selector that names a decoy the person's passkey does control is case 2: the defence is the person's choice of the library on "Continue", which shows the name and identity read from the verified history, never the selector's own text; that is weaker than an invite or a scanned address. **Stated limit:** an entitled writer can publish a selector naming another account that the same passkey controls, and nothing but the person reading that screen tells the two apart. A removed selector can lead an app to offer creation, which the person must still choose. Every entitled writer is inside this trust boundary; that is stated, not prevented. |
 | 5 | A request file is placed in the shared container by an entitled writer | It is granted only by the person's passkey, for the app's own stored request, or after the six-digit comparison where a device key approves (§8.2). |
 | 6 | A replayed approval | The request is bound to its envelope; a confirmed pairing is spent by one approval and expires after 600 s (admission design §4.9). |
 | 7 | A record is unreadable | `unknown`. Nothing written, signed or deleted. |
