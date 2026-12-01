@@ -4,6 +4,18 @@
 
 Additive to Colophon 0.5. No 0.5 object, verdict or path changes, and the 0.5 spec stays at revision 18: a 0.5 app keeps syncing with a 0.6 home by polling, and a 0.6 app keeps syncing with a 0.5 home. The 0.6 texts are **unfrozen drafts**: sessions ([`spec/colophon-0.6-sessions.md`](spec/colophon-0.6-sessions.md), revision 18), the home stream ([`docs/colophon-0.6-stream.md`](docs/colophon-0.6-stream.md)) and batch reads ([`docs/colophon-0.6-w1-batch.md`](docs/colophon-0.6-w1-batch.md)). What a host app and a home operator do to upgrade is in [`docs/migrating-0.5-to-0.6.md`](docs/migrating-0.5-to-0.6.md); the limits are in [`docs/known-issues.md`](docs/known-issues.md). Everything in 0.5.4 to 0.5.7 is included (merged forward from `release/0.5`) and is listed under those versions, not here.
 
+**Breaking changes**
+
+Each of these is repeated, with what to do, in [`docs/migrating-0.5-to-0.6.md`](docs/migrating-0.5-to-0.6.md).
+
+- **A relay with home slots runs on Bun only** (#76): the stream uses Bun's built-in WebSocket server, and the relay refuses to start a home on another runtime. Affected: `relay/server.js` started under Node with a home module configured. Not affected: the published image, which already runs Bun, and a relay with only 0.3 token slots, which still runs on Node.
+- **The relay and the home module are upgraded together** (#97): three module answers changed shape (`drop: []`, `kind`, an omitted `state`), and the relay relies on the module it ships with ([`relay/README.md`](relay/README.md)). The image holds both.
+- **`/healthz` can answer 503** (#93): `{"ok":false,"failing":["container lock"]}` while the container lock's heartbeat fails or stalls. The home keeps serving; a platform that restarts unhealthy containers will restart it. The image's health check runs once a minute (it was every 30 s).
+- **Readiness is stricter** (#102): a member that is missing, revoked, provisional or expired is `denied` before any namespace is checked, so an app that opened a session for a service or identity-only member and saw `ready` now sees `denied`. See Fixed.
+- **The Android AAR is named by version** (#102): `scripts/build-android.sh` writes `sdk/android/build/colophon-android-<version>.aar` (it was `colophon-android-0.3.0.aar`). A build that names the old file fails.
+- **Swift: `ColophonListeningKit` depends on `ColophonHosts`** (#119, #122), which links the system `sqlite3`. An app that uses the listening kit builds both without a change to its manifest.
+- **Rust: `v05::calls::HOME_PURPOSES` is `[&str; 4]`** (#76): it gains `colophon.home.stream`; it was `[&str; 3]`.
+
 **Added**
 
 - **Batch record reads at a home** (#75): `POST {base}/records/batch` reads 1–256 record paths under one `colophon.home.read` call bound to the request body, with a 64 KiB request bound and a 4 MiB answer budget (`truncated` marks a cut answer). A batch reaches no further than the same single reads would.
@@ -16,7 +28,7 @@ Additive to Colophon 0.5. No 0.5 object, verdict or path changes, and the 0.5 sp
 - **JavaScript hosts** (#91): `@colophon/core/hosts` adds `HomeStreamHost`, `SessionCellHost`, `CellSession`, the `ClaimStore` contract with `MemoryClaimStore` and `privateClaimStore`, and `AtomicPrivateStore` (`update`, an atomic read-decide-write, on `IndexedDBPrivateStore` and `MemoryPrivateStore`).
 - **Swift hosts** (#119): a `ColophonHosts` library product with `HomeStreamHost`, `SessionCellHost` and `CellSession` (actors over `URLSessionWebSocketTask`), `MemoryClaimStore`, and a durable `SQLiteClaimStore` on the system SQLite.
 - **Kotlin hosts on the JVM** (#118): `com.luff.colophon.hosts` with the same three layers, a `java.net.http` socket for the JVM and `MemoryClaimStore`.
-- **Android transport, claim store and clock** (#132): a sans-IO RFC 6455 client in the core (`v06/ws.rs`, exported as `WebSocketClient`) behind `ColophonWebSocketFactory`, plus `SqliteClaimStore`, `AndroidHostClock` and `AndroidHosts` in `org.luff.colophon.hosts`. Run on one arm64 emulator at API 36 only ([`docs/android.md`](docs/android.md)).
+- **Android transport, claim store and clock** (#132): a sans-IO RFC 6455 client in the core (`v06/ws.rs`, exported as `WebSocketClient`) behind `ColophonWebSocketFactory`, plus `SqliteClaimStore`, `AndroidHostClock` and `AndroidHosts` in `org.luff.colophon.hosts`. Shipped in the Android library. Run on one arm64 emulator at API 36 only, on no physical device, and there is no Kotlin now-playing kit ([`docs/android.md`](docs/android.md)).
 - **The `listening.podcasts/now-playing` cell** (#122): one implementation in the core (`v06/now_playing`, exported as `NowPlayingCore`) with a strict anchor codec, and adapters in `ColophonListeningKit` (`NowPlayingSession`, Swift) and `@colophon/core/listening` (JavaScript). Pressing Play on one device continues from the other's position while the other pauses. The Swift and JavaScript cell hosts gain an opt-in per-step report, and the Swift cell host gains `abort()` with a `SendFence`. There is no Kotlin adapter.
 - **Cell hosts fail closed and bound every wait** (#143): a host whose engine refuses three inputs in a row ends the cell as failed with one pause; a host whose session the application locked is suspended instead. Store, signature, carrier, save and `leave()` waits each have a bound, `leave()` reports whether the release was written, and stream hosts ignore callbacks from a socket they replaced. This also closes a state, never released, in which two members both held a cell after a lock and unlock.
 - **Home metrics** (#93): `GET /metrics` behind a token of its own (`COLOPHON_METRICS_TOKEN_SHA256`), off by default, with counters that name no slot or account.
@@ -27,23 +39,13 @@ Additive to Colophon 0.5. No 0.5 object, verdict or path changes, and the 0.5 sp
 
 - **Home: less work per request** (#97): one history verification and one call parse per request, a principal's replay count instead of its rows, and no `classify` calls for reads. Measured on module calls alone: an authenticated read 77 → 38 ms, a record write about 245 → 180 ms.
 - **Home: module memory is bounded** (#93): past `COLOPHON_MODULE_MEMORY_MB` (128 MiB by default) after a request, the module's instance is replaced. The Compose file sets `mem_limit: 1g`.
-- **Home: `/healthz` reports the container lock** (#93): it answers 503 `{"ok":false,"failing":["container lock"]}` while the lock's heartbeat fails or stalls, and the image's health check runs once a minute (it was every 30 s).
 - **Home image publishing** (#87, #96): an image is published only from `main` or a version tag on its release line, after CI passed on the same commit. Every version is published exactly once, `:latest` follows the highest final version in its own job, and a release candidate tag publishes its version only.
 - **Self-hosting guide** (#93): [`docs/self-hosting/docker.md`](docs/self-hosting/docker.md) now says which copies of a home are consistent backups: a stopped home, or one atomic snapshot of the whole volume.
-- **The Android AAR is named by version** (#102): `scripts/build-android.sh` writes `sdk/android/build/colophon-android-<version>.aar` from the Gradle project's version (it was `colophon-android-0.3.0.aar`).
 - **Passkey examples use reserved domains** (#148): the example origins and relying-party IDs in code, tests and docs are `example.com` names. No protocol or wire change.
 
 **Fixed**
 
 - **A member that expired, was revoked or is provisional is `denied` before any namespace is checked** (#102): the Swift, Kotlin and JavaScript sessions judged readiness only by asking for each library namespace, so a service or identity-only member, or one sharing no namespace with `libraryNamespaces`, could be reported `ready` after its grant ended. Expiry is inclusive, and a denial reason the SDK does not know is `denied`.
-
-**Breaking**
-
-- **A relay with home slots runs on Bun only** (#76): the stream uses Bun's built-in WebSocket server, and `startRelay` refuses to start a home on another runtime. A relay with only 0.3 token slots still runs on Node.
-- **The home module and the relay are upgraded together** (#97): three module answers changed shape (`drop: []`, `kind`, an omitted `state`), and the relay relies on the module it ships with ([`relay/README.md`](relay/README.md)).
-- **Rust: `v05::calls::HOME_PURPOSES` is `[&str; 4]`** (#76): it gains `colophon.home.stream`; it was `[&str; 3]`.
-- **Swift: `ColophonListeningKit` depends on `ColophonHosts`** (#119, #122), which links the system `sqlite3`.
-- **Readiness** (#102, above): an app that relied on an identity-only, provisional or expired member being `ready` now sees `denied`.
 
 ## 0.5.7 — 2026-11-25
 
