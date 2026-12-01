@@ -33,13 +33,18 @@ impl Reply {
     }
 }
 
-/// Run a parsed command line.
-pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
-    let wanted = args.member.clone().or_else(|| {
+/// The member a command acts as: `--as`, else `COLOPHON_MEMBER`.
+pub fn wanted_member(args: &Args) -> Option<String> {
+    args.member.clone().or_else(|| {
         std::env::var("COLOPHON_MEMBER")
             .ok()
             .filter(|s| !s.is_empty())
-    });
+    })
+}
+
+/// Run a parsed command line.
+pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
+    let wanted = wanted_member(args);
     let wanted = wanted.as_deref();
     match &args.command {
         Command::Help => Ok(Reply::ok(json!({"ok": true, "usage": USAGE})).with_text(USAGE.into())),
@@ -128,29 +133,13 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
                     "`{tool}` is not a read tool: use `colophon call`"
                 )));
             }
-            let result = s.call(&tool, input, request_id.as_deref())?;
-            let mut value = json!({"ok": true, "tool": tool, "result": result});
-            let wrote = !matches!(result, colophon_core::v05::account::CallResult::Read { .. });
-            if wrote && !no_sync {
-                if let Err(e) = s.sync(env) {
-                    // Stored locally and committed; the next sync publishes it. Repeating the
-                    // call with the same request ID returns this outcome without signing again.
-                    env.say(&format!(
-                        "written on this machine, not yet published: {}",
-                        e.detail()
-                    ));
-                    value["published"] = json!(false);
-                    value["sync"] = e.to_json();
-                    return Ok(Reply {
-                        value,
-                        text: None,
-                        exit: e.exit_code(),
-                    });
-                }
-                value["published"] = json!(true);
-            }
-            Ok(Reply::ok(value))
+            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync)
         }
+        // Served by `crate::mcp::serve` over the process's standard streams (`main.rs`); a
+        // caller that reaches here has no streams to serve on.
+        Command::Mcp => Err(CliError::Usage(
+            "mcp serves standard input and output: run it as its own process".into(),
+        )),
         Command::Sync => {
             let mut s = Session::open(env, select_member(&env.root, wanted)?)?;
             let synced = s.sync(env)?;
@@ -209,6 +198,42 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
         }
         Command::Leave { yes } => leave(env, wanted, *yes),
     }
+}
+
+/// Call `tool` on an open, caught-up session, and publish what it wrote when `publish`: the one
+/// path `call`, `query` and `mcp` share. The reply is the JSON `call` prints. A write committed
+/// on this machine whose publication failed is still a reply (`"published": false`, with the
+/// sync's failure and its exit code), never an error: the write happened, and repeating the
+/// call with the same request ID returns it without signing again.
+pub fn call_tool(
+    env: &mut Env,
+    s: &mut Session,
+    tool: &str,
+    input: Value,
+    request_id: Option<&str>,
+    publish: bool,
+) -> CliResult<Reply> {
+    let result = s.call(tool, input, request_id)?;
+    let mut value = json!({"ok": true, "tool": tool, "result": result});
+    let wrote = !matches!(result, colophon_core::v05::account::CallResult::Read { .. });
+    if wrote && publish {
+        if let Err(e) = s.sync(env) {
+            // Stored locally and committed; the next sync publishes it.
+            env.say(&format!(
+                "written on this machine, not yet published: {}",
+                e.detail()
+            ));
+            value["published"] = json!(false);
+            value["sync"] = e.to_json();
+            return Ok(Reply {
+                value,
+                text: None,
+                exit: e.exit_code(),
+            });
+        }
+        value["published"] = json!(true);
+    }
+    Ok(Reply::ok(value))
 }
 
 /// A tool by its full name, or by its name alone when one listed tool has it.
