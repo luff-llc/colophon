@@ -74,6 +74,11 @@ lifecycleScope.launch {
 session.state.collect { render(it.phase, it.notices) }                    // pending changes, no home, locked, ...
 ```
 
+* For a read-only check, construct `KeystoreKeys.openOrCreate(context, aliasPrefix, presence)` with the same
+  prefix and authentication policy used for the identity, then call `keyPresence()` off the UI thread. It returns
+  `KeyPresence.PRESENT` when both keys can initialize their operations, `ABSENT` when both aliases are missing, or
+  `UNREADABLE` for a partial pair, expired authentication window, policy mismatch, or Keystore error. It checks
+  the current aliases on every call and leaves them untouched.
 * **The passkey's origins.** `PasskeyController` puts every platform origin of `authorityOrigins` (the app's
   `android:apk-key-hash:...` from `appPasskeyOrigins`) into the descriptor's `origins` too: the core admits a platform
   authority origin only when `origins` names it (spec §3.1). `AndroidSessionTest.anAndroidAppOriginCreatesAndApproves`

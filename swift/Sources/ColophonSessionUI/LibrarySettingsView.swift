@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 /// Embed in a NavigationStack. Supply the same host actions as LibraryGate.
 public struct LibrarySettingsView: View {
+    @StateObject private var passkeys = LibraryKeyPresentation()
     let session: any LibrarySessionSource
     let host: LibraryHostActions
     @State private var action = LibraryActionModel()
@@ -22,7 +23,7 @@ public struct LibrarySettingsView: View {
                 Section("Requests to Join") {
                     if let scan = host.scanRequest {
                         Button("Scan a Request to Join", systemImage: "qrcode.viewfinder") {
-                            Task { await action.run { scanned = try await session.scanRequest(try await scan()) } }
+                            passkeys.start { await action.run { scanned = try await session.scanRequest(try await scan()) } }
                         }
                         .accessibilityIdentifier("library.request.scan")
                     }
@@ -56,7 +57,7 @@ public struct LibrarySettingsView: View {
             } else {
                 Section {
                     Text("The library is not ready. Return to the welcome screen to check access or retry.")
-                    Button("Retry") { Task { await action.run { await session.retry() } } }.accessibilityIdentifier("library.retry")
+                    Button("Retry") { passkeys.start { await action.run { await session.retry() } } }.accessibilityIdentifier("library.retry")
                 }
             }
             Section {
@@ -71,7 +72,7 @@ public struct LibrarySettingsView: View {
                         .accessibilityIdentifier("library.leaveFromSettings")
                 }
                 if host.rejoinKeys != nil {
-                    Button("Rejoin Library") { Task { await action.rejoin(session: session, host: host) } }
+                    Button("Rejoin Library") { passkeys.start { _ = await action.rejoin(session: session, host: host) } }
                         .accessibilityIdentifier("library.rejoin")
                 }
             } footer: { Text(LibraryWords.leaving) }
@@ -85,10 +86,11 @@ public struct LibrarySettingsView: View {
             ApproveRequestView(scanned: item.scanned, session: session)
         }
         .confirmationDialog("Leave this library?", isPresented: $confirmsLeave, titleVisibility: .visible) {
-            Button("Leave Library", role: .destructive) { Task { await action.run { try await session.leave() } } }
+            Button("Leave Library", role: .destructive) { passkeys.start { await action.run { try await session.leave() } } }
                 .accessibilityIdentifier("library.leave.confirm")
             Button("Cancel", role: .cancel) {}.accessibilityIdentifier("library.leave.cancel")
         } message: { Text(LibraryWords.leaving) }
+        .libraryKeyPresentation(passkeys, identity: session.context)
     }
 }
 

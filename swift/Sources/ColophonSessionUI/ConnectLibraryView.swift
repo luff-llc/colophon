@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 public struct ConnectLibraryView: View {
+    @StateObject private var passkeys = LibraryKeyPresentation()
     let host: LibraryHostActions
     let purpose: LibraryConnectionPurpose
     @State private var model = ConnectionModel()
@@ -51,8 +52,9 @@ public struct ConnectLibraryView: View {
             case .failure(let error): model.action.report(error)
             }
         }
+        .libraryKeyPresentation(passkeys, identity: purpose)
     }
     private func connect(_ location: StorageLocation) {
-        Task { await model.connect(location, purpose: purpose, host: host) }
+        passkeys.start { await model.connect(location, purpose: purpose, host: host) }
     }
 }

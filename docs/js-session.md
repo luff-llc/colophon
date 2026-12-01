@@ -112,6 +112,9 @@ from what is really stored, and the error is thrown.
   export the private key, the browser included. This is software custody in the browser profile: script on the origin
   can use the key while the page is open, and it proves nothing about a person being present. A person's controller
   should be a passkey.
+* `await store.keyPresence(id)` on a `WebCryptoKeyStore` returns a `KeyPresence` string. A record that decodes as
+  the provider's P-256 key pairs is `'present'`. A missing database or record is `'absent'`. Storage errors and
+  malformed or inaccessible keys are `'unreadable'`. The lookup leaves even a fresh browser profile unchanged.
 * **`PasskeyProvider`**: WebAuthn ES256 with user verification, and the PRF extension for the vault slot. Every ceremony
   is a `get` restricted to the one credential. `register` asks for PRF, records `authorityOrigins` (default: this
   page's origin) and makes sure every authority origin is also in `origins`; the core parses the attestation.

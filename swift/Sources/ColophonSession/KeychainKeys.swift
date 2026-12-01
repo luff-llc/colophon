@@ -1,6 +1,12 @@
 import Foundation
+import LocalAuthentication
 import Security
 import ColophonKit
+
+/// The result of a non-creating lookup of a stored identity.
+public enum KeyPresence: Sendable, Equatable {
+    case present, absent, unreadable
+}
 
 /// Process-private Keychain identity. Never replaces an unreadable or invalid existing key.
 ///
@@ -37,6 +43,25 @@ public actor KeychainKeys: AsyncKeyProvider {
          kSecAttrSynchronizable as String: false]
     }
 
+    /// Reads and decodes the stored identity without prompting, even if this actor has a cached key.
+    public func keyPresence() -> KeyPresence {
+        let authentication = LAContext()
+        authentication.interactionNotAllowed = true
+        var lookup = query
+        lookup[kSecUseAuthenticationContext as String] = authentication
+        return Self.keyPresence { try KeychainSecret.read(lookup) }
+    }
+
+    static func keyPresence(read: () throws -> SecretBytes?) -> KeyPresence {
+        do {
+            guard let stored = try read() else { return .absent }
+            _ = try decode(stored, checkingAccess: true)
+            return .present
+        } catch {
+            return .unreadable
+        }
+    }
+
     /// Runs `body` with this identity's key, creating it on first use.
     private func withKey<R>(_ body: (any AsyncKeyProvider) async throws -> R) async throws -> R {
         if let enclave { return try await body(enclave) }
@@ -44,21 +69,25 @@ public actor KeychainKeys: AsyncKeyProvider {
             try create()
             return try await withKey(body)
         }
-        let parts = try Self.parse(stored)
+        let keys = try Self.decode(stored)
+        enclave = keys as? SecureEnclaveKeys
+        return try await body(keys)
+    }
+
+    private static func decode(_ stored: SecretBytes, checkingAccess: Bool = false) throws -> any AsyncKeyProvider {
+        let parts = try parse(stored)
         switch parts.backend {
         case 0:
-            let keys = try stored.withUnsafeBytes { bytes in
-                try SecureEnclaveKeys(signingReference: Data(bytes[parts.signing]), agreementReference: Data(bytes[parts.agreement]))
+            return try stored.withUnsafeBytes { bytes in
+                try SecureEnclaveKeys(signingReference: Data(bytes[parts.signing]), agreementReference: Data(bytes[parts.agreement]),
+                                      checkingAccess: checkingAccess)
             }
-            enclave = keys
-            return try await body(keys)
         case 1:
             #if DEBUG || targetEnvironment(simulator)
-            let keys = try stored.withUnsafeBytes { bytes in
+            return try stored.withUnsafeBytes { bytes in
                 try SoftwareKeys(signingPrivateKey: UnsafeRawBufferPointer(rebasing: bytes[parts.signing]),
                                  agreementPrivateKey: UnsafeRawBufferPointer(rebasing: bytes[parts.agreement]))
             }
-            return try await body(keys)
             #else
             throw KeyError.secureEnclaveUnavailable
             #endif

@@ -21,6 +21,7 @@ public enum NoticeWords {
 /// key on this device, with when each home receipted them; an account with no home, or with one device; homes that
 /// cannot tell the person about changes.
 public struct NoticesView: View {
+    @StateObject private var passkeys = LibraryKeyPresentation()
     let session: any LibrarySessionSource
     let host: LibraryHostActions
     @State private var action = LibraryActionModel()
@@ -34,7 +35,7 @@ public struct NoticesView: View {
                     ForEach(Array(card.lines.enumerated()), id: \.offset) { _, line in Text(line).font(.footnote) }
                     ForEach(card.controls) { control in
                         GateControlButton(control: control, disabled: action.isWorking) { gateAction in
-                            Task { await GateModel.perform(gateAction, session: session, host: host, model: action) { _ in } }
+                            passkeys.start { await GateModel.perform(gateAction, session: session, host: host, model: action) { _ in } }
                         }
                     }
                 }
@@ -43,5 +44,6 @@ public struct NoticesView: View {
             }
             LibraryErrorView(message: action.error)
         }.padding(cards.isEmpty ? 0 : 12)
+        .libraryKeyPresentation(passkeys, identity: session.context)
     }
 }

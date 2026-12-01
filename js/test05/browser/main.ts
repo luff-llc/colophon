@@ -103,7 +103,16 @@ async function main(): Promise<void> {
 
   await run('device keys are non-extractable CryptoKeys that survive a reopen; the sealed-state key is derived, never stored', async () => {
     const store = new WebCryptoKeyStore(`colophon-keys-${crypto.randomUUID()}`);
+    equal(await store.keyPresence('member'), 'absent', 'a missing database has no member');
+    assert(!(await indexedDB.databases()).some(db => db.name === store.name), 'the probe left no database');
+    const wrongSchema = new IndexedDBPrivateStore(store.name + '-files');
+    await wrongSchema.write('keep', text('keep'));
+    equal(await new WebCryptoKeyStore(wrongSchema.name).keyPresence('member'), 'unreadable', 'a store error is not absence');
+    await wrongSchema.close();
     const first = await WebCryptoKeyProvider.openOrCreate('member', store);
+    equal(await store.keyPresence('member'), 'present', 'both member keys are readable');
+    equal(await store.keyPresence('missing'), 'absent', 'no record under another id');
+    equal(await store.read('missing'), undefined, 'the probe left no record');
     const [racedA, racedB] = await Promise.all([WebCryptoKeyProvider.openOrCreate('raced', store), WebCryptoKeyProvider.openOrCreate('raced', store)]);
     equal(await keyIdOf(racedA), await keyIdOf(racedB), 'two opens racing end with one key');
     await store.close();
@@ -112,6 +121,9 @@ async function main(): Promise<void> {
     equal(await keyIdOf(second), await keyIdOf(first), 'the same key after a reopen');
     const pairs = await reopened.read('member');
     assert(pairs && !pairs.signing.privateKey.extractable && !pairs.agreement.privateKey.extractable, 'the stored private keys are non-extractable');
+    await reopened.insert('damaged', { signing: pairs.signing, agreement: pairs.signing });
+    equal(await reopened.keyPresence('damaged'), 'unreadable', 'wrong agreement key algorithm');
+    equal((await reopened.read('damaged'))?.agreement.privateKey.algorithm.name, 'ECDSA', 'damaged record remains intact');
     await rejects(crypto.subtle.exportKey('pkcs8', pairs.signing.privateKey), () => true, 'the browser refuses to export the private key');
     await rejects(crypto.subtle.exportKey('jwk', pairs.agreement.privateKey), () => true, 'the browser refuses to export the agreement key');
     assert((await second.sign(text('x'))).length === 64, 'it signs');

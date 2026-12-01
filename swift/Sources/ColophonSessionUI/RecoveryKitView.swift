@@ -1,6 +1,7 @@
 import SwiftUI
 
 public struct RecoveryKitView: View {
+    @StateObject private var passkeys = LibraryKeyPresentation()
     let host: LibraryHostActions
     @State private var model = RecoveryKitModel()
     @State private var confirmsRecovery = false
@@ -26,7 +27,7 @@ public struct RecoveryKitView: View {
                     Button("Done") { model.clear() }
                         .disabled(!model.kept).accessibilityIdentifier("library.kitDone")
                 } else {
-                    Button("Prepare Recovery Kit") { Task { await model.prepare(host: host) } }
+                    Button("Prepare Recovery Kit") { passkeys.start { await model.prepare(host: host) } }
                         .disabled(host.exportRecoveryKit == nil)
                         .accessibilityIdentifier("library.kitExport")
                     if host.exportRecoveryKit == nil { Text("Recovery kit export is not available in this app yet.").foregroundStyle(.secondary) }
@@ -50,11 +51,12 @@ public struct RecoveryKitView: View {
         .disabled(model.action.isWorking)
         .navigationTitle("Recovery Kit")
         .confirmationDialog("Restore this device?", isPresented: $confirmsRecovery, titleVisibility: .visible) {
-            Button("Restore Device") { Task { await model.restoreDevice(host: host) } }
+            Button("Restore Device") { passkeys.start { await model.restoreDevice(host: host) } }
                 .accessibilityIdentifier("library.kitImport.confirm")
             Button("Cancel", role: .cancel) {}.accessibilityIdentifier("library.kitImport.cancel")
         } message: { Text("The recovery kit adds a controller to the keyring. Existing controllers and contributions stay in place.") }
         .onDisappear { model.clear() }
         .interactiveDismissDisabled(model.action.isWorking || model.exported != nil)
+        .libraryKeyPresentation(passkeys, identity: ObjectIdentifier(model))
     }
 }

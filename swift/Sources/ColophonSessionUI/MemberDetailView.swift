@@ -2,6 +2,7 @@ import ColophonSession
 import SwiftUI
 
 public struct MemberDetailView: View {
+    @StateObject private var passkeys = LibraryKeyPresentation()
     let session: any LibrarySessionSource
     let member: AccountMember
     @State private var model: MemberAccessModel
@@ -40,11 +41,12 @@ public struct MemberDetailView: View {
         }.formStyle(.grouped).navigationTitle(member.label)
         .confirmationDialog("End access for \(member.label)?", isPresented: $confirmsRevocation, titleVisibility: .visible) {
             Button("End Access", role: .destructive) {
-                Task {
+                passkeys.start {
                     if await model.revoke(session: session) { dismiss() }
                 }
             }.accessibilityIdentifier("library.access.end.confirm")
             Button("Cancel", role: .cancel) {}.accessibilityIdentifier("library.access.end.cancel")
         } message: { Text(LibraryWords.revocation) }
+        .libraryKeyPresentation(passkeys, identity: session.context)
     }
 }

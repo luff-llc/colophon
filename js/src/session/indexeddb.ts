@@ -1,3 +1,4 @@
+import { WebCryptoKeyProvider } from './keys.js';
 import { KeyCustodyError, StorageError } from './errors.js';
 import { ChangeHints, planBatch, RecordPaths, sameBytes, type MediumEntry, type MediumWrite, type RecordMedium } from './medium.js';
 import type { AtomicPrivateStore, DeviceSecretStore } from './private.js';
@@ -196,6 +197,9 @@ export class IndexedDBPrivateStore implements AtomicPrivateStore {
   async close(): Promise<void> { if (this.db) { (await this.db).close(); this.db = undefined; } }
 }
 
+/** The result of a non-creating lookup of a stored identity. */
+export type KeyPresence = 'present' | 'absent' | 'unreadable';
+
 /** Two P-256 key pairs as the browser holds them. The private halves are non-extractable `CryptoKey`s. */
 export interface StoredKeyPairs { signing: CryptoKeyPair; agreement: CryptoKeyPair }
 
@@ -208,6 +212,44 @@ export class WebCryptoKeyStore {
   private db: Promise<IDBDatabase> | undefined;
   constructor(readonly name = 'colophon-keys', private readonly factory: IDBFactory | undefined = globalThis.indexedDB) {}
   private open(): Promise<IDBDatabase> { return this.db ??= openDatabase(this.factory, this.name, ['keys']); }
+  /** Opens only an existing database. IndexedDB signals a missing database by starting a
+   * version-change transaction at version zero. Aborting it leaves no database or schema behind. */
+  private openExisting(): Promise<IDBDatabase | undefined> {
+    return new Promise((resolve, reject) => {
+      if (!this.factory) throw StorageError.unavailable('IndexedDB is not available here');
+      const request = this.factory.open(this.name, 1);
+      let missing = false;
+      request.onupgradeneeded = event => {
+        missing = event.oldVersion === 0;
+        request.transaction?.abort();
+      };
+      request.onerror = () => {
+        if (missing && request.error?.name === 'AbortError') resolve(undefined);
+        else reject(request.error);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onblocked = () => {
+        request.onsuccess = () => request.result.close();
+        reject(StorageError.unavailable('IndexedDB is blocked by another tab'));
+      };
+    });
+  }
+  /** Reads and validates the saved key pairs without creating a database, store or key. */
+  async keyPresence(id: string): Promise<KeyPresence> {
+    let db: IDBDatabase | undefined;
+    try {
+      db = await this.openExisting();
+      if (!db) return 'absent';
+      const cursor = await transact(db, 'keys', 'readonly', store => store.openCursor(id));
+      if (!cursor) return 'absent';
+      await WebCryptoKeyProvider.from(cursor.value as StoredKeyPairs);
+      return 'present';
+    } catch {
+      return 'unreadable';
+    } finally {
+      db?.close();
+    }
+  }
   async read(id: string): Promise<StoredKeyPairs | undefined> {
     return await transact(await this.open(), 'keys', 'readonly', s => s.get(id)) as StoredKeyPairs | undefined;
   }

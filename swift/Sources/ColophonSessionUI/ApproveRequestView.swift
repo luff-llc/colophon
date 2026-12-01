@@ -2,6 +2,7 @@ import ColophonSession
 import SwiftUI
 
 public struct ApproveRequestView: View {
+    @StateObject private var passkeys = LibraryKeyPresentation()
     let session: any LibrarySessionSource
     @State private var model: ApprovalModel
     @Environment(\.dismiss) private var dismiss
@@ -28,7 +29,7 @@ public struct ApproveRequestView: View {
                     Toggle("The other device shows the same code", isOn: $model.codeMatches)
                         .accessibilityIdentifier("library.approve.codeMatches")
                     Button("The Codes Are Different", role: .destructive) {
-                        Task { if await model.codesDiffer(session: session) { dismiss() } }
+                        passkeys.start { if await model.codesDiffer(session: session) { dismiss() } }
                     }
                     .accessibilityIdentifier("library.approve.codesDiffer")
                 } else {
@@ -68,7 +69,7 @@ public struct ApproveRequestView: View {
                 LibraryErrorView(message: model.action.error)
                 if model.action.isWorking { ProgressView("Approving access") }
                 Button("Approve Access") {
-                    Task { if await model.approve(session: session) { dismiss() } }
+                    passkeys.start { if await model.approve(session: session) { dismiss() } }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled((try? model.grant()) == nil)
@@ -79,5 +80,6 @@ public struct ApproveRequestView: View {
         .disabled(model.action.isWorking)
         .interactiveDismissDisabled(model.action.isWorking)
         .navigationTitle("Review Access")
+        .libraryKeyPresentation(passkeys, identity: session.context)
     }
 }

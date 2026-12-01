@@ -4,6 +4,7 @@ import SwiftUI
 /// Instantiates product content only while the session is ready. Share the same source and host
 /// actions with settings. Session replacement should also replace this view's identity.
 public struct LibraryGate<Artwork: View, Content: View>: View {
+    @StateObject private var passkeys = LibraryKeyPresentation()
     private let session: any LibrarySessionSource
     private let presentation: LibraryPresentation
     private let host: LibraryHostActions
@@ -49,7 +50,7 @@ public struct LibraryGate<Artwork: View, Content: View>: View {
                 }
             }
         }
-        .task { await session.restore() }
+        .task { await passkeys.run { await session.restore() } }
         .task(id: scenePhase) {
             let scene: GateScene = switch scenePhase { case .active: .active; case .background: .background; default: .inactive }
             switch GateModel.sceneStep(scene, phase: session.phase, policy: backgroundLock) {
@@ -57,8 +58,8 @@ public struct LibraryGate<Artwork: View, Content: View>: View {
                 if delay > .zero { try? await Task.sleep(for: delay) }
                 guard !Task.isCancelled else { return }
                 await session.lock()
-            case .unlock: await session.unlock()
-            case .refresh: await session.refresh()
+            case .unlock: await passkeys.run { await session.unlock() }
+            case .refresh: await passkeys.run { await session.refresh() }
             case .nothing: break
             }
         }
@@ -71,9 +72,10 @@ public struct LibraryGate<Artwork: View, Content: View>: View {
         .sheet(isPresented: $support) {
             LibrarySheet(title: "Support Report") { SupportReportView(session: session) }
         }
+        .libraryKeyPresentation(passkeys, identity: session.context)
     }
     private func perform(_ gateAction: GateAction) {
-        Task {
+        passkeys.start {
             await GateModel.perform(gateAction, session: session, host: host, model: action) { sheet in
                 switch sheet {
                 case .join: joining = true
