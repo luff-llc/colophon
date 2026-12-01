@@ -1016,3 +1016,143 @@ fn import_identity_collisions_use_framed_source_identity() {
         result.commands[0].payload["id"]
     );
 }
+
+// --- The place a reading-now anchor is recorded as (`docs/reading-now-cell.md` §5) -------------
+
+fn reading_anchor(page: u64) -> colophon_core::v06::reading_now::Anchor {
+    colophon_core::v06::reading_now::Anchor::new("b", page * 1_000, Some(page), Some(&format!("loc-{page}")), false)
+        .unwrap()
+}
+/// The `position` payload that records `page` of book `b`, with its place extension.
+fn reading_position(page: u64) -> Value {
+    let mut p = reading_anchor(page).position_fields();
+    p["id"] = json!("b");
+    p
+}
+/// The anchor a device seeds from what `book(id)` returned.
+fn seeded(book: &Value) -> colophon_core::v06::reading_now::Anchor {
+    colophon_core::v06::reading_now::Anchor::from_record(
+        "b",
+        book["book"]["fraction"].as_f64().unwrap(),
+        book["book"]["page"].as_u64(),
+        book["extensions"].get("readingNow"),
+        false,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_position_keeps_its_place_extension_and_book_returns_it() {
+    let mut s = BooksState::default();
+    add(&mut s);
+    let payload = reading_position(212);
+    assert!(validate("position", &payload), "the extension is an allowed additional property");
+    apply(&mut s, 2, "position", payload);
+    let b = q(&s, "book", json!({"id":"b"}))["value"].clone();
+    assert_eq!(b["book"]["fraction"], 0.212);
+    assert_eq!(b["book"]["page"], 212);
+    assert_eq!(b["heads"]["progress"], "op-00002");
+    assert_eq!(
+        b["extensions"]["readingNow"],
+        json!({"locator":"loc-212","page":212,"progress":212_000})
+    );
+    assert_eq!(seeded(&b), reading_anchor(212));
+}
+
+#[test]
+fn positions_applied_in_either_order_leave_fraction_and_locator_from_one_operation() {
+    // The reducer applies operations in the order the engine admits them. Whichever of two
+    // complete reports comes last, the fraction, the page and the place are all its own.
+    for (first, second) in [(100, 200), (200, 100)] {
+        let mut s = BooksState::default();
+        add(&mut s);
+        apply(&mut s, 2, "position", reading_position(first));
+        apply(&mut s, 3, "position", reading_position(second));
+        let b = q(&s, "book", json!({"id":"b"}))["value"].clone();
+        assert_eq!(b["book"]["page"], second);
+        assert_eq!(b["extensions"]["readingNow"]["page"], second);
+        assert_eq!(b["heads"]["progress"], "op-00003");
+        assert_eq!(seeded(&b), reading_anchor(second), "the locator is kept: it is that report's");
+    }
+}
+
+#[test]
+fn position_records_arriving_out_of_order_fold_to_the_same_place() {
+    use support::*;
+    let (records, _) = books_vector::scenario();
+    let owner = keys(5);
+    let book = |lib: &colophon_core::library::Library| {
+        let r = success(lib.query("reading.books", "book", json!({"id":"b"}), NOW).unwrap());
+        r.get("value").cloned().unwrap_or(r)
+    };
+    // One device writes two reports, in order.
+    let mut lib = opened(records.clone(), &owner);
+    let mut added = Vec::new();
+    for (seed, page) in [(120u8, 100u64), (121, 150)] {
+        let before = lib.records().clone();
+        write(&mut lib, &owner, "reading.books", "position", reading_position(page), seed);
+        let new: Vec<_> = lib
+            .records()
+            .iter()
+            .filter(|(p, _)| !before.contains_key(*p))
+            .map(|(p, b)| (p.clone(), b.clone()))
+            .collect();
+        assert!(!new.is_empty());
+        added.push(new);
+    }
+    let in_order = book(&lib);
+    assert_eq!(in_order["book"]["page"], 150);
+    assert_eq!(seeded(&in_order), reading_anchor(150));
+    // Another device receives the second report's records before the first's.
+    let mut late = opened(records, &owner);
+    for batch in added.iter().rev() {
+        for (path, bytes) in batch {
+            late.merge(std::collections::BTreeMap::from([(path.clone(), bytes.clone())]))
+                .unwrap();
+        }
+        // Whatever has arrived so far, the fraction and the place belong to one operation.
+        let now = book(&late);
+        let place = &now["extensions"]["readingNow"];
+        if !place.is_null() {
+            assert_eq!(place["page"], now["book"]["page"]);
+            assert!(seeded(&now).locator().is_some());
+        }
+    }
+    assert_eq!(book(&late), in_order, "arrival order does not change the fold");
+}
+
+#[test]
+fn a_position_without_the_extension_leaves_an_older_locator_which_seeding_drops() {
+    // What the reducer allows: `fraction` and `page` are patched, extensions are only merged.
+    // A report with no place extension (written by hand, by an agent, by an older application)
+    // leaves the newer fraction beside the older locator.
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(&mut s, 2, "position", reading_position(100));
+    apply(&mut s, 3, "position", json!({"id":"b","fraction":0.5,"page":500}));
+    let b = q(&s, "book", json!({"id":"b"}))["value"].clone();
+    assert_eq!(b["book"]["fraction"], 0.5);
+    assert_eq!(b["extensions"]["readingNow"]["locator"], "loc-100", "the older place is still there");
+    // The seeded anchor uses the fraction and page, and drops the locator it cannot prove.
+    let anchor = seeded(&b);
+    assert_eq!((anchor.progress(), anchor.page(), anchor.locator()), (500_000, Some(500), None));
+    // A page cleared by a later report is a mismatch too.
+    apply(&mut s, 4, "position", reading_position(100));
+    apply(&mut s, 5, "position", json!({"id":"b","fraction":0.1,"page":null}));
+    let b = q(&s, "book", json!({"id":"b"}))["value"].clone();
+    assert_eq!(seeded(&b).locator(), None);
+    // A writer with no locator says so, and the extension is replaced.
+    let none = colophon_core::v06::reading_now::Anchor::new("b", 700_000, Some(700), None, false).unwrap();
+    let mut payload = none.position_fields();
+    payload["id"] = json!("b");
+    apply(&mut s, 6, "position", payload);
+    let b = q(&s, "book", json!({"id":"b"}))["value"].clone();
+    assert_eq!(b["extensions"]["readingNow"], json!({"locator":null,"page":700,"progress":700_000}));
+    assert_eq!(seeded(&b), none);
+    // An extension of the same name on another kind of operation shares the book's extensions:
+    // it too is caught by the comparison.
+    apply(&mut s, 7, "editBook", json!({"id":"b","readingNow":{"locator":"forged","page":1,"progress":1}}));
+    let b = q(&s, "book", json!({"id":"b"}))["value"].clone();
+    assert_eq!(b["extensions"]["readingNow"]["locator"], "forged");
+    assert_eq!(seeded(&b), none);
+}
