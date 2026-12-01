@@ -201,6 +201,15 @@ fn the_reading_now_machine_crosses_as_records_and_its_commands_are_endpoint_json
         Some(r#"{"fraction":0.212,"page":212,"readingNow":{"locator":"loc-212","page":212,"progress":212000}}"#)
     );
     assert_eq!(m.local_anchor().unwrap(), Some(stopped.to_vec()));
+    // The place counts as written only once the write is reported done; a failed one is asked
+    // for again at the next stop.
+    let asked = write.write.unwrap();
+    assert!(m.position_written(asked, false, 3_001).unwrap().effects.is_empty());
+    let again = m.flush(3_002).unwrap();
+    let retry = again.effects.iter().find(|e| e.kind == ReadingNowEffectKind::WritePosition).unwrap();
+    assert_ne!(retry.write, Some(asked));
+    m.position_written(retry.write.unwrap(), true, 3_003).unwrap();
+    assert!(m.flush(3_004).unwrap().effects.is_empty());
     assert!(m.writes_passive_position("book-1".into()).unwrap());
     // A malformed event changes nothing; an update outside the format is a typed code.
     assert!(m.cell_event(r#"{"event":"nope"}"#.into(), 3_010).is_err());

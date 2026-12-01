@@ -48,7 +48,7 @@ export interface ReadingNowOpenParams {
 /** The machine as the adapter calls it (`glue.ReadingNowCore`; tests may give a fake). */
 export type ReadingNowCoreLike = Pick<glue.ReadingNowCore,
   'opened' | 'open_failed' | 'cell_view' | 'cell_event' | 'cell_failed' | 'command_result' | 'stream' | 'update' | 'request_reading' | 'cancel_request'
-  | 'flush' | 'tick' | 'leave' | 'close' | 'set_handoff_policy' | 'state_json' | 'local_anchor' | 'can_retry' | 'writes_passive_position'>;
+  | 'flush' | 'position_written' | 'tick' | 'leave' | 'close' | 'set_handoff_policy' | 'state_json' | 'local_anchor' | 'can_retry' | 'writes_passive_position'>;
 /** The cell host as the adapter uses it (`SessionCellHost`). */
 export interface ReadingNowHost {
   command(name: string, command: Record<string, unknown>): Promise<void>;
@@ -86,7 +86,7 @@ export interface ReadingNowOpenWithParams {
 /** `ReadingNowEffect`, as plain values. */
 interface EffectValue {
   kind: glue.ReadingNowEffectKind; json: string; commandId?: bigint; command?: string; commandJson?: string; member?: string; bytes: Uint8Array;
-  request?: bigint; positionJson?: string;
+  request?: bigint; write?: bigint; positionJson?: string;
 }
 interface StepValue { effects: EffectValue[]; request?: bigint; nextDeadline?: bigint }
 /** One input: a call into the machine (its step is carried out), and what to settle if it is dropped because the machine closed. */
@@ -360,6 +360,12 @@ export class ReadingNowSession {
   cancelRequest(): void { this.enqueue(() => (this.core.cancel_request(undefined, this.now()))); }
   /** Runs what is overdue now (call it when the page becomes visible: its timers may have been throttled). */
   checkNow(): void { this.enqueue(() => (this.core.tick(this.now()))); }
+  /**
+   * How the write a `writePosition` event asked for ended. Call it for every one: only a write that was done makes its
+   * place the written one. A failed write is asked for again (a new `writePosition`) after 30 s or at the next stop,
+   * while this device is still at that place; a failed write of a place it has left is the app's to retry.
+   */
+  positionWritten(write: number, done: boolean): void { this.enqueue(() => (this.core.position_written(BigInt(write), done, this.now()))); }
   /** The app leaves the foreground or is about to be suspended: a place this device reached and has not written is written now. */
   flush(): void { this.enqueue(() => (this.core.flush(this.now()))); }
   /** The stream's state changed (the stream's own listener calls it; tests without a stream call it directly). */
@@ -447,7 +453,7 @@ export class ReadingNowSession {
           // The place and the fields of its `position` operation are the core's; a value it cannot read is not written.
           try {
             const fields = JSON.parse(effect.positionJson ?? '') as ReadingNowPositionFields;
-            this.emit({ type: 'writePosition', anchor: decodeReadingNowAnchor(effect.bytes), fields: Object.freeze(fields) });
+            this.emit({ type: 'writePosition', write: Number(effect.write ?? 0n), anchor: decodeReadingNowAnchor(effect.bytes), fields: Object.freeze(fields) });
           } catch { /* not a place */ }
           break;
         }

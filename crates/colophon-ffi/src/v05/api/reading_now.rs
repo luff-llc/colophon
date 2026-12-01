@@ -66,8 +66,9 @@ record! {
     /// `command_result`), `command` (its name) and `command_json` (exactly what
     /// `SessionEndpoint.command` takes), `member` (the target of a pass or decline) and `bytes`
     /// (a publish or presence payload, a pass snapshot, a take state); for `WritePosition`,
-    /// `bytes` (the anchor) and `position_json` (the fields of the `position` operation that
-    /// records it; the adapter adds the book's `id`); for `Resolved`, `request`; for
+    /// `write` (its ID, for `position_written`), `bytes` (the anchor) and `position_json` (the
+    /// fields of the `position` operation that records it; the adapter adds the book's `id`);
+    /// for `Resolved`, `request`; for
     /// `PassFailed`, `member` (the asker); for `OtherState`, `member` and `bytes` (the anchor).
     pub struct ReadingNowEffect {
         pub kind: ReadingNowEffectKind,
@@ -78,6 +79,7 @@ record! {
         pub member: Option<String>,
         pub bytes: Vec<u8>,
         pub request: Option<u64>,
+        pub write: Option<u64>,
         pub position_json: Option<String>,
     }
 }
@@ -175,6 +177,7 @@ fn effect_out(e: rn::Effect) -> R<ReadingNowEffect> {
         member: None,
         bytes: Vec::new(),
         request: None,
+        write: None,
         position_json: None,
     };
     match e {
@@ -195,8 +198,9 @@ fn effect_out(e: rn::Effect) -> R<ReadingNowEffect> {
             }
         }
         E::StepBack { .. } => o.kind = ReadingNowEffectKind::StepBack,
-        E::WritePosition { anchor } => {
+        E::WritePosition { write, anchor } => {
             o.kind = ReadingNowEffectKind::WritePosition;
+            o.write = Some(write);
             o.position_json = Some(json_out!(&anchor.position_fields())?);
             o.bytes = anchor.encode();
         }
@@ -376,6 +380,12 @@ impl ReadingNowCore {
     /// is written now (a `WritePosition` effect).
     pub fn flush(&self, now_ms: u64) -> Result<ReadingNowStep, AccountError> {
         self.plain(|m| m.flush(now_ms))
+    }
+    /// How the write a `WritePosition` effect asked for ended. Report every one: only a write
+    /// that was `done` makes its place the written one; a failed one is asked for again while
+    /// the device is still at that place (after 30 s, or at the next stop).
+    pub fn position_written(&self, write: u64, done: bool, now_ms: u64) -> Result<ReadingNowStep, AccountError> {
+        self.plain(|m| m.position_written(write, done, now_ms))
     }
     /// A timer expiry (at `next_deadline`, or any time: only what is due runs).
     pub fn tick(&self, now_ms: u64) -> Result<ReadingNowStep, AccountError> {

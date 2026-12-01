@@ -158,9 +158,11 @@ export type ReadingNowEvent =
    * `id` (`anchor.book`). Sent at a stop, at most every write interval while this device is the passive writer, and
    * whenever a place this device reached would otherwise be dropped or replaced unwritten; never per page turn. Until
    * the cell has been opened the session assumes this member may write records: a write the account refuses is not
-   * an error.
+   * an error. Report how each write ended with `positionWritten(write, done)`: the place counts as written only when
+   * the write was done. If a write fails for a place the session has since left (it was replaced, or the session
+   * closed), no new event will ask for it: retry it with this event's `anchor` and `fields`.
    */
-  | { type: 'writePosition'; anchor: ReadingNowAnchor; fields: ReadingNowPositionFields }
+  | { type: 'writePosition'; write: number; anchor: ReadingNowAnchor; fields: ReadingNowPositionFields }
   /** An ask was not passed (the core refused, the stopped anchor's publish failed, or `noStoppedAnchor`). This device still holds the role. */
   | { type: 'passFailed'; to: ReadingNowMember; reason: string }
   /**

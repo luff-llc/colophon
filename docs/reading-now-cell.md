@@ -295,7 +295,9 @@ listening kit the same way is a separate change.
 
 **The kits' contract** (JavaScript in `js/src/reading/`, Swift to come) adds to [now-playing.md](now-playing.md)'s:
 
-- Carry out `WritePosition` with `ColophonBooksKit`'s `Position` and the fields the core gives.
+- Carry out `WritePosition` with `ColophonBooksKit`'s `Position` and the fields the core gives, and report how
+  each write ended (`position_written`). A failed write of a place the session has since left is the
+  application's to retry: no later effect will ask for it.
 - Present a start with `lastKnown` as the last known place.
 - A request is `continue` unless the application passes `here`.
 - A record may be ahead of the cell. A page turned on the former holder after its pass was sent cannot travel

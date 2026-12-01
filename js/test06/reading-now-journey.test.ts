@@ -33,7 +33,8 @@ async function openReading(m: Member, label: string, policy?: string): Promise<O
     make: () => ({ account, carrier: stream, namespace: ReadingNowSession.namespace, cell: ReadingNowSession.cellName, store }),
     openHost: (o, listener) => SessionCellHost.open(o, e => { log.push(e); listener(e); }),
   });
-  session.on(event => events.push(event));
+  // As an application does: each write asked for is made, and reported done.
+  session.on(event => { events.push(event); if (event.type === 'writePosition') session.positionWritten(event.write, true); });
   return { session, log, events, store };
 }
 async function openListening(m: Member, label: string): Promise<Opened<NowPlayingSession, NowPlayingEvent>> {
@@ -110,7 +111,7 @@ test('two cells on one stream: reading passes mid-reading and back with no lost 
     expect(canonical(first.anchor)).toBe(stopped);
     // A stepped back once and was asked to write that place once, with the fields of its `position` operation.
     expect(kinds(rnA.events, 'stepBack')).toEqual([{ type: 'stepBack', reason: { kind: 'passed', to: { id: b.id, label: 'Tablet', isThisDevice: false } } }]);
-    expect(kinds(rnA.events, 'writePosition')).toEqual([{ type: 'writePosition', anchor: anchor(5, false),
+    expect(kinds(rnA.events, 'writePosition')).toEqual([{ type: 'writePosition', write: 1, anchor: anchor(5, false),
       fields: { fraction: 0.005, page: 5, readingNow: { locator: 'loc-5', page: 5, progress: 5_000 } } }]);
     expect(kinds(rnB.events, 'writePosition')).toEqual([]);
     await a.when('A follows B', () => rnA.session.state.holder?.id === b.id && rnA.session.state.lastAnchor?.reading === true);
