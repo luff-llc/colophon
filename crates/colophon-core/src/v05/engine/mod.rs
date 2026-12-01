@@ -24,6 +24,7 @@
 //! account's walk from its last state, and a merge of earlier records walks again without
 //! repeating any signature check or decryption (`v05::records::JudgeCache`). The result equals
 //! a full judgement; `tests/v05_account_engine.rs` shows it over shuffled arrival orders.
+use crate::domain::DomainRegistry;
 pub use crate::engine::RecordSource;
 pub use crate::v05::account::ReadScope;
 use crate::model::{Denial, LedgerEntry, OperationView, Outcome};
@@ -505,6 +506,27 @@ impl<S: RecordSource> Engine<S> {
         saved: Option<&Saved>,
         now_ms: i64,
     ) -> Result<Self> {
+        Self::open_with_registry(
+            source,
+            listing,
+            me,
+            options,
+            saved,
+            now_ms,
+            DomainRegistry::default(),
+        )
+    }
+
+    /// Open or resume an engine with the application's statically installed domain modules.
+    pub fn open_with_registry(
+        source: S,
+        listing: Vec<String>,
+        me: Identity,
+        options: EngineOptions,
+        saved: Option<&Saved>,
+        now_ms: i64,
+        registry: DomainRegistry,
+    ) -> Result<Self> {
         require(
             crate::v05::encoding::is_lower_hex(&options.account, 64),
             "the account ID is 64 lowercase hex",
@@ -551,13 +573,14 @@ impl<S: RecordSource> Engine<S> {
                 }
             }
         }
-        let mut account = Account::open_scoped(
+        let mut account = Account::open_scoped_with_registry(
             objects,
             Vec::new(),
             saved.map(|s| (s.verifier.as_slice(), &key.0)),
             me.clone(),
             now_ms,
             options.read_scope(),
+            registry,
         )?;
         require(
             account.id().as_str() == options.account,
@@ -669,7 +692,15 @@ impl<S: RecordSource> Engine<S> {
         now_ms: i64,
     ) -> Result<Self> {
         let me = created.identity().clone();
-        let mut e = Self::open(source, listing, me, options, None, now_ms)?;
+        let mut e = Self::open_with_registry(
+            source,
+            listing,
+            me,
+            options,
+            None,
+            now_ms,
+            created.registry().clone(),
+        )?;
         let same_set = |a: &Objects, b: &Objects| {
             let sorted = |v: &[Vec<u8>]| {
                 let mut v = v.to_vec();
@@ -1153,21 +1184,12 @@ impl<S: RecordSource> Engine<S> {
     /// unevaluated. (The fold here still counts what it reads: the engine does not yet refuse
     /// the contributions themselves, which the report lists as not done.)
     pub fn budget_scope_unavailable(&self) -> Vec<String> {
-        if self.options.namespaces.is_empty() && !self.options.authority_only {
-            return Vec::new();
-        }
         self.account
             .record_authority()
             .state()
             .members()
             .iter()
-            .filter(|m| {
-                m.revoked_seq.is_none()
-                    && m.terms.writes().is_some()
-                    && m.terms
-                        .records()
-                        .is_some_and(|r| r.iter().any(|e| !in_scope(&self.options, &e.namespace)))
-            })
+            .filter(|m| m.revoked_seq.is_none() && self.account.budget_scope_incomplete(&m.terms))
             .map(|m| m.request.member_id())
             .collect()
     }
@@ -1231,6 +1253,14 @@ impl<S: RecordSource> Engine<S> {
     pub fn view(&self, namespace: &str) -> Result<Outcome<crate::model::NamespaceView>> {
         self.check_ready()?;
         self.account.view(namespace)
+    }
+    /// Which domain rules this ready session can apply to a readable namespace.
+    pub fn domain_capability(
+        &self,
+        namespace: &str,
+    ) -> Result<Outcome<crate::v05::account::DomainCapability>> {
+        self.check_ready()?;
+        self.account.domain_capability(namespace)
     }
     /// A domain query.
     pub fn query(&self, namespace: &str, name: &str, args: Value) -> Result<Outcome<Value>> {
@@ -1523,7 +1553,8 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// Switch to a local read scope. A changed selection restarts each home's pass and
-    /// change-feed cursor. Late answers from the former selection are rejected.
+    /// change-feed cursor. Late answers from the former selection are rejected. If loading
+    /// the new selection fails after the switch, the engine must be reopened.
     pub fn set_read_scope_explicit(&mut self, scope: ReadScope) -> Result<Changes> {
         self.check_usable()?;
         let old = self.options.checkpoint_scope();
@@ -1549,10 +1580,10 @@ impl<S: RecordSource> Engine<S> {
             &mut self.ix,
             &mut self.stats.ignored_paths,
             listing,
-        )?;
+        ).map_err(|failure| self.poison(failure))?;
         if self.ready {
             let todo: Vec<String> = self.ix.unread.iter().cloned().collect();
-            let more = self.ingest(todo)?;
+            let more = self.ingest(todo).map_err(|failure| self.poison(failure))?;
             absorb(&mut c, more);
         }
         self.refresh_stats();

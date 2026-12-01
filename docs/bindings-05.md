@@ -53,6 +53,43 @@ field; `u64` and `i64` are `bigint`; `optional<T>` is `undefined`.
 | `SwiftTranslator` | The host callback of the copy: `translate(SwiftOpInfo) -> SwiftBatch`. |
 | `AccountError` | The error of every call. |
 
+### App-owned domain modules
+
+An app can link its reducers and the native or WebAssembly binding crate into its own binary.
+Its Rust constructors pass the app’s `colophon_core::domain::DomainRegistry` as the final
+argument to `v05::AccountCreation::begin_with_registry` and `v05::AccountEngine::open_with_registry`.
+Both return the usual binding object. On the web, pass `Box::new(source)` for a `v05::JsSource`.
+An engine opened from a completed creation inherits the creation’s registry. When reopening
+a stored account, supply the registry in the open call. The shipped constructors select the
+four built-in domains.
+
+This Cargo configuration packages the notes domain in a native app next to a Colophon checkout.
+
+```toml
+[dependencies]
+colophon-core = { path = "../colophon/crates/colophon-core", default-features = false }
+colophon-ffi = { path = "../colophon/crates/colophon-ffi", default-features = false, features = ["native05", "zero-on-free", "parallel", "domain-notes"] }
+```
+
+The app implements `AppDomain` for its reducer and registers it before creating or opening the engine.
+
+```rust
+let mut registry = colophon_core::domain::DomainRegistry::default();
+registry.register(MyAppDomain)?;
+```
+
+For WebAssembly, use `colophon-wasm` and `web05` in place of `colophon-ffi` and `native05`.
+The domain features are `domain-books`, `domain-podcasts`, `domain-saved`, and `domain-notes`.
+`builtin-domains` selects all four. The native legacy migration adapter for 0.1 libraries
+is included when all four are built. Cargo unifies features across dependencies, so domain
+crates that depend on `colophon-core` should also set `default-features = false` when building a subset.
+
+`AccountEngine.domain_manifest_json()` returns the installed registry’s versioned schema
+manifest. `tools_json()` lists the tools in the current scope that the member’s grant permits.
+`domain_capability_json(namespace)` returns a JSON outcome describing the engine’s ability to
+project the readable history of that namespace. The schema and an example manifest live in
+[the domain-module contract](../contracts/domain-module/).
+
 ### Prepare, sign, finish
 
 `begin_*(..., entropy)` returns an `AccountAction`. A write refused for access reasons returns an action whose

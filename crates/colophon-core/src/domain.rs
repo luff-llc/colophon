@@ -1,4 +1,12 @@
 //! Deterministic domain reducers and generated operation/query specifications.
+mod builtin_results;
+mod registry;
+pub use registry::{
+    AppDomain, DomainRegistry, ModuleManifest, ModuleVersion, NamespaceManifest, QuerySpec,
+    RegistryManifest, MANIFEST_FORMAT,
+};
+
+#[cfg(feature = "domain-books")]
 use crate::domains::books::{BooksState, ReadingBooks};
 use crate::model::OperationView;
 use serde::{Deserialize, Serialize};
@@ -78,10 +86,13 @@ pub trait Reducer: DomainModule {
 }
 
 /// Followed podcasts, episodes, positions and queue.
+#[cfg(feature = "domain-podcasts")]
 pub use crate::domains::listening::{ListeningPodcasts, PodcastsState};
 /// Notebook, cell and entry domain types.
+#[cfg(feature = "domain-notes")]
 pub use crate::domains::notes::{Notes, NotesState};
 /// Saved reading shelf and its attributed state.
+#[cfg(feature = "domain-saved")]
 pub use crate::domains::saved::{ReadingSaved, SavedState};
 
 fn spec(name: &str, description: &str, required: &[&str], properties: Value) -> Spec {
@@ -93,9 +104,11 @@ fn spec(name: &str, description: &str, required: &[&str], properties: Value) -> 
 }
 /// Validate the JSON Schema subset used by the built-in tool specs, including nested arrays.
 pub fn validate_input(schema: &Value, input: &Value) -> bool {
+    #[cfg(feature = "domain-books")]
     if let Some(kind) = schema["x-colophon-books-kind"].as_str() {
         return crate::domains::books::validate(kind, input);
     }
+    #[cfg(feature = "domain-saved")]
     if let Some(kind) = schema["x-colophon-saved-command"].as_str() {
         return crate::domains::saved::validate_command_input(kind, input);
     }
@@ -187,14 +200,18 @@ pub fn validate_input(schema: &Value, input: &Value) -> bool {
 /// Built-in module lookup; unknown namespaces may still store operations but have an empty fold.
 pub fn module(namespace: &str) -> Option<Box<dyn DomainModule>> {
     match namespace {
+        #[cfg(feature = "domain-books")]
         "reading.books" => Some(Box::new(ReadingBooks)),
+        #[cfg(feature = "domain-saved")]
         "reading.saved" => Some(Box::new(ReadingSaved)),
+        #[cfg(feature = "domain-podcasts")]
         "listening.podcasts" => Some(Box::new(ListeningPodcasts)),
+        #[cfg(feature = "domain-notes")]
         "notes" => Some(Box::new(Notes)),
         _ => None,
     }
 }
-/// All built-in module namespaces.
+/// Names of the four stock modules. Use [`DomainRegistry::namespaces`] for installed modules.
 pub const NAMESPACES: [&str; 4] = [
     "reading.saved",
     "listening.podcasts",
@@ -208,28 +225,127 @@ pub(crate) const REDUCER_SCHEMA: u32 = 8;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum ProjectionState {
+    #[cfg(feature = "domain-books")]
     Books(Box<BooksState>),
+    #[cfg(feature = "domain-saved")]
     Saved(Box<SavedState>),
+    #[cfg(feature = "domain-podcasts")]
     Podcasts(Box<PodcastsState>),
+    #[cfg(feature = "domain-notes")]
     Notes(NotesState),
+    /// Projection supplied by an application. Only JSON state survives checkpointing.
+    App {
+        namespace: String,
+        value: Value,
+        #[serde(skip, default = "DomainRegistry::empty")]
+        registry: DomainRegistry,
+    },
     Unknown,
 }
 impl ProjectionState {
     pub fn new(namespace: &str) -> Self {
         match namespace {
+            #[cfg(feature = "domain-books")]
             "reading.books" => Self::Books(Box::default()),
+            #[cfg(feature = "domain-saved")]
             "reading.saved" => Self::Saved(Box::default()),
+            #[cfg(feature = "domain-podcasts")]
             "listening.podcasts" => Self::Podcasts(Box::default()),
+            #[cfg(feature = "domain-notes")]
             "notes" => Self::Notes(NotesState::default()),
             _ => Self::Unknown,
         }
     }
+    pub(crate) fn with_registry(namespace: &str, registry: &DomainRegistry) -> Self {
+        if registry.builtin(namespace) {
+            Self::new(namespace)
+        } else if let Some(handler) = registry.handler(namespace) {
+            Self::App {
+                namespace: namespace.into(),
+                value: handler.initial_state(namespace),
+                registry: registry.clone(),
+            }
+        } else {
+            Self::Unknown
+        }
+    }
+
+    pub(crate) fn valid_import_child(&self, namespace: &str, kind: &str, payload: &Value) -> bool {
+        match self {
+            Self::App { registry, .. } => registry.validate_command(namespace, kind, payload),
+            Self::Unknown => false,
+            #[allow(unreachable_patterns)]
+            _ => {
+                #[cfg(feature = "domain-notes")]
+                if namespace == "notes" && !crate::domains::notes::validate_payload(kind, payload) {
+                    return false;
+                }
+                module(namespace)
+                    .and_then(|m| m.operations().into_iter().find(|s| s.name == kind))
+                    .is_some_and(|s| validate_input(&s.input_schema, payload))
+            }
+        }
+    }
+
+    pub(crate) fn app_role_allows(&self, kind: &str, role: crate::model::MemberKind) -> bool {
+        match self {
+            Self::App {
+                namespace,
+                registry,
+                ..
+            } => registry.role_allows(namespace, kind, role),
+            _ => true,
+        }
+    }
+
+    /// Historical saved writes and application modules enforce their role fences in the sidecar.
+    pub(crate) fn native_role_allows(&self, kind: &str, role: crate::model::MemberKind) -> bool {
+        #[cfg(feature = "domain-saved")]
+        if matches!(self, Self::Saved(_)) {
+            return role_allows("reading.saved", kind, role);
+        }
+        self.app_role_allows(kind, role)
+    }
+
+    pub(crate) fn identity_category(&self, namespace: &str, kind: &str) -> &str {
+        match self {
+            Self::App { registry, .. } => registry
+                .handler(namespace)
+                .map_or("object", |h| h.identity_category(namespace, kind)),
+            Self::Unknown => "object",
+            #[allow(unreachable_patterns)]
+            _ => crate::imports::identity_category(namespace, kind),
+        }
+    }
+
+    pub(crate) fn creates_identity(&self, namespace: &str, kind: &str, payload: &Value) -> bool {
+        match self {
+            Self::App { registry, .. } => registry
+                .handler(namespace)
+                .is_some_and(|h| h.creates_identity(namespace, kind, payload)),
+            Self::Unknown => false,
+            #[allow(unreachable_patterns)]
+            _ => crate::imports::creates_identity(namespace, kind, payload),
+        }
+    }
+
     pub(crate) fn identity_exists(&self, category: &str, id: &str) -> bool {
         match self {
+            #[cfg(feature = "domain-books")]
             Self::Books(s) => s.identity_exists(category, id),
+            #[cfg(feature = "domain-saved")]
             Self::Saved(s) => s.identity_exists(category, id),
+            #[cfg(feature = "domain-podcasts")]
             Self::Podcasts(s) => s.identity_exists(category, id),
+            #[cfg(feature = "domain-notes")]
             Self::Notes(s) => s.identity_exists(category, id),
+            Self::App {
+                namespace,
+                value,
+                registry,
+            } => registry
+                .handler(namespace)
+                .is_some_and(|h| h.identity_exists(namespace, value, category, id)),
             Self::Unknown => false,
         }
     }
@@ -240,10 +356,18 @@ impl ProjectionState {
         context: &AuthorContext,
         baseline: bool,
     ) {
+        #[cfg(any(
+            feature = "domain-books",
+            feature = "domain-podcasts",
+            feature = "domain-notes"
+        ))]
         let kind = Some(context.kind);
         match self {
+            #[cfg(feature = "domain-books")]
             Self::Books(s) => ReadingBooks.apply_with_member_kind(s, op, kind),
+            #[cfg(feature = "domain-saved")]
             Self::Saved(s) => ReadingSaved.apply(s, op),
+            #[cfg(feature = "domain-podcasts")]
             Self::Podcasts(s) => ListeningPodcasts.apply_with_context(
                 s,
                 op,
@@ -252,16 +376,50 @@ impl ProjectionState {
                     imported_baseline: baseline,
                 },
             ),
+            #[cfg(feature = "domain-notes")]
             Self::Notes(s) => Notes.apply_with_member_kind(s, op, kind),
+            Self::App {
+                namespace,
+                value,
+                registry: r,
+            } => {
+                if r.validate_command(namespace, &op.kind, &op.payload) {
+                    if let Some(handler) = r.handler(namespace) {
+                        handler.apply(namespace, value, op, context, baseline);
+                    }
+                }
+            }
             Self::Unknown => {}
         }
     }
     pub fn query(&self, name: &str, args: &Value) -> crate::Result<Value> {
         match self {
+            #[cfg(feature = "domain-books")]
             Self::Books(s) => ReadingBooks.query(s, name, args),
+            #[cfg(feature = "domain-saved")]
             Self::Saved(s) => ReadingSaved.query(s, name, args),
+            #[cfg(feature = "domain-podcasts")]
             Self::Podcasts(s) => ListeningPodcasts.query(s, name, args),
+            #[cfg(feature = "domain-notes")]
             Self::Notes(s) => Notes.query(s, name, args),
+            Self::App {
+                namespace,
+                value,
+                registry,
+            } => {
+                let query = registry
+                    .module(namespace)
+                    .and_then(|m| m.queries.iter().find(|q| q.spec.name == name))
+                    .ok_or_else(|| crate::Error(format!("Unknown {namespace} query {name}")))?;
+                crate::ensure(
+                    validate_input(&query.spec.input_schema, args),
+                    "Query arguments do not match the input schema",
+                )?;
+                let handler = registry.handler(namespace).ok_or_else(|| {
+                    crate::Error(format!("Missing domain module for {namespace}"))
+                })?;
+                handler.query(namespace, value, name, args)
+            }
             Self::Unknown => Ok(json!({})),
         }
     }
@@ -306,6 +464,7 @@ pub fn role_allows(namespace: &str, kind: &str, member: crate::model::MemberKind
     let protected = match namespace {
         "reading.books" => kind == "setCopyLoan",
         "notes" => kind == "reviewProposal",
+        #[cfg(feature = "domain-saved")]
         "reading.saved" => {
             crate::domains::saved::protected_kind(kind)
                 && module(namespace).is_some_and(|m| m.operations().iter().any(|s| s.name == kind))
@@ -322,12 +481,16 @@ pub fn role_allows(namespace: &str, kind: &str, member: crate::model::MemberKind
 pub(crate) struct State {
     pub(crate) projection: ProjectionState,
     sidecar: crate::imports::ImportState,
+    // Local cache compatibility only. Never read by the record verifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    module_version: Option<ModuleVersion>,
     #[serde(default)]
     playback_order: std::collections::BTreeMap<String, (u64, String, String)>,
 }
 impl State {
     pub(crate) fn playback_slice(&self, id: &str) -> Self {
         let mut result = Self::new("listening.podcasts");
+        #[cfg(feature = "domain-podcasts")]
         if let ProjectionState::Podcasts(state) = &self.projection {
             result.projection = ProjectionState::Podcasts(Box::new(state.playback_slice(id)));
         }
@@ -341,12 +504,74 @@ impl State {
         Self {
             projection: ProjectionState::new(namespace),
             sidecar: crate::imports::ImportState::new(namespace),
+            module_version: None,
             playback_order: Default::default(),
         }
     }
+    pub fn with_registry(namespace: &str, registry: &DomainRegistry) -> Self {
+        Self {
+            projection: ProjectionState::with_registry(namespace, registry),
+            sidecar: crate::imports::ImportState::new(namespace),
+            module_version: registry.version(namespace),
+            playback_order: Default::default(),
+        }
+    }
+
+    /// Reattach a matching application adapter only after the local cache seal verified.
+    pub(crate) fn restore(
+        namespace: &str,
+        value: Value,
+        registry: &DomainRegistry,
+    ) -> Option<Self> {
+        let mut saved: Self = serde_json::from_value(value).ok()?;
+        if saved.sidecar.namespace() != namespace
+            || saved.module_version != registry.version(namespace)
+        {
+            return None;
+        }
+        match &mut saved.projection {
+            ProjectionState::App {
+                namespace: saved_ns,
+                registry: binding,
+                ..
+            } => {
+                if saved_ns != namespace || registry.handler(namespace).is_none() {
+                    return None;
+                }
+                *binding = registry.clone();
+            }
+            ProjectionState::Unknown if registry.module(namespace).is_none() => {}
+            #[allow(unreachable_patterns)]
+            projection
+                if registry.builtin(namespace)
+                    && std::mem::discriminant(projection)
+                        == std::mem::discriminant(&ProjectionState::new(namespace)) => {}
+            _ => return None,
+        }
+        Some(saved)
+    }
+
+    pub(crate) fn view(&self) -> crate::Result<Value> {
+        if let ProjectionState::App {
+            namespace,
+            registry: r,
+            ..
+        } = &self.projection
+        {
+            if !r
+                .module(namespace)
+                .is_some_and(|m| m.queries.iter().any(|q| q.spec.name == "read"))
+            {
+                return Ok(json!({}));
+            }
+        }
+        self.query("read", &json!({}))
+    }
+
     pub fn apply_with_context(&mut self, op: &AdmittedOperation, context: Option<&AuthorContext>) {
         let Some(context) = context else { return };
         self.sidecar.apply(&mut self.projection, op, context);
+        #[cfg(feature = "domain-podcasts")]
         if matches!(
             op.kind.as_str(),
             "position" | "setState" | "recoverPosition" | "completePlayback"
@@ -369,6 +594,11 @@ impl State {
         }
     }
     pub(crate) fn bind_admitted_prefix(&mut self, digest: [u8; 32]) {
+        if matches!(self.projection, ProjectionState::App { .. }) {
+            self.sidecar
+                .bind_admitted_prefix(crate::records::hex(&digest));
+        }
+        #[cfg(feature = "domain-podcasts")]
         if let ProjectionState::Podcasts(state) = &mut self.projection {
             self.sidecar
                 .bind_admitted_prefix(crate::records::hex(&digest));
@@ -378,8 +608,16 @@ impl State {
         }
     }
     pub(crate) fn can_insert_retained(&self, op: &AdmittedOperation) -> bool {
-        self.sidecar.can_insert_retained()
-            && matches!(&self.projection, ProjectionState::Podcasts(state) if state.can_insert_retained(op))
+        #[cfg(not(feature = "domain-podcasts"))]
+        {
+            let _ = op;
+            false
+        }
+        #[cfg(feature = "domain-podcasts")]
+        {
+            self.sidecar.can_insert_retained()
+                && matches!(&self.projection, ProjectionState::Podcasts(state) if state.can_insert_retained(op))
+        }
     }
     pub(crate) fn live_is_after(&self, op: &AdmittedOperation) -> bool {
         self.playback_order
@@ -390,7 +628,11 @@ impl State {
         if let Some(value) = self.sidecar.query(name, args, &self.projection)? {
             return Ok(value);
         }
-        self.projection.query(name, args)
+        let value = self.projection.query(name, args)?;
+        if name != "read" && matches!(&self.projection, ProjectionState::App { .. }) {
+            return Ok(json!({ "revision": self.sidecar.revision(), "value": value }));
+        }
+        Ok(value)
     }
     pub(crate) fn validate_import(&self, payload: &Value) -> crate::Result<()> {
         self.sidecar

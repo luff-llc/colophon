@@ -1,0 +1,399 @@
+{
+  "queries": {
+    "notebooks": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/NotebookRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "notebook": {"$ref": "#/$defs/NotebookDetail"},
+    "entries": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/EntryRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "entry": {"$ref": "#/$defs/EntryDetail"},
+    "cells": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/CellRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "cell": {"$ref": "#/$defs/CellDetail"},
+    "attachments": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/AttachmentRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "proposals": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/ProposalRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "contentDetail": {"$ref": "#/$defs/ContentDetail"},
+    "noteCounts": {"$ref": "#/$defs/NoteCounts"},
+    "conflicts": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/ConflictRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "invalid": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/DiagnosticRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "note": {"anyOf": [{"$ref": "#/$defs/LegacyNote"}, {"type": "null"}]},
+    "notes": {
+      "type": "object",
+      "properties": {
+        "items": {"type": "array", "items": {"$ref": "#/$defs/LegacyNote"}},
+        "nextOffset": {"type": ["integer", "null"]}
+      },
+      "required": ["items", "nextOffset"]
+    },
+    "read": {
+      "type": "object",
+      "properties": {
+        "notebooks": {"type": "array", "items": {"type": "object"}},
+        "notes": {"type": "array", "items": {"$ref": "#/$defs/LegacyNote"}},
+        "cells": {"type": "array", "items": {"type": "object"}},
+        "entries": {"type": "array", "items": {"type": "object"}},
+        "attachments": {"type": "array", "items": {"type": "object"}},
+        "runs": {"type": "array", "items": {"type": "object"}},
+        "proposals": {"type": "array", "items": {"type": "object"}},
+        "conflicts": {"type": "array", "items": {"type": "object"}},
+        "invalid": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["notebooks", "notes", "cells", "entries", "attachments", "runs", "proposals", "conflicts", "invalid"]
+    }
+  },
+  "$defs": {
+    "AttachmentRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "role": {"type": "string"},
+        "name": {"type": "string"},
+        "mime": {"type": ["string", "null"]},
+        "blob": {"anyOf": [{"$ref": "#/$defs/BlobDescriptor"}, {"type": "null"}]},
+        "source": {"anyOf": [{"$ref": "#/$defs/SourceReference"}, {"type": "null"}]},
+        "revision": {"type": "string"},
+        "authorLabel": {"type": "string"}
+      },
+      "required": ["id", "role", "name", "revision", "authorLabel"]
+    },
+    "Attribution": {
+      "type": "object",
+      "properties": {
+        "id": {"type": ["string", "null"]},
+        "revision": {"type": "string"},
+        "author": {"type": "string"},
+        "authorLabel": {"type": "string"},
+        "origin": {"type": "string"},
+        "clock": {"type": "integer"}
+      },
+      "required": ["revision", "author", "authorLabel", "origin", "clock"]
+    },
+    "BlobDescriptor": {
+      "type": "object",
+      "properties": {"digest": {"type": "string"}, "size": {"type": "integer"}, "mediaType": {"type": "string"}},
+      "required": ["digest", "size", "mediaType"]
+    },
+    "CellDetail": {
+      "type": "object",
+      "properties": {
+        "cell": {"$ref": "#/$defs/Attribution"},
+        "kind": {"type": "string"},
+        "source": {"type": "string"},
+        "language": {"type": ["string", "null"]},
+        "entry": {"type": ["string", "null"]},
+        "outputIsCurrent": {"type": "boolean"},
+        "latestRun": {"type": ["string", "null"]},
+        "extensions": {"type": "object", "additionalProperties": {}}
+      },
+      "required": ["cell", "kind", "source", "outputIsCurrent", "extensions"]
+    },
+    "CellRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "kind": {"type": "string"},
+        "language": {"type": ["string", "null"]},
+        "entry": {"type": ["string", "null"]},
+        "sourcePreview": {"type": "string"},
+        "revision": {"type": "string"},
+        "alternativeCount": {"type": "integer"},
+        "outputIsCurrent": {"type": "boolean"},
+        "latestRun": {"type": ["string", "null"]},
+        "truncated": {"type": ["boolean", "null"]}
+      },
+      "required": ["id", "kind", "sourcePreview", "revision", "alternativeCount", "outputIsCurrent"]
+    },
+    "ConflictAttribution": {
+      "type": "object",
+      "properties": {
+        "author": {"type": "string"},
+        "authorLabel": {"type": "string"},
+        "origin": {"type": "string"},
+        "clock": {"type": "integer"}
+      },
+      "required": ["author", "authorLabel", "origin", "clock"]
+    },
+    "ConflictRow": {
+      "type": "object",
+      "properties": {
+        "operation": {"type": ["string", "null"]},
+        "revision": {"type": ["string", "null"]},
+        "id": {"type": ["string", "null"]},
+        "component": {"type": "string"},
+        "expected": {},
+        "found": {},
+        "candidate": {},
+        "author": {"type": ["string", "null"]},
+        "authorLabel": {"type": ["string", "null"]},
+        "origin": {"type": ["string", "null"]},
+        "clock": {"type": ["integer", "null"]},
+        "historical": {"type": "boolean"},
+        "outcome": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"]},
+        "resolved": {"type": ["boolean", "null"]},
+        "attribution": {"anyOf": [{"$ref": "#/$defs/ConflictAttribution"}, {"type": "null"}]}
+      },
+      "required": ["component", "candidate", "historical"]
+    },
+    "ContentDetail": {
+      "type": "object",
+      "properties": {
+        "record": {"anyOf": [{"$ref": "#/$defs/ContentRecord"}, {"type": "null"}]},
+        "versions": {
+          "type": "object",
+          "properties": {
+            "rows": {"type": "array", "items": {"$ref": "#/$defs/ConflictRow"}},
+            "next": {"type": ["string", "null"]},
+            "total": {"type": "integer"}
+          },
+          "required": ["rows", "total"]
+        }
+      },
+      "required": ["versions"]
+    },
+    "ContentRecord": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "notebook": {"type": "string"},
+        "cell": {"type": ["string", "null"]},
+        "entry": {"type": ["string", "null"]},
+        "sourceDigest": {"type": ["string", "null"]},
+        "runtime": {"type": ["string", "null"]},
+        "outputs": {"type": ["array", "null"], "items": {"$ref": "#/$defs/RunOutput"}},
+        "error": {"type": ["string", "null"]},
+        "markdown": {"type": ["string", "null"]},
+        "inputs": {"type": ["object", "null"], "additionalProperties": {"type": "string"}},
+        "title": {"type": ["string", "null"]},
+        "tags": {"type": ["array", "null"], "items": {"type": "string"}},
+        "reviewedMarkdown": {"type": ["string", "null"]},
+        "revision": {"type": "string"},
+        "author": {"type": "string"},
+        "authorLabel": {"type": "string"},
+        "origin": {"type": "string"},
+        "clock": {"type": "integer"}
+      },
+      "required": ["id", "notebook", "revision", "author", "authorLabel", "origin", "clock"]
+    },
+    "DiagnosticRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": ["string", "null"]},
+        "operation": {"type": ["string", "null"]},
+        "reason": {"type": "string"}
+      },
+      "required": ["reason"]
+    },
+    "EntryDetail": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "current": {"$ref": "#/$defs/EntryValue"},
+        "cellCount": {"type": "integer"},
+        "attachmentCount": {"type": "integer"},
+        "proposalCount": {"type": "integer"},
+        "alternativeCount": {"type": "integer"}
+      },
+      "required": ["id", "current", "cellCount", "attachmentCount", "proposalCount", "alternativeCount"]
+    },
+    "EntryRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "title": {"type": ["string", "null"]},
+        "date": {"type": ["string", "null"]},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "touched": {"$ref": "#/$defs/FoldOrder"},
+        "revision": {"type": "string"},
+        "created": {"type": ["string", "null"]},
+        "updated": {"type": ["string", "null"]},
+        "cellCount": {"type": "integer"},
+        "alternativeCount": {"type": "integer"}
+      },
+      "required": ["id", "tags", "touched", "revision", "cellCount", "alternativeCount"]
+    },
+    "EntryValue": {
+      "type": "object",
+      "properties": {
+        "title": {"type": ["string", "null"]},
+        "date": {"type": ["string", "null"]},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "revision": {"type": "string"},
+        "author": {"type": "string"},
+        "authorLabel": {"type": "string"},
+        "created": {"type": ["string", "null"]},
+        "updated": {"type": ["string", "null"]}
+      },
+      "required": ["tags", "revision", "author", "authorLabel"]
+    },
+    "FoldOrder": {
+      "type": "array",
+      "prefixItems": [{"type": "integer"}, {"type": "string"}, {"type": "string"}],
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "LegacyNote": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "source": {"type": "string"},
+        "text": {"type": "string"},
+        "revision": {"type": "string"}
+      },
+      "required": ["id", "source", "text", "revision"]
+    },
+    "NoteCounts": {
+      "type": "object",
+      "properties": {
+        "notebooks": {"type": "integer"},
+        "archived": {"type": "integer"},
+        "entries": {"type": "integer"},
+        "cells": {"type": "integer"},
+        "materials": {"type": "integer"},
+        "pendingProposals": {"type": "integer"},
+        "conflicts": {"type": "integer"},
+        "lateEdits": {"type": "integer"}
+      },
+      "required": ["notebooks", "archived", "entries", "cells", "materials", "pendingProposals", "conflicts", "lateEdits"]
+    },
+    "NotebookDetail": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "title": {"type": "string"},
+        "kind": {"type": "string"},
+        "topic": {"type": ["string", "null"]},
+        "archived": {"type": "boolean"},
+        "revision": {"type": "string"},
+        "orderRevision": {"type": ["string", "null"]},
+        "created": {"type": ["string", "null"]},
+        "updated": {"type": ["string", "null"]},
+        "entryCount": {"type": "integer"},
+        "cellCount": {"type": "integer"},
+        "materialCount": {"type": "integer"},
+        "extensions": {"type": "object", "additionalProperties": {}}
+      },
+      "required": [
+        "id",
+        "title",
+        "kind",
+        "archived",
+        "revision",
+        "entryCount",
+        "cellCount",
+        "materialCount",
+        "extensions"
+      ]
+    },
+    "NotebookRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "title": {"type": "string"},
+        "kind": {"type": "string"},
+        "topic": {"type": ["string", "null"]},
+        "touched": {"$ref": "#/$defs/FoldOrder"},
+        "entryCount": {"type": "integer"},
+        "cellCount": {"type": "integer"},
+        "revision": {"type": "string"},
+        "created": {"type": ["string", "null"]},
+        "updated": {"type": ["string", "null"]}
+      },
+      "required": ["id", "title", "kind", "touched", "entryCount", "cellCount", "revision"]
+    },
+    "ProposalRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "title": {"type": ["string", "null"]},
+        "markdownPreview": {"type": "string"},
+        "revision": {"type": "string"},
+        "status": {"type": "string"},
+        "inputCurrent": {"type": "boolean"},
+        "reviewRevision": {"type": ["string", "null"]},
+        "authorLabel": {"type": "string"},
+        "truncated": {"type": ["boolean", "null"]}
+      },
+      "required": ["id", "markdownPreview", "revision", "status", "inputCurrent", "authorLabel"]
+    },
+    "RunOutput": {
+      "type": "object",
+      "properties": {
+        "mime": {"type": "string"},
+        "text": {"type": ["string", "null"]},
+        "blob": {"anyOf": [{"$ref": "#/$defs/BlobDescriptor"}, {"type": "null"}]},
+        "extensions": {"type": ["object", "null"], "additionalProperties": {}}
+      },
+      "required": ["mime"]
+    },
+    "SourceReference": {
+      "type": "object",
+      "properties": {
+        "kind": {"type": "string"},
+        "url": {"type": ["string", "null"]},
+        "library": {"type": ["string", "null"]},
+        "namespace": {"type": ["string", "null"]},
+        "artifact": {"type": ["string", "null"]},
+        "revision": {"type": ["string", "null"]},
+        "quote": {"type": ["string", "null"]},
+        "page": {"type": ["integer", "null"]},
+        "seconds": {"type": ["number", "null"]},
+        "recording": {"type": ["string", "null"]},
+        "extensions": {"type": ["object", "null"], "additionalProperties": {}}
+      },
+      "required": ["kind"]
+    }
+  }
+}

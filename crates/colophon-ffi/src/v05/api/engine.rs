@@ -13,6 +13,7 @@ use super::types::*;
 use super::{guard, Cell, HostFault, HostSource, Source, Versions};
 use colophon_core::v05::pairing::ConfirmedPairing;
 use colophon_core::blobs::{BlobRead, BlobWriter};
+use colophon_core::domain::DomainRegistry;
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::RevokeKeep as CoreKeep;
 use colophon_core::v05::account::{
@@ -329,8 +330,10 @@ impl AccountEngine {
     pub(crate) fn acct<T>(&self, f: impl FnOnce(&Account) -> R<T>) -> R<T> {
         self.run(|e| f(e.account()))
     }
+    /// Rust entry point for an app-owned binding binary. The registry is local to
+    /// this engine. The host source, saved state and key work as in `open`.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn open_inner(
+    pub fn open_with_registry(
         host: Box<dyn HostSource>,
         listing: Vec<ListedPath>,
         identity: AccountIdentity,
@@ -340,13 +343,15 @@ impl AccountEngine {
         saved: SavedState,
         key: Vec<u8>,
         now_ms: i64,
+        registry: DomainRegistry,
     ) -> R<Self> {
-        Self::open_scoped_inner(
+        Self::open_scoped_with_registry(
             host, listing, identity, account, AccountReadScopeKind::legacy(&namespaces),
-            namespaces, batch, saved, key, now_ms,
+            namespaces, batch, saved, key, now_ms, registry,
         )
     }
-    pub(crate) fn open_scoped_inner(
+    /// Open an app-owned binding engine with an explicit read scope and a local registry.
+    pub fn open_scoped_with_registry(
         host: Box<dyn HostSource>,
         listing: Vec<ListedPath>,
         identity: AccountIdentity,
@@ -357,13 +362,31 @@ impl AccountEngine {
         saved: SavedState,
         key: Vec<u8>,
         now_ms: i64,
+        registry: DomainRegistry,
     ) -> R<Self> {
         let saved = saved_in(saved);
         let identity = identity_of(&identity);
-        Self::open_with(host, listing, account, scope, namespaces, batch, key, |src, paths, options| {
-            let saved = saved?;
-            Ok(Engine::open(src, paths, identity?, options, saved.as_ref(), now_ms)?)
-        })
+        Self::open_with(
+            host,
+            listing,
+            account,
+            scope,
+            namespaces,
+            batch,
+            key,
+            |src, paths, options| {
+                let saved = saved?;
+                Ok(Engine::open_with_registry(
+                    src,
+                    paths,
+                    identity?,
+                    options,
+                    saved.as_ref(),
+                    now_ms,
+                    registry,
+                )?)
+            },
+        )
     }
     /// An engine over the stores a creation returned, keeping the created account unlocked
     /// (`AccountCreation::open_engine`).
@@ -983,6 +1006,14 @@ impl AccountEngine {
     pub fn proposals_json(&self, namespace: String) -> Result<String, AccountError> {
         self.acct(|a| write_json!(a.proposals(&namespace)))
     }
+    /// Versioned schema manifest of the domain modules installed for this engine.
+    pub fn domain_manifest_json(&self) -> Result<String, AccountError> {
+        self.acct(|a| write_json!(a.registry().manifest()))
+    }
+    /// How much of a readable namespace this engine can project (a JSON outcome).
+    pub fn domain_capability_json(&self, namespace: String) -> Result<String, AccountError> {
+        self.run(|e| outcome_json!(e.domain_capability(&namespace)?))
+    }
     /// The tools this session can call (JSON array).
     pub fn tools_json(&self) -> Result<String, AccountError> {
         self.acct(|a| write_json!(a.tools()))
@@ -1557,8 +1588,17 @@ impl AccountEngine {
         key: Vec<u8>,
         now_ms: i64,
     ) -> Result<Arc<Self>, AccountError> {
-        Self::open_inner(
-            source, listing, identity, account, namespaces, batch, saved, key, now_ms,
+        Self::open_with_registry(
+            source,
+            listing,
+            identity,
+            account,
+            namespaces,
+            batch,
+            saved,
+            key,
+            now_ms,
+            DomainRegistry::default(),
         )
         .map(Arc::new)
     }
@@ -1576,8 +1616,9 @@ impl AccountEngine {
         key: Vec<u8>,
         now_ms: i64,
     ) -> Result<Arc<Self>, AccountError> {
-        Self::open_scoped_inner(
+        Self::open_scoped_with_registry(
             source, listing, identity, account, scope, namespaces, batch, saved, key, now_ms,
+            DomainRegistry::default(),
         )
         .map(Arc::new)
     }

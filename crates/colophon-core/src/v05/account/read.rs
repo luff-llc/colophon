@@ -3,7 +3,7 @@
 //! shown (§17.5).
 use super::derived::{entry_digest, grant_of, model_kind, readable};
 use super::{Account, Identity};
-use crate::domain::{self, Spec};
+use crate::domain::{ModuleVersion, Spec};
 use crate::model::{Denial, LedgerEntry, Member, NamespaceView, Outcome, Rejection};
 use crate::v05::descriptor::Role;
 use crate::v05::encoding::{bounds, decode_base64};
@@ -11,13 +11,41 @@ use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::{transition_timing, HomeStatus, Objects, State};
 use crate::v05::records::{Level, Outcome as Admission, OwedShare, ProposalState};
 use crate::v05::slots::Slot;
-use crate::v05::terms::Access;
+use crate::v05::terms::{Access, Terms};
 use crate::v05::write::authority::choose_transition_receipts;
 use crate::v05::write::format_date;
 use crate::v05::Result;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// What this client can project from the admitted records in a readable namespace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum DomainCapability {
+    /// The installed module recognizes every admitted command and payload version seen here.
+    Available {
+        /// Installed rules and device-local cache generation.
+        module: ModuleVersion,
+    },
+    /// This account declares the namespace, but this client has no reducer for it.
+    MissingModule,
+    /// Some admitted content is newer than the local projection can interpret.
+    PartiallyUnderstood {
+        /// Installed rules and device-local cache generation.
+        module: ModuleVersion,
+        /// Unrecognized operation kinds, including import children, in sorted order.
+        unknown_commands: BTreeSet<String>,
+        /// Plaintext versions which the record format admits without folding.
+        unknown_payload_versions: BTreeSet<u64>,
+        /// Number of admitted records containing one or more of the above.
+        affected_records: usize,
+    },
+}
 
 /// A controller, as the keyring holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -940,6 +968,80 @@ impl Account {
         }
     }
 
+    /// Describe local support for the namespace after checking the caller's read access.
+    /// Module installation and these diagnostics do not affect record admission.
+    pub fn domain_capability(&self, namespace: &str) -> Result<Outcome<DomainCapability>> {
+        if let Some(denial) = self.access(namespace) {
+            return Ok(Outcome::failure(denial));
+        }
+        let (Some(manifest), Some(module)) = (
+            self.registry.module(namespace),
+            self.registry.version(namespace),
+        ) else {
+            return Ok(Outcome::success(DomainCapability::MissingModule));
+        };
+        let commands: BTreeSet<_> = manifest
+            .operations
+            .iter()
+            .map(|op| op.name.as_str())
+            .collect();
+        let mut unknown_commands = BTreeSet::new();
+        let mut unknown_payload_versions = BTreeSet::new();
+        let mut affected_records = 0;
+        for record in &self.d.judgement.records {
+            if record.namespace.as_deref() != Some(namespace)
+                || record.outcome != Admission::Admitted
+            {
+                continue;
+            }
+            let Some(plain) = &record.plaintext else {
+                continue;
+            };
+            if let Some(version) = plain["v"].as_u64().filter(|v| *v != 1) {
+                unknown_payload_versions.insert(version);
+                affected_records += 1;
+                continue;
+            }
+            let Some(kind) = plain["kind"].as_str() else {
+                continue;
+            };
+            let mut affected = false;
+            if kind == crate::imports::BATCH_KIND {
+                if let Some(children) = plain["payload"]["children"].as_array() {
+                    for child_kind in children.iter().filter_map(|c| c["kind"].as_str()) {
+                        if !commands.contains(child_kind) {
+                            unknown_commands.insert(child_kind.to_owned());
+                            affected = true;
+                        }
+                    }
+                }
+            } else if !matches!(
+                kind,
+                "colophon.accept"
+                    | "colophon.decline"
+                    | "colophon.resolveHistorical"
+                    | "colophon.blobPublish"
+                    | "colophon.blobReference"
+            ) && !commands.contains(kind)
+            {
+                unknown_commands.insert(kind.to_owned());
+                affected = true;
+            }
+            affected_records += usize::from(affected);
+        }
+        let capability = if affected_records == 0 {
+            DomainCapability::Available { module }
+        } else {
+            DomainCapability::PartiallyUnderstood {
+                module,
+                unknown_commands,
+                unknown_payload_versions,
+                affected_records,
+            }
+        };
+        Ok(Outcome::success(capability))
+    }
+
     /// The folded namespace and the evidence for it: admitted operations in fold order, held
     /// and refused records with their reasons (§11.5), the domain state.
     pub fn view(&self, namespace: &str) -> Result<Outcome<NamespaceView>> {
@@ -952,16 +1054,13 @@ impl Account {
         let folded = &self.d.folded[namespace];
         // The durable fold, with the live heads applied at their positions when there are any.
         let (admitted, state) = match self.d.overlaid(namespace) {
-            None => (
-                folded.admitted.clone(),
-                folded.fold.query("read", &json!({})),
-            ),
+            None => (folded.admitted.clone(), folded.fold.state.view()),
             Some(o) => {
                 // Durable operations from the split on are in the overlay's tail.
                 let mut all: Vec<_> =
                     folded.admitted[..o.split.min(folded.admitted.len())].to_vec();
                 all.extend(o.admitted.iter().cloned());
-                (all, o.fold.query("read", &json!({})))
+                (all, o.fold.state.view())
             }
         };
         let mut view = NamespaceView {
@@ -1005,6 +1104,15 @@ impl Account {
         if let Some(d) = self.notreadable(namespace) {
             return Ok(Outcome::failure(d));
         }
+        if self.registry.module(namespace).is_none()
+            && name != "read"
+            && !crate::imports::query_names().contains(&name)
+        {
+            return Ok(Outcome::failure(Denial::new(
+                "missingModule",
+                &format!("No installed domain module provides queries for {namespace}"),
+            )));
+        }
         let answered = match self.d.overlaid(namespace) {
             Some(o) => o.fold.query(name, &args),
             None => self.d.folded[namespace].fold.query(name, &args),
@@ -1015,15 +1123,36 @@ impl Account {
         }
     }
 
+    /// A grant-wide budget can only be counted over its complete record scope.
+    pub(crate) fn budget_scope_incomplete(&self, terms: &Terms) -> bool {
+        terms.writes().is_some()
+            && self.scope.as_ref().is_some_and(|scope| {
+                terms.records().is_some_and(|entries| {
+                    entries
+                        .iter()
+                        .any(|entry| !scope.contains(&entry.namespace))
+                })
+            })
+    }
+
     /// The tools this session's terms allow, from the domain modules' specs (0.4's `tools`).
     pub fn tools(&self) -> Vec<Spec> {
         let mut tools = Vec::new();
-        let kind = match self.me() {
-            Standing::Member(m) => Some(m.member.kind),
-            _ => None,
+        let writing_member = match &self.me {
+            Identity::Member(id) => self.d.auth.member(id).filter(|member| {
+                !self.budget_scope_incomplete(&member.terms)
+                    && member.terms.writes().is_none_or(|budget| {
+                        self.d.windex.reserved.get(id).copied().unwrap_or(0) < budget
+                    })
+            }),
+            Identity::Controller(_) => None,
         };
-        for ns in domain::NAMESPACES {
-            let Some(module) = domain::module(ns) else {
+        let registry = self.registry();
+        for ns in registry.namespaces() {
+            if self.scope.as_ref().is_some_and(|scope| !scope.contains(ns)) {
+                continue;
+            }
+            let Some(module) = registry.module(ns) else {
                 continue;
             };
             if self.authorize(ns, Access::Read).is_none() {
@@ -1036,14 +1165,28 @@ impl Account {
                     tools.push(spec);
                 }
             }
-            if self.authorize(ns, Access::Write).is_none() {
-                for mut spec in module.operations() {
-                    if kind.is_some_and(|k| !domain::role_allows(ns, &spec.name, k)) {
-                        continue;
-                    }
-                    spec.name = format!("{ns}__{}", spec.name);
-                    tools.push(spec);
+            let Some(member) = writing_member else {
+                continue;
+            };
+            if self.authorize(ns, Access::Write).is_some() {
+                continue;
+            }
+            let allowed_kinds = member.terms.records().and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|entry| entry.namespace == ns)?
+                    .kinds
+                    .as_ref()
+            });
+            let role = model_kind(&member.request.kind);
+            for mut spec in module.operations() {
+                if allowed_kinds.is_some_and(|kinds| !kinds.contains(&spec.name))
+                    || !registry.role_allows(ns, &spec.name, role)
+                {
+                    continue;
                 }
+                spec.name = format!("{ns}__{}", spec.name);
+                tools.push(spec);
             }
         }
         tools
@@ -1213,7 +1356,7 @@ impl Account {
                 Admission::Admitted => {
                     let phrase = kind
                         .as_deref()
-                        .and_then(|k| domain::module(ns).and_then(|m| m.write_phrase(k)))
+                        .and_then(|k| self.registry().write_phrase(ns, k))
                         .unwrap_or("wrote a record");
                     ("wrote", format!("{who} {phrase}."))
                 }

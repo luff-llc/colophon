@@ -152,13 +152,14 @@ pub use action::{
 };
 pub use create::{default_policy, CreateParams, CreateProgress, Creation};
 pub use moving::{CopyWrite, MoveStage, Moved, PendingMove, SwiftSuccession};
-pub use read::Standing;
 pub use read::{
     ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
     ProposalInfo, RemovalFollowUp, SeenActivation,
 };
+pub use read::{DomainCapability, Standing};
 pub use unlock::{EpochAgreement, EpochSecret, SlotOption};
 
+use crate::domain::DomainRegistry;
 use crate::v05::calls::AccountView;
 use crate::v05::history::{Objects, Persisted, Stop, Verdict};
 use crate::v05::ids::{is_key_id, AccountId};
@@ -417,6 +418,7 @@ pub struct HeldBytes {
 
 /// The 0.5 account. See the module documentation.
 pub struct Account {
+    registry: DomainRegistry,
     me: Identity,
     now_ms: i64,
     objects: Objects,
@@ -726,11 +728,36 @@ impl Account {
     /// Open over the supplied authority and only the records in the explicit local scope.
     pub fn open_scoped(
         objects: Objects,
+        records: Vec<HeldRecord>,
+        stored: Option<(&[u8], &[u8; 32])>,
+        me: Identity,
+        now_ms: i64,
+        scope: ReadScope,
+    ) -> Result<Self> {
+        Self::open_scoped_with_registry(objects, records, stored, me, now_ms, scope, DomainRegistry::default())
+    }
+
+    /// Open this account using the application's statically installed domain modules.
+    pub fn open_with_registry(
+        objects: Objects,
+        records: Vec<HeldRecord>,
+        stored: Option<(&[u8], &[u8; 32])>,
+        me: Identity,
+        now_ms: i64,
+        registry: DomainRegistry,
+    ) -> Result<Self> {
+        Self::open_scoped_with_registry(objects, records, stored, me, now_ms, ReadScope::All, registry)
+    }
+
+    /// Open with both an explicit record selection and the application's installed modules.
+    pub fn open_scoped_with_registry(
+        objects: Objects,
         mut records: Vec<HeldRecord>,
         stored: Option<(&[u8], &[u8; 32])>,
         me: Identity,
         now_ms: i64,
         scope: ReadScope,
+        registry: DomainRegistry,
     ) -> Result<Self> {
         check_identity(&me)?;
         crate::v05::write::check_issued(now_ms)?;
@@ -752,14 +779,19 @@ impl Account {
                 // carry over the head marks (local memory no replay can recompute).
                 stored::Stored::Unreadable(old) => Persisted::rebuild(&given.objects, &old, now_ms),
             };
-            let tried = Self::open_with(&given, persisted, &me, now_ms, scope.clone())
+            let tried = Self::open_with(&given, persisted, &me, now_ms, scope.clone(), &registry)
                 .ok()
                 .filter(|a| a.d.auth.account().as_str() == account);
             if let Some(a) = tried {
                 return Ok(a);
             }
         }
-        Self::open_with(&given, Persisted::default(), &me, now_ms, scope)
+        Self::open_with(&given, Persisted::default(), &me, now_ms, scope, &registry)
+    }
+
+    /// The installed modules used for this account's projections and tool discovery.
+    pub fn registry(&self) -> &DomainRegistry {
+        &self.registry
     }
 
     fn open_with(
@@ -768,6 +800,7 @@ impl Account {
         me: &Identity,
         now_ms: i64,
         scope: Option<BTreeSet<String>>,
+        registry: &DomainRegistry,
     ) -> Result<Self> {
         let mut all = Objects::default();
         if let Some(p) = persisted.objects() {
@@ -787,6 +820,7 @@ impl Account {
         let seeds = SeedRing::default();
         let d = Derived::build(
             &Inputs {
+                registry,
                 objects: &all,
                 records: &held,
                 live: &[],
@@ -814,6 +848,7 @@ impl Account {
             persisted = persisted.without_checkpoint();
             d = Derived::build(
                 &Inputs {
+                    registry,
                     objects: &all,
                     records: &held,
                     live: &[],
@@ -832,6 +867,7 @@ impl Account {
             held = keep;
             d = Derived::build(
                 &Inputs {
+                    registry,
                     objects: &all,
                     records: &held,
                     live: &[],
@@ -854,6 +890,7 @@ impl Account {
             persisted
         };
         let mut a = Self {
+            registry: registry.clone(),
             me: me.clone(),
             now_ms,
             objects: all,
@@ -938,6 +975,7 @@ impl Account {
         let total = self.records.len() + placed.len();
         let ok = self.d.extend(
             &Inputs {
+                registry: &self.registry,
                 objects: &self.objects,
                 records: &self.records,
                 live: &self.live,
@@ -1028,6 +1066,7 @@ impl Account {
     ) -> Result<Derived> {
         Derived::build(
             &Inputs {
+                registry: &self.registry,
                 objects,
                 records,
                 live: &self.live,
@@ -1312,6 +1351,7 @@ impl Account {
     pub fn verify_derivation(&self) -> Result<()> {
         let fresh = Derived::build(
             &Inputs {
+                registry: &self.registry,
                 objects: &self.objects,
                 records: &self.records,
                 live: &self.live,
@@ -1693,6 +1733,7 @@ impl Account {
         let build = |this: &Self, live: &[HeldRecord]| {
             Derived::build(
                 &Inputs {
+                    registry: &this.registry,
                     objects: &this.objects,
                     records: &this.records,
                     live,
@@ -1925,7 +1966,8 @@ impl Account {
     /// are exactly those the judgement now yields, as a prefix.
     pub(crate) fn import_folds(&mut self, snaps: Vec<FoldSnapshot>) {
         for s in snaps {
-            let Ok(state) = serde_json::from_value(s.state) else {
+            let Some(state) = crate::domain::State::restore(&s.namespace, s.state, &self.registry)
+            else {
                 continue;
             };
             let hashes = crate::engine::prefix_hashes(&s.order);
@@ -2071,6 +2113,7 @@ impl Account {
     fn retime(&mut self, now_ms: i64) -> Result<Option<Changes>> {
         let Some(next) = Derived::retimed(
             &Inputs {
+                registry: &self.registry,
                 objects: &self.objects,
                 records: &self.records,
                 live: &self.live,

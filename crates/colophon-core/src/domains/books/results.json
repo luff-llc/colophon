@@ -1,0 +1,258 @@
+{
+  "queries": {
+    "books": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/BookRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "book": {"$ref": "#/$defs/BookDetail"},
+    "bookCounts": {"$ref": "#/$defs/BookCounts"},
+    "bookNotes": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/BookNoteRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "note": {"$ref": "#/$defs/NoteDetail"},
+    "readings": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/ReadingRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "catalogMembership": {"type": "array", "items": {"$ref": "#/$defs/Membership"}},
+    "conflicts": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/ConflictRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "invalid": {
+      "type": "object",
+      "properties": {
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/DiagnosticRow"}},
+        "next": {"type": ["string", "null"]},
+        "total": {"type": "integer"}
+      },
+      "required": ["rows", "total"]
+    },
+    "read": {
+      "type": "object",
+      "properties": {
+        "books": {"type": "object", "additionalProperties": {"type": "object"}},
+        "notes": {"type": "object", "additionalProperties": {"type": "object"}},
+        "conflicts": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "object"}}},
+        "invalid": {"type": "array", "items": {"$ref": "#/$defs/DiagnosticRow"}}
+      },
+      "required": ["books", "notes", "conflicts", "invalid"]
+    }
+  },
+  "$defs": {
+    "Attribution": {
+      "type": "object",
+      "properties": {
+        "id": {"type": ["string", "null"]},
+        "revision": {"type": "string"},
+        "author": {"type": "string"},
+        "authorLabel": {"type": "string"},
+        "origin": {"type": "string"},
+        "clock": {"type": "integer"}
+      },
+      "required": ["revision", "author", "authorLabel", "origin", "clock"]
+    },
+    "BookCounts": {
+      "type": "object",
+      "properties": {
+        "total": {"type": "integer"},
+        "byStatus": {"type": "object", "additionalProperties": {"type": "integer"}},
+        "finishedYears": {"type": "array", "items": {"$ref": "#/$defs/FinishedYearCount"}},
+        "conflicts": {"type": "integer"}
+      },
+      "required": ["total", "byStatus", "finishedYears", "conflicts"]
+    },
+    "BookDetail": {
+      "type": "object",
+      "properties": {
+        "book": {"$ref": "#/$defs/BookValue"},
+        "heads": {"$ref": "#/$defs/BookHeads"},
+        "currentReading": {"$ref": "#/$defs/ReadingRow"},
+        "loan": {"anyOf": [{"$ref": "#/$defs/LoanValue"}, {"type": "null"}]},
+        "extensions": {"type": "object", "additionalProperties": {}}
+      },
+      "required": ["book", "heads", "currentReading", "extensions"]
+    },
+    "BookHeads": {
+      "type": "object",
+      "properties": {
+        "metadata": {"type": ["string", "null"]},
+        "plan": {"type": ["string", "null"]},
+        "progress": {"type": ["string", "null"]},
+        "loan": {"type": ["string", "null"]},
+        "activity": {"type": ["string", "null"]}
+      }
+    },
+    "BookNoteRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "textPreview": {"type": "string"},
+        "quotePreview": {"type": ["string", "null"]},
+        "location": {"type": ["string", "null"]},
+        "revision": {"type": "string"},
+        "alternativeCount": {"type": "integer"},
+        "authorLabel": {"type": "string"},
+        "truncated": {"type": ["boolean", "null"]}
+      },
+      "required": ["id", "textPreview", "revision", "alternativeCount", "authorLabel"]
+    },
+    "BookRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "title": {"type": "string"},
+        "creator": {"type": "string"},
+        "isbn": {"type": ["string", "null"]},
+        "coverID": {"type": ["integer", "null"]},
+        "status": {"type": "string"},
+        "page": {"type": ["integer", "null"]},
+        "pages": {"type": ["integer", "null"]},
+        "fraction": {"type": "number"},
+        "started": {"type": ["string", "null"]},
+        "finished": {"type": ["string", "null"]},
+        "noteCount": {"type": "integer"},
+        "conflictCount": {"type": "integer"},
+        "revision": {"type": "string"}
+      },
+      "required": ["id", "title", "creator", "status", "fraction", "noteCount", "conflictCount", "revision"]
+    },
+    "BookValue": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "title": {"type": "string"},
+        "creator": {"type": "string"},
+        "isbn": {"type": ["string", "null"]},
+        "catalogKey": {"type": ["string", "null"]},
+        "pages": {"type": ["integer", "null"]},
+        "coverID": {"type": ["integer", "null"]},
+        "publicationYear": {"type": ["integer", "null"]},
+        "fraction": {"type": ["number", "null"]},
+        "page": {"type": ["integer", "null"]},
+        "revision": {"type": "string"},
+        "author": {"type": "string"},
+        "authorLabel": {"type": "string"},
+        "origin": {"type": "string"},
+        "clock": {"type": "integer"}
+      },
+      "required": ["id", "title", "creator", "revision", "author", "authorLabel", "origin", "clock"]
+    },
+    "ConflictAttribution": {
+      "type": "object",
+      "properties": {
+        "author": {"type": "string"},
+        "authorLabel": {"type": "string"},
+        "origin": {"type": "string"},
+        "clock": {"type": "integer"}
+      },
+      "required": ["author", "authorLabel", "origin", "clock"]
+    },
+    "ConflictRow": {
+      "type": "object",
+      "properties": {
+        "operation": {"type": ["string", "null"]},
+        "revision": {"type": ["string", "null"]},
+        "id": {"type": ["string", "null"]},
+        "component": {"type": "string"},
+        "expected": {},
+        "found": {},
+        "candidate": {},
+        "author": {"type": ["string", "null"]},
+        "authorLabel": {"type": ["string", "null"]},
+        "origin": {"type": ["string", "null"]},
+        "clock": {"type": ["integer", "null"]},
+        "historical": {"type": "boolean"},
+        "outcome": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"]},
+        "resolved": {"type": ["boolean", "null"]},
+        "attribution": {"anyOf": [{"$ref": "#/$defs/ConflictAttribution"}, {"type": "null"}]}
+      },
+      "required": ["component", "candidate", "historical"]
+    },
+    "DiagnosticRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": ["string", "null"]},
+        "operation": {"type": ["string", "null"]},
+        "reason": {"type": "string"}
+      },
+      "required": ["reason"]
+    },
+    "FinishedYearCount": {
+      "type": "object",
+      "properties": {"year": {"type": ["integer", "null"]}, "count": {"type": "integer"}},
+      "required": ["count"]
+    },
+    "LoanValue": {
+      "type": "object",
+      "properties": {
+        "status": {"type": "string"},
+        "requestID": {"type": "string"},
+        "reflection": {"type": ["string", "null"]},
+        "proposal": {},
+        "revision": {"type": ["string", "null"]},
+        "author": {"type": ["string", "null"]},
+        "authorLabel": {"type": ["string", "null"]},
+        "origin": {"type": ["string", "null"]},
+        "clock": {"type": ["integer", "null"]}
+      },
+      "required": ["status", "requestID"]
+    },
+    "Membership": {
+      "type": "object",
+      "properties": {
+        "key": {"type": "string"},
+        "bookIDs": {"type": "array", "items": {"type": "string"}},
+        "total": {"type": "integer"},
+        "truncated": {"type": ["boolean", "null"]}
+      },
+      "required": ["key", "bookIDs", "total"]
+    },
+    "NoteDetail": {
+      "type": "object",
+      "properties": {
+        "note": {"$ref": "#/$defs/Attribution"},
+        "text": {"type": "string"},
+        "quote": {"type": ["string", "null"]},
+        "location": {"type": ["string", "null"]},
+        "book": {"type": "string"},
+        "alternativeCount": {"type": "integer"},
+        "extensions": {"type": "object", "additionalProperties": {}}
+      },
+      "required": ["note", "text", "book", "alternativeCount", "extensions"]
+    },
+    "ReadingRow": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "status": {"type": "string"},
+        "started": {"type": ["string", "null"]},
+        "finished": {"type": ["string", "null"]},
+        "revision": {"type": "string"}
+      },
+      "required": ["id", "status", "revision"]
+    }
+  }
+}

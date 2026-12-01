@@ -110,16 +110,15 @@ impl SwiftCopyPlan {
     }
 }
 
-struct JsHost(JsSource);
 fn thrown(e: JsValue) -> AccountError {
     AccountError::host(message_of(&e))
 }
-impl HostSource for JsHost {
+impl HostSource for JsSource {
     fn read(&self, path: String) -> Result<Vec<u8>, AccountError> {
-        call_read(&self.0, &path).map_err(thrown)
+        call_read(self, &path).map_err(thrown)
     }
     fn read_blob(&self, path: String) -> Result<Vec<u8>, AccountError> {
-        call_read_blob(&self.0, &path).map_err(thrown)
+        call_read_blob(self, &path).map_err(thrown)
     }
 }
 
@@ -138,8 +137,8 @@ impl AccountEngine {
         key: Vec<u8>,
         now_ms: i64,
     ) -> Result<AccountEngine, AccountError> {
-        Self::open_inner(
-            Box::new(JsHost(source)),
+        Self::open_with_registry(
+            Box::new(source),
             listing,
             identity,
             account,
@@ -148,6 +147,7 @@ impl AccountEngine {
             saved,
             key,
             now_ms,
+            colophon_core::domain::DomainRegistry::default(),
         )
     }
 
@@ -165,9 +165,9 @@ impl AccountEngine {
         key: Vec<u8>,
         now_ms: i64,
     ) -> Result<AccountEngine, AccountError> {
-        Self::open_scoped_inner(
-            Box::new(JsHost(source)), listing, identity, account, scope, namespaces, batch, saved,
-            key, now_ms,
+        Self::open_scoped_with_registry(
+            Box::new(source), listing, identity, account, scope, namespaces, batch, saved,
+            key, now_ms, colophon_core::domain::DomainRegistry::default(),
         )
     }
 }
@@ -184,7 +184,7 @@ impl AccountCreation {
         key: Vec<u8>,
         now_ms: i64,
     ) -> Result<AccountEngine, AccountError> {
-        self.open_engine_inner(Box::new(JsHost(source)), listing, namespaces, batch, key, now_ms)
+        self.open_engine_inner(Box::new(source), listing, namespaces, batch, key, now_ms)
     }
 
     /// Open the creation's unlocked session with an explicit read scope.
@@ -199,7 +199,7 @@ impl AccountCreation {
         now_ms: i64,
     ) -> Result<AccountEngine, AccountError> {
         self.open_engine_scoped_inner(
-            Box::new(JsHost(source)), listing, scope, namespaces, batch, key, now_ms,
+            Box::new(source), listing, scope, namespaces, batch, key, now_ms,
         )
     }
 }

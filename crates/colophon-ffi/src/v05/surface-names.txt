@@ -64,6 +64,8 @@ AccountEngine.blob_chunk
 AccountEngine.blob_manifest_json
 AccountEngine.budget_scope_unavailable
 AccountEngine.controllers
+AccountEngine.domain_capability_json
+AccountEngine.domain_manifest_json
 AccountEngine.exchange_abort
 AccountEngine.exchange_answer
 AccountEngine.exchange_begin_call

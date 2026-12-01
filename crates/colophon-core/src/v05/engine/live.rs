@@ -189,14 +189,10 @@ impl<S: RecordSource> Engine<S> {
             )
         })?;
         require(payload.is_object(), "operation payload must be an object")?;
-        if let Some(module) = crate::domain::module(namespace) {
-            if let Some(spec) = module.operations().iter().find(|s| s.name == kind) {
-                require(
-                    crate::domain::validate_input(&spec.input_schema, &payload),
-                    "the payload does not match the operation schema",
-                )?;
-            }
-        }
+        require(
+            self.account.registry().check_command(namespace, kind, &payload) != Some(false),
+            "the payload does not match the operation schema",
+        )?;
         let author = me.member.id.clone();
         let auth = self.account.record_authority();
         auth.require_clean()?;
