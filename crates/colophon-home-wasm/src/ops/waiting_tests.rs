@@ -158,12 +158,19 @@ impl World {
         // After a `vetoed`, a transition its signer's unit signs alone fails escalation (§8.7).
         let signers = if k % 3 == 2 { vec![d.clone(), p.clone()] } else { vec![d.clone()] };
         let mut ctl = controller_engine(&self.f, &self.host, &self.src, &d, t);
+        let had: Vec<_> = ctl.account().pending().into_iter().map(|t| t.digest).collect();
         let action = ctl
             .account()
             .begin_transition(&Change::policy(json!({"callWindow": 600 + k})), &signers, TransitionRule::Control)
             .unwrap();
         engine_finish(&mut ctl, &self.host, &self.src, action);
-        let digest = ctl.account().pending().last().unwrap().digest.clone();
+        let digest = ctl
+            .account()
+            .pending()
+            .into_iter()
+            .map(|t| t.digest)
+            .find(|digest| !had.contains(digest))
+            .expect("new pending transition");
         let env: Value = ctl
             .account()
             .objects()
