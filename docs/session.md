@@ -27,7 +27,8 @@ engine's; the session only chooses what to show and what to call next. The contr
 Every public `ColophonSessionUI` view mounts its own WebAuthn presentation context. Actions started by the gate,
 settings, or a kit sheet present in that view's window. With nested views the innermost context wins. A host can
 keep an existing `.webAuthnPresentation(context, identity: session.context)` for its own actions. Mounting a
-context only supplies a window. Each ceremony presents once.
+context supplies the window. A ceremony started during mounting waits for that window. Dismissing the view,
+changing its session identity, or replacing its window cancels the pending ceremony.
 
 For a custom SwiftUI action, import `ColophonKeys` and read
 `@Environment(\.webAuthnPresentationContext) private var presentation` in a descendant of the kit or of the host's
@@ -200,18 +201,20 @@ Call `join.request()` when the person starts a join. Save the member ID if the a
 or signing a request. Only an absent file returns `nil` or `null`. A storage or parsing failure throws.
 `fetchHistory()` and `approveOwnJoinWithPasskey` require the original request. If it is missing, they throw
 `JoinError.missingRequest(path:)` (Kotlin `JoinError.MissingRequest`). A grant can only confirm the exact
-request it approved. The one-call `recoverWithPasskey` starts a fresh recovery and creates its request if needed.
+request it approved. For one-call recovery, call `recoverWithPasskey` directly. It verifies the history, calls
+`accept`, then creates or reuses the member request and continues with the reviewed history.
 
 On Apple, call `DiscoverablePasskeys.checkPresence()` inside the host’s WebAuthn presentation context.
 On Android, use `CredentialManagerPasskeys.checkPresence()`. Both ask once for a discoverable credential
 of the configured relying party, require user verification, and prefer immediately available credentials.
 The challenge is fresh and stays on the device. A `credential` result carries the credential ID and the
-optional user handle. Use the handle as a lookup hint. A `notCompleted` result never proves absence.
+optional user handle. The SDK verifies the requested account and its controller independently of the handle.
+A `notCompleted` result never proves absence.
 Apple reports dismissal and an unavailable credential alike as `noResponse`. Android reports
 `NoCredentialException` as `NO_RESPONSE` (which includes withheld consent) and explicit cancellation
 as `CANCELLED`.
 
-Pass the presence result directly to either join method as `identification`. The SDK reuses the selected
+Pass the presence result to `readHistoryWithPasskey` or `approveOwnJoinWithPasskey` as `identification`. The SDK reuses the selected
 credential and checks the earlier assertion against the relying party. An incomplete result throws
 `identificationNotCompleted` (Kotlin `IdentificationNotCompleted`) without another prompt. Omitting the
 argument performs the usual discoverable assertion. Each 64-entry page still needs its own signed history
@@ -236,12 +239,13 @@ val session = join.approveOwnJoinWithPasskey(passkeys, identification = presence
 ```
 
 In these examples the host supplies the review UI and opens the session with the verified signer.
-The optional `accept` callback receives the same `PasskeyHistory` that a standalone
+Both approval and one-call recovery require an `accept` callback. It receives the same `PasskeyHistory` that a standalone
 `readHistoryWithPasskey` returns. Its policy includes the member rule and thresholds, its Homes carry their
 endpoints and status, and its namespaces include every declaration at the verified head. The signer’s
 controller view includes its roles and whether it holds its own slot. Returning false or throwing from
 the callback yields `JoinError.notAccepted` (Kotlin `JoinError.NotAccepted`) before storing the history,
-opening the slot, or signing the grant.
+opening the slot, or signing the grant. One-call recovery signs and stores a new member request only after
+the callback returns true. The passkey assertions used to read the history take place before review.
 
 ## Refresh and the exchange with each home
 

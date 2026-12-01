@@ -2,7 +2,7 @@ import ColophonSession
 import SwiftUI
 
 public struct ApproveRequestView: View {
-    @StateObject private var passkeys = LibraryKeyPresentation()
+    @State private var passkeys = LibraryKeyPresentation()
     let session: any LibrarySessionSource
     @State private var model: ApprovalModel
     @Environment(\.dismiss) private var dismiss

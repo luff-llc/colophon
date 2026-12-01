@@ -2,7 +2,7 @@ import ColophonSession
 import SwiftUI
 
 public struct MemberDetailView: View {
-    @StateObject private var passkeys = LibraryKeyPresentation()
+    @State private var passkeys = LibraryKeyPresentation()
     let session: any LibrarySessionSource
     let member: AccountMember
     @State private var model: MemberAccessModel

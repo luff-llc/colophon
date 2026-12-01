@@ -79,6 +79,11 @@ session.state.collect { render(it.phase, it.notices) }                    // pen
   `KeyPresence.PRESENT` when both keys can initialize their operations, `ABSENT` when both aliases are missing, or
   `UNREADABLE` for a partial pair, expired authentication window, policy mismatch, or Keystore error. It checks
   the current aliases on every call and leaves them untouched.
+* **Reviewing a passkey join.** Supply `accept = { history -> … }` to `approveOwnJoinWithPasskey` and
+  `recoverWithPasskey`. Return true after the person reviews the verified account and controller.
+  Returning false or throwing yields `JoinError.NotAccepted` before storing history, opening the session,
+  unlocking the slot, or signing the grant. One-call recovery also waits for acceptance before creating
+  the member request. A resumed join requires its original request. [Swift and Kotlin examples](session.md#joining-with-the-accounts-passkey).
 * **The passkey's origins.** `PasskeyController` puts every platform origin of `authorityOrigins` (the app's
   `android:apk-key-hash:...` from `appPasskeyOrigins`) into the descriptor's `origins` too: the core admits a platform
   authority origin only when `origins` names it (spec §3.1). `AndroidSessionTest.anAndroidAppOriginCreatesAndApproves`

@@ -1,7 +1,7 @@
 import SwiftUI
 
 public struct SupportReportView: View {
-    @StateObject private var passkeys = LibraryKeyPresentation()
+    @State private var passkeys = LibraryKeyPresentation()
     let session: any LibrarySessionSource
     @State private var report = ""
     public init(session: any LibrarySessionSource) { self.session = session }

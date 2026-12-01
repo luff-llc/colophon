@@ -1,7 +1,7 @@
 import SwiftUI
 
 public struct RecoveryKitView: View {
-    @StateObject private var passkeys = LibraryKeyPresentation()
+    @State private var passkeys = LibraryKeyPresentation()
     let host: LibraryHostActions
     @State private var model = RecoveryKitModel()
     @State private var confirmsRecovery = false

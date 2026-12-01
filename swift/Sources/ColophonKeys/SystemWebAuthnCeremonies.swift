@@ -160,7 +160,7 @@ public struct SystemWebAuthnCeremonies: WebAuthnCeremonies {
     guard let presentation = WebAuthnPresentationContext.current else {
       throw KeyProviderError.unsupportedHere
     }
-    let window = try presentation.capturedWindow()
+    let window = try await presentation.windowWhenMounted()
     let coordinator = Coordinator(presentationWindow: window)
     let controller = ASAuthorizationController(authorizationRequests: [request])
     coordinator.controller = controller
@@ -191,7 +191,7 @@ public struct SystemWebAuthnCeremonies: WebAuthnCeremonies {
     } onCancel: {
       Task { @MainActor in coordinator.cancel() }
     }
-    try presentation.checkCurrent()
+    _ = try presentation.capturedWindow()
     return authorization
   }
 }

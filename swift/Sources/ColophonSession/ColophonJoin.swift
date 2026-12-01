@@ -129,7 +129,10 @@ public struct ColophonJoin: Sendable {
 
     /// The signed request, made as the session's own (stored once in the storage, then reused).
     public func request() async throws -> Data {
-        let id = try await memberID()
+        try await request(member: memberID())
+    }
+
+    private func request(member id: String) async throws -> Data {
         let raw = try await OwnRequest.ensure(configuration, medium: try configuration.location.resolve(), keys: keys, account: account,
                                               memberID: id, nowMs: nowMs)
         guard OwnRequest.account(raw) == account else { throw JoinError.otherRequest(path: OwnRequest.path(id)) }
@@ -226,15 +229,17 @@ public struct ColophonJoin: Sendable {
     }
 
     /// Recover an account onto this device with its passkey, from its home alone (Colophon 0.5.7): the history is read and
-    /// verified with the passkey (`readHistoryWithPasskey` at the genesis), stored, and this device's new member is
-    /// approved by the passkey and opened (`approveOwnJoinWithPasskey`). `open` makes the session with the passkey as its
-    /// owner controller.
+    /// verified at genesis. Once `accept` returns true, recovery creates or reuses this device's member request,
+    /// stores the reviewed history and opens the session with the passkey as its owner controller to approve the request.
     @MainActor public static func recoverWithPasskey(configuration: SessionConfiguration, account: String, home: URL,
                                                      passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil,
+                                                     accept: @MainActor (PasskeyHistory) async throws -> Bool,
                                                      open: @MainActor (OwnerPasskey) async throws -> ColophonSession) async throws -> ColophonSession {
         let join = recovery(configuration: configuration, account: account, home: home)
-        _ = try await join.request()
-        return try await join.approveOwnJoinWithPasskey(passkey, ownerKeyID: ownerKeyID, open: open)
+        let history = try await join.reviewHistory(passkey, ownerKeyID: ownerKeyID, identification: nil, accept: accept)
+        let member = try await join.memberID()
+        let request = try await join.request(member: member)
+        return try await join.approveReviewed(history, member: member, request: request, open: open)
     }
 
     /// Read and verify the history with a passkey, before this device is a member (Colophon 0.5.7, spec 0.5 §12.3 and
@@ -340,21 +345,21 @@ public struct ColophonJoin: Sendable {
     /// on this device for the session's next sync to publish.
     ///
     /// The passkey must hold `approve` or `control` and a slot of its own (a `recover`-only key proposes recovery with a
-    /// delay instead, which this does not do): otherwise `JoinError.rejected` `refused:outOfScope` before anything is
-    /// stored or signed.
-    @MainActor public func approveOwnJoinWithPasskey(_ passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil,
-                                                     open: @MainActor (OwnerPasskey) async throws -> ColophonSession) async throws -> ColophonSession {
-        try await approveOwnJoinWithPasskey(passkey, ownerKeyID: ownerKeyID, identification: nil, accept: nil, open: open)
-    }
-
-    /// Start with `request()`. The optional `accept` callback reviews the verified account before storage or slot unlock.
-    /// Returning false or throwing ends approval with `JoinError.notAccepted`.
+    /// delay instead, which this does not do): otherwise `JoinError.rejected` `refused:outOfScope` before storing history or signing a grant.
+    ///
+    /// Start with `request()`. Returning false or throwing from `accept` ends approval with `JoinError.notAccepted`.
     @MainActor public func approveOwnJoinWithPasskey(_ passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil,
                                                      identification: PasskeyPresence? = nil,
-                                                     accept: (@MainActor (PasskeyHistory) async throws -> Bool)? = nil,
+                                                     accept: @MainActor (PasskeyHistory) async throws -> Bool,
                                                      open: @MainActor (OwnerPasskey) async throws -> ColophonSession) async throws -> ColophonSession {
         let member = try await memberID()
         let request = try requiredRequest(member: member)
+        let history = try await reviewHistory(passkey, ownerKeyID: ownerKeyID, identification: identification, accept: accept)
+        return try await approveReviewed(history, member: member, request: request, open: open)
+    }
+
+    @MainActor private func reviewHistory(_ passkey: any PasskeyAuthenticator, ownerKeyID: String?, identification: PasskeyPresence?,
+                                          accept: @MainActor (PasskeyHistory) async throws -> Bool) async throws -> PasskeyHistory {
         let history = try await readHistoryWithPasskey(passkey, ownerKeyID: ownerKeyID, identification: identification)
         let roles = history.signerController.roles
         guard roles.contains(.approve) || roles.contains(.control) else {
@@ -363,12 +368,15 @@ public struct ColophonJoin: Sendable {
         guard history.signerController.ownSlot else {
             throw JoinError.rejected(code: "refused:outOfScope", detail: "the passkey holds no slot of its own")
         }
-        if let accept {
-            let accepted: Bool
-            do { accepted = try await accept(history) } catch { throw JoinError.notAccepted }
-            guard accepted else { throw JoinError.notAccepted }
-        }
+        let accepted: Bool
+        do { accepted = try await accept(history) } catch { throw JoinError.notAccepted }
+        guard accepted else { throw JoinError.notAccepted }
         try Task.checkCancellation()
+        return history
+    }
+
+    @MainActor private func approveReviewed(_ history: PasskeyHistory, member: String, request: Data,
+                                            open: @MainActor (OwnerPasskey) async throws -> ColophonSession) async throws -> ColophonSession {
         guard try requiredRequest(member: member) == request else {
             throw JoinError.rejected(code: "refused:conflict", detail: "the stored request changed")
         }

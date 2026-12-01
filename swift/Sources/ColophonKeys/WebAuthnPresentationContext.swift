@@ -13,33 +13,59 @@ import UIKit
 
   @MainActor fileprivate final class Lifetime {
     var isCurrent = true
+    var window: ASPresentationAnchor?
   }
 
   @MainActor struct Scope {
-    fileprivate let context: WebAuthnPresentationContext
+    let context: WebAuthnPresentationContext
     fileprivate let generation: UUID
     fileprivate let isCurrent: @MainActor @Sendable () -> Bool
     fileprivate let lifetime = Lifetime()
 
-    func checkCurrent() throws {
-      try Task.checkCancellation()
+    // Lifecycle notifications can update several scopes from another task.
+    fileprivate func mountedWindow() throws -> ASPresentationAnchor? {
       guard lifetime.isCurrent, isCurrent(), context.generation == generation,
-        context.presentationAnchor != nil else { throw CancellationError() }
-    }
-
-    func capturedWindow() throws -> ASPresentationAnchor {
-      try checkCurrent()
-      guard let window = context.presentationAnchor else { throw CancellationError() }
+        context.isPresented != false else { throw CancellationError() }
+      guard let window = context.presentationAnchor else { return nil }
+      if let captured = lifetime.window {
+        guard captured === window else { throw CancellationError() }
+        return captured
+      }
+      lifetime.window = window
       return window
     }
 
-    func enqueuePresentation(_ start: @escaping @MainActor () -> Void,
+    func capturedWindow() throws -> ASPresentationAnchor {
+      try Task.checkCancellation()
+      guard let window = try mountedWindow() else { throw CancellationError() }
+      return window
+    }
+
+    func windowWhenMounted() async throws -> ASPresentationAnchor {
+      try Task.checkCancellation()
+      if let window = try mountedWindow() { return window }
+      let id = UUID()
+      try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+          _ = enqueuePresentation(id: id, { continuation.resume() }, onFailure: { continuation.resume(throwing: $0) })
+        }
+      } onCancel: {
+        Task { @MainActor in
+          if let (_, _, fail) = context.pendingPresentations.removeValue(forKey: id) { fail(CancellationError()) }
+        }
+      }
+      return try capturedWindow()
+    }
+
+    func enqueuePresentation(id: UUID = UUID(), _ start: @escaping @MainActor () -> Void,
       onFailure: @escaping @MainActor (Error) -> Void) -> UUID
     {
-      let id = UUID()
+      if Task.isCancelled {
+        onFailure(CancellationError())
+        return id
+      }
       context.pendingPresentations[id] = (self, start, onFailure)
-      // Register before checking. Readiness and start happen in one MainActor turn;
-      // resuming an anchor continuation would introduce another inactive-scene race.
+      // Check readiness and start the presentation in the same MainActor turn.
       context.update()
       return id
     }
@@ -57,6 +83,7 @@ import UIKit
 
     func finish() {
       lifetime.isCurrent = false
+      lifetime.window = nil
       context.update()
     }
   }
@@ -65,7 +92,8 @@ import UIKit
   private weak var window: ASPresentationAnchor?
   private var hasMountedWindow = false
   private var generation = UUID()
-  private var isPresented = false
+  // nil until the first appearance, false after dismissal.
+  private var isPresented: Bool?
   private var pendingPresentations: [UUID: (Scope, @MainActor () -> Void, @MainActor (Error) -> Void)] = [:]
   private var invalidationHandlers: [UUID: (Scope, @MainActor () -> Void)] = [:]
 
@@ -91,7 +119,7 @@ import UIKit
   deinit { NotificationCenter.default.removeObserver(self) }
 
   /// The originating window while its host is mounted and presented.
-  public var presentationAnchor: ASPresentationAnchor? { isPresented ? window : nil }
+  public var presentationAnchor: ASPresentationAnchor? { isPresented == true ? window : nil }
 
   /// Binds this context to an AppKit or UIKit host window.
   public func mount(_ window: ASPresentationAnchor?) {
@@ -104,7 +132,10 @@ import UIKit
   }
 
   /// Marks the host as presented.
-  public func appear() { isPresented = true }
+  public func appear() {
+    isPresented = true
+    update()
+  }
 
   /// Cancels actions when the host disappears.
   public func disappear() {
@@ -137,22 +168,18 @@ import UIKit
   /// Keep all prompts for one action inside `operation`; the window and session stay bound
   /// across suspension. Cancellation, disappearance or replacement invalidates the action.
   /// - Returns: The operation's result while the originating presentation is still current.
-  /// - Throws: The operation's error, a missing-window error, or `CancellationError`.
+  /// - Throws: The operation's error or `CancellationError` if the originating presentation expires.
   public func perform<T: Sendable>(isCurrent: @escaping @MainActor @Sendable () -> Bool = { true },
     operation: @escaping @MainActor () async throws -> T) async throws -> T
   {
-    guard isPresented else { throw CancellationError() }
-    guard window != nil else {
-      throw KeyProviderError.unsupportedHere
-    }
     let scope = Scope(context: self, generation: generation, isCurrent: isCurrent)
     // The native lifecycle can cancel between ceremonies too, while a presence prompt is
     // open. Keep that bridge's task handle, propagate caller cancellation, and remove it on exit.
     let task = Task { @MainActor in
       try await Self.$current.withValue(scope) {
-        try scope.checkCurrent()
+        _ = try await scope.windowWhenMounted()
         let result = try await operation()
-        try scope.checkCurrent()
+        _ = try scope.capturedWindow()
         return result
       }
     }
@@ -168,14 +195,14 @@ import UIKit
     }
     // The child can finish before this parent resumes; do not return success into a
     // dismissed/replaced window or session in that final scheduling gap.
-    try scope.checkCurrent()
+    _ = try scope.capturedWindow()
     return result
   }
 
   /// A temporarily inactive scene is normal after AuthenticationServices or Face ID.
   /// A background, disconnected, replaced or unmounted window must never receive the next prompt.
   private func ready(_ scope: Scope) throws -> Bool {
-    let window = try scope.capturedWindow()
+    guard let window = try scope.mountedWindow() else { return false }
     if let readinessOverride { return try readinessOverride(window) }
     #if os(macOS)
     guard !NSApp.isHidden, window.isVisible, !window.isMiniaturized else { throw CancellationError() }

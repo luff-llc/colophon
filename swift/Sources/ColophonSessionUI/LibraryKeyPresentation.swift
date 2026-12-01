@@ -1,8 +1,9 @@
 import ColophonKeys
+import Observation
 import SwiftUI
 
 /// One context per view identity. The native probe and the action always use the same window.
-@MainActor final class LibraryKeyPresentation: ObservableObject {
+@Observable @MainActor final class LibraryKeyPresentation {
     fileprivate let context = WebAuthnPresentationContext()
 
     func run(_ operation: @MainActor () async -> Void) async {

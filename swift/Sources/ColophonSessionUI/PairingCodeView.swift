@@ -1,7 +1,7 @@
 import SwiftUI
 
 public struct PairingCodeView: View {
-    @StateObject private var passkeys = LibraryKeyPresentation()
+    @State private var passkeys = LibraryKeyPresentation()
     public let code: String
     public init(code: String) { self.code = code }
     public var body: some View {

@@ -1,4 +1,13 @@
-# Scoped 0.1 migration
+# SDK migration
+
+## Passkey approval from 0.5 to 0.6
+
+In Swift and Kotlin, add a required `accept` callback before `open` on
+`approveOwnJoinWithPasskey` and `recoverWithPasskey`. Present the verified `PasskeyHistory`
+and return true only when the person confirms. Call one-call recovery directly so it can obtain
+confirmation before signing or storing the member request. [Session examples](session.md#joining-with-the-accounts-passkey).
+
+## Scoped 0.1 migration
 
 `ColophonMigration` is part of the root **ColophonSDK** package and depends only on
 `ColophonSession`. It has no imports or dependencies on the 0.1 reference modules.
@@ -10,7 +19,7 @@ The optional `ColophonLegacyAdapter` product lives in `reference/swift/Package.s
 that package's real authority verifier, replica, identities and domain folds. Its saved-reading
 fold remains a subset of Later's. Missing codecs remain unresolved evidence, never guessed effects.
 
-## Construct an upgrade
+### Construct an upgrade
 
 For a fixture or consumer of the reference package:
 
@@ -68,7 +77,7 @@ restarts. Pre-restructure journals lack the scope field and cannot be resumed by
 keep their original implementation and artifacts for reconciliation rather than deleting them
 or replaying over an existing destination.
 
-## Adapter contract
+### Adapter contract
 
 The `LegacyLibrarySource` protocols were removed from the root SDK in 0.5: libraries of the shipped
 Swift apps now move by a verified succession ([`SwiftMove.swift`](../swift/Sources/ColophonMigration/SwiftMove.swift)).
@@ -136,7 +145,7 @@ The adapter is a trusted verification boundary; the SDK cannot independently ver
 from these flattened records. Test an app adapter against its actual legacy stack, including
 revocation, stale edits, duplicate IDs, missing keys and late offline arrivals.
 
-## Evaluation and context JSON
+### Evaluation and context JSON
 
 `LegacyEvaluation.outcome` uses the binding vocabulary below. A held record remains evidence
 regardless of outcome. `contextJSON` is a UTF-8 JSON object using the exact domain importer
@@ -171,7 +180,7 @@ working prefix/context construction and the SDK's `ImportBindings.swift` lists t
 it currently binds. Additional app codecs may need more component bindings; preserve unresolved
 evidence until that support is implemented and tested.
 
-## Persistence and completion
+### Persistence and completion
 
 Each source unit is translated by the Rust importers and published as one root-signed
 `colophon.importBatch` through the session's durable outbox. Permanent receipts bind stable

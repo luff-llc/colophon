@@ -1,6 +1,8 @@
 import AuthenticationServices
 #if os(macOS)
 import AppKit
+#else
+import UIKit
 #endif
 import ColophonKit
 import CryptoKit
@@ -140,28 +142,75 @@ struct ColophonKeysTests {
         #expect(attributes[kSecUseDataProtectionKeychain] as? Bool == true)
     }
 
-    @MainActor @Test func presentationRequiresItsOwnMountedHost() async throws {
-        let context = WebAuthnPresentationContext()
-        await #expect(throws: CancellationError.self) { try await context.perform { 1 } }
-        context.appear()
-        await #expect(throws: KeyProviderError.unsupportedHere) { try await context.perform { 1 } }
+    @MainActor @Test(.timeLimit(.minutes(1))) func publicActionWaitsForItsHostAndCancelsOnDismissal() async throws {
+        let context = WebAuthnPresentationContext(readinessOverride: { _ in true })
+        let anchor = window()
+        let attach = Task { @MainActor in
+            context.mount(anchor)
+            context.appear()
+        }
+        let usedHost = try await context.perform { try WebAuthnPresentationContext.current?.capturedWindow() === anchor }
+        #expect(usedHost)
+        await attach.value
         context.disappear()
         await #expect(throws: CancellationError.self) { try await context.perform { 1 } }
     }
 
-    #if os(macOS)
-    @MainActor @Test func nestedKitActionUsesItsOwnWindowAndExpiresOnReturn() async throws {
+    @MainActor private func window() -> ASPresentationAnchor {
+        #if os(macOS)
         _ = NSApplication.shared
+        return NSWindow()
+        #else
+        return UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        #endif
+    }
+
+    @MainActor @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func firstCeremonyWaitsForAppearanceAndMount(appearFirst: Bool) async throws {
+        let kit = WebAuthnPresentationContext(readinessOverride: { _ in true })
+        let first = window()
+        await kit.withCeremonyScope {
+            guard let scope = WebAuthnPresentationContext.current else { Issue.record("missing scope"); return }
+            if appearFirst { kit.appear() }
+            let attach = Task { @MainActor in
+                kit.mount(first)
+                if !appearFirst { kit.appear() }
+            }
+            do {
+                let anchor = try await scope.windowWhenMounted()
+                #expect(anchor === first)
+                kit.mount(window())
+                #expect(throws: CancellationError.self) { try scope.capturedWindow() }
+            } catch { Issue.record("first ceremony failed: \(error)") }
+            await attach.value
+        }
+    }
+
+    @MainActor @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func pendingCeremonyExpiresBeforeFirstMount(disappear: Bool) async {
+        let kit = WebAuthnPresentationContext(readinessOverride: { _ in true })
+        kit.appear()
+        await kit.withCeremonyScope {
+            guard let scope = WebAuthnPresentationContext.current else { Issue.record("missing scope"); return }
+            let replace = Task { @MainActor in
+                if disappear { kit.disappear(); kit.appear() } else { kit.invalidate() }
+                kit.mount(window())
+            }
+            await #expect(throws: CancellationError.self) { try await scope.windowWhenMounted() }
+            await replace.value
+        }
+    }
+
+    @MainActor @Test func nestedKitActionUsesItsOwnWindowAndExpiresOnReturn() async throws {
         let host = WebAuthnPresentationContext(readinessOverride: { _ in true })
         let kit = WebAuthnPresentationContext(readinessOverride: { _ in true })
-        let hostWindow = ASPresentationAnchor(), kitWindow = ASPresentationAnchor()
+        let hostWindow = window(), kitWindow = window()
         host.mount(hostWindow)
         host.appear()
         kit.appear()
         var completed: WebAuthnPresentationContext.Scope?
         try await host.perform {
             await kit.withCeremonyScope {
-                // A view task can begin just before its native window attaches.
                 kit.mount(kitWindow)
                 let scope = WebAuthnPresentationContext.current
                 #expect(kit.presentationAnchor === kitWindow)
@@ -182,7 +231,6 @@ struct ColophonKeysTests {
         kit.disappear()
         #expect(kit.presentationAnchor == nil)
     }
-    #endif
 
     @Test func malformedRegistrationRemainsACoreError() async throws {
         #expect(throws: (any Error).self) { try KeyDescriptor(attestationObject: Data([0]), relyingParty: "keys.example") }

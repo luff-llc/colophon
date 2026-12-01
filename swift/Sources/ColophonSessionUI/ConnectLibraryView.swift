@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 public struct ConnectLibraryView: View {
-    @StateObject private var passkeys = LibraryKeyPresentation()
+    @State private var passkeys = LibraryKeyPresentation()
     let host: LibraryHostActions
     let purpose: LibraryConnectionPurpose
     @State private var model = ConnectionModel()

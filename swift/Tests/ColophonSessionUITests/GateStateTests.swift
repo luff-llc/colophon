@@ -1,3 +1,7 @@
+#if os(iOS) || os(visionOS)
+@testable import ColophonKeys
+import UIKit
+#endif
 import Foundation
 import Observation
 import SwiftUI
@@ -17,7 +21,8 @@ import ColophonSession
     var acknowledged = 0
     var unlocked = 0
     init(_ phase: SessionPhase) { self.phase = phase }
-    func restore() async {}
+    var onRestore: () -> Void = {}
+    func restore() async { onRestore() }
     func refresh() async { refreshed += 1 }
     func retry() async { retried += 1 }
     func create() async { created += 1 }
@@ -244,3 +249,62 @@ private func activation() -> SeenActivation {
         #expect(LibraryWords.kind(AccountMemberKind.unknown) == "Unknown kind")
     }
 }
+
+#if os(iOS) || os(visionOS)
+@MainActor private struct ReadPresentation: View {
+    @Environment(\.webAuthnPresentationContext) private var presentation
+    let appeared: (WebAuthnPresentationContext?) -> Void
+
+    var body: some View {
+        Color.clear.frame(width: 1, height: 1).onAppear { appeared(presentation) }
+    }
+}
+
+@MainActor struct LibraryKeyPresentationTests {
+    @Test(.timeLimit(.minutes(1))) func nestedPublicViewsMountUnderAHostModifier() async throws {
+        let outer = FakeSession(.ready)
+        let inner = FakeSession(.ready)
+        let library = LibraryPresentation(appName: "Library", promise: "Your library")
+        let host = WebAuthnPresentationContext()
+        enum Level: Hashable { case host, outer, inner, outerRestore, innerRestore }
+        let (appearances, observer) = AsyncStream<(Level, WebAuthnPresentationContext?)>.makeStream()
+        defer { observer.finish() }
+        outer.onRestore = { observer.yield((.outerRestore, WebAuthnPresentationContext.current?.context)) }
+        inner.onRestore = { observer.yield((.innerRestore, WebAuthnPresentationContext.current?.context)) }
+        let controller = UIHostingController(rootView: VStack {
+            ReadPresentation { observer.yield((.host, $0)) }
+            LibraryGate(session: outer, presentation: library, backgroundLock: .never) {
+                ReadPresentation { observer.yield((.outer, $0)) }
+                LibraryGate(session: inner, presentation: library, backgroundLock: .never) {
+                    ReadPresentation { observer.yield((.inner, $0)) }
+                }
+            }
+        }.webAuthnPresentation(host, identity: outer.context))
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 480, height: 640))
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.view.frame = window.bounds
+        window.addSubview(controller.view)
+        controller.view.layoutIfNeeded()
+        controller.endAppearanceTransition()
+        defer {
+            controller.beginAppearanceTransition(false, animated: false)
+            controller.view.removeFromSuperview()
+            controller.endAppearanceTransition()
+        }
+        var contexts: [Level: WebAuthnPresentationContext] = [:]
+        for await (level, presentation) in appearances {
+            contexts[level] = try #require(presentation)
+            if contexts.count == 5 { break }
+        }
+        #expect(contexts.count == 5)
+        #expect(contexts[.outerRestore] === contexts[.outer])
+        #expect(contexts[.innerRestore] === contexts[.inner])
+        #expect(contexts[.host] === host)
+        #expect(Set(contexts.values.map { ObjectIdentifier($0) }).count == 3)
+        for context in contexts.values {
+            #expect(context.presentationAnchor === window)
+        }
+    }
+}
+#endif

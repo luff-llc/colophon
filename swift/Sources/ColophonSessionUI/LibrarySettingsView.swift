@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// Embed in a NavigationStack. Supply the same host actions as LibraryGate.
 public struct LibrarySettingsView: View {
-    @StateObject private var passkeys = LibraryKeyPresentation()
+    @State private var passkeys = LibraryKeyPresentation()
     let session: any LibrarySessionSource
     let host: LibraryHostActions
     @State private var action = LibraryActionModel()

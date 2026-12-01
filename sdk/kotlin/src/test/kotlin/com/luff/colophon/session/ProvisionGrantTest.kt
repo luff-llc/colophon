@@ -17,7 +17,7 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /** A member key that counts the signatures it is asked for. */
-private class CountingKeys(private val inner: AsyncKeyProvider = SoftwareKeys()) : AsyncKeyProvider {
+internal class CountingKeys(private val inner: AsyncKeyProvider = SoftwareKeys()) : AsyncKeyProvider {
     val signs = AtomicInteger()
     override val form get() = inner.form
     override suspend fun publicKeys() = inner.publicKeys()

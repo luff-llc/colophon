@@ -7,6 +7,7 @@ import ColophonKeys
 /// Only the presence ceremony is available through this adapter.
 private struct PresenceCeremonies: WebAuthnCeremonies {
     let key: TestPasskey
+    var userHandle: Data?
     var failure: KeyProviderError?
     var supportsSecurityKeys: Bool { false }
     func supportsPRF(kind: CredentialKind) -> Bool { false }
@@ -26,7 +27,7 @@ private struct PresenceCeremonies: WebAuthnCeremonies {
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
         let a = try key.assert(from: "https://" + rpID, challenge: encoded, prfSalt: nil)
         return AssertionResult(credentialID: key.credential, signature: a.signature, authenticatorData: a.authenticatorData,
-                               clientData: a.clientData, prfOutput: nil, userHandle: Data([3]))
+                               clientData: a.clientData, prfOutput: nil, userHandle: userHandle)
     }
 }
 
@@ -98,11 +99,27 @@ private struct PresenceCeremonies: WebAuthnCeremonies {
         device.medium.remove(path)
         let passkey = TestPasskey()
         await #expect(throws: JoinError.missingRequest(path: path)) {
-            try await join.approveOwnJoinWithPasskey(TestPasskeyAuthenticator(passkey: passkey)) { _ in device.session }
+            try await join.approveOwnJoinWithPasskey(TestPasskeyAuthenticator(passkey: passkey), accept: { _ in Issue.record("reviewed a missing request"); return false }) { _ in device.session }
         }
         await #expect(throws: JoinError.missingRequest(path: path)) { try await join.fetchHistory() }
         #expect(passkey.assertCount == 0)
         #expect(device.medium.snapshot().isEmpty)
+    }
+
+    @Test func publicSelfApprovalStartsAFolderJoin() async throws {
+        let owner = Device()
+        await owner.session.create()
+        let device = Device(medium: owner.medium.copy(), owner: owner.owner)
+        let path = OwnRequest.path(try await KeyCustody.keyID(of: device.member))
+        let account = try #require(owner.session.libraryID)
+        let resume = device.relaunch()
+        await #expect(throws: JoinError.missingRequest(path: path)) {
+            try await resume.approveOwnRequest(expected: Data([1]), account: account)
+        }
+        #expect(device.medium.snapshot()[path] == nil)
+        try await device.session.approveOwnRequest()
+        #expect(device.session.phase == .ready)
+        #expect(device.medium.snapshot()[path] != nil)
     }
 
     @Test func restoringAWaitingSessionKeepsAMissingRequestAbsent() async throws {
@@ -115,7 +132,7 @@ private struct PresenceCeremonies: WebAuthnCeremonies {
         device.medium.remove(path)
         let resumed = device.relaunch()
         await resumed.restore()
-        await #expect(throws: JoinError.missingRequest(path: path)) { try await resumed.approveOwnRequest(expected: request) }
+        await #expect(throws: SessionError.invalidCommand) { try await resumed.approveOwnRequest(expected: request) }
         #expect(device.medium.snapshot()[path] == nil)
     }
 
@@ -164,8 +181,13 @@ private struct PresenceCeremonies: WebAuthnCeremonies {
         // Recover: the history stored, this device's member approved by the passkey, the session opened.
         var restored: OwnerPasskey?
         var recovered: Device?
+        let getsBeforeRecovery = passkey.assertCount
         let session = try await ColophonJoin.recoverWithPasskey(configuration: device.configuration, account: account, home: home,
-                                                               passkey: TestPasskeyAuthenticator(passkey: passkey)) { ownerPasskey in
+            passkey: TestPasskeyAuthenticator(passkey: passkey), ownerKeyID: passkeyID, accept: { history in
+                #expect(device.medium.snapshot().isEmpty)
+                return history.accountID == account
+            }) { ownerPasskey in
+            #expect(passkey.assertCount == getsBeforeRecovery + 2, "one identification and one page")
             restored = ownerPasskey
             let d = Device(medium: device.medium, member: device.member, homes: [HomeConfiguration(endpoint: home, transport: relay.transport())],
                            createWithoutHome: false, ownerKey: passkey)
@@ -206,29 +228,74 @@ private struct PresenceCeremonies: WebAuthnCeremonies {
         let passkeyID = try await KeyCustody.keyID(of: passkey)
 
         // A short invite's join: the joiner waits, then approves itself with the owner's passkey (named by key ID).
-        let joiner = fresh(relay)
+        let memberKeys = CountingKeys()
+        let joiner = Device(homes: [HomeConfiguration(endpoint: home, transport: relay.transport())], createWithoutHome: false,
+                            keys: memberKeys, ownerKey: passkey)
         let join = ColophonJoin(configuration: joiner.configuration, account: account, home: home, seq: UInt64(report.branch.count), head: report.branch.last!)
+        let auth = TestPasskeyAuthenticator(passkey: passkey)
+        let unlocks = passkey.prfRequests
+        let signatures = passkey.ownerSignatures
+        for throwsError in [false, true] {
+            await #expect(throws: JoinError.notAccepted) {
+                try await ColophonJoin.recoverWithPasskey(configuration: joiner.configuration, account: account, home: home,
+                                                         passkey: auth, accept: { history in
+                    #expect(history.accountID == account)
+                    #expect(joiner.medium.snapshot().isEmpty && memberKeys.signs == 0)
+                    if throwsError { throw CancellationError() }
+                    return false
+                }) { _ in Issue.record("opened after refusal"); return joiner.session }
+            }
+            #expect(joiner.medium.snapshot().isEmpty && memberKeys.signs == 0)
+            #expect(passkey.prfRequests == unlocks && passkey.ownerSignatures == signatures)
+        }
         _ = try await join.request()
         #expect(try await join.fetchHistory() == .notAdmitted)
-        let auth = TestPasskeyAuthenticator(passkey: passkey)
-        let discoverable = DiscoverablePasskeys(rp: auth.rp, ceremonies: PresenceCeremonies(key: passkey))
+        let otherAccount = Data(String(repeating: "f", count: 64).utf8)
+        let discoverable = DiscoverablePasskeys(rp: auth.rp, ceremonies: PresenceCeremonies(key: passkey, userHandle: otherAccount))
         let beforePresence = passkey.assertCount
         let selected = await discoverable.checkPresence()
         guard case .credential(let id) = selected else {
             Issue.record("expected the discoverable passkey"); return
         }
         #expect(passkey.assertCount == beforePresence + 1)
-        #expect(id.credentialID == passkey.credential && id.userHandle == Data([3]))
+        #expect(id.credentialID == passkey.credential && id.userHandle == otherAccount)
         let before = passkey.assertCount
         await #expect(throws: JoinError.identificationNotCompleted(.noResponse)) {
             try await join.readHistoryWithPasskey(auth, identification: .notCompleted(.noResponse))
         }
         let read = try await join.readHistoryWithPasskey(auth, ownerKeyID: passkeyID, identification: selected)
         #expect(passkey.assertCount == before + 1)
-        #expect(read.accountID == account)
+        #expect(read.accountID == account && read.signerController.id == passkeyID)
         #expect(read.policy.memberRule == "single" && read.policy.threshold == 1)
         #expect(read.homes.map(\.id) == [relay.id])
         #expect(read.namespaces == owner.configuration.libraryNamespaces)
+        let other = TestPasskey(credential: Data([9]))
+        let wrongPoint = PasskeyIdentification(credentialID: passkey.credential, signingKey: other.key.publicKey.x963Representation)
+        await rejected("badSignature") {
+            _ = try await join.readHistoryWithPasskey(auth, identification: .credential(wrongPoint))
+        }
+        let wrongID = PasskeyIdentification(credentialID: other.credential, signingKey: passkey.key.publicKey.x963Representation)
+        let relabeled = TestPasskeyAuthenticator(passkey: passkey, reportedCredential: other.credential)
+        await rejected("badSignature") {
+            _ = try await join.readHistoryWithPasskey(relabeled, identification: .credential(wrongID))
+        }
+        let (body, challenge) = try PasskeyIdentification.localChallenge()
+        let encoded = challenge.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let assertion = try await auth.get(challenge: encoded, credential: nil)
+        let forged = PasskeyGet(credential: assertion.credential, signature: Data([0]), authenticatorData: assertion.authenticatorData,
+                                clientData: assertion.clientData)
+        for evidence in [PasskeyIdentification(body: body, assertion: forged),
+                         PasskeyIdentification(body: body + Data([0]), assertion: assertion)] {
+            await rejected("badSignature") {
+                _ = try await join.readHistoryWithPasskey(auth, identification: .credential(evidence))
+            }
+        }
+        let misleadingHandle = Data((try await KeyCustody.keyID(of: other)).utf8)
+        let hinted = PasskeyIdentification(body: body, assertion: assertion, userHandle: misleadingHandle)
+        let verifiedWithoutOwnerID = try await join.readHistoryWithPasskey(auth, identification: .credential(hinted))
+        #expect(verifiedWithoutOwnerID.accountID == account && verifiedWithoutOwnerID.signerController.id == passkeyID)
+        let memberSigns = memberKeys.signs
         for throwsError in [false, true] {
             let before = passkey.assertCount
             var reviewed = false
@@ -243,25 +310,28 @@ private struct PresenceCeremonies: WebAuthnCeremonies {
                 }) { _ in Issue.record("opened after refusal"); return joiner.session }
             }
             #expect(reviewed && passkey.assertCount == before + 1)
+            #expect(passkey.prfRequests == unlocks && passkey.ownerSignatures == signatures)
+            #expect(memberKeys.signs == memberSigns)
             #expect(joiner.medium.snapshot().keys.allSatisfy { !$0.hasPrefix("authority/") })
         }
         // A session whose owner is not the passkey that read the history.
         await rejected("refused:conflict") {
-            _ = try await join.approveOwnJoinWithPasskey(TestPasskeyAuthenticator(passkey: passkey), ownerKeyID: passkeyID) { _ in
+            _ = try await join.approveOwnJoinWithPasskey(TestPasskeyAuthenticator(passkey: passkey), ownerKeyID: passkeyID, accept: { $0.accountID == account }) { _ in
                 Device(medium: joiner.medium, member: joiner.member, homes: [HomeConfiguration(endpoint: home, transport: relay.transport())],
-                       createWithoutHome: false).session
+                       createWithoutHome: false, keys: memberKeys).session
             }
         }
         var kept: Device?
         let known = PasskeyIdentification(credentialID: passkey.credential, signingKey: passkey.key.publicKey.x963Representation)
         let session = try await join.approveOwnJoinWithPasskey(auth, ownerKeyID: passkeyID, identification: .credential(known), accept: { $0.accountID == account }) { _ in
             let d = Device(medium: joiner.medium, member: joiner.member, homes: [HomeConfiguration(endpoint: home, transport: relay.transport())],
-                           createWithoutHome: false, ownerKey: passkey)
+                           createWithoutHome: false, keys: memberKeys, ownerKey: passkey)
             kept = d
             return d.session
         }
         session.stopSync()
         try await ready(session)
+        #expect(passkey.prfRequests > unlocks && passkey.ownerSignatures > signatures)
         _ = kept
         if case .admitted = try await join.fetchHistory() {} else { Issue.record("the home holds the grant") }
     }
@@ -285,7 +355,7 @@ private struct PresenceCeremonies: WebAuthnCeremonies {
         // It cannot grant at once: refused before anything is stored or signed.
         let gets = passkey.assertCount
         await rejected("refused:outOfScope") {
-            _ = try await recovery.approveOwnJoinWithPasskey(TestPasskeyAuthenticator(passkey: passkey), ownerKeyID: passkeyID) { _ in
+            _ = try await recovery.approveOwnJoinWithPasskey(TestPasskeyAuthenticator(passkey: passkey), ownerKeyID: passkeyID, accept: { _ in Issue.record("reviewed an ineligible signer"); return false }) { _ in
                 Issue.record("no session is opened"); return device.session
             }
         }

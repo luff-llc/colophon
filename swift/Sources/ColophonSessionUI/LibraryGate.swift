@@ -4,7 +4,7 @@ import SwiftUI
 /// Instantiates product content only while the session is ready. Share the same source and host
 /// actions with settings. Session replacement should also replace this view's identity.
 public struct LibraryGate<Artwork: View, Content: View>: View {
-    @StateObject private var passkeys = LibraryKeyPresentation()
+    @State private var passkeys = LibraryKeyPresentation()
     private let session: any LibrarySessionSource
     private let presentation: LibraryPresentation
     private let host: LibraryHostActions

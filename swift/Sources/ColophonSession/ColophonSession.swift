@@ -291,21 +291,28 @@ import Observation
     /// (`exportRequest()`), read as the scan path reads it, and approved as requested. For a device whose owner controller
     /// is a key it holds (a passkey with a slot of its own) and that is not a member yet: a recovery, or a join approved
     /// without another device (`ColophonJoin.approveOwnJoinWithPasskey`). With `expected`, only when the stored request is
-    /// exactly those bytes. A session that is not waiting for approval, or a stored request that is not this device's (or
-    /// not `expected`), is `SessionError.invalidCommand`, before any key is asked.
+    /// exactly those bytes. Restoring a first folder join may create and sign its member request. An invalid
+    /// self-approval throws `SessionError.invalidCommand` before the owner controller is asked to approve.
     public func approveOwnRequest(expected: Data? = nil) async throws {
-        try await approveOwnRequest(expected: expected, account: nil)
-    }
-    func approveOwnRequest(expected: Data?, account: String?) async throws {
-        let raw = try await worker.resumeOwnRequest()
-        if let expected, raw != expected { throw SessionError.invalidCommand }
         await restore()
-        if let account, libraryID != account {
+        try await approveRestoredRequest(expected: expected)
+    }
+
+    func approveOwnRequest(expected: Data, account: String) async throws {
+        guard try await worker.resumeOwnRequest() == expected else { throw SessionError.invalidCommand }
+        await restore()
+        if libraryID != account {
             throw JoinError.rejected(code: "refused:conflict", detail: "the session opened another account")
         }
-        guard let member = memberID else { throw SessionError.notReady }
+        try await approveRestoredRequest(expected: expected)
+    }
+
+    private func approveRestoredRequest(expected: Data?) async throws {
         guard phase == .waitingForApproval else { throw SessionError.invalidCommand }
-        guard try await worker.exportRequest() == raw else { throw SessionError.invalidCommand }
+        guard let member = memberID else { throw SessionError.notReady }
+        let raw: Data
+        do { raw = try await worker.exportRequest() } catch JoinError.missingRequest { throw SessionError.invalidCommand }
+        if let expected, raw != expected { throw SessionError.invalidCommand }
         let scanned = try await scanRequest(raw)
         guard scanned.request.id == member else { throw SessionError.invalidCommand }
         try await approve(scanned.request, pairing: scanned.pairing)

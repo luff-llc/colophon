@@ -234,19 +234,26 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      * (`exportRequest()`), read as the scan path reads it, and approved as requested. For a device whose owner controller
      * is a key it holds (a passkey with a slot of its own) and that is not a member yet: a recovery, or a join approved
      * without another device ([ColophonJoin.approveOwnJoinWithPasskey]). With [expected], only when the stored request is
-     * exactly those bytes. A session that is not waiting for approval, or a stored request that is not this device's (or
-     * not [expected]), is [SessionError.InvalidCommand], before any key is asked.
+     * exactly those bytes. Restoring a first folder join may create and sign its member request. An invalid
+     * self-approval throws [SessionError.InvalidCommand] before the owner controller is asked to approve.
      */
-    suspend fun approveOwnRequest(expected: ByteArray? = null) = approveOwnRequest(expected, null)
-
-    internal suspend fun approveOwnRequest(expected: ByteArray?, account: String?) {
-        val raw = worker.resumeOwnRequest()
-        if (expected != null && !raw.contentEquals(expected)) throw SessionError.InvalidCommand()
+    suspend fun approveOwnRequest(expected: ByteArray? = null) {
         restore()
-        if (account != null && libraryId != account) throw JoinError.Rejected("refused:conflict", "the session opened another account")
-        val member = memberId ?: throw SessionError.NotReady()
+        approveRestoredRequest(expected)
+    }
+
+    internal suspend fun approveOwnRequest(expected: ByteArray, account: String) {
+        if (!worker.resumeOwnRequest().contentEquals(expected)) throw SessionError.InvalidCommand()
+        restore()
+        if (libraryId != account) throw JoinError.Rejected("refused:conflict", "the session opened another account")
+        approveRestoredRequest(expected)
+    }
+
+    private suspend fun approveRestoredRequest(expected: ByteArray?) {
         if (phase != SessionPhase.WaitingForApproval) throw SessionError.InvalidCommand()
-        if (!worker.exportRequest().contentEquals(raw)) throw SessionError.InvalidCommand()
+        val member = memberId ?: throw SessionError.NotReady()
+        val raw = try { worker.exportRequest() } catch (_: JoinError.MissingRequest) { throw SessionError.InvalidCommand() }
+        if (expected != null && !raw.contentEquals(expected)) throw SessionError.InvalidCommand()
         val scanned = scanRequest(raw)
         if (scanned.request.id != member) throw SessionError.InvalidCommand()
         approve(scanned.request, scanned.pairing)

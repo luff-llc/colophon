@@ -24,6 +24,8 @@ import com.luff.colophon.accountVerifyWithPasskey
 import com.luff.colophon.PasskeyControllerView
 import com.luff.colophon.ControllerRole
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** What [ColophonJoin.fetchHistory] found. */
@@ -233,11 +235,12 @@ class ColophonJoin(
     suspend fun memberId(): String = KeyCustody.keyId(keys)
 
     /** The signed request, made as the session's own (stored once in the medium, then reused). */
-    suspend fun request(): ByteArray = withContext(Dispatchers.IO) {
-        val id = memberId()
+    suspend fun request(): ByteArray = withContext(Dispatchers.IO) { request(memberId()) }
+
+    private suspend fun request(id: String): ByteArray {
         val raw = OwnRequest.ensure(configuration, keys, account, id, now)
         if (OwnRequest.account(raw) != account) throw JoinError.OtherRequest(OwnRequest.path(id))
-        raw
+        return raw
     }
 
     /** Returns null for an absent request. Listing, read and validation failures throw. */
@@ -348,35 +351,39 @@ class ColophonJoin(
      * this device for the session's next sync to publish.
      *
      * The passkey must hold `approve` or `control` and a slot of its own (a `recover`-only key proposes recovery with a
-     * delay instead, which this does not do): otherwise [JoinError.Rejected] `refused:outOfScope` before anything is
-     * stored or signed.
+     * delay instead, which this does not do): otherwise [JoinError.Rejected] `refused:outOfScope` before storing history or signing a grant.
+     *
+     * Start with [request]. Returning false or throwing from [accept] ends approval with [JoinError.NotAccepted].
      */
     suspend fun approveOwnJoinWithPasskey(
         passkey: PasskeyAuthenticator,
         ownerKeyId: String? = null,
-        open: suspend (OwnerPasskey) -> ColophonSession,
-    ): ColophonSession = approveOwnJoinWithPasskey(passkey, ownerKeyId, identification = null, accept = null, open = open)
-
-    /** Start with [request]. Returning false or throwing from [accept] ends approval before storage or slot unlock. */
-    suspend fun approveOwnJoinWithPasskey(
-        passkey: PasskeyAuthenticator,
-        ownerKeyId: String? = null,
         identification: PasskeyPresence? = null,
-        accept: (suspend (PasskeyHistory) -> Boolean)? = null,
+        accept: suspend (PasskeyHistory) -> Boolean,
         open: suspend (OwnerPasskey) -> ColophonSession,
     ): ColophonSession {
         val member = memberId()
         val request = withContext(Dispatchers.IO) { requiredRequest(member) }
+        val history = reviewHistory(passkey, ownerKeyId, identification, accept)
+        return approveReviewed(history, member, request, open)
+    }
+
+    private suspend fun reviewHistory(passkey: PasskeyAuthenticator, ownerKeyId: String?, identification: PasskeyPresence?,
+                                      accept: suspend (PasskeyHistory) -> Boolean): PasskeyHistory {
         val history = readHistoryWithPasskey(passkey, ownerKeyId, identification)
         val roles = history.signerController.roles
         if (ControllerRole.APPROVE !in roles && ControllerRole.CONTROL !in roles) {
             throw JoinError.Rejected("refused:outOfScope", "the passkey holds neither approve nor control")
         }
         if (!history.signerController.ownSlot) throw JoinError.Rejected("refused:outOfScope", "the passkey holds no slot of its own")
-        if (accept != null) {
-            val accepted = try { accept(history) } catch (e: Exception) { throw JoinError.NotAccepted(e) }
-            if (!accepted) throw JoinError.NotAccepted()
-        }
+        val accepted = try { accept(history) } catch (e: Exception) { throw JoinError.NotAccepted(e) }
+        if (!accepted) throw JoinError.NotAccepted()
+        currentCoroutineContext().ensureActive()
+        return history
+    }
+
+    private suspend fun approveReviewed(history: PasskeyHistory, member: String, request: ByteArray,
+                                        open: suspend (OwnerPasskey) -> ColophonSession): ColophonSession {
         withContext(Dispatchers.IO) {
             if (!requiredRequest(member).contentEquals(request)) throw JoinError.Rejected("refused:conflict", "the stored request changed")
             store(history.files)
@@ -555,9 +562,8 @@ class ColophonJoin(
 
         /**
          * Recover an account onto this device with its passkey, from its home alone (Colophon 0.5.7): the history is read
-         * and verified with the passkey ([readHistoryWithPasskey] at the genesis), stored, and this device's new member is
-         * approved by the passkey and opened ([approveOwnJoinWithPasskey]). [open] makes the session with the passkey as
-         * its owner controller.
+         * and verified at genesis. Once [accept] returns true, recovery creates or reuses this device's member request,
+         * stores the reviewed history and opens the session with the passkey as its owner controller to approve the request.
          */
         suspend fun recoverWithPasskey(
             configuration: SessionConfiguration,
@@ -565,11 +571,16 @@ class ColophonJoin(
             home: String,
             passkey: PasskeyAuthenticator,
             ownerKeyId: String? = null,
+            accept: suspend (PasskeyHistory) -> Boolean,
             open: suspend (OwnerPasskey) -> ColophonSession,
         ): ColophonSession {
             val join = recovery(configuration, account, home)
-            join.request()
-            return join.approveOwnJoinWithPasskey(passkey, ownerKeyId, open)
+            val history = join.reviewHistory(passkey, ownerKeyId, identification = null, accept = accept)
+            val (member, request) = withContext(Dispatchers.IO) {
+                val id = join.memberId()
+                id to join.request(id)
+            }
+            return join.approveReviewed(history, member, request, open)
         }
 
         /**

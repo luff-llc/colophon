@@ -21,7 +21,7 @@ public enum NoticeWords {
 /// key on this device, with when each home receipted them; an account with no home, or with one device; homes that
 /// cannot tell the person about changes.
 public struct NoticesView: View {
-    @StateObject private var passkeys = LibraryKeyPresentation()
+    @State private var passkeys = LibraryKeyPresentation()
     let session: any LibrarySessionSource
     let host: LibraryHostActions
     @State private var action = LibraryActionModel()
