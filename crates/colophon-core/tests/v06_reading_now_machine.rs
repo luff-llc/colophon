@@ -315,6 +315,23 @@ fn a_policy_other_than_the_declared_one_is_refused() {
     assert_eq!(ReadingNow::new(ME, &fast(), Options::new(" "), [7; 16]).map(|_| ()), Err(OptionsError::Label));
 }
 
+#[test]
+fn the_cadences_can_be_slowed_but_not_quickened() {
+    let make = |f: fn(&mut Options)| {
+        let mut o = Options::new("Kitchen iPad");
+        f(&mut o);
+        ReadingNow::new(ME, &fast(), o, [7; 16]).map(|_| ())
+    };
+    assert_eq!(make(|o| o.publish_interval_ms = Some(MINIMUM_PUBLISH_INTERVAL_MS)), Ok(()));
+    assert_eq!(make(|o| o.publish_interval_ms = Some(2_000)), Ok(()));
+    assert_eq!(make(|o| o.publish_interval_ms = Some(MINIMUM_PUBLISH_INTERVAL_MS - 1)), Err(OptionsError::Interval));
+    assert_eq!(make(|o| o.publish_interval_ms = Some(0)), Err(OptionsError::Interval));
+    assert_eq!(make(|o| o.write_interval_ms = Some(MINIMUM_WRITE_INTERVAL_MS)), Ok(()));
+    assert_eq!(make(|o| o.write_interval_ms = Some(3_600_000)), Ok(()));
+    assert_eq!(make(|o| o.write_interval_ms = Some(MINIMUM_WRITE_INTERVAL_MS - 1)), Err(OptionsError::Interval));
+    assert_eq!((MINIMUM_PUBLISH_INTERVAL_MS, MINIMUM_WRITE_INTERVAL_MS), (500, 300_000));
+}
+
 // --- The rules both machines share ---------------------------------------------------------------
 
 #[test]
@@ -519,19 +536,43 @@ fn an_ask_is_passed_at_once_step_back_write_publish_then_pass() {
 }
 
 #[test]
-fn a_page_turn_during_the_pass_is_not_published() {
+fn a_page_turn_during_the_pass_is_carried_by_it_or_written() {
+    // Before the stopped anchor is ordered: the stopped anchor is published again at the new
+    // place, and the pass waits for that one. The pass carries the place the person last reached.
     let mut r = Rig::new();
     r.holding(5);
     r.hold_publish = true;
     ask(&mut r);
-    let published = r.published().len();
+    let (_, first, first_payload) = r.last_publish();
     r.update(place(6));
-    r.advance(200);
-    assert_eq!(r.published().len(), published);
-    let (_, message, payload) = r.last_publish();
-    r.ordered(message, payload);
-    assert_eq!(pass_snapshot(&r), anchor(5, false), "the pass carries what was ordered");
-    assert_eq!(r.m.state().local_anchor.unwrap().page(), Some(6), "this device keeps its place");
+    let (_, second, second_payload) = r.last_publish();
+    assert_ne!(first, second);
+    assert_eq!(Anchor::decode(&second_payload.0).unwrap(), anchor(6, false), "the stopped anchor, again");
+    // The first stopped anchor being ordered no longer opens the gate.
+    r.ordered(first, first_payload);
+    assert!(r.named("pass").is_empty());
+    r.ordered(second, second_payload);
+    assert_eq!(pass_snapshot(&r), anchor(6, false), "the pass carries the last ordered stopped anchor");
+    assert_eq!(r.stops().len(), 1);
+    no_empty_pass(&r.log);
+
+    // After the pass is issued the place cannot travel with it: it stays this device's own,
+    // is never published by a device that stepped back, and is written, not dropped.
+    let mut r = Rig::new();
+    r.holding(5);
+    ask(&mut r);
+    assert_eq!(pass_snapshot(&r), anchor(5, false));
+    let published = r.published().len();
+    r.update(place(7));
+    r.yielded(Claim::passed(2, OTHER, ME));
+    r.advance(2_000);
+    assert_eq!(r.published().len(), published, "a device that stepped back publishes nothing");
+    assert_eq!(r.m.state().local_anchor.unwrap().page(), Some(7));
+    assert_eq!(r.written(), [&anchor(5, false)], "page 7 is not written per page turn");
+    // Whatever comes next that would lose it writes it first: here, closing.
+    let e = r.m.close(r.now);
+    r.keep(e);
+    assert_eq!(r.written(), [&anchor(5, false), &anchor(7, true)]);
 }
 
 #[test]
@@ -660,7 +701,7 @@ fn opening_a_book_asks_and_a_pass_opens_at_the_exact_place() {
 
 #[test]
 fn with_nobody_holding_a_request_takes_at_once_and_a_seeded_place_is_last_known() {
-    let mut r = Rig::with(|o| o.restored_anchor = Some(anchor(30, false)));
+    let mut r = Rig::with(|o| o.recorded_anchor = Some(anchor(30, false)));
     let id = r.request(Intent::Continue);
     let state = match r.named("take")[..] {
         [CellCommand::Take { state: Some(s) }] => s.0.clone(),
@@ -672,7 +713,11 @@ fn with_nobody_holding_a_request_takes_at_once_and_a_seeded_place_is_last_known(
     let start = start_of(r.outcome(id));
     assert_eq!(start.source, StartSource::Taken { from: None });
     assert_eq!(start.anchor, anchor(30, false));
-    assert!(start.last_known, "this device's own kept place: it may be a write interval old");
+    assert!(start.last_known, "the record's place: it may be a write interval old");
+    // It is the place the record holds: there is nothing to write.
+    let e = r.m.close(r.now);
+    r.keep(e);
+    assert!(r.written().is_empty());
 }
 
 #[test]
@@ -841,9 +886,34 @@ fn a_restarted_holder_holds_from_the_start_and_steps_back_once_when_it_was_taken
     assert!(r.stops().is_empty());
     // Restarted, but another member holds by now: one step back at once.
     let view = CellView { entitled: true, can_write: true, holder: Some(OTHER.into()), ..CellView::default() };
-    let r = Rig::opened_with(|o| o.restored_anchor = Some(anchor(12, false)), Some(persisted), view);
+    let r = Rig::opened_with(|o| o.restored_anchor = Some(anchor(12, false)), Some(persisted.clone()), view.clone());
     assert!(matches!(r.stops()[..], [PauseReason::Displaced { .. }]));
     assert!(!r.m.state().is_holder);
+    // The kept place was reached before the last run ended and may never have been written (the
+    // run may have ended before the write interval): stepping back writes it.
+    assert_eq!(r.written(), [&anchor(12, false)]);
+    // When the record already holds that place, there is nothing to write.
+    let both = |o: &mut Options| {
+        o.restored_anchor = Some(anchor(12, false));
+        o.recorded_anchor = Some(anchor(12, true));
+    };
+    let r = Rig::opened_with(both, Some(persisted.clone()), view.clone());
+    assert_eq!(r.stops().len(), 1);
+    assert!(r.written().is_empty());
+    // A kept place the record does not hold is not overwritten unwritten when this device then
+    // opens the book where the account is.
+    let kept_newer = |o: &mut Options| {
+        o.restored_anchor = Some(anchor(7, false));
+        o.recorded_anchor = Some(anchor(5, false));
+    };
+    let follower = CellView { entitled: true, can_write: true, holder: Some(OTHER.into()), ..CellView::default() };
+    let mut r = Rig::opened_with(kept_newer, None, follower);
+    r.following(&anchor(5, true));
+    assert_eq!(r.written(), [&anchor(7, false)], "written when this device becomes a follower of that book");
+    let id = r.request(Intent::Continue);
+    r.become_holder(passed_to_me(2), anchor(5, false).encode(), Via::Pass);
+    assert_eq!(start_of(r.outcome(id)).anchor, anchor(5, false));
+    assert_eq!(r.written().len(), 1);
 }
 
 #[test]
@@ -980,19 +1050,19 @@ fn a_follower_without_write_access_reads_locally_and_never_asks() {
 
 #[test]
 fn the_place_is_written_at_stops_and_at_most_once_per_write_interval() {
-    let mut r = Rig::with(|o| o.write_interval_ms = Some(60_000));
+    let mut r = Rig::new();
     r.holding(1);
-    // Page turns for 50 s: published, never written.
-    for page in 2..=11 {
-        r.advance(5_000);
+    // Page turns for four and a half minutes: published, never written.
+    for page in 2..=10 {
+        r.advance(30_000);
         r.update(place(page));
     }
     assert!(r.written().is_empty());
-    // The interval since the place first moved: one write, of the place then.
-    r.advance(10_000);
-    assert_eq!(r.written(), [&anchor(11, true)]);
+    // Five minutes since the place first moved: one write, of the place then.
+    r.advance(30_000);
+    assert_eq!(r.written(), [&anchor(10, true)]);
     // Nothing moved: nothing more, however long.
-    r.advance(600_000);
+    r.advance(3_600_000);
     assert_eq!(r.written().len(), 1);
     // Leaving the foreground writes a moved place at once; again, only once.
     r.update(place(12));
@@ -1010,28 +1080,178 @@ fn the_place_is_written_at_stops_and_at_most_once_per_write_interval() {
 }
 
 #[test]
-fn a_follower_writes_only_another_books_place() {
-    let mut r = Rig::with(|o| o.write_interval_ms = Some(60_000));
+fn a_follower_writes_on_the_interval_only_another_books_place_and_never_a_mirrored_one() {
+    let mut r = Rig::new();
     r.following(&anchor(40, true));
-    // The cell's book: the holder is its writer.
-    r.update(place(41));
+    // Mirroring the holder's page: the place is the cell's, not this device's. It is never
+    // written here, not on the interval and not at a stop.
+    r.update(place(40));
     assert!(!r.m.state().writes_passive_position);
-    r.advance(120_000);
-    r.update(Place { reading: false, ..place(41) });
+    r.advance(600_000);
+    r.update(Place { reading: false, ..place(40) });
     let e = r.m.flush(r.now);
     r.keep(e);
     assert!(r.written().is_empty());
-    // Another book: nobody else writes it.
+    // A place this device reached itself in the cell's book: the holder is that book's passive
+    // writer, so nothing is written on the interval; but the place is not dropped at a stop.
+    r.update(place(41));
+    assert!(!r.m.state().writes_passive_position);
+    r.advance(600_000);
+    assert!(r.written().is_empty());
+    r.update(Place { reading: false, ..place(41) });
+    assert_eq!(r.written(), [&anchor(41, false)]);
+    // Another book: nobody else writes it, so this device does, on the interval and at stops.
     let other = |page: u64, reading: bool| Place { book: "book-2".into(), reading, ..place(page) };
     r.update(other(3, true));
     assert!(r.m.state().writes_passive_position);
     assert!(r.m.writes_passive_position("book-2") && !r.m.writes_passive_position("book-1"));
-    r.advance(60_000);
-    assert_eq!(r.written().len(), 1);
-    assert_eq!(r.written()[0].book(), "book-2");
-    r.update(other(4, false));
+    r.advance(300_000);
     assert_eq!(r.written().len(), 2);
+    assert_eq!(r.written()[1].book(), "book-2");
+    r.update(other(4, false));
+    assert_eq!(r.written().len(), 3);
     assert!(r.published().is_empty() && r.named("ask").is_empty());
+}
+
+// --- The rule: a reached place is never dropped or overwritten while it is unwritten -------------
+
+#[test]
+fn the_rule_a_reached_place_is_written_before_it_is_dropped_or_replaced() {
+    // 1. It stops being a passive writer with a write pending. Cut off, this device read to page
+    //    30; the write is due in five minutes; the stream returns first and this device is a
+    //    follower of that book again. The pending write is not dropped: it is made now.
+    let offline_reader = || {
+        let mut r = Rig::new();
+        r.following(&anchor(5, true));
+        let e = r.m.stream(false, r.now);
+        r.keep(e);
+        r.update(place(30));
+        r.advance(10_000);
+        assert!(r.written().is_empty(), "the interval has not passed");
+        assert!(r.m.state().writes_passive_position);
+        r
+    };
+    let mut r = offline_reader();
+    let e = r.m.stream(true, r.now);
+    let e = r.keep(e);
+    assert_eq!(written(&e), [&anchor(30, true)]);
+    assert!(!r.m.state().writes_passive_position);
+    // 2. Its place is replaced by another device's. Then the person opens the book where the
+    //    account is: page 30 is already written, and is not written twice.
+    let id = r.request(Intent::Continue);
+    r.become_holder(passed_to_me(2), anchor(5, false).encode(), Via::Pass);
+    assert_eq!(start_of(r.outcome(id)).anchor, anchor(5, false));
+    assert_eq!(r.written(), [&anchor(30, true)]);
+    //    A follower that reached a page of its own while connected has no write pending; the
+    //    replacement itself writes it first.
+    let mut r = Rig::new();
+    r.following(&anchor(5, true));
+    r.update(place(30));
+    assert!(r.written().is_empty());
+    let id = r.request(Intent::Continue);
+    let e = r.become_holder(passed_to_me(2), anchor(5, false).encode(), Via::Pass);
+    let e = acts(e);
+    let write = e.iter().position(|x| matches!(x, Effect::WritePosition { .. })).unwrap();
+    let resolved = e.iter().position(|x| matches!(x, Effect::Resolved { .. })).unwrap();
+    assert!(write < resolved, "written before the request is answered with the other place");
+    assert_eq!(r.written(), [&anchor(30, true)]);
+    assert_eq!(start_of(r.outcome(id)).anchor, anchor(5, false));
+    assert_eq!(r.m.state().local_anchor, Some(anchor(5, true)));
+    //    The same when the role arrives unasked (a pass after the request ended).
+    let mut r = Rig::new();
+    r.following(&anchor(5, true));
+    r.update(place(30));
+    r.request(Intent::Continue);
+    let e = r.m.cancel_request(None, r.now);
+    r.keep(e);
+    r.become_holder(passed_to_me(2), anchor(5, false).encode(), Via::Pass);
+    assert_eq!(r.written(), [&anchor(30, true)]);
+    assert_eq!(r.m.state().local_anchor, Some(anchor(5, false)));
+    // 3. It closes. A follower's own page, and a cut-off reader's page with its write pending.
+    let mut r = Rig::new();
+    r.following(&anchor(5, true));
+    r.update(place(30));
+    let e = r.m.close(r.now);
+    r.keep(e);
+    assert_eq!(r.written(), [&anchor(30, true)]);
+    let mut r = offline_reader();
+    let e = r.m.close(r.now);
+    r.keep(e);
+    assert_eq!(r.written(), [&anchor(30, true)]);
+    // 4. A place already written, a mirrored place and a received place are not written again.
+    let mut r = offline_reader();
+    r.advance(300_000);
+    assert_eq!(r.written().len(), 1, "the interval wrote it");
+    let e = r.m.stream(true, r.now);
+    r.keep(e);
+    let e = r.m.close(r.now);
+    r.keep(e);
+    assert_eq!(r.written().len(), 1);
+}
+
+#[test]
+fn each_waiting_request_keeps_its_own_intent_and_the_latest_decides_the_place() {
+    // B is at page 30 of its own, following A at page 18.
+    let waiting = |intents: &[Intent]| {
+        let mut r = Rig::new();
+        r.following(&anchor(18, true));
+        r.update(place(30));
+        let ids: Vec<u64> = intents.iter().map(|i| r.request(*i)).collect();
+        (r, ids)
+    };
+    // `here`, then `continue` before the handoff settles: the person opened the book where the
+    // account is. Both requests get that one answer; page 30 is written before it is replaced.
+    let (mut r, ids) = waiting(&[Intent::Here, Intent::Continue]);
+    assert_eq!(r.named("ask").len(), 1);
+    r.become_holder(passed_to_me(2), anchor(20, false).encode(), Via::Pass);
+    for id in &ids {
+        let start = start_of(r.outcome(*id));
+        assert_eq!((start.source, start.anchor), (StartSource::Passed { from: OTHER.into() }, anchor(20, false)));
+    }
+    assert_eq!(r.written(), [&anchor(30, true)]);
+    assert!(r.others().is_empty());
+    // `continue`, then `here`: this device keeps page 30, and the passed place is offered.
+    let (mut r, ids) = waiting(&[Intent::Continue, Intent::Here]);
+    r.become_holder(passed_to_me(2), anchor(20, false).encode(), Via::Pass);
+    for id in &ids {
+        let start = start_of(r.outcome(*id));
+        assert_eq!((start.source, start.anchor), (StartSource::Here, anchor(30, true)));
+    }
+    assert_eq!(r.others(), [(Some(&anchor(20, false)), OTHER)]);
+    assert_eq!(r.published().last(), Some(&anchor(30, true)));
+    // Cancelling the latest request gives the decision back to the one before it.
+    let (mut r, ids) = waiting(&[Intent::Here, Intent::Continue]);
+    let e = r.m.cancel_request(Some(ids[1]), r.now);
+    r.keep(e);
+    r.become_holder(passed_to_me(2), anchor(20, false).encode(), Via::Pass);
+    assert_eq!(kind(r.outcome(ids[1])), "cancelled");
+    assert_eq!(start_of(r.outcome(ids[0])).source, StartSource::Here);
+    assert!(r.written().is_empty());
+    // A request refused for being one too many is answered with its own intent and changes no
+    // waiting request's.
+    let mut intents = vec![Intent::Here; MAX_WAITING_REQUESTS];
+    intents.push(Intent::Continue);
+    let (mut r, ids) = waiting(&intents);
+    let refused = *ids.last().unwrap();
+    assert_eq!(local_reason(r.outcome(refused)), Some(Unavailable::TooManyRequests));
+    assert_eq!(start_of(r.outcome(refused)).anchor, anchor(18, true), "its own answer: the last place known");
+    r.become_holder(passed_to_me(2), anchor(20, false).encode(), Via::Pass);
+    assert_eq!(start_of(r.outcome(ids[0])).source, StartSource::Here);
+    // By a take. The state supplied with the take was this device's own page (the first request
+    // was `here`); the latest is `continue`, so it opens at the last anchor it knew of the cell.
+    let (mut r, ids) = waiting(&[Intent::Here, Intent::Continue]);
+    let state = match r.named("take")[..] {
+        [CellCommand::Take { state: Some(s) }] => s.0.clone(),
+        ref t => panic!("{t:?}"),
+    };
+    assert_eq!(state, anchor(30, true).encode());
+    r.become_holder(taken(2), state, Via::Take);
+    for id in &ids {
+        let start = start_of(r.outcome(*id));
+        assert_eq!((start.source, start.anchor), (StartSource::Taken { from: Some(OTHER.into()) }, anchor(18, true)));
+    }
+    assert_eq!(r.written(), [&anchor(30, true)]);
+    assert_eq!(r.published().last(), Some(&anchor(18, true)));
 }
 
 #[test]

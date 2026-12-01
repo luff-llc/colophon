@@ -34,6 +34,10 @@ pub use crate::v06::now_playing::{
 pub const MAXIMUM_INTEGER: u64 = (1 << 53) - 1;
 /// The largest progress: the whole book, in millionths.
 pub const MAXIMUM_PROGRESS: u64 = 1_000_000;
+/// The least time between two published anchors of one book while reading, and its default.
+pub const MINIMUM_PUBLISH_INTERVAL_MS: u64 = 500;
+/// The least write interval, and its default: five minutes.
+pub const MINIMUM_WRITE_INTERVAL_MS: u64 = 300_000;
 /// The largest encoded anchor or presence value: the cell's `maxPayload`.
 pub const MAXIMUM_BYTES: usize = 8_192;
 /// The cell's namespace.

@@ -18,18 +18,24 @@ pub struct Options {
     pub label: String,
     /// What this device does with an ask (changeable later).
     pub handoff_policy: HandoffPolicy,
-    /// The anchor the application kept from its last run, or seeded from the book's record
-    /// ([`Anchor::from_record`]), as it is now: not `reading` unless the book is open.
+    /// The anchor the application kept from its last run (`local_anchor`), as it is now: not
+    /// `reading` unless the book is open. It is a place this device reached and may never have
+    /// written (the last run may have ended before the write interval), so it is taken as
+    /// unwritten unless `recorded_anchor` names the same place.
     pub restored_anchor: Option<Anchor>,
+    /// The place the book's durable record holds now ([`Anchor::from_record`]). It is what is
+    /// known to be written; with no kept anchor it is also where this device starts.
+    pub recorded_anchor: Option<Anchor>,
     /// Whether the carrier (the home stream) is live at construction.
     pub stream_live: bool,
     /// How long a request waits for the holder; default `holderTimeoutMs` + 2 × `askTimeoutMs`.
     pub request_timeout_ms: Option<u64>,
-    /// The least time between two published anchors of one book while reading; default 500,
-    /// at most 60,000. The last place reported in between is published when it has passed.
+    /// The least time between two published anchors of one book while reading; default and
+    /// least 500, at most 60,000. The last place reported in between is published when it has
+    /// passed. A value below 500 is refused.
     pub publish_interval_ms: Option<u64>,
     /// The longest a moved place stays unwritten while this device writes passive positions;
-    /// default 300,000, at least 1,000.
+    /// default and least 300,000 (five minutes). A value below it is refused.
     pub write_interval_ms: Option<u64>,
 }
 impl Options {
@@ -39,6 +45,7 @@ impl Options {
             label: label.to_owned(),
             handoff_policy: HandoffPolicy::Automatic,
             restored_anchor: None,
+            recorded_anchor: None,
             stream_live: true,
             request_timeout_ms: None,
             publish_interval_ms: None,
@@ -56,6 +63,9 @@ pub enum OptionsError {
     Label,
     /// The endpoint's policy is not the cell's declared one (`fold` `latest`, `take` `free`).
     Policy,
+    /// An interval below the cell's cadence (publishing every 500 ms, writing every five
+    /// minutes): an application may slow the cadences, not quicken them.
+    Interval,
 }
 impl std::fmt::Display for OptionsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -63,6 +73,7 @@ impl std::fmt::Display for OptionsError {
             OptionsError::Member => "the member ID is empty",
             OptionsError::Label => "the label breaks the reading-now text rule",
             OptionsError::Policy => "the policy is not the one reading-now declares (fold latest, take free)",
+            OptionsError::Interval => "an interval is below the cell's cadence (publish 500 ms, write 300,000 ms)",
         })
     }
 }
@@ -214,7 +225,10 @@ pub enum Effect {
     },
     /// Write this place durably now, as one `position` operation with
     /// [`Anchor::position_fields`]. The machine asks at a stop (stepping back, closing the
-    /// book, `flush`) and at most every write interval while reading; never per page turn.
+    /// book, `flush`, closing), at most every write interval while this device is the passive
+    /// writer, and whenever a place this device reached would otherwise be dropped or replaced
+    /// unwritten; never per page turn. Until the cell has been opened the machine assumes this
+    /// member may write records: a write the account refuses is not an error.
     WritePosition {
         /// The place.
         anchor: Anchor,

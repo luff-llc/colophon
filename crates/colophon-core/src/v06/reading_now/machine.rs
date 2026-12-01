@@ -4,7 +4,7 @@
 //! a book differs from a position in audio: no clock, no projection and no reading of a player.
 use super::anchor::{Anchor, Presence};
 use super::types::*;
-use super::MAXIMUM_INTEGER;
+use super::{MAXIMUM_INTEGER, MINIMUM_PUBLISH_INTERVAL_MS, MINIMUM_WRITE_INTERVAL_MS};
 use crate::v06::now_playing::{
     valid_text, Availability, CellCommand, CellOpened, CellView, CodingError, HandoffPolicy, Member,
     OpenFailure, PauseReason, Unavailable,
@@ -143,26 +143,31 @@ pub struct ReadingNow {
     /// ID, message id and when they are forgotten. The core handles commands in order, so a
     /// refused publish is the oldest of them.
     outstanding: VecDeque<(u64, Id, u64)>,
-    /// Requests waiting for the holder.
-    waiting: Vec<u64>,
+    /// Requests waiting for the holder, in the order they were made, each with its own intent.
+    /// The latest one's intent decides where this device opens; a cancelled or refused request
+    /// never changes another's.
+    waiting: Vec<(u64, Intent)>,
     /// Requests made while a pass was in flight, waiting for it to settle.
-    pass_waiters: Vec<u64>,
+    pass_waiters: Vec<(u64, Intent)>,
     /// The pass settled during this call: start its waiters at the end of the call.
     settle_waiters: bool,
     request_deadline: Option<u64>,
     /// The last request ended in `readLocally` while its ask was pending in the core.
     reading_locally: bool,
-    /// The latest request was made for this device's own place ([`Intent::Here`]).
-    keep_local: bool,
-    /// The state given with this device's pending take, and whether it is this device's own
-    /// place rather than the cell's last anchor.
+    /// The state given with this device's pending take; whether it is this device's own place
+    /// rather than the cell's last anchor; and whether it was supplied for a `here` request.
     take_state: Option<Vec<u8>>,
     take_last_known: bool,
+    take_here: bool,
     /// The state bytes this device itself supplied to the core (with its join or its take),
     /// until the core reports another member's state: what makes a state "its own".
     supplied: Option<Vec<u8>>,
 
     local: Option<Anchor>,
+    /// `local` is a place this device reached by its own reading (reported with `update`, or
+    /// kept from its last run), not one it received from the cell or mirrors from the holder.
+    /// Only such a place is this device's to write.
+    local_own: bool,
     last_anchor: Option<Anchor>,
     /// The member that published `last_anchor`.
     last_anchor_from: Option<MemberId>,
@@ -175,8 +180,11 @@ pub struct ReadingNow {
     pending_publish: bool,
     last_presence: Option<u64>,
     tracked: VecDeque<(u64, Tracked)>,
-    /// The place last given to the application to write.
+    /// The place last known to be written: the last one given to the application to write, or
+    /// at start the place the durable record holds.
     last_written: Option<Anchor>,
+    /// This device was a passive writer when the last call ended.
+    was_writer: bool,
     /// When a moved place must be written at the latest.
     write_due: Option<u64>,
 
@@ -200,6 +208,12 @@ impl ReadingNow {
         if policy.fold != Fold::Latest || policy.take != TakeRule::Free {
             return Err(OptionsError::Policy);
         }
+        // The cadences are the cell's: an application may slow them, not quicken them.
+        if options.publish_interval_ms.is_some_and(|v| v < MINIMUM_PUBLISH_INTERVAL_MS)
+            || options.write_interval_ms.is_some_and(|v| v < MINIMUM_WRITE_INTERVAL_MS)
+        {
+            return Err(OptionsError::Interval);
+        }
         let positive = |v: u64, d: u64| if v == 0 { d } else { v };
         let holder_timeout = positive(policy.holder_timeout_ms, 15_000);
         let ask_timeout = positive(policy.ask_timeout_ms, 1_500);
@@ -212,9 +226,24 @@ impl ReadingNow {
                 .clamp(1, MAXIMUM_INTEGER),
             latch_ms: holder_timeout,
             gate_ms: ask_timeout,
-            publish_ms: options.publish_interval_ms.unwrap_or(500).min(60_000),
-            write_ms: options.write_interval_ms.unwrap_or(300_000).clamp(1_000, MAXIMUM_INTEGER),
+            publish_ms: options
+                .publish_interval_ms
+                .unwrap_or(MINIMUM_PUBLISH_INTERVAL_MS)
+                .min(60_000),
+            write_ms: options
+                .write_interval_ms
+                .unwrap_or(MINIMUM_WRITE_INTERVAL_MS)
+                .min(MAXIMUM_INTEGER),
         };
+        // A kept anchor is a place this device reached and may never have written (it may have
+        // stopped before the write interval): it is unwritten unless the record says the same
+        // place. With only the record's anchor, that is where this device is, and it is written.
+        let recorded = options.recorded_anchor;
+        let kept_unwritten = options
+            .restored_anchor
+            .as_ref()
+            .is_some_and(|k| recorded.as_ref().is_none_or(|r| !r.same_place(k)));
+        let local = options.restored_anchor.or_else(|| recorded.clone());
         let mut m = Self {
             me: me.to_owned(),
             label: options.label,
@@ -242,13 +271,14 @@ impl ReadingNow {
             settle_waiters: false,
             request_deadline: None,
             reading_locally: false,
-            keep_local: false,
             take_state: None,
             take_last_known: false,
+            take_here: false,
             supplied: None,
-            // The kept or seeded place is taken as written: the last run wrote it at its stop.
-            last_written: options.restored_anchor.clone(),
-            local: options.restored_anchor,
+            last_written: recorded,
+            was_writer: false,
+            local,
+            local_own: kept_unwritten,
             last_anchor: None,
             last_anchor_from: None,
             holder_lapsed: false,
@@ -272,6 +302,7 @@ impl ReadingNow {
             },
             out: Vec::new(),
         };
+        m.was_writer = m.writes_passive(None);
         m.published = m.snapshot();
         Ok(m)
     }
@@ -403,7 +434,7 @@ impl ReadingNow {
                     reason: reason.to_owned(),
                 }
             });
-            let o = self.read_locally(Unavailable::CellFailed {
+            let o = self.waiting_read_locally(Unavailable::CellFailed {
                 reason: reason.to_owned(),
             });
             self.resolve(o);
@@ -458,7 +489,7 @@ impl ReadingNow {
                 (Some(Tracked::Ask | Tracked::Take), Some(reason))
                     if !self.closed && !self.waiting.is_empty() =>
                 {
-                    let o = self.read_locally(Unavailable::CellFailed {
+                    let o = self.waiting_read_locally(Unavailable::CellFailed {
                         reason: reason.to_owned(),
                     });
                     self.resolve(o);
@@ -475,7 +506,7 @@ impl ReadingNow {
         if !self.closed {
             self.stream_live = live;
             if !live && !self.waiting.is_empty() {
-                let o = self.read_locally(Unavailable::StreamDown);
+                let o = self.waiting_read_locally(Unavailable::StreamDown);
                 self.resolve(o);
             }
             if live {
@@ -500,12 +531,27 @@ impl ReadingNow {
             place.reading,
         )?;
         self.enter(now);
+        // The place is this device's own unless it only mirrors what the cell holds from another
+        // member; the same place reported again is whose it was.
+        let same = self.local.as_ref().is_some_and(|l| l.same_place(&anchor));
+        if !same {
+            let mirrored = !self.holds
+                && self.last_anchor_from.as_deref().is_some_and(|f| f != self.me)
+                && self.last_anchor.as_ref().is_some_and(|a| a.same_place(&anchor));
+            self.local_own = !mirrored;
+        }
         let before = self.local.replace(anchor.clone());
         // A new report lifts the latches of a missing stopped anchor, not of a failed publish.
         self.latches.retain(|_, (_, class)| *class != LatchClass::Place);
         let moved_on = before
             .as_ref()
             .is_none_or(|b| b.book() != anchor.book() || b.reading() != anchor.reading());
+        // A page reached while the stopped anchor of a pass is not yet ordered still belongs to
+        // the handover: the stopped anchor is published again at that place, and the pass waits
+        // for this one. After the pass is issued the place stays this device's own to write.
+        if !same && self.passing.is_some() && self.pass_publish.is_some() && self.view.is_holder {
+            self.restop(anchor.with_reading(false));
+        }
         if self.holds && self.passing.is_none() {
             let due = self
                 .last_published
@@ -520,8 +566,8 @@ impl ReadingNow {
             self.send_presence();
         }
         // Closing the book is a stop: the place is written now.
-        if !anchor.reading() && self.writes_passive(Some(anchor.book())) {
-            self.write_if_moved();
+        if !anchor.reading() {
+            self.keep_place();
         }
         Ok(self.finish())
     }
@@ -530,27 +576,26 @@ impl ReadingNow {
     /// as [`Effect::Resolved`] (in these effects when it is known at once).
     pub fn request_reading(&mut self, intent: Intent, now: u64) -> (Option<u64>, Vec<Effect>) {
         self.enter(now);
-        self.keep_local = intent == Intent::Here && self.local.is_some();
         let Some(id) = bump(&mut self.next_request) else {
             // The request counter is spent: the request gets no ID and is answered at once.
-            let outcome = self.read_locally(Unavailable::Exhausted);
+            let outcome = self.read_locally(Unavailable::Exhausted, intent);
             self.out.push(Effect::RequestRefused { outcome });
             return (None, self.finish());
         };
         if self.waiting.len() + self.pass_waiters.len() >= MAX_WAITING_REQUESTS {
-            let o = self.read_locally(Unavailable::TooManyRequests);
+            let o = self.read_locally(Unavailable::TooManyRequests, intent);
             self.answer(id, o);
         } else if self.passing.is_some() && !self.closed && !self.leaving {
             // A pass in flight: this device stepped back but its core may still hold. The
             // request waits for the pass to settle, whatever else is unavailable meanwhile (the
             // pass decides whether this device still holds anything), and never asks this device
             // itself.
-            self.pass_waiters.push(id);
+            self.pass_waiters.push((id, intent));
         } else if let Some(reason) = self.unavailable() {
-            let o = self.read_locally(reason);
+            let o = self.read_locally(reason, intent);
             self.answer(id, o);
         } else {
-            self.start_request(id);
+            self.start_request(id, intent);
         }
         (Some(id), self.finish())
     }
@@ -560,16 +605,16 @@ impl ReadingNow {
         self.enter(now);
         match request {
             None => {
-                for id in std::mem::take(&mut self.pass_waiters) {
+                for (id, _) in std::mem::take(&mut self.pass_waiters) {
                     self.answer(id, Outcome::Cancelled);
                 }
                 self.resolve(Outcome::Cancelled);
             }
             Some(id) => {
-                if let Some(i) = self.pass_waiters.iter().position(|w| *w == id) {
+                if let Some(i) = self.pass_waiters.iter().position(|(w, _)| *w == id) {
                     self.pass_waiters.remove(i);
                     self.answer(id, Outcome::Cancelled);
-                } else if let Some(i) = self.waiting.iter().position(|w| *w == id) {
+                } else if let Some(i) = self.waiting.iter().position(|(w, _)| *w == id) {
                     self.waiting.remove(i);
                     if self.waiting.is_empty() {
                         self.request_deadline = None;
@@ -580,12 +625,12 @@ impl ReadingNow {
         }
         self.finish()
     }
-    /// The application leaves the foreground or is about to be suspended: a moved place this
-    /// device is the passive writer of is written now.
+    /// The application leaves the foreground or is about to be suspended: a place this device
+    /// reached and has not written is written now.
     pub fn flush(&mut self, now: u64) -> Vec<Effect> {
         self.enter(now);
-        if !self.closed && self.writes_passive(None) {
-            self.write_if_moved();
+        if !self.closed {
+            self.keep_place();
         }
         self.finish()
     }
@@ -644,13 +689,19 @@ impl ReadingNow {
         // Requests that waited for a pass go on once the input that settled it is handled, so
         // they see the state it left.
         while std::mem::take(&mut self.settle_waiters) {
-            for id in std::mem::take(&mut self.pass_waiters) {
-                self.start_request(id);
+            for (id, intent) in std::mem::take(&mut self.pass_waiters) {
+                self.start_request(id, intent);
             }
         }
-        // A moved place this device is the passive writer of is written within the write
-        // interval; one it is not the writer of is not scheduled.
-        if !self.closed && self.moved() && self.writes_passive(None) {
+        // The rule: a device that stops being the passive writer of its place writes it first,
+        // so a pending write is never dropped. While it is the writer, a moved place is written
+        // within the write interval.
+        let writer = !self.closed && self.writes_passive(None);
+        if self.was_writer && !writer {
+            self.keep_place();
+        }
+        self.was_writer = writer;
+        if writer && self.moved() {
             if self.write_due.is_none() {
                 self.write_due = Some(self.now.saturating_add(self.t.write_ms));
             }
@@ -737,13 +788,25 @@ impl ReadingNow {
             (None, _) => false,
         }
     }
-    /// This device's place is not the one last given to be written.
+    /// This device reached its place by its own reading, and it is not the place last known to
+    /// be written.
     fn moved(&self) -> bool {
-        self.local
-            .as_ref()
-            .is_some_and(|l| self.last_written.as_ref().is_none_or(|w| !w.same_place(l)))
+        self.local_own
+            && self
+                .local
+                .as_ref()
+                .is_some_and(|l| self.last_written.as_ref().is_none_or(|w| !w.same_place(l)))
     }
-    fn write_if_moved(&mut self) {
+    /// The one rule of this machine about places: **a place this device reached is never
+    /// dropped or overwritten while it is unwritten.** Every path that clears a pending write,
+    /// ends this device's time as a passive writer, replaces its place with another device's, or
+    /// closes, comes through here first; so do the stops (stepping back, closing the book,
+    /// `flush`) and the write interval. It asks the application to write the place when it is
+    /// this device's own and differs from the last one known to be written.
+    ///
+    /// Until the cell has been opened the machine does not know whether this member may write
+    /// records, and assumes it may: a write the account then refuses is not an error.
+    fn keep_place(&mut self) {
         if !self.moved() || !self.may_write_records() {
             return;
         }
@@ -752,6 +815,13 @@ impl ReadingNow {
             self.write_due = None;
             self.out.push(Effect::WritePosition { anchor });
         }
+    }
+    /// Replace this device's place with one it received: under the rule, its own place is
+    /// written first.
+    fn replace_place(&mut self, received: Anchor) {
+        self.keep_place();
+        self.local = Some(received);
+        self.local_own = false;
     }
     fn housekeeping_runs(&self) -> bool {
         self.cell_open && self.failure.is_none() && !self.closed
@@ -804,7 +874,7 @@ impl ReadingNow {
         self.failure = Some(Unavailable::CellFailed { reason: reason.clone() });
         self.clear_pass();
         self.lose_role(PauseReason::Failed { reason: reason.clone() });
-        let o = self.read_locally(Unavailable::CellFailed { reason });
+        let o = self.waiting_read_locally(Unavailable::CellFailed { reason });
         self.resolve(o);
     }
     /// Test support: start every counter at `next`, to reach exhaustion.
@@ -823,14 +893,14 @@ impl ReadingNow {
         if self.request_deadline.is_some_and(|d| now >= d) {
             self.request_deadline = None;
             if !self.waiting.is_empty() {
-                let o = self.read_locally(Unavailable::NoAnswer);
+                let o = self.waiting_read_locally(Unavailable::NoAnswer);
                 self.resolve(o);
             }
         }
         if self.write_due.is_some_and(|d| now >= d) {
             self.write_due = None;
             if self.writes_passive(None) {
-                self.write_if_moved();
+                self.keep_place();
             }
         }
         if !self.housekeeping_runs() {
@@ -855,34 +925,35 @@ impl ReadingNow {
 
     // --- Requests -------------------------------------------------------------------------------
 
-    fn start_request(&mut self, id: u64) {
+    fn start_request(&mut self, id: u64, intent: Intent) {
         if let Some(reason) = self.unavailable() {
-            let o = self.read_locally(reason);
+            let o = self.read_locally(reason, intent);
             self.answer(id, o);
             return;
         }
         if self.passing.is_some() {
-            self.pass_waiters.push(id);
+            self.pass_waiters.push((id, intent));
             return;
         }
         if self.holds {
-            self.keep_local = false;
             let start = self.best(StartSource::Held);
             self.start_reading(start.as_ref());
             self.answer(id, Outcome::Read { start });
             return;
         }
         if !self.waiting.is_empty() {
-            self.waiting.push(id);
+            self.waiting.push((id, intent));
             return;
         }
         // The state a take starts from: this device's own place when it asks for it, else the
         // last anchor known, as it is.
-        let from = if self.keep_local { self.own(StartSource::Here) } else { self.best(StartSource::Local) };
+        let here = intent == Intent::Here && self.local.is_some();
+        let from = if here { self.own(StartSource::Here) } else { self.best(StartSource::Local) };
+        self.take_here = here;
         self.take_last_known = from.as_ref().is_some_and(|s| s.last_known);
         self.take_state = from.map(|s| s.anchor.encode());
         self.supplied = self.take_state.clone();
-        self.waiting.push(id);
+        self.waiting.push((id, intent));
         let state = self.take_state.clone().map(Bytes);
         if self.view.holder.is_none() {
             self.send(CellCommand::Take { state });
@@ -904,15 +975,25 @@ impl ReadingNow {
         if matches!(outcome, Outcome::Cancelled) {
             self.reading_locally = false;
         }
-        self.keep_local = false;
         self.request_deadline = None;
-        for id in std::mem::take(&mut self.waiting) {
+        for (id, _) in std::mem::take(&mut self.waiting) {
             self.answer(id, outcome.clone());
         }
     }
-    fn read_locally(&self, reason: Unavailable) -> Outcome {
-        let start = if self.keep_local { self.own(StartSource::Here) } else { self.best(StartSource::Local) };
+    /// The intent that decides where this device opens: the latest waiting request's.
+    fn waiting_intent(&self) -> Intent {
+        self.waiting.last().map_or(Intent::Continue, |(_, i)| *i)
+    }
+    /// Reading here because handoff is unavailable: this device's own place for `here`, else
+    /// its best knowledge. Nothing is replaced, so nothing needs writing first.
+    fn read_locally(&self, reason: Unavailable, intent: Intent) -> Outcome {
+        let here = intent == Intent::Here && self.local.is_some();
+        let start = if here { self.own(StartSource::Here) } else { self.best(StartSource::Local) };
         Outcome::ReadLocally { reason, start }
+    }
+    /// The same, for every request waiting for the holder.
+    fn waiting_read_locally(&self, reason: Unavailable) -> Outcome {
+        self.read_locally(reason, self.waiting_intent())
     }
     /// This device's own place as a start.
     fn own(&self, source: StartSource) -> Option<Start> {
@@ -975,11 +1056,14 @@ impl ReadingNow {
                 self.clear_pass();
                 self.take_state = None;
                 // The place of another member that this device does not open at.
-                let received = if own_state { prior } else { anchor.clone().zip(publisher.clone()) };
+                let received = if own_state { prior.clone() } else { anchor.clone().zip(publisher.clone()) };
+                let took_here = std::mem::take(&mut self.take_here);
                 if !self.waiting.is_empty() {
                     self.reading_locally = false;
-                    let keep = std::mem::take(&mut self.keep_local);
-                    let start = match (keep, self.own(StartSource::Here)) {
+                    // The latest waiting request's intent decides the place; every waiting
+                    // request is answered with that one outcome.
+                    let here = self.waiting_intent() == Intent::Here;
+                    let start = match (here, self.own(StartSource::Here)) {
                         (true, Some(mine)) => {
                             self.offer(received, &mine.anchor);
                             Some(mine)
@@ -994,7 +1078,14 @@ impl ReadingNow {
                                     from: self.followed.clone(),
                                 }
                             };
-                            anchor.map(|a| Start {
+                            // To continue is to open where the account is. A take this device
+                            // supplied with its own place (for an earlier `here` request) opens
+                            // at the last anchor it knew of the cell, when it knew one.
+                            let (place, publisher, last_known) = match (own_state && took_here, prior) {
+                                (true, Some((a, from))) => (Some(a), Some(from), false),
+                                _ => (anchor, publisher, last_known),
+                            };
+                            place.map(|a| Start {
                                 source,
                                 anchor: a,
                                 publisher,
@@ -1011,7 +1102,6 @@ impl ReadingNow {
                     // anchor, or a device that was holding already, publishes this device's
                     // place as it is; otherwise the received state is published as a stopped
                     // place.
-                    self.keep_local = false;
                     let was_reading_locally = std::mem::take(&mut self.reading_locally);
                     let mine = self.local.clone();
                     let own = mine.is_some() && (was_reading_locally || own_state || was_holder);
@@ -1019,10 +1109,10 @@ impl ReadingNow {
                         self.offer(received, m);
                         self.publish(m.clone());
                     } else if let Some(a) = anchor {
+                        // Another device's place: this device's own, if unwritten, is written
+                        // before it is replaced.
                         let stopped = a.with_reading(false);
-                        self.local = Some(stopped.clone());
-                        // Another device's place, which that device wrote at its stop.
-                        self.last_written = Some(stopped.clone());
+                        self.replace_place(stopped.clone());
                         self.publish(stopped);
                     } else if let Some(m) = mine {
                         let stopped = m.with_reading(false);
@@ -1161,7 +1251,7 @@ impl ReadingNow {
                     } else {
                         Unavailable::CellFailed { reason }
                     };
-                    let o = self.read_locally(why);
+                    let o = self.waiting_read_locally(why);
                     self.resolve(o);
                 }
             }
@@ -1204,12 +1294,16 @@ impl ReadingNow {
         self.passing = Some(to.to_owned());
         self.holds = false;
         self.pending_publish = false;
+        if self.local.is_none() {
+            // Nothing was reported here: the stopped place is the cell's, not this device's own.
+            self.local_own = false;
+        }
         self.local = Some(stopped.clone());
         let to_member = self.member(to);
         self.out.push(Effect::StepBack {
             reason: PauseReason::Passed { to: to_member },
         });
-        self.write_if_moved();
+        self.keep_place();
         // The authoritative view: the role is already gone, so the pass is abandoned.
         if !self.view.is_holder {
             self.clear_pass();
@@ -1231,6 +1325,23 @@ impl ReadingNow {
                 // Not issued (a spent counter): the machine has failed closed already.
                 self.clear_pass();
             }
+        }
+    }
+    /// A place reached while the stopped anchor of the pass in flight is not yet ordered: the
+    /// stopped anchor is published again there, and the pass waits for this one instead, within
+    /// the deadline the first was given. The pass then carries the place the person last reached.
+    fn restop(&mut self, stopped: Anchor) {
+        let Some(deadline) = self.pass_publish.as_ref().map(|g| g.deadline) else {
+            return;
+        };
+        let snapshot = stopped.encode();
+        if let Some((command, message)) = self.publish_tracked(stopped, true) {
+            self.pass_publish = Some(StoppedGate {
+                command,
+                message,
+                snapshot,
+                deadline,
+            });
         }
     }
     /// The core ordered the stopped anchor: pass it, if this device still holds.
@@ -1312,18 +1423,20 @@ impl ReadingNow {
             self.local = Some(mine.with_reading(false));
         }
         self.out.push(Effect::StepBack { reason });
-        self.write_if_moved();
+        self.keep_place();
         self.send_presence();
     }
     /// This device starts reading as holder from `start`: published as reading there.
     fn start_reading(&mut self, start: Option<&Start>) {
         let Some(s) = start else { return };
         let a = s.anchor.with_reading(true);
-        if matches!(s.source, StartSource::Passed { .. }) {
-            // The passer wrote this place at its stop: it is not this device's to write again.
-            self.last_written = Some(a.clone());
+        if self.local.as_ref().is_some_and(|l| l.same_place(&a)) {
+            self.local = Some(a.clone());
+        } else {
+            // Opening at a place received from the cell: this device's own, if unwritten, is
+            // written before it is replaced. The received place is not this device's to write.
+            self.replace_place(a.clone());
         }
-        self.local = Some(a.clone());
         if self.holds {
             self.publish(a);
         }
@@ -1334,11 +1447,9 @@ impl ReadingNow {
     fn end(&mut self) {
         self.clear_pass();
         self.lose_role(PauseReason::Ended);
-        // A device that was not holding still writes a moved place it is the writer of.
-        if self.writes_passive(None) {
-            self.write_if_moved();
-        }
-        let o = self.read_locally(Unavailable::Closed);
+        // Closing: a place this device reached and has not written is written, whoever holds.
+        self.keep_place();
+        let o = self.waiting_read_locally(Unavailable::Closed);
         self.resolve(o);
     }
     fn do_close(&mut self) {

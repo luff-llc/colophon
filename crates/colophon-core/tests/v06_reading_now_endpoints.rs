@@ -5,10 +5,14 @@
 //! devices read offline and reconnect, a follower without write access never asks, and a property
 //! test over random reading, requests and cut links.
 //!
-//! "No lost place" is checked wherever a pass happens, by the harness itself: the bytes of the
-//! passer's final ordered message, the `pass` snapshot, the state the new holder starts with and
-//! the start its application is given are equal; and a device that steps back has written the
-//! last place it reached while it held the role.
+//! "No lost place" is checked by the harness itself, in every test. Wherever a pass happens, the
+//! bytes of the passer's final ordered message, the `pass` snapshot, the state the new holder
+//! starts with and the start its application is given are equal. And every place a device
+//! reaches by its own reading (as holder, as a follower, during a pass, cut off) is followed
+//! until that device moves on from it itself: if instead its place is replaced by another
+//! device's, or it closes, that place must by then be the state the role was passed with, have
+//! been offered to an application as `OtherState`, or have been given to be written by the
+//! device that reached it.
 #![allow(clippy::unwrap_used)]
 mod v06_codec_support;
 
@@ -69,6 +73,9 @@ struct Device {
     passed_in: Vec<(Vec<u8>, String)>,
     /// The last place this device reported while it held the role, not yet seen written.
     reached: Option<Anchor>,
+    /// The last place this device reached by its own reading, in any role, while it is still
+    /// the place it is at.
+    own: Option<Anchor>,
     closed: bool,
 }
 
@@ -128,6 +135,7 @@ fn make(seed: u8, random: u8, options: impl FnOnce(&mut Options)) -> Device {
         passes: Vec::new(),
         passed_in: Vec::new(),
         reached: None,
+        own: None,
         closed: false,
     }
 }
@@ -253,6 +261,41 @@ impl World {
                 | Effect::StateChanged => {}
             }
         }
+        self.check_own(i);
+    }
+    /// Whether a place device `i` reached is kept somewhere: given to be written by `i`, offered
+    /// to some application, or the state a holder started with by a pass.
+    fn accounted(&self, i: usize, place: &Anchor) -> bool {
+        self.d[i].writes.iter().any(|w| w.same_place(place))
+            || self.d.iter().any(|d| d.others.iter().any(|(a, _)| a.as_ref().is_some_and(|a| a.same_place(place))))
+            || self
+                .d
+                .iter()
+                .any(|d| d.passed_in.iter().any(|(b, _)| Anchor::decode(b).is_ok_and(|a| a.same_place(place))))
+    }
+    /// The invariant: when the place device `i` reached is no longer the place it is at (it was
+    /// replaced by another device's) or `i` has closed, that place is accounted for.
+    fn check_own(&mut self, i: usize) {
+        let Some(own) = self.d[i].own.clone() else { return };
+        let still_there = self.d[i].rn.state().local_anchor.is_some_and(|l| l.same_place(&own));
+        if still_there && !self.d[i].closed {
+            return;
+        }
+        assert!(
+            self.accounted(i, &own),
+            "device {i} lost a place it reached: {own:?}; it wrote {:?}",
+            self.d[i].writes
+        );
+        self.d[i].own = None;
+    }
+    /// Close every device, as their applications ending would: after it no reached place is
+    /// held in memory only.
+    fn close_all(&mut self) {
+        for i in 0..self.d.len() {
+            let fx = self.d[i].rn.close(self.now);
+            self.carry(i, fx.into());
+            assert!(self.d[i].own.is_none(), "device {i} closed holding an unaccounted place");
+        }
     }
     fn join(&mut self, i: usize) {
         let state = self.d[i].rn.join_state().map(Bytes);
@@ -275,9 +318,12 @@ impl World {
     }
     fn report(&mut self, i: usize, p: Place) {
         let fx = self.d[i].rn.update(&p, self.now).unwrap();
+        let local = self.d[i].rn.state().local_anchor;
         if self.d[i].rn.state().is_holder {
-            self.d[i].reached = self.d[i].rn.state().local_anchor;
+            self.d[i].reached = local.clone();
         }
+        // The person moved on from the place before by reading: that one is no longer owed.
+        self.d[i].own = local;
         self.carry(i, fx.into());
     }
     /// Device `i` loses its network: frames stop both ways, and its hosts say so.
@@ -458,8 +504,8 @@ fn a_device_with_only_a_record_starts_from_it_as_the_last_known_place() {
     // Nobody is in the session: the place comes from the record this device seeded its anchor
     // from, which may be a write interval old.
     let seeded = Anchor::from_record("book-1", 0.2, Some(200), None, false).unwrap();
-    let kept = seeded.clone();
-    let mut w = World::new(vec![make(1, 71, |o| o.restored_anchor = Some(kept)), make(2, 72, |_| {})]);
+    let recorded = seeded.clone();
+    let mut w = World::new(vec![make(1, 71, |o| o.recorded_anchor = Some(recorded)), make(2, 72, |_| {})]);
     let id = w.request(0, Intent::Continue);
     w.run(1_000);
     let start = start_of(w.outcome(0, id));
@@ -467,27 +513,60 @@ fn a_device_with_only_a_record_starts_from_it_as_the_last_known_place() {
     assert_eq!(start.anchor, seeded);
     assert!(start.last_known);
     assert_eq!(w.last_anchor(1), Some(seeded.with_reading(true)));
+    // The record already holds that place: closing writes nothing.
+    w.close_all();
+    assert!(w.d[0].writes.is_empty());
 }
 
 #[test]
-fn two_devices_read_offline_and_neither_place_is_lost_on_reconnecting() {
-    let fast_writes = |o: &mut Options| o.write_interval_ms = Some(5_000);
-    let mut w = World::new(vec![make(1, 41, fast_writes), make(2, 42, fast_writes)]);
-    let (a, b) = (w.d[0].id.clone(), w.d[1].id.clone());
+fn a_kept_place_the_record_does_not_hold_is_written_when_the_device_restarts_displaced() {
+    // The last run reached page 7 and ended before the write interval; the record holds page 5.
+    // Meanwhile another device holds the cell. On restarting, this device is a follower of that
+    // book: its kept place is written, and opening the book where the account is replaces it
+    // only after that.
+    let both = |o: &mut Options| {
+        o.restored_anchor = Some(anchor(7, false));
+        o.recorded_anchor = Some(anchor(5, false));
+    };
+    let mut w = World::new(vec![make(2, 75, |_| {})]);
+    let id = w.request(0, Intent::Continue);
+    w.run(500);
+    assert!(matches!(w.outcome(0, id), Some(Outcome::Read { .. })));
+    w.turn(0, 20);
+    w.run(1_000);
+    w.d.push(make(1, 76, both));
+    w.cut.push(false);
+    w.d[1].own = Some(anchor(7, false));
+    w.join(1);
+    w.run(3_000);
+    assert_eq!(w.last_anchor(1), Some(anchor(20, true)));
+    assert_eq!(w.d[1].writes, [anchor(7, false)]);
+    let id = w.request(1, Intent::Continue);
+    w.run(3_000);
+    assert_eq!(start_of(w.outcome(1, id)).anchor, anchor(20, false));
+    assert_eq!(w.d[1].writes, [anchor(7, false)]);
+    w.close_all();
+}
+
+/// Device 0 holds at page 5; both devices lose the network; device 0 reads to page 10 and
+/// device 1, reading locally from the last place it knew, to page 30. Less than a write interval
+/// passes, so neither has written anything; then both reconnect.
+fn both_read_offline_and_reconnect() -> World {
+    let mut w = World::new(vec![make(1, 41, |_| {}), make(2, 42, |_| {})]);
+    let a = w.d[0].id.clone();
     let id = w.request(0, Intent::Continue);
     w.run(500);
     assert!(matches!(w.outcome(0, id), Some(Outcome::Read { .. })));
     w.turn(0, 5);
     w.run(2_000);
-    // Both lose the network. a, the holder, reads to page 10.
     w.cut(0);
     w.cut(1);
     for page in 6..=10 {
         w.turn(0, page);
         w.run(2_000);
     }
-    // The person opens the book on b: handoff is unavailable, so b reads locally from the last
-    // place it knew, and reads on to page 30.
+    // The person opens the book on device 1: handoff is unavailable, so it reads locally from
+    // the last place it knew, and reads on.
     let id = w.request(1, Intent::Continue);
     assert!(matches!(w.outcome(1, id), Some(Outcome::ReadLocally { reason: Unavailable::StreamDown, .. })));
     assert_eq!(start_of(w.outcome(1, id)).anchor, anchor(5, true));
@@ -495,35 +574,82 @@ fn two_devices_read_offline_and_neither_place_is_lost_on_reconnecting() {
         w.turn(1, page);
         w.run(6_000);
     }
-    // Each wrote its own place while cut off; nobody stepped back.
-    assert!(w.d[0].writes.iter().any(|p| p.page() == Some(10)), "{:?}", w.d[0].writes);
-    assert!(w.d[1].writes.iter().any(|p| p.page() == Some(30)), "{:?}", w.d[1].writes);
+    // Cut off, each is the writer of its own place, with a write due at the five-minute
+    // interval: nothing is written yet, and nobody stepped back.
+    assert!(w.now < 60_000, "well inside the write interval");
+    assert!(w.d[0].writes.is_empty() && w.d[1].writes.is_empty());
     assert!(w.d[0].stops.is_empty() && w.d[1].stops.is_empty());
     assert!(w.d[0].rn.state().writes_passive_position && w.d[1].rn.state().writes_passive_position);
-
-    // Both reconnect. The cell settles on one holder; b, where nobody asked, stops writing.
+    // Both reconnect before the interval. The cell settles on one holder, device 0.
     w.restore(0);
     w.restore(1);
     w.run(10_000);
-    assert_eq!((w.holder(0), w.holder(1)), (Some(a.clone()), Some(a.clone())));
+    assert_eq!((w.holder(0), w.holder(1)), (Some(a.clone()), Some(a)));
+    // Device 1 is a follower of that book again and no longer its passive writer: the write it
+    // had pending is not dropped, it is made now. The holder is still the writer of its own.
     assert!(!w.d[1].rn.state().writes_passive_position);
-    // The person turns a page on b: b asks for the role for the place it is at.
+    assert_eq!(w.d[1].writes, [anchor(30, true)]);
+    assert!(w.d[0].writes.is_empty());
+    w
+}
+
+#[test]
+fn two_devices_read_offline_and_neither_place_is_lost_on_reconnecting() {
+    let mut w = both_read_offline_and_reconnect();
+    let (a, b) = (w.d[0].id.clone(), w.d[1].id.clone());
+    // The person turns a page on device 1: it asks for the role for the place it is at.
     w.turn(1, 31);
     let id = w.request(1, Intent::Here);
     w.run(5_000);
     let start = start_of(w.outcome(1, id));
     assert!(matches!(w.outcome(1, id), Some(Outcome::Read { .. })), "{:?}", w.d[1].outcomes);
     assert_eq!(start.source, StartSource::Here);
-    assert_eq!(start.anchor, anchor(31, true), "b keeps its own place");
-    // Exactly one holder, publishing b's place; a's place was written by a and is offered at b.
+    assert_eq!(start.anchor, anchor(31, true), "it keeps its own place");
+    // Exactly one holder, publishing that place; the other's place was written by the device
+    // that reached it, at its step back, and is offered where the person now reads.
     assert_eq!((w.holder(0), w.holder(1)), (Some(b.clone()), Some(b)));
     assert!(w.d[1].rn.state().is_holder && !w.d[0].rn.state().is_holder);
     assert_eq!(w.last_anchor(0), Some(anchor(31, true)));
     assert!(matches!(&w.d[0].stops[..], [PauseReason::Passed { .. }]), "{:?}", w.d[0].stops);
-    // (a wrote page 10 while it was cut off, so stepping back had nothing new to write.)
-    assert!(w.d[0].writes.last().is_some_and(|p| p.same_place(&anchor(10, false))), "{:?}", w.d[0].writes);
+    assert_eq!(w.d[0].writes, [anchor(10, false)]);
     assert_eq!(w.d[1].others, [(Some(anchor(10, false)), a)]);
     assert!(w.d[1].stops.is_empty());
+    w.close_all();
+}
+
+#[test]
+fn a_place_read_offline_is_written_before_the_reader_opens_the_book_where_the_account_is() {
+    // The same reconnection, but the person then opens the book afresh on device 1 (`continue`):
+    // its place is replaced by the holder's. Page 30 was never the cell's state and is offered
+    // to nobody; it is not lost, because device 1 was asked to write it when it stopped being
+    // its writer.
+    let mut w = both_read_offline_and_reconnect();
+    let a = w.d[0].id.clone();
+    let id = w.request(1, Intent::Continue);
+    w.run(5_000);
+    let start = start_of(w.outcome(1, id));
+    assert_eq!(start.source, StartSource::Passed { from: a });
+    assert_eq!(start.anchor, anchor(10, false));
+    assert_eq!(w.d[1].writes, [anchor(30, true)], "written once, before it was replaced");
+    assert_eq!(w.d[0].writes, [anchor(10, false)]);
+    assert!(w.d[1].others.is_empty());
+    w.close_all();
+
+    // And if the person simply closes the application on device 1 instead, the same holds even
+    // when the stream never came back: closing writes the place it reached.
+    let mut w = World::new(vec![make(1, 43, |_| {}), make(2, 44, |_| {})]);
+    let id = w.request(0, Intent::Continue);
+    w.run(500);
+    assert!(matches!(w.outcome(0, id), Some(Outcome::Read { .. })));
+    w.turn(0, 5);
+    w.run(2_000);
+    w.cut(1);
+    w.turn(1, 30);
+    w.run(5_000);
+    assert!(w.d[1].writes.is_empty());
+    w.close_all();
+    assert_eq!(w.d[1].writes, [anchor(30, true)]);
+    assert_eq!(w.d[0].writes, [anchor(5, false)]);
 }
 
 #[test]
@@ -623,15 +749,18 @@ fn the_holder_declines_when_it_has_nothing_to_pass() {
     assert_eq!(w.holder(1), Some(a));
 }
 
-/// Random reading on three devices: page turns, both kinds of request, cut and restored links,
-/// and time. The harness checks every pass and every step back as they happen (`carry`,
-/// `deliver`); at the end, with every link restored, one holder remains and all agree on it.
+/// Random reading on three devices: page turns, both kinds of request (also while another
+/// request waits, so intents mix), cut and restored links, and time. The write interval is the
+/// real one, five minutes, so links are almost always restored before a pending write is due.
+/// The harness checks every pass, every step back and every reached place as they happen
+/// (`carry`, `deliver`, `check_own`); at the end, with every link restored, one holder remains
+/// and all agree on it, and after every application has closed no reached place is unaccounted.
 #[test]
 fn no_place_is_lost_whatever_the_order_of_reading_requests_and_cut_links() {
+    let mut mixed = 0;
     for seed in 1..=16u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-        let fast_writes = |o: &mut Options| o.write_interval_ms = Some(4_000);
-        let mut w = World::new(vec![make(1, 81, fast_writes), make(2, 82, fast_writes), make(3, 83, fast_writes)]);
+        let mut w = World::new(vec![make(1, 81, |_| {}), make(2, 82, |_| {}), make(3, 83, |_| {})]);
         let mut page = [0u64; 3];
         let mut requests: Vec<(usize, u64)> = Vec::new();
         let mut passes = 0;
@@ -640,7 +769,7 @@ fn no_place_is_lost_whatever_the_order_of_reading_requests_and_cut_links() {
             match rng.below(10) {
                 0..=3 => {
                     // The person reads on device i: on a device that is not the reader, a page
-                    // turn is deliberate navigation.
+                    // turn is deliberate navigation, for the place it is at.
                     page[i] += 1 + rng.below(3);
                     w.turn(i, 100 * (i as u64 + 1) + page[i]);
                     if !w.d[i].rn.state().is_holder && !w.d[i].rn.state().requesting {
@@ -648,8 +777,16 @@ fn no_place_is_lost_whatever_the_order_of_reading_requests_and_cut_links() {
                     }
                 }
                 4 | 5 => {
-                    if !w.d[i].rn.state().requesting {
-                        requests.push((i, w.request(i, Intent::Continue)));
+                    // The person opens the book, or navigates again: a request of either kind,
+                    // also while an earlier one of the other kind still waits.
+                    let intent = if rng.below(3) == 0 { Intent::Here } else { Intent::Continue };
+                    requests.push((i, w.request(i, intent)));
+                    // Half of the time the person changes their mind before the role arrives: a
+                    // second request of the other kind while the first still waits.
+                    if rng.below(2) == 0 && w.d[i].rn.state().requesting {
+                        let other = if intent == Intent::Here { Intent::Continue } else { Intent::Here };
+                        requests.push((i, w.request(i, other)));
+                        mixed += 1;
                     }
                 }
                 6 if !w.cut[i] => w.cut(i),
@@ -667,6 +804,7 @@ fn no_place_is_lost_whatever_the_order_of_reading_requests_and_cut_links() {
             }
         }
         w.run(60_000);
+        assert!(w.now < 300_000 + 60_000 + 60_000, "seed {seed}: the run is about one write interval long");
         let holders: Vec<Option<String>> = (0..3).map(|i| w.holder(i)).collect();
         assert!(holders[0].is_some(), "seed {seed}: somebody asked, so somebody holds");
         assert!(holders.iter().all(|h| *h == holders[0]), "seed {seed}: {holders:?}");
@@ -690,5 +828,8 @@ fn no_place_is_lost_whatever_the_order_of_reading_requests_and_cut_links() {
             }
         }
         assert!(passes > 0, "seed {seed}: the role never passed");
+        // Every application closes: no place any device reached is left in memory only.
+        w.close_all();
     }
+    assert!(mixed >= 16, "requests of mixed intents waited together only {mixed} times");
 }
