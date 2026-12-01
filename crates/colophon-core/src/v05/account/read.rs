@@ -34,12 +34,14 @@ pub enum DomainCapability {
     },
     /// This account declares the namespace, but this client has no reducer for it.
     MissingModule,
-    /// Some admitted content is newer than the local projection can interpret.
+    /// Some admitted content is outside the rules understood by the installed module.
     PartiallyUnderstood {
         /// Installed rules and device-local cache generation.
         module: ModuleVersion,
         /// Unrecognized operation kinds, including import children, in sorted order.
         unknown_commands: BTreeSet<String>,
+        /// Known app commands whose payloads the installed module cannot interpret.
+        unsupported_payload_commands: BTreeSet<String>,
         /// Plaintext versions which the record format admits without folding.
         unknown_payload_versions: BTreeSet<u64>,
         /// Number of admitted records containing one or more of the above.
@@ -986,6 +988,18 @@ impl Account {
             .map(|op| op.name.as_str())
             .collect();
         let mut unknown_commands = BTreeSet::new();
+        let mut unsupported_payload_commands = BTreeSet::new();
+        let is_app = self.registry.handler(namespace).is_some();
+        let mut unsupported = |kind: &str, payload: &Value| {
+            if !commands.contains(kind) {
+                unknown_commands.insert(kind.to_owned());
+            } else if is_app && !self.registry.validate_command(namespace, kind, payload) {
+                unsupported_payload_commands.insert(kind.to_owned());
+            } else {
+                return false;
+            }
+            true
+        };
         let mut unknown_payload_versions = BTreeSet::new();
         let mut affected_records = 0;
         for record in &self.d.judgement.records {
@@ -1008,10 +1022,9 @@ impl Account {
             let mut affected = false;
             if kind == crate::imports::BATCH_KIND {
                 if let Some(children) = plain["payload"]["children"].as_array() {
-                    for child_kind in children.iter().filter_map(|c| c["kind"].as_str()) {
-                        if !commands.contains(child_kind) {
-                            unknown_commands.insert(child_kind.to_owned());
-                            affected = true;
+                    for child in children {
+                        if let Some(child_kind) = child["kind"].as_str() {
+                            affected |= unsupported(child_kind, &child["payload"]);
                         }
                     }
                 }
@@ -1022,10 +1035,8 @@ impl Account {
                     | "colophon.resolveHistorical"
                     | "colophon.blobPublish"
                     | "colophon.blobReference"
-            ) && !commands.contains(kind)
-            {
-                unknown_commands.insert(kind.to_owned());
-                affected = true;
+            ) {
+                affected = unsupported(kind, &plain["payload"]);
             }
             affected_records += usize::from(affected);
         }
@@ -1035,6 +1046,7 @@ impl Account {
             DomainCapability::PartiallyUnderstood {
                 module,
                 unknown_commands,
+                unsupported_payload_commands,
                 unknown_payload_versions,
                 affected_records,
             }
