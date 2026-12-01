@@ -1,6 +1,7 @@
 package org.luff.colophon.keys
 
 import com.luff.colophon.*
+import com.luff.colophon.session.PasskeyPresence
 import java.security.KeyPairGenerator
 import java.security.ProviderException
 import java.security.spec.ECGenParameterSpec
@@ -55,6 +56,37 @@ class KeyProvidersTest {
             return """{"rawId":"$rawID","response":{"signature":"${b64(p.signature)}","authenticatorData":"${b64(p.authenticatorData)}","clientDataJSON":"${b64(p.clientData)}"}$ext}"""
         }
     }
+    @Test fun presenceUsesOneImmediatelyAvailableDiscoverableGet() = runBlocking<Unit> {
+        val challenges = mutableListOf<String>()
+        var failure: Exception? = null
+        val client = object : CredentialClient {
+            override suspend fun create(requestJson: String): String = error("unexpected registration")
+            override suspend fun get(requestJson: String): String = error("expected the presence option")
+            override suspend fun get(requestJson: String, preferImmediatelyAvailable: Boolean): String {
+                assertTrue(preferImmediatelyAvailable)
+                val request = keyObject(requestJson.toByteArray())
+                assertEquals("keys.example", request.string("rpId"))
+                assertEquals("required", request.string("userVerification"))
+                assertFalse(request.fields.containsKey("allowCredentials"))
+                assertFalse(request.fields.containsKey("extensions"))
+                challenges.add(requireNotNull(request.string("challenge")))
+                failure?.let { throw it }
+                return """{"rawId":"AQ","response":{"signature":"AQ","authenticatorData":"Ag","clientDataJSON":"Aw","userHandle":"BA"}}"""
+            }
+        }
+        val passkeys = CredentialManagerPasskeys("keys.example", client)
+        val selected = (passkeys.checkPresence() as PasskeyPresence.Credential).identification
+        assertArrayEquals(byteArrayOf(1), selected.credentialId)
+        assertArrayEquals(byteArrayOf(4), selected.userHandle)
+        assertEquals(32, Base64.getUrlDecoder().decode(challenges.single()).size)
+        for ((outcome, reason) in listOf(androidx.credentials.exceptions.NoCredentialException() to PasskeyPresence.Reason.NO_RESPONSE,
+            androidx.credentials.exceptions.GetCredentialCancellationException() to PasskeyPresence.Reason.CANCELLED)) {
+            failure = outcome
+            assertEquals(reason, (passkeys.checkPresence() as PasskeyPresence.NotCompleted).reason)
+        }
+        assertEquals(3, challenges.distinct().size)
+    }
+
     @Test fun registrationAssertionAndSlotOpening(): Unit = runBlocking {
         val credentials = Credentials()
         val provider = PasskeyProvider.register("id.luff.works", "Colophon", byteArrayOf(1), "user", "User", credentials)

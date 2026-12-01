@@ -61,6 +61,25 @@ public struct DiscoverablePasskeys: PasskeyAuthenticator {
         self.rp = rp; self.ceremonies = ceremonies
     }
 
+    /// Performs one discoverable get with a fresh local challenge and no PRF or allowed credentials.
+    public func checkPresence() async -> PasskeyPresence {
+        do {
+            try Task.checkCancellation()
+            let (body, challenge) = try PasskeyIdentification.localChallenge()
+            let result = try await ceremonies.assertDiscoverable(rpID: rp, challenge: challenge, requireVerification: true,
+                                                                 preferImmediatelyAvailable: true)
+            try Task.checkCancellation()
+            let assertion = PasskeyGet(credential: result.credentialID, signature: result.signature,
+                                       authenticatorData: result.authenticatorData, clientData: result.clientData)
+            return .credential(PasskeyIdentification(body: body, assertion: assertion, userHandle: result.userHandle))
+        } catch {
+            switch KeyProviderError.map(error) {
+            case .cancelled, .credentialMissing: return .notCompleted(.noResponse)
+            default: return .notCompleted(.failed)
+            }
+        }
+    }
+
     public func get(challenge: String, credential: Data?) async throws -> PasskeyGet {
         let encoded = challenge.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         guard let bytes = Data(base64Encoded: encoded + String(repeating: "=", count: (4 - encoded.count % 4) % 4)) else {

@@ -6,6 +6,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertContentEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -35,6 +36,55 @@ class PasskeyRecoveryTest {
     private fun owner(relay: RelayHome, passkey: TestPasskey, roles: List<ControllerRole>) =
         Device(homes = listOf(HomeConfiguration("$base/", request = { a -> relay.start(a); relay.memberRequest(a) }, transport = relay.transport())),
             createWithoutHome = false, history = HistoryAccess.MEMBERS, additional = listOf(AdditionalController(passkey, "Passkey", roles)))
+
+    @Test fun aMissingOrUnreadableRequestCannotResumeAJoin() = runBlocking<Unit> {
+        val medium = MemoryMedium()
+        var visible = true
+        var readable = true
+        val storage = object : RecordMedium by medium {
+            override fun listing() = if (visible) medium.listing() else emptyList()
+            override fun read(path: String): ByteArray = if (readable) medium.read(path) else throw StorageException.Unavailable("offline")
+        }
+        val device = Device(medium = medium, storage = storage)
+        try {
+            val join = ColophonJoin.recovery(device.configuration, "ab".repeat(32), base)
+            val member = join.memberId()
+            assertEquals(null, join.existingRequest(member))
+            val raw = join.request()
+            assertContentEquals(raw, join.existingRequest(member))
+            readable = false
+            assertFailsWith<StorageException.Unavailable> { join.existingRequest(member) }
+            assertFailsWith<StorageException.Unavailable> { join.request() }
+            visible = false
+            val passkey = TestPasskey()
+            assertFailsWith<JoinError.MissingRequest> { join.approveOwnJoinWithPasskey(passkey.authenticator()) { fail("opened") } }
+            assertFailsWith<JoinError.MissingRequest> { join.fetchHistory() }
+            assertEquals(0, passkey.assertCount)
+            assertContentEquals(raw, medium.read(OwnRequest.path(member)))
+        } finally { device.close() }
+    }
+
+    @Test fun restoringAWaitingSessionKeepsAMissingRequestAbsent() = runBlocking<Unit> {
+        val owner = Device()
+        try {
+            owner.session.create()
+            val device = Device(medium = owner.medium.copy())
+            try {
+                device.session.restore()
+                val request = device.session.exportRequest()
+                val path = OwnRequest.path(requireNotNull(device.session.memberId))
+                device.session.shutdown()
+                val remaining = MemoryMedium(device.medium.snapshot() - path)
+                val resumed = Device(medium = remaining, member = device.member, owner = device.owner,
+                    secrets = device.secrets, dir = device.dir).session
+                try {
+                    resumed.restore()
+                    assertFailsWith<JoinError.MissingRequest> { resumed.approveOwnRequest(request) }
+                    assertTrue(path !in remaining.snapshot())
+                } finally { resumed.shutdown() }
+            } finally { device.close() }
+        } finally { owner.close() }
+    }
 
     @Test(timeout = 600_000)
     fun recoverFromTheHomeWithAPasskey() = runBlocking<Unit> {
@@ -127,6 +177,41 @@ class PasskeyRecoveryTest {
             val join = ColophonJoin(joiner.configuration, account, "$base/", seq, head)
             join.request()
             assertEquals(JoinHistory.NotAdmitted, join.fetchHistory())
+            val auth = passkey.authenticator()
+            val id = KeyCustody.keyId(passkey)
+            val (body, challenge) = PasskeyIdentification.localChallenge()
+            val selected = PasskeyPresence.Credential(PasskeyIdentification(body, auth.get(challenge, null)))
+            val before = passkey.assertCount
+            assertFailsWith<JoinError.IdentificationNotCompleted> {
+                join.readHistoryWithPasskey(auth, identification = PasskeyPresence.NotCompleted(PasskeyPresence.Reason.NO_RESPONSE))
+            }
+            val read = join.readHistoryWithPasskey(auth, id, selected)
+            assertEquals(before + 1, passkey.assertCount)
+            assertEquals(account, read.accountId)
+            assertEquals("single", read.policy.memberRule)
+            assertEquals(1uL, read.policy.threshold)
+            assertEquals(listOf(relay.id), read.homes.map { it.id })
+            assertEquals(owner.configuration.libraryNamespaces, read.namespaces)
+            for (throwsError in listOf(false, true)) {
+                val gets = passkey.assertCount
+                var reviewed = false
+                assertFailsWith<JoinError.NotAccepted> {
+                    join.approveOwnJoinWithPasskey(auth, id, selected, accept = { verified ->
+                        reviewed = true
+                        assertEquals(read.policy, verified.policy)
+                        assertEquals(read.homes, verified.homes)
+                        assertEquals(read.namespaces, verified.namespaces)
+                        assertEquals(account, verified.accountId)
+                        assertEquals(read.signerController.roles, verified.signerController.roles)
+                        assertEquals(id, verified.signerController.id)
+                        if (throwsError) error("review dismissed")
+                        false
+                    }) { fail("opened after refusal") }
+                }
+                assertTrue(reviewed)
+                assertEquals(gets + 1, passkey.assertCount)
+                assertTrue(joiner.medium.snapshot().keys.none { it.startsWith("authority/") })
+            }
             // The wrong session: one whose owner is not the passkey that read the history.
             rejected("refused:conflict") {
                 join.approveOwnJoinWithPasskey(passkey.authenticator(), KeyCustody.keyId(passkey)) { _ ->
@@ -134,7 +219,8 @@ class PasskeyRecoveryTest {
                         createWithoutHome = false).also { devices.add(it) }.session
                 }
             }
-            val session = join.approveOwnJoinWithPasskey(passkey.authenticator(), KeyCustody.keyId(passkey)) { _ ->
+            val known = PasskeyPresence.Credential(PasskeyIdentification(passkey.credential, passkey.publicKeys().signing))
+            val session = join.approveOwnJoinWithPasskey(auth, id, known, accept = { it.accountId == account }) { _ ->
                 Device(member = joiner.member, medium = joiner.medium, ownerKey = passkey,
                     homes = listOf(HomeConfiguration("$base/", transport = relay.transport())), createWithoutHome = false).also { devices.add(it) }.session
             }
@@ -163,6 +249,7 @@ class PasskeyRecoveryTest {
             // §13.4: a recover controller reads the history.
             val read = recovery.readHistoryWithPasskey(passkey.authenticator(), KeyCustody.keyId(passkey))
             assertEquals(listOf(ControllerRole.RECOVER), read.signerController.roles)
+            recovery.request()
             // It cannot grant at once: refused before anything is stored or signed.
             val gets = passkey.assertCount
             rejected("refused:outOfScope") {

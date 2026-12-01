@@ -123,6 +123,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     private val lane: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1, "colophon-session")
     /** Internal so a test can hold it: an operation queued behind it stays in flight exactly as long as the test says. */
     internal val gate = Mutex()
+    // A first shared-folder open or explicit rejoin publishes a request. A resumed session requires the original.
+    private var startingFolderJoin: Boolean? = null
     private var memberKeys: AsyncKeyProvider = SessionKeys(configuration.keys)
     @Volatile private var engine: ColophonEngine? = null
         set(value) { field = value; if (value == null) memberOpened = false }
@@ -264,6 +266,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         // A member that is not approved yet holds no keys; the records can still be read and the exchange can still
         // bring the approval in. A member opens its epoch shares in `unlockIfPossible`.
         if (opened.run { it.me() }.kind != StandingKind.MEMBER) opened.run { it.load() }
+        if (startingFolderJoin == null) startingFolderJoin = journal.account == null
         if (journal.account == null) { journal.account = account; saveJournal() }
         unlockIfPossible()
     }
@@ -352,7 +355,14 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val readable = ArrayList<String>()
         when (standing.kind) {
             StandingKind.UNKNOWN -> {
-                ensureOwnRequest()
+                val id = memberId ?: throw SessionError.NotReady()
+                if (startingFolderJoin == true) {
+                    val account = accountId ?: throw SessionError.NotReady()
+                    OwnRequest.ensure(configuration, memberKeys, account, id, nowMs)
+                } else {
+                    OwnRequest.required(id, storage())
+                }
+                startingFolderJoin = false
                 return snapshot(SessionPhase.WaitingForApproval, members, pending, homes = homes)
             }
             StandingKind.CONTROLLER -> phase = SessionPhase.Failed(SessionFailure.Other("this identity is a controller, not a member"))
@@ -364,6 +374,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 readable.addAll(readiness.second)
             }
         }
+        startingFolderJoin = false
         val revisions = HashMap<String, ULong>()
         if (phase == SessionPhase.Ready) for (r in engine.run { it.revisions() }) if (r.namespace in readable) revisions[r.namespace] = r.revision
         val notices = currentNotices()
@@ -516,23 +527,21 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
 
     // Requests
 
-    private fun requestPath(id: String) = OwnRequest.path(id)
     private suspend fun ownRequestBytes(): ByteArray {
         val account = accountId ?: throw SessionError.NotReady()
         if (memberId == null) throw SessionError.NotReady()
         return OwnRequest.make(configuration, memberKeys, account, nowMs)
     }
-    private suspend fun ensureOwnRequest() {
-        val id = memberId ?: return
-        val account = accountId ?: throw SessionError.NotReady()
-        OwnRequest.ensure(configuration, memberKeys, account, id, nowMs)
+    /** Self-approval resumes a request even on the first open of this session. */
+    suspend fun resumeOwnRequest(): ByteArray = gated {
+        startingFolderJoin = false
+        OwnRequest.required(KeyCustody.keyId(memberKeys), storage())
     }
     suspend fun exportRequest(): ByteArray = gated {
         loadJournal()
         if (engine == null) reconcile()
         val id = memberId ?: throw SessionError.NotReady()
-        ensureOwnRequest()
-        storage().read(requestPath(id))
+        OwnRequest.required(id, storage())
     }
     private fun pendingRequests(members: List<AccountMember>): List<AccessRequest> {
         val known = members.map { it.id }.toSet()
@@ -1007,6 +1016,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         loadJournal()
         engine?.lock(); engine = null; memberOpened = false
         memberKeys = SessionKeys(keys); memberCustody = null
+        startingFolderJoin = true
         journal.left = false; saveJournal()
         reconcile()
     }

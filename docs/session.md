@@ -179,6 +179,56 @@ that holds its own verified revocation is `denied`, as before.
     (`appointHomes(homes, AdditionalController(passkey, "Passkey", listOf(CONTROL, RECOVER)))`) and answering
     `HomesAppointment.Done` or `HomesAppointment.Pending(transitions)`. Not in the JS session yet.
 
+### Joining with the account’s passkey
+
+Call `join.request()` when the person starts a join. Save the member ID if the app will resume later.
+`join.existingRequest(memberID:)` (Kotlin `existingRequest(memberId)`) looks up that ID without opening a key
+or signing a request. Only an absent file returns `nil` or `null`. A storage or parsing failure throws.
+`fetchHistory()` and `approveOwnJoinWithPasskey` require the original request. If it is missing, they throw
+`JoinError.missingRequest(path:)` (Kotlin `JoinError.MissingRequest`). A grant can only confirm the exact
+request it approved. The one-call `recoverWithPasskey` starts a fresh recovery and creates its request if needed.
+
+On Apple, call `DiscoverablePasskeys.checkPresence()` inside the host’s WebAuthn presentation context.
+On Android, use `CredentialManagerPasskeys.checkPresence()`. Both ask once for a discoverable credential
+of the configured relying party, require user verification, and prefer immediately available credentials.
+The challenge is fresh and stays on the device. A `credential` result carries the credential ID and the
+optional user handle. Use the handle as a lookup hint. A `notCompleted` result never proves absence.
+Apple reports dismissal and an unavailable credential alike as `noResponse`. Android reports
+`NoCredentialException` as `NO_RESPONSE` (which includes withheld consent) and explicit cancellation
+as `CANCELLED`.
+
+Pass the presence result directly to either join method as `identification`. The SDK reuses the selected
+credential and checks the earlier assertion against the relying party. An incomplete result throws
+`identificationNotCompleted` (Kotlin `IdentificationNotCompleted`) without another prompt. Omitting the
+argument performs the usual discoverable assertion. Each 64-entry page still needs its own signed history
+read. A host that collected its own discoverable assertion can construct `PasskeyIdentification` from
+the challenge body, its `PasskeyGet`, and the optional user handle. The assertion’s challenge must be the
+SHA-256 digest of that body. If the host already knows the selected credential’s uncompressed P-256
+signing point, it can construct the identification from the credential ID and signing point instead.
+Wrap either identification in `PasskeyPresence.credential` (Kotlin `PasskeyPresence.Credential`).
+
+```swift
+let presence = await passkeys.checkPresence()
+let session = try await join.approveOwnJoinWithPasskey(passkeys, identification: presence, accept: { history in
+    await reviewAccount(history.accountID, history.policy, history.homes, history.namespaces, history.signerController)
+}, open: openSession)
+```
+
+```kotlin
+val presence = passkeys.checkPresence()
+val session = join.approveOwnJoinWithPasskey(passkeys, identification = presence, accept = { history ->
+    reviewAccount(history.accountId, history.policy, history.homes, history.namespaces, history.signerController)
+}, open = openSession)
+```
+
+In these examples the host supplies the review UI and opens the session with the verified signer.
+The optional `accept` callback receives the same `PasskeyHistory` that a standalone
+`readHistoryWithPasskey` returns. Its policy includes the member rule and thresholds, its Homes carry their
+endpoints and status, and its namespaces include every declaration at the verified head. The signer’s
+controller view includes its roles and whether it holds its own slot. Returning false or throwing from
+the callback yields `JoinError.notAccepted` (Kotlin `JoinError.NotAccepted`) before storing the history,
+opening the slot, or signing the grant.
+
 ## Refresh and the exchange with each home
 
 `refresh()` lists the medium and gives the engine the listing with versions (`advance`, `refresh`, `record_due`). The folder

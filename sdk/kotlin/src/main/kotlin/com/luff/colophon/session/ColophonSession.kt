@@ -237,12 +237,16 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      * exactly those bytes. A session that is not waiting for approval, or a stored request that is not this device's (or
      * not [expected]), is [SessionError.InvalidCommand], before any key is asked.
      */
-    suspend fun approveOwnRequest(expected: ByteArray? = null) {
+    suspend fun approveOwnRequest(expected: ByteArray? = null) = approveOwnRequest(expected, null)
+
+    internal suspend fun approveOwnRequest(expected: ByteArray?, account: String?) {
+        val raw = worker.resumeOwnRequest()
+        if (expected != null && !raw.contentEquals(expected)) throw SessionError.InvalidCommand()
         restore()
+        if (account != null && libraryId != account) throw JoinError.Rejected("refused:conflict", "the session opened another account")
         val member = memberId ?: throw SessionError.NotReady()
         if (phase != SessionPhase.WaitingForApproval) throw SessionError.InvalidCommand()
-        val raw = exportRequest()
-        if (expected != null && !raw.contentEquals(expected)) throw SessionError.InvalidCommand()
+        if (!worker.exportRequest().contentEquals(raw)) throw SessionError.InvalidCommand()
         val scanned = scanRequest(raw)
         if (scanned.request.id != member) throw SessionError.InvalidCommand()
         approve(scanned.request, scanned.pairing)

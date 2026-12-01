@@ -34,8 +34,15 @@ public struct AssertionResult: Sendable {
     public let clientData: Data
     /// Exact WebAuthn PRF results.first, without a host-side transformation, in memory the SDK owns and zeroes.
     public let prfOutput: SecretBytes?
+    /// User handle returned by a discoverable assertion.
+    public let userHandle: Data?
     /// Creates evidence passed unchanged to ColophonKit for verification.
     public init(credentialID: Data, signature: Data, authenticatorData: Data, clientData: Data, prfOutput: SecretBytes?) {
+        self.init(credentialID: credentialID, signature: signature, authenticatorData: authenticatorData,
+                  clientData: clientData, prfOutput: prfOutput, userHandle: nil)
+    }
+    public init(credentialID: Data, signature: Data, authenticatorData: Data, clientData: Data, prfOutput: SecretBytes?, userHandle: Data?) {
+        self.userHandle = userHandle
         self.credentialID = credentialID
         self.signature = signature
         self.authenticatorData = authenticatorData
@@ -58,9 +65,16 @@ public protocol WebAuthnCeremonies: Sendable {
     /// Gets an assertion from any passkey of `rpID` the platform lists (a discoverable get, no PRF), for a device that
     /// does not know the passkey yet (0.5.7). The default implementation is `KeyProviderError.unsupportedHere`.
     func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool) async throws -> AssertionResult
+    func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool,
+                            preferImmediatelyAvailable: Bool) async throws -> AssertionResult
 }
 
 extension WebAuthnCeremonies {
+    public func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool,
+                                   preferImmediatelyAvailable: Bool) async throws -> AssertionResult {
+        try await assertDiscoverable(rpID: rpID, challenge: challenge, requireVerification: requireVerification)
+    }
+
     public func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool) async throws -> AssertionResult {
         throw KeyProviderError.unsupportedHere
     }

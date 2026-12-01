@@ -25,11 +25,25 @@ internal object OwnRequest {
         }
     }
 
+    /** Only a completed listing establishes absence. A listed request must be readable and parseable. */
+    fun existing(memberId: String, medium: RecordMedium): ByteArray? {
+        val path = path(memberId)
+        if (medium.listing().none { it.path == path }) return null
+        val raw = medium.read(path).copyOf()
+        if (com.luff.colophon.accountRequestInfo(raw).member != memberId) {
+            throw JoinError.Rejected("refused:conflict", "the stored request names another member")
+        }
+        return raw
+    }
+
+    fun required(memberId: String, medium: RecordMedium): ByteArray =
+        existing(memberId, medium) ?: throw JoinError.MissingRequest(path(memberId))
+
     /** The stored request of `memberId`, or a new one made and stored. */
     suspend fun ensure(configuration: SessionConfiguration, keys: AsyncKeyProvider, account: String, memberId: String, nowMs: Long): ByteArray {
         val medium = configuration.medium
         val path = path(memberId)
-        try { return medium.read(path) } catch (_: StorageException) {}
+        existing(memberId, medium)?.let { return it }
         val bytes = make(configuration, keys, account, nowMs)
         medium.write(listOf(MediumWrite(path, bytes)))
         return bytes

@@ -37,16 +37,21 @@ class CredentialManagerAdapter(private val context: Context,
         (response as? CreatePublicKeyCredentialResponse)?.registrationResponseJson
             ?: keyFailure(KeyOutcome.UNSUPPORTED_HERE, "Expected public-key registration")
     }.also(created::created)
-    override suspend fun get(requestJson: String): String {
+    override suspend fun get(requestJson: String): String = get(requestJson, preferImmediatelyAvailable = false)
+
+    override suspend fun get(requestJson: String, preferImmediatelyAvailable: Boolean): String {
         // Outside the ceremony, so a cancelled caller sees its own cancellation, not a key failure.
         created.beforeGet(requestJson, readyProbe(requestJson))
         return ceremony {
-            val response = manager.getCredential(context, getRequest(requestJson))
+            val response = manager.getCredential(context, getRequest(requestJson, preferImmediatelyAvailable))
             (response.credential as? PublicKeyCredential)?.authenticationResponseJson
                 ?: keyFailure(KeyOutcome.CREDENTIAL_MISSING, "Expected public-key credential")
         }
     }
-    private fun getRequest(requestJson: String) = GetCredentialRequest(listOf(GetPublicKeyCredentialOption(requestJson)))
+    private fun getRequest(requestJson: String, preferImmediatelyAvailable: Boolean = false) = GetCredentialRequest.Builder()
+        .addCredentialOption(GetPublicKeyCredentialOption(requestJson))
+        .setPreferImmediatelyAvailableCredentials(preferImmediatelyAvailable)
+        .build()
     /** No UI: does the provider offer a credential for this get yet? Null before Android 14. */
     private fun readyProbe(requestJson: String): (suspend () -> Boolean)? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ({ offers(requestJson) }) else null

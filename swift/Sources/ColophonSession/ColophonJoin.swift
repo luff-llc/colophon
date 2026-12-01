@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// What `ColophonJoin.fetchHistory()` found.
@@ -37,6 +36,11 @@ public struct AdmittedHistory: Sendable, Equatable {
 /// fresh head signed by a current home serving at the base, and names the passkey that read it as a current WebAuthn
 /// controller. It has no public initialiser.
 public struct PasskeyHistory: Sendable {
+    public let accountID: String
+    public let policy: Policy
+    /// Current Homes, including a Home whose removal is still pending.
+    public let homes: [Home]
+    public let namespaces: [String]
     /// The files to store (`authority/<seq, eight digits>.json`) before a session is opened.
     public let files: [String: Data]
     /// The passkey that read the history, as the history names it: restore it as the owner controller
@@ -59,6 +63,10 @@ public enum JoinError: Error, Equatable, Sendable {
     case rejected(code: String, detail: String)
     /// The request stored at `requests/<member ID>.json` names another account (an earlier join on this medium).
     case otherRequest(path: String)
+    case missingRequest(path: String)
+    case identificationNotCompleted(PasskeyPresence.Reason)
+    /// The host declined the verified account or its acceptance callback threw.
+    case notAccepted
 }
 
 /// Joining an account at an invite's head (Colophon 0.5.2): a device that holds only the account ID, the home's base, the
@@ -128,14 +136,30 @@ public struct ColophonJoin: Sendable {
         return raw
     }
 
+    /// Looks up a saved member ID without opening the member key. Only absence returns nil.
+    public func existingRequest(memberID id: String) async throws -> Data? {
+        try lookupRequest(id)
+    }
+
+    private func lookupRequest(_ id: String) throws -> Data? {
+        guard let raw = try OwnRequest.existing(id, medium: configuration.location.resolve()) else { return nil }
+        guard OwnRequest.account(raw) == account else { throw JoinError.otherRequest(path: OwnRequest.path(id)) }
+        return raw
+    }
+
+    private func requiredRequest(member: String) throws -> Data {
+        guard let raw = try lookupRequest(member) else { throw JoinError.missingRequest(path: OwnRequest.path(member)) }
+        return raw
+    }
+
     /// Fetch and verify the history. `.notAdmitted` while this member is not (or no longer) admitted; `JoinError` for any
     /// other refusal or a history that is not accepted; a transport failure is thrown as it came (`HomeTransportError`).
     /// A home whose signed head moved while the history was read (`unavailable`: behind; `refused:rollback`: beyond what
     /// was served) is read again, at most `attempts` times in all; a home that keeps serving less than it signed then
     /// fails with `refused:rollback`.
     public func fetchHistory() async throws -> JoinHistory {
-        let request = try await request()
         let member = try await memberID()
+        let request = try requiredRequest(member: member)
         var attempt = 0
         while true {
             attempt += 1
@@ -208,8 +232,9 @@ public struct ColophonJoin: Sendable {
     @MainActor public static func recoverWithPasskey(configuration: SessionConfiguration, account: String, home: URL,
                                                      passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil,
                                                      open: @MainActor (OwnerPasskey) async throws -> ColophonSession) async throws -> ColophonSession {
-        try await recovery(configuration: configuration, account: account, home: home)
-            .approveOwnJoinWithPasskey(passkey, ownerKeyID: ownerKeyID, open: open)
+        let join = recovery(configuration: configuration, account: account, home: home)
+        _ = try await join.request()
+        return try await join.approveOwnJoinWithPasskey(passkey, ownerKeyID: ownerKeyID, open: open)
     }
 
     /// Read and verify the history with a passkey, before this device is a member (Colophon 0.5.7, spec 0.5 §12.3 and
@@ -225,26 +250,47 @@ public struct ColophonJoin: Sendable {
     /// names the passkey as a current WebAuthn controller. The person is asked once to identify the passkey and once per
     /// page of 64 entries (once more without `ownerKeyID` half of the time).
     ///
+    /// Supply a previous presence result as `identification` to reuse its assertion. An incomplete result
+    /// throws `identificationNotCompleted` without prompting again.
     /// Nothing is stored. A home that refuses the passkey (`403 refused:revoked`: not a current controller of this
     /// account) or a history that is not accepted throws `JoinError`; a passkey failure is thrown as the authenticator gave it.
     public func readHistoryWithPasskey(_ passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil) async throws -> PasskeyHistory {
-        // Identify: one get over a body this device chose, never sent anywhere.
-        var body = Data(count: 32)
-        let status = body.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
-        guard status == errSecSuccess else { throw JoinError.rejected(code: "unavailable", detail: "no randomness") }
-        let first = try await passkey.get(challenge: Self.base64url(Data(SHA256.hash(data: body))), credential: nil)
-        var candidates = try points(body, rp: passkey.rp, first, keyID: ownerKeyID)
+        try await readHistoryWithPasskey(passkey, ownerKeyID: ownerKeyID, identification: nil)
+    }
+
+    public func readHistoryWithPasskey(_ passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil,
+                                       identification: PasskeyPresence?) async throws -> PasskeyHistory {
+        let selected: PasskeyIdentification
+        switch identification {
+        case .credential(let id): selected = id
+        case .notCompleted(let reason): throw JoinError.identificationNotCompleted(reason)
+        case nil:
+            let (body, challenge) = try PasskeyIdentification.localChallenge()
+            let assertion = try await passkey.get(challenge: Self.base64url(challenge), credential: nil)
+            selected = PasskeyIdentification(body: body, assertion: assertion)
+        }
+        var candidates: [Data]
+        switch selected.evidence {
+        case .assertion(let body, let assertion):
+            candidates = try points(body, rp: passkey.rp, assertion, keyID: ownerKeyID)
+        case .signingKey(let point):
+            if let ownerKeyID, try accountKeyId(signing: point) != ownerKeyID {
+                throw JoinError.rejected(code: "badSignature", detail: "the selected passkey has another key ID")
+            }
+            candidates = [point]
+        }
         var attempt = 0
         while true {
             attempt += 1
-            let (point, entries) = try await passkeyPages(passkey, credential: first.credential, candidates: candidates)
+            let (point, entries) = try await passkeyPages(passkey, credential: selected.credentialID, candidates: candidates)
             candidates = [point]
             let signedHead = try await get("/head", authorization: nil)
             guard signedHead.status == 200 else { throw refused(signedHead) }
+            let verifiedAt = nowMs
             let verdict: PasskeyHistoryView
             do {
                 verdict = try accountVerifyWithPasskey(account: account, seq: seq, head: head, signing: point, base: base,
-                                                       signedHead: signedHead.body, entries: entries, nowMs: nowMs)
+                                                       signedHead: signedHead.body, entries: entries, nowMs: verifiedAt)
             } catch {
                 let e = ColophonError.wrap(error)
                 guard let typed = e as? ColophonError else { throw e }
@@ -257,11 +303,30 @@ public struct ColophonJoin: Sendable {
             guard verdict.signer.key.rp == passkey.rp else {
                 throw JoinError.rejected(code: "badSignature", detail: "the history names the passkey under another relying party")
             }
-            guard verdict.signer.key.credential == first.credential else {
+            guard verdict.signer.key.credential == selected.credentialID else {
                 throw JoinError.rejected(code: "badSignature", detail: "the passkey's credential is not the one the history names")
             }
-            return PasskeyHistory(files: Dictionary(uniqueKeysWithValues: verdict.stores.map { ($0.path, $0.bytes) }), signer: signer,
-                                  signerController: verdict.signer, controllers: verdict.controllers)
+            let files = Dictionary(uniqueKeysWithValues: verdict.stores.map { ($0.path, $0.bytes) })
+            let medium = MemoryMedium(files: files)
+            let engine = try await ColophonEngine.open(source: MediumSource(medium),
+                listing: medium.listing().map { ListedPath(path: $0.path, version: $0.version) },
+                identity: AccountIdentity(kind: .controller, id: verdict.signer.id), account: account,
+                deviceKey: SecretBytes.random(count: 32), nowMs: verifiedAt)
+            do {
+                let history = try await engine.run { engine in
+                    guard try engine.headSeq() == UInt64(files.count) else {
+                        throw JoinError.rejected(code: "unavailable", detail: "the account view did not reach the verified head")
+                    }
+                    let current = Set(try engine.members().filter {
+                        $0.home && !$0.provisional && $0.revokedAt == nil && ($0.expiresMs ?? Int64.max) >= verifiedAt
+                    }.map(\.id))
+                    return try PasskeyHistory(accountID: account, policy: engine.policy(), homes: engine.homes().filter { current.contains($0.id) },
+                                              namespaces: engine.revisions().map(\.namespace), files: files, signer: signer,
+                                              signerController: verdict.signer, controllers: verdict.controllers)
+                }
+                await engine.lock()
+                return history
+            } catch { await engine.lock(); throw error }
         }
     }
 
@@ -279,9 +344,18 @@ public struct ColophonJoin: Sendable {
     /// stored or signed.
     @MainActor public func approveOwnJoinWithPasskey(_ passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil,
                                                      open: @MainActor (OwnerPasskey) async throws -> ColophonSession) async throws -> ColophonSession {
-        let request = try await request()
+        try await approveOwnJoinWithPasskey(passkey, ownerKeyID: ownerKeyID, identification: nil, accept: nil, open: open)
+    }
+
+    /// Start with `request()`. The optional `accept` callback reviews the verified account before storage or slot unlock.
+    /// Returning false or throwing ends approval with `JoinError.notAccepted`.
+    @MainActor public func approveOwnJoinWithPasskey(_ passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil,
+                                                     identification: PasskeyPresence? = nil,
+                                                     accept: (@MainActor (PasskeyHistory) async throws -> Bool)? = nil,
+                                                     open: @MainActor (OwnerPasskey) async throws -> ColophonSession) async throws -> ColophonSession {
         let member = try await memberID()
-        let history = try await readHistoryWithPasskey(passkey, ownerKeyID: ownerKeyID)
+        let request = try requiredRequest(member: member)
+        let history = try await readHistoryWithPasskey(passkey, ownerKeyID: ownerKeyID, identification: identification)
         let roles = history.signerController.roles
         guard roles.contains(.approve) || roles.contains(.control) else {
             throw JoinError.rejected(code: "refused:outOfScope", detail: "the passkey holds neither approve nor control")
@@ -289,7 +363,16 @@ public struct ColophonJoin: Sendable {
         guard history.signerController.ownSlot else {
             throw JoinError.rejected(code: "refused:outOfScope", detail: "the passkey holds no slot of its own")
         }
-        try await Self.store(history.files, request: request, member: member, medium: try configuration.location.resolve())
+        if let accept {
+            let accepted: Bool
+            do { accepted = try await accept(history) } catch { throw JoinError.notAccepted }
+            guard accepted else { throw JoinError.notAccepted }
+        }
+        try Task.checkCancellation()
+        guard try requiredRequest(member: member) == request else {
+            throw JoinError.rejected(code: "refused:conflict", detail: "the stored request changed")
+        }
+        try await Self.store(history.files, medium: try configuration.location.resolve())
         let session = try await open(history.signer)
         let owner = try await KeyCustody.keyID(of: session.worker.configuration.ownerController)
         guard owner == history.signerController.id else {
@@ -301,11 +384,7 @@ public struct ColophonJoin: Sendable {
         // The session must sign on exactly the history verified here: its storage holds every
         // verified entry, byte for byte, and no other authority entry.
         try await Self.holdsExactly(history.files, medium: try session.worker.configuration.location.resolve())
-        await session.restore()
-        guard session.libraryID == account else {
-            throw JoinError.rejected(code: "refused:conflict", detail: "the session opened another account")
-        }
-        try await session.approveOwnRequest(expected: request)
+        try await session.approveOwnRequest(expected: request, account: account)
         // Returned once the home holds the grant: this member's own key then reads the history there.
         for _ in 0..<Self.attempts {
             await session.syncNow()
@@ -316,7 +395,7 @@ public struct ColophonJoin: Sendable {
     }
 
     /// The files of an accepted history, stored where they are missing; one already stored must hold the same bytes.
-    private static func store(_ files: [String: Data], request: Data, member: String, medium: any RecordMedium) async throws {
+    private static func store(_ files: [String: Data], medium: any RecordMedium) async throws {
         let held = Set(try medium.listing().map(\.path))
         var writes: [MediumWrite] = []
         for (path, bytes) in files.sorted(by: { $0.key < $1.key }) {
@@ -324,8 +403,6 @@ public struct ColophonJoin: Sendable {
                 guard try medium.read(path) == bytes else { throw JoinError.rejected(code: "refused:fork", detail: "\(path) holds another entry") }
             } else { writes.append(MediumWrite(path: path, bytes: bytes)) }
         }
-        let requestPath = OwnRequest.path(member)
-        if !held.contains(requestPath) { writes.append(MediumWrite(path: requestPath, bytes: request)) }
         if !writes.isEmpty { try medium.write(writes) }
     }
 

@@ -1,14 +1,21 @@
 package org.luff.colophon.keys
 
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.luff.colophon.KeyForm
 import com.luff.colophon.KeyJson
 import com.luff.colophon.WebauthnResult
 import com.luff.colophon.keyObject
 import com.luff.colophon.keyQuote
 import com.luff.colophon.parseRegistration
+import com.luff.colophon.session.PasskeyAuthenticator
+import com.luff.colophon.session.PasskeyGet
+import com.luff.colophon.session.PasskeyIdentification
+import com.luff.colophon.session.PasskeyPresence
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import kotlinx.coroutines.ensureActive
 
 /** Suspends for platform UI. Implementations return Credential Manager's original JSON. */
 interface CredentialClient {
@@ -16,6 +23,8 @@ interface CredentialClient {
     suspend fun create(requestJson: String): String
     /** Perform GetPublicKeyCredentialOption, preserving extension outputs. */
     suspend fun get(requestJson: String): String
+    /** A discoverable get may prefer credentials immediately available on this device. */
+    suspend fun get(requestJson: String, preferImmediatelyAvailable: Boolean): String = get(requestJson)
 }
 
 /**
@@ -83,16 +92,44 @@ class PasskeyProvider private constructor(descriptor: ByteArray, private val cre
  * otherwise it allows only that credential. Once the history names the passkey, restore it with
  * [PasskeyProvider.restore] from [com.luff.colophon.session.OwnerPasskey.registrationDescriptor].
  */
-class CredentialManagerPasskeys(override val rp: String, private val credentials: CredentialClient) : com.luff.colophon.session.PasskeyAuthenticator {
-    override suspend fun get(challenge: String, credential: ByteArray?): com.luff.colophon.session.PasskeyGet {
+class CredentialManagerPasskeys(override val rp: String, private val credentials: CredentialClient) : PasskeyAuthenticator {
+    /** One local discoverable assertion. NoCredentialException also covers withheld consent. */
+    suspend fun checkPresence(): PasskeyPresence {
+        return try {
+            val (body, challenge) = PasskeyIdentification.localChallenge()
+            val (assertion, userHandle) = assertion(challenge, null, preferImmediatelyAvailable = true)
+            PasskeyPresence.Credential(PasskeyIdentification(body, assertion, userHandle))
+        } catch (e: Exception) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val outcome = when (e) {
+                is GetCredentialCancellationException -> KeyOutcome.CANCELLED
+                is NoCredentialException -> KeyOutcome.CREDENTIAL_MISSING
+                else -> keyOutcome(e)
+            }
+            val reason = when (outcome) {
+                KeyOutcome.CANCELLED -> PasskeyPresence.Reason.CANCELLED
+                KeyOutcome.CREDENTIAL_MISSING -> PasskeyPresence.Reason.NO_RESPONSE
+                else -> PasskeyPresence.Reason.FAILED
+            }
+            PasskeyPresence.NotCompleted(reason)
+        }
+    }
+
+    override suspend fun get(challenge: String, credential: ByteArray?): PasskeyGet =
+        assertion(challenge, credential, preferImmediatelyAvailable = false).first
+
+    private suspend fun assertion(challenge: String, credential: ByteArray?, preferImmediatelyAvailable: Boolean): Pair<PasskeyGet, ByteArray?> {
         val allow = credential?.let { ",\"allowCredentials\":[{\"type\":\"public-key\",\"id\":\"${url(it)}\"}]" }.orEmpty()
         val request = """{"challenge":${keyQuote(challenge)},"rpId":${keyQuote(rp)}$allow,"userVerification":"required"}"""
-        val result = keyObject(keyCall { credentials.get(request) }.toByteArray())
+        val answer = if (preferImmediatelyAvailable) credentials.get(request, true) else keyCall { credentials.get(request) }
+        val result = keyObject(answer.toByteArray())
         val raw = decode(required(result, "rawId"))
         if (credential != null && !raw.contentEquals(credential)) keyFailure(KeyOutcome.CREDENTIAL_MISSING, "Unexpected credential")
         val response = obj(result, "response")
-        return com.luff.colophon.session.PasskeyGet(raw, decode(required(response, "signature")),
+        val signed = PasskeyGet(raw, decode(required(response, "signature")),
             decode(required(response, "authenticatorData")), decode(required(response, "clientDataJSON")))
+        val handle = if (preferImmediatelyAvailable) response.string("userHandle")?.let(::decode) else null
+        return signed to handle
     }
 }
 

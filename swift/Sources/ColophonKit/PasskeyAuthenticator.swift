@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// One WebAuthn get, as a platform passkey API returns it: the credential's raw ID and the exact signed bytes (DER
@@ -20,4 +21,46 @@ public protocol PasskeyAuthenticator: Sendable {
     /// A WebAuthn get over `challenge` (unpadded base64url), user verification required: for any passkey of `rp` (a
     /// discoverable get) when `credential` is nil, else only that credential.
     func get(challenge: String, credential: Data?) async throws -> PasskeyGet
+}
+
+/// Evidence from a discoverable assertion whose challenge was SHA-256 of `body`.
+/// The user handle is an optional lookup hint. History verification establishes the account and controller.
+public struct PasskeyIdentification: Sendable {
+    public let credentialID: Data
+    public let userHandle: Data?
+    package enum Evidence: Sendable {
+        case assertion(body: Data, PasskeyGet)
+        case signingKey(Data)
+    }
+    package let evidence: Evidence
+
+    public init(body: Data, assertion: PasskeyGet, userHandle: Data? = nil) {
+        self.credentialID = assertion.credential
+        self.evidence = .assertion(body: body, assertion)
+        self.userHandle = userHandle
+    }
+
+    /// Use a previously selected credential and its known uncompressed P-256 public point.
+    public init(credentialID: Data, signingKey: Data, userHandle: Data? = nil) {
+        self.credentialID = credentialID
+        self.evidence = .signingKey(signingKey)
+        self.userHandle = userHandle
+    }
+
+    package static func localChallenge() throws -> (body: Data, challenge: Data) {
+        let body = try SecretBytes.random(count: 32).withUnsafeBytes { Data($0) }
+        return (body, Data(SHA256.hash(data: body)))
+    }
+}
+
+/// A check that did not complete never proves that a credential is absent.
+public enum PasskeyPresence: Sendable {
+    case credential(PasskeyIdentification)
+    case notCompleted(Reason)
+
+    public enum Reason: Sendable, Equatable {
+        /// AuthenticationServices can give the same answer for dismissal and no available credential.
+        case noResponse
+        case failed
+    }
 }

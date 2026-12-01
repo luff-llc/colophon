@@ -100,6 +100,8 @@ actor SessionWorker {
     private let queue = DispatchSerialQueue(label: "org.luff.colophon.session", qos: .userInitiated, autoreleaseFrequency: .workItem)
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     let configuration: SessionConfiguration
+    // A first shared-folder open or explicit rejoin publishes a request. A resumed session requires the original.
+    private var startingFolderJoin: Bool?
     private var memberKeys: any AsyncKeyProvider
     private var medium: (any RecordMedium)?
     private var engine: ColophonEngine? { didSet { if engine == nil { memberOpened = false } } }
@@ -429,6 +431,7 @@ actor SessionWorker {
         // A member that is not approved yet holds no keys; the records can still be read and the exchange can
         // still bring the approval in. A member opens its epoch shares in `unlockIfPossible`.
         if try await opened.run({ try $0.me() }).kind != .member { try await load(opened) }
+        if startingFolderJoin == nil { startingFolderJoin = journal.account == nil }
         if journal.account == nil { journal.account = account; try saveJournal() }
         try await unlockIfPossible()
     }
@@ -547,9 +550,17 @@ actor SessionWorker {
         let pending = try await pendingRequests(members: members)
         let homes = try await engine.run { try $0.homes() }
         if standing.kind == .unknown {
-            try await ensureOwnRequest()
+            guard let id = memberID, let account = accountID else { throw SessionError.notReady }
+            if startingFolderJoin == true {
+                _ = try await OwnRequest.ensure(configuration, medium: storage(), keys: memberKeys, account: account,
+                                                memberID: id, nowMs: nowMs)
+            } else {
+                _ = try OwnRequest.required(id, medium: storage())
+            }
+            startingFolderJoin = false
             return snapshot(phase: .waitingForApproval, members: members, requests: pending, homes: homes)
         }
+        startingFolderJoin = false
         let (phase, revisions) = try await readiness(engine, standing: standing)
         let notices = try await currentNotices()
         let duties = try await hostDuties(notices: notices, homes: homes)
@@ -787,23 +798,24 @@ actor SessionWorker {
 
     // MARK: Requests (a member asking, an owner approving)
 
-    private func requestPath(_ id: String) -> String { OwnRequest.path(id) }
     private func ownRequestBytes() async throws -> Data {
         guard let account = accountID, memberID != nil else { throw SessionError.notReady }
         return try await OwnRequest.make(configuration, keys: memberKeys, account: account, nowMs: nowMs)
     }
-    private func ensureOwnRequest() async throws {
-        guard let id = memberID else { return }
-        guard let account = accountID else { throw SessionError.notReady }
-        _ = try await OwnRequest.ensure(configuration, medium: try storage(), keys: memberKeys, account: account, memberID: id, nowMs: nowMs)
+    /// Self-approval resumes a request even on the first open of this session.
+    func resumeOwnRequest() async throws -> Data {
+        try await gated {
+            startingFolderJoin = false
+            let id = try await KeyCustody.keyID(of: memberKeys)
+            return try OwnRequest.required(id, medium: storage())
+        }
     }
     func exportRequest() async throws -> Data {
         try await gated {
             try loadJournal()
             if engine == nil { _ = try await reconcile() }
             guard let id = memberID else { throw SessionError.notReady }
-            try await ensureOwnRequest()
-            return try storage().read(requestPath(id))
+            return try OwnRequest.required(id, medium: storage())
         }
     }
     private func pendingRequests(members: [AccountMember]) async throws -> [AccessRequest] {
@@ -1409,6 +1421,7 @@ actor SessionWorker {
             try loadJournal()
             await engine?.lock(); engine = nil; memberOpened = false
             memberKeys = SessionKeys(base: keys); memberCustody = nil
+            startingFolderJoin = true
             journal.left = false; try saveJournal()
             return try await reconcile()
         }

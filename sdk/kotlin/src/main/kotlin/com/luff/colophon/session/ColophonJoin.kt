@@ -1,5 +1,10 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.AccountIdentity
+import com.luff.colophon.AccountIdentityKind
+import com.luff.colophon.Home
+import com.luff.colophon.ListedPath
+import com.luff.colophon.Policy
 import com.luff.colophon.AccountHistoryRead
 import com.luff.colophon.ByteString
 import com.luff.colophon.Header
@@ -63,7 +68,7 @@ sealed class JoinHistory {
  */
 class OwnerPasskey private constructor(private val key: KeyDescriptorView) {
     /** The descriptor as the history names it. */
-    val view: KeyDescriptorView get() = key.copy(signing = key.signing.copyOf(), credential = key.credential?.copyOf())
+    val view: KeyDescriptorView get() = copyKey(key)
 
     /**
      * `form`, `signing`, `rp`, `credential`, and `origins` when present, keys sorted: the form a device that joined as a
@@ -81,9 +86,12 @@ class OwnerPasskey private constructor(private val key: KeyDescriptorView) {
     }
 
     internal companion object {
+        private fun copyKey(key: KeyDescriptorView) = key.copy(signing = key.signing.copyOf(), credential = key.credential?.copyOf(),
+            agreement = key.agreement?.copyOf(), origins = key.origins.toList(), authorityOrigins = key.authorityOrigins.toList())
+
         /** Only for a view the core returned as a current WebAuthn controller. */
         @JvmSynthetic internal fun of(view: KeyDescriptorView): OwnerPasskey? =
-            if (view.form == com.luff.colophon.SignForm.WEBAUTHN && view.rp != null && view.credential != null && view.signing.size == 65) OwnerPasskey(view) else null
+            if (view.form == com.luff.colophon.SignForm.WEBAUTHN && view.rp != null && view.credential != null && view.signing.size == 65) OwnerPasskey(copyKey(view)) else null
     }
 }
 
@@ -93,6 +101,41 @@ class OwnerPasskey private constructor(private val key: KeyDescriptorView) {
  */
 class PasskeyGet(val credential: ByteArray, val signature: ByteArray, val authenticatorData: ByteArray, val clientData: ByteArray) {
     override fun toString(): String = "PasskeyGet(redacted)"
+}
+
+/** A discoverable assertion whose challenge was SHA-256 of [body]. The user handle is a lookup hint. */
+class PasskeyIdentification private constructor(credential: ByteArray, userHandle: ByteArray?, internal val evidence: Evidence) {
+    internal sealed class Evidence {
+        class Assertion(val body: ByteArray, val get: PasskeyGet) : Evidence()
+        class SigningKey(val point: ByteArray) : Evidence()
+    }
+
+    constructor(body: ByteArray, assertion: PasskeyGet, userHandle: ByteArray? = null) : this(assertion.credential, userHandle,
+        Evidence.Assertion(body.copyOf(), PasskeyGet(assertion.credential.copyOf(), assertion.signature.copyOf(),
+            assertion.authenticatorData.copyOf(), assertion.clientData.copyOf())))
+
+    /** A previously selected credential and its known uncompressed P-256 public point. */
+    constructor(credentialId: ByteArray, signingKey: ByteArray, userHandle: ByteArray? = null) :
+        this(credentialId, userHandle, Evidence.SigningKey(signingKey.copyOf()))
+
+    private val credential = credential.copyOf()
+    val credentialId: ByteArray get() = credential.copyOf()
+    private val handle = userHandle?.copyOf()
+    val userHandle: ByteArray? get() = handle?.copyOf()
+
+    internal companion object {
+        fun localChallenge(): Pair<ByteArray, String> {
+            val body = ByteArray(32).also(java.security.SecureRandom()::nextBytes)
+            return body to P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(body))
+        }
+    }
+}
+
+/** An incomplete check never proves that a credential is absent. */
+sealed class PasskeyPresence {
+    class Credential(val identification: PasskeyIdentification) : PasskeyPresence()
+    class NotCompleted(val reason: Reason) : PasskeyPresence()
+    enum class Reason { NO_RESPONSE, CANCELLED, FAILED }
 }
 
 /**
@@ -115,6 +158,10 @@ interface PasskeyAuthenticator {
  * signed by a current home serving at the base, and names the passkey that read it as a current WebAuthn controller.
  */
 class PasskeyHistory private constructor(
+    val accountId: String,
+    val policy: Policy,
+    val homes: List<Home>,
+    val namespaces: List<String>,
     files: Map<String, ByteArray>,
     /** The passkey that read the history, as the history names it: restore it as the owner controller. */
     val signer: OwnerPasskey,
@@ -128,8 +175,9 @@ class PasskeyHistory private constructor(
     val files: Map<String, ByteArray> get() = held.mapValues { it.value.copyOf() }
 
     internal companion object {
-        @JvmSynthetic internal fun accepted(files: Map<String, ByteArray>, signer: OwnerPasskey, signerController: PasskeyControllerView,
-                                            controllers: List<PasskeyControllerView>) = PasskeyHistory(files, signer, signerController, controllers)
+        @JvmSynthetic internal fun accepted(account: String, policy: Policy, homes: List<Home>, namespaces: List<String>,
+                                            files: Map<String, ByteArray>, signer: OwnerPasskey, signerController: PasskeyControllerView,
+                                            controllers: List<PasskeyControllerView>) = PasskeyHistory(account, policy, homes, namespaces, files, signer, signerController, controllers)
     }
 }
 
@@ -146,6 +194,11 @@ sealed class JoinError(message: String) : Exception(message) {
     class Rejected(val code: String, val detail: String) : JoinError("the history was not accepted: $code $detail")
     /** The request stored at `requests/<member ID>.json` names another account (an earlier join on this medium). */
     class OtherRequest(val path: String) : JoinError("the request at $path is for another account")
+    class MissingRequest(val path: String) : JoinError("the request at $path is absent")
+    class IdentificationNotCompleted(val reason: PasskeyPresence.Reason) : JoinError("passkey identification did not complete: $reason")
+    class NotAccepted(cause: Exception? = null) : JoinError("the verified account was not accepted") {
+        init { initCause(cause) }
+    }
 }
 
 /**
@@ -187,6 +240,17 @@ class ColophonJoin(
         raw
     }
 
+    /** Returns null for an absent request. Listing, read and validation failures throw. */
+    suspend fun existingRequest(memberId: String): ByteArray? = withContext(Dispatchers.IO) {
+        lookupRequest(memberId)
+    }
+
+    private fun lookupRequest(memberId: String) = OwnRequest.existing(memberId, configuration.medium)?.also {
+        if (OwnRequest.account(it) != account) throw JoinError.OtherRequest(OwnRequest.path(memberId))
+    }
+
+    private fun requiredRequest(member: String): ByteArray = lookupRequest(member) ?: throw JoinError.MissingRequest(OwnRequest.path(member))
+
     /**
      * Fetch and verify the history. [JoinHistory.NotAdmitted] while this member is not (or no longer) admitted;
      * [JoinError] for any other refusal or a history that is not accepted; a transport failure is thrown as it came
@@ -197,8 +261,8 @@ class ColophonJoin(
     suspend fun fetchHistory(): JoinHistory = withContext(Dispatchers.IO) { fetch() }
 
     private suspend fun fetch(): JoinHistory {
-        val request = request()
         val member = memberId()
+        val request = requiredRequest(member)
         var attempt = 0
         while (true) {
             attempt++
@@ -266,7 +330,12 @@ class ColophonJoin(
      * gave it.
      */
     suspend fun readHistoryWithPasskey(passkey: PasskeyAuthenticator, ownerKeyId: String? = null): PasskeyHistory =
-        withContext(Dispatchers.IO) { passkeyFetch(passkey, ownerKeyId) }
+        readHistoryWithPasskey(passkey, ownerKeyId, identification = null)
+
+    /** Reuse a previous presence result. An incomplete result fails without prompting again. */
+    suspend fun readHistoryWithPasskey(passkey: PasskeyAuthenticator, ownerKeyId: String? = null,
+                                       identification: PasskeyPresence?): PasskeyHistory =
+        withContext(Dispatchers.IO) { passkeyFetch(passkey, ownerKeyId, identification) }
 
     /**
      * Approve this device's own request with a passkey, without another device (Colophon 0.5.7): [readHistoryWithPasskey],
@@ -286,16 +355,32 @@ class ColophonJoin(
         passkey: PasskeyAuthenticator,
         ownerKeyId: String? = null,
         open: suspend (OwnerPasskey) -> ColophonSession,
+    ): ColophonSession = approveOwnJoinWithPasskey(passkey, ownerKeyId, identification = null, accept = null, open = open)
+
+    /** Start with [request]. Returning false or throwing from [accept] ends approval before storage or slot unlock. */
+    suspend fun approveOwnJoinWithPasskey(
+        passkey: PasskeyAuthenticator,
+        ownerKeyId: String? = null,
+        identification: PasskeyPresence? = null,
+        accept: (suspend (PasskeyHistory) -> Boolean)? = null,
+        open: suspend (OwnerPasskey) -> ColophonSession,
     ): ColophonSession {
-        val request = request()
         val member = memberId()
-        val history = readHistoryWithPasskey(passkey, ownerKeyId)
+        val request = withContext(Dispatchers.IO) { requiredRequest(member) }
+        val history = readHistoryWithPasskey(passkey, ownerKeyId, identification)
         val roles = history.signerController.roles
         if (ControllerRole.APPROVE !in roles && ControllerRole.CONTROL !in roles) {
             throw JoinError.Rejected("refused:outOfScope", "the passkey holds neither approve nor control")
         }
         if (!history.signerController.ownSlot) throw JoinError.Rejected("refused:outOfScope", "the passkey holds no slot of its own")
-        withContext(Dispatchers.IO) { store(history.files, request, member) }
+        if (accept != null) {
+            val accepted = try { accept(history) } catch (e: Exception) { throw JoinError.NotAccepted(e) }
+            if (!accepted) throw JoinError.NotAccepted()
+        }
+        withContext(Dispatchers.IO) {
+            if (!requiredRequest(member).contentEquals(request)) throw JoinError.Rejected("refused:conflict", "the stored request changed")
+            store(history.files)
+        }
         val session = open(history.signer)
         val owner = KeyCustody.keyId(session.worker.configuration.ownerController)
         if (owner != history.signerController.id) throw JoinError.Rejected("refused:conflict", "the session's owner controller is not this passkey")
@@ -308,9 +393,7 @@ class ColophonJoin(
             history.files.any { (path, bytes) -> !opened.read(path).contentEquals(bytes) }) {
             throw JoinError.Rejected("refused:conflict", "the session's store holds another history")
         }
-        session.restore()
-        if (session.libraryId != account) throw JoinError.Rejected("refused:conflict", "the session opened another account")
-        session.approveOwnRequest(request)
+        session.approveOwnRequest(request, account)
         // Returned once the home holds the grant: this member's own key then reads the history there.
         repeat(ATTEMPTS) {
             session.syncNow()
@@ -320,7 +403,7 @@ class ColophonJoin(
     }
 
     /** The files of an accepted history, stored where they are missing; one already stored must hold the same bytes. */
-    private fun store(files: Map<String, ByteArray>, request: ByteArray, member: String) {
+    private fun store(files: Map<String, ByteArray>) {
         val medium = configuration.medium
         val held = medium.listing().map { it.path }.toSet()
         val writes = ArrayList<MediumWrite>()
@@ -329,17 +412,28 @@ class ColophonJoin(
                 if (!medium.read(path).contentEquals(bytes)) throw JoinError.Rejected("refused:fork", "$path holds another entry")
             } else writes.add(MediumWrite(path, bytes))
         }
-        val requestPath = OwnRequest.path(member)
-        if (requestPath !in held) writes.add(MediumWrite(requestPath, request))
         if (writes.isNotEmpty()) medium.write(writes)
     }
 
-    private suspend fun passkeyFetch(passkey: PasskeyAuthenticator, ownerKeyId: String?): PasskeyHistory {
-        // Identify: one get over a body this device chose, never sent anywhere.
-        val body = ByteArray(32).also(java.security.SecureRandom()::nextBytes)
-        val first = passkey.get(P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(body)), null)
-        val credential = first.credential.copyOf()
-        var candidates = points(body, passkey.rp, first, ownerKeyId)
+    private suspend fun passkeyFetch(passkey: PasskeyAuthenticator, ownerKeyId: String?, identification: PasskeyPresence?): PasskeyHistory {
+        val selected = when (identification) {
+            is PasskeyPresence.Credential -> identification.identification
+            is PasskeyPresence.NotCompleted -> throw JoinError.IdentificationNotCompleted(identification.reason)
+            null -> {
+                val (body, challenge) = PasskeyIdentification.localChallenge()
+                PasskeyIdentification(body, passkey.get(challenge, null))
+            }
+        }
+        val credential = selected.credentialId
+        var candidates = when (val evidence = selected.evidence) {
+            is PasskeyIdentification.Evidence.Assertion -> points(evidence.body, passkey.rp, evidence.get, ownerKeyId)
+            is PasskeyIdentification.Evidence.SigningKey -> {
+                if (ownerKeyId != null && com.luff.colophon.accountKeyId(evidence.point) != ownerKeyId) {
+                    throw JoinError.Rejected("badSignature", "the selected passkey has another key ID")
+                }
+                listOf(evidence.point)
+            }
+        }
         var attempt = 0
         while (true) {
             attempt++
@@ -347,8 +441,9 @@ class ColophonJoin(
             candidates = listOf(point)
             val signedHead = get("/head", null)
             if (signedHead.status.toInt() != 200) throw refused(signedHead)
+            val verifiedAt = now
             val verdict = try {
-                accountVerifyWithPasskey(account, seq.toULong(), head, point, base, signedHead.body, entries, now)
+                accountVerifyWithPasskey(account, seq.toULong(), head, point, base, signedHead.body, entries, verifiedAt)
             } catch (e: com.luff.colophon.AccountException) {
                 if ((e.code == "unavailable" || e.code == "refused:rollback") && attempt < ATTEMPTS) continue
                 throw JoinError.Rejected(e.code, e.message ?: "")
@@ -359,7 +454,23 @@ class ColophonJoin(
             if (verdict.signer.key.credential?.contentEquals(credential) != true) {
                 throw JoinError.Rejected("badSignature", "the passkey's credential is not the one the history names")
             }
-            return PasskeyHistory.accepted(verdict.stores.associate { it.path to it.bytes }, signer, verdict.signer, verdict.controllers)
+            val files = verdict.stores.associate { it.path to it.bytes }
+            val medium = MemoryMedium(files)
+            val engine = SecretBytes.random(32).use { key ->
+                ColophonEngine.open(source = MediumSource(medium), listing = medium.listing().map { ListedPath(it.path, it.version) },
+                    identity = AccountIdentity(AccountIdentityKind.CONTROLLER, verdict.signer.id), account = account,
+                    deviceKey = key, nowMs = verifiedAt)
+            }
+            try {
+                return engine.run { e ->
+                    if (e.headSeq() != files.size.toULong()) throw JoinError.Rejected("unavailable", "the account view did not reach the verified head")
+                    val current = e.members().filter {
+                        it.home && !it.provisional && it.revokedAt == null && (it.expiresMs ?: Long.MAX_VALUE) >= verifiedAt
+                    }.map { it.id }.toSet()
+                    PasskeyHistory.accepted(account, e.policy(), e.homes().filter { it.id in current }, e.revisions().map { it.namespace },
+                        files, signer, verdict.signer, verdict.controllers)
+                }
+            } finally { engine.lock() }
         }
     }
 
@@ -455,7 +566,11 @@ class ColophonJoin(
             passkey: PasskeyAuthenticator,
             ownerKeyId: String? = null,
             open: suspend (OwnerPasskey) -> ColophonSession,
-        ): ColophonSession = recovery(configuration, account, home).approveOwnJoinWithPasskey(passkey, ownerKeyId, open)
+        ): ColophonSession {
+            val join = recovery(configuration, account, home)
+            join.request()
+            return join.approveOwnJoinWithPasskey(passkey, ownerKeyId, open)
+        }
 
         /**
          * The joining device's bounds, checked while paging (the core checks them again): the bytes so far plus this

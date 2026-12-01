@@ -294,11 +294,18 @@ import Observation
     /// exactly those bytes. A session that is not waiting for approval, or a stored request that is not this device's (or
     /// not `expected`), is `SessionError.invalidCommand`, before any key is asked.
     public func approveOwnRequest(expected: Data? = nil) async throws {
+        try await approveOwnRequest(expected: expected, account: nil)
+    }
+    func approveOwnRequest(expected: Data?, account: String?) async throws {
+        let raw = try await worker.resumeOwnRequest()
+        if let expected, raw != expected { throw SessionError.invalidCommand }
         await restore()
+        if let account, libraryID != account {
+            throw JoinError.rejected(code: "refused:conflict", detail: "the session opened another account")
+        }
         guard let member = memberID else { throw SessionError.notReady }
         guard phase == .waitingForApproval else { throw SessionError.invalidCommand }
-        let raw = try await exportRequest()
-        if let expected, raw != expected { throw SessionError.invalidCommand }
+        guard try await worker.exportRequest() == raw else { throw SessionError.invalidCommand }
         let scanned = try await scanRequest(raw)
         guard scanned.request.id == member else { throw SessionError.invalidCommand }
         try await approve(scanned.request, pairing: scanned.pairing)

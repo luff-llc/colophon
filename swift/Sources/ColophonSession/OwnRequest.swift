@@ -18,11 +18,27 @@ enum OwnRequest {
         return try request.finish(signature: Signature(signature: signature, authenticatorData: nil, clientData: nil)).raw
     }
 
+    /// Only a completed listing can establish absence. A listed request must be readable and parseable.
+    static func existing(_ memberID: String, medium: any RecordMedium) throws -> Data? {
+        let path = path(memberID)
+        guard try medium.listing(prefix: "requests/").contains(where: { $0.path == path }) else { return nil }
+        let raw = try medium.read(path)
+        guard try accountRequestInfo(raw: raw).member == memberID else {
+            throw JoinError.rejected(code: "refused:conflict", detail: "the stored request names another member")
+        }
+        return raw
+    }
+
+    static func required(_ memberID: String, medium: any RecordMedium) throws -> Data {
+        guard let raw = try existing(memberID, medium: medium) else { throw JoinError.missingRequest(path: path(memberID)) }
+        return raw
+    }
+
     /// The stored request of `memberID`, or a new one made and stored.
     static func ensure(_ configuration: SessionConfiguration, medium: any RecordMedium, keys: any AsyncKeyProvider, account: String,
                        memberID: String, nowMs: Int64) async throws -> Data {
         let path = path(memberID)
-        if let stored = try? medium.read(path) { return stored }
+        if let stored = try existing(memberID, medium: medium) { return stored }
         let bytes = try await make(configuration, keys: keys, account: account, nowMs: nowMs)
         try medium.write([MediumWrite(path: path, bytes: bytes)])
         return bytes
