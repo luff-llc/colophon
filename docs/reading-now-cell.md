@@ -1,6 +1,7 @@
 # A `reading-now` cell: the second session workload (design)
 
-**Status:** agreed design for Colophon 0.6. It defines a second cell, `reading.books/reading-now`, on the
+**Status:** agreed design for Colophon 0.6; stage 1 (the Rust machine, codec, vectors and tests, §7) is
+implemented, stages 2 and 3 are not. It defines a second cell, `reading.books/reading-now`, on the
 session machinery that `listening.podcasts/now-playing` already uses
 ([sessions §S12](../spec/colophon-0.6-sessions.md#s12-cell-listeningpodcastsnow-playing),
 [now-playing-core.md](now-playing-core.md), [now-playing.md](now-playing.md)). It adds no protocol: no frame
@@ -45,8 +46,8 @@ Three journeys the design must carry:
 
 **The declared policy is checked.** 0.6 has no cell registry in code (§8), so the machine refuses to start on
 an endpoint whose policy is not the declared one: `fold` other than `latest` or `take` other than `free` is an
-options error, and no cell is opened. The same check is owed for `now-playing` after the tag. A registry stays
-out of the gate.
+options error (`OptionsError::Policy`), and no cell is opened; the timings stay the policy's to choose. The
+same check is owed for `now-playing` after the tag. A registry stays out of the gate.
 
 **What the role means.** Two players at once are a fault; two devices showing one book are harmless. So the
 role does not gate the screen. It arbitrates three things:
@@ -103,6 +104,14 @@ means one of two things, and only the application knows which, so `request_readi
 - `here`: the person is reading at this device's reported place (a page turn or a jump on a follower, or after
   reading offline). On gaining the role the device keeps its own place and publishes it; a different received
   place is delivered as `OtherState`. This is what journey 3 relies on. With no place reported it is `continue`.
+
+**Two rules of its own.** A place can be stale in ways a clock-stamped position cannot, so the machine adds:
+
+- A holder that the core makes holder again (it renewed its claim) goes on from its own place. The state that
+  comes with the renewal is the last anchor published, which a page turn still waiting for the publish interval
+  has already left behind.
+- The state a device finds right after joining with its own kept anchor is that anchor, not the cell's place.
+  It is not shown as the cell's, and a take from it is marked last known (§5).
 
 **Role rules both machines share.** `ReadingNow` is written beside `NowPlaying`, not by generalising it. So that
 a later extraction of the common part is a pure move, each shared rule has a test of the same name in both
@@ -236,7 +245,9 @@ The property tested throughout is **no lost place**: for every pass, the bytes o
 it held the role is the cell's state, or a later holder's, or was reported to an application (`OtherState`) and
 written durably by the device that reached it.
 
-Stage 1, Rust, in process (the pattern of `v06_now_playing_machine.rs` and `v06_now_playing_endpoints.rs`):
+Stage 1, Rust, in process (the pattern of `v06_now_playing_machine.rs` and `v06_now_playing_endpoints.rs`),
+in `crates/colophon-core/tests/v06_reading_now_vectors.rs`, `v06_reading_now_machine.rs` and
+`v06_reading_now_endpoints.rs`:
 
 1. Vectors: every encoding, verdict and record conversion of `reading-now-anchor.json`.
 2. Scripted cell, virtual clock: the policy check; the four shared role rules; the pass order and each
@@ -252,9 +263,11 @@ Stage 1, Rust, in process (the pattern of `v06_now_playing_machine.rs` and `v06_
    device that asks "here" publishes its own place, the other's is offered, and neither is dropped.
 6. Two endpoints, a follower with read access only: its navigation is `readLocally(readOnly)`, it sends no
    `ask` or `take`, and the holder is undisturbed.
-7. Property test over random page turns, requests, link changes and passes: one step-back per loss of the
-   role, no pass without an ordered stopped anchor, every request answered once, and at every pass final
-   message bytes = pass snapshot = new holder's start state.
+7. Property tests. Against a scripted cell, over random inputs: one step-back per loss of the role, a pass
+   only of the bytes last ordered, never two outstanding asks, every request answered once. Against three
+   real endpoints, over random page turns, both kinds of request and cut links: at every pass, final message
+   bytes = pass snapshot = new holder's start state = the start its application is given; at every step back,
+   the place reached while holding is written; and once every link is back, one holder that all agree on.
 
 Stage 2, JavaScript hosts over a real home (the pattern of `js/test06/handoff.test.ts` and
 `now-playing-journey.test.ts`): the gate journey (item 3 of stage 1) through the kit's public API with two
