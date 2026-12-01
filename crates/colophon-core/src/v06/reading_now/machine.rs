@@ -3,6 +3,7 @@
 //! rule where the two cells agree (`docs/reading-now-cell.md` §3) and is smaller where a place in
 //! a book differs from a position in audio: no clock, no projection and no reading of a player.
 use super::anchor::{Anchor, Presence};
+use super::place::{Ctx, Keeper};
 use super::types::*;
 use super::{MAXIMUM_INTEGER, MINIMUM_PUBLISH_INTERVAL_MS, MINIMUM_WRITE_INTERVAL_MS};
 use crate::v06::now_playing::{
@@ -154,20 +155,20 @@ pub struct ReadingNow {
     request_deadline: Option<u64>,
     /// The last request ended in `readLocally` while its ask was pending in the core.
     reading_locally: bool,
-    /// The state given with this device's pending take; whether it is this device's own place
-    /// rather than the cell's last anchor; and whether it was supplied for a `here` request.
+    /// The state given with this device's pending take, and whether it was supplied for a
+    /// `here` request.
     take_state: Option<Vec<u8>>,
-    take_last_known: bool,
     take_here: bool,
     /// The state bytes this device itself supplied to the core (with its join or its take),
-    /// until the core reports another member's state: what makes a state "its own".
+    /// until the core reports another member's state; and whether those bytes were this
+    /// device's own place (not the cell's last anchor, which a `continue` take supplies).
+    /// Together they make a state "its own".
     supplied: Option<Vec<u8>>,
+    supplied_own: bool,
 
-    local: Option<Anchor>,
-    /// `local` is a place this device reached by its own reading (reported with `update`, or
-    /// kept from its last run), not one it received from the cell or mirrors from the holder.
-    /// Only such a place is this device's to write.
-    local_own: bool,
+    /// This device's place, whose it is and what is written of it. Private to its own type:
+    /// the machine cannot replace it, or end its write deadline, without the rule running first.
+    place: Keeper,
     last_anchor: Option<Anchor>,
     /// The member that published `last_anchor`.
     last_anchor_from: Option<MemberId>,
@@ -180,14 +181,6 @@ pub struct ReadingNow {
     pending_publish: bool,
     last_presence: Option<u64>,
     tracked: VecDeque<(u64, Tracked)>,
-    /// The place last known to be written: the last one given to the application to write, or
-    /// at start the place the durable record holds.
-    last_written: Option<Anchor>,
-    /// This device was a passive writer when the last call ended.
-    was_writer: bool,
-    /// When a moved place must be written at the latest.
-    write_due: Option<u64>,
-
     /// The state as last reported (for `StateChanged`).
     published: State,
     out: Vec<Effect>,
@@ -235,15 +228,7 @@ impl ReadingNow {
                 .unwrap_or(MINIMUM_WRITE_INTERVAL_MS)
                 .min(MAXIMUM_INTEGER),
         };
-        // A kept anchor is a place this device reached and may never have written (it may have
-        // stopped before the write interval): it is unwritten unless the record says the same
-        // place. With only the record's anchor, that is where this device is, and it is written.
-        let recorded = options.recorded_anchor;
-        let kept_unwritten = options
-            .restored_anchor
-            .as_ref()
-            .is_some_and(|k| recorded.as_ref().is_none_or(|r| !r.same_place(k)));
-        let local = options.restored_anchor.or_else(|| recorded.clone());
+        let place = Keeper::restore(options.restored_anchor, options.recorded_anchor, t.write_ms);
         let mut m = Self {
             me: me.to_owned(),
             label: options.label,
@@ -272,13 +257,10 @@ impl ReadingNow {
             request_deadline: None,
             reading_locally: false,
             take_state: None,
-            take_last_known: false,
             take_here: false,
             supplied: None,
-            last_written: recorded,
-            was_writer: false,
-            local,
-            local_own: kept_unwritten,
+            supplied_own: false,
+            place,
             last_anchor: None,
             last_anchor_from: None,
             holder_lapsed: false,
@@ -288,7 +270,6 @@ impl ReadingNow {
             pending_publish: false,
             last_presence: None,
             tracked: VecDeque::new(),
-            write_due: None,
             published: State {
                 availability: Availability::Available,
                 holder: None,
@@ -302,7 +283,8 @@ impl ReadingNow {
             },
             out: Vec::new(),
         };
-        m.was_writer = m.writes_passive(None);
+        let writer = m.writes_passive(None);
+        m.set_writer(writer);
         m.published = m.snapshot();
         Ok(m)
     }
@@ -319,7 +301,7 @@ impl ReadingNow {
     }
     /// The state to join the cell with (this device's anchor), for the endpoint's `join`.
     pub fn join_state(&self) -> Option<Vec<u8>> {
-        self.local.as_ref().map(Anchor::encode)
+        self.place.anchor().map(Anchor::encode)
     }
     /// Whether this device writes passive `position` records for `book` now: the holder, a
     /// device that could hold but cannot reach the others, or any writer when the cell's anchor
@@ -342,7 +324,7 @@ impl ReadingNow {
         if let (Some(d), false) = (self.request_deadline, self.waiting.is_empty()) {
             at(d);
         }
-        if let Some(w) = self.write_due {
+        if let Some(w) = self.place.due().filter(|_| self.may_write_records()) {
             at(w);
         }
         if self.housekeeping_runs() {
@@ -383,6 +365,7 @@ impl ReadingNow {
         self.view = cell.view;
         // The adapter joined with `join_state`: that state is this device's own.
         self.supplied = self.join_state();
+        self.supplied_own = true;
         // A device restarting as the holder of its persisted claim holds the role from the start
         // (§S6): if it has yielded already, it is told to step back.
         let restored = cell
@@ -533,14 +516,19 @@ impl ReadingNow {
         self.enter(now);
         // The place is this device's own unless it only mirrors what the cell holds from another
         // member; the same place reported again is whose it was.
-        let same = self.local.as_ref().is_some_and(|l| l.same_place(&anchor));
-        if !same {
-            let mirrored = !self.holds
-                && self.last_anchor_from.as_deref().is_some_and(|f| f != self.me)
-                && self.last_anchor.as_ref().is_some_and(|a| a.same_place(&anchor));
-            self.local_own = !mirrored;
+        let before = self.place.anchor().cloned();
+        let same = before.as_ref().is_some_and(|l| l.same_place(&anchor));
+        let mirrored = !same
+            && !self.holds
+            && self.last_anchor_from.as_deref().is_some_and(|f| f != self.me)
+            && self.last_anchor.as_ref().is_some_and(|a| a.same_place(&anchor));
+        if mirrored {
+            // Showing the holder's page replaces this device's place with the cell's: under the
+            // rule, a place of its own that is unwritten is written first.
+            self.mirror_place(anchor.clone());
+        } else {
+            self.place.reached(anchor.clone(), self.now);
         }
-        let before = self.local.replace(anchor.clone());
         // A new report lifts the latches of a missing stopped anchor, not of a failed publish.
         self.latches.retain(|_, (_, class)| *class != LatchClass::Place);
         let moved_on = before
@@ -634,6 +622,15 @@ impl ReadingNow {
         }
         self.finish()
     }
+    /// How the write a [`Effect::WritePosition`] asked for ended. Report every one. Only a write
+    /// that was `done` makes its place the written one; a failed one leaves the place unwritten,
+    /// and it is asked for again after 30 s or at the next stop.
+    pub fn position_written(&mut self, write: u64, done: bool, now: u64) -> Vec<Effect> {
+        self.enter(now);
+        let at = self.now;
+        self.place.acknowledged(write, done, at);
+        self.finish()
+    }
     /// Change what this device does with an ask.
     pub fn set_handoff_policy(&mut self, policy: HandoffPolicy) {
         self.handoff = policy;
@@ -664,7 +661,7 @@ impl ReadingNow {
         let was_holder = self.holds;
         self.end();
         if was_holder {
-            if let Some(stopped) = self.local.clone() {
+            if let Some(stopped) = self.place.anchor().cloned() {
                 self.publish(stopped);
             }
         }
@@ -689,25 +686,15 @@ impl ReadingNow {
         // Requests that waited for a pass go on once the input that settled it is handled, so
         // they see the state it left.
         while std::mem::take(&mut self.settle_waiters) {
-            for (id, intent) in std::mem::take(&mut self.pass_waiters) {
-                self.start_request(id, intent);
-            }
+            // They go on together: as for any requests waiting together, the latest one's
+            // intent decides, and all are answered alike.
+            let group = std::mem::take(&mut self.pass_waiters);
+            self.start_requests(group);
         }
-        // The rule: a device that stops being the passive writer of its place writes it first,
-        // so a pending write is never dropped. While it is the writer, a moved place is written
-        // within the write interval.
+        // Leaving the passive writer's part is a stop: the place is written first (the keeper
+        // does it). The write deadline is the keeper's too, derived from the place.
         let writer = !self.closed && self.writes_passive(None);
-        if self.was_writer && !writer {
-            self.keep_place();
-        }
-        self.was_writer = writer;
-        if writer && self.moved() {
-            if self.write_due.is_none() {
-                self.write_due = Some(self.now.saturating_add(self.t.write_ms));
-            }
-        } else {
-            self.write_due = None;
-        }
+        self.set_writer(writer);
         let next = self.snapshot();
         if next != self.published {
             let availability = next.availability != self.published.availability;
@@ -739,7 +726,7 @@ impl ReadingNow {
             gated: self.holds && self.cell_open && self.view.gated,
             holder_lapsed: self.holder_lapsed,
             last_anchor: self.last_anchor.clone(),
-            local_anchor: self.local.clone(),
+            local_anchor: self.place.anchor().cloned(),
             requesting: !self.waiting.is_empty() || !self.pass_waiters.is_empty(),
         }
     }
@@ -779,7 +766,7 @@ impl ReadingNow {
         if self.holds || self.unavailable().is_some() {
             return true;
         }
-        let book = book.or_else(|| self.local.as_ref().map(Anchor::book));
+        let book = book.or_else(|| self.place.anchor().map(Anchor::book));
         match (book, &self.last_anchor) {
             (Some(b), Some(a)) => a.book() != b,
             // Nothing is known of the cell's place, or this device has none: nobody else is the
@@ -788,40 +775,27 @@ impl ReadingNow {
             (None, _) => false,
         }
     }
-    /// This device reached its place by its own reading, and it is not the place last known to
-    /// be written.
-    fn moved(&self) -> bool {
-        self.local_own
-            && self
-                .local
-                .as_ref()
-                .is_some_and(|l| self.last_written.as_ref().is_none_or(|w| !w.same_place(l)))
-    }
-    /// The one rule of this machine about places: **a place this device reached is never
-    /// dropped or overwritten while it is unwritten.** Every path that clears a pending write,
-    /// ends this device's time as a passive writer, replaces its place with another device's, or
-    /// closes, comes through here first; so do the stops (stepping back, closing the book,
-    /// `flush`) and the write interval. It asks the application to write the place when it is
-    /// this device's own and differs from the last one known to be written.
-    ///
-    /// Until the cell has been opened the machine does not know whether this member may write
-    /// records, and assumes it may: a write the account then refuses is not an error.
+    /// The rule, **a place this device reached is never dropped or overwritten while it is
+    /// unwritten**, lives in [`Keeper`]: these are the machine's only ways to it. Until the
+    /// cell has been opened the machine does not know whether this member may write records,
+    /// and assumes it may: a write the account then refuses is not an error.
     fn keep_place(&mut self) {
-        if !self.moved() || !self.may_write_records() {
-            return;
-        }
-        if let Some(anchor) = self.local.clone() {
-            self.last_written = Some(anchor.clone());
-            self.write_due = None;
-            self.out.push(Effect::WritePosition { anchor });
-        }
+        let (now, may_write) = (self.now, self.may_write_records());
+        self.place.keep(Ctx { now, may_write, out: &mut self.out });
     }
-    /// Replace this device's place with one it received: under the rule, its own place is
-    /// written first.
-    fn replace_place(&mut self, received: Anchor) {
-        self.keep_place();
-        self.local = Some(received);
-        self.local_own = false;
+    /// This device opens at a place it received.
+    fn receive_place(&mut self, received: Anchor) {
+        let (now, may_write) = (self.now, self.may_write_records());
+        self.place.received(received, Ctx { now, may_write, out: &mut self.out });
+    }
+    /// This device shows the holder's page.
+    fn mirror_place(&mut self, mirrored: Anchor) {
+        let (now, may_write) = (self.now, self.may_write_records());
+        self.place.mirrored(mirrored, Ctx { now, may_write, out: &mut self.out });
+    }
+    fn set_writer(&mut self, writer: bool) {
+        let (now, may_write) = (self.now, self.may_write_records());
+        self.place.set_writer(writer, Ctx { now, may_write, out: &mut self.out });
     }
     fn housekeeping_runs(&self) -> bool {
         self.cell_open && self.failure.is_none() && !self.closed
@@ -897,11 +871,8 @@ impl ReadingNow {
                 self.resolve(o);
             }
         }
-        if self.write_due.is_some_and(|d| now >= d) {
-            self.write_due = None;
-            if self.writes_passive(None) {
-                self.keep_place();
-            }
+        if self.may_write_records() {
+            self.place.tick(Ctx { now, may_write: true, out: &mut self.out });
         }
         if !self.housekeeping_runs() {
             return;
@@ -917,7 +888,7 @@ impl ReadingNow {
                 .last_published
                 .is_none_or(|p| now.saturating_sub(p) >= self.t.publish_ms)
         {
-            if let Some(mine) = self.local.clone() {
+            if let Some(mine) = self.place.anchor().cloned() {
                 self.publish(mine);
             }
         }
@@ -926,34 +897,46 @@ impl ReadingNow {
     // --- Requests -------------------------------------------------------------------------------
 
     fn start_request(&mut self, id: u64, intent: Intent) {
+        self.start_requests(vec![(id, intent)]);
+    }
+    /// Start requests that go on together (one new request, or those that waited for a pass to
+    /// settle). The latest one's intent decides for all of them, whatever happens next.
+    fn start_requests(&mut self, group: Vec<(u64, Intent)>) {
+        let Some(intent) = group.last().map(|(_, i)| *i) else {
+            return;
+        };
         if let Some(reason) = self.unavailable() {
             let o = self.read_locally(reason, intent);
-            self.answer(id, o);
+            for (id, _) in group {
+                self.answer(id, o.clone());
+            }
             return;
         }
         if self.passing.is_some() {
-            self.pass_waiters.push((id, intent));
+            self.pass_waiters.extend(group);
             return;
         }
         if self.holds {
             let start = self.best(StartSource::Held);
             self.start_reading(start.as_ref());
-            self.answer(id, Outcome::Read { start });
+            for (id, _) in group {
+                self.answer(id, Outcome::Read { start: start.clone() });
+            }
             return;
         }
         if !self.waiting.is_empty() {
-            self.waiting.push((id, intent));
+            self.waiting.extend(group);
             return;
         }
         // The state a take starts from: this device's own place when it asks for it, else the
         // last anchor known, as it is.
-        let here = intent == Intent::Here && self.local.is_some();
+        let here = intent == Intent::Here && self.place.anchor().is_some();
         let from = if here { self.own(StartSource::Here) } else { self.best(StartSource::Local) };
         self.take_here = here;
-        self.take_last_known = from.as_ref().is_some_and(|s| s.last_known);
+        self.supplied_own = from.as_ref().is_some_and(|s| s.publisher.as_deref() == Some(self.me.as_str()));
         self.take_state = from.map(|s| s.anchor.encode());
         self.supplied = self.take_state.clone();
-        self.waiting.push((id, intent));
+        self.waiting.extend(group);
         let state = self.take_state.clone().map(Bytes);
         if self.view.holder.is_none() {
             self.send(CellCommand::Take { state });
@@ -987,7 +970,7 @@ impl ReadingNow {
     /// Reading here because handoff is unavailable: this device's own place for `here`, else
     /// its best knowledge. Nothing is replaced, so nothing needs writing first.
     fn read_locally(&self, reason: Unavailable, intent: Intent) -> Outcome {
-        let here = intent == Intent::Here && self.local.is_some();
+        let here = intent == Intent::Here && self.place.anchor().is_some();
         let start = if here { self.own(StartSource::Here) } else { self.best(StartSource::Local) };
         Outcome::ReadLocally { reason, start }
     }
@@ -998,7 +981,7 @@ impl ReadingNow {
     /// This device's own place as a start.
     fn own(&self, source: StartSource) -> Option<Start> {
         let last_known = !self.holds && source != StartSource::Here;
-        self.local.clone().map(|anchor| Start {
+        self.place.anchor().cloned().map(|anchor| Start {
             source,
             anchor,
             publisher: Some(self.me.clone()),
@@ -1032,17 +1015,20 @@ impl ReadingNow {
                 // Provenance, not equality: the state is this device's own only when it is the
                 // state this device supplied (with its join or its take) and no other member's
                 // state has replaced it since.
-                let own_state = via != Via::Pass
+                // A take supplied with the cell's last anchor (for `continue`) comes back as the
+                // same bytes, and is still another member's state.
+                let supplied_back = via != Via::Pass
                     && !snapshot.0.is_empty()
                     && self.supplied.as_deref() == Some(&snapshot.0[..]);
+                let own_state = supplied_back && std::mem::take(&mut self.supplied_own);
                 self.supplied = None;
                 // What the cell held before, for a device that keeps its own place.
                 let prior = self.last_anchor.clone().zip(self.last_anchor_from.clone());
-                let supplied_own_place = std::mem::take(&mut self.take_last_known);
-                let last_known = own_state && supplied_own_place;
+                // A start at this device's own supplied place is its last known place.
+                let last_known = own_state;
                 let publisher = if via == Via::Pass {
                     claim.via.clone()
-                } else if own_state && (last_known || self.last_anchor_from.is_none()) {
+                } else if own_state {
                     Some(self.me.clone())
                 } else {
                     self.last_anchor_from.clone()
@@ -1103,7 +1089,7 @@ impl ReadingNow {
                     // place as it is; otherwise the received state is published as a stopped
                     // place.
                     let was_reading_locally = std::mem::take(&mut self.reading_locally);
-                    let mine = self.local.clone();
+                    let mine = self.place.anchor().cloned();
                     let own = mine.is_some() && (was_reading_locally || own_state || was_holder);
                     if let (true, Some(m)) = (own, &mine) {
                         self.offer(received, m);
@@ -1112,11 +1098,11 @@ impl ReadingNow {
                         // Another device's place: this device's own, if unwritten, is written
                         // before it is replaced.
                         let stopped = a.with_reading(false);
-                        self.replace_place(stopped.clone());
+                        self.receive_place(stopped.clone());
                         self.publish(stopped);
                     } else if let Some(m) = mine {
                         let stopped = m.with_reading(false);
-                        self.local = Some(stopped.clone());
+                        self.place.set_reading(false);
                         self.publish(stopped);
                     }
                 }
@@ -1130,6 +1116,9 @@ impl ReadingNow {
                 };
                 self.lose_role(reason);
                 self.clear_pass();
+                // The role is gone for good, whichever way it went. A device that passed was
+                // told to step back when the pass began; a page it reached since is written now.
+                self.keep_place();
             }
             Event::HolderChanged { claim } => {
                 self.holder_lapsed = false;
@@ -1281,8 +1270,9 @@ impl ReadingNow {
             return;
         }
         let Some(stopped) = self
-            .local
-            .clone()
+            .place
+            .anchor()
+            .cloned()
             .or_else(|| self.last_anchor.clone())
             .map(|a| a.with_reading(false))
         else {
@@ -1294,11 +1284,12 @@ impl ReadingNow {
         self.passing = Some(to.to_owned());
         self.holds = false;
         self.pending_publish = false;
-        if self.local.is_none() {
+        if self.place.anchor().is_none() {
             // Nothing was reported here: the stopped place is the cell's, not this device's own.
-            self.local_own = false;
+            self.receive_place(stopped.clone());
+        } else {
+            self.place.set_reading(false);
         }
-        self.local = Some(stopped.clone());
         let to_member = self.member(to);
         self.out.push(Effect::StepBack {
             reason: PauseReason::Passed { to: to_member },
@@ -1419,9 +1410,7 @@ impl ReadingNow {
         }
         self.holds = false;
         self.pending_publish = false;
-        if let Some(mine) = self.local.clone().filter(Anchor::reading) {
-            self.local = Some(mine.with_reading(false));
-        }
+        self.place.set_reading(false);
         self.out.push(Effect::StepBack { reason });
         self.keep_place();
         self.send_presence();
@@ -1430,13 +1419,10 @@ impl ReadingNow {
     fn start_reading(&mut self, start: Option<&Start>) {
         let Some(s) = start else { return };
         let a = s.anchor.with_reading(true);
-        if self.local.as_ref().is_some_and(|l| l.same_place(&a)) {
-            self.local = Some(a.clone());
-        } else {
-            // Opening at a place received from the cell: this device's own, if unwritten, is
-            // written before it is replaced. The received place is not this device's to write.
-            self.replace_place(a.clone());
-        }
+        // Opening at a place received from the cell: this device's own, if unwritten, is written
+        // before it is replaced, and the received place is not this device's to write. The place
+        // this device is already at stays whose it was.
+        self.receive_place(a.clone());
         if self.holds {
             self.publish(a);
         }
@@ -1459,7 +1445,6 @@ impl ReadingNow {
         self.end();
         self.closed = true;
         self.request_deadline = None;
-        self.write_due = None;
         self.out.push(Effect::CloseCell);
         self.cell_open = false;
     }
@@ -1500,7 +1485,7 @@ impl ReadingNow {
         if !self.cell_open || self.failure.is_some() {
             return;
         }
-        let reading = self.holds && self.local.as_ref().is_some_and(Anchor::reading);
+        let reading = self.holds && self.place.anchor().is_some_and(Anchor::reading);
         let Ok(p) = Presence::new(&self.label, reading) else {
             return;
         };

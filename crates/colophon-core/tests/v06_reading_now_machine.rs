@@ -50,6 +50,9 @@ struct Rig {
     hold_publish: bool,
     /// The bytes of this device's publishes the scripted core has ordered.
     ordered: Vec<Bytes>,
+    /// Writes are reported done as soon as they are asked for, unless held or failing.
+    hold_writes: bool,
+    fail_writes: bool,
 }
 
 impl Rig {
@@ -63,7 +66,7 @@ impl Rig {
         let mut o = Options::new("Kitchen iPad");
         f(&mut o);
         let m = ReadingNow::new(ME, &fast(), o, [7; 16]).unwrap();
-        let mut r = Self { m, now: 10_000, view, log: Vec::new(), hold_publish: false, ordered: Vec::new() };
+        let mut r = Self { m, now: 10_000, view, log: Vec::new(), hold_publish: false, ordered: Vec::new(), hold_writes: false, fail_writes: false };
         let e = r.m.opened(CellOpened { view: r.view.clone(), persisted, state: None }, r.now);
         r.log.extend(e);
         r
@@ -85,6 +88,13 @@ impl Rig {
                         all.extend(self.m.cell_event(ev, self.now));
                     }
                     all.extend(self.m.command_result(id, None, self.now));
+                }
+            }
+            // As an application does: the write is made, and how it ended is reported.
+            if let Effect::WritePosition { write, .. } = &all[i] {
+                if !self.hold_writes {
+                    let write = *write;
+                    all.extend(self.m.position_written(write, !self.fail_writes, self.now));
                 }
             }
             i += 1;
@@ -238,7 +248,7 @@ fn stops(log: &[Effect]) -> Vec<&StepBackReason> {
 fn written(log: &[Effect]) -> Vec<&Anchor> {
     log.iter()
         .filter_map(|e| match e {
-            Effect::WritePosition { anchor } => Some(anchor),
+            Effect::WritePosition { anchor, .. } => Some(anchor),
             _ => None,
         })
         .collect()
@@ -514,7 +524,7 @@ fn an_ask_is_passed_at_once_step_back_write_publish_then_pass() {
     let e = ask(&mut r);
     // The step back first, then the durable write of the stopped place, then its publish alone.
     assert!(matches!(&e[0], Effect::StepBack { reason: PauseReason::Passed { to } } if to.id == OTHER));
-    assert_eq!(e[1], Effect::WritePosition { anchor: anchor(8, false) });
+    assert!(matches!(&e[1], Effect::WritePosition { anchor: a, .. } if *a == anchor(8, false)));
     assert!(matches!(&e[2], Effect::Cell { command: CellCommand::Publish { .. }, .. }));
     assert_eq!(cells(&e).len(), 1);
     assert!(!r.m.state().is_holder);
@@ -564,14 +574,27 @@ fn a_page_turn_during_the_pass_is_carried_by_it_or_written() {
     assert_eq!(pass_snapshot(&r), anchor(5, false));
     let published = r.published().len();
     r.update(place(7));
-    r.yielded(Claim::passed(2, OTHER, ME));
+    assert_eq!(r.written(), [&anchor(5, false)], "not written per page turn");
+    // The core reports the yield: the role is gone for good, and the page reached since the
+    // step back is written now, by the device that reached it. A crash after this loses nothing.
+    let e = r.yielded(Claim::passed(2, OTHER, ME));
+    assert_eq!(written(&e), [&anchor(7, true)]);
+    assert_eq!(r.stops().len(), 1, "no second step back");
     r.advance(2_000);
     assert_eq!(r.published().len(), published, "a device that stepped back publishes nothing");
     assert_eq!(r.m.state().local_anchor.unwrap().page(), Some(7));
-    assert_eq!(r.written(), [&anchor(5, false)], "page 7 is not written per page turn");
-    // Whatever comes next that would lose it writes it first: here, closing.
     let e = r.m.close(r.now);
     r.keep(e);
+    assert_eq!(r.written(), [&anchor(5, false), &anchor(7, true)]);
+    // Without the yield (the pass still unacknowledged), the page has a write deadline like any
+    // place this device reached: five minutes at most.
+    let mut r = Rig::new();
+    r.holding(5);
+    ask(&mut r);
+    r.update(place(7));
+    r.advance(299_000);
+    assert_eq!(r.written(), [&anchor(5, false)]);
+    r.advance(1_000);
     assert_eq!(r.written(), [&anchor(5, false), &anchor(7, true)]);
 }
 
@@ -862,7 +885,7 @@ fn a_displacement_steps_back_once_writes_the_place_and_reports_the_other_state()
     r.update(place(7));
     let e = acts(r.yielded(Claim::new(2, 0, OTHER)));
     assert!(matches!(&e[0], Effect::StepBack { reason: PauseReason::Displaced { by: Some(by) } } if by.id == OTHER));
-    assert_eq!(e[1], Effect::WritePosition { anchor: anchor(7, false) });
+    assert!(matches!(&e[1], Effect::WritePosition { anchor: a, .. } if *a == anchor(7, false)));
     assert!(!r.m.state().is_holder);
     // The new holder is told what a displaced holder held.
     let mut r = Rig::new();
@@ -957,7 +980,7 @@ fn leaving_while_holding_steps_back_writes_publishes_the_stopped_place_then_leav
     let e = r.m.leave(r.now);
     let e = r.keep(e);
     assert!(matches!(&e[0], Effect::StepBack { reason: PauseReason::Ended }));
-    assert_eq!(e[1], Effect::WritePosition { anchor: anchor(5, false) });
+    assert!(matches!(&e[1], Effect::WritePosition { anchor: a, .. } if *a == anchor(5, false)));
     let names: Vec<_> = r.commands()[before..].iter().map(|c| c.name()).collect();
     assert_eq!(names, ["presence", "publish", "leave"]);
     assert_eq!(r.published().last(), Some(&anchor(5, false)));
@@ -1080,7 +1103,7 @@ fn the_place_is_written_at_stops_and_at_most_once_per_write_interval() {
 }
 
 #[test]
-fn a_follower_writes_on_the_interval_only_another_books_place_and_never_a_mirrored_one() {
+fn a_follower_writes_places_it_reached_itself_and_never_a_mirrored_one() {
     let mut r = Rig::new();
     r.following(&anchor(40, true));
     // Mirroring the holder's page: the place is the cell's, not this device's. It is never
@@ -1092,24 +1115,28 @@ fn a_follower_writes_on_the_interval_only_another_books_place_and_never_a_mirror
     let e = r.m.flush(r.now);
     r.keep(e);
     assert!(r.written().is_empty());
-    // A place this device reached itself in the cell's book: the holder is that book's passive
-    // writer, so nothing is written on the interval; but the place is not dropped at a stop.
+    // A place this device reached itself in the cell's book (the holder is that book's passive
+    // writer, and this device has not asked for the role): it is this device's own, so it has a
+    // write deadline like any reached place, and a stop writes it at once.
     r.update(place(41));
     assert!(!r.m.state().writes_passive_position);
-    r.advance(600_000);
+    r.advance(299_000);
     assert!(r.written().is_empty());
-    r.update(Place { reading: false, ..place(41) });
-    assert_eq!(r.written(), [&anchor(41, false)]);
+    r.advance(1_000);
+    assert_eq!(r.written(), [&anchor(41, true)]);
+    r.update(place(42));
+    r.update(Place { reading: false, ..place(42) });
+    assert_eq!(r.written(), [&anchor(41, true), &anchor(42, false)]);
     // Another book: nobody else writes it, so this device does, on the interval and at stops.
     let other = |page: u64, reading: bool| Place { book: "book-2".into(), reading, ..place(page) };
     r.update(other(3, true));
     assert!(r.m.state().writes_passive_position);
     assert!(r.m.writes_passive_position("book-2") && !r.m.writes_passive_position("book-1"));
     r.advance(300_000);
-    assert_eq!(r.written().len(), 2);
-    assert_eq!(r.written()[1].book(), "book-2");
-    r.update(other(4, false));
     assert_eq!(r.written().len(), 3);
+    assert_eq!(r.written()[2].book(), "book-2");
+    r.update(other(4, false));
+    assert_eq!(r.written().len(), 4);
     assert!(r.published().is_empty() && r.named("ask").is_empty());
 }
 
@@ -1142,8 +1169,8 @@ fn the_rule_a_reached_place_is_written_before_it_is_dropped_or_replaced() {
     r.become_holder(passed_to_me(2), anchor(5, false).encode(), Via::Pass);
     assert_eq!(start_of(r.outcome(id)).anchor, anchor(5, false));
     assert_eq!(r.written(), [&anchor(30, true)]);
-    //    A follower that reached a page of its own while connected has no write pending; the
-    //    replacement itself writes it first.
+    //    A follower that reached a page of its own while connected: its deadline is minutes
+    //    away; the replacement itself writes it first.
     let mut r = Rig::new();
     r.following(&anchor(5, true));
     r.update(place(30));
@@ -1187,6 +1214,168 @@ fn the_rule_a_reached_place_is_written_before_it_is_dropped_or_replaced() {
     let e = r.m.close(r.now);
     r.keep(e);
     assert_eq!(r.written().len(), 1);
+}
+
+#[test]
+fn mirroring_the_holder_does_not_drop_a_page_this_device_reached() {
+    // B follows A at page 5 and deliberately reaches page 30: its own, unwritten. A publishes
+    // page 6 and B's application mirrors it. Page 30 was never the cell's state and is offered
+    // to nobody: it is written before the mirrored page replaces it.
+    let mut r = Rig::new();
+    r.following(&anchor(5, true));
+    r.update(place(30));
+    assert!(r.written().is_empty());
+    r.event(Event::Message {
+        claim: Claim::new(1, 0, OTHER),
+        seq: 2,
+        origin: OTHER.into(),
+        id: Id::from_label("m2"),
+        payload: Bytes(anchor(6, true).encode()),
+    });
+    let e = r.update(place(6));
+    assert_eq!(written(&e), [&anchor(30, true)]);
+    assert_eq!(r.m.state().local_anchor, Some(anchor(6, true)));
+    // The mirrored page is the cell's: it is never written here, and nothing is due.
+    r.advance(600_000);
+    let e = r.m.close(r.now);
+    r.keep(e);
+    assert_eq!(r.written(), [&anchor(30, true)]);
+    // One more page of its own after mirroring is its own again.
+    let mut r = Rig::new();
+    r.following(&anchor(5, true));
+    r.update(place(5));
+    r.update(place(31));
+    let e = r.m.flush(r.now);
+    r.keep(e);
+    assert_eq!(r.written(), [&anchor(31, true)]);
+}
+
+#[test]
+fn a_place_is_written_only_when_the_write_is_reported_done() {
+    // A failed write leaves the place unwritten: the next stop asks again, and so does the
+    // retry, 30 s after the failure.
+    let mut r = Rig::new();
+    r.holding(5);
+    r.fail_writes = true;
+    let e = r.m.flush(r.now);
+    r.keep(e);
+    assert_eq!(r.written(), [&anchor(5, true)]);
+    let e = r.m.flush(r.now);
+    r.keep(e);
+    assert_eq!(r.written().len(), 2, "a stop asks again after a failure");
+    r.advance(29_000);
+    assert_eq!(r.written().len(), 2);
+    r.advance(1_000);
+    assert_eq!(r.written().len(), 3, "and so does the retry");
+    r.fail_writes = false;
+    r.advance(30_000);
+    assert_eq!(r.written().len(), 4);
+    // Done: nothing more is asked for that place, at a stop or later.
+    r.advance(3_600_000);
+    let e = r.m.close(r.now);
+    r.keep(e);
+    assert_eq!(r.written().len(), 4);
+    // While a write's result is not known the place is not asked for twice; an unknown or
+    // repeated report changes nothing.
+    let mut r = Rig::new();
+    r.holding(5);
+    r.hold_writes = true;
+    let e = r.m.flush(r.now);
+    let write = match r.keep(e)[..] {
+        [Effect::WritePosition { write, .. }] => write,
+        ref e => panic!("{e:?}"),
+    };
+    let e = r.m.flush(r.now);
+    assert!(r.keep(e).is_empty());
+    assert!(r.m.position_written(write + 7, true, r.now).is_empty());
+    assert!(r.m.position_written(write, false, r.now).is_empty());
+    assert!(r.m.position_written(write, true, r.now).is_empty(), "already reported");
+    let e = r.m.flush(r.now);
+    assert_eq!(written(&r.keep(e)), [&anchor(5, true)], "the failed write is asked for again");
+    // A failed write at a step back is not forgotten either: the place stays due.
+    let mut r = Rig::new();
+    r.holding(5);
+    r.fail_writes = true;
+    ask(&mut r);
+    assert_eq!(r.written(), [&anchor(5, false)]);
+    r.fail_writes = false;
+    r.advance(30_000);
+    assert_eq!(r.written(), [&anchor(5, false), &anchor(5, false)]);
+}
+
+#[test]
+fn a_take_that_succeeds_after_its_request_was_cancelled_is_treated_as_a_late_pass() {
+    // B is at page 30 of its own, following A at page 18. `continue` supplies the cell's page 18
+    // with the take and is cancelled; the take succeeds later, with those bytes. They were never
+    // B's own place: B holds page 18 stopped, as after a late pass, and page 30 is written first.
+    let mut r = Rig::new();
+    r.following(&anchor(18, true));
+    r.update(place(30));
+    r.request(Intent::Continue);
+    let state = match r.named("take")[..] {
+        [CellCommand::Take { state: Some(s) }] => s.0.clone(),
+        ref t => panic!("{t:?}"),
+    };
+    assert_eq!(state, anchor(18, true).encode());
+    let e = r.m.cancel_request(None, r.now);
+    r.keep(e);
+    r.become_holder(taken(2), state, Via::Take);
+    assert_eq!(r.published().last(), Some(&anchor(18, false)));
+    assert_eq!(r.m.state().local_anchor, Some(anchor(18, false)));
+    assert_eq!(r.written(), [&anchor(30, true)]);
+    // A cancelled `here` supplied B's own page: when that take succeeds, the state is its own.
+    let mut r = Rig::new();
+    r.following(&anchor(18, true));
+    r.update(place(30));
+    r.request(Intent::Here);
+    let e = r.m.cancel_request(None, r.now);
+    r.keep(e);
+    r.become_holder(taken(2), anchor(30, true).encode(), Via::Take);
+    assert_eq!(r.published().last(), Some(&anchor(30, true)));
+    assert!(r.written().is_empty());
+}
+
+#[test]
+fn requests_that_waited_for_a_pass_go_on_together_under_the_latest_intent() {
+    // A pass is in flight; after the pass frame the old holder reaches page 7; `here` and then
+    // `continue` wait for the pass to settle; the cell fails first. Both are answered alike, as
+    // the latest asked: where the account is.
+    let waiting_for_pass = |intents: &[Intent]| {
+        let mut r = Rig::new();
+        r.holding(5);
+        ask(&mut r);
+        r.update(place(7));
+        let ids: Vec<u64> = intents.iter().map(|i| r.request(*i)).collect();
+        assert!(ids.iter().all(|id| kind(r.outcome(*id)) == "waiting"));
+        let e = r.m.cell_failed("store", r.now);
+        r.keep(e);
+        (r, ids)
+    };
+    let (r, ids) = waiting_for_pass(&[Intent::Here, Intent::Continue]);
+    assert_eq!(r.outcome(ids[0]), r.outcome(ids[1]));
+    assert_eq!(start_of(r.outcome(ids[1])).anchor, anchor(5, false));
+    assert_eq!(local_reason(r.outcome(ids[0])), Some(Unavailable::CellFailed { reason: "store".into() }));
+    let (r, ids) = waiting_for_pass(&[Intent::Continue, Intent::Here]);
+    assert_eq!(r.outcome(ids[0]), r.outcome(ids[1]));
+    let start = start_of(r.outcome(ids[0]));
+    assert_eq!((start.source, start.anchor), (StartSource::Here, anchor(7, true)));
+    // The pass settling normally: they ask the new holder once, and the latest decides then too.
+    let mut r = Rig::new();
+    r.holding(5);
+    ask(&mut r);
+    r.update(place(7));
+    let ids = [r.request(Intent::Continue), r.request(Intent::Here)];
+    r.yielded(Claim::passed(2, OTHER, ME));
+    assert_eq!(r.named("ask").len(), 1);
+    match r.named("take").last() {
+        Some(CellCommand::Take { state: Some(s) }) => assert_eq!(s.0, anchor(7, true).encode()),
+        t => panic!("{t:?}"),
+    }
+    assert_eq!(r.named("take").len(), 2, "one take for the group (and the one that first took the cell)");
+    r.become_holder(passed_to_me(3), anchor(9, false).encode(), Via::Pass);
+    for id in ids {
+        assert_eq!(start_of(r.outcome(id)).source, StartSource::Here);
+    }
 }
 
 #[test]

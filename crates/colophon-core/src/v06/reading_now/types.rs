@@ -228,8 +228,11 @@ pub enum Effect {
     /// book, `flush`, closing), at most every write interval while this device is the passive
     /// writer, and whenever a place this device reached would otherwise be dropped or replaced
     /// unwritten; never per page turn. Until the cell has been opened the machine assumes this
-    /// member may write records: a write the account refuses is not an error.
+    /// member may write records: a write the account refuses is not an error. The place counts
+    /// as written only once `position_written` says the write was done.
     WritePosition {
+        /// The write's ID: report how it ended with `position_written(write, done, …)`.
+        write: u64,
         /// The place.
         anchor: Anchor,
     },

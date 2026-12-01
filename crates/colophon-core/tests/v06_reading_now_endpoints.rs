@@ -9,10 +9,13 @@
 //! bytes of the passer's final ordered message, the `pass` snapshot, the state the new holder
 //! starts with and the start its application is given are equal. And every place a device
 //! reaches by its own reading (as holder, as a follower, during a pass, cut off) is followed
-//! until that device moves on from it itself: if instead its place is replaced by another
-//! device's, or it closes, that place must by then be the state the role was passed with, have
-//! been offered to an application as `OtherState`, or have been given to be written by the
-//! device that reached it.
+//! until that device moves on from it by reading: if instead its place is replaced by another
+//! device's (a start, a mirrored page), or it closes, that place must by then have been written
+//! by the device that reached it (a write reported done), or have reached the right recipient:
+//! the state another device started with by this device's pass, or an `OtherState` delivered
+//! to another device as this device's. A device may also crash and restart from what its
+//! application kept (its last anchor, the record, the stored claim): the place is followed
+//! across the restart. Writes can be made to fail.
 #![allow(clippy::unwrap_used)]
 mod v06_codec_support;
 
@@ -22,7 +25,7 @@ use colophon_core::v06::reading_now::*;
 use colophon_core::v06::session::codec::{CellId, EpochTable};
 use colophon_core::v06::session::endpoint::{Effect as EpEffect, Endpoint, Step};
 use colophon_core::v06::session::keys::SessionAccount;
-use colophon_core::v06::session::{Bytes, Command, Event, Policy, Via};
+use colophon_core::v06::session::{Bytes, Command, Event, Persisted, Policy, Via};
 use std::collections::VecDeque;
 use v06_codec_support::{clock, host_sign, member, t0, Rng, ACCOUNT, EPOCH_KEY};
 
@@ -60,8 +63,15 @@ struct Device {
     ep: Endpoint,
     rn: ReadingNow,
     stops: Vec<StepBackReason>,
-    /// The places the application was asked to write durably.
+    /// The member key's seed and the randomness this run of the device was made with.
+    seed: u8,
+    random: u8,
+    /// The claim the endpoint was made from (what the claim store held at start).
+    persisted: Option<Persisted>,
+    /// The places the application wrote durably (writes reported done), and every place it was
+    /// asked to write, done or not.
     writes: Vec<Anchor>,
+    asked: Vec<Anchor>,
     outcomes: Vec<(u64, Outcome)>,
     others: Vec<(Option<Anchor>, String)>,
     /// The names of the commands the machine issued.
@@ -91,6 +101,8 @@ struct World {
     now: u64,
     /// A device whose link is cut sends and receives nothing.
     cut: Vec<bool>,
+    /// When set, about one write in five fails.
+    failing_writes: Option<Rng>,
 }
 
 fn view_of(ep: &Endpoint) -> CellView {
@@ -105,12 +117,16 @@ fn view_of(ep: &Endpoint) -> CellView {
 }
 
 fn make(seed: u8, random: u8, options: impl FnOnce(&mut Options)) -> Device {
+    make_from(seed, random, None, options)
+}
+/// A device made from what its claim store held (`persisted`), as after a restart.
+fn make_from(seed: u8, random: u8, persisted: Option<Persisted>, options: impl FnOnce(&mut Options)) -> Device {
     let m = member(seed);
     let mut ep = Endpoint::new(
         cell(),
         &m.id,
         Policy::default(),
-        None,
+        persisted.clone(),
         account(),
         &mut [random; 32],
         [random ^ 0x5a; 16],
@@ -127,7 +143,11 @@ fn make(seed: u8, random: u8, options: impl FnOnce(&mut Options)) -> Device {
         ep,
         rn,
         stops: Vec::new(),
+        seed,
+        random,
+        persisted,
         writes: Vec::new(),
+        asked: Vec::new(),
         outcomes: Vec::new(),
         others: Vec::new(),
         commands: Vec::new(),
@@ -143,7 +163,7 @@ fn make(seed: u8, random: u8, options: impl FnOnce(&mut Options)) -> Device {
 impl World {
     fn new(d: Vec<Device>) -> Self {
         let n = d.len();
-        let mut w = Self { d, flights: Vec::new(), now: 1_000, cut: vec![false; n] };
+        let mut w = Self { d, flights: Vec::new(), now: 1_000, cut: vec![false; n], failing_writes: None };
         for i in 0..n {
             w.join(i);
         }
@@ -197,8 +217,20 @@ impl World {
     /// An endpoint step: its frames go out, then the machine gets the view and each event.
     fn after_step(&mut self, i: usize, step: Step) {
         let events = self.post(i, step);
+        let yielded = events.iter().any(|e| matches!(e, Event::Yielded { .. }));
         let fx = self.deliver(i, events);
         self.carry(i, fx);
+        // The role is gone for good: a place this device reached and still is at has been asked
+        // to be written by now (also a page turned after its own pass was sent), whether or not
+        // that write succeeded.
+        if yielded {
+            if let Some(own) = &self.d[i].own {
+                assert!(
+                    self.d[i].asked.iter().any(|a| a.same_place(own)),
+                    "device {i} yielded without being asked to write {own:?}"
+                );
+            }
+        }
     }
     /// The adapter: carry out the machine's effects in order.
     fn carry(&mut self, i: usize, mut fx: VecDeque<Effect>) {
@@ -231,17 +263,29 @@ impl World {
                     // unless it is written already: the write is the next effect.
                     if let Some(reached) = d.reached.take() {
                         let next = match fx.front() {
-                            Some(Effect::WritePosition { anchor }) => Some(anchor.clone()),
+                            Some(Effect::WritePosition { anchor, .. }) => Some(anchor.clone()),
                             _ => None,
                         };
-                        let written = next.as_ref().or(d.writes.last());
+                        let written = next.as_ref().or(d.asked.last());
                         assert!(
                             written.is_some_and(|w| w.same_place(&reached)),
                             "a place reached while holding was not written at the step back: {reached:?}"
                         );
                     }
                 }
-                Effect::WritePosition { anchor } => self.d[i].writes.push(anchor),
+                Effect::WritePosition { write, anchor } => {
+                    // The application makes the write and reports how it ended.
+                    let done = self.failing_writes.as_mut().is_none_or(|r| r.below(5) != 0);
+                    self.d[i].asked.push(anchor.clone());
+                    fx.extend(self.d[i].rn.position_written(write, done, now));
+                    let still_here = self.d[i].rn.state().local_anchor.is_some_and(|l| l.same_place(&anchor));
+                    // A failed write of the place the device is still at is the machine's to ask
+                    // for again. One of a place it has left (replaced, or closing) is the
+                    // application's to retry: it has the anchor, the machine no longer does.
+                    if done || !still_here || self.d[i].rn.closed() {
+                        self.d[i].writes.push(anchor);
+                    }
+                }
                 Effect::Resolved { request, outcome } => {
                     if let Outcome::Read { start: Some(s) } = &outcome {
                         if let StartSource::Passed { from } = &s.source {
@@ -263,15 +307,18 @@ impl World {
         }
         self.check_own(i);
     }
-    /// Whether a place device `i` reached is kept somewhere: given to be written by `i`, offered
-    /// to some application, or the state a holder started with by a pass.
+    /// Whether a place device `i` reached is kept: written by `i`, or delivered to the right
+    /// recipient, another device that started with it by `i`'s pass or was offered it as `i`'s.
     fn accounted(&self, i: usize, place: &Anchor) -> bool {
-        self.d[i].writes.iter().any(|w| w.same_place(place))
-            || self.d.iter().any(|d| d.others.iter().any(|(a, _)| a.as_ref().is_some_and(|a| a.same_place(place))))
-            || self
-                .d
+        let me = &self.d[i].id;
+        let offered = |d: &Device| d.others.iter().any(|(a, from)| from == me && a.as_ref().is_some_and(|a| a.same_place(place)));
+        let passed = |d: &Device| {
+            d.passed_in
                 .iter()
-                .any(|d| d.passed_in.iter().any(|(b, _)| Anchor::decode(b).is_ok_and(|a| a.same_place(place))))
+                .any(|(b, passer)| passer == me && Anchor::decode(b).is_ok_and(|a| a.same_place(place)))
+        };
+        self.d[i].writes.iter().any(|w| w.same_place(place))
+            || self.d.iter().enumerate().any(|(j, d)| j != i && (offered(d) || passed(d)))
     }
     /// The invariant: when the place device `i` reached is no longer the place it is at (it was
     /// replaced by another device's) or `i` has closed, that place is accounted for.
@@ -289,13 +336,41 @@ impl World {
         self.d[i].own = None;
     }
     /// Close every device, as their applications ending would: after it no reached place is
-    /// held in memory only.
+    /// held in memory only. The last writes are made to succeed.
     fn close_all(&mut self) {
+        self.failing_writes = None;
         for i in 0..self.d.len() {
             let fx = self.d[i].rn.close(self.now);
             self.carry(i, fx.into());
             assert!(self.d[i].own.is_none(), "device {i} closed holding an unaccounted place");
         }
+    }
+    /// Device `i`'s process dies with no chance to close, and starts again from what its
+    /// application kept outside the process: its last anchor, the place its last successful
+    /// write recorded, and the claim in its claim store. What it wrote, what it was offered and
+    /// what it passed stay where they were; the place it reached is followed on.
+    fn crash(&mut self, i: usize) {
+        let old = &self.d[i];
+        let kept = old.rn.state().local_anchor;
+        let recorded = old.writes.last().cloned();
+        let persisted = old.ep.machine().persisted();
+        let live = !self.cut[i];
+        let fresh = make_from(old.seed, old.random.wrapping_add(16), persisted, |o| {
+            o.restored_anchor = kept;
+            o.recorded_anchor = recorded;
+            o.stream_live = live;
+        });
+        let old = std::mem::replace(&mut self.d[i], fresh);
+        let fresh = &mut self.d[i];
+        fresh.stops = old.stops;
+        fresh.writes = old.writes;
+        fresh.asked = old.asked;
+        fresh.others = old.others;
+        fresh.passes = old.passes;
+        fresh.published = old.published;
+        fresh.passed_in = old.passed_in;
+        fresh.own = old.own;
+        self.join(i);
     }
     fn join(&mut self, i: usize) {
         let state = self.d[i].rn.join_state().map(Bytes);
@@ -303,7 +378,8 @@ impl World {
         self.post(i, step);
         let ep = &self.d[i].ep;
         let st = ep.machine().state().0.clone();
-        let opened = CellOpened { view: view_of(ep), persisted: None, state: (!st.is_empty()).then_some(st) };
+        let persisted = self.d[i].persisted.clone();
+        let opened = CellOpened { view: view_of(ep), persisted, state: (!st.is_empty()).then_some(st) };
         let fx = self.d[i].rn.opened(opened, self.now);
         self.carry(i, fx.into());
     }
@@ -325,6 +401,34 @@ impl World {
         // The person moved on from the place before by reading: that one is no longer owed.
         self.d[i].own = local;
         self.carry(i, fx.into());
+    }
+    /// Device `i`'s application shows the holder's page (it mirrors the cell's anchor). The
+    /// place the device reached before is not moved on from by reading: `carry` checks that it
+    /// was kept before the mirrored page replaced it.
+    fn mirror(&mut self, i: usize) -> bool {
+        let state = self.d[i].rn.state();
+        let Some(theirs) = state.last_anchor.filter(|_| !state.is_holder) else {
+            return false;
+        };
+        // Only a page this device really has from the holder: the state its endpoint holds is
+        // the last anchor the holder itself published.
+        let from_holder = self.d[i].ep.machine().holder().is_some_and(|h| {
+            let h = self.index(h);
+            h != i && self.d[h].published.last() == Some(&self.d[i].ep.machine().state().0)
+        });
+        if !from_holder {
+            return false;
+        }
+        let p = Place {
+            book: theirs.book().into(),
+            progress: theirs.progress(),
+            page: theirs.page(),
+            locator: theirs.locator().map(str::to_owned),
+            reading: true,
+        };
+        let fx = self.d[i].rn.update(&p, self.now).unwrap();
+        self.carry(i, fx.into());
+        true
     }
     /// Device `i` loses its network: frames stop both ways, and its hosts say so.
     fn cut(&mut self, i: usize) {
@@ -749,36 +853,41 @@ fn the_holder_declines_when_it_has_nothing_to_pass() {
     assert_eq!(w.holder(1), Some(a));
 }
 
-/// Random reading on three devices: page turns, both kinds of request (also while another
-/// request waits, so intents mix), cut and restored links, and time. The write interval is the
-/// real one, five minutes, so links are almost always restored before a pending write is due.
-/// The harness checks every pass, every step back and every reached place as they happen
-/// (`carry`, `deliver`, `check_own`); at the end, with every link restored, one holder remains
-/// and all agree on it, and after every application has closed no reached place is unaccounted.
+/// Random reading on three devices: page turns (on a follower, sometimes without asking for the
+/// role), both kinds of request (also while another waits, so intents mix), followers mirroring
+/// the holder's page, cut and restored links, crashes with a restart from what the application
+/// kept, writes that fail about one time in five, and time. The write interval is the real one,
+/// five minutes, so links are almost always restored before a pending write is due. The harness
+/// checks every pass, every step back, every yield and every reached place as they happen
+/// (`carry`, `deliver`, `after_step`, `check_own`); at the end, with every link restored, one
+/// holder remains and all agree on it, and after every application has closed no reached place
+/// is unaccounted.
 #[test]
 fn no_place_is_lost_whatever_the_order_of_reading_requests_and_cut_links() {
-    let mut mixed = 0;
+    let (mut mixed, mut mirrored, mut crashed, mut passed) = (0, 0, 0, 0);
     for seed in 1..=16u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let mut w = World::new(vec![make(1, 81, |_| {}), make(2, 82, |_| {}), make(3, 83, |_| {})]);
+        w.failing_writes = Some(Rng(seed ^ 0x5eed));
         let mut page = [0u64; 3];
         let mut requests: Vec<(usize, u64)> = Vec::new();
         let mut passes = 0;
         for _ in 0..120 {
             let i = rng.below(3) as usize;
-            match rng.below(10) {
+            match rng.below(13) {
                 0..=3 => {
-                    // The person reads on device i: on a device that is not the reader, a page
-                    // turn is deliberate navigation, for the place it is at.
+                    // The person reads on device i. On a device that is not the reader a page
+                    // turn is deliberate navigation, for the place it is at; half of the time
+                    // its application has not asked yet when something else happens.
                     page[i] += 1 + rng.below(3);
                     w.turn(i, 100 * (i as u64 + 1) + page[i]);
-                    if !w.d[i].rn.state().is_holder && !w.d[i].rn.state().requesting {
+                    let state = w.d[i].rn.state();
+                    if !state.is_holder && !state.requesting && rng.below(2) == 0 {
                         requests.push((i, w.request(i, Intent::Here)));
                     }
                 }
                 4 | 5 => {
-                    // The person opens the book, or navigates again: a request of either kind,
-                    // also while an earlier one of the other kind still waits.
+                    // The person opens the book, or navigates again: a request of either kind.
                     let intent = if rng.below(3) == 0 { Intent::Here } else { Intent::Continue };
                     requests.push((i, w.request(i, intent)));
                     // Half of the time the person changes their mind before the role arrives: a
@@ -791,6 +900,13 @@ fn no_place_is_lost_whatever_the_order_of_reading_requests_and_cut_links() {
                 }
                 6 if !w.cut[i] => w.cut(i),
                 7 if w.cut[i] => w.restore(i),
+                8 | 9 => mirrored += usize::from(w.mirror(i)),
+                10 if !w.cut[i] => {
+                    // The process dies and starts again. Its unanswered requests die with it.
+                    w.crash(i);
+                    requests.retain(|(d, _)| *d != i);
+                    crashed += 1;
+                }
                 _ => {}
             }
             w.run(10 + rng.below(2_500));
@@ -815,21 +931,17 @@ fn no_place_is_lost_whatever_the_order_of_reading_requests_and_cut_links() {
             assert_eq!(w.last_anchor(i), w.last_anchor(h), "seed {seed}: device {i}");
             assert!(!w.d[i].rn.state().requesting, "seed {seed}: device {i} still waits");
         }
-        // Every request was answered exactly once.
+        // Every request of a process that lived was answered exactly once.
         for (i, id) in &requests {
             let n = w.d[*i].outcomes.iter().filter(|(r, _)| r == id).count();
             assert_eq!(n, 1, "seed {seed}: request {id} of device {i} answered {n} times");
         }
-        // A device that is not the holder has written the last place it reached as holder (the
-        // harness checked each step back); the holder's is the cell's state.
-        for i in 0..3 {
-            if i != h {
-                assert!(w.d[i].reached.is_none(), "seed {seed}: device {i} holds an unwritten place");
-            }
-        }
-        assert!(passes > 0, "seed {seed}: the role never passed");
+        passed += passes;
         // Every application closes: no place any device reached is left in memory only.
         w.close_all();
     }
+    assert!(passed >= 32, "the role passed only {passed} times");
     assert!(mixed >= 16, "requests of mixed intents waited together only {mixed} times");
+    assert!(mirrored >= 16, "a follower mirrored the holder only {mirrored} times");
+    assert!(crashed >= 16, "only {crashed} crashes");
 }

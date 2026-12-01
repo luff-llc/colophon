@@ -15,6 +15,7 @@
 
 mod anchor;
 mod machine;
+mod place;
 mod types;
 
 pub use anchor::{Anchor, Presence, ANCHOR_FIELDS, PRESENCE_FIELDS};

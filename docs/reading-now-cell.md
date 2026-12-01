@@ -110,7 +110,11 @@ means one of two things, and only the application knows which, so `request_readi
   `tests/v06_reading_now_endpoints.rs`, by a pass and by a take).
 
 Up to 16 requests may wait at once, and each keeps its own intent. When the role arrives, the **latest waiting
-request's intent decides the place**, and every waiting request is answered with that one outcome. Under the
+request's intent decides the place**, and every waiting request is answered with that one outcome. That holds
+for every queue: requests that waited for a pass of this device's own to settle go on together under the
+latest one's intent, whether the pass took effect or the cell failed first. A take that succeeds after its
+request was cancelled is treated as a late pass: unless the state supplied with it was this device's own
+place, the device holds the taken place stopped. Under the
 rule of §5, this device's own place is written before a `continue` replaces it. Cancelling a request, or one
 being refused for being one too many, never changes the intent of another
 (`each_waiting_request_keeps_its_own_intent_and_the_latest_decides_the_place`).
@@ -169,37 +173,52 @@ Nothing in a session is history (§S0). The lasting place is the existing `posit
 `reading.books` (`id`, `fraction`, `page?`), written with the existing tool or kit command. No new kind.
 
 **The rule.** A place this device reached is never dropped or overwritten while it is unwritten. Before the
-machine clears a pending write, stops being a passive writer, replaces this device's place with another
-device's, or closes, it asks for the place to be written (`WritePosition`) if it is this device's own and
-differs from the last place it knows to be written. The machine enforces this in one function, `keep_place`,
-which every such path goes through; the stops and the write interval go through it too.
+machine replaces this device's place with another device's (a start it opens at, a page it mirrors), leaves
+the role or the passive writer's part, or closes, it asks for the place to be written (`WritePosition`) if it
+is this device's own and not known to be written.
+
+The rule is structural, not a convention. The place, whose it is, what is known to be written of it and its
+write deadline are private to one small type, `Keeper` (`v06/reading_now/place.rs`). The machine can read
+them. It can change them only through the keeper's methods, and every method that could lose a place asks for
+the write first; a path that assigned the place without that would not compile. The deadline is derived from
+the place and is never stored on its own, so nothing can clear it: it ends when the place is written, or when
+the reader moves on from it by reading.
 
 - A place is this device's **own** when it reached it by its own reading: reported with `update`, or kept from
   its last run. A place it opened at because another device passed it, and a page it only mirrors from the
-  holder, are the cell's, and are never this device's to write.
+  holder, are the cell's, and are never this device's to write. Mirroring replaces the device's place: if the
+  place before was its own and unwritten, it is written first.
+- **Every own place has a deadline.** Whatever the device's role, a place it reached is asked to be written at
+  the latest one write interval after it was reached, and at once at a stop. So a crash loses at most what a
+  crash of the holder loses, and an application that keeps `localAnchor` (below) loses nothing.
 - A device that could not reach the others and comes back as a follower of the same book stops being that
-  book's passive writer. The write it had pending is made then, not dropped.
-- A follower that reaches a page of its own (a deliberate turn before it has the role, or while a pass is under
-  way) is not the book's passive writer, so nothing is written on the interval; the page is written when it
-  would otherwise be lost: when the person opens the book where the account is, at a stop, or on closing.
+  book's passive writer. The write it had pending is made then.
 - A page turned while a pass is under way, before the stopped anchor is ordered, travels with the pass: the
   stopped anchor is published again at that page and the pass waits for it. After the pass is issued it cannot,
-  and stays this device's own place under the rule. It cannot be offered to the new holder as `OtherState`
-  without a frame the session does not have; the durable write is what keeps it.
+  and stays this device's own place: it is written when the core reports the yield, which ends the role for
+  good. It cannot be offered to the new holder as `OtherState` without a frame the session does not have; the
+  new holder sees it as a newer record (the kits' contract, §6).
 - A kept anchor restored at start is unwritten unless the durable record holds the same place: the last run may
   have ended before the write interval. The options carry both (`restoredAnchor`, the kept place, and
-  `recordedAnchor`, the place seeded from the record), and the machine compares them.
+  `recordedAnchor`, the place seeded from the record), and the keeper compares them.
+- **A place counts as written only when the application says the write was done.** Each `WritePosition` has an
+  ID, and the application reports how it ended (`position_written(write, done)`). A failed write leaves the
+  place unwritten: it is asked for again after 30 s and at the next stop. While a write's result is not known
+  the place is not asked for twice. A failed write of a place the device has since left (it was replaced, or
+  the session closed) cannot be asked for again by the machine, which no longer holds it: the application
+  retries that write itself, with the anchor and fields the effect gave it.
 - Until the cell has been opened the machine does not know whether this member may write records, and assumes
   it may: a write the account then refuses is not an error. Once the session reports a member that cannot
   write, nothing more is asked of it.
-
-- **Passive writes** (the place moved because the person read) are made only by the holder, or by a device
-  that could hold but cannot reach the others (offline, the cell not open or failed), or for a book other than
-  the anchor's. The machine exposes this as `writesPassivePosition` and asks for each write with a
-  `WritePosition` effect, so an adapter never decides when.
+- **Passive writes** (the place moved because the person read) are made by the device that reached the place,
+  and only for places it reached: the holder as it reads; a device that could hold but cannot reach the others;
+  any device for a book other than the anchor's; and a follower of the anchor's book only for a page it turned
+  to itself, never for the place it opened at or a page it mirrors. `writesPassivePosition` says whether this
+  device is the writer of the reading the cell shows (the first three cases). The machine asks for each write
+  with a `WritePosition` effect, so an adapter never decides when.
 - **When.** On stepping back (so the passer records the stopped place the pass carries), on closing the book,
-  on leaving the foreground (`flush`), on closing, at most every five minutes while this device is the passive
-  writer (the **write interval**), and whenever the rule above requires it. Never per page turn: the cell
+  on leaving the foreground (`flush`), on closing, at the latest five minutes after a place was reached (the
+  **write interval**), and whenever the rule above requires it. Never per page turn: the cell
   carries page turns, the journal carries resting places.
 - **The cadences are floors.** An application may slow them, not quicken them: a publish interval below 500 ms
   or a write interval below five minutes is refused at construction (`OptionsError::Interval`). Tests use a
