@@ -1,6 +1,8 @@
 // The end-to-end world: a real home (relay/server.js on Bun with the Rust home module, as test05 starts it), an
 // account with two members A and B entitled to write `listening.podcasts`, each with its own `ColophonSession`, a
-// `HomeStreamHost` over a real WebSocket, and a `now-playing` cell. A's network can be cut and restored.
+// `HomeStreamHost` over a real WebSocket, and a `now-playing` cell. A's network can be cut and restored. The namespaces
+// each member is entitled to and the cell a member joins can be given (`WorldOptions`, `CellName`); the defaults are
+// the now-playing cell's, so its tests run as they always did.
 import { accountOf, CellSession, HomeStreamHost, transportOf, webSocketFactory, type CellEvent, type CellHostEvent, type CellHostOptions, type SocketFactory } from '../src/hosts/index.js';
 import { glue, HomeTransportError, MemoryMedium, plain, type Home, type HomeTransport } from '../src/session/index.js';
 import { authorityOnly, settle, untilApproved } from '../test05/journey.ts';
@@ -12,6 +14,17 @@ import { TestStore } from './fakes.ts';
 
 export const NAMESPACE = 'listening.podcasts';
 export const CELL = 'now-playing';
+/** A cell by its namespace and name. */
+export interface CellName { namespace: string; cell: string }
+/** What a world is made with. Defaults: both members write `listening.podcasts` and nothing else. */
+export interface WorldOptions {
+  /** The namespaces A, which creates the account, is entitled to write. */
+  namespaces?: string[];
+  /** The namespaces B asks for and is approved with (default: A's). */
+  secondNamespaces?: string[];
+  /** The cell `Member.join` opens (default `listening.podcasts/now-playing`). */
+  cell?: CellName;
+}
 
 /** A device's network: when down, sockets fail and requests are offline. */
 export class Network {
@@ -47,7 +60,7 @@ export class Member {
   readonly events: { at: number; event: CellEvent }[] = [];
   /** The application's own state (its last anchor), kept to supply on join after a restart (§S12). */
   appState: Uint8Array | undefined;
-  constructor(readonly name: string, readonly device: Device, readonly relay: RelayHome) { this.store = new TestStore(); }
+  constructor(readonly name: string, readonly device: Device, readonly relay: RelayHome, readonly cellName: CellName = { namespace: NAMESPACE, cell: CELL }) { this.store = new TestStore(); }
   get id(): string { return this.device.session.memberId as string; }
   startStream(): void {
     const session = this.device.session;
@@ -59,7 +72,7 @@ export class Member {
     this.stream.start();
   }
   async join(policy?: string): Promise<CellSession> {
-    const options: CellHostOptions = { account: accountOf(this.device.session), carrier: this.stream, namespace: NAMESPACE, cell: CELL, store: this.store, state: () => this.appState };
+    const options: CellHostOptions = { account: accountOf(this.device.session), carrier: this.stream, namespace: this.cellName.namespace, cell: this.cellName.cell, store: this.store, state: () => this.appState };
     if (policy !== undefined) options.policy = policy;
     this.cell = await CellSession.join(options);
     this.cell.host.on(event => this.log.push({ at: performance.now(), event }));
@@ -94,18 +107,20 @@ export class Member {
  * A home and two members of one account, both write-entitled to `listening.podcasts`. B holds the same owner key as A
  * (one person's two devices), so B can revoke A. The history is public, so a revoked A can still read its revocation.
  */
-export async function world(host: BunRelayHost): Promise<{ relay: RelayHome; a: Member; b: Member; stop(): Promise<void> }> {
+export async function world(host: BunRelayHost, options: WorldOptions = {}): Promise<{ relay: RelayHome; a: Member; b: Member; stop(): Promise<void> }> {
+  const namespaces = options.namespaces ?? [NAMESPACE];
+  const secondNamespaces = options.secondNamespaces ?? namespaces;
   const tag = crypto.randomUUID().slice(0, 8);
   const relay = await RelayHome.make(host, `https://home-0.test/v1/accounts/js06-${tag}`);
   // The relay runs on a test clock set by each request; keep it moving so its rate buckets refill and timers run.
   const clockTimer = setInterval(() => { void host.touchClock(relay.port); }, 20);
-  const first = await Device.make({ namespaces: [NAMESPACE], history: 'public', homes: [{ endpoint: `${relay.base}/`, label: 'Relay', transport: relay.transport(),
+  const first = await Device.make({ namespaces, history: 'public', homes: [{ endpoint: `${relay.base}/`, label: 'Relay', transport: relay.transport(),
     request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
   await first.session.create();
   first.session.stopSync();
   equal(first.session.phase.kind, 'ready', `A is ready: ${first.describe()}`);
   assert(await settle(first), () => first.describe());
-  const second = await Device.make({ medium: authorityOnly(first.medium as MemoryMedium), owner: first.owner, namespaces: [NAMESPACE],
+  const second = await Device.make({ medium: authorityOnly(first.medium as MemoryMedium), owner: first.owner, namespaces: secondNamespaces,
     homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
   await second.session.restore();
   second.session.stopSync();
@@ -113,7 +128,7 @@ export async function world(host: BunRelayHost): Promise<{ relay: RelayHome; a: 
   assert(await settle(first), () => first.describe());
   await untilApproved(second);
   assert(await settle(second), () => second.describe());
-  const a = new Member('A', first, relay); const b = new Member('B', second, relay);
+  const a = new Member('A', first, relay, options.cell); const b = new Member('B', second, relay, options.cell);
   return {
     relay, a, b,
     stop: async () => { clearInterval(clockTimer); a.close(); b.close(); },

@@ -36,6 +36,7 @@ fn the_handles_are_send_and_sync_and_serialize_concurrent_calls() {
     send_sync::<SessionEndpoint>();
     send_sync::<SessionAccountView>();
     send_sync::<NowPlayingCore>();
+    send_sync::<ReadingNowCore>();
     // Eight threads race for the one outstanding ticket call: exactly one is answered, the
     // others are refused because the first already took it. Without serialization two could
     // both see it outstanding.
@@ -146,4 +147,91 @@ fn concurrent_calls_on_the_now_playing_machine_are_refused_not_interleaved() {
         }
     }
     panic!("no concurrent call was ever refused");
+}
+
+fn rn_options() -> ReadingNowCoreOptions {
+    ReadingNowCoreOptions {
+        label: "Kitchen iPad".into(),
+        handoff_policy: NowPlayingCoreHandoffPolicy::Automatic,
+        stream_live: true,
+        request_timeout_ms: None,
+        publish_interval_ms: None,
+        write_interval_ms: None,
+    }
+}
+
+#[test]
+fn the_reading_now_machine_crosses_as_records_and_its_commands_are_endpoint_json() {
+    let policy = session_default_policy().unwrap();
+    let m = ReadingNowCore::new("aaaa".into(), policy.clone(), rn_options(), None, vec![9; 16]).unwrap();
+    let view = NowPlayingCellView { holder: None, is_holder: false, gated: false, entitled: true, can_write: true };
+    let s = m.opened(view, None, None, 1_000).unwrap();
+    let presence = s.effects.iter().find(|e| e.kind == ReadingNowEffectKind::Cell).unwrap();
+    assert_eq!(presence.command.as_deref(), Some("presence"));
+    assert_eq!(presence.bytes, br#"{"label":"Kitchen iPad","reading":false}"#.to_vec());
+    // A free cell: the request takes at once, and the command is the endpoint's own JSON.
+    let s = m.request_reading(ReadingNowIntent::Continue, 1_000).unwrap();
+    let id = s.request.unwrap();
+    let take = s.effects.iter().find(|e| e.command.as_deref() == Some("take")).unwrap();
+    assert_eq!(take.command_json.as_deref(), Some(r#"{"command":"take","state":null}"#));
+    let claim = r#"{"term":1,"rank":0,"holder":"aaaa"}"#;
+    let view = NowPlayingCellView { holder: Some("aaaa".into()), is_holder: true, gated: false, entitled: true, can_write: true };
+    m.cell_view(view, 1_010).unwrap();
+    let ev = format!(r#"{{"event":"becameHolder","claim":{claim},"snapshot":"","via":"take"}}"#);
+    let s = m.cell_event(ev, 1_010).unwrap();
+    let resolved = s.effects.iter().find(|e| e.kind == ReadingNowEffectKind::Resolved).unwrap();
+    assert_eq!(resolved.request, Some(id));
+    assert!(resolved.json.contains(r#""kind":"read""#));
+    assert!(m.is_holder().unwrap());
+    // Reading on, then closing the book: the stop is a `WritePosition` with the record's fields.
+    let place = |page: u64, reading: bool| ReadingNowCorePlace {
+        book: "book-1".into(),
+        progress: page * 1_000,
+        page: Some(page),
+        locator: Some(format!("loc-{page}")),
+        reading,
+    };
+    m.update(place(212, true), 2_000).unwrap();
+    let s = m.update(place(212, false), 3_000).unwrap();
+    let write = s.effects.iter().find(|e| e.kind == ReadingNowEffectKind::WritePosition).unwrap();
+    let stopped = br#"{"book":"book-1","locator":"loc-212","page":212,"progress":212000,"reading":false}"#;
+    assert_eq!(write.bytes, stopped.to_vec());
+    assert_eq!(
+        write.position_json.as_deref(),
+        Some(r#"{"fraction":0.212,"page":212,"readingNow":{"locator":"loc-212","page":212,"progress":212000}}"#)
+    );
+    assert_eq!(m.local_anchor().unwrap(), Some(stopped.to_vec()));
+    assert!(m.writes_passive_position("book-1".into()).unwrap());
+    // A malformed event changes nothing; an update outside the format is a typed code.
+    assert!(m.cell_event(r#"{"event":"nope"}"#.into(), 3_010).is_err());
+    match m.update(ReadingNowCorePlace { book: String::new(), ..place(1, true) }, 3_020) {
+        Err(AccountError::Malformed { code, .. }) => assert_eq!(code, "readingNow:badText"),
+        other => panic!("{:?}", other.map(|s| s.effects.len())),
+    }
+    // The codec helpers and the record conversions.
+    let a = reading_now_decode_anchor(stopped.to_vec()).unwrap();
+    assert_eq!((a.page, a.progress, a.locator.as_deref(), a.reading), (Some(212), 212_000, Some("loc-212"), false));
+    match reading_now_decode_anchor(b"{}".to_vec()) {
+        Err(AccountError::Malformed { code, .. }) => assert_eq!(code, "readingNow:missingField"),
+        other => panic!("{:?}", other.map(|a| a.progress)),
+    }
+    assert!(reading_now_decode_presence(br#"{"label":"Kitchen iPad","reading":true}"#.to_vec()).unwrap().reading);
+    assert_eq!(reading_now_position_fields(stopped.to_vec()).unwrap(), write.position_json.clone().unwrap());
+    let own = r#"{"locator":"loc-212","page":212,"progress":212000}"#;
+    assert_eq!(reading_now_seed_anchor("book-1".into(), 0.212, Some(212), Some(own.into()), false).unwrap(), stopped.to_vec());
+    // A newer fraction beside the older extension: the locator is dropped.
+    let seeded = reading_now_seed_anchor("book-1".into(), 0.5, Some(500), Some(own.into()), false).unwrap();
+    assert_eq!(seeded, br#"{"book":"book-1","locator":null,"page":500,"progress":500000,"reading":false}"#.to_vec());
+    // A label that breaks the text rule, and a policy the cell does not declare, are refused.
+    let bad_label = ReadingNowCoreOptions { label: " ".into(), ..rn_options() };
+    match ReadingNowCore::new("aaaa".into(), policy.clone(), bad_label, None, vec![9; 16]) {
+        Err(AccountError::Malformed { code, .. }) => assert_eq!(code, "readingNow:options"),
+        _ => panic!("a blank label was accepted"),
+    }
+    let append = policy.replace(r#""fold":"latest""#, r#""fold":"append""#);
+    assert_ne!(append, policy);
+    match ReadingNowCore::new("aaaa".into(), append, rn_options(), None, vec![9; 16]) {
+        Err(AccountError::Malformed { code, .. }) => assert_eq!(code, "readingNow:policy"),
+        _ => panic!("an undeclared policy was accepted"),
+    }
 }

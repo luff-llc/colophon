@@ -11,8 +11,8 @@
 //! What never crosses in either direction: seed bytes, epoch key bytes, a PRF output or a raw
 //! ECDH result read back, a prepared action's state, a verified state supplied by the host.
 //!
-//! The 0.6 home stream (`stream.rs`), sessions (`sessions.rs`) and the now-playing machine
-//! (`now_playing.rs`) are part of this surface. The
+//! The 0.6 home stream (`stream.rs`), sessions (`sessions.rs`), the now-playing machine
+//! (`now_playing.rs`) and the reading-now machine (`reading_now.rs`) are part of this surface. The
 //! conformance surface lives in a separate, unpublished crate (`colophon-conformance`) that no
 //! shipped artifact depends on.
 #![allow(missing_docs, clippy::too_many_arguments)]
@@ -38,6 +38,7 @@ mod session;
 #[macro_use]
 mod sessions;
 mod now_playing;
+mod reading_now;
 mod stream;
 mod successor;
 mod verify;
@@ -50,6 +51,7 @@ pub use fault::{AccountError, REFUSAL_REASONS};
 pub use join::*;
 pub use moving::AccountMove;
 pub use now_playing::*;
+pub use reading_now::*;
 pub use pairing::{AccountPairing, PairingFailureLimiter, PairingTransferKey};
 pub use session::{
     AccountCopyWrite, SwiftCopyDestination, SwiftCopyPlan, SwiftCopyResult, SwiftSource,

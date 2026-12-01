@@ -1,6 +1,6 @@
 # Colophon 0.6: sessions
 
-**Status:** unfrozen draft, revision 18, 2026-11-26. Revision 2 adopted the findings of the
+**Status:** unfrozen draft, revision 19, 2026-12-01. Revision 2 adopted the findings of the
 reference machine (`docs/colophon-0.6-sessions-findings.md`, F1–F20); revision 3 added `via` to passed claims (F12, F21); revision 4 answers the first
 independent design review (R1–R9 in the findings document): evidence instead of hearsay,
 no silent loss of state, key bootstrap and freshness, bounded state; revision 5 adopts what
@@ -12,7 +12,8 @@ made the freshness exchange retry (B5). Revision 10 answers the third design rev
 states the timing assumption that convergence needs, makes every frame a broadcast, and
 limits 0.6 conformance to the home carrier. Revision 18 makes §S12 normative for the anchor and presence
 bytes, the translation arithmetic and the holder's publishing, so that independent kits cannot disagree;
-it corrects §S12's example, which was not canonical. Additive to `colophon-0.5.md`; nothing here changes a
+it corrects §S12's example, which was not canonical. Revision 19 adds §S13, a second cell on the same rules
+(`reading.books/reading-now`); it changes no frame, field, verdict or rule of §S0–§S12. Additive to `colophon-0.5.md`; nothing here changes a
 0.5 object, verdict or path. A 0.5 host that ignores this document stays conformant with 0.5.
 
 The words MUST, SHOULD and MAY are used as in 0.5 §0. "0.5 §N" refers to `colophon-0.5.md`.
@@ -595,3 +596,98 @@ pending, so when the holder passes, or lapses to the asker and the asker takes (
 holder and publishes its own anchor, and the former holder yields and pauses. While the holder stays
 reachable without answering, it remains holder and the asker plays locally without holding. Only the holder writes passive
 `episode.position` progress; deliberate seeks and every other record are unaffected.
+
+## S13. Cell: `reading.books/reading-now`
+
+A second cell on the rules above. It adds no frame kind, field or verdict: §S1–§S11 apply unchanged, and where
+this section says "as §S12" the rule is §S12's with the anchor below in place of §S12's. The design and what it
+was checked against are in `docs/reading-now-cell.md`.
+
+Policy: defaults (`fold` `latest`, `take` `free`), one cell per account. A host MUST NOT open this cell under a
+policy whose `fold` is not `latest` or whose `take` is not `free`; the timings are the policy's to choose. The
+snapshot, and the payload of each `msg`, is the **anchor**: which book, and where in it. No clock is involved; a
+place does not move by itself, so nothing is translated (§S7 is not used) and an anchor is used as received.
+
+```json
+{"book":"<id>","locator":"epubcfi(/6/14!/4/2/10:42)","page":212,"progress":431250,"reading":true}
+```
+
+**Anchor bytes.** An anchor is the canonical JSON (0.5 §2.1) of an object with exactly these five fields, all
+required: `book` **text** as §S12 defines it (1–1,024 bytes of UTF-8, not only `White_Space`, no control
+character), the book's ID in `reading.books`; `locator` text under the same rule, or `null`; `page` an integer
+token (no fraction, no exponent) from 0 to 2^53−1, or `null`; `progress` an integer token from 0 to 1,000,000,
+the fraction of the book read in millionths; `reading` a boolean, true when the publisher was reading at this
+place and false for a place it stopped at. `locator` belongs to the application (an EPUB CFI, a PDF page and
+offset): nothing in Colophon reads it, and a member that cannot interpret it uses `progress` and `page`. An
+absent `locator` or `page` is a missing field; `null` is a correct type only for those two. An anchor is at
+most `maxPayload` bytes. A reader refuses any other bytes and judges them in §S12's order, the first failure
+being the verdict: more than `maxPayload` bytes; not one JSON value in UTF-8 (judged over the whole input); a
+duplicate member name at any depth; not an object; an unknown field; a missing field; a field of the wrong type;
+an integer out of range; text that breaks the rule; not canonical. Within one check fields are taken in
+canonical order. A member that receives an anchor it refuses keeps the state the core gives it and does not open
+it.
+
+**Presence.** Each member sends its presence as §S12 says. Presence payload: the canonical JSON of exactly
+`{"label":…,"reading":…}`, `label` text as above and `reading` a boolean (true when the member reads as holder),
+read under the same rules:
+
+```json
+{"label":"Kitchen iPad","reading":false}
+```
+
+**The record of a place.** What lasts is a `position` operation of `reading.books`, never a frame (§S0). A
+member that records an anchor writes `fraction` = `progress` / 1,000,000 as binary64, `page`, and one extension
+property that repeats the place:
+
+```json
+{"id":"<book>","fraction":0.43125,"page":212,
+ "readingNow":{"locator":"epubcfi(/6/14!/4/2/10:42)","page":212,"progress":431250}}
+```
+
+A member that makes an anchor from a book's record uses `progress` = round(`fraction` × 1,000,000), the product
+formed in binary64 and rounded half away from zero, within 0 … 1,000,000 (a `fraction` that is not a finite
+number counts as 0), and the record's `page`. It keeps `readingNow.locator` only when `readingNow.progress`
+equals that `progress`, `readingNow.page` equals the record's `page` (`null` for none) and the locator satisfies
+the text rule; otherwise the locator is `null`. A `position` written without the extension (by hand, or by a
+writer outside the cell) moves the fraction and leaves an older extension in place: the comparison is what keeps
+a locator from being used with a fraction it does not belong to.
+
+`conformance/0.6-sessions/reading-now-anchor.json` gives cases for the encodings, the verdicts and both
+conversions, with the expected result of each.
+
+**Publishing.** The holder publishes an anchor when a book is opened or closed, on a page turn or a jump, and
+when the book changes. It MAY hold back anchors of one book while `reading` stays true so that it sends at most
+one per 500 ms, and then MUST publish the last place it reached once that time has passed. Nothing is
+republished on a timer: the holder's `beat` (§S6) keeps the role alive. A member that takes supplies, with its
+`take`, the last anchor it knows, unchanged; a member that joins supplies the anchor it kept.
+
+**The role.** Two devices showing one book is not a fault, so the role does not decide what a device shows. It
+decides which anchor is the account's current place, and which device writes that book's place as the person
+reads: only the holder writes passive `position` records for the anchor's book. A member that cannot reach the
+others (§S0 rule 1) writes its own; a member reading a book other than the anchor's writes that book's; a member
+that may not write `reading.books` writes none. A device that reads for this account SHOULD hold this cell and
+SHOULD keep its last anchor. A device that yields or passes MUST stop writing passive positions for that book
+and MUST stop publishing; it need not close the book, and it SHOULD write the place it had reached. A device
+that passes publishes its stopped place with `reading: false` as a final `msg` and puts the same anchor in the
+`pass` snapshot. As in §S12, a pass always carries a canonical stopped anchor and is sent only once that final
+`msg` has been ordered; a holder that cannot form one, or whose final `msg` fails, answers the ask with `decline`
+and keeps the role; while a holder is passing it answers any other ask with `decline` at once; and a holder
+answers an `ask` without waiting for a person.
+
+A device that becomes holder because its application asked starts in one of two ways, which the application
+chooses when it asks. To **continue**, the default, it opens at the state the role came with, exactly. To read
+**here**, it keeps the place its application reported and publishes that; the state the role came with (or, after
+a take, the last anchor it knew of the former holder) is then given to its application to offer, and is never
+applied silently. A device that becomes holder without its application waiting for it follows §S12: it publishes
+its own anchor if the state is its own (the state it supplied itself with its join or its take, not replaced
+since by another member's state), or if its application was told to read locally while it waited; otherwise it
+publishes the state it received with `reading: false`. A holder that the rules of §S5 make holder again (it
+renewed) goes on from the place its application last reported, not from the state that comes with the renewal.
+The state a member holds right after joining with its own anchor is that anchor and says nothing of the cell's
+place.
+
+**Two readers.** A member is never prevented from reading locally (§S0 rule 1). When two members that could not
+reach each other meet again, the claims settle as §S4–§S6 say, and no place is dropped: a displaced holder's
+state reaches the new holder's application (§S5 "Yielding state"), and each device has written the place it
+reached. After a take by a member that held no state of the cell, the place comes from the record and may be as
+old as the former holder's last passive write; an application SHOULD present it as the last known place.
