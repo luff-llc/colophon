@@ -250,7 +250,7 @@ fn exact_retries_and_signer_scoped_loan_receipts() {
 fn holding_has_its_own_head_and_preserves_omitted_fields() {
     let mut s = BooksState::default();
     add(&mut s);
-    let detail = |s| q(s, "book", json!({"id":"b"}))["value"].clone();
+    let detail = |s: &BooksState| q(s, "book", json!({"id":"b"}))["value"].clone();
     assert_eq!(detail(&s)["holding"], Value::Null);
     assert_eq!(
         q(&s, "books", json!({"ownership":"none"}))["value"]["total"],
