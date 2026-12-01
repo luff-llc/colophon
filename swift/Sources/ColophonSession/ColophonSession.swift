@@ -394,12 +394,21 @@ import Observation
 
     /// Reads a bounded core query. Results are fenced against namespace and identity changes.
     public func query(namespace: String, name: String, arguments: Data) async throws -> Data {
+        try await readQuery(namespace: namespace, name: name, arguments: arguments, includingOutcome: false)
+    }
+
+    /// Reads the engine's JSON outcome with the module's successful value or the refusal reason and detail.
+    public func queryOutcome(namespace: String, name: String, arguments: Data) async throws -> Data {
+        try await readQuery(namespace: namespace, name: name, arguments: arguments, includingOutcome: true)
+    }
+
+    private func readQuery(namespace: String, name: String, arguments: Data, includingOutcome: Bool) async throws -> Data {
         await restore()
         guard hasUsableContent else { throw SessionError.notReady }
         let lease = context
         let observed = namespaceRevisions[namespace, default: 0]
         do {
-            let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
+            let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments, includingOutcome: includingOutcome)
             guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
             return bytes
         } catch {

@@ -40,6 +40,24 @@ public enum DomainNullable<Value: Codable & Hashable & Sendable>: Codable, Hasha
     }
 }
 
+/// The only value admitted by a domain schema whose type is `null`.
+public enum DomainNull: Codable, Hashable, Sendable {
+    case null
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        guard container.decodeNil() else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Expected null")
+        }
+        self = .null
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encodeNil()
+    }
+}
+
 /// Dynamic coding keys preserve unknown command/model fields when round-tripping.
 public struct DomainCodingKey: CodingKey {
     public let stringValue: String
@@ -56,6 +74,56 @@ public protocol TypedDomainCommand: Codable, Hashable, Sendable {
 extension TypedDomainCommand {
     public func domainCommand() throws -> DomainCommand {
         try DomainCommand(namespace: Self.namespace, kind: Self.kind, payload: self)
+    }
+}
+
+/// The engine's outer query outcome. The successful value follows the module's result schema.
+public enum ModuleQueryResult<Value: Codable & Equatable & Sendable>: Codable, Equatable, Sendable {
+    case success(Value)
+    case failure(reason: String, detail: String?)
+
+    private enum Keys: String, CodingKey { case ok, value, reason, detail }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        if try c.decode(Bool.self, forKey: .ok) {
+            self = .success(try c.decode(Value.self, forKey: .value))
+        } else {
+            self = .failure(reason: try c.decode(String.self, forKey: .reason),
+                            detail: try c.decodeIfPresent(String.self, forKey: .detail))
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        switch self {
+        case .success(let value):
+            try c.encode(true, forKey: .ok)
+            try c.encode(value, forKey: .value)
+        case .failure(let reason, let detail):
+            try c.encode(false, forKey: .ok)
+            try c.encode(reason, forKey: .reason)
+            try c.encodeIfPresent(detail, forKey: .detail)
+        }
+    }
+}
+
+/// A query from a domain module manifest. Its value may be any declared JSON shape.
+public protocol ModuleDomainQuery: Codable, Hashable, Sendable {
+    associatedtype Value: Codable & Equatable & Sendable
+    static var namespace: String { get }
+    static var name: String { get }
+}
+
+extension ModuleDomainQuery {
+    public func decodeResult(_ data: Data) throws -> ModuleQueryResult<Value> {
+        try JSONDecoder().decode(ModuleQueryResult<Value>.self, from: data)
+    }
+
+    public func execute(in session: ColophonSession) async throws -> ModuleQueryResult<Value> {
+        let arguments = try JSONEncoder().encode(self)
+        let bytes = try await session.queryOutcome(namespace: Self.namespace, name: Self.name, arguments: arguments)
+        return try decodeResult(bytes)
     }
 }
 

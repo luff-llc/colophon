@@ -1029,9 +1029,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         WriteReceipt.Saved(operationId(written.stores) ?: "") to build()
     }
 
-    suspend fun query(namespace: String, name: String, argumentsJson: String): String = onLane {
+    suspend fun query(namespace: String, name: String, argumentsJson: String, rawOutcome: Boolean = false): String = onLane {
         val engine = engine ?: throw SessionError.NotReady()
-        queryResult(engine.run { it.queryJson(namespace, name, argumentsJson) })
+        val outcome = engine.run { it.queryJson(namespace, name, argumentsJson) }
+        if (rawOutcome) outcome else queryResult(outcome)
     }
     /** The namespace's whole fold as the engine reports it (`view_json`), unchanged. */
     suspend fun view(namespace: String): String = onLane {

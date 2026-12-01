@@ -321,13 +321,20 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun exportRequest(): ByteArray = facade { restore(); worker.exportRequest() }
 
     /** A bounded core query (`query_json`), fenced against namespace and identity changes. Returns the value's JSON. */
-    suspend fun query(namespace: String, name: String, argumentsJson: String = "{}"): String = facade {
+    suspend fun query(namespace: String, name: String, argumentsJson: String = "{}"): String =
+        readQuery(namespace, name, argumentsJson, rawOutcome = false)
+
+    /** Returns the engine's complete query outcome, including the successful module value or denial details. */
+    suspend fun queryOutcome(namespace: String, name: String, argumentsJson: String = "{}"): String =
+        readQuery(namespace, name, argumentsJson, rawOutcome = true)
+
+    private suspend fun readQuery(namespace: String, name: String, argumentsJson: String, rawOutcome: Boolean): String = facade {
         restore()
         if (!hasUsableContent) throw SessionError.NotReady()
         val lease = context
         val observed = _state.value.namespaceRevisions[namespace] ?: 0u
         try {
-            val result = worker.query(namespace, name, argumentsJson)
+            val result = worker.query(namespace, name, argumentsJson, rawOutcome)
             if (context != lease || !hasUsableContent || (_state.value.namespaceRevisions[namespace] ?: 0u) != observed) throw SessionError.StaleRevision()
             result
         } catch (e: CancellationException) { throw e

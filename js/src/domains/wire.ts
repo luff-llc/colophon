@@ -6,7 +6,7 @@
  * written again. The exception is a patch field whose type is nullable (`nullable(...)`), where `null` is a value
  * (clear the field) and is kept.
  */
-type Reader<T> = (input: unknown) => T;
+export type Reader<T> = (input: unknown) => T;
 export type ValueOf<R> = R extends Reader<infer T> ? T : never;
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -41,6 +41,9 @@ export function literals<const T extends string>(...values: T[]): Reader<T> {
   return v => values.includes(v as T) ? v as T : invalid(values.join(' | '));
 }
 const keepsNull = new WeakSet<Reader<unknown>>();
+/** Reads JSON Schema's null type; an optional property can still be omitted. */
+export const nullValue: Reader<null> = v => v === null ? null : invalid('null');
+keepsNull.add(nullValue);
 /** A value that may be `null`. As an optional record field, `null` is kept rather than read as absent. */
 export function nullable<T>(read: Reader<T>): Reader<T | null> {
   const reader: Reader<T | null> = v => v === null ? null : read(v);
@@ -119,4 +122,29 @@ export function command<T>(namespace: string, kind: string, read: Reader<T>, pay
 /** Reads `args` before encoding them, so arguments the reader refuses never become a query. */
 export function query<A, T>(namespace: string, name: string, readArgs: Reader<A>, args: A, read: Reader<T>) {
   return { namespace, name, argumentsJson: JSON.stringify(readArgs(args)), decode: (text: string) => result(text, read) };
+}
+
+/** The engine outcome for a manifest query whose successful value has the declared result schema. */
+export type ModuleQueryResult<T> = { ok: true; value: T } | { ok: false; reason: string; detail?: string };
+
+export interface ModuleQuerySession {
+  queryOutcome(namespace: string, name: string, argumentsJson: string): Promise<string>;
+}
+
+export function moduleResult<T>(text: string, read: Reader<T>): ModuleQueryResult<T> {
+  const obj = fields(JSON.parse(text));
+  if (boolean(obj.ok)) {
+    if (!Object.hasOwn(obj, 'value')) invalid('value');
+    return { ok: true, value: read(obj.value) };
+  }
+  const reason = string(obj.reason);
+  if (Object.hasOwn(obj, 'detail')) return { ok: false, reason, detail: string(obj.detail) };
+  return { ok: false, reason };
+}
+
+export function moduleQuery<A, T>(namespace: string, name: string, readArgs: Reader<A>, args: A, read: Reader<T>) {
+  const argumentsJson = JSON.stringify(readArgs(args));
+  const decode = (text: string) => moduleResult(text, read);
+  return { namespace, name, argumentsJson, decode,
+    execute: async (session: ModuleQuerySession) => decode(await session.queryOutcome(namespace, name, argumentsJson)) };
 }

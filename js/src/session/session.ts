@@ -293,10 +293,17 @@ export class ColophonSession {
   async exportRequest(): Promise<Uint8Array> { await this.restore(); return this.worker.exportRequest(); }
 
   /** A bounded core query (`query_json`), fenced against namespace and identity changes. Returns the value's JSON. */
-  async query(namespace: string, name: string, argumentsJson = '{}'): Promise<string> {
+  query(namespace: string, name: string, argumentsJson = '{}'): Promise<string> {
+    return this.readQuery(namespace, name, argumentsJson, false);
+  }
+  /** Returns the engine's complete query outcome, including the successful module value or denial details. */
+  queryOutcome(namespace: string, name: string, argumentsJson = '{}'): Promise<string> {
+    return this.readQuery(namespace, name, argumentsJson, true);
+  }
+  private async readQuery(namespace: string, name: string, argumentsJson: string, rawOutcome: boolean): Promise<string> {
     await this.restore();
     if (!this.hasUsableContent) throw new SessionError('notReady');
-    try { return this.worker.query(namespace, name, argumentsJson); } catch (error) { this.handleCommandError(error); throw error; }
+    try { return this.worker.query(namespace, name, argumentsJson, rawOutcome); } catch (error) { this.handleCommandError(error); throw error; }
   }
   /** The namespace's fold as the engine reports it (`view_json`, `{"ok":...,"value":...}`), for screens and tests. */
   async view(namespace: string): Promise<string> {

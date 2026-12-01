@@ -1,0 +1,52 @@
+{
+  "format": "colophon/domain-module/1",
+  "modules": [
+    {
+      "moduleId": "game.foundry",
+      "rulesVersion": 1,
+      "cacheVersion": 1,
+      "namespaces": [
+        {
+          "namespace": "game.foundry",
+          "operations": [
+            {
+              "name": "saveCheckpoint",
+              "description": "Record the tick reached in a game world.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "world": { "type": "string" },
+                  "tick": { "type": "integer" }
+                },
+                "required": ["world", "tick"],
+                "additionalProperties": false
+              }
+            }
+          ],
+          "queries": [
+            {
+              "name": "checkpoint",
+              "description": "Read the most recent checkpoint for a game world.",
+              "inputSchema": {
+                "type": "object",
+                "properties": { "world": { "type": "string" } },
+                "required": ["world"],
+                "additionalProperties": false
+              },
+              "resultSchema": {
+                "type": "object",
+                "properties": {
+                  "world": { "type": "string" },
+                  "tick": { "type": "integer" },
+                  "label": { "type": "string" }
+                },
+                "required": ["world", "tick"],
+                "additionalProperties": true
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

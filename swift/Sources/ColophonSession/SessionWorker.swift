@@ -1590,11 +1590,11 @@ actor SessionWorker {
         return nil
     }
 
-    func query(namespace: String, name: String, arguments: Data) async throws -> Data {
+    func query(namespace: String, name: String, arguments: Data, includingOutcome: Bool = false) async throws -> Data {
         guard let engine else { throw SessionError.notReady }
         let args = String(decoding: arguments, as: UTF8.self)
         let text = try await engine.run { try $0.queryJson(namespace: namespace, name: name, argsJson: args) }
-        return Self.queryResult(text)
+        return includingOutcome ? Data(text.utf8) : Self.queryResult(text)
     }
     /// The engine's `{"ok":true,"value":X}` outcome as the bytes `DomainQueryResult` decodes.
     static func queryResult(_ text: String) -> Data {

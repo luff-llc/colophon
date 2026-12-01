@@ -11,102 +11,11 @@ import tempfile
 import sys
 
 from domain_emitters import emit_kits
+from domain_swift import Generator, upper
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULES = [('Books', 'reading.books'), ('Listening', 'listening.podcasts'), ('Saved', 'reading.saved'), ('Notes', 'notes')]
-def upper(s): return s[0].upper()+s[1:]
-def enum_case(s):
-    parts=re.split(r'[^a-zA-Z0-9_]',s)
-    return parts[0]+''.join(upper(p) for p in parts[1:] if p)
-
-def ident(s): return '`'+s+'`' if s in {'extension','repeat','default','case','self','init','operator','static','class','protocol','where','associatedtype','in','is','as','return','nil','true','false'} else s
-
-class Generator:
-    def __init__(self): self.models={}; self.seen={}; self.shapes={}
-    def swift_type(self, schema, name):
-        schema=dict(schema)
-        t=schema.get('type')
-        if isinstance(t,list):
-            nonnull=[v for v in t if v!='null']; schema['type']=nonnull[0]
-            return 'DomainNullable<'+self.swift_type(schema,name)+'>'
-        variants=schema.get('oneOf',schema.get('anyOf'))
-        if variants:
-            nonnull=[s for s in variants if s.get('type')!='null']
-            if len(nonnull)!=len(variants):
-                if len(nonnull)==1: return 'DomainNullable<'+self.swift_type(nonnull[0],name)+'>'
-                return 'DomainNullable<'+self.swift_type({'oneOf':nonnull},name)+'>'
-            key=json.dumps(schema,sort_keys=True)
-            if key in self.seen: return self.seen[key]
-            self.seen[key]=name
-            cases=[]
-            for i,v in enumerate(variants):
-                discriminator=v.get('properties',{}).get('kind',{}).get('const')
-                case=discriminator or ('variant'+str(i+1))
-                cases.append((case,self.swift_type(v,name+upper(case))))
-            self.shapes[name] = ('union', cases)
-            lines=[f'public enum {name}: Codable, Hashable, Sendable {{']
-            for case,ty in cases: lines.append(f'    case {ident(case)}({ty})')
-            lines+=['    public init(from decoder: any Decoder) throws {','        let c = try decoder.singleValueContainer()']
-            for case,ty in cases: lines.append(f'        if let value = try? c.decode({ty}.self) {{ self = .{ident(case)}(value); return }}')
-            lines+=['        throw DecodingError.dataCorruptedError(in: c, debugDescription: "Unknown domain variant")','    }','    public func encode(to encoder: any Encoder) throws {','        var c = encoder.singleValueContainer()','        switch self {']
-            for case,_ in cases: lines.append(f'        case .{ident(case)}(let value): try c.encode(value)')
-            lines+=['        }','    }','}']; self.models[name]='\n'.join(lines);return name
-        if 'enum' in schema and all(isinstance(v,str) for v in schema['enum']):
-            key=json.dumps(schema['enum'])
-            if key in self.seen:return self.seen[key]
-            self.seen[key]=name
-            self.shapes[name] = ('enum', schema['enum'])
-            self.models[name]=f'public enum {name}: String, Codable, Hashable, Sendable {{\n'+''.join(f'    case {ident(enum_case(v))} = {json.dumps(v)}\n' for v in schema['enum'])+'}'
-            return name
-        if 'const' in schema:
-            v=schema['const']
-            if isinstance(v,str): return self.swift_type({'type':'string','enum':[v]},name)
-            return 'Int'
-        if t=='array':return '['+self.swift_type(schema.get('items',{}),name+'Element')+']'
-        if t=='object' or 'properties' in schema:
-            if not schema.get('properties'):
-                return '[String: '+self.swift_type(schema.get('additionalProperties') if isinstance(schema.get('additionalProperties'),dict) else {},name+'Value')+']'
-            key=json.dumps(schema,sort_keys=True)
-            if key in self.seen:return self.seen[key]
-            self.seen[key]=name
-            self.struct(name,schema)
-            return name
-        return {'string':'String','integer':'Int','number':'Double','boolean':'Bool','null':'DomainJSON'}.get(t,'DomainJSON')
-    def struct(self,name,schema,conformance=None,statics='',extras=True,types=None):
-        required=schema.get('required',[]); props=schema.get('properties',{})
-        fields=[]
-        for k,v in props.items():
-            ty=types[k] if types and k in types else self.swift_type(v,name+upper(k))
-            optional=k not in required
-            fields.append((k,ty,optional))
-        self.shapes[name] = ('record', fields)
-        lines=[f'public struct {name}: {conformance or "Codable, Hashable, Sendable"} {{']
-        if statics:lines.extend('    '+l for l in statics.splitlines())
-        for k,ty,opt in fields:lines.append(f'    public var {ident(k)}: {ty}'+('?' if opt else ''))
-        if extras:lines.append('    public var additionalFields: [String: DomainJSON]')
-        args=[f'{ident(k)}: {ty}'+('? = nil' if opt else '') for k,ty,opt in fields]
-        if extras:args+=['additionalFields: [String: DomainJSON] = [:]']
-        lines.append('    public init('+', '.join(args)+') {')
-        for k,_,_ in fields:lines.append(f'        self.{ident(k)} = {ident(k)}')
-        if extras:lines.append('        self.additionalFields = additionalFields')
-        lines+=['    }','    public init(from decoder: any Decoder) throws {','        let c = try decoder.container(keyedBy: DomainCodingKey.self)']
-        for k,ty,opt in fields:
-            expr=f'try c.decode({ty}.self, forKey: .init("{k}"))'
-            # A nullable patch field (or open JSON) keeps explicit null distinct from omission;
-            # any other optional field reads null as absent, like Kotlin and TypeScript.
-            if opt and (ty.startswith('DomainNullable<') or ty=='DomainJSON'):expr=f'c.contains(.init("{k}")) ? {expr} : nil'
-            elif opt:expr=f'try c.decodeIfPresent({ty}.self, forKey: .init("{k}"))'
-            lines.append(f'        {ident(k)} = {expr}')
-        if extras:
-            lines+=['        additionalFields = [:]',f'        let known: Set<String> = [{", ".join(json.dumps(k) for k,_,_ in fields)}]','        for key in c.allKeys where !known.contains(key.stringValue) {','            additionalFields[key.stringValue] = try c.decode(DomainJSON.self, forKey: key)','        }']
-        lines+=['    }','    public func encode(to encoder: any Encoder) throws {','        var c = encoder.container(keyedBy: DomainCodingKey.self)']
-        if extras:
-            lines += [f'        let known: Set<String> = [{", ".join(json.dumps(k) for k,_,_ in fields)}]','        for (key, value) in additionalFields where !known.contains(key) { try c.encode(value, forKey: .init(key)) }']
-        for k,_,opt in fields:lines.append(f'        try c.encode{"IfPresent" if opt else ""}({ident(k)}, forKey: .init("{k}"))')
-        lines+=['    }','}'];self.models[name]='\n'.join(lines)
-        if not fields and not extras:
-            self.models[name]=self.models[name].replace('let c = try decoder.container', '_ = try decoder.container').replace('var c = encoder.container', '_ = encoder.container')
 
 # Explicit result contracts follow the implemented reducers, including nullable fields and
 # bounded previews. Only genuinely open JSON (extensions, alternatives, provenance) stays JSON.
@@ -224,7 +133,6 @@ def result_struct(g,name,fields):
     props={k:{} for k in fields};required=[k for k,v in fields.items() if not v.endswith('?')]
     g.struct(name,{'properties':props,'required':required},types={k:v.rstrip('?') for k,v in fields.items()},conformance='Codable, Equatable, Sendable'+(', Identifiable' if fields.get('id')=='String' else ''))
     # Decode nullable result fields with decodeIfPresent; preserve unknown fields as extra values.
-    import re
     g.models[name]=re.sub(r'c.contains\(\.init\("(\w+)"\)\) \? try c.decode\((.*?).self, forKey: \.init\("\1"\)\) : nil',r'try c.decodeIfPresent(\2.self, forKey: .init("\1"))',g.models[name])
 
 parser = argparse.ArgumentParser(description=__doc__)

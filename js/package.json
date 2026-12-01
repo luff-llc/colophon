@@ -13,6 +13,10 @@
       "types": "./dist/session/index.d.ts",
       "import": "./dist/session/index.js"
     },
+    "./domains": {
+      "types": "./dist/domains/wire.d.ts",
+      "import": "./dist/domains/wire.js"
+    },
     "./session/node": {
       "types": "./dist/session/node.d.ts",
       "import": "./dist/session/node.js"

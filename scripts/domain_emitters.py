@@ -26,7 +26,7 @@ def ts_reader(ty):
     kind, inner = type_parts(ty)
     if kind == 'name':
         return {'String': 'w.string', 'Int': 'w.integer', 'Double': 'w.number', 'Bool': 'w.boolean',
-                'DomainJSON': 'w.json', 'FoldOrder': 'w.foldOrder'}.get(inner, inner)
+                'DomainJSON': 'w.json', 'DomainNull': 'w.nullValue', 'FoldOrder': 'w.foldOrder'}.get(inner, inner)
     reader = {'optional': 'nullable', 'map': 'dictionary', 'list': 'array',
               'nullable': 'nullable', 'page': 'page'}[kind]
     return f'w.{reader}({ts_reader(inner)})'
@@ -66,8 +66,16 @@ def references(shape):
                 break
 
 
-def typescript(shapes, namespace, commands, queries, returns, result_names):
-    lines = ["import * as w from '../domains/wire.js';", '']
+def ts_key(key):
+    # __proto__ is only an ordinary own key when used as a computed property.
+    if key != '__proto__' and re.fullmatch(r'[A-Za-z_$][A-Za-z0-9_$]*', key):
+        return key
+    return f'[{q(key)}]'
+
+
+def typescript(shapes, namespace, commands, queries, returns, result_names, *, external=False):
+    wire_import = '@colophon/core/domains' if external else '../domains/wire.js'
+    lines = [f"import * as w from '{wire_import}';", '']
     emitted = set()
 
     def emit(name):
@@ -83,9 +91,9 @@ def typescript(shapes, namespace, commands, queries, returns, result_names):
             for field, ty, opt in members:
                 reader = ts_reader(ty)
                 # As in Kotlin, an optional open JSON patch field keeps an explicit null.
-                if opt and ty == 'DomainJSON' and name not in result_names:
+                if opt and ty == 'DomainJSON' and (external or name not in result_names):
                     reader = f'w.nullable({reader})'
-                (optional if opt else required).append(f'{field}: {reader}')
+                (optional if opt else required).append(f'{ts_key(field)}: {reader}')
             def fields(items):
                 return '{\n  ' + ',\n  '.join(items) + '\n}' if items else '{}'
             expr = f'w.record({fields(required)}, {fields(optional)})'
@@ -99,74 +107,128 @@ def typescript(shapes, namespace, commands, queries, returns, result_names):
         emit(name)
     lines += [f'export const namespace = {q(namespace)};', '', 'export const commands = {']
     for wire, name in commands:
-        lines.append(f'  {wire}: (payload: {name}) => w.command(namespace, {q(wire)}, {name}, payload),')
+        lines.append(f'  {ts_key(wire)}: (payload: {name}) => w.command(namespace, {q(wire)}, {name}, payload),')
     lines += ['};', '', 'export const queries = {']
+    factory = 'moduleQuery' if external else 'query'
     for wire, name in queries:
         default = '' if any(not opt for _, _, opt in shapes[name][1]) else ' = {}'
-        lines.append(f'  {wire}: (args: {name}{default}) => w.query(namespace, {q(ALIASES.get(wire, wire))}, {name}, args, {ts_reader(returns[wire])}),')
+        query_name = wire if external else ALIASES.get(wire, wire)
+        lines.append(f'  {ts_key(wire)}: (args: {name}{default}) => w.{factory}(namespace, {q(query_name)}, {name}, args, {ts_reader(returns[wire])}),')
     return '\n'.join(lines + ['};', ''])
 
 
-def kotlin_record(name, members, is_result, method, protocol):
+def kotlin_string(value):
+    # JSON and Kotlin string literals differ on dollar signs and form feeds.
+    escapes = {'$': r'\$', '\f': r'\u000c'}
+    return '"' + ''.join(escapes.get(ch, q(ch)[1:-1]) for ch in value) + '"'
+
+
+def distinct_labels(labels, reserved):
+    for label in labels:
+        label = label or 'empty'
+        while label in reserved:
+            label += 'Value'
+        reserved.add(label)
+        yield label
+
+
+def kotlin_fields(members, is_query):
+    # A payload may legitimately contain SDK metadata names such as "namespace".
+    # Reserve the JVM getters as well ("name" and "Name" would both emit getName).
+    def getter(field):
+        return field[:1].upper() + field[1:]
+
+    reserved = {'AdditionalFields', 'WireValue', 'Class'}
+    if is_query:
+        reserved.update({'Namespace', 'Name', 'ArgumentsJson'})
+    names = {}
+    for field, _, _ in members:
+        candidate = re.sub(r'[^A-Za-z0-9_]', '_', field) or 'field'
+        while getter(candidate) in reserved:
+            candidate += 'Field'
+        names[field] = candidate
+        reserved.add(getter(candidate))
+    return names
+
+
+def kotlin_record(name, members, is_result, method, protocol, *, external):
     # An optional open JSON field can be omitted or explicitly set to null.
-    members = [(key, 'DomainNullable<DomainJSON>' if opt and ty == 'DomainJSON' and not is_result else ty, opt)
+    members = [(key, 'DomainNullable<DomainJSON>' if opt and ty == 'DomainJSON' and (external or not is_result) else ty, opt)
                for key, ty, opt in members]
+    labels = kotlin_fields(members, protocol != 'DomainWire') if external else {key: key for key, _, _ in members}
     lines = [f'data class {name}(']
     for field, ty, opt in members:
         kt = kotlin_type(ty)
-        lines.append(f'    val `{field}`: ' + (kt.rstrip('?') + '? = null' if opt else kt) + ',')
+        lines.append(f'    val `{labels[field]}`: ' + (kt.rstrip('?') + '? = null' if opt else kt) + ',')
     lines += ['    val additionalFields: Map<String, Any?> = emptyMap(),', f') : {protocol} {{',
               '    override val wireValue get() = buildMap<String, Any?> {', '        putAll(additionalFields)']
     for field, _, opt in members:
         # Qualified: inside buildMap a field such as `size`, `keys` or `entries` would name the map's own member.
-        own = f'this@{name}.`{field}`'
-        put = f'put({q(field)}, encodeWire({own}))'
-        lines.append('        ' + (f'if ({own} != null) {put} else remove({q(field)})' if opt else put))
+        own = f'this@{name}.`{labels[field]}`'
+        key = kotlin_string(field)
+        put = f'put({key}, encodeWire({own}))'
+        lines.append('        ' + (f'if ({own} != null) {put} else remove({key})' if opt else put))
     lines += ['    }', *method, '', '    companion object {', f'        fun decode(value: Any?): {name} {{',
               '            val obj = objectFields(value)', f'            return {name}(']
     for field, ty, opt in members:
-        read = kotlin_read(ty, f'field(obj, {q(field)})')
+        key = kotlin_string(field)
+        read = kotlin_read(ty, f'field(obj, {key})')
         if opt:
             # A nullable patch field keeps an explicit null; any other optional field reads null as absent.
-            if type_parts(ty)[0] == 'nullable':
-                read = f'if (obj.containsKey({q(field)})) {kotlin_read(ty, f"obj[{q(field)}]")} else null'
+            if type_parts(ty)[0] == 'nullable' or ty == 'DomainNull':
+                read = f'if (obj.containsKey({key})) {kotlin_read(ty, f"obj[{key}]")} else null'
             else:
-                read = f'obj[{q(field)}]?.let {{ {kotlin_read(ty, "it")} }}'
-        lines.append(f'                `{field}` = {read},')
-    keys = ', '.join(q(k) for k, _, _ in members)
+                read = f'obj[{key}]?.let {{ {kotlin_read(ty, "it")} }}'
+        lines.append(f'                `{labels[field]}` = {read},')
+    keys = ', '.join(kotlin_string(k) for k, _, _ in members)
     lines += ['                additionalFields = obj' + (f' - setOf({keys})' if keys else '') + ',',
               '            )', '        }', '    }', '}', '']
     return lines
 
 
-def kotlin(shapes, namespace, folder, commands, queries, returns, result_names):
-    lines = [f'package com.luff.colophon.{folder}', '', 'import com.luff.colophon.domains.*',
-             'import com.luff.colophon.session.DomainCommand', '', f'const val namespace = {q(namespace)}', '']
-    methods = {name: ['', f'    fun domainCommand() = DomainCommand(namespace, {q(wire)}, toJson())']
+def kotlin(shapes, namespace, folder, commands, queries, returns, result_names, *, external=False):
+    package = folder if external else f'com.luff.colophon.{folder}'
+    # A manifest may declare a command called "domain" or a query called
+    # "module", yielding local DomainCommand or ModuleQuery declarations.
+    command_type = 'com.luff.colophon.session.DomainCommand' if external else 'DomainCommand'
+    lines = [f'package {package}', '', 'import com.luff.colophon.domains.*',
+             *([] if external else ['import com.luff.colophon.session.DomainCommand']),
+             '', f'const val namespace = {kotlin_string(namespace)}', '']
+    command_namespace = kotlin_string(namespace) if external else 'namespace'
+    methods = {name: ['', f'    fun domainCommand() = {command_type}({command_namespace}, {kotlin_string(wire)}, toJson())']
                for wire, name in commands}
     protocols = {}
+    query_protocol, result_type, decoder = (('com.luff.colophon.domains.ModuleQuery', 'com.luff.colophon.domains.ModuleQueryResult', 'moduleResult')
+                                            if external else ('DomainQuery', 'DomainResult', 'result'))
     for wire, name in queries:
         ty = returns[wire]
-        protocols[name] = f'DomainQuery<{kotlin_type(ty)}>'
-        methods[name] = ['', f'    override val namespace get() = com.luff.colophon.{folder}.namespace',
-                         f'    override val name get() = {q(ALIASES.get(wire, wire))}',
-                         f'    override fun decodeResult(text: String): DomainResult<{kotlin_type(ty)}> =',
-                         f'        result(text) {{ {kotlin_read(ty, "it")} }}']
+        protocols[name] = f'{query_protocol}<{kotlin_type(ty)}>'
+        query_namespace = kotlin_string(namespace) if external else f'{package}.namespace'
+        query_name = wire if external else ALIASES.get(wire, wire)
+        methods[name] = ['', f'    override val namespace get() = {query_namespace}',
+                         f'    override val name get() = {kotlin_string(query_name)}',
+                         f'    override fun decodeResult(text: String): {result_type}<{kotlin_type(ty)}> =',
+                         f'        {decoder}(text) {{ {kotlin_read(ty, "it")} }}']
     for name, (kind, members) in shapes.items():
         if kind == 'record':
-            lines += kotlin_record(name, members, name in result_names, methods.get(name, []), protocols.get(name, "DomainWire"))
+            lines += kotlin_record(name, members, name in result_names, methods.get(name, []),
+                                   protocols.get(name, "DomainWire"), external=external)
         elif kind == 'enum':
             lines += [f'enum class {name}(override val wireValue: String) : DomainWire {{']
             labels = [re.sub('[^a-zA-Z0-9_]', '_', value) for value in members]
-            lines += ['    ' + ',\n    '.join(f'`{label}`({q(value)})' for label, value in zip(labels, members)) + ';',
+            if external:
+                labels = distinct_labels(labels, {'entries', 'Companion', 'name', 'ordinal', 'wireValue', 'decode', 'toJson'})
+            lines += ['    ' + ',\n    '.join(f'`{label}`({kotlin_string(value)})' for label, value in zip(labels, members)) + ';',
                       '', '    companion object {', f'        fun decode(value: Any?): {name} =',
-                      f'            entries.firstOrNull {{ it.wireValue == value }} ?: wireError({q(" | ".join(members))})',
+                      f'            entries.firstOrNull {{ it.wireValue == value }} ?: wireError({kotlin_string(" | ".join(members))})',
                       '    }', '}', '']
         else:
             lines.append(f'sealed interface {name} : DomainWire {{')
             cases = []
-            for case, ty in members:
-                label = case[0].upper() + case[1:]
+            labels = [case[0].upper() + case[1:] for case, _ in members]
+            if external:
+                labels = distinct_labels(labels, {'Companion'})
+            for label, (_, ty) in zip(labels, members):
                 lines += [f'    data class {label}(val value: {kotlin_type(ty)}) : {name} {{',
                           '        override val wireValue get() = encodeWire(value)', '    }']
                 cases.append(f'            {{ {label}({kotlin_read(ty, "value")}) }},')
@@ -189,3 +251,15 @@ def emit_kits(root, namespace, shapes, commands, queries, returns, results, comm
         file.parent.mkdir(parents=True, exist_ok=True)
     ts.write_text(HEADER + typescript(shapes, namespace, commands, queries, returns, result_names))
     kt.write_text(HEADER + kotlin(shapes, namespace, folder, commands, queries, returns, result_names))
+
+
+def emit_external_kits(output, namespace, kotlin_package, shapes, commands, queries, returns, result_names):
+    """Emit app-owned sources which depend only on the SDK's public domain wire APIs."""
+    header = '// Generated from the Colophon domain module manifest.\n'
+    ts = output / 'typescript' / 'index.ts'
+    kt = output / 'kotlin' / 'DomainKit.kt'
+    ts.parent.mkdir(parents=True, exist_ok=True)
+    kt.parent.mkdir(parents=True, exist_ok=True)
+    ts.write_text(header + typescript(shapes, namespace, commands, queries, returns, result_names, external=True))
+    kt.write_text(header + kotlin(shapes, namespace, kotlin_package, commands, queries, returns,
+                                  result_names, external=True))

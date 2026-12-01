@@ -1,5 +1,6 @@
 package com.luff.colophon.domains
 
+import com.luff.colophon.session.ColophonSession
 import com.luff.colophon.session.Json
 
 /**
@@ -8,7 +9,7 @@ import com.luff.colophon.session.Json
  */
 class DomainWireException(message: String) : IllegalArgumentException(message)
 
-internal fun wireError(expected: String): Nothing = throw DomainWireException("Expected $expected")
+fun wireError(expected: String): Nothing = throw DomainWireException("Expected $expected")
 
 /**
  * JSON representation used by domain command encoders and query result decoders. Optional fields are omitted when
@@ -24,36 +25,42 @@ data class DomainNullable<out T>(val value: T?) : DomainWire {
     override val wireValue get() = encodeWire(value)
 }
 
-internal fun encodeWire(value: Any?): Any? = when (value) {
+/** A JSON null. On an optional parameter, pass [DomainNull] to write null and Kotlin null to omit it. */
+data object DomainNull : DomainWire {
+    override val wireValue: Any? get() = null
+    fun decode(value: Any?): DomainNull = if (value == null) this else wireError("null")
+}
+
+fun encodeWire(value: Any?): Any? = when (value) {
     is DomainWire -> value.wireValue
     is List<*> -> value.map(::encodeWire)
     is Map<*, *> -> value.mapValues { encodeWire(it.value) }
     else -> value
 }
 
-internal fun objectFields(value: Any?): Map<String, Any?> {
+fun objectFields(value: Any?): Map<String, Any?> {
     if (value !is Map<*, *> || !value.keys.all { it is String }) wireError("a JSON object")
     @Suppress("UNCHECKED_CAST")
     return value as Map<String, Any?>
 }
 
 /** A required field: present, though possibly null when its type allows it. */
-internal fun field(obj: Map<String, Any?>, key: String): Any? =
+fun field(obj: Map<String, Any?>, key: String): Any? =
     if (obj.containsKey(key)) obj[key] else wireError("field $key")
 
-internal fun wireString(value: Any?) = value as? String ?: wireError("a string")
-internal fun wireBoolean(value: Any?) = value as? Boolean ?: wireError("a boolean")
-internal fun wireNumber(value: Any?): Double =
+fun wireString(value: Any?) = value as? String ?: wireError("a string")
+fun wireBoolean(value: Any?) = value as? Boolean ?: wireError("a boolean")
+fun wireNumber(value: Any?): Double =
     (value as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: wireError("a finite number")
-internal fun wireList(value: Any?) = value as? List<*> ?: wireError("an array")
+fun wireList(value: Any?) = value as? List<*> ?: wireError("an array")
 
-internal fun integer(value: Any?): Long = when (value) {
+fun integer(value: Any?): Long = when (value) {
     is Long -> value
     is Int -> value.toLong()
     else -> wireError("a JSON integer")
 }
 
-internal fun <T> variant(vararg decoders: () -> T): T {
+fun <T> variant(vararg decoders: () -> T): T {
     for (decode in decoders) {
         try {
             return decode()
@@ -75,13 +82,13 @@ data class FoldOrder(val clock: Long, val author: String, val operation: String)
     override val wireValue get() = listOf(clock, author, operation)
 }
 
-internal fun <T> page(value: Any?, decode: (Any?) -> T): DomainPage<T> {
+fun <T> page(value: Any?, decode: (Any?) -> T): DomainPage<T> {
     val fields = objectFields(value)
     return DomainPage(wireList(field(fields, "rows")).map(decode),
         fields["next"]?.let(::wireString), integer(field(fields, "total")))
 }
 
-internal fun foldOrder(value: Any?): FoldOrder {
+fun foldOrder(value: Any?): FoldOrder {
     if (value !is List<*> || value.size != 3) wireError("a fold-order triple")
     return FoldOrder(integer(value[0]), wireString(value[1]), wireString(value[2]))
 }
@@ -118,7 +125,7 @@ sealed interface DomainResult<out T> : DomainWire {
     }
 }
 
-internal fun <T> result(text: String, decode: (Any?) -> T): DomainResult<T> {
+fun <T> result(text: String, decode: (Any?) -> T): DomainResult<T> {
     val fields = objectFields(Json.parse(text))
     fun failure(obj: Map<*, *>): DomainQueryFailure? = when {
         obj["outcome"] != null -> DomainQueryFailure.decode(obj["outcome"])
@@ -128,4 +135,27 @@ internal fun <T> result(text: String, decode: (Any?) -> T): DomainResult<T> {
     val reason = failure(fields) ?: (fields["value"] as? Map<*, *>)?.let(::failure)
     if (reason != null) return DomainResult.Failure(reason)
     return DomainResult.Success(wireString(field(fields, "revision")), decode(field(fields, "value")))
+}
+
+/** The engine outcome for a manifest query whose successful value has the declared result schema. */
+sealed interface ModuleQueryResult<out T> {
+    data class Success<T>(val value: T) : ModuleQueryResult<T>
+    data class Failure(val reason: String, val detail: String? = null) : ModuleQueryResult<Nothing>
+}
+
+fun <T> moduleResult(text: String, decode: (Any?) -> T): ModuleQueryResult<T> {
+    val obj = objectFields(Json.parse(text))
+    if (wireBoolean(field(obj, "ok"))) return ModuleQueryResult.Success(decode(field(obj, "value")))
+    val reason = wireString(field(obj, "reason"))
+    val detail = if (obj.containsKey("detail")) wireString(obj["detail"]) else null
+    return ModuleQueryResult.Failure(reason, detail)
+}
+
+interface ModuleQuery<T> : DomainWire {
+    val namespace: String
+    val name: String
+    val argumentsJson: String get() = toJson()
+    fun decodeResult(text: String): ModuleQueryResult<T>
+    suspend fun execute(session: ColophonSession): ModuleQueryResult<T> =
+        decodeResult(session.queryOutcome(namespace, name, argumentsJson))
 }
