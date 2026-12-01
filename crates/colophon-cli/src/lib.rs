@@ -8,6 +8,7 @@
 #![deny(missing_docs)]
 
 pub mod args;
+mod article;
 pub mod commands;
 pub mod dir;
 pub mod error;

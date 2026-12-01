@@ -1,10 +1,12 @@
 # Agent access: one CLI and tool surface for every domain
 
-**Status:** proposed draft, 2026-11-29. Nothing here is implemented. It extends
+This design was drafted on 2026-11-29. The development CLI and stdio MCP server now implement member access, including the saved-reading commands linked below. The original design extends
 [Colophon 0.5](../spec/colophon-0.5.md) §9–§11 and the 0.6 work in
 [hosts-06](hosts-06.md) and [the stream design](colophon-0.6-stream.md); it changes no wire format.
 
-## 1. The problem
+For the development CLI and MCP saved-reading commands see [Saved reading through an agent](saved-reading-agent.md).
+
+## 1. The problem at the time of the draft
 
 A person's agents (a coding CLI on a laptop, a long-running assistant on a home server) should be
 able to read and write the same library the person's apps use: save a link, log a finished book,

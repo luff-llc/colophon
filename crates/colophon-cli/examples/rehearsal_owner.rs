@@ -26,6 +26,7 @@
 //!       the level's defaults are dropped unless --allow-exceptions
 //!   call <tool> [--input ...] [--request-id <id>]   the device's own tool call
 //!   query <tool> [--input ...]                      the device's own read
+//!   seed-tawny                                       publish the synthetic read-later fixture
 //!   proposals [--namespace <namespace>]             proposals and how each was resolved
 //!   accept|decline --namespace <namespace> <proposal>...
 //!   members                                         members, with kind, terms and expiry
@@ -37,6 +38,9 @@
 //! `preview`) is refused unless `--home` names it on every command. Output is JSON on standard
 //! output; diagnostics and the approval summary go to standard error.
 #![forbid(unsafe_code)]
+
+#[path = "rehearsal/tawny.rs"]
+mod tawny;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_cli::args;
@@ -231,6 +235,13 @@ pub fn run(env: &mut Env, argv: &[String]) -> CliResult<Reply> {
         None => {}
     }
     match command.as_str() {
+        "seed-tawny" => {
+            no_more(rest)?;
+            if !looks_like_test_home(&kept) {
+                return Err(usage("seed-tawny requires a test home"));
+            }
+            tawny::seed(env, device)
+        }
         "approve" => approve(env, &owner, rest),
         "members" => {
             no_more(rest)?;

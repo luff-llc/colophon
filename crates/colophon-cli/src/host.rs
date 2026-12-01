@@ -100,6 +100,21 @@ impl Env {
         &mut self,
         req: &HttpRequest,
     ) -> CliResult<colophon_core::v05::engine::exchange::Response> {
+        #[cfg(feature = "test-hooks")]
+        if let Ok(port) = std::env::var("COLOPHON_TEST_HOME_PORT") {
+            // Process-level rehearsal against the reference Home. Only the reserved fixture
+            // origin is accepted, and the network destination is always literal loopback.
+            let port: u16 = port
+                .parse()
+                .map_err(|_| CliError::local("invalid test home port"))?;
+            let path = req
+                .url
+                .strip_prefix("https://home-r.example/")
+                .ok_or_else(|| CliError::local("unexpected test home origin"))?;
+            let mut local = req.clone();
+            local.url = format!("http://127.0.0.1:{port}/{path}");
+            return self.transport.send(&local).map_err(CliError::transport);
+        }
         self.transport.send(req).map_err(CliError::transport)
     }
 }
@@ -254,7 +269,11 @@ impl Session {
 
     /// The tools this member may call, with their effects.
     pub fn tools(&self) -> Vec<Spec> {
-        self.engine.account().tools()
+        let mut tools = self.engine.account().tools();
+        if tools.iter().any(|tool| tool.name == "reading.saved__item") {
+            tools.push(crate::article::spec());
+        }
+        tools
     }
 
     /// Call a tool: the dispatcher every surface uses (`call`, `query`, and later `mcp`). A
@@ -267,6 +286,9 @@ impl Session {
         input: Value,
         request_id: Option<&str>,
     ) -> CliResult<CallResult> {
+        if tool == crate::article::TOOL {
+            return crate::article::read(self, input).map(|value| CallResult::Read { value });
+        }
         self.call_steps(tool, input, request_id, &mut |_| Ok(()))
     }
 

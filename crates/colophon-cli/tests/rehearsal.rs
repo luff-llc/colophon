@@ -448,3 +448,158 @@ fn grants_never_widen_and_only_test_homes_go_unnamed() {
         assert!(!owner::looks_like_test_home(production), "{production}");
     }
 }
+
+#[test]
+fn saved_article_reads_follow_the_member_grant() {
+    let rig = Rig::new();
+    let invite = rig
+        .owner_ok(&["--home", ORIGIN, "create", "--slot", SLOT])
+        .to_string();
+    for (name, scope) in [("reader", "reading.saved:read"), ("other", "notes:read")] {
+        let join = [
+            "join", &invite, "--label", name, "--ask", scope, "--as", name,
+        ];
+        let pending = rig.agent(&join).unwrap();
+        assert_eq!(pending.exit, 3);
+        rig.owner_ok(&[
+            "approve",
+            "--request",
+            pending.value["request"].as_str().unwrap(),
+            "--access",
+            scope,
+            "--yes",
+        ]);
+        rig.agent_ok(&join);
+    }
+    rig.owner_ok(&["seed-tawny"]);
+    let first = rig.agent_ok(&[
+        "--as",
+        "reader",
+        "query",
+        "reading.saved__articleText",
+        "--input",
+        r#"{"id":"tawny-unread","limit":8}"#,
+    ]);
+    let mut page = first["result"]["value"].clone();
+    assert_eq!(page["article"]["metadata"]["title"], "Unread example");
+    assert_eq!(page["passages"][0]["sectionLevel"], 0);
+    let mut passage = String::new();
+    loop {
+        passage.push_str(page["passages"][0]["text"].as_str().unwrap());
+        if page["next"].is_null() {
+            break;
+        }
+        page = rig.agent_ok(&[
+            "--as",
+            "reader",
+            "query",
+            "reading.saved__articleText",
+            "--input",
+            &page["next"].to_string(),
+        ])["result"]["value"]
+            .clone();
+    }
+    assert_eq!(passage, "A saved passage for the reader.");
+    let denied = rig
+        .agent(&[
+            "--as",
+            "other",
+            "query",
+            "reading.saved__articleText",
+            "--input",
+            r#"{"id":"tawny-unread"}"#,
+        ])
+        .unwrap_err();
+    assert_eq!(denied.exit_code(), 2);
+    assert!(!denied.detail().contains(&passage));
+    let missing = rig
+        .agent(&[
+            "--as",
+            "reader",
+            "query",
+            "reading.saved__articleText",
+            "--input",
+            r#"{"id":"tawny-archived"}"#,
+        ])
+        .unwrap_err();
+    assert_eq!(missing.reason(), "unavailable");
+    let write = rig
+        .agent(&[
+            "--as",
+            "reader",
+            "call",
+            "reading.saved__setState",
+            "--input",
+            r#"{"id":"tawny-unread","consumption":"completed"}"#,
+        ])
+        .unwrap_err();
+    assert_eq!(write.exit_code(), 2);
+    let unchanged = rig.owner_ok(&[
+        "query",
+        "reading.saved__item",
+        "--input",
+        r#"{"id":"tawny-unread"}"#,
+    ]);
+    assert_eq!(
+        unchanged["result"]["value"]["value"]["item"]["consumption"],
+        "notStarted"
+    );
+
+    // A separate member gets just the writer kind that moves an article between shelves.
+    let join = [
+        "join",
+        &invite,
+        "--as",
+        "editor",
+        "--label",
+        "Shelf editor",
+        "--ask",
+        "reading.saved:write",
+        "--kinds",
+        "setState",
+    ];
+    let pending = rig.agent(&join).unwrap();
+    assert_eq!(pending.exit, 3);
+    rig.owner_ok(&[
+        "approve",
+        "--request",
+        pending.value["request"].as_str().unwrap(),
+        "--access",
+        "reading.saved:write",
+        "--yes",
+    ]);
+    rig.agent_ok(&join);
+    let input = json!({"id":"tawny-unread", "consumption":"completed",
+        "expect": unchanged["result"]["value"]["value"]["heads"]["state"]});
+    let receipt = rig.agent_ok(&[
+        "--as",
+        "editor",
+        "call",
+        "reading.saved__setState",
+        "--input",
+        &input.to_string(),
+    ]);
+    assert_eq!(receipt["published"], true);
+    let finished = rig.owner_ok(&[
+        "query",
+        "reading.saved__items",
+        "--input",
+        r#"{"query":{"shelf":"finished"}}"#,
+    ]);
+    let rows = finished["result"]["value"]["value"]["rows"]
+        .as_array()
+        .unwrap();
+    assert!(rows.iter().any(|row| row["id"] == "tawny-unread"));
+    let same = rig.agent_ok(&[
+        "--as",
+        "reader",
+        "query",
+        "reading.saved__items",
+        "--input",
+        r#"{"query":{"shelf":"finished"}}"#,
+    ]);
+    assert_eq!(
+        same["result"]["value"]["value"]["rows"].as_array(),
+        Some(rows)
+    );
+}
