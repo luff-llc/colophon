@@ -109,6 +109,12 @@ means one of two things, and only the application knows which, so `request_readi
   the person on the device they now read on (`here_never_drops_the_holders_place` in
   `tests/v06_reading_now_endpoints.rs`, by a pass and by a take).
 
+Up to 16 requests may wait at once, and each keeps its own intent. When the role arrives, the **latest waiting
+request's intent decides the place**, and every waiting request is answered with that one outcome. Under the
+rule of §5, this device's own place is written before a `continue` replaces it. Cancelling a request, or one
+being refused for being one too many, never changes the intent of another
+(`each_waiting_request_keeps_its_own_intent_and_the_latest_decides_the_place`).
+
 **Two rules of its own.** A place can be stale in ways a clock-stamped position cannot, so the machine adds
 two rules, found by the property test over real endpoints and pinned in `tests/v06_reading_now_machine.rs`:
 
@@ -162,13 +168,42 @@ open it. Presence is the canonical JSON of exactly `{"label":…,"reading":…}`
 Nothing in a session is history (§S0). The lasting place is the existing `position` operation of
 `reading.books` (`id`, `fraction`, `page?`), written with the existing tool or kit command. No new kind.
 
+**The rule.** A place this device reached is never dropped or overwritten while it is unwritten. Before the
+machine clears a pending write, stops being a passive writer, replaces this device's place with another
+device's, or closes, it asks for the place to be written (`WritePosition`) if it is this device's own and
+differs from the last place it knows to be written. The machine enforces this in one function, `keep_place`,
+which every such path goes through; the stops and the write interval go through it too.
+
+- A place is this device's **own** when it reached it by its own reading: reported with `update`, or kept from
+  its last run. A place it opened at because another device passed it, and a page it only mirrors from the
+  holder, are the cell's, and are never this device's to write.
+- A device that could not reach the others and comes back as a follower of the same book stops being that
+  book's passive writer. The write it had pending is made then, not dropped.
+- A follower that reaches a page of its own (a deliberate turn before it has the role, or while a pass is under
+  way) is not the book's passive writer, so nothing is written on the interval; the page is written when it
+  would otherwise be lost: when the person opens the book where the account is, at a stop, or on closing.
+- A page turned while a pass is under way, before the stopped anchor is ordered, travels with the pass: the
+  stopped anchor is published again at that page and the pass waits for it. After the pass is issued it cannot,
+  and stays this device's own place under the rule. It cannot be offered to the new holder as `OtherState`
+  without a frame the session does not have; the durable write is what keeps it.
+- A kept anchor restored at start is unwritten unless the durable record holds the same place: the last run may
+  have ended before the write interval. The options carry both (`restoredAnchor`, the kept place, and
+  `recordedAnchor`, the place seeded from the record), and the machine compares them.
+- Until the cell has been opened the machine does not know whether this member may write records, and assumes
+  it may: a write the account then refuses is not an error. Once the session reports a member that cannot
+  write, nothing more is asked of it.
+
 - **Passive writes** (the place moved because the person read) are made only by the holder, or by a device
   that could hold but cannot reach the others (offline, the cell not open or failed), or for a book other than
   the anchor's. The machine exposes this as `writesPassivePosition` and asks for each write with a
   `WritePosition` effect, so an adapter never decides when.
 - **When.** On stepping back (so the passer records the stopped place the pass carries), on closing the book,
-  on leaving the foreground (`flush`), and at most every five minutes while reading (the **write interval**).
-  Never per page turn: the cell carries page turns, the journal carries resting places.
+  on leaving the foreground (`flush`), on closing, at most every five minutes while this device is the passive
+  writer (the **write interval**), and whenever the rule above requires it. Never per page turn: the cell
+  carries page turns, the journal carries resting places.
+- **The cadences are floors.** An application may slow them, not quicken them: a publish interval below 500 ms
+  or a write interval below five minutes is refused at construction (`OptionsError::Interval`). Tests use a
+  virtual clock, not shorter intervals.
 - **The new holder** writes nothing on receiving the role. It holds the passed place in the cell and kept
   locally, and writes at its own first stop.
 - **Deliberate writes** (setting progress by hand, `setPlan`, notes) are unaffected by the role.
@@ -279,9 +314,14 @@ in `crates/colophon-core/tests/v06_reading_now_vectors.rs`, `v06_reading_now_mac
    `ask` or `take`, and the holder is undisturbed.
 7. Property tests. Against a scripted cell, over random inputs: one step-back per loss of the role, a pass
    only of the bytes last ordered, never two outstanding asks, every request answered once. Against three
-   real endpoints, over random page turns, both kinds of request and cut links: at every pass, final message
-   bytes = pass snapshot = new holder's start state = the start its application is given; at every step back,
-   the place reached while holding is written; and once every link is back, one holder that all agree on.
+   real endpoints, over random page turns, both kinds of request (also while another waits, so intents mix)
+   and cut links, with the real five-minute write interval so that links come back before a pending write is
+   due: at every pass, final message bytes = pass snapshot = new holder's start state = the start its
+   application is given; at every step back, the place reached while holding is written; once every link is
+   back, one holder that all agree on. And the invariant of §5: the harness follows every place a device
+   reaches by its own reading, in any role, until that device moves on from it itself; when the place is
+   instead replaced by another device's, or the device closes, it must be the state the role was passed
+   with, have been delivered as `OtherState`, or have been given to be written by the device that reached it.
 
 Stage 2, JavaScript hosts over a real home (the pattern of `js/test06/handoff.test.ts` and
 `now-playing-journey.test.ts`): the gate journey (item 3 of stage 1) through the kit's public API with two
