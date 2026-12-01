@@ -769,28 +769,11 @@ impl FirstRun {
         if matches!(origin, Admitted | Journal) {
             return self.guard(Guard::Admit).numbered(45);
         }
-        if let Grant(d) = &report.result {
-            if matches!(origin, NoPointer | WithPointer | MidJoin | Confirmed) {
-                // Row 59: a promotion this machine was never told of. The record is
-                // still at `opening`, and the admission store holds a live generation
-                // that names this member. Nothing is taken from that: a Home is asked.
-                let fits = |q: &StoredRequest| match q {
-                    StoredRequest::Absent => true,
-                    StoredRequest::Digest(x) => x == d,
-                    StoredRequest::Unreadable => false,
-                };
-                let unheard = matches!(origin, NoPointer | WithPointer)
-                    && j.format == Format::New
-                    && f.generation == Generation::Live
-                    && report.revocation == Revocation::None
-                    && fits(&f.request)
-                    && fits(&report.request);
-                if !unheard {
-                    return self.screen(State::Unknown).numbered(46);
-                }
-                j.digest = Some(d.clone());
-                return self.ask_home().numbered(59);
-            }
+        // C18: a grant for a record that is still at `opening` is never taken up.
+        if matches!(origin, NoPointer | WithPointer | MidJoin | Confirmed)
+            && matches!(report.result, Grant(_))
+        {
+            return self.screen(State::Unknown).numbered(46);
         }
         if matches!(origin, NoPointer | Confirmed) {
             // No request is recorded until its digest can be read.
@@ -1253,7 +1236,7 @@ impl FirstRun {
                 Some(state) if self.attached.is_some() => self.screen(state),
                 _ => self.screen(State::JoinProblem),
             },
-            // T23: nothing is claimed that was not written and read back.
+            // As T23: nothing is claimed, and the next pass rereads the disk.
             Pending::Convert
             | Pending::WriteOpening(..)
             | Pending::WriteRequested
@@ -1262,7 +1245,12 @@ impl FirstRun {
             | Pending::Publish
             | Pending::Adopt
             | Pending::WriteAdmitted
-            | Pending::WriteFlag => self.written(WriteResult::Failed),
+            | Pending::WriteFlag => {
+                // Nothing is known about the write, so the note does not say it failed.
+                let mut out = self.written(WriteResult::Failed);
+                out.machine.note = Some(Note::StepNotFinished);
+                out
+            }
             // How far the attempt went is not known, and no screen can be chosen from
             // memory. The facts decide: a pass, with a note for the screen it gives.
             Pending::Attempt => {

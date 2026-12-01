@@ -401,7 +401,6 @@ fn post(row: u8) -> Outcome {
         50 => 37,
         51..=53 | 57 => 27,
         54..=56 | 58 => 28,
-        59 => 23,
         _ => panic!("row {row}"),
     };
     let m = opening(origin, |f| {
@@ -412,9 +411,6 @@ fn post(row: u8) -> Outcome {
         };
         if row == 44 {
             f.request = req();
-        }
-        if row == 59 {
-            f.generation = Generation::Live;
         }
         if matches!(row, 53 | 57) {
             f.record = JoinRecord::Record(record(Stage::Approving("d".into()), Format::Legacy));
@@ -513,7 +509,6 @@ mod first_run_dispatch {
         row_56: 56, refused(Action::None), [];
         row_57: 57, Detecting, [ask_home()];
         row_58: 58, Detecting, [ask_home()];
-        row_59: 59, Detecting, [ask_home()];
     );
 }
 
@@ -1937,7 +1932,7 @@ fn preconditions(f: &Facts) -> [bool; 38] {
         true,
     ]
 }
-fn check_partition(out: Outcome, first: u8, predicates: &[bool], seen: &mut [bool; 59]) {
+fn check_partition(out: Outcome, first: u8, predicates: &[bool], seen: &mut [bool; 58]) {
     let fired = out.row.unwrap();
     let effective: Vec<_> = predicates
         .iter()
@@ -1979,7 +1974,7 @@ mod first_run_totality {
     use super::*;
     #[test]
     fn before_open() {
-        let mut seen = [false; 59];
+        let mut seen = [false; 58];
         let mut check =
             |f: &Facts| check_partition(pass(f.clone()), 1, &preconditions(f), &mut seen);
         let mut records = vec![JoinRecord::Absent, JoinRecord::Unreadable];
@@ -2079,7 +2074,7 @@ mod first_run_totality {
     }
     #[test]
     fn after_open() {
-        let mut seen = [false; 59];
+        let mut seen = [false; 58];
         // Each reachable opening continuation, both formats, both sides of
         // every digest comparison, each I15 report, I16, and selector relation.
         // T4 follows the same rows as 23, without the selector precondition.
@@ -2138,21 +2133,8 @@ mod first_run_totality {
                                     let grant = matches!(n, OpenedSession::Grant(_));
                                     let other = matches!(&selector, Selector::Row(SelectorRow::Selected { account,.. }) if account != "a");
                                     let changed = reread != before;
-                                    // Row 59 is listed last and comes first: row 46
-                                    // names it as its exception.
-                                    let fits = |q: &StoredRequest| match (&n, q) {
-                                        (OpenedSession::Grant(d), StoredRequest::Digest(x)) => {
-                                            d == x
-                                        }
-                                        (OpenedSession::Grant(_), StoredRequest::Absent) => true,
-                                        _ => false,
-                                    };
-                                    let unheard = matches!(from, 23 | 25)
-                                        && format == Format::New
-                                        && live
-                                        && !revoked
-                                        && fits(&before)
-                                        && fits(&reread);
+                                    // A live generation changes none of these rows.
+                                    let _ = live;
                                     let predicates = [
                                         n == OpenedSession::Failed,
                                         n == OpenedSession::Unreadable
@@ -2165,7 +2147,7 @@ mod first_run_totality {
                                                 || revoked),
                                         from == 13,
                                         matches!(from, 30 | 35),
-                                        matches!(from, 4 | 23 | 25 | 37) && grant && !unheard,
+                                        matches!(from, 4 | 23 | 25 | 37) && grant,
                                         matches!(from, 4 | 23)
                                             && waiting
                                             && reread == StoredRequest::Absent,
@@ -2183,7 +2165,6 @@ mod first_run_totality {
                                         matches!(from, 27 | 28) && revoked,
                                         from == 27,
                                         from == 28,
-                                        unheard,
                                     ];
                                     check_partition(
                                         m.clone().opened_with(r),
@@ -2279,7 +2260,7 @@ fn events() -> Vec<Event> {
 fn machines() -> Vec<FirstRun> {
     let mut cases: Vec<_> = (1..=38)
         .map(screen)
-        .chain((39..=59).map(|r| post(r).machine))
+        .chain((39..=58).map(|r| post(r).machine))
         .collect();
     cases.extend([
         creating(),
@@ -2313,7 +2294,7 @@ mod first_run_invariants {
     }
     #[test]
     fn detection_never_deletes() {
-        for row in 1..=59 {
+        for row in 1..=58 {
             let out = if row <= 38 {
                 pass(before_facts(row))
             } else {
@@ -3302,29 +3283,54 @@ mod first_run_correlation {
         let out = m.clone().on(Event::FactsRead(before_facts(23)));
         assert_eq!(out.row, Some(23));
         exact(out, Detecting, vec![opened()]);
-        // The attempt was promoted and the machine never heard: the record is still at
-        // `opening`, the admission store has the live generation, and the library holds
-        // the grant. A Home is asked, and the join ends as any other does.
-        let mut f = before_facts(23);
-        f.generation = Generation::Live;
-        let m = m.on(Event::FactsRead(f)).machine;
-        let out = m.opened_with(report(grant()));
-        assert_eq!(out.row, Some(59));
-        let m = exact(out, Detecting, vec![ask_home()]);
-        let m = step(m, confirmed(true), Detecting, vec![Effect::RereadSelector]);
-        let m = step(
-            m,
+        // The attempt was promoted, and the promotion left the record at `admitted`
+        // with its live generation: the pass completes the join (rows 30 and 45).
+        let mut f = before_facts(30);
+        f.selector = same();
+        let out = m.clone().on(Event::FactsRead(f));
+        assert_eq!(out.row, Some(30));
+        let joining = exact(out, Detecting, vec![opened()]);
+        let out = joining.opened_with(report(grant()));
+        assert_eq!(out.row, Some(45));
+        let joining = exact(out, Detecting, vec![Effect::RereadSelector]);
+        let joining = step(
+            joining,
             reread(same()),
-            Detecting,
-            vec![write(Stage::Admitted("d".into()), Format::New)],
-        );
-        let m = step(
-            m,
-            ok(),
             Detecting,
             vec![Effect::WriteJoinedFlag("a".into())],
         );
-        step(m, ok(), joined(false, false), vec![Effect::Attach(key())]);
+        step(
+            joining,
+            ok(),
+            joined(false, false),
+            vec![Effect::Attach(key())],
+        );
+        // The record still reads `opening` and the session reports a grant. That is
+        // what a planted grant looks like: C18, `unknown`, and nothing is written.
+        let m = m.on(Event::FactsRead(before_facts(23))).machine;
+        let out = m.opened_with(report(grant()));
+        assert_eq!(out.row, Some(46));
+        exact(out, Unknown, vec![]);
+    }
+    #[test]
+    fn an_abandoned_write_says_only_that_the_step_did_not_finish() {
+        let writing = screen(4).on(Event::ContinueWithDevice).machine;
+        let failed = step(
+            writing.clone(),
+            Event::Written(WriteResult::Failed),
+            JoinProblem,
+            vec![],
+        );
+        assert_eq!(failed.note(), Some(&Note::ProgressNotSaved));
+        let given_up = step(writing, Event::Abandoned, JoinProblem, vec![]);
+        assert_eq!(given_up.note(), Some(&Note::StepNotFinished));
+        // Retry is a pass, which reads the record again.
+        step(
+            given_up,
+            Event::Retry { now: 0 },
+            Detecting,
+            vec![Effect::ReadFacts],
+        );
     }
     #[test]
     fn an_abandoned_open_keeps_an_attached_library() {

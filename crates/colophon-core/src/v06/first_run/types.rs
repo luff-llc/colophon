@@ -547,6 +547,9 @@ pub enum Note {
     AttemptRefused(String),
     /// T32. The passkey step did not finish. The screen is the one the facts gave.
     PasskeyNotFinished,
+    /// T32. A step was given up before it reported: it did not finish, and can be tried
+    /// again. Nothing is known about what it wrote.
+    StepNotFinished,
 }
 /// A.2 states 1–20. Joined.legacy identifies C9 specifically.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
