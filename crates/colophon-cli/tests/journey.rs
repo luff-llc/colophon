@@ -460,6 +460,51 @@ fn an_agent_joins_writes_repeats_and_proposes() {
 }
 
 #[test]
+fn an_agent_sets_and_filters_book_holdings() {
+    let rig = Rig::new();
+    rig.joined("helper", "write");
+
+    let tools = rig.ok(&["tools"]);
+    let holding = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "reading.books__setHolding")
+        .unwrap();
+    assert_eq!(holding["effect"], "write");
+    assert_eq!(holding["inputSchema"]["required"], json!(["id", "ownership"]));
+    assert_eq!(
+        holding["inputSchema"]["properties"]["ownership"]["enum"],
+        json!(["owned", "borrowed", "library", "service", "none"])
+    );
+
+    for (id, title, ownership) in [
+        ("shelf", "Shelf Book", "owned"),
+        ("wish", "Wish List Book", "none"),
+    ] {
+        let add = json!({"id":id,"title":title,"creator":"Writer"});
+        let plan = json!({"id":id,"status":"wantToRead"});
+        let holding = json!({"id":id,"ownership":ownership,"format":"print"});
+        for (tool, input) in [("addBook", add), ("setPlan", plan), ("setHolding", holding)] {
+            rig.later(5 * SEC);
+            let result = rig.ok(&["call", tool, "--input", &input.to_string()]);
+            assert_eq!(result["published"], true, "{result}");
+        }
+    }
+    let page = rig.ok(&[
+        "call", "books", "--input", r#"{"status":"wantToRead","ownership":"owned"}"#,
+    ]);
+    let page = &page["result"]["value"]["value"];
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["rows"][0]["id"], "shelf");
+    assert_eq!(page["rows"][0]["holding"], json!({"ownership":"owned","format":"print"}));
+    let detail = rig.ok(&["call", "book", "--input", r#"{"id":"wish"}"#]);
+    let detail = &detail["result"]["value"]["value"];
+    assert_eq!(detail["holding"]["ownership"], "none");
+    assert_eq!(detail["currentReading"]["status"], "wantToRead");
+}
+
+#[test]
 fn a_rate_limited_home_is_left_alone_until_it_says() {
     let rig = Rig::new();
     // A home that answers 429 to everything.

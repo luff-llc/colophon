@@ -1824,6 +1824,7 @@ fn tool_effects_follow_access_kinds_and_the_domain_policy() {
         ("addBook", "propose"),
         ("editBook", "propose"),
         ("setPlan", "propose"),
+        ("setHolding", "propose"),
         ("position", "propose"),
         ("addNote", "propose"),
         ("editNote", "propose"),
@@ -1836,6 +1837,7 @@ fn tool_effects_follow_access_kinds_and_the_domain_policy() {
         ("addBook", "write"),
         ("editBook", "write"),
         ("setPlan", "write"),
+        ("setHolding", "write"),
         ("position", "write"),
         ("addNote", "write"),
         ("editNote", "propose"),
@@ -1852,11 +1854,11 @@ fn tool_effects_follow_access_kinds_and_the_domain_policy() {
     // A device is governed by its grant alone.
     let (_f, d) = books_member("device", books_terms("write", None));
     let all = book_effects(&d);
-    assert_eq!(all.len(), 10, "{all:?}");
+    assert_eq!(all.len(), 11, "{all:?}");
     assert!(all.values().all(|e| e == "write"));
     let (_f, d) = books_member("device", books_terms("propose", None));
     assert!(book_effects(&d).values().all(|e| e == "propose"));
-    assert_eq!(book_effects(&d).len(), 10);
+    assert_eq!(book_effects(&d).len(), 11);
 }
 
 #[test]

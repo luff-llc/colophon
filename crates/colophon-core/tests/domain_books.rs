@@ -247,6 +247,67 @@ fn exact_retries_and_signer_scoped_loan_receipts() {
     );
 }
 #[test]
+fn holding_has_its_own_head_and_preserves_omitted_fields() {
+    let mut s = BooksState::default();
+    add(&mut s);
+    let detail = |s| q(s, "book", json!({"id":"b"}))["value"].clone();
+    assert_eq!(detail(&s)["holding"], Value::Null);
+    assert_eq!(
+        q(&s, "books", json!({"ownership":"none"}))["value"]["total"],
+        0,
+        "an undeclared holding differs from an explicit declaration"
+    );
+    apply(
+        &mut s,
+        2,
+        "setHolding",
+        json!({"id":"b","ownership":"borrowed","format":"print","via":"Lender","expect":null}),
+    );
+    apply(
+        &mut s,
+        3,
+        "setPlan",
+        json!({"id":"b","status":"wantToRead","expect":"op-00001"}),
+    );
+    apply(
+        &mut s,
+        4,
+        "setHolding",
+        json!({"id":"b","ownership":"owned","via":null,"expect":"op-00002"}),
+    );
+    apply(
+        &mut s,
+        5,
+        "setHolding",
+        json!({"id":"b","ownership":"library","format":"ebook","expect":"op-00002"}),
+    );
+    let b = detail(&s);
+    assert_eq!(b["holding"], json!({"ownership":"owned","format":"print","via":null}));
+    assert_eq!(b["heads"]["holding"], "op-00004");
+    assert_eq!(b["heads"]["activity"], "op-00004");
+    assert_eq!(b["heads"]["plan"], "op-00003");
+    assert_eq!(b["heads"]["metadata"], "op-00001");
+    assert_eq!(q(&s, "conflicts", json!({"object":"b"}))["value"]["rows"][0]["component"], "holding");
+    let filtered = q(&s, "books", json!({"status":"wantToRead","ownership":"owned","search":"BOOK"}));
+    assert_eq!(filtered["value"]["total"], 1);
+    assert_eq!(filtered["value"]["rows"][0]["holding"], b["holding"]);
+
+    let snapshot = serde_json::to_value(&s).unwrap();
+    let mut resumed = serde_json::from_value(snapshot).unwrap();
+    assert_eq!(detail(&resumed), b);
+    apply(
+        &mut resumed,
+        6,
+        "setHolding",
+        json!({"id":"b","ownership":"none","format":null}),
+    );
+    assert_eq!(detail(&resumed)["holding"], json!({"ownership":"none","format":null,"via":null}));
+    assert_eq!(q(&resumed, "books", json!({"ownership":"none"}))["value"]["total"], 1);
+    apply(&mut resumed, 7, "deleteBook", json!({"id":"b","expect":"op-00006"}));
+    assert_eq!(q(&resumed, "books", json!({"ownership":"none"}))["value"]["total"], 0);
+}
+
+#[test]
 fn validation_boundaries_and_generated_specs() {
     for (kind, payload) in [
         ("addBook", json!({"id":"","title":"T","creator":""})),
@@ -255,6 +316,11 @@ fn validation_boundaries_and_generated_specs() {
         ("position", json!({"id":"b","fraction":1.1})),
         ("position", json!({"id":"b","fraction":0,"page":-1})),
         ("setPlan", json!({"id":"b","status":"unknown"})),
+        ("setHolding", json!({"id":"b"})),
+        ("setHolding", json!({"id":"b","ownership":"wanted"})),
+        ("setHolding", json!({"id":"b","ownership":null})),
+        ("setHolding", json!({"id":"b","ownership":"library","format":"audio"})),
+        ("setHolding", json!({"id":"b","ownership":"service","via":"é".repeat(2049)})),
         (
             "setPlan",
             json!({"id":"b","status":"reading","started":"1900-02-29"}),
@@ -295,7 +361,7 @@ fn validation_boundaries_and_generated_specs() {
         "editBook",
         &json!({"id":"legacy:b","pages":null,"publicationYear":-1})
     ));
-    assert_eq!(ReadingBooks.operations().len(), 10);
+    assert_eq!(ReadingBooks.operations().len(), 11);
     assert_eq!(ReadingBooks.queries().len(), 10);
     let mut s = BooksState::default();
     apply(&mut s, 1, "unknown", json!({}));
