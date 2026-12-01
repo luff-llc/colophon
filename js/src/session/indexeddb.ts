@@ -1,6 +1,7 @@
 import { KeyCustodyError, StorageError } from './errors.js';
 import { ChangeHints, planBatch, RecordPaths, sameBytes, type MediumEntry, type MediumWrite, type RecordMedium } from './medium.js';
 import type { AtomicPrivateStore, DeviceSecretStore } from './private.js';
+import type { ReadScope } from './types.js';
 import { SecretBytes } from './secrets.js';
 
 function openDatabase(factory: IDBFactory | undefined, name: string, stores: readonly string[]): Promise<IDBDatabase> {
@@ -27,8 +28,20 @@ function transact<T>(db: IDBDatabase, store: string, mode: IDBTransactionMode, b
 
 interface Row { b: Uint8Array; v: number }
 
+function preloads(scope: ReadScope | undefined, path: string): boolean {
+  if (!scope || scope.kind === 'all') return true;
+  const [dir, , namespace] = path.split('/');
+  if (dir === 'ops' || dir === 'state' || dir === 'history') {
+    return scope.kind === 'namespaces' && namespace !== undefined && scope.namespaces.includes(namespace);
+  }
+  // Chunk paths contain only a digest. A content reader can request a held chunk synchronously.
+  if (dir === 'blobs') return scope.kind === 'namespaces' && scope.namespaces.length > 0;
+  return dir === 'authority' || dir === 'transitions' || dir === 'vetoes' || dir === 'receipts'
+    || dir === 'heads' || dir === 'requests' || path.startsWith('predecessor/authority/');
+}
+
 /**
- * The browser's record store: one IndexedDB object store, with everything it holds kept in memory so the engine's
+ * The browser's record store: one IndexedDB object store, with selected records kept in memory so the engine's
  * synchronous reads are answered at once (docs/bindings-05.md §3a: a callback cannot wait for IndexedDB).
  *
  * `write` is one `readwrite` transaction with strict durability: IndexedDB commits all of it or none of it, across a
@@ -36,12 +49,15 @@ interface Row { b: Uint8Array; v: number }
  * path is compared with what the database really holds, so a second tab cannot make this one replace an immutable
  * record. Other tabs on the same store are told through a `BroadcastChannel` and re-read what changed.
  *
- * Bound: the whole store is held in memory, blob chunks included. That suits a library of records and modest blobs; a
+ * Bound: the default reader holds the whole store in memory, blob chunks included. That suits a library of records and modest blobs; a
  * host with large media should fetch optional blobs on demand and not keep them (a store over OPFS synchronous handles
  * in a worker is the follow-up).
  */
 export class IndexedDBMedium implements RecordMedium {
-  private readonly mirror = new Map<string, Row>();
+  private readonly mirror = new Map<string, Row | undefined>();
+  private reloadTail: Promise<void> = Promise.resolve();
+  private scope: ReadScope | undefined;
+  get readScope(): ReadScope | undefined { return this.scope; }
   private readonly hints = new ChangeHints();
   private readonly channel: BroadcastChannel | undefined;
   private closed = false;
@@ -60,6 +76,12 @@ export class IndexedDBMedium implements RecordMedium {
     await medium.reload(false);
     return medium;
   }
+  /** Opens a browser store for scoped read-ahead, skipping excluded bodies from the very first transaction. */
+  static async openScoped(name: string, scope: ReadScope, factory: IDBFactory | undefined = globalThis.indexedDB): Promise<IndexedDBMedium> {
+    const medium = new IndexedDBMedium(await openDatabase(factory, name, ['records', 'meta']), name);
+    try { await medium.prepareReadScope(scope); return medium; }
+    catch (error) { medium.close(); throw error; }
+  }
   /** Deletes the store `name` and everything in it. */
   static destroy(name: string, factory: IDBFactory | undefined = globalThis.indexedDB): Promise<void> {
     if (!factory) return Promise.reject(StorageError.unavailable('IndexedDB is not available here'));
@@ -72,21 +94,57 @@ export class IndexedDBMedium implements RecordMedium {
   }
 
   /** Reads the database again (another tab wrote). The in-memory copy is replaced in one step. */
-  async reload(announce = true): Promise<void> {
+  reload(announce = true): Promise<void> {
+    return this.queueReload(() => this.readRows(this.scope, announce));
+  }
+
+  prepareReadScope(scope: ReadScope): Promise<void> {
+    return this.queueReload(async () => {
+      this.requireOpen();
+      if (scope === this.scope) return;
+      await this.readRows(scope, false);
+    });
+  }
+
+  private queueReload(body: () => Promise<void>): Promise<void> {
+    const run = this.reloadTail.then(body);
+    this.reloadTail = run.catch(() => {});
+    return run;
+  }
+
+  private async readRows(scope: ReadScope | undefined, announce: boolean): Promise<void> {
     if (this.closed) return;
-    const next = await new Promise<Map<string, Row>>((resolve, reject) => {
+    const next = new Map<string, Row | undefined>();
+    await new Promise<void>((resolve, reject) => {
       const tx = this.db.transaction('records', 'readonly');
       const store = tx.objectStore('records');
-      const keys = store.getAllKeys(); const values = store.getAll();
-      tx.oncomplete = () => {
-        const map = new Map<string, Row>();
-        keys.result.forEach((key, i) => { const row = values.result[i] as Row | undefined; if (typeof key === 'string' && row) map.set(key, row); });
-        resolve(map);
-      };
+      const keys = store.getAllKeys();
+      if (!scope || scope.kind === 'all') {
+        const values = store.getAll();
+        values.onsuccess = () => {
+          keys.result.forEach((key, i) => { if (typeof key === 'string') next.set(key, values.result[i] as Row); });
+        };
+      } else {
+        keys.onsuccess = () => {
+          for (const key of keys.result) {
+            if (typeof key !== 'string') continue;
+            next.set(key, undefined);
+            if (preloads(scope, key)) {
+              const value = store.get(key);
+              value.onsuccess = () => next.set(key, value.result as Row);
+            }
+          }
+        };
+      }
+      tx.oncomplete = () => resolve();
       tx.onabort = () => reject(StorageError.unavailable(tx.error?.message ?? 'IndexedDB read failed', tx.error));
     });
+    if (this.closed) return;
     let changed = next.size !== this.mirror.size;
-    if (!changed) for (const [path, row] of next) { if (this.mirror.get(path)?.v !== row.v) { changed = true; break; } }
+    if (!changed) for (const [path, row] of next) {
+      if (!this.mirror.has(path) || this.mirror.get(path)?.v !== row?.v) { changed = true; break; }
+    }
+    this.scope = scope;
     this.mirror.clear();
     for (const [path, row] of next) this.mirror.set(path, row);
     if (changed && announce) this.hints.emit();
@@ -94,7 +152,7 @@ export class IndexedDBMedium implements RecordMedium {
 
   listing(): MediumEntry[] {
     this.requireOpen();
-    return [...this.mirror].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([path, row]) => ({ path, version: String(row.v) }));
+    return [...this.mirror].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([path, row]) => ({ path, version: row ? String(row.v) : undefined }));
   }
   read(path: string): Uint8Array {
     this.requireOpen();
@@ -145,7 +203,7 @@ export class IndexedDBMedium implements RecordMedium {
       if (conflict !== undefined) await this.reload().catch(() => {});
       throw error;
     }
-    for (const [path, row] of applied) this.mirror.set(path, row);
+    for (const [path, row] of applied) this.mirror.set(path, preloads(this.scope, path) ? row : undefined);
     this.hints.emit();
     this.channel?.postMessage('changed');
   }

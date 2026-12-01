@@ -103,6 +103,9 @@ export type HistoryAccess = 'public' | 'members';
 /** A further controller the account is created with (spec §18). It signs its own possession proof at creation. */
 export interface AdditionalController { provider: AsyncKeyProvider; label: string; roles?: glue.ControllerRole[] }
 
+/** Local read selection. Authority history is always followed, independently of the member's grant. */
+export type ReadScope = { readonly kind: 'all' } | { readonly kind: 'authorityOnly' } | { readonly kind: 'namespaces'; readonly namespaces: readonly string[] };
+
 /** The session's configuration: one per page (or process) and account. */
 export interface SessionConfiguration {
   memberLabel: string;
@@ -117,8 +120,10 @@ export interface SessionConfiguration {
    * such as a test rig, asks for no namespace). `signCall` signs only for what is asked here. Default: none.
    */
   services?: ServiceTerms[];
-  /** The namespaces the account is created with and the engine reads. Default: `namespaces`. */
+  /** Creation namespaces and the default read selection. An empty default selection reads all namespaces. */
   libraryNamespaces?: string[];
+  /** Overrides the local read selection on open and restore. Creation and membership terms keep their configured namespaces. */
+  readScope?: ReadScope;
   /** The account's record store: `IndexedDBMedium` in a browser, `FileMedium` under Node or Bun, `MemoryMedium` in tests. */
   medium: RecordMedium;
   /** Private files for the session journal and the sealed saved state (never synchronised, never shared). */

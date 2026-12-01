@@ -1,0 +1,8 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDirs": ["../dist", "dist"]
+  },
+  "include": ["../src/session/**/*.ts", "../src/hosts/**/*.ts"]
+}

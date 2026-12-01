@@ -12,7 +12,7 @@ import { homeRefusal, HomeLimits, type HomeAnswer, type HomeIssue, type HomeProb
 import {
   ConfiguredHome, emptyNotices, noDuties, noticesFrom, phaseUsable, samePhase, SessionRefusal,
   type AccessRequest, type ApprovalStart, type DeadTransition, type DomainCommand, type HomeFault, type HostDuties, type RemovalCard, type RouteState,
-  type SessionConfiguration, type SessionNotices, type ScannedRequest, type SessionPhase, type SessionSnapshot, type WriteReceipt,
+  type ReadScope, type SessionConfiguration, type SessionNotices, type ScannedRequest, type SessionPhase, type SessionSnapshot, type WriteReceipt,
   type ServiceGrant, type ServiceTerms,
 } from './types.js';
 import { glue, isAccountFault, makeFault, plain } from './wasm.js';
@@ -61,6 +61,7 @@ export interface ExchangeResult {
 export class SessionWorker {
   readonly homes: ConfiguredHome[];
   readonly libraryNamespaces: string[];
+  private readScope: ReadScope | undefined;
   readonly access: ('read' | 'write')[];
   private readonly gate = new Gate();
   private memberKeys: AsyncKeyProvider;
@@ -87,6 +88,7 @@ export class SessionWorker {
   constructor(readonly configuration: SessionConfiguration) {
     this.homes = (configuration.homes ?? []).map(h => new ConfiguredHome(h));
     this.libraryNamespaces = configuration.libraryNamespaces ?? configuration.namespaces;
+    this.readScope = configuration.readScope ?? configuration.medium.readScope;
     this.access = configuration.access ?? ['read', 'write'];
     this.memberKeys = configuration.keys;
     this.cache = new SavedStateCache(configuration.privateStore);
@@ -126,6 +128,34 @@ export class SessionWorker {
 
   restore(): Promise<SessionSnapshot> { return this.gated(() => this.reconcile()); }
   refresh(): Promise<SessionSnapshot> { return this.gated(() => this.reconcile()); }
+
+  setReadScope(scope: ReadScope): Promise<SessionSnapshot> {
+    return this.gated(async () => {
+      const selected: ReadScope = scope.kind === 'namespaces' ? { ...scope, namespaces: [...scope.namespaces] } : { ...scope };
+      const previous = this.storage.readScope ?? { kind: 'all' };
+      await this.storage.prepareReadScope?.(selected);
+      try {
+        if (this.engine) {
+          this.engine.setReadScope(selected);
+          this.memberOpened.delete(this.engine);
+        }
+      } catch (error) {
+        await this.storage.prepareReadScope?.(previous);
+        throw error;
+      }
+      this.readScope = selected;
+      // Invalidate writes bound to a prior scope, even if both selections had no visible revisions.
+      this.revision++;
+      return this.reconcile();
+    });
+  }
+
+  private readableNamespaces(member?: AccountMember): readonly string[] {
+    const scope = this.readScope;
+    if (!scope) return this.libraryNamespaces;
+    if (scope.kind === 'authorityOnly') return [];
+    return scope.kind === 'all' ? member?.grant?.namespaces ?? [] : scope.namespaces;
+  }
 
   /**
    * Locks at once, whatever holds the gate: the member engine and every open owner engine are locked (their keys and
@@ -173,6 +203,7 @@ export class SessionWorker {
     await this.loadJournal();
     if (this.journal.left) return this.snapshot({ kind: 'noLibrary' });
     if (this.lockedFlag) return this.snapshot({ kind: 'locked' });
+    if (this.readScope && this.storage.readScope !== this.readScope) await this.storage.prepareReadScope?.(this.readScope);
     const entries = this.storage.listing();
     if (!entries.some(e => e.path.startsWith('authority/'))) {
       if (this.journal.account !== undefined) throw StorageError.unavailable('Selected library is unavailable');
@@ -192,7 +223,7 @@ export class SessionWorker {
     const medium = this.storage;
     const objects = (prefix: string): glue.ByteString[] => entries.filter(e => e.path.startsWith(prefix)).map(e => new glue.ByteString(medium.read(e.path)));
     const pending = [...objects('transitions/'), ...objects('vetoes/'), ...objects('receipts/')];
-    const report = plain<HistoryReport>(glue.account_verify_history(new glue.AuthorityObjects(objects('authority/'), pending, objects('heads/'), objects('predecessor/')), BigInt(this.nowMs)));
+    const report = plain<HistoryReport>(glue.account_verify_history(new glue.AuthorityObjects(objects('authority/'), pending, objects('heads/'), objects('predecessor/authority/')), BigInt(this.nowMs)));
     // A history that stops at a final layout raise still names its account: the engine opens it, stopped (spec §1).
     if (report.kind === glue.StatusKind.NewerFormat && report.account === undefined) throw makeFault('NewerFormat', report.code, report.detail ?? '');
     if (report.account === undefined) throw makeFault('Malformed', report.code, report.detail ?? "the library's history does not verify");
@@ -209,7 +240,7 @@ export class SessionWorker {
     let opened: ColophonEngine;
     try {
       opened = ColophonEngine.open({ medium: this.storage, listing: this.storage.listing(), identity: { kind: 'member', id: keyId }, account,
-        namespaces: this.libraryNamespaces, saved, deviceKey: key, nowMs: this.nowMs });
+        namespaces: this.libraryNamespaces, readScope: this.readScope, saved, deviceKey: key, nowMs: this.nowMs });
     } finally { key.close(); }
     if (this.lockedFlag) { opened.lock(); throw makeFault('Locked', 'locked', 'the session was locked while it opened'); }
     this.engine = opened; this.accountId = account;
@@ -289,9 +320,9 @@ export class SessionWorker {
     const revisions: Record<string, bigint> = {};
     if (standing.kind === glue.StandingKind.Member && standing.member?.revokedAt === undefined) {
       for (const r of plain<NamespaceRevision[]>(engine.run(e => e.revisions()))) {
-        if (this.libraryNamespaces.includes(r.namespace) && plain<AccountDenial | undefined>(engine.run(e => e.access(r.namespace))) === undefined) revisions[r.namespace] = r.revision;
+        if (this.readableNamespaces(standing.member).includes(r.namespace) && plain<AccountDenial | undefined>(engine.run(e => e.access(r.namespace))) === undefined) revisions[r.namespace] = r.revision;
       }
-      if (Object.keys(revisions).length > 0) revisions['colophon.authority'] = engine.run(e => e.head_seq());
+      if (this.readScope?.kind === 'authorityOnly' || Object.keys(revisions).length > 0) revisions['colophon.authority'] = engine.run(e => e.head_seq());
     }
     const phase: SessionPhase = stop.layout === undefined ? { kind: 'stopped', seq: Number(stop.seq) } : { kind: 'stopped', seq: Number(stop.seq), layout: Number(stop.layout) };
     return this.snapshot(phase, { members, namespaceRevisions: revisions, homes });
@@ -319,7 +350,7 @@ export class SessionWorker {
     } else if (standing.kind === glue.StandingKind.Controller) {
       phase = { kind: 'failed', failure: { kind: 'other', detail: 'this identity is a controller, not a member' } };
     } else {
-      const readiness = memberReadiness(standing.member, BigInt(this.nowMs), this.libraryNamespaces,
+      const readiness = memberReadiness(standing.member, BigInt(this.nowMs), this.readableNamespaces(standing.member),
         namespace => plain<AccountDenial | undefined>(engine.run(e => e.access(namespace))));
       phase = readiness.phase;
       readable.push(...readiness.readable);
@@ -665,7 +696,7 @@ export class SessionWorker {
 
   private openOwnerEngine(account: string, ownerId: string, deviceKey: import('./secrets.js').SecretBytes): ColophonEngine {
     return ColophonEngine.open({ medium: this.storage, listing: this.storage.listing(), identity: { kind: 'controller', id: ownerId }, account,
-      namespaces: [], deviceKey, nowMs: this.nowMs });
+      namespaces: [], readScope: this.readScope, deviceKey, nowMs: this.nowMs });
   }
 
   /** Opens a controller engine for the owner, unlocks it by the owner's slot, runs `body`, locks it. */
@@ -863,7 +894,7 @@ export class SessionWorker {
         let owner: ColophonEngine;
         try {
           owner = this.tracked(ColophonEngine.openCreated(creation, { medium: this.storage, listing: this.storage.listing(), identity, account: created.account,
-            namespaces: this.libraryNamespaces, deviceKey, nowMs: this.nowMs }));
+            namespaces: this.libraryNamespaces, readScope: this.readScope, deviceKey, nowMs: this.nowMs }));
         } finally { deviceKey.close(); }
         try { await this.finishSetup(owner, created.account, ownerId, custody, waiting); } finally { this.release(owner); }
       } finally {

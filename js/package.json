@@ -31,6 +31,7 @@
   ],
   "scripts": {
     "build": "bash scripts/build.sh",
+    "build:slim": "bash scripts/build.sh slim",
     "test": "node scripts/key-security.mjs && node scripts/smoke.mjs",
     "test:session": "bash ../scripts/test-js.sh",
     "test:hosts": "bash scripts/test-hosts.sh"

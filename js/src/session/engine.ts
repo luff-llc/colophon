@@ -2,6 +2,7 @@ import { throwIfAborted } from './errors.js';
 import { closeAll } from './secrets.js';
 import { descriptorView, toEpochAnswers, toPrfAnswers, toSignatures, toUnlockSecrets, type HostEpochAnswer, type HostUnlockSecret, type KeyCustody } from './keys.js';
 import type { MediumEntry, RecordMedium } from './medium.js';
+import type { ReadScope } from './types.js';
 import type { SavedStateData } from './private.js';
 import type { AccountDenial, Changes, KeyDescriptor, PrfRequest, SigningStep, Written } from './records.js';
 import { SecretBytes } from './secrets.js';
@@ -13,6 +14,20 @@ const identityRecord = (i: Identity): glue.AccountIdentity =>
 export const listed = (entries: readonly MediumEntry[]): glue.ListedPath[] => entries.map(e => new glue.ListedPath(e.path, e.version));
 const savedRecord = (s: SavedStateData | undefined): glue.SavedState =>
   new glue.SavedState(s?.verifier.slice() ?? new Uint8Array(0), s?.checkpoint.slice() ?? new Uint8Array(0), (s?.parts ?? []).map(p => new glue.SavedPart(p.namespace, p.bytes.slice())));
+
+/** Preserve the original empty-list-means-all convention when no explicit selection was supplied. */
+function legacyReadScope(namespaces: readonly string[]): ReadScope {
+  return namespaces.length === 0 ? { kind: 'all' } : { kind: 'namespaces', namespaces };
+}
+
+function scopeArguments(scope: ReadScope): [glue.AccountReadScopeKind, string[]] {
+  switch (scope.kind) {
+    case 'all': return [glue.AccountReadScopeKind.All, []];
+    case 'authorityOnly': return [glue.AccountReadScopeKind.AuthorityOnly, []];
+    case 'namespaces': return [glue.AccountReadScopeKind.Namespaces, [...scope.namespaces]];
+    default: throw new TypeError('Unknown account read scope');
+  }
+}
 
 /** The record source the engine reads through: the medium, nothing else. Synchronous, and it never calls the engine. */
 const source = (medium: RecordMedium): unknown =>
@@ -36,10 +51,10 @@ export class ColophonEngine {
   private constructor(readonly account: string, readonly identity: Identity, engine: AccountEngine) { this.engine = engine; }
 
   /** Opens the engine over `medium`. See `AccountEngine.open` for the arguments. The device key is lent for the call. */
-  static open(options: { medium: RecordMedium; listing: readonly MediumEntry[]; identity: Identity; account: string; namespaces: string[];
+  static open(options: { medium: RecordMedium; listing: readonly MediumEntry[]; identity: Identity; account: string; namespaces?: string[]; readScope?: ReadScope;
     saved?: SavedStateData; deviceKey: SecretBytes; nowMs: number }): ColophonEngine {
-    const engine = options.deviceKey.lend(key => glue.AccountEngine.open(source(options.medium), listed(options.listing), identityRecord(options.identity),
-      options.account, [...options.namespaces], 0n, savedRecord(options.saved), key, BigInt(options.nowMs)));
+    const engine = options.deviceKey.lend(key => glue.AccountEngine.open_scoped(source(options.medium), listed(options.listing), identityRecord(options.identity),
+      options.account, ...scopeArguments(options.readScope ?? legacyReadScope(options.namespaces ?? [])), 0n, savedRecord(options.saved), key, BigInt(options.nowMs)));
     return new ColophonEngine(options.account, options.identity, engine);
   }
   /**
@@ -47,9 +62,14 @@ export class ColophonEngine {
    * the creation left it: the owner is asked once at first run. One shot.
    */
   static openCreated(creation: glue.AccountCreation, options: { medium: RecordMedium; listing: readonly MediumEntry[]; identity: Identity;
-    account: string; namespaces: string[]; deviceKey: SecretBytes; nowMs: number }): ColophonEngine {
-    const engine = options.deviceKey.lend(key => creation.open_engine(source(options.medium), listed(options.listing), [...options.namespaces], 0n, key, BigInt(options.nowMs)));
+    account: string; namespaces?: string[]; readScope?: ReadScope; deviceKey: SecretBytes; nowMs: number }): ColophonEngine {
+    const engine = options.deviceKey.lend(key => creation.open_engine_scoped(source(options.medium), listed(options.listing), ...scopeArguments(options.readScope ?? legacyReadScope(options.namespaces ?? [])), 0n, key, BigInt(options.nowMs)));
     return new ColophonEngine(options.account, options.identity, engine);
+  }
+
+  /** Selects the content the engine may load and exchange from this point forward. */
+  setReadScope(scope: ReadScope): Changes {
+    return plain<Changes>(this.run(e => e.set_read_scope_explicit(...scopeArguments(scope))));
   }
 
   /** Runs `body` with the engine. A locked or discarded engine is `Locked`. */

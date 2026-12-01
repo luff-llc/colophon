@@ -150,6 +150,26 @@ impl AccountEngine {
             now_ms,
         )
     }
+
+    /// Open with an explicit read scope, including authority-only on a data-bearing account.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_scoped(
+        source: JsSource,
+        listing: Vec<ListedPath>,
+        identity: AccountIdentity,
+        account: String,
+        scope: AccountReadScopeKind,
+        namespaces: Vec<String>,
+        batch: u64,
+        saved: SavedState,
+        key: Vec<u8>,
+        now_ms: i64,
+    ) -> Result<AccountEngine, AccountError> {
+        Self::open_scoped_inner(
+            Box::new(JsHost(source)), listing, identity, account, scope, namespaces, batch, saved,
+            key, now_ms,
+        )
+    }
 }
 
 #[wasm_bindgen]
@@ -165,6 +185,22 @@ impl AccountCreation {
         now_ms: i64,
     ) -> Result<AccountEngine, AccountError> {
         self.open_engine_inner(Box::new(JsHost(source)), listing, namespaces, batch, key, now_ms)
+    }
+
+    /// Open the creation's unlocked session with an explicit read scope.
+    pub fn open_engine_scoped(
+        &self,
+        source: JsSource,
+        listing: Vec<ListedPath>,
+        scope: AccountReadScopeKind,
+        namespaces: Vec<String>,
+        batch: u64,
+        key: Vec<u8>,
+        now_ms: i64,
+    ) -> Result<AccountEngine, AccountError> {
+        self.open_engine_scoped_inner(
+            Box::new(JsHost(source)), listing, scope, namespaces, batch, key, now_ms,
+        )
     }
 }
 

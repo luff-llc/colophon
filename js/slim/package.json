@@ -1,0 +1,31 @@
+{
+  "name": "@colophon/core-slim",
+  "version": "0.6.0-dev",
+  "description": "Colophon account sessions, home exchange and session hosts for JavaScript, without bundled domains",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": {
+      "types": "./dist/session/index.d.ts",
+      "import": "./dist/session/index.js"
+    },
+    "./session": {
+      "types": "./dist/session/index.d.ts",
+      "import": "./dist/session/index.js"
+    },
+    "./session/node": {
+      "types": "./dist/session/node.d.ts",
+      "import": "./dist/session/node.js"
+    },
+    "./hosts": {
+      "types": "./dist/hosts/index.d.ts",
+      "import": "./dist/hosts/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24"
+  }
+}

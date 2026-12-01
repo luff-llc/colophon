@@ -1,4 +1,5 @@
 import { StorageError } from './errors.js';
+import type { ReadScope } from './types.js';
 
 /** A path the medium holds and its content-version token (none: no cheap version). */
 export interface MediumEntry { path: string; version?: string }
@@ -14,6 +15,10 @@ export interface MediumWrite { path: string; bytes: Uint8Array }
  * or none is, across a failure or a kill at any point. A medium never calls into the engine.
  */
 export interface RecordMedium {
+  /** Local scope, if this store was opened with scoped read-ahead. */
+  readonly readScope?: ReadScope;
+  /** Prefetch the selected bodies before the engine makes its synchronous reads. */
+  prepareReadScope?(scope: ReadScope): Promise<void>;
   /** Every path held, with versions, in one batch. A listing that cannot be completed throws: an error is never an empty store. */
   listing(): MediumEntry[];
   /** The exact bytes at `path`. Missing or unreadable throws `StorageError('unavailable')`. */

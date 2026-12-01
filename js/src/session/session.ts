@@ -4,7 +4,7 @@ import type { AccountMember, Home, SealedSeed } from './records.js';
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
-  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type ObservedRevision, type ScannedRequest, type SessionConfiguration, type SessionNotices,
+  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type ObservedRevision, type ReadScope, type ScannedRequest, type SessionConfiguration, type SessionNotices,
   type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type WriteReceipt, type ServiceGrant,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
@@ -122,6 +122,19 @@ export class ColophonSession {
       if (lease === this.context) this.apply(snapshot);
     } catch (error) { if (lease === this.context) this.fail(error); }
     this.startSyncLoop(); this.startDueLoop();
+  }
+
+  /** Switch the read scope between home passes. The new selection also applies when this session unlocks. */
+  setReadScope(scope: ReadScope): Promise<void> {
+    const run = this.syncTail.then(async () => {
+      // A switch before restore must select the first open, too.
+      await this.restoring;
+      this.apply(await this.worker.setReadScope(scope));
+      await this.restore();
+      this.requestSync();
+    });
+    this.syncTail = run.catch(() => {});
+    return run;
   }
 
   refresh(): Promise<void> { return this.refreshKeeping(false); }

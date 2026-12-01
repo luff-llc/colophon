@@ -69,6 +69,38 @@ the homes and approving this device follow. If one of those fails (a home that d
 closed tab), the phase is `failed` with `state.setupPending`, and `retry()` (or `create()`) finishes the setup from where
 it stopped: a home already appointed is not appointed again. No account is left that nobody can enter.
 
+### Authority-only reads
+
+On a data-bearing account, open a session with an explicit local read scope to follow
+authority changes while skipping namespace records and blob downloads in the home exchange.
+
+```ts
+const readScope = { kind: 'authorityOnly' } as const;
+const medium = await IndexedDBMedium.openScoped('library', readScope);
+const session = new ColophonSession({ ...configuration, medium, readScope });
+await session.restore();
+await session.syncNow();
+await session.setReadScope({ kind: 'namespaces', namespaces: ['notes'] });
+await session.setReadScope({ kind: 'all' });
+```
+
+The configuration selects the scope for each new session, including checkpoint restore. A switch
+on a running session takes effect between home exchanges and lasts through its next lock and unlock.
+The member's grant and the account's creation namespaces keep their own settings. Without an
+explicit scope, the engine uses `libraryNamespaces ?? namespaces` and an empty list reads all.
+Use `IndexedDBMedium.openScoped` to select which record bodies the browser reads into memory from
+its first database transaction. The medium lists stored paths so the engine can widen its selection
+later. A session inherits the medium's scope when the configuration omits it. The existing
+`IndexedDBMedium.open` preloads the whole store for synchronous access.
+
+### Domain-free package
+
+Build the full package with `npm --prefix js run build`. To produce the domain-free package,
+install the same build dependencies (`npm ci --prefix js`), run `npm --prefix js run build:slim`,
+then run `npm pack ./js/slim` from the repository root. In an app using that tarball, import
+`ColophonSession` and `init` from `@colophon/core-slim`, generic session hosts from
+`@colophon/core-slim/hosts` and Node storage from `@colophon/core-slim/session/node`.
+
 ## Storage
 
 The engine's source callbacks are **synchronous** (bindings-05.md §3a: a `Promise` returned to the engine is a `Host`
