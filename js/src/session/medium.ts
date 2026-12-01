@@ -18,7 +18,7 @@ export interface RecordMedium {
   /** Local scope, if this store was opened with scoped read-ahead. */
   readonly readScope?: ReadScope;
   /** Prefetch the selected bodies before the engine makes its synchronous reads. */
-  prepareReadScope?(scope: ReadScope): Promise<void>;
+  prepareReadScope?(scope?: ReadScope): Promise<void>;
   /** Every path held, with versions, in one batch. A listing that cannot be completed throws: an error is never an empty store. */
   listing(): MediumEntry[];
   /** The exact bytes at `path`. Missing or unreadable throws `StorageError('unavailable')`. */

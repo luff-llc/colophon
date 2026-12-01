@@ -203,9 +203,20 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     // Opening
 
     suspend fun setReadScope(scope: AccountReadScope): SessionSnapshot = gated {
-        engine?.setReadScope(scope)
-        readScope = scope
-        reconcile()
+        val previous = readScope
+        try {
+            engine?.setReadScope(scope)
+            readScope = scope
+            memberOpened = false
+            revision++
+            reconcile()
+        } catch (e: Exception) {
+            // The engine may have widened before a record read or key agreement failed.
+            withContext(NonCancellable) { engine?.lock() }
+            engine = null
+            readScope = previous
+            throw e
+        }
     }
 
     suspend fun restore(): SessionSnapshot = gated { reconcile() }

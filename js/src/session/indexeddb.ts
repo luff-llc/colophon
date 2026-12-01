@@ -98,7 +98,7 @@ export class IndexedDBMedium implements RecordMedium {
     return this.queueReload(() => this.readRows(this.scope, announce));
   }
 
-  prepareReadScope(scope: ReadScope): Promise<void> {
+  prepareReadScope(scope?: ReadScope): Promise<void> {
     return this.queueReload(async () => {
       this.requireOpen();
       if (scope === this.scope) return;

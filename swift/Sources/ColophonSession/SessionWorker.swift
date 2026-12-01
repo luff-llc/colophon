@@ -367,9 +367,23 @@ actor SessionWorker {
 
     func setReadScope(_ scope: AccountReadScope) async throws -> SessionSnapshot {
         try await gated {
-            if let engine { try await engine.setReadScope(scope) }
-            readScope = scope
-            return try await reconcile()
+            let previous = readScope
+            do {
+                if let engine { try await engine.setReadScope(scope) }
+                readScope = scope
+                memberOpened = false
+                listingBaseline = nil
+                revision &+= 1
+                return try await reconcile()
+            } catch {
+                // The engine may have widened before a record read or key agreement failed.
+                await engine?.lock()
+                engine = nil
+                engineSource = nil
+                listingBaseline = nil
+                readScope = previous
+                throw error
+            }
         }
     }
 

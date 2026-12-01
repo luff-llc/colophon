@@ -132,21 +132,27 @@ export class SessionWorker {
   setReadScope(scope: ReadScope): Promise<SessionSnapshot> {
     return this.gated(async () => {
       const selected: ReadScope = scope.kind === 'namespaces' ? { ...scope, namespaces: [...scope.namespaces] } : { ...scope };
-      const previous = this.storage.readScope ?? { kind: 'all' };
+      const previousScope = this.readScope;
+      const previousMediumScope = this.storage.readScope;
       await this.storage.prepareReadScope?.(selected);
       try {
         if (this.engine) {
           this.engine.setReadScope(selected);
           this.memberOpened.delete(this.engine);
         }
+        this.readScope = selected;
+        // Invalidate writes bound to a prior scope, even if neither selection had visible revisions.
+        this.revision++;
+        return await this.reconcile();
       } catch (error) {
-        await this.storage.prepareReadScope?.(previous);
+        // Loading newly selected records or opening their keys can fail after the engine changed.
+        // Refresh will reopen at the prior selection, with a matching synchronous source.
+        this.engine?.discard();
+        this.engine = undefined;
+        this.readScope = previousScope;
+        await this.storage.prepareReadScope?.(previousMediumScope);
         throw error;
       }
-      this.readScope = selected;
-      // Invalidate writes bound to a prior scope, even if both selections had no visible revisions.
-      this.revision++;
-      return this.reconcile();
     });
   }
 
@@ -203,7 +209,7 @@ export class SessionWorker {
     await this.loadJournal();
     if (this.journal.left) return this.snapshot({ kind: 'noLibrary' });
     if (this.lockedFlag) return this.snapshot({ kind: 'locked' });
-    if (this.readScope && this.storage.readScope !== this.readScope) await this.storage.prepareReadScope?.(this.readScope);
+    if (this.storage.readScope !== this.readScope) await this.storage.prepareReadScope?.(this.readScope);
     const entries = this.storage.listing();
     if (!entries.some(e => e.path.startsWith('authority/'))) {
       if (this.journal.account !== undefined) throw StorageError.unavailable('Selected library is unavailable');
@@ -319,10 +325,11 @@ export class SessionWorker {
     const homes = plain<Home[]>(engine.run(e => e.homes()));
     const revisions: Record<string, bigint> = {};
     if (standing.kind === glue.StandingKind.Member && standing.member?.revokedAt === undefined) {
+      const namespaces = this.readableNamespaces(standing.member);
       for (const r of plain<NamespaceRevision[]>(engine.run(e => e.revisions()))) {
-        if (this.readableNamespaces(standing.member).includes(r.namespace) && plain<AccountDenial | undefined>(engine.run(e => e.access(r.namespace))) === undefined) revisions[r.namespace] = r.revision;
+        if (namespaces.includes(r.namespace) && plain<AccountDenial | undefined>(engine.run(e => e.access(r.namespace))) === undefined) revisions[r.namespace] = r.revision;
       }
-      if (this.readScope?.kind === 'authorityOnly' || Object.keys(revisions).length > 0) revisions['colophon.authority'] = engine.run(e => e.head_seq());
+      if ((this.readScope && namespaces.length === 0) || Object.keys(revisions).length > 0) revisions['colophon.authority'] = engine.run(e => e.head_seq());
     }
     const phase: SessionPhase = stop.layout === undefined ? { kind: 'stopped', seq: Number(stop.seq) } : { kind: 'stopped', seq: Number(stop.seq), layout: Number(stop.layout) };
     return this.snapshot(phase, { members, namespaceRevisions: revisions, homes });

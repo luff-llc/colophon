@@ -129,7 +129,8 @@ export class ColophonSession {
     const run = this.syncTail.then(async () => {
       // A switch before restore must select the first open, too.
       await this.restoring;
-      this.apply(await this.worker.setReadScope(scope));
+      try { this.apply(await this.worker.setReadScope(scope)); }
+      catch (error) { await this.refresh(); throw error; }
       await this.restore();
       this.requestSync();
     });
