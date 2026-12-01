@@ -238,7 +238,7 @@ pub(super) fn manifest(v: &Value) -> Result<()> {
         v.get("original").is_some() || v["origin"]["kind"] == "browserExtraction",
         "originalRequired",
     )?;
-    ensure(strv(v, "id") == source_id(v)?, "sourceDigestIdentity")?;
+    ensure(strv(v, "id") == source_identity(v)?, "sourceDigestIdentity")?;
     Ok(())
 }
 pub(super) fn anchor(a: &Value, source: &Value, position: bool) -> Result<()> {
@@ -335,7 +335,7 @@ fn images(p: &Value) -> Result<()> {
         let c = &a["candidate"];
         let u = strv(c, "sourceURL");
         ensure(
-            strv(c, "id") == image_candidate_id(c)?
+            strv(c, "id") == image_candidate_identity(c)?
                 && candidates.insert(strv(c, "id"))
                 && c["itemID"] == p["item"]
                 && c["source"] == p["source"]

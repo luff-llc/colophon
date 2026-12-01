@@ -7,7 +7,7 @@ import ColophonListeningKit
         let h = DomainHarness(); try await h.start(); let ns = "listening.podcasts"
         let agent = try await h.agent()
         let worker = try #require(agent.memberID)
-        let show = try await h.send(ns, "follow", ["id":"show", "url":"https://example.org/feed", "title":"Show"])
+        let show = try await h.sendFixture(ns)
         try await h.send(ns, "editShow", ["id":"show", "title":"New title", "skipIntro":5, "skipOutro":2, "expect":show])
         try await h.send(ns, "setPreferences", ["id":"prefs", "changes":[["scope":"global", "field":"speed", "value":1.25, "expect":NSNull()]]])
         try await h.send(ns, "episode", ["id":"e", "show":"show", "title":"Episode", "duration":120])

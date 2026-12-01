@@ -196,6 +196,11 @@ authenticator_data, client_data, WebauthnMode)`, `account_verify_swift_predecess
 `account_webauthn_prf_input`, `account_vault_public`, `account_format_date`, `account_request_info`,
 `account_default_policy`.
 
+Saved sources (`reading.saved`): `saved_source_id(manifest_json)` and `saved_image_candidate_id(candidate_json)` (the
+content-derived identities the reducer computes) and `saved_verify_source_manifest(manifest_json)` (the reducer's
+manifest checks: schema, media constraints and the derived identity; the host still verifies the blob bytes). Each
+takes JSON and fails with an `AccountError`.
+
 Joining at an invite's head (0.5.2): `account_history_page_path(after)`, `account_history_page(body)` (one page of
 `GET {base}/authority`), `account_verify_at_head(account, seq, head, member, request, base, signed_head, entries, now_ms)` (accept
 a fetched history only when it verifies `ok`, is the account's, holds the head at `seq`, ends at the home's fresh signed

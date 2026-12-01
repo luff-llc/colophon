@@ -1,0 +1,328 @@
+{
+  "reading.books": {
+    "SetPlanStatus": [
+      "unplanned",
+      "wantToRead",
+      "reading",
+      "paused",
+      "finished",
+      "doneEnough",
+      "abandoned"
+    ],
+    "SetCopyLoanStatus": [
+      "needsReturn",
+      "returned"
+    ],
+    "BooksQueryStatus": [
+      "unplanned",
+      "wantToRead",
+      "reading",
+      "paused",
+      "finished",
+      "doneEnough",
+      "abandoned"
+    ],
+    "BookNotesQueryOrder": [
+      "oldest",
+      "newest"
+    ]
+  },
+  "listening.podcasts": {
+    "SetPreferencesChangesElementScope": [
+      "global",
+      "show",
+      "episode"
+    ],
+    "SetStateConsumption": [
+      "notStarted",
+      "inProgress",
+      "doneEnough",
+      "completed",
+      "abandoned"
+    ],
+    "SetSegmentsSource": [
+      "detected",
+      "person"
+    ],
+    "SavePlaylistMode": [
+      "manual",
+      "automatic"
+    ],
+    "SavePlaylistOrder": [
+      "newest",
+      "oldest",
+      "byShow"
+    ],
+    "SavePlaylistProgress": [
+      "any",
+      "unplayed",
+      "inProgress"
+    ],
+    "EpisodesQueryState": [
+      "notStarted",
+      "inProgress",
+      "doneEnough",
+      "completed",
+      "abandoned"
+    ],
+    "RecordingContentQueryKind": [
+      "segments",
+      "chapters"
+    ],
+    "PreferencesQueryScope": [
+      "global",
+      "show",
+      "episode"
+    ],
+    "HistoryQueryMode": [
+      "latestEpisode",
+      "importedSession"
+    ],
+    "JobsQueryKind": [
+      "transcript",
+      "question",
+      "capture"
+    ],
+    "ContributionsQueryKind": [
+      "answer",
+      "context"
+    ]
+  },
+  "reading.saved": {
+    "CaptureConsumption": [
+      "notStarted",
+      "inProgress",
+      "doneEnough",
+      "completed",
+      "abandoned"
+    ],
+    "CaptureRetention": [
+      "captured",
+      "saved",
+      "chosen",
+      "resurface",
+      "released"
+    ],
+    "SetStateState": [
+      "reading",
+      "read",
+      "done",
+      "unread"
+    ],
+    "RetainSourceManifestMediaType": [
+      "application/pdf",
+      "text/plain",
+      "text/html",
+      "message/rfc822",
+      "application/xml",
+      "text/xml"
+    ],
+    "PositionPositionPageKind": [
+      "page"
+    ],
+    "PositionPositionPassageKind": [
+      "passage"
+    ],
+    "ReviseAnnotationAction": [
+      "create",
+      "edit",
+      "relocate",
+      "resolve",
+      "delete"
+    ],
+    "ReviseAnnotationAnchorTextKind": [
+      "text"
+    ],
+    "ReviseAnnotationAnchorItemKind": [
+      "item"
+    ],
+    "ReviseAnnotationAnchorUnresolvedKind": [
+      "unresolved"
+    ],
+    "ReviseViewQueryAvailability": [
+      "any",
+      "savedText"
+    ],
+    "ReviseViewQueryDirection": [
+      "ascending",
+      "descending"
+    ],
+    "ReviseViewQueryKind": [
+      "all",
+      "web",
+      "pdf",
+      "text",
+      "htmlFile",
+      "email",
+      "feed",
+      "originalMissing",
+      "link",
+      "native"
+    ],
+    "ReviseViewQueryShelf": [
+      "all",
+      "readingNow",
+      "unread",
+      "finished",
+      "archive"
+    ],
+    "ReviseViewQuerySort": [
+      "newest",
+      "oldest",
+      "title",
+      "author",
+      "added",
+      "touched"
+    ],
+    "ReviseViewQuerySourceStatus": [
+      "none",
+      "sourceOnly",
+      "retained"
+    ],
+    "ChangeReviewAction": [
+      "enable",
+      "disable",
+      "revisited",
+      "passed",
+      "exclude",
+      "include",
+      "undo"
+    ],
+    "ReviseConnectionRelation": [
+      "related",
+      "supports",
+      "challenges",
+      "expands"
+    ],
+    "SetMagazineSubscriptionPlan": [
+      "unknown",
+      "digital",
+      "print",
+      "printAndDigital"
+    ],
+    "SetMagazineSubscriptionStatus": [
+      "unknown",
+      "active",
+      "paused",
+      "expired",
+      "cancelled"
+    ],
+    "RetainSourceMetadataKind": [
+      "readerMetadata",
+      "externalExcerpt"
+    ],
+    "RetainSourceMetadataValueVariant2Format": [
+      "readwiseCSV"
+    ],
+    "RetainImagesAssetsElementMime": [
+      "image/jpeg",
+      "image/png",
+      "image/gif",
+      "image/webp"
+    ],
+    "RetainImagesCoverageResultsElementOutcome": [
+      "retained",
+      "failed",
+      "skipped"
+    ],
+    "SavedViewFilterAvailability": [
+      "any",
+      "savedText"
+    ],
+    "SavedViewFilterConsumption": [
+      "notStarted",
+      "inProgress",
+      "doneEnough",
+      "completed",
+      "abandoned"
+    ],
+    "SavedViewFilterDirection": [
+      "ascending",
+      "descending"
+    ],
+    "SavedViewFilterKind": [
+      "all",
+      "web",
+      "pdf",
+      "text",
+      "htmlFile",
+      "email",
+      "feed",
+      "originalMissing",
+      "link",
+      "native"
+    ],
+    "SavedViewFilterRetention": [
+      "captured",
+      "saved",
+      "chosen",
+      "resurface",
+      "released"
+    ],
+    "SavedViewFilterShelf": [
+      "all",
+      "readingNow",
+      "unread",
+      "finished",
+      "archive"
+    ],
+    "SavedViewFilterSort": [
+      "newest",
+      "oldest",
+      "title",
+      "author",
+      "added",
+      "touched"
+    ],
+    "SavedViewFilterSourceStatus": [
+      "none",
+      "sourceOnly",
+      "retained"
+    ],
+    "SourcesQueryKind": [
+      "versions",
+      "images"
+    ]
+  },
+  "notes": {
+    "CreateNotebookKind": [
+      "notebook",
+      "lecture",
+      "seminar",
+      "document"
+    ],
+    "PutCellKind": [
+      "markdown",
+      "latex",
+      "code",
+      "raw"
+    ],
+    "AddAttachmentRole": [
+      "reading",
+      "slides",
+      "handout",
+      "image",
+      "audio",
+      "file",
+      "link"
+    ],
+    "AddAttachmentSourceWebKind": [
+      "web"
+    ],
+    "AddAttachmentSourceLibraryKind": [
+      "library"
+    ],
+    "ProposalsQueryStatus": [
+      "pending",
+      "kept",
+      "dismissed"
+    ],
+    "ContentDetailQueryCategory": [
+      "run",
+      "proposal",
+      "cellConflict",
+      "entryConflict",
+      "lateEdit"
+    ]
+  }
+}

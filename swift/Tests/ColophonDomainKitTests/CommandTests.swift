@@ -38,6 +38,13 @@ import ColophonNotesKit
         if writer !== session { await session.refresh() }
         return operationID
     }
+    func sendFixture(_ namespace: String) async throws -> String {
+        let cases = try object(fixture("conformance/domain-kits/commands.json"))
+        let row = try #require(cases[namespace] as? [String: Any])
+        let kind = try #require(row["kind"] as? String)
+        let payload = try #require(row["payload"] as? [String: Any])
+        return try await send(namespace, kind, payload)
+    }
     func value(_ namespace: String, _ name: String, _ args: [String: Any] = [:]) async throws -> [String: Any] {
         let response = try object(await session.query(namespace: namespace, name: name, arguments: jsonData(args)))
         return try #require(response["value"] as? [String: Any])
@@ -65,7 +72,7 @@ func blob(_ digit: String = "a", media: String = "text/plain") -> [String: Any] 
     @Test func everyBooksCommandAndIndependentHeads() async throws {
         let h = DomainHarness(); try await h.start()
         let ns = "reading.books"
-        let added = try await h.send(ns, "addBook", ["id":"b", "title":"Book", "creator":"Writer", "pages":100, "future":["kept":true]])
+        let added = try await h.sendFixture(ns)
         let edited = try await h.send(ns, "editBook", ["id":"b", "title":"Revised", "isbn":NSNull(), "expect":added])
         try await h.send(ns, "setPlan", ["id":"b", "status":"reading", "started":"2024-02-29", "expect":added])
         try await h.send(ns, "position", ["id":"b", "fraction":0.5, "page":50])
@@ -89,7 +96,7 @@ func blob(_ digit: String = "a", media: String = "text/plain") -> [String: Any] 
 
     @Test func everyNotesCommandAndRetainedOutput() async throws {
         let h = DomainHarness(); try await h.start(); let ns = "notes"
-        let notebook = try await h.send(ns, "createNotebook", ["id":"b", "title":"Notebook", "kind":"seminar", "topic":NSNull()])
+        let notebook = try await h.sendFixture(ns)
         let renamed = try await h.send(ns, "renameNotebook", ["id":"b", "title":"Renamed", "expect":notebook])
         let entry = try await h.send(ns, "putEntry", ["id":"e", "notebook":"b", "title":"Entry", "date":"2024-02-29", "tags":[]])
         let alternative = try await h.send(ns, "putEntry", ["id":"e", "notebook":"b", "title":"Alternative", "expect":NSNull()])

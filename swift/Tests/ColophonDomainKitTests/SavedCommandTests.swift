@@ -12,7 +12,7 @@ func sourceManifest(original: [String: Any]? = blob(), metadata: [String: Any] =
 @MainActor struct SavedCommandTests {
     @Test func everySavedCommandAndNonemptyEvidenceQueries() async throws {
         let h = DomainHarness(); try await h.start(); let ns = "reading.saved"
-        let capture = try await h.send(ns, "capture", ["id":"item", "title":"Document", "consumption":NSNull(), "retention":"saved"])
+        let capture = try await h.sendFixture(ns)
         try await h.send(ns, "setState", ["id":"item", "consumption":"inProgress", "expect":capture])
         try await h.send(ns, "editMetadata", ["id":"item", "creator":"Writer", "summary":"Summary", "collection":"", "tags":["tag"], "expect":capture])
         let manifest = try sourceManifest()

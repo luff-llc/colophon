@@ -45,6 +45,7 @@ before="$(strays)"
 leftover() { comm -13 <(printf '%s\n' "$before") <(strays) | sed '/^$/d'; }
 status=0
 npm --prefix js test || status=$?
+(cd js && bun test test/domain-kits.test.ts) || status=$?
 (cd js && bun test test05 "$@") || status=$?
 (cd js && bun test test06 "$@") || status=$?
 (cd js && bun test05/run-browser.ts) || status=$?

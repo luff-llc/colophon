@@ -931,6 +931,12 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_saved_image_candidate_id(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_saved_source_id(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_saved_verify_source_manifest(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_websocket_default_config(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_websocket_target(
@@ -2737,6 +2743,12 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_webauthn_prf_input(`salt`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_saved_image_candidate_id(`candidateJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_saved_source_id(`manifestJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_saved_verify_source_manifest(`manifestJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_func_websocket_default_config(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_websocket_target(`url`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2972,6 +2984,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input() and 0xFFFF) != 20595) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_saved_image_candidate_id() and 0xFFFF) != 62813) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_saved_source_id() and 0xFFFF) != 50931) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_saved_verify_source_manifest() and 0xFFFF) != 29977) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_websocket_default_config() and 0xFFFF) != 22133) {
@@ -37838,6 +37859,52 @@ public object FfiConverterMapStringByteArray: FfiConverterRustBuffer<Map<kotlin.
 }
     )
     }
+    
+
+        /**
+         * Compute the canonical reading.saved identity for an image candidate. A candidate whose
+         * identity fields are missing or of the wrong type is refused as malformed.
+         */
+    @Throws(AccountException::class) fun `savedImageCandidateId`(`candidateJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_saved_image_candidate_id(
+    
+        
+        FfiConverterString.lower(`candidateJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Compute the canonical reading.saved identity from a source manifest. A manifest whose
+         * identity fields are missing or of the wrong type is refused as malformed.
+         */
+    @Throws(AccountException::class) fun `savedSourceId`(`manifestJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_saved_source_id(
+    
+        
+        FfiConverterString.lower(`manifestJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Check the source manifest's structure and identity. Blob bytes are verified by the host.
+         */
+    @Throws(AccountException::class) fun `savedVerifySourceManifest`(`manifestJson`: kotlin.String)
+        = 
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_saved_verify_source_manifest(
+    
+        
+        FfiConverterString.lower(`manifestJson`),_status)
+}
+    
     
 
         /**

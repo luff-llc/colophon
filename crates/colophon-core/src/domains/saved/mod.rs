@@ -133,15 +133,51 @@ fn hash(bytes: &[u8]) -> String {
 }
 /// Content identity for a new source, framed by a versioned purpose and plaintext blob digests.
 /// Imported source IDs must be rebased through the import identity map to this identity.
+///
+/// `metadata.digest` must be a string; `original` may be absent (or null) for a browser
+/// extraction, and otherwise must carry a string `digest`. Anything else is refused with
+/// `invalidSourceIdentity` rather than hashed.
 pub fn source_id(manifest: &Value) -> Result<String> {
+    let digest = |v: &Value| v.get("digest").is_some_and(Value::is_string);
+    let original = manifest.get("original").unwrap_or(&Value::Null);
+    let valid = manifest.is_object()
+        && manifest.get("metadata").is_some_and(digest)
+        && (original.is_null() || digest(original));
+    if !valid {
+        return Err(Error("invalidSourceIdentity".into()));
+    }
+    source_identity(manifest)
+}
+/// The reducer's identity check: fields of the wrong shape hash as null, so a malformed
+/// manifest never matches its claimed ID and is refused with the reducer's own reason.
+fn source_identity(manifest: &Value) -> Result<String> {
     Ok(hash(&crate::records::canonical(&json!([
         "colophon/reading.saved/source/1",
         manifest["original"]["digest"],
         manifest["metadata"]["digest"]
     ]))?))
 }
+/// Check the saved-source manifest schema, media constraints and content-derived identity.
+pub fn verify_source_manifest(manifest: &Value) -> Result<()> {
+    validate::manifest(manifest)
+}
 /// Content-derived image candidate identity, binding occurrence, source, index and exact URL.
+///
+/// `itemID`, `source` and `sourceURL` must be strings and `index` a non-negative integer;
+/// anything else is refused with `invalidImageCandidateIdentity` rather than hashed.
 pub fn image_candidate_id(candidate: &Value) -> Result<String> {
+    let text = |k: &str| candidate.get(k).is_some_and(Value::is_string);
+    let valid = text("itemID")
+        && text("source")
+        && text("sourceURL")
+        && candidate.get("index").is_some_and(Value::is_u64);
+    if !valid {
+        return Err(Error("invalidImageCandidateIdentity".into()));
+    }
+    image_candidate_identity(candidate)
+}
+/// The reducer's identity check, lenient for the same reason as [`source_identity`].
+fn image_candidate_identity(candidate: &Value) -> Result<String> {
     Ok(hash(&crate::records::canonical(&json!([
         "colophon/reading.saved/image/1",
         candidate["itemID"],

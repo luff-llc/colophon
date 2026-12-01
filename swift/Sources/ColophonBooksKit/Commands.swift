@@ -86,13 +86,13 @@ public struct EditBook: BooksDomainCommand {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         catalogKey = c.contains(.init("catalogKey")) ? try c.decode(DomainNullable<String>.self, forKey: .init("catalogKey")) : nil
         coverID = c.contains(.init("coverID")) ? try c.decode(DomainNullable<Int>.self, forKey: .init("coverID")) : nil
-        creator = c.contains(.init("creator")) ? try c.decode(String.self, forKey: .init("creator")) : nil
+        creator = try c.decodeIfPresent(String.self, forKey: .init("creator"))
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
         id = try c.decode(String.self, forKey: .init("id"))
         isbn = c.contains(.init("isbn")) ? try c.decode(DomainNullable<String>.self, forKey: .init("isbn")) : nil
         pages = c.contains(.init("pages")) ? try c.decode(DomainNullable<Int>.self, forKey: .init("pages")) : nil
         publicationYear = c.contains(.init("publicationYear")) ? try c.decode(DomainNullable<Int>.self, forKey: .init("publicationYear")) : nil
-        title = c.contains(.init("title")) ? try c.decode(String.self, forKey: .init("title")) : nil
+        title = try c.decodeIfPresent(String.self, forKey: .init("title"))
         additionalFields = [:]
         let known: Set<String> = ["catalogKey", "coverID", "creator", "expect", "id", "isbn", "pages", "publicationYear", "title"]
         for key in c.allKeys where !known.contains(key.stringValue) {
@@ -177,7 +177,7 @@ public struct SetPlan: BooksDomainCommand {
         expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
         finished = c.contains(.init("finished")) ? try c.decode(DomainNullable<String>.self, forKey: .init("finished")) : nil
         id = try c.decode(String.self, forKey: .init("id"))
-        reread = c.contains(.init("reread")) ? try c.decode(Bool.self, forKey: .init("reread")) : nil
+        reread = try c.decodeIfPresent(Bool.self, forKey: .init("reread"))
         started = c.contains(.init("started")) ? try c.decode(DomainNullable<String>.self, forKey: .init("started")) : nil
         status = try c.decode(SetPlanStatus.self, forKey: .init("status"))
         additionalFields = [:]
