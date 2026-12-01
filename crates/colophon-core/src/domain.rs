@@ -152,7 +152,10 @@ fn spec(name: &str, description: &str, required: &[&str], properties: Value) -> 
 /// Validate the JSON Schema subset used by the built-in tool specs, including nested arrays.
 pub fn validate_input(schema: &Value, input: &Value) -> bool {
     if let Some(kind) = schema["x-colophon-books-kind"].as_str() {
-        return crate::domains::books::validate(kind, input);
+        let optional_id = schema["required"]
+            .as_array()
+            .is_some_and(|required| required.iter().all(|field| field != "id"));
+        return crate::domains::books::validate_with_optional_id(kind, input, optional_id);
     }
     if let Some(kind) = schema["x-colophon-saved-command"].as_str() {
         return crate::domains::saved::validate_command_input(kind, input);
@@ -262,7 +265,7 @@ pub const NAMESPACES: [&str; 4] = [
 
 // Authenticated local-cache generation for the complete built-in reducer registry.
 // Increment on any projection schema or reducer semantic change, even if serde can decode it.
-pub(crate) const REDUCER_SCHEMA: u32 = 8;
+pub(crate) const REDUCER_SCHEMA: u32 = 9;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum ProjectionState {

@@ -9,6 +9,8 @@ pub(super) const STATUSES: [&str; 7] = [
     "doneEnough",
     "abandoned",
 ];
+pub(super) const OWNERSHIPS: [&str; 5] = ["owned", "borrowed", "library", "service", "none"];
+const FORMATS: [&str; 3] = ["print", "ebook", "audiobook"];
 pub(super) fn fields(kind: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
     Some(match kind {
         "addBook" => (
@@ -43,6 +45,10 @@ pub(super) fn fields(kind: &str) -> Option<(&'static [&'static str], &'static [&
             &["id", "status"],
             &["id", "status", "started", "finished", "reread", "expect"],
         ),
+        "setHolding" => (
+            &["id", "ownership"],
+            &["id", "ownership", "format", "via", "expect"],
+        ),
         "position" => (&["id", "fraction"], &["id", "fraction", "page"]),
         "addNote" => (
             &["id", "book", "text"],
@@ -67,7 +73,7 @@ pub(super) fn fields(kind: &str) -> Option<(&'static [&'static str], &'static [&
         _ => return None,
     })
 }
-pub(super) fn valid_id(s: &str) -> bool {
+pub(crate) fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control)
 }
 pub(super) fn day(s: &str) -> bool {
@@ -112,13 +118,20 @@ fn integer(v: &Value) -> bool {
 /// Validate a books command, including UTF-8 byte limits and Gregorian calendar days.
 /// Unknown properties are accepted and retained as extensions.
 pub fn validate(kind: &str, payload: &Value) -> bool {
+    validate_with_optional_id(kind, payload, false)
+}
+pub(crate) fn validate_with_optional_id(kind: &str, payload: &Value, optional_id: bool) -> bool {
     let Some((required, defined)) = fields(kind) else {
         return false;
     };
     let Some(p) = payload.as_object() else {
         return false;
     };
-    if required.iter().any(|k| !p.contains_key(*k)) {
+    let optional_id = optional_id && matches!(kind, "addBook" | "addNote");
+    if required
+        .iter()
+        .any(|k| !p.contains_key(*k) && !(optional_id && *k == "id"))
+    {
         return false;
     }
     p.iter().all(|(k, v)| {
@@ -129,7 +142,8 @@ pub fn validate(kind: &str, payload: &Value) -> bool {
             return match k.as_str() {
                 "expect" => kind != "resolveNote",
                 "isbn" | "pages" | "coverID" | "publicationYear" | "catalogKey" | "started"
-                | "finished" | "page" | "quote" | "location" | "reflection" | "proposal" => true,
+                | "finished" | "page" | "quote" | "location" | "reflection" | "proposal"
+                | "format" | "via" => true,
                 _ => false,
             };
         }
@@ -138,7 +152,9 @@ pub fn validate(kind: &str, payload: &Value) -> bool {
             "title" => v
                 .as_str()
                 .is_some_and(|s| !s.trim().is_empty() && s.len() <= 16384),
-            "creator" | "location" => v.as_str().is_some_and(|s| s.len() <= 4096),
+            "creator" | "location" | "via" => v.as_str().is_some_and(|s| s.len() <= 4096),
+            "ownership" => v.as_str().is_some_and(|s| OWNERSHIPS.contains(&s)),
+            "format" => v.as_str().is_some_and(|s| FORMATS.contains(&s)),
             "text" | "quote" | "reflection" => v.as_str().is_some_and(|s| s.len() <= 262144),
             "isbn" | "catalogKey" => v.as_str().is_some_and(|s| s.len() <= 4096),
             "pages" => integer(v) && v.as_i64().is_some_and(|n| n > 0),
@@ -165,7 +181,7 @@ pub fn validate(kind: &str, payload: &Value) -> bool {
     })
 }
 pub(super) fn operations() -> Vec<Spec> {
-    ["addBook","editBook","deleteBook","setPlan","position","addNote","editNote","resolveNote","deleteNote","setCopyLoan"].into_iter().map(|kind| {
+    ["addBook","editBook","deleteBook","setPlan","setHolding","position","addNote","editNote","resolveNote","deleteNote","setCopyLoan"].into_iter().map(|kind| {
         let (required,defined)=fields(kind).unwrap_or((&[],&[]));
         let mut properties=Map::new();
         for k in defined {
@@ -174,6 +190,8 @@ pub(super) fn operations() -> Vec<Spec> {
                 "pages"|"page"|"coverID"|"publicationYear"=>json!({"type":"integer","minimum":-9007199254740991i64,"maximum":9007199254740991i64}),
                 "fraction"=>json!({"type":"number","minimum":0,"maximum":1}),
                 "status"=>if kind=="setCopyLoan" {json!({"type":"string","enum":["needsReturn","returned"]})} else {json!({"type":"string","enum":STATUSES})},
+                "ownership"=>json!({"type":"string","enum":OWNERSHIPS}),
+                "format"=>json!({"type":"string","enum":FORMATS}),
                 "started"|"finished"=>json!({"type":"string","format":"date"}),
                 "reread"=>json!({"type":"boolean","default":false}),
                 "resolves"=>json!({"type":"array","items":{"type":"string","minLength":1,"maxLength":1024},"uniqueItems":true,"description":"Exact sorted set of observed alternative revisions"}),
@@ -183,7 +201,7 @@ pub(super) fn operations() -> Vec<Spec> {
             if *k=="pages" {schema["minimum"]=json!(1);}
             if *k=="page" {schema["minimum"]=json!(0);}
             if *k=="title" {schema["minLength"]=json!(1);schema["pattern"]=json!("\\S");}
-            if ["expect","isbn","pages","coverID","publicationYear","catalogKey","started","finished","page","quote","location","reflection"].contains(k) && !(*k=="expect" && kind=="resolveNote") {schema=json!({"anyOf":[schema,{"type":"null"}]});}
+            if ["expect","isbn","pages","coverID","publicationYear","catalogKey","started","finished","page","quote","location","reflection","format","via"].contains(k) && !(*k=="expect" && kind=="resolveNote") {schema=json!({"anyOf":[schema,{"type":"null"}]});}
             properties.insert((*k).into(),schema);
         }
         Spec{name:kind.into(),description:match kind {
@@ -191,6 +209,7 @@ pub(super) fn operations() -> Vec<Spec> {
             "editBook"=>"Patch metadata against the metadata head; null clears nullable fields",
             "deleteBook"=>"Permanently tombstone a book and hide its notes; compare activity head",
             "setPlan"=>"Update the current reading or append a reread; compare plan head",
+            "setHolding"=>"Set copy ownership, optionally patch format and source, and compare the holding head",
             "position"=>"Report a reading position, including backwards movement",
             "addNote"=>"Add a note to a live book",
             "editNote"=>"Replace note text; stale text remains an attributed alternative",

@@ -6,6 +6,7 @@ use crate::host::{Env, Session};
 use crate::state::{self, MemberFile};
 use colophon_core::domain::Effect;
 use colophon_core::model::Outcome;
+use colophon_core::v05::account::Account;
 use serde_json::{json, Value};
 
 /// What a command prints, and how it exits.
@@ -213,7 +214,13 @@ pub fn call_tool(
     request_id: Option<&str>,
     publish: bool,
 ) -> CliResult<Reply> {
-    let result = s.call(tool, input, request_id)?;
+    let result = s.call(tool, input, request_id).map_err(|e| {
+        if e.reason() == "notGranted" && Account::has_tool(tool) {
+            CliError::refused("outOfScope", "This tool is not offered to this member")
+        } else {
+            e
+        }
+    })?;
     let mut value = json!({"ok": true, "tool": tool, "result": result});
     let wrote = !matches!(result, colophon_core::v05::account::CallResult::Read { .. });
     if wrote && publish {

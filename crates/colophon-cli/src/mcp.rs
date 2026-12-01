@@ -11,7 +11,7 @@
 //!   call` prints, and the same value as `structuredContent`. A refusal by the core or the home
 //!   (and any other failure of the call itself) is `isError: true` with the JSON the CLI prints
 //!   for it, reason code included. JSON-RPC errors are only for messages that are not JSON-RPC,
-//!   unknown methods, bad parameters and tools that are not listed.
+//!   unknown methods, bad parameters and unknown tool names.
 //! - **Request IDs.** A call is repeatable when it carries a request ID in
 //!   `params._meta["colophon/requestId"]`, as `colophon call --request-id` makes it. Without
 //!   one, the call is made as `colophon call` makes it without `--request-id`: no ledger entry.
@@ -31,6 +31,7 @@ use crate::dir::select_member;
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
 use colophon_core::domain::{Effect, Spec};
+use colophon_core::v05::account::Account;
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
 
@@ -50,13 +51,13 @@ pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
 /// JSON-RPC: no such method.
 pub const METHOD_NOT_FOUND: i64 = -32601;
-/// JSON-RPC: bad parameters, or a tool that is not listed.
+/// JSON-RPC: bad parameters, or an unknown tool name.
 pub const INVALID_PARAMS: i64 = -32602;
 
 /// The outcome of a tool call, as the server maps it.
 #[derive(Debug)]
 pub enum Called {
-    /// The tool is not on this member's list.
+    /// The name does not resolve to a domain tool.
     Unknown,
     /// The call's reply: what `colophon call` prints.
     Reply(Reply),
@@ -91,16 +92,11 @@ impl Surface for MemberTools<'_> {
     }
 
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
-        let listed = |s: &Session| s.tools().iter().any(|t| t.name == tool);
-        if let Err(e) = self.session.sync(self.env) {
-            return if listed(&self.session) {
-                Called::Failed(e)
-            } else {
-                Called::Unknown
-            };
-        }
-        if !listed(&self.session) {
+        if !Account::has_tool(tool) {
             return Called::Unknown;
+        }
+        if let Err(e) = self.session.sync(self.env) {
+            return Called::Failed(e);
         }
         match call_tool(self.env, &mut self.session, tool, input, request_id, true) {
             Ok(r) => Called::Reply(r),

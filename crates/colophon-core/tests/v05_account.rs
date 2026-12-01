@@ -1824,6 +1824,7 @@ fn tool_effects_follow_access_kinds_and_the_domain_policy() {
         ("addBook", "propose"),
         ("editBook", "propose"),
         ("setPlan", "propose"),
+        ("setHolding", "propose"),
         ("position", "propose"),
         ("addNote", "propose"),
         ("editNote", "propose"),
@@ -1836,6 +1837,7 @@ fn tool_effects_follow_access_kinds_and_the_domain_policy() {
         ("addBook", "write"),
         ("editBook", "write"),
         ("setPlan", "write"),
+        ("setHolding", "write"),
         ("position", "write"),
         ("addNote", "write"),
         ("editNote", "propose"),
@@ -1852,11 +1854,11 @@ fn tool_effects_follow_access_kinds_and_the_domain_policy() {
     // A device is governed by its grant alone.
     let (_f, d) = books_member("device", books_terms("write", None));
     let all = book_effects(&d);
-    assert_eq!(all.len(), 10, "{all:?}");
+    assert_eq!(all.len(), 11, "{all:?}");
     assert!(all.values().all(|e| e == "write"));
     let (_f, d) = books_member("device", books_terms("propose", None));
     assert!(book_effects(&d).values().all(|e| e == "propose"));
-    assert_eq!(book_effects(&d).len(), 10);
+    assert_eq!(book_effects(&d).len(), 11);
 }
 
 #[test]
@@ -1905,6 +1907,55 @@ fn a_tool_call_reads_writes_and_proposes() {
     let r = answered(call_tool(&mut p, &mut f.host, ADD_BOOK, book, None));
     assert!(matches!(r, CallResult::Proposed { .. }), "{r:?}");
     assert_eq!(p.proposals("reading.books").len(), 1);
+}
+
+#[test]
+fn create_tools_generate_and_reuse_object_ids() {
+    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    for (name, mut input) in [
+        (ADD_BOOK, json!({"title":"Book","creator":"Writer"})),
+        ("reading.books__addNote", json!({"book":"b","text":"Note"})),
+    ] {
+        let schema = a.tools().into_iter().find(|s| s.name == name).unwrap().input_schema;
+        assert!(!schema["required"].as_array().unwrap().contains(&json!("id")));
+        assert!(colophon_core::domain::validate_input(&schema, &input));
+        input["id"] = Value::Null;
+        assert!(!colophon_core::domain::validate_input(&schema, &input));
+    }
+    let book = answered(call_tool(
+        &mut a,
+        &mut f.host,
+        ADD_BOOK,
+        json!({"title":"Book","creator":"Writer"}),
+        Some("create-book"),
+    ));
+    let CallResult::Written { id: Some(id), .. } = book else {
+        panic!("expected the written book ID");
+    };
+    assert_eq!(id.len(), 36);
+    let tool = "reading.books__addNote";
+    let input = json!({"book":id,"text":"Note"});
+    let first = answered(call_tool(&mut a, &mut f.host, tool, input.clone(), Some("create-note")));
+    let CallResult::Written { id: Some(ref note), .. } = first else {
+        panic!("expected the written note ID");
+    };
+    assert_ne!(&id, note);
+    let records = a.records().len();
+    assert_eq!(
+        answered(call_tool(&mut a, &mut f.host, tool, input, Some("create-note"))),
+        first
+    );
+    assert_eq!(a.records().len(), records);
+
+    let (mut f, mut p) = books_member("agent", books_terms("propose", None));
+    let proposed = answered(call_tool(
+        &mut p,
+        &mut f.host,
+        ADD_BOOK,
+        json!({"title":"Book","creator":"Writer"}),
+        Some("propose-book"),
+    ));
+    assert!(matches!(proposed, CallResult::Proposed { id: Some(_), .. }));
 }
 
 #[test]
@@ -2286,6 +2337,7 @@ fn synthetic_receipt(request_id: &str, n: usize, finished_ms: i64) -> ToolLedger
             result: CallResult::Written {
                 namespace: "reading.books".into(),
                 operation: format!("{n:032x}"),
+                id: None,
             },
             finished_ms,
         },
@@ -2377,6 +2429,7 @@ fn a_forged_or_garbled_ledger_is_refused_whole() {
             namespace: "reading.books".into(),
             effect: colophon_core::domain::Effect::Write,
             operation: operation.into(),
+            id: None,
             path,
         },
     };
@@ -2399,6 +2452,7 @@ fn a_forged_or_garbled_ledger_is_refused_whole() {
         result: CallResult::Written {
             namespace: "nowhere".into(),
             operation: op.clone(),
+            id: None,
         },
         finished_ms: 0,
     };
@@ -2436,6 +2490,7 @@ fn a_forged_or_garbled_ledger_is_refused_whole() {
             namespace,
             effect: colophon_core::domain::Effect::Read,
             operation,
+            id: None,
             path,
         },
         other => other,
@@ -4766,6 +4821,7 @@ fn a_ledger_full_of_abandoned_reservations_recovers_by_release() {
         effect,
         operation,
         path,
+        ..
     } = template.state
     else {
         panic!()
@@ -4780,6 +4836,7 @@ fn a_ledger_full_of_abandoned_reservations_recovers_by_release() {
                     namespace: namespace.clone(),
                     effect,
                     operation: op.clone(),
+                    id: None,
                     path: path.replace(&operation, &op),
                 },
             }

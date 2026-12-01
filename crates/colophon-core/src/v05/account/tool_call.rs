@@ -50,13 +50,14 @@
 use super::{Account, Finished, PendingAction};
 use crate::domain::{self, Effect, Spec};
 use crate::model::{Denial, Outcome};
-use crate::v05::encoding::{bounds, canonical_bounded_at, digest, is_lower_hex};
+use crate::v05::encoding::{bounds, canonical_bounded_at, digest, hex, is_lower_hex};
 use crate::v05::records::Level;
 use crate::v05::terms::Access;
 use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, Failure, Reason, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 /// Request IDs are 1 to 128 bytes of printable ASCII.
 const MAX_REQUEST_ID: usize = 128;
@@ -115,6 +116,9 @@ pub enum CallResult {
         namespace: String,
         /// The operation ID.
         operation: String,
+        /// The object ID for a create tool that returns one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
     /// A proposal was made: it folds only when accepted (`colophon.accept`).
     Proposed {
@@ -122,6 +126,9 @@ pub enum CallResult {
         namespace: String,
         /// The proposal's operation ID.
         proposal: String,
+        /// The object ID that the proposal creates if accepted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
 }
 
@@ -152,6 +159,7 @@ pub struct PendingToolCall {
     effect: Effect,
     request_id: Option<String>,
     operation: String,
+    record_id: Option<String>,
     path: String,
     /// The member's chain tips in the namespace when the record was prepared.
     tips: Vec<String>,
@@ -215,6 +223,9 @@ pub enum ToolLedgerState {
         effect: Effect,
         /// The prepared operation ID.
         operation: String,
+        /// The object ID reserved by a create tool.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         /// The prepared record's path.
         path: String,
     },
@@ -268,6 +279,37 @@ pub(super) fn query_specs(module: &dyn domain::DomainModule) -> Vec<Spec> {
         .collect()
 }
 
+fn creates_book_object(ns: &str, name: &str) -> bool {
+    ns == "reading.books" && matches!(name, "addBook" | "addNote")
+}
+
+/// Create tools may supply an ID before validating against the operation schema.
+pub(super) fn operation_specs(module: &dyn domain::DomainModule) -> Vec<Spec> {
+    let mut specs = module.operations();
+    for spec in &mut specs {
+        if creates_book_object(module.namespace(), &spec.name) {
+            if let Some(required) = spec.input_schema["required"].as_array_mut() {
+                required.retain(|field| field != "id");
+            }
+            spec.input_schema["properties"]["id"]["description"] =
+                json!("Object ID. Omit to generate a fresh ID returned by the call.");
+        }
+    }
+    specs
+}
+
+fn new_object_id(seed: [u8; 32]) -> String {
+    // Keep UUID entropy separate from the record nonce derived from the same host seed.
+    let mut bytes = Sha256::new()
+        .chain_update(b"colophon/tool-object-id")
+        .chain_update(seed)
+        .finalize();
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let id = hex(&bytes[..16]);
+    format!("{}-{}-{}-{}-{}", &id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..])
+}
+
 fn valid_request_id(id: &str) -> bool {
     (1..=MAX_REQUEST_ID).contains(&id.len()) && id.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
@@ -282,6 +324,16 @@ fn operation_of(path: &str) -> Option<&str> {
 }
 
 impl Account {
+    /// Whether a fully qualified name resolves to a domain tool, regardless of member access.
+    pub fn has_tool(tool: &str) -> bool {
+        let Some((ns, name)) = tool.split_once("__") else {
+            return false;
+        };
+        domain::module(ns).is_some_and(|module| {
+            resolve(&query_specs(module.as_ref()), &module.operations(), name).is_some()
+        })
+    }
+
     /// Begin a call of a tool from [`Account::tools`] (`<namespace>__<name>`) with `input`.
     ///
     /// The input must be an object whose canonical encoding is at most
@@ -305,7 +357,7 @@ impl Account {
     pub fn begin_tool_call(
         &mut self,
         tool: &str,
-        input: Value,
+        mut input: Value,
         request_id: Option<&str>,
         seed: [u8; 32],
     ) -> Result<Outcome<ToolCall>> {
@@ -382,6 +434,17 @@ impl Account {
                 "This tool is not offered to this member",
             ));
         };
+        let record_id = if creates_book_object(ns, name) {
+            if input.get("id").is_none() {
+                input["id"] = json!(new_object_id(seed));
+                if canonical_bounded_at(&input, MAX_TOOL_INPUT_BYTES, MAX_TOOL_INPUT_DEPTH).is_err() {
+                    return Ok(deny("invalidPayload", "The input with its generated ID is too large"));
+                }
+            }
+            input["id"].as_str().map(str::to_owned)
+        } else {
+            None
+        };
         if !domain::validate_input(&spec.input_schema, &input) {
             return Ok(deny(
                 "invalidPayload",
@@ -418,6 +481,7 @@ impl Account {
                         namespace: ns.to_string(),
                         effect,
                         operation: operation.clone(),
+                        id: record_id.clone(),
                         path: path.clone(),
                     },
                 },
@@ -432,6 +496,7 @@ impl Account {
             effect,
             request_id,
             operation,
+            record_id,
             path,
             tips,
         })))
@@ -497,6 +562,7 @@ impl Account {
             effect,
             request_id,
             operation,
+            record_id,
             path,
             tips,
         } = pending;
@@ -525,7 +591,7 @@ impl Account {
                 return Err(e);
             }
         };
-        let result = result_of(effect, namespace, operation);
+        let result = result_of(effect, namespace, operation, record_id);
         if let Some(id) = request_id {
             if let Some(entry) = self.tool_ledger.get_mut(&id) {
                 entry.state = ToolLedgerState::Finished {
@@ -631,6 +697,7 @@ impl Account {
             namespace,
             effect,
             operation,
+            id: record_id,
             path,
         } = &entry.state
         else {
@@ -639,7 +706,7 @@ impl Account {
         if !self.holds_record(path) {
             return false;
         }
-        let result = result_of(*effect, namespace.clone(), operation.clone());
+        let result = result_of(*effect, namespace.clone(), operation.clone(), record_id.clone());
         let now = self.now_ms;
         if let Some(entry) = self.tool_ledger.get_mut(id) {
             entry.state = ToolLedgerState::Finished {
@@ -672,15 +739,17 @@ impl Account {
     }
 }
 
-fn result_of(effect: Effect, namespace: String, operation: String) -> CallResult {
+fn result_of(effect: Effect, namespace: String, operation: String, id: Option<String>) -> CallResult {
     match effect {
         Effect::Propose => CallResult::Proposed {
             namespace,
             proposal: operation,
+            id,
         },
         _ => CallResult::Written {
             namespace,
             operation,
+            id,
         },
     }
 }
@@ -704,11 +773,17 @@ fn valid_entry(e: &ToolLedgerEntry, me: &str) -> bool {
         return false;
     }
     let known = |ns: &str| domain::module(ns).is_some();
+    let valid_object = |ns: &str, id: &Option<String>| {
+        id.as_deref().is_none_or(|value| {
+            ns == "reading.books" && crate::domains::books::valid_id(value)
+        })
+    };
     match &e.state {
         ToolLedgerState::InFlight {
             namespace,
             effect,
             operation,
+            id,
             path,
         } => {
             let prefix = format!("ops/{me}/{namespace}/");
@@ -716,6 +791,7 @@ fn valid_entry(e: &ToolLedgerEntry, me: &str) -> bool {
                 .strip_prefix(&prefix)
                 .and_then(|rest| rest.strip_suffix(&format!("-{operation}.json")));
             known(namespace)
+                && valid_object(namespace, id)
                 && matches!(effect, Effect::Write | Effect::Propose)
                 && is_lower_hex(operation, 32)
                 && clock.is_some_and(|c| c.len() == 12 && c.bytes().all(|b| b.is_ascii_digit()))
@@ -724,11 +800,13 @@ fn valid_entry(e: &ToolLedgerEntry, me: &str) -> bool {
             CallResult::Written {
                 namespace,
                 operation,
+                id,
             }
             | CallResult::Proposed {
                 namespace,
                 proposal: operation,
-            } => known(namespace) && is_lower_hex(operation, 32),
+                id,
+            } => known(namespace) && valid_object(namespace, id) && is_lower_hex(operation, 32),
             CallResult::Read { .. } => false,
         },
     }

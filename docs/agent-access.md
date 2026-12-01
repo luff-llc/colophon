@@ -1,6 +1,7 @@
 # Agent access: one CLI and tool surface for every domain
 
-**Status:** proposed draft, 2026-11-29. Nothing here is implemented. It extends
+**Status:** design and implementation notes. The Rust core dispatcher, CLI and MCP server
+implement the tool surface. This document extends
 [Colophon 0.5](../spec/colophon-0.5.md) §9–§11 and the 0.6 work in
 [hosts-06](hosts-06.md) and [the stream design](colophon-0.6-stream.md); it changes no wire format.
 
@@ -8,7 +9,7 @@
 
 A person's agents (a coding CLI on a laptop, a long-running assistant on a home server) should be
 able to read and write the same library the person's apps use: save a link, log a finished book,
-add a note, look something up. Today they can't, on the current protocol:
+add a note, look something up. The protocol provides the controls for shared access.
 
 - The protocol already has what is needed: `agent` members whose records are signed and shown as
   written by AI (§9.1), terms scoped by namespace, access and kind (§10), proposals that a person's
@@ -16,15 +17,8 @@ add a note, look something up. Today they can't, on the current protocol:
   (`domain::role_allows`).
 - The core already derives a tool list from the domain modules, filtered by the caller's grant and
   kind (`Account::tools`).
-- But the only `colophon` CLI and MCP server are the 0.1 Swift reference, which reads a shared
-  folder rather than a home. There is no 0.5 agent host, no `call(tool, input)` in the Rust core
-  (the JS session composes it from `perform` and `query`), and a member with `propose` access is
-  shown no operation tools at all.
-
-The result is that each app has grown its own agent path beside the protocol: a local command that
-writes an app's database directly, with the author recorded as a string the caller supplies. Those
-paths have no scoping, no expiry, no revocation and no proof of who wrote what, and they do not
-reach the person's phone.
+- The Rust CLI and MCP server use the same dispatcher to read, write and propose through a
+  member's replica. The member's grant governs which tools are available.
 
 ## 2. What this adds
 
@@ -109,6 +103,9 @@ The core holds no keys, so a call that signs is a begin and a finish, like every
   - `finish_tool_call` turns the reservation into a receipt in the same state change that yields
     the record. The host stores the record and the ledger together, then publishes. A retry with
     the same ID and input then returns the receipt without signing again.
+  - The `addBook` and `addNote` tools fill in a fresh object ID when the caller omits `id`. Their
+    results include `id` whether supplied or generated. The reservation and receipt preserve it
+    across retries and restarts.
   - After a crash or a restore, a reservation whose record the replica holds is settled into a
     receipt. One whose record is absent stays reserved until the host has synced this member's
     own records from the home and still does not find it; the host then releases it and the call
@@ -249,7 +246,9 @@ colophon mcp                    # serve the same tools over stdio (tools/list, t
   write. `blob get` is the read side, so an agent can read the document it is asked about.
 - **`mcp`** exposes exactly `tools` and `call`. Tool names, schemas and outcomes are the same
   bytes as the CLI's. A call's request ID travels in `_meta["colophon/requestId"]`, never in
-  the JSON-RPC `id`; a refusal is a tool result with `isError` and its reason code.
+  the JSON-RPC `id`. A refusal is a tool result with `isError: true` and its reason code.
+  A tool outside the member's grant returns `outOfScope` on both surfaces. An unknown tool name
+  returns JSON-RPC `-32602` over MCP.
 
 ### 5.1 Agents that cannot run a program
 
@@ -338,13 +337,14 @@ Each domain owns its own table. The interface asks only that the table exists an
 
 ### 8.1 `reading.books`
 
-Kinds exist today ([reading.books](domains/reading.books.md)). Agent policy proposed:
+The table describes the tools and agent policy for [reading.books](domains/reading.books.md).
 
 | Tool | Agent policy | Notes |
 | --- | --- | --- |
-| `books`, `book`, `bookCounts`, `bookNotes`, `note`, `readings`, `catalogMembership`, `conflicts` | read | |
-| `addBook` | Allowed | The common case: "I bought this", "add this to my list". |
+| `books`, `book`, `bookCounts`, `bookNotes`, `searchNotes`, `note`, `readings`, `catalogMembership`, `conflicts` | read | Use `books` with `ownership` to filter declared holdings and `fields: "compact"` for shelf rows. `searchNotes` matches the current text of notes across live books. |
+| `addBook` | Allowed | Creates a book with an unplanned reading and an undeclared holding. |
 | `setPlan` | Allowed | Start, pause, finish, read again. Covered by `expect`. |
+| `setHolding` | Allowed | Declare copy ownership, format and source. Covered by `expect`. |
 | `position` | Allowed | |
 | `addNote` | Allowed | Signed as the agent's. Shown as written by AI. |
 | `editBook` | Allowed | Metadata only. |
@@ -354,8 +354,6 @@ Kinds exist today ([reading.books](domains/reading.books.md)). Agent policy prop
 Gaps a book tracker needs before it can replace an existing agent-driven one, to be settled in the
 domain document, not here:
 
-- **Holding.** Whether the person owns, borrowed or wants a copy, and in which format (print,
-  ebook, audiobook). Today this has no kind; "acquire" cannot be expressed.
 - **Shelving.** Tags and a personal priority.
 - **Recommendations.** An agent's suggested books, as their own records that never become a
   reading plan unless the person takes one up (rule 1 in §3.3).

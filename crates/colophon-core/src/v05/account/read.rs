@@ -1032,7 +1032,7 @@ impl Account {
                     tools.push(spec);
                 }
             }
-            for mut spec in module.operations() {
+            for mut spec in super::tool_call::operation_specs(module.as_ref()) {
                 // A name a query also uses is the query's (the dispatcher resolves it so).
                 if query_names.contains(&spec.name) {
                     continue;

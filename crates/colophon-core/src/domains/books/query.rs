@@ -3,18 +3,25 @@ use std::ops::Bound::{Excluded, Unbounded};
 const CAP: usize = 1024 * 1024;
 const PREVIEW: usize = 512;
 pub(super) fn specs() -> Vec<Spec> {
-    ["read","books","book","bookCounts","bookNotes","note","readings","catalogMembership","conflicts","invalid"].into_iter().map(|name|{
+    ["read","books","book","bookCounts","bookNotes","searchNotes","note","readings","catalogMembership","conflicts","invalid"].into_iter().map(|name|{
         let mut props=json!({});let mut required=vec![];
-        if ["books","bookNotes","readings","conflicts","invalid"].contains(&name){props=json!({"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50}});}
+        if ["books","bookNotes","searchNotes","readings","conflicts","invalid"].contains(&name){props=json!({"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50}});}
         match name {
-            "books"=>{props["status"]=json!({"type":"string","enum":specs::STATUSES});props["finishedYear"]=json!({"type":["integer","null"],"minimum":1,"maximum":9999});props["search"]=json!({"type":"string","maxLength":4096});},
+            "books"=>{
+                props["status"]=json!({"type":"string","enum":specs::STATUSES});
+                props["finishedYear"]=json!({"type":["integer","null"],"minimum":1,"maximum":9999});
+                props["search"]=json!({"type":"string","maxLength":4096,"description":"Case-insensitive substring in title, creator, or ISBN"});
+                props["ownership"]=json!({"type":"string","enum":specs::OWNERSHIPS,"description":"Filter by declared copy ownership"});
+                props["fields"]=json!({"type":"string","enum":["compact"],"description":"Return only identity, reading status, ownership, finish date and year, and note count"});
+            },
             "book"|"note"=>{props["id"]=json!({"type":"string","minLength":1,"maxLength":1024});required.push("id");},
             "bookNotes"|"readings"=>{props["book"]=json!({"type":"string","minLength":1,"maxLength":1024});required.push("book");if name=="bookNotes"{props["order"]=json!({"type":"string","enum":["oldest","newest"],"default":"newest"});}},
+            "searchNotes"=>{props["search"]=json!({"type":"string","maxLength":4096});required.push("search");},
             "conflicts"=>{props["object"]=json!({"type":"string","minLength":1,"maxLength":1024});required.push("object");},
             "catalogMembership"=>{props["keys"]=json!({"type":"array","maxItems":100,"items":{"type":"string","maxLength":4096}});required.push("keys");},
             _=>{},
         }
-        Spec{name:name.into(),description:match name{"books"=>"Page books by immutable addition order, newest first; explicit null year selects undated","book"=>"Book detail and component heads without notes or reading history","bookCounts"=>"Maintained shelf status, finished-year and conflict counts","bookNotes"=>"Bounded note previews for one book","note"=>"Full note editor value without alternatives","readings"=>"Reading history, newest first","catalogMembership"=>"Batch catalog membership, at most 100 keys and IDs per key","conflicts"=>"Attributed alternatives and retained conflict history for one object","invalid"=>"Page invalid operation diagnostics",_=>"Compatibility full projection; use bounded queries for UI"}.into(),input_schema:json!({"type":"object","properties":props,"required":required,"additionalProperties":false}),effect:None}
+        Spec{name:name.into(),description:match name{"books"=>"Page books by immutable addition order, newest first; explicit null year selects undated","book"=>"Book detail and component heads without notes or reading history","bookCounts"=>"Maintained shelf status, finished-year and conflict counts","bookNotes"=>"Bounded note previews for one book","searchNotes"=>"Match a case-insensitive substring in the current text of live notes on live books; excludes quotes, locations and alternatives. Results are newest first.","note"=>"Full note editor value without alternatives","readings"=>"Reading history, newest first","catalogMembership"=>"Batch catalog membership, at most 100 keys and IDs per key","conflicts"=>"Attributed alternatives and retained conflict history for one object","invalid"=>"Page invalid operation diagnostics",_=>"Compatibility full projection; use bounded queries for UI"}.into(),input_schema:json!({"type":"object","properties":props,"required":required,"additionalProperties":false}),effect:None}
     }).collect()
 }
 fn failure(reason: &str) -> Value {
@@ -39,6 +46,8 @@ fn normalize(name: &str, args: &Value) -> Option<Value> {
             "limit" => v.as_u64().is_some_and(|n| (1..=100).contains(&n)),
             "cursor" => v.as_str().is_some_and(|s| s.len() <= 65536),
             "status" => v.as_str().is_some_and(|s| specs::STATUSES.contains(&s)),
+            "ownership" => v.as_str().is_some_and(|s| specs::OWNERSHIPS.contains(&s)),
+            "fields" => v == "compact",
             "finishedYear" => v.is_null() || v.as_u64().is_some_and(|n| (1..=9999).contains(&n)),
             "search" => v.as_str().is_some_and(|s| s.len() <= 4096),
             "order" => v == "oldest" || v == "newest",
@@ -148,10 +157,22 @@ fn preview(v: &Value) -> (Value, bool) {
     }
     (v.clone(), false)
 }
-fn book_row(state: &BooksState, b: &Book) -> Value {
-    let mut row = json!({"id":b.value["id"],"title":b.value["title"],"creator":b.value["creator"],"status":b.current()["status"],"fraction":b.value.get("fraction").cloned().unwrap_or(json!(0)),"noteCount":b.note_count,"conflictCount":state.book_conflicts.get(s(&b.value,"id")).copied().unwrap_or(0),"revision":b.value["revision"]});
+fn book_row(state: &BooksState, b: &Book, compact: bool) -> Value {
+    let mut row = json!({"id":b.value["id"],"title":b.value["title"],"creator":b.value["creator"],"status":b.current()["status"],"noteCount":b.note_count});
+    patch(&mut row, b.current(), &["finished"]);
+    if compact {
+        row["ownership"] = json!(b.holding.as_ref().and_then(|h| h["ownership"].as_str()));
+        row["finishedYear"] = json!(year(b.current()));
+        return row;
+    }
+    row["fraction"] = b.value.get("fraction").cloned().unwrap_or(json!(0));
+    row["conflictCount"] = json!(state.book_conflicts.get(s(&b.value, "id")).copied().unwrap_or(0));
+    row["revision"] = b.value["revision"].clone();
     patch(&mut row, &b.value, &["isbn", "coverID", "page", "pages"]);
-    patch(&mut row, b.current(), &["started", "finished"]);
+    patch(&mut row, b.current(), &["started"]);
+    if let Some(holding) = &b.holding {
+        row["holding"] = holding.clone();
+    }
     row
 }
 fn note_row(n: &Note) -> Value {
@@ -187,7 +208,7 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> crate::Resu
             return Ok(failure("staleCursor"));
         }
         let after = cursor["after"].clone();
-        if if ["books", "bookNotes"].contains(&name) {
+        if if ["books", "bookNotes", "searchNotes"].contains(&name) {
             serde_json::from_value::<Order>(after.clone()).is_err()
         } else {
             after.as_u64().is_none()
@@ -208,7 +229,11 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> crate::Resu
             if let Some(o) = book.as_object_mut() {
                 o.remove("extensions");
             }
-            json!({"book":book,"heads":b.heads,"currentReading":b.current(),"loan":b.loan,"extensions":b.value["extensions"]})
+            let mut detail = json!({"book":book,"heads":b.heads,"currentReading":b.current(),"loan":b.loan,"extensions":b.value["extensions"]});
+            if let Some(holding) = &b.holding {
+                detail["holding"] = holding.clone();
+            }
+            detail
         }
         "note" => {
             let Some(n) = state.notes.get(s(args, "id")) else {
@@ -241,27 +266,50 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> crate::Resu
             };
             let set = state.indexes.get(&key);
             let search = s(args, "search").to_lowercase();
-            if search.is_empty() {
-                page.set(set, false, |k| book_row(state, &state.books[&k.3]))
+            let ownership = args["ownership"].as_str();
+            let compact = args["fields"] == "compact";
+            let row = |k: &Order| book_row(state, &state.books[&k.3], compact);
+            if search.is_empty() && ownership.is_none() {
+                page.set(set, false, row)
             } else {
                 let filtered = set
                     .into_iter()
                     .flatten()
                     .filter(|k| {
                         let b = &state.books[&k.3];
-                        ["title", "creator", "isbn"]
-                            .iter()
-                            .any(|f| s(&b.value, f).to_lowercase().contains(&search))
+                        ownership.is_none_or(|value| {
+                            b.holding.as_ref().is_some_and(|h| h["ownership"] == value)
+                        }) && (search.is_empty()
+                            || ["title", "creator", "isbn"]
+                                .iter()
+                                .any(|f| s(&b.value, f).to_lowercase().contains(&search)))
                     })
                     .cloned()
                     .collect();
-                page.set(Some(&filtered), false, |k| {
-                    book_row(state, &state.books[&k.3])
-                })
+                page.set(Some(&filtered), false, row)
             }
         }
         "bookCounts" => {
             json!({"total":state.indexes.get("all").map_or(0,BTreeSet::len),"byStatus":state.by_status.iter().filter(|(_,n)|**n>0).collect::<BTreeMap<_,_>>(),"finishedYears":state.years.iter().rev().filter(|(_,n)|**n>0).map(|(y,n)|json!({"year":y.parse::<i64>().ok(),"count":n})).collect::<Vec<_>>(),"conflicts":state.active_conflicts})
+        }
+        "searchNotes" => {
+            let search = s(args, "search").to_lowercase();
+            let matched = state
+                .notes
+                .values()
+                .filter(|n| {
+                    !n.deleted
+                        && state.books.get(s(&n.value, "book")).is_some_and(|b| !b.deleted)
+                        && s(&n.value, "text").to_lowercase().contains(&search)
+                })
+                .map(|n| n.added.clone())
+                .collect();
+            page.set(Some(&matched), false, |k| {
+                let n = &state.notes[&k.3];
+                let b = &state.books[s(&n.value, "book")];
+                let (text, _) = preview(&n.value["text"]);
+                json!({"id":n.value["id"],"book":n.value["book"],"bookTitle":b.value["title"],"textPreview":text})
+            })
         }
         "bookNotes" | "readings" => {
             let Some(b) = state.books.get(s(args, "book")) else {
