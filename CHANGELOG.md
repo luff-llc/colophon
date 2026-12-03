@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+
+- The WebSocket reader compacts once per read and closes with 1008 after 256 control or empty data frames in one read. The FFI accepts chunks up to 64 KiB.
+- Stream diagnostics redact repeated ticket parameters and omit WebSocket request bytes.
+- Stream clients ignore hello and saved resume cursors over 256 bytes.
+- Session clock samples require a matching outstanding ping to the replying member. Each reply consumes its match.
+- The JavaScript host clock counts sleep when its performance clock pauses. The JavaScript WebSocket host requires TLS except for opted-in loopback tests, bounds incoming text to 20,480 UTF-8 bytes, and handles callback failures.
+
 ## 0.5.7 — 2026-11-25
 
 No format change. The spec stays Colophon 0.5, revision 18; §13.3 now states which heads a reader keeps, and §4.3, §12.3 and §13.4 state the passkey read below (changes §A.15, rows 242 and 243). The heads fix is in the core alone. **A home must be redeployed** for the passkey read: a 0.5.6 home refuses every passkey-signed call with `refused:origin`.
