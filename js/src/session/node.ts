@@ -268,7 +268,8 @@ function hasCode(error: unknown, code: string): boolean {
 }
 
 /** Separate from the session's private cache: only this process's user may access these files. */
-class SecretDirectory {
+/** @internal */
+export class SecretDirectory {
   readonly path: string;
   constructor(directory: string) {
     this.path = resolve(directory);

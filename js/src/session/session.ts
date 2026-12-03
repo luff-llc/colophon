@@ -293,6 +293,20 @@ export class ColophonSession {
   /** This device's own signed membership request (its canonical envelope), to show as a QR code for the approving device to scan (`scanRequest`). */
   async exportRequest(): Promise<Uint8Array> { await this.restore(); return this.worker.exportRequest(); }
 
+  /** Prepare and save a signed request from just an account ID. Give the bytes to the owner for `scanRequest`. */
+  async requestJoin(account: string, records?: { namespace: string; access: 'read' | 'write' }[]): Promise<Uint8Array> {
+    await this.restore();
+    return this.worker.requestJoin(account, records, this.life.signal);
+  }
+
+  /** Fetch and verify this member's admission from the first configured home. False while waiting for approval. */
+  async join(account: string): Promise<boolean> {
+    await this.restore();
+    const snapshot = await this.worker.join(account, this.life.signal);
+    this.apply(snapshot);
+    return snapshot.libraryId === account && snapshot.phase.kind !== 'waitingForApproval';
+  }
+
   /** A bounded core query (`query_json`), fenced against namespace and identity changes. Returns the value's JSON. */
   async query(namespace: string, name: string, argumentsJson = '{}'): Promise<string> {
     await this.restore();

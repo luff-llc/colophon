@@ -1,0 +1,149 @@
+import { type ColophonSession, type HomeTransport } from '../session/index.js';
+import { SecretDirectory } from '../session/node.js';
+import { CliError, help, jsonObject, parseArgs, required } from './args.js';
+import { accountConfiguration, approve, describeMember, encodeRequest, errorInfo, resolveMember } from './members.js';
+import { inbox, read, say, write } from './records.js';
+import { configure, connect, load, open, sync, type Configuration } from './state.js';
+
+interface RunOptions {
+  out?: (line: string) => void;
+  err?: (line: string) => void;
+  transport?: HomeTransport;
+  provisionToken?: string;
+}
+
+const stringify = (value: unknown): string => JSON.stringify(value, (_key, item: unknown) => typeof item === 'bigint' ? item.toString() : item);
+
+function plainLines(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(plainLines).join('\n');
+  if (value === null || typeof value !== 'object') return stringify(value);
+  return Object.entries(value).filter(([, item]) => item !== undefined).map(([key, item]) => `${key}=${stringify(item)}`).join(' ');
+}
+
+async function publish(session: ColophonSession, home: string, value: unknown): Promise<unknown> {
+  try { await sync(session, home); }
+  catch (error) {
+    const { code, message } = errorInfo(error);
+    throw new CliError(code, `Saved locally. ${message} Run status to retry the exchange.`, value);
+  }
+  return value;
+}
+
+async function status(session: ColophonSession, config: Configuration) {
+  let lastSync: { ok: boolean; code?: string; at?: number };
+  try {
+    await connect(session, config);
+    lastSync = { ok: true, at: session.state.lastSyncedMs };
+  } catch (error) { lastSync = { ok: false, code: errorInfo(error).code }; }
+  const member = session.members.find(m => m.id === session.memberId);
+  return {
+    account: session.libraryId ?? config.account ?? null, home: config.home, member: session.memberId ?? null,
+    identity: member ? describeMember(member) : { role: config.role, label: config.label, grant: null, expires: null },
+    homes: session.homes, phase: session.phase.kind, lastSync,
+  };
+}
+
+/** CLI entry, with injectable output and transport for the real-home journey. */
+export async function run(argv: readonly string[], options: RunOptions = {}): Promise<number> {
+  const out = options.out ?? console.log;
+  const err = options.err ?? console.error;
+  const endOptions = argv.indexOf('--');
+  let json = argv.slice(0, endOptions === -1 ? argv.length : endOptions).includes('--json');
+  let session: ColophonSession | undefined;
+  try {
+    const args = parseArgs(argv);
+    json = args.json;
+    const { command, flags, positionals } = args;
+    const print = (value: unknown, lines?: string): void => out(json ? stringify(value) : lines ?? plainLines(value));
+    if (command === 'help') { print(help); return 0; }
+
+    const initial = command === 'create' || command === 'request' ? accountConfiguration(command, flags) : undefined;
+    const directory = new SecretDirectory(args.directory);
+    const config = initial ? configure(directory, initial) : load(directory);
+    if (!config) throw new CliError('notReady', 'Run create or request to set up this directory.');
+    if ((command === 'approve' || command === 'revoke') && config.role !== 'owner') {
+      throw new CliError('noOwnerController', 'This directory does not hold an owner controller.');
+    }
+    const opened = await open(directory, config, options);
+    session = opened.session;
+    await session.restore();
+    session.stopSync();
+
+    if (command === 'create') {
+      await session.create();
+      session.stopSync();
+      if (opened.provisioningError() !== undefined) throw opened.provisioningError();
+      const account = session.libraryId;
+      if (!account || !session.hasUsableContent || session.state.setupPending) {
+        throw new CliError('notReady', session.lastError ?? 'Account setup has not completed.');
+      }
+      print(await publish(session, config.home, { account, home: config.home }));
+      return 0;
+    }
+    if (command === 'request') {
+      const request = encodeRequest(await session.requestJoin(config.account!, config.records));
+      print({ request }, request);
+      return 0;
+    }
+    if (command === 'status') {
+      const result = await status(session, config);
+      print(result);
+      return result.lastSync.ok ? 0 : 1;
+    }
+
+    await connect(session, config);
+    const [first, second, third] = positionals;
+    switch (command) {
+      case 'approve': {
+        const result = await approve(session, first!, flags, summary => { if (!json) err(plainLines(summary)); });
+        print(await publish(session, config.home, result), `Approved ${result.member}`);
+        break;
+      }
+      case 'members':
+        print(session.members.map(describeMember));
+        break;
+      case 'revoke': {
+        const member = resolveMember(session, first!);
+        await session.revoke(member);
+        print(await publish(session, config.home, { revoked: member }));
+        break;
+      }
+      case 'read':
+        out(await read(session, first!, second, third));
+        break;
+      case 'write':
+        print(await publish(session, config.home, await write(session, first!, second!, third!)));
+        break;
+      case 'say':
+        print(await publish(session, config.home, await say(session, first!, flags.get('to'))));
+        break;
+      case 'inbox': {
+        const seen = new Set<string>();
+        const result = await inbox(session, flags.get('since'), seen);
+        const display = (page: typeof result) => print(page, [
+          ...page.messages.map(message => `${stringify(message.at)} ${message.from}${message.to ? ' -> ' + message.to : ''} ${stringify(message.text)}`),
+          ...(page.cursor ? [`cursor ${page.cursor}`] : []),
+        ].join('\n'));
+        display(result);
+        while (flags.has('watch')) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          await sync(session, config.home);
+          const next = await inbox(session, undefined, seen);
+          if (next.messages.length) display(next);
+        }
+        break;
+      }
+      case 'sign': {
+        const call = await session.signCall(required(flags, 'audience'), required(flags, 'purpose'), jsonObject(flags.get('args') ?? '{}'));
+        print({ call }, call);
+        break;
+      }
+    }
+    return 0;
+  } catch (error) {
+    const result = errorInfo(error);
+    err(json ? stringify({ ok: false, ...result }) : `${result.code} ${stringify(result.message)}${result.saved === undefined ? '' : ` saved=${stringify(result.saved)}`}`);
+    return 1;
+  } finally { session?.shutdown(); }
+}

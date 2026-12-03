@@ -1,4 +1,4 @@
-import { HomeTransportError, raceAbort, SessionError, StorageError, throwIfAborted } from './errors.js';
+import { HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted } from './errors.js';
 import { ColophonEngine, listed, type Identity } from './engine.js';
 import { descriptorView, KeyCustody, keyDescriptorOf, keyIdOf, toPrfAnswers, toSignatures, type AsyncKeyProvider } from './keys.js';
 import type { MediumEntry, RecordMedium } from './medium.js';
@@ -489,12 +489,14 @@ export class SessionWorker {
   // Requests
 
   private requestPath(id: string): string { return `requests/${id}.json`; }
-  private async ownRequestBytes(signal?: AbortSignal): Promise<Uint8Array> {
-    const account = this.accountId;
-    if (account === undefined || this.memberId === undefined) throw new SessionError('notReady');
+  private async ownRequestBytes(account: string, signal?: AbortSignal, records?: { namespace: string; access: 'read' | 'write' }[]): Promise<Uint8Array> {
     const keys = await this.memberKeys.publicKeys();
+    const requested = terms(this.configuration.namespaces, this.access, undefined, undefined, this.configuration.services);
+    const termsJson = records === undefined ? requested : canonicalJson({
+      ...JSON.parse(requested), records: records.length ? [...records].sort((a, b) => a.namespace < b.namespace ? -1 : a.namespace > b.namespace ? 1 : 0) : undefined,
+    });
     const spec = new glue.RequestSpec(account, keys.signing, keys.agreement, this.configuration.memberLabel, this.configuration.memberKind ?? glue.AccountMemberKind.App,
-      terms(this.configuration.namespaces, this.access, undefined, undefined, this.configuration.services), glue.account_format_date(BigInt(this.nowMs - 1000)), undefined, undefined, []);
+      termsJson, glue.account_format_date(BigInt(this.nowMs - 1000)), undefined, undefined, []);
     const request = glue.AccountRequest.prepare(spec);
     try {
       const step = plain<SigningStep>(request.step());
@@ -506,9 +508,9 @@ export class SessionWorker {
     try { return this.storage.read(path); } catch (error) { if (error instanceof StorageError) return undefined; throw error; }
   }
   private async ensureOwnRequest(): Promise<void> {
-    const id = this.memberId;
-    if (id === undefined || this.held(this.requestPath(id))) return;
-    await this.storage.write([{ path: this.requestPath(id), bytes: await this.ownRequestBytes() }]);
+    const id = this.memberId; const account = this.accountId;
+    if (id === undefined || account === undefined || this.held(this.requestPath(id))) return;
+    await this.storage.write([{ path: this.requestPath(id), bytes: await this.ownRequestBytes(account) }]);
   }
   exportRequest(): Promise<Uint8Array> {
     return this.gated(async () => {
@@ -518,6 +520,93 @@ export class SessionWorker {
       if (id === undefined) throw new SessionError('notReady');
       await this.ensureOwnRequest();
       return this.storage.read(this.requestPath(id));
+    });
+  }
+
+  requestJoin(account: string, records: { namespace: string; access: 'read' | 'write' }[] | undefined, signal: AbortSignal): Promise<Uint8Array> {
+    return this.gated(async () => {
+      if (!/^[0-9a-f]{64}$/.test(account)) throw new SessionError('invalidCommand');
+      if (this.lockedFlag) throw new SessionError('notReady');
+      if (this.accountId !== undefined && this.accountId !== account) throw new SessionError('destinationChanged');
+      const path = `join-${account}.request`;
+      const held = await this.configuration.privateStore.read(path);
+      if (held) return held;
+      const raw = await this.ownRequestBytes(account, signal, records);
+      await this.configuration.privateStore.write(path, raw);
+      return raw;
+    });
+  }
+
+  /** The same signed history read and genesis pin as the native join flow. */
+  join(account: string, signal: AbortSignal): Promise<SessionSnapshot> {
+    return this.gated(async () => {
+      if (!/^[0-9a-f]{64}$/.test(account)) throw new SessionError('invalidCommand');
+      if (this.accountId !== undefined) {
+        if (this.accountId !== account) throw new SessionError('destinationChanged');
+        return this.build();
+      }
+      const request = await this.configuration.privateStore.read(`join-${account}.request`);
+      if (!request || this.lockedFlag || !['noLibrary', 'waitingForApproval'].includes(this.lastPhase.kind)) throw new SessionError('notReady');
+      const [home] = this.homes;
+      if (!home) throw new SessionError('noHome');
+      if (!home.isAllowed) throw new SessionError('insecureHome');
+      const endpoint = base(home.endpoint);
+      const waiting = AbortSignal.any([this.waiting(signal), AbortSignal.timeout(this.exchangeTimeMs)]);
+      const { signing } = await this.memberKeys.publicKeys();
+      const member = glue.account_key_id(signing);
+      const get = async (path: string, authorization?: string): Promise<HomeAnswer> => {
+        throwIfAborted(waiting);
+        return raceAbort(home.transport.send({ method: 'GET', url: endpoint + path, body: NOTHING,
+          headers: authorization ? [{ name: 'Authorization', value: authorization }] : [] }, waiting), waiting);
+      };
+      const read = async (path: string): Promise<HomeAnswer> => {
+        const prepared = withEntropy(32, id => glue.AccountHistoryRead.prepare(new glue.HistoryReadSpec(account, 1n, account, signing,
+          endpoint, path, id, glue.account_format_date(BigInt(this.nowMs)))));
+        try {
+          const step = plain<SigningStep>(prepared.step());
+          const signature = await raceAbort(this.memberKeys.sign(step.body, waiting), waiting);
+          const { authorization } = plain<{ authorization: string }>(prepared.finish(new glue.Signature(signature, undefined, undefined)));
+          return get(path, authorization);
+        } finally { prepared.free(); }
+      };
+      const check = (answer: HomeAnswer): Uint8Array => {
+        if (answer.status !== 200) {
+          throw makeFault('Refused', homeRefusal(answer)?.code ?? 'unavailable', `Home history returned HTTP ${answer.status}.`);
+        }
+        return answer.body;
+      };
+      const pending = (): SessionSnapshot => {
+        this.memberId = member;
+        return this.snapshot({ kind: 'waitingForApproval' });
+      };
+      retry: for (let attempt = 1; ; attempt++) {
+        const entries: Uint8Array[] = [];
+        let bytes = 0;
+        for (;;) {
+          const answer = await read(glue.account_history_page_path(BigInt(entries.length)));
+          if (answer.status === 403 && homeRefusal(answer)?.code === 'refused:revoked') return pending();
+          const page = plain<{ entries: { bytes: Uint8Array }[]; more: boolean }>(glue.account_history_page(check(answer)));
+          if (page.more && page.entries.length === 0) throw makeFault('Malformed', 'malformed', 'The history page made no progress.');
+          for (const entry of page.entries) { entries.push(entry.bytes); bytes += entry.bytes.length; }
+          if (entries.length > 2 ** 18 || bytes > 256 * 1024 * 1024) throw makeFault('Unavailable', 'unavailable', 'The history exceeds the download bounds.');
+          if (page.more) continue;
+          let result: { admitted: boolean; stores: Store[] };
+          try {
+            const head = check(await get('/head'));
+            result = plain(glue.account_verify_at_head(account, 1n, account, member, request, endpoint, head,
+              entries.map(entry => new glue.ByteString(entry)), BigInt(this.nowMs)));
+          } catch (error) {
+            if (attempt < 3 && isAccountFault(error) && ['unavailable', 'refused:rollback'].includes(error.code)) continue retry;
+            throw error;
+          }
+          if (result.admitted) {
+            throwIfAborted(waiting);
+            await this.persist(result.stores);
+            return this.reconcile(signal);
+          }
+          return pending();
+        }
+      }
     });
   }
   private pendingRequests(members: readonly AccountMember[]): AccessRequest[] {
@@ -916,7 +1005,7 @@ export class SessionWorker {
     this.memberId = await keyIdOf(this.memberKeys);
     this.accountId = account;
     if (!plain<AccountMember[]>(owner.run(e => e.members())).some(m => m.id === this.memberId)) {
-      const memberRaw = await this.ownRequestBytes(waiting);
+      const memberRaw = await this.ownRequestBytes(account, waiting);
       // This device made the request itself, with its own member key: there is no second device to pair with, so it reads
       // its own canonical request as the scan path does (§9.1). A fresh ledger: nothing failed.
       // The creation's engine keeps the time it opened at; bring it to the scan's time, which the pairing may not precede (§9.1).
