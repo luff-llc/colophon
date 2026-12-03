@@ -3985,7 +3985,8 @@ fn a_namespace_is_added_by_the_control_rule_only_and_its_entry_is_a_closed_forma
         .next()
         .unwrap()
         .clone();
-    let edits: Vec<Box<dyn Fn(&mut Value)>> = vec![
+    type Edit = Box<dyn Fn(&mut Value)>;
+    let edits: Vec<Edit> = vec![
         Box::new(|b| b["later"] = json!(true)),
         Box::new(|b| b["namespaces"][0]["later"] = json!(true)),
         Box::new(|b| b["namespaces"][0]["kinds"][0]["later"] = json!(true)),

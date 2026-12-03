@@ -116,6 +116,24 @@ fn authenticated_unknown_entry_stops_at_the_held_prefix_without_storing_the_entr
         before.entries
     );
     assert!(home.is_stopped(NOW).unwrap());
+
+    // A stop is kept under the format that recorded it. A checkpoint of an earlier format is
+    // folded again from the objects it holds: the floor is gone, the admitted history is not.
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let mut stored: serde_json::Value = serde_json::from_slice(&home.to_bytes().unwrap()).unwrap();
+    let held = STANDARD.decode(stored["checkpoint"].as_str().unwrap()).unwrap();
+    let mut checkpoint: serde_json::Value = serde_json::from_slice(&held).unwrap();
+    checkpoint["version"] = json!(checkpoint["version"].as_u64().unwrap() - 1);
+    stored["checkpoint"] = json!(STANDARD.encode(serde_json::to_vec(&checkpoint).unwrap()));
+    let upgraded = HomeState::from_bytes(&serde_json::to_vec(&stored).unwrap()).unwrap();
+    assert_eq!(upgraded.persisted().unwrap().stop_floor(), None);
+    let (_, verdict) = upgraded.verified_history(NOW).unwrap();
+    assert!(!verdict.is_stopped());
+    assert_eq!(verdict.state.unwrap().history().len() as u64, n);
+    assert_eq!(
+        upgraded.persisted().unwrap().objects().unwrap().entries,
+        before.entries
+    );
 }
 
 fn setup() -> Stopped {

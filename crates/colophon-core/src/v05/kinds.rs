@@ -166,8 +166,8 @@ fn valid_field_name(s: &str) -> bool {
         && s != "id"
 }
 
-/// One kind document, parsed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One kind document, parsed. Never stored in this form: see [`Kinds`].
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kind {
     /// The operation kind this document describes.
     pub name: String,
@@ -235,7 +235,7 @@ impl Kind {
                 FieldType::List(_) | FieldType::Json => true,
             };
             require(
-                max.is_none_or(|m| bounded && m >= 1 && m <= MAX_PAYLOAD_BYTES),
+                max.is_none_or(|m| bounded && (1..=MAX_PAYLOAD_BYTES).contains(&m)),
                 "kind: max is out of range or not allowed for this type",
             )?;
             f.finish_closed()?;
@@ -311,8 +311,21 @@ impl Kind {
 }
 
 /// The kind documents of one namespace, sorted by name.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Only the documents are persisted; a stored copy is parsed again on load, so a checkpoint
+/// cannot hold kinds the entry format would have refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kinds(Vec<Kind>);
+impl Serialize for Kinds {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        self.documents().serialize(s)
+    }
+}
+impl<'de> Deserialize<'de> for Kinds {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Self::parse(Vec::<Value>::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
 impl Kinds {
     /// Parse a namespace's kind documents: 1 to 64, sorted by name and distinct.
     pub fn parse(documents: Vec<Value>) -> Result<Self> {
@@ -422,10 +435,18 @@ impl Source {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Record {
     fields: BTreeMap<String, (Value, Source)>,
+    /// Under `replace`, the operation that set the whole record. It decides the winner even
+    /// when a payload carries no field, so the order of arrival never does.
+    whole: Option<Source>,
 }
 impl Record {
     fn latest(&self) -> Option<&Source> {
-        self.fields.values().map(|(_, s)| s).max_by(|a, b| a.stamp.cmp(&b.stamp))
+        self.whole.as_ref().or_else(|| {
+            self.fields
+                .values()
+                .map(|(_, s)| s)
+                .max_by(|a, b| a.stamp.cmp(&b.stamp))
+        })
     }
 }
 
@@ -505,7 +526,12 @@ impl KindState {
             .entry(id.to_string())
             .or_default();
         if kind.merge == Merge::Replace {
-            if record.latest().is_none_or(|l| l.stamp < source.stamp) {
+            if record
+                .whole
+                .as_ref()
+                .is_none_or(|l| l.stamp < source.stamp)
+            {
+                record.whole = Some(source.clone());
                 record.fields = payload
                     .iter()
                     .filter(|(name, _)| *name != "id")
@@ -853,6 +879,38 @@ mod tests {
             let chosen: Vec<usize> = order.iter().map(|i| picks[*i]).collect();
             assert_eq!(fold(&chosen), expected, "{chosen:?}");
         }
+        // `replace` with nothing required: an empty later payload still wins, in any order.
+        let mut bare = doc("bare", "replace");
+        bare["required"] = json!([]);
+        let bare_kinds = Arc::new(Kinds::parse(vec![bare]).unwrap());
+        let bare_ops = [
+            op("bare", 5, "ann", "b1", json!({"id": "x"})),
+            op("bare", 1, "bob", "b2", json!({"id": "x", "title": "old"})),
+            op("bare", 3, "bob", "b3", json!({"id": "x", "state": "mid"})),
+            op("bare", 5, "bob", "b4", json!({"id": "y", "title": "kept"})),
+            op("bare", 2, "ann", "b5", json!({"id": "y"})),
+        ];
+        let fold_bare = |order: &[usize]| {
+            let mut state = KindState::new(bare_kinds.clone());
+            for i in order {
+                state.apply(&bare_ops[*i]);
+            }
+            state.query("read", &json!({})).unwrap()
+        };
+        let expected = fold_bare(&[0, 1, 2, 3, 4]);
+        assert_eq!(expected["records"]["bare"][0]["value"], json!({}));
+        assert_eq!(expected["records"]["bare"][0]["updated"]["operation"], "b1");
+        assert_eq!(expected["records"]["bare"][1]["value"], json!({"title": "kept"}));
+        for order in permutations(bare_ops.len()) {
+            assert_eq!(fold_bare(&order), expected, "{order:?}");
+        }
+        // Stored kinds are their documents, parsed again on load.
+        let stored = serde_json::to_value(bare_kinds.as_ref()).unwrap();
+        assert_eq!(stored, json!(bare_kinds.documents()));
+        assert_eq!(serde_json::from_value::<Kinds>(stored.clone()).unwrap(), *bare_kinds);
+        let mut tampered = stored;
+        tampered[0]["script"] = json!("run()");
+        assert!(serde_json::from_value::<Kinds>(tampered).is_err());
         // The same operation delivered twice changes nothing.
         let mut twice: Vec<usize> = (0..ops.len()).collect();
         twice.extend(0..ops.len());

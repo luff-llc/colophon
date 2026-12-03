@@ -134,7 +134,10 @@ pub struct Persisted {
 }
 
 /// Current format of a local history checkpoint.
-const CHECKPOINT_VERSION: u32 = 8;
+/// 9: the state holds namespaces declared after creation and their kind documents, and an
+/// older build stopped at `namespace.add`, so its checkpoints (and the stop they hold) are
+/// rebuilt.
+const CHECKPOINT_VERSION: u32 = 9;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
@@ -367,6 +370,24 @@ impl Persisted {
             ..Self::default()
         };
         Self::checkpoint(objects, &previous, now_ms)
+    }
+
+    /// A stored checkpoint of another format, folded again from the objects it holds itself and
+    /// at its own verifier clock: for a home, which keeps its objects nowhere else. As with
+    /// [`Persisted::rebuild`], head marks and a stop floor of another format are not carried
+    /// over. A checkpoint of the current format is never rebuilt here: its refusal stands.
+    pub(crate) fn refold_other_format(bytes: &[u8]) -> crate::v05::Result<Self> {
+        let unknown = || crate::v05::malformed("unknown checkpoint version");
+        let saved: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| unknown())?;
+        let version = saved["version"].as_u64().ok_or_else(unknown)?;
+        crate::v05::require(
+            version != u64::from(CHECKPOINT_VERSION),
+            "unreadable checkpoint",
+        )?;
+        let objects: Objects =
+            serde_json::from_value(saved["objects"].clone()).map_err(|_| unknown())?;
+        let now_ms = saved["now_ms"].as_i64().ok_or_else(unknown)?;
+        Ok(Self::checkpoint(&objects, &Self::default(), now_ms))
     }
 
     /// Objects retained for rollback, conflict reconsideration and call-view construction.

@@ -361,7 +361,20 @@ impl HomeState {
             state.version == STATE_VERSION,
             "unknown home checkpoint version",
         )?;
-        state.parsed = Some(Persisted::from_bytes(&state.checkpoint_bytes)?);
+        // A checkpoint of another format is folded again from the objects it holds, as a
+        // device rebuilds its own: the home's admissions, cursors and receipts are kept, and a
+        // stop an older build recorded for a format this build reads is gone.
+        let parsed = match Persisted::from_bytes(&state.checkpoint_bytes) {
+            Ok(p) => p,
+            Err(refused) => {
+                let Ok(p) = Persisted::refold_other_format(&state.checkpoint_bytes) else {
+                    return Err(refused);
+                };
+                state.checkpoint_bytes = p.to_bytes()?;
+                p
+            }
+        };
+        state.parsed = Some(parsed);
         check_intervals(&state.serving)?;
         require(
             state.next_cursor > 0
