@@ -373,6 +373,7 @@ impl Derived {
         let Some(state) = verdict.state.as_ref() else {
             return Err(match &verdict.stop {
                 Some(crate::v05::history::Stop::Failed { failure, .. }) => failure.clone(),
+                Some(crate::v05::history::Stop::Fork { .. }) => Failure::Refused(crate::v05::Reason::Fork),
                 _ => Failure::Unavailable("the held objects hold no verified genesis".into()),
             });
         };

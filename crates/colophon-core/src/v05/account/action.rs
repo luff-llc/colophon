@@ -15,7 +15,7 @@ use crate::v05::descriptor::{Controller, MemberRule, Role};
 use crate::v05::encoding::bounds;
 use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::keyring::Keyring;
-use crate::v05::history::{Objects, Stop};
+use crate::v05::history::Stop;
 use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::pairing::ConfirmedPairing;
@@ -429,12 +429,8 @@ impl Account {
         }
     }
 
-    fn writable_objects(&self) -> std::borrow::Cow<'_, Objects> {
-        self.d.verdict.writable_objects(&self.d.effective)
-    }
-
     /// Writes need a clean history and no rollback (§13.3).
-    fn require_writable(&self) -> Result<()> {
+    pub(super) fn require_writable(&self) -> Result<()> {
         self.refuse_if_stopped()?;
         self.d.auth.require_clean()?;
         if self.d.verdict.rollback {
@@ -551,7 +547,7 @@ impl Account {
         self.require_writable()?;
         self.spend_pairing(request, pairing)?;
         let batch = prepare_grant(
-            &self.writable_objects(),
+            &self.d.effective,
             self.now_ms,
             signers,
             self.now_ms,
@@ -582,7 +578,7 @@ impl Account {
         self.require_writable()?;
         crate::v05::write::check_issued(expires_ms)?;
         let batch = prepare_renew(
-            &self.writable_objects(),
+            &self.d.effective,
             self.now_ms,
             signers,
             self.now_ms,
@@ -606,7 +602,7 @@ impl Account {
     ) -> Result<PendingAction> {
         self.require_writable()?;
         let batch = crate::v05::write::records::prepare_renew_shares(
-            &self.writable_objects(),
+            &self.d.effective,
             self.now_ms,
             signers,
             self.now_ms,
@@ -644,7 +640,7 @@ impl Account {
             },
         };
         let prepared = prepare_revoke(
-            &self.writable_objects(),
+            &self.d.effective,
             &self.records,
             self.now_ms,
             signers,
@@ -679,7 +675,7 @@ impl Account {
     pub fn begin_end_sessions(&self, member: &str, signers: &[String]) -> Result<PendingAction> {
         self.require_writable()?;
         let batch = prepare_signed(
-            &self.writable_objects(),
+            &self.d.effective,
             self.now_ms,
             Kind::EndSessions {
                 member: member.to_string(),
@@ -695,7 +691,7 @@ impl Account {
         self.require_writable()?;
         let me = self.me_member()?;
         let batch = prepare_end_sessions_by_member(
-            &self.writable_objects(),
+            &self.d.effective,
             self.now_ms,
             &me,
             self.now_ms,
@@ -713,7 +709,7 @@ impl Account {
     ) -> Result<PendingAction> {
         self.require_writable()?;
         let (batch, keys) = prepare_rekey(
-            &self.writable_objects(),
+            &self.d.effective,
             self.now_ms,
             signers,
             self.now_ms,
@@ -784,7 +780,7 @@ impl Account {
             Ok(())
         })?;
         let batch = prepare_signed(
-            &self.writable_objects(),
+            &self.d.effective,
             self.now_ms,
             Kind::Keyring { keyring: new },
             self.now_ms,
@@ -1070,7 +1066,7 @@ impl Account {
                     Ok(())
                 })?;
                 let batch = prepare_signed(
-                    &self.writable_objects(),
+                    &self.d.effective,
                     self.now_ms,
                     Kind::Keyring { keyring: new },
                     self.now_ms,
@@ -1086,7 +1082,7 @@ impl Account {
                 let old = self.current_seed()?;
                 let previous = old.seal_previous(&new_seed, &mut Entropy::new(seal))?;
                 let batch = prepare_signed(
-                    &self.writable_objects(),
+                    &self.d.effective,
                     self.now_ms,
                     Kind::Vault {
                         vault: new_seed.public()?.to_value(),
@@ -1128,7 +1124,7 @@ impl Account {
                     }),
                 );
                 let batch = prepare_transition(
-                    &self.writable_objects(),
+                    &self.d.effective,
                     self.now_ms,
                     &TransitionParams {
                         anchor: None,
@@ -1203,7 +1199,7 @@ impl Account {
         self.check_grant_component(change)?;
         self.check_members_against_change_keys(change)?;
         let batch = prepare_transition(
-            &self.writable_objects(),
+            &self.d.effective,
             self.now_ms,
             &TransitionParams {
                 anchor: None,
@@ -1359,7 +1355,7 @@ impl Account {
             None,
         )?;
         let batch = prepare_veto(
-            &self.writable_objects(),
+            &self.d.effective,
             self.now_ms,
             &VetoParams {
                 transition: bytes,
@@ -1403,7 +1399,7 @@ impl Account {
             "the transition does not remove or demote that key",
         )?;
         let batch = prepare_suspend(
-            &self.writable_objects(),
+            &self.d.effective,
             self.now_ms,
             key,
             transition,
@@ -1457,7 +1453,7 @@ impl Account {
             return Err(Failure::Refused(Reason::Rollback));
         }
         let batch = prepare_resolve(
-            &self.writable_objects(),
+            &self.d.effective,
             self.now_ms,
             anchor,
             kept,
@@ -1600,8 +1596,8 @@ impl Account {
         // `prepare_vetoed`, `prepare_activate` and `prepare_final` (which verify them again
         // each), at one verification instead of one per held transition and activation.
         let once = std::cell::OnceCell::new();
-        let objects = self.writable_objects();
-        let verified = || once.get_or_init(|| VerifiedObjects::new(&objects, self.now_ms));
+        let objects = &self.d.effective;
+        let verified = || once.get_or_init(|| VerifiedObjects::new(objects, self.now_ms));
         for (_, digest) in &order {
             if !forked {
                 for (td, vd) in vetoes.iter().filter(|(td, _)| td == digest) {
@@ -1760,7 +1756,7 @@ impl Account {
         self.require_writable()?;
         let me = self.me_member()?;
         let prepared = prepare_resolution(
-            &self.writable_objects(),
+            &self.d.effective,
             &self.records,
             &self.d.keys,
             self.now_ms,
@@ -2123,7 +2119,7 @@ impl Account {
     /// Re-verify over the current objects: the candidate must hold and accept the new object.
     /// Every check runs before anything changes, whether or not the history was clean; only
     /// then does the account change (and a seed made by the action is held only with it).
-    fn apply_extra(
+    pub(super) fn apply_extra(
         &mut self,
         extra: Incoming,
         mut finished: Finished,

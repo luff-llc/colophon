@@ -21,9 +21,10 @@ pub use state::{
     check_pending_transition, check_pending_veto, Activation, Claim, HomeStatus, MemberRecord,
     NotCurrent, Principal, State, Suspension,
 };
-pub(crate) use state::{check_pending_veto_with, check_transition, TCheck};
+pub(crate) use state::{belongs_to_account, check_pending_veto_with, check_transition, TCheck};
 pub use succession::{succession_status, SuccessionStatus, SuccessionTiming};
 
+use crate::v05::ids::AccountId;
 use crate::v05::{Failure, Unknown};
 use envelope::AuthEnvelope;
 use std::collections::BTreeMap;
@@ -131,6 +132,7 @@ pub struct Persisted {
     /// The highest accepted `(seq, digest)`.
     pub high_water: Option<(u64, String)>,
     checkpoint: Option<Checkpoint>,
+    account: Option<AccountId>,
     /// Per home member ID, the highest `(seq, digest)` of a head accepted from it (§13.3).
     head_marks: BTreeMap<String, (u64, String)>,
     /// This verifier saw the succession verified (§15.1: "a verifier that has persisted a
@@ -155,7 +157,9 @@ const CHECKPOINT_VERSION: u32 = 7;
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
     version: u32,
-    // Recheck membership and share rules on the first open of a pre-0.5.8 checkpoint.
+    #[serde(default)]
+    account: Option<AccountId>,
+    // Recheck membership and share rules on the first open of a pre-0.6 checkpoint.
     #[serde(default)]
     strict_membership: bool,
     now_ms: i64,
@@ -178,11 +182,29 @@ struct Checkpoint {
 }
 
 impl Persisted {
+    /// Start verification bound to a locally known account ID (the digest of its seq-1 body).
+    /// Use this when opening a known account without a folded checkpoint.
+    pub fn for_account(account: AccountId) -> Self {
+        Self::default().bind_account(account)
+    }
+
+    pub(crate) fn bind_account(mut self, account: AccountId) -> Self {
+        self.account = Some(account);
+        self
+    }
+
+    fn account(&self) -> Option<&AccountId> {
+        self.account.as_ref().or_else(|| {
+            self.checkpoint.as_ref()?.state.as_ref().map(State::account)
+        })
+    }
+
     /// A rollback marker without a folded state.
     pub fn high_water(seq: u64, digest: String) -> Self {
         Self {
             high_water: Some((seq, digest)),
             checkpoint: None,
+            account: None,
             head_marks: BTreeMap::new(),
             succession_verified: false,
             stop_floor: None,
@@ -282,7 +304,9 @@ impl Persisted {
                     .last()
                     .map(|d| (verdict.branch.len() as u64, d.clone()))
             });
+        let account = previous.account().cloned();
         Self {
+            account: account.clone(),
             high_water: high_water.clone(),
             head_marks: previous.head_marks.clone(),
             succession_verified: previous.succession_verified,
@@ -290,6 +314,7 @@ impl Persisted {
             folded_here: !resumed || previous.folded_here,
             checkpoint: Some(Checkpoint {
                 version: CHECKPOINT_VERSION,
+                account,
                 strict_membership: true,
                 now_ms,
                 state: verdict.state,
@@ -333,6 +358,7 @@ impl Persisted {
     /// so nothing a replay cannot recompute is lost. A verifier given it replays the history.
     pub fn without_checkpoint(&self) -> Self {
         let mut p = Self {
+            account: self.account().cloned(),
             high_water: self.high_water.clone(),
             head_marks: self.head_marks.clone(),
             succession_verified: self.succession_verified,
@@ -354,6 +380,7 @@ impl Persisted {
             .as_ref()
             .ok_or_else(|| crate::v05::malformed("no folded checkpoint"))?;
         let mut cp = cp.clone();
+        cp.account = self.account().cloned();
         cp.high_water = self.high_water.clone();
         cp.head_marks = self.head_marks.clone();
         cp.succession_verified = self.succession_verified;
@@ -374,6 +401,7 @@ impl Persisted {
         }
         check_head_marks(&cp.head_marks)?;
         Ok(Self {
+            account: cp.account.clone(),
             high_water: cp.high_water.clone(),
             head_marks: cp.head_marks.clone(),
             succession_verified: cp.succession_verified,
@@ -388,6 +416,15 @@ impl Persisted {
     /// can recompute, so they are read from the old bytes of any format, ignoring what does not
     /// parse or fails the shape check. Never call this with bytes from a peer.
     pub fn rebuild(objects: &Objects, old: &[u8], now_ms: i64) -> Self {
+        Self::rebuild_bound(objects, old, now_ms, None)
+    }
+
+    pub(crate) fn rebuild_bound(
+        objects: &Objects,
+        old: &[u8],
+        now_ms: i64,
+        account: Option<AccountId>,
+    ) -> Self {
         let marks = serde_json::from_slice::<serde_json::Value>(old)
             .ok()
             .and_then(|v| v.get("head_marks").cloned())
@@ -407,6 +444,7 @@ impl Persisted {
             .and_then(|f| serde_json::from_value::<Option<(u64, Option<u64>)>>(f).ok())
             .flatten();
         let previous = Self {
+            account,
             head_marks: marks,
             succession_verified: kept,
             stop_floor: floor,
@@ -512,24 +550,9 @@ pub struct Verdict {
     pub stopped: Option<u64>,
 }
 impl Verdict {
-    /// Input for a local action builder. The complete set stays held for reporting and replay.
-    pub(crate) fn writable_objects<'a>(
-        &self,
-        objects: &'a Objects,
-    ) -> std::borrow::Cow<'a, Objects> {
-        if !self.unverified_suffix {
-            return std::borrow::Cow::Borrowed(objects);
-        }
-        let mut prefix = objects.clone();
-        let seq = self.branch.len() as u64 + 1;
-        prefix.entries.retain(|bytes| {
-            if state::raw_seq(bytes) != Some(seq) {
-                return true;
-            }
-            // Candidates on another branch may still be needed to judge an earlier conflict.
-            parse_entry(bytes).is_ok_and(|entry| entry.previous.as_ref() != self.branch.last())
-        });
-        std::borrow::Cow::Owned(prefix)
+    /// True when the stop is a diagnostic for an unauthenticated suffix of a verified history.
+    pub fn has_unverified_suffix(&self) -> bool {
+        self.unverified_suffix
     }
 
     /// True when the reader is stopped for the account ([`Verdict::stopped`], §1 "A stop").
@@ -656,7 +679,7 @@ fn resume_point<'a>(objects: &Objects, persisted: &'a Persisted, now_ms: i64) ->
         && saved.upgrade_seq.is_none()
         && saved.succession.is_none()
         && cp.objects.entries.len() == saved.history().len();
-    quiet.then_some(saved)
+    (quiet && persisted.account() == Some(saved.account())).then_some(saved)
 }
 
 /// [`verify_history`] from an unchanged checkpoint ([`resume_point`]): the verdict [`replay_resumed`]
@@ -716,9 +739,13 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
     let mut by_seq: BTreeMap<u64, Vec<Result<Entry, Failure>>> = BTreeMap::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut parse_failures: BTreeMap<u64, (String, Failure)> = BTreeMap::new();
+    let account = persisted.account();
     for bytes in &objects.entries {
         match parse_entry(bytes) {
             Ok(e) => {
+                if e.seq == 1 && account.is_some_and(|id| id.as_str() != e.env.digest) {
+                    continue;
+                }
                 // One body under several envelopes is one object (§2.2); every envelope is
                 // kept and judged, in byte order, so that a keyless envelope over a real
                 // body can never stand in for it.
@@ -730,6 +757,9 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
                 // Position from the raw body when the header doesn't parse. Several failures at
                 // one seq: the one with the lowest envelope digest, so input order never matters.
                 let seq = state::raw_seq(bytes).unwrap_or(0);
+                if seq == 1 && account.is_some_and(|id| !state::belongs_to_account(bytes, id)) {
+                    continue;
+                }
                 let d = crate::v05::encoding::digest(bytes);
                 match parse_failures.get(&seq) {
                     Some((old, _)) if old <= &d => {}
@@ -762,29 +792,6 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
     let mut st: Option<State> = None;
     let mut resumed = false;
     let prepared = crate::v05::signature::PreparedKeys::default();
-    if let Some(result) = upgrade::bootstrap(objects, now_ms, || {
-        by_seq
-            .get(&1)
-            .into_iter()
-            .flatten()
-            .filter_map(|r| r.as_ref().ok())
-            .any(|e| {
-                e.previous.is_none()
-                    && state::genesis(e, now_ms, &objects.predecessor, &prepared).is_ok()
-            })
-    }) {
-        match result {
-            Ok(saved) => {
-                verdict.branch = saved.history().to_vec();
-                st = Some(saved);
-            }
-            Err(stop) => {
-                verdict.stop = Some(stop);
-                verdict.stopped = stopped_at(&verdict.stop);
-                return (verdict, false);
-            }
-        }
-    }
     // Fast path: append to the verified folded state. An earlier candidate, new head,
     // prior conflict, or backwards clock requires replay of the retained objects. In
     // particular a high-water marker never freezes a provisional branch.
@@ -793,6 +800,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
             let retained: std::collections::BTreeSet<&Vec<u8>> =
                 cp.objects.entries.iter().collect();
             let safe = cp.strict_membership
+                && account == Some(saved.account())
                 && !cp.conflicts
                 && cp.held_until.is_none_or(|t| now_ms < t)
                 && now_ms >= cp.now_ms
@@ -804,6 +812,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
                 && incoming.entries.iter().all(|b| {
                     retained.contains(b)
                         || parse_entry(b).is_ok_and(|e| e.seq > saved.history().len() as u64)
+                        || !state::belongs_to_account(b, saved.account())
                 });
             if safe {
                 verdict.branch = saved.history().to_vec();
@@ -824,6 +833,40 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         predecessor: &objects.predecessor,
         now_ms,
     };
+    if st.is_none() {
+        if let Some(legacy) = upgrade::bootstrap(objects, now_ms, account) {
+            // An incomplete or invalid legacy prefix cannot displace a native genesis,
+            // including one that authenticated but is waiting for its clock or predecessor.
+            let native = by_seq.get(&1).into_iter().flatten().any(|r| {
+                r.as_ref().is_ok_and(|e| {
+                    e.previous.is_none()
+                        && matches!(
+                            state::genesis(e, now_ms, &objects.predecessor, &folder.prepared),
+                            Ok(_) | Err(state::Outcome::Held(_))
+                                | Err(state::Outcome::Fail(Failure::Unavailable(_) | Failure::NewerFormat(_)))
+                        )
+                })
+            });
+            match legacy {
+                Ok(saved) if !native => {
+                    verdict.branch = saved.history().to_vec();
+                    st = Some(saved);
+                }
+                Ok(_) => {
+                    // A complete upgrade and a native account have different seq-1 digests.
+                    // With no local binding, neither may stand in for the other.
+                    verdict.stop = Some(Stop::Fork { seq: 1 });
+                }
+                Err(Stop::Held { .. }) if native => verdict.stop = Some(Stop::Fork { seq: 1 }),
+                Err(stop) if !native => verdict.stop = Some(stop),
+                Err(_) => {}
+            }
+            if verdict.stop.is_some() {
+                finish_verdict(&mut verdict, None, persisted);
+                return (verdict, false);
+            }
+        }
+    }
     let mut st = folder.run(st, &mut verdict, true);
     // Finishing the succession changes only the state, so the rollback mark, which reads the
     // branch, is the same whether it is set before or after.
@@ -933,6 +976,8 @@ impl Folder<'_> {
                         Err(o) => {
                             if first_result.is_none()
                                 || matches!(&o, state::Outcome::Fail(Failure::NewerFormat(_)))
+                                || (matches!(&o, state::Outcome::Held(_))
+                                    && !matches!(&first_result, Some((_, state::Outcome::Fail(Failure::NewerFormat(_)))))
                             {
                                 first_result = Some((*e, o));
                             }
@@ -965,6 +1010,15 @@ impl Folder<'_> {
                 if let Some(t) = held_at {
                     verdict.held_until = Some(verdict.held_until.map_or(t, |h| h.min(t)));
                 }
+            }
+            if st.is_none() && !valid.is_empty() && first_failure.as_ref().is_some_and(|(stop, _)| {
+                matches!(stop,
+                    Stop::Held { .. }
+                        | Stop::Failed { failure: Failure::Unavailable(_) | Failure::NewerFormat(_), .. }
+                )
+            }) {
+                verdict.stop = Some(Stop::Fork { seq });
+                break;
             }
             let chosen = match valid.len() {
                 0 => {

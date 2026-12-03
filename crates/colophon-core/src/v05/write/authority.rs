@@ -65,8 +65,8 @@ impl PendingBatch {
         &self.steps
     }
     /// Assemble the envelopes from `signatures` (one per step, in order), verify the result
-    /// under §8 with `verify_history`, and return the records. Nothing is returned unless the
-    /// verifier says `ok`; a held result (a due time or `issued` in the future) is
+    /// under §8 with `verify_history`, and return the records if the requested write verifies.
+    /// An unauthenticated suffix beyond the write does not block it. A held result is
     /// `unavailable`, and an unresolved fork is `refused:fork`.
     pub fn finish(self, signatures: Vec<SignatureResult>) -> Result<Records> {
         if signatures.len() != self.steps.len() {
@@ -146,10 +146,12 @@ impl PendingBatch {
     }
 }
 
-/// The verified state at the head of the held objects. Any stop of the verifier is the error.
+/// The verified state at a writable head of the held objects.
 pub(crate) fn head_state(objects: &Objects, now_ms: i64) -> Result<State> {
     let verdict = verify_history(objects, &Persisted::default(), now_ms);
-    stop_to_error(&verdict.stop)?;
+    if !verdict.has_unverified_suffix() {
+        stop_to_error(&verdict.stop)?;
+    }
     verdict
         .state
         .ok_or_else(|| malformed("the held objects hold no genesis"))
@@ -179,7 +181,8 @@ fn verify_appended(
     // verified state, not a failure of this entry, which must still be the branch head. A 0.5
     // reader records it as any activation until the raise is final (§13.6).
     let final_raise = verdict.state.as_ref().and_then(|s| s.stopped_at());
-    if final_raise.is_none() || final_raise != verdict.stopped {
+    let unauthenticated_after_write = verdict.has_unverified_suffix() && verdict.seq() > seq;
+    if !unauthenticated_after_write && (final_raise.is_none() || final_raise != verdict.stopped) {
         stop_to_error(&verdict.stop)?;
     }
     let want = digest(body);
@@ -1343,7 +1346,12 @@ impl<'a> VerifiedObjects<'a> {
         let fork = matches!(verdict.stop, Some(Stop::Fork { .. }));
         let held_until = verdict.held_until;
         let conflicts = !verdict.conflicts.is_empty();
-        let head = stop_to_error(&verdict.stop).and_then(|()| {
+        let writable = if verdict.has_unverified_suffix() {
+            Ok(())
+        } else {
+            stop_to_error(&verdict.stop)
+        };
+        let head = writable.and_then(|()| {
             verdict
                 .state
                 .ok_or_else(|| malformed("the held objects hold no genesis"))

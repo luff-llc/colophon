@@ -216,3 +216,25 @@ fn member_content_errors_do_not_stop_history() {
     assert_eq!(verdict.branch.len(), 2);
     assert_eq!(verdict.stopped, None);
 }
+
+
+#[test]
+fn unrelated_legacy_genesis_preserves_held_and_unavailable_native_genesis() {
+    let (_, mut future, _) = vector("t-vetoed-beats-activate");
+    future.entries.truncate(1);
+    let issued = body(&future.entries[0]);
+    let early = parse_date(issued["issued"].as_str().unwrap()).unwrap() - 61_000;
+
+    let (mut unavailable, now) = chain_objects();
+    unavailable.predecessor.clear();
+    let legacy =
+        fs::read(cand().join("upgrade/accept/records/authority/00000001.json")).unwrap();
+    for (mut objects, now, expected) in [(future, early, "held"), (unavailable, now, "unavailable")] {
+        let before = verify_history(&objects, &Persisted::default(), now);
+        assert_eq!(before.code(), expected);
+        objects.entries.push(legacy.clone());
+        let after = verify_history(&objects, &Persisted::default(), now);
+        assert_eq!(after.stop, before.stop);
+        assert!(after.state.is_none());
+    }
+}

@@ -285,6 +285,39 @@ fn read_envelope(bytes: &[u8]) -> std::result::Result<ReadEnvelope, (Option<u64>
     Ok((outer, body, value, seq, issued_ms, signer))
 }
 
+fn read_record(
+    outer: Value,
+    body: Vec<u8>,
+    value: Value,
+    issued_ms: i64,
+    signer: String,
+    digest: String,
+) -> Result<Record> {
+    let mut signatures = vec![item(&outer, signer)?];
+    if let Some(cos) = outer.get("cosignatures") {
+        for c in cos.as_array().ok_or_else(|| malformed("Swift cosignatures"))? {
+            signatures.push(item(c, text(c, "signer")?.into())?);
+        }
+    }
+    Ok(Record { body, value, digest, issued_ms, signatures })
+}
+
+/// Check a single envelope using the already verified state just before its sequence.
+pub(crate) fn check_candidate(history: &History, seq: u64, bytes: &[u8]) -> Result<Record> {
+    let (outer, body, value, found, issued, signer) = read_envelope(bytes).map_err(|(_, f)| f)?;
+    require(found == seq && seq >= 1, "Swift candidate sequence")?;
+    let prior = if seq == 1 {
+        None
+    } else {
+        let i = usize::try_from(seq - 2).map_err(|_| malformed("Swift sequence"))?;
+        Some(history.entries.get(i).zip(history.states.get(i))
+            .ok_or_else(|| malformed("Swift sequence gap"))?)
+    };
+    let body_digest = digest(&body);
+    let e = read_record(outer, body, value, issued, signer, body_digest)?;
+    append(prior, e).map(|(entry, _)| entry)
+}
+
 /// Replay a predecessor in any arrival order. Several envelopes over one body are one entry,
 /// valid when any of them is (the first in byte order that verifies, never the first to
 /// arrive); differing bodies at a sequence are rejected as a fork, never selected by arrival.
@@ -323,26 +356,8 @@ pub fn verify(entries: &[Vec<u8>]) -> Result<History> {
             // the other envelopes alone, whatever order they arrive in.
             Err((None, _)) => continue,
         };
-        let wrapper = || -> Result<Vec<SigItem>> {
-            let mut signatures = vec![item(&outer, signer)?];
-            if let Some(cos) = outer.get("cosignatures") {
-                for c in cos
-                    .as_array()
-                    .ok_or_else(|| malformed("Swift cosignatures"))?
-                {
-                    signatures.push(item(c, text(c, "signer")?.into())?);
-                }
-            }
-            Ok(signatures)
-        };
         let body_digest = digest(&body);
-        let record = wrapper().map(|signatures| Record {
-            digest: body_digest.clone(),
-            body,
-            value,
-            issued_ms,
-            signatures,
-        });
+        let record = read_record(outer, body, value, issued_ms, signer, body_digest.clone());
         parsed
             .entry(seq)
             .or_default()
@@ -375,7 +390,7 @@ pub fn verify(entries: &[Vec<u8>]) -> Result<History> {
         let mut first = None;
         for envelopes in candidates.into_values() {
             for e in envelopes.into_values() {
-                match e.and_then(|e| append(&out, e)) {
+                match e.and_then(|e| append(out.entries.last().zip(out.states.last()), e)) {
                     Ok(next) => {
                         valid.push(next);
                         break;
@@ -409,12 +424,11 @@ pub(crate) fn layout_signers_meet_rule(s: &Snapshot, ids: &BTreeSet<String>) -> 
     ids.iter().filter(|id| controls(id)).count() as u64 >= s.threshold && ids.iter().all(controls)
 }
 
-fn append(out: &History, mut e: Record) -> Result<(Record, Snapshot)> {
-    let seq = out.entries.len() as u64 + 1;
-    let mut current = out.states.last().cloned();
+fn append(prior: Option<(&Record, &Snapshot)>, mut e: Record) -> Result<(Record, Snapshot)> {
+    let mut current = prior.map(|(_, snapshot)| snapshot.clone());
     let v = &e.value;
     let kind = text(v, "kind")?;
-    if seq == 1 {
+    if prior.is_none() {
         require(
             kind == "genesis" && v["by"] == "root" && v.get("previous").is_none(),
             "Swift genesis",
@@ -459,7 +473,7 @@ fn append(out: &History, mut e: Record) -> Result<(Record, Snapshot)> {
         )?;
     } else {
         require(
-            v["previous"].as_str() == out.entries.last().map(|x| x.digest.as_str()),
+            v["previous"].as_str() == prior.map(|(e, _)| e.digest.as_str()),
             "Swift previous",
         )?;
     }
@@ -575,7 +589,7 @@ fn append(out: &History, mut e: Record) -> Result<(Record, Snapshot)> {
     }
     let mut next = s.clone();
     match kind {
-        "genesis" if seq == 1 => {}
+        "genesis" if prior.is_none() => {}
         "keyring" => {
             next = new_keyring(v, s)?;
         }

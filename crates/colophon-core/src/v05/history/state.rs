@@ -501,13 +501,27 @@ impl NotCurrent {
     }
 }
 
+fn raw_body(bytes: &[u8]) -> Option<(Vec<u8>, Value)> {
+    let envelope: Value = serde_json::from_slice(bytes).ok()?;
+    let bytes = crate::v05::encoding::decode_base64(
+        envelope.get("body")?.as_str()?,
+        bounds::AUTHORITY_BODY,
+    )
+    .ok()?;
+    let body = serde_json::from_slice(&bytes).ok()?;
+    Some((bytes, body))
+}
+
 /// Seq of a raw entry, for reporting an entry whose header doesn't parse.
 pub(crate) fn raw_seq(bytes: &[u8]) -> Option<u64> {
-    let v: Value = serde_json::from_slice(bytes).ok()?;
-    let b = crate::v05::encoding::decode_base64(v.get("body")?.as_str()?, bounds::AUTHORITY_BODY)
-        .ok()?;
-    let body: Value = serde_json::from_slice(&b).ok()?;
-    body.get("seq")?.as_u64()
+    raw_body(bytes)?.1.get("seq")?.as_u64()
+}
+
+/// An entry at seq 1 belongs only to the account identified by its exact body.
+pub(crate) fn belongs_to_account(bytes: &[u8], account: &AccountId) -> bool {
+    raw_body(bytes).is_none_or(|(raw, body)| {
+        body["seq"].as_u64() != Some(1) || AccountId::of_genesis(&raw) == *account
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -634,7 +648,6 @@ pub(crate) fn genesis(
         return Err(malformed("seq 1 must be a genesis").into());
     }
     let v = &e.env.value;
-    let succession = super::succession::prepare(e, predecessor, now_ms)?;
     // Step 1 reads the keyring's controllers to bind the signer.
     let keyring = Keyring::parse(v.get("keyring").cloned().unwrap_or(Value::Null), 1)?;
     let by = keyring
@@ -699,6 +712,7 @@ pub(crate) fn genesis(
     {
         return Err(bad_signature("genesis: control rule not met").into());
     }
+    let succession = super::succession::prepare(e, predecessor, now_ms)?;
     // A carried key is exempt only when the succession is authorized (§8.4 Possession): for Swift
     // the genesis's `handover` meets the rule that may write F at `head`; for `/5` the succession
     // is verified, F final. A genesis that needs the exemption while a `/5` succession is still
@@ -2195,14 +2209,55 @@ pub(super) fn authenticated_body(s: &State, e: &Entry) -> bool {
     let Some(primary) = &e.env.primary else {
         return false;
     };
-    if let Ok(Principal::Member(m)) = s.current_principal(&e.by, Claim::Member, e.issued) {
+    let at = s.last_issued();
+    if let Ok(Principal::Member(m)) = s.current_principal(&e.by, Claim::Member, at) {
         return e.kind == "endSessions"
+            && e.issued >= at
+            && e.env.value["member"].as_str() == Some(e.by.as_str())
             && primary.assertion.is_none()
             && e.env.cosignatures.is_empty()
             && s.prepared
                 .verify_raw(&m.request.signing, &e.env.body, &primary.signature)
                 .is_ok();
     }
+    let signers = e.env.signer_ids();
+    let k = &s.keyring;
+    let rule = match e.kind.as_str() {
+        "activate" | "vetoed" | "final" | "successionVetoed" | "genesis" => return false,
+        "vault" => {
+            if signers.len() != 1
+                || !k.controllers.get(&e.by).is_some_and(|c| {
+                    c.has(&Role::Control) || c.has(&Role::Recover)
+                })
+                || !s.retiring.as_ref().is_some_and(|r| r.current_at_anchor.contains(&e.by))
+            {
+                return false;
+            }
+            AuthorityRule::KeyringEntry
+        }
+        "suspend" => {
+            if signers.len() != 1 || !k.controllers.get(&e.by).is_some_and(|c| {
+                c.has(&Role::Control) || c.has(&Role::Recover)
+            }) {
+                return false;
+            }
+            AuthorityRule::Suspend
+        }
+        "keyring" => {
+            let could_add_self_slot = signers.len() == 1
+                && k.controllers.get(&e.by).is_some_and(|c| !c.has(&Role::Sign));
+            if !could_add_self_slot && !keyring_add_rule(k, &signers) {
+                return false;
+            }
+            AuthorityRule::KeyringEntry
+        }
+        _ => {
+            if !immediate_rule_ok(k, &e.kind, &signers) {
+                return false;
+            }
+            immediate_signature_rule(k, &e.kind)
+        }
+    };
     std::iter::once(primary)
         .chain(&e.env.cosignatures)
         .all(|sig| {
@@ -2210,7 +2265,7 @@ pub(super) fn authenticated_body(s: &State, e: &Entry) -> bool {
                 roles: &[],
                 suspended_ok: false,
             };
-            let Ok(Principal::Controller(c)) = s.current_principal(&sig.signer, claim, e.issued)
+            let Ok(Principal::Controller(c)) = s.current_principal(&sig.signer, claim, at)
             else {
                 return false;
             };
@@ -2220,7 +2275,7 @@ pub(super) fn authenticated_body(s: &State, e: &Entry) -> bool {
                     &e.env.body,
                     &sig.signature,
                     sig.assertion_bytes(),
-                    AuthorityRule::Single,
+                    rule,
                     Some(&s.prepared)
                 ),
                 Ok(Checked::Verified)
@@ -2282,7 +2337,7 @@ pub(crate) fn apply(
         "vetoed" => vetoed(s, e),
         "final" => final_entry(s, e, &all),
         "suspend" => suspend(s, e),
-        "vault" => vault_entry(s, e),
+        "vault" => vault_entry(s, e).map_err(limited_rule_error),
         "genesis" => return Err(malformed("a second genesis").into()),
         "successionVetoed" => super::succession::vetoed(s, e).map_err(Outcome::from),
         "grant" | "renew" | "revoke" | "endSessions" | "rekey"
@@ -2804,9 +2859,10 @@ fn suspend(s: &State, e: &Entry) -> Step<State> {
     {
         return Err(malformed("suspend: the unit already has a suspension outstanding").into());
     }
-    let mut unknown = super::prescan("suspend", v);
-    unknown.0.extend(t.unknown.0.iter().cloned());
-    unknown.check()?;
+    super::prescan("suspend", v)
+        .check()
+        .map_err(|f| limited_rule_error(f.into()))?;
+    t.unknown.check()?;
     if undecidable {
         return Err(Failure::NewerFormat("a signer's key form is unknown".into()).into());
     }
@@ -2956,6 +3012,39 @@ fn limited_rule_error(error: Outcome) -> Outcome {
     }
 }
 
+fn immediate_signature_rule(k: &Keyring, kind: &str) -> AuthorityRule {
+    match kind {
+        "keyring" => AuthorityRule::KeyringEntry,
+        "grant" | "renew" | "revoke" | "endSessions" | "rekey"
+            if k.policy.member_rule() == crate::v05::descriptor::MemberRule::Single =>
+        {
+            AuthorityRule::Single
+        }
+        _ => AuthorityRule::Control,
+    }
+}
+
+fn immediate_rule_ok(k: &Keyring, kind: &str, signers: &[String]) -> bool {
+    let Some(by) = signers.first().and_then(|id| k.controllers.get(id)) else {
+        return false;
+    };
+    if immediate_signature_rule(k, kind) == AuthorityRule::Single {
+        return signers.len() == 1
+            && (by.has(&Role::Approve)
+                || (kind == "rekey" && (by.has(&Role::Control) || by.has(&Role::Recover))));
+    }
+    signers.iter().all(|id| {
+        k.controllers.get(id).is_some_and(|c| c.has(&Role::Control) || c.has(&Role::Recover))
+    }) && units(k, signers, &Role::Control).len() as u64 >= k.threshold
+}
+
+fn keyring_add_rule(k: &Keyring, signers: &[String]) -> bool {
+    signers
+        .iter()
+        .all(|id| k.controllers.get(id).is_some_and(|c| c.has(&Role::Control)))
+        && units(k, signers, &Role::Control).len() as u64 >= k.add_threshold
+}
+
 /// Immediate entries (§8.4) and unknown kinds.
 fn immediate(s: &State, e: &Entry) -> Step<State> {
     let v = &e.env.value;
@@ -3009,15 +3098,7 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
         .controllers
         .get(&e.by)
         .ok_or_else(|| bad_signature("by is not a controller"))?;
-    let rule_for_sig = match e.kind.as_str() {
-        "keyring" => AuthorityRule::KeyringEntry,
-        "grant" | "renew" | "revoke" | "endSessions" | "rekey"
-            if s.keyring.policy.member_rule() == crate::v05::descriptor::MemberRule::Single =>
-        {
-            AuthorityRule::Single
-        }
-        _ => AuthorityRule::Control,
-    };
+    let rule_for_sig = immediate_signature_rule(&s.keyring, &e.kind);
     check_item(
         by,
         &e.env.body,
@@ -3054,33 +3135,8 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
             .into());
         }
     }
-    let k = &s.keyring;
-    let control = units(k, &signers, &Role::Control);
-    let control_rule = signers
-        .iter()
-        .all(|id| k.controllers[id].has(&Role::Control) || k.controllers[id].has(&Role::Recover))
-        && control.len() as u64 >= k.threshold;
-    let single = signers.len() == 1 && by.has(&Role::Approve);
-    let member_rule_control = k.policy.member_rule() == crate::v05::descriptor::MemberRule::Control;
-    let rule_ok = match e.kind.as_str() {
-        "grant" | "renew" | "revoke" | "endSessions" => {
-            if member_rule_control {
-                control_rule
-            } else {
-                single
-            }
-        }
-        "rekey" => {
-            if member_rule_control {
-                control_rule
-            } else {
-                single || (signers.len() == 1 && (by.has(&Role::Control) || by.has(&Role::Recover)))
-            }
-        }
-        "keyring" => true, // checked with the change below
-        _ => control_rule,
-    };
-    if !rule_ok {
+    // A keyring entry's signing rule depends on what it changes.
+    if e.kind != "keyring" && !immediate_rule_ok(&s.keyring, &e.kind, &signers) {
         return Err(bad_signature("the entry's rule is not met").into());
     }
     let mut n = s.clone();
@@ -3508,23 +3564,8 @@ fn keyring_entry(
             .all(|sl| Keyring::slot_ids(sl) == [by.clone()])
         && signers.len() == 1
         && !s.keyring.controllers[by].has(&Role::Sign);
-    if !self_slot {
-        let control = units(old, signers, &Role::Control);
-        let ok = signers
-            .iter()
-            .all(|id| old.controllers[id].has(&Role::Control))
-            && control.len() as u64 >= old.add_threshold;
-        if !ok {
-            return Err(bad_signature("keyring: addThreshold control units are needed").into());
-        }
-        if !e.env.cosignatures.is_empty()
-            || e.env
-                .primary
-                .as_ref()
-                .is_some_and(|p| p.assertion.is_some())
-        {
-            // UV is enforced by the KeyringEntry rule on every signature.
-        }
+    if !self_slot && !keyring_add_rule(old, signers) {
+        return Err(bad_signature("keyring: addThreshold control units are needed").into());
     }
     // Possession by every added controller.
     for c in &added {
@@ -3550,7 +3591,14 @@ fn keyring_entry(
     .map_err(Outcome::from)?;
     crate::v05::require(new.slots.len() <= 224, "keyring: more than 224 slots")
         .map_err(Outcome::from)?;
-    unknown.check()?;
+    if self_slot {
+        unknown.check().map_err(|f| limited_rule_error(f.into()))?;
+        if *undecidable {
+            return Err(malformed("a signer's key form is unknown").into());
+        }
+    } else {
+        unknown.check()?;
+    }
     // Rate, charged to the adder for planted keys.
     charge_rate(n, e, true)?;
     let who = charged(s, by);

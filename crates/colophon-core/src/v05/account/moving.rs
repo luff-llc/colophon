@@ -223,9 +223,8 @@ impl Account {
 
     /// The account already holds an F that names it (built here or appended by the Swift side).
     fn f_held(&self, status: &SuccessionStatus) -> bool {
-        swift::verify(&self.objects.predecessor)
-            .ok()
-            .and_then(|h| h.entries.get(status.head_seq as usize).cloned())
+        crate::v05::history::succession::swift_history(self.d.auth.state())
+            .and_then(|h| h.entries.get(status.head_seq as usize))
             .is_some_and(|e| e.value["successor"] == self.d.auth.account().as_str())
     }
 
@@ -478,7 +477,7 @@ impl Account {
         signers: &[String],
         seed: [u8; 32],
     ) -> Result<PendingMove> {
-        self.refuse_if_stopped()?;
+        self.require_writable()?;
         require(
             self.owed_shares().iter().any(|o| o.member == member),
             "that member is owed no shares: the shares step is done, or not needed",
@@ -519,7 +518,7 @@ impl Account {
         issued_ms: i64,
         signers: Vec<String>,
     ) -> Result<PendingMove> {
-        self.refuse_if_stopped()?;
+        self.require_writable()?;
         self.stage_is(
             &[MoveStage::Verified],
             "the migration is written after F and the copy",
@@ -529,7 +528,7 @@ impl Account {
             "a migration transition is already pending",
         )?;
         let batch = prepare_migration(
-            &self.objects,
+            &self.d.effective,
             self.now_ms,
             &MigrationParams {
                 predecessor: self.objects.predecessor.clone(),
@@ -599,6 +598,7 @@ impl Account {
         if b.head != self.head() {
             return Err(Failure::Refused(crate::v05::Reason::Fork));
         }
+        self.require_writable()?;
         let r = b.batch.finish(signatures)?;
         let mut stores: Vec<(String, Vec<u8>)> = r
             .entries
@@ -610,24 +610,32 @@ impl Account {
                 .ok_or_else(|| malformed("a pending object of the move has no path"))?;
             stores.push((path, p.clone()));
         }
-        let changes = self.merge(
-            Incoming {
-                objects: Objects {
-                    entries: r.entries.iter().map(|(_, e)| e.clone()).collect(),
-                    pending: r.pending,
-                    ..Objects::default()
-                },
-                records: Vec::new(),
+        let incoming = Incoming {
+            objects: Objects {
+                entries: r.entries.iter().map(|(_, e)| e.clone()).collect(),
+                pending: r.pending.clone(),
+                ..Objects::default()
             },
-            self.now_ms,
-        )?;
+            records: Vec::new(),
+        };
+        let finished = Finished {
+            entries: r.entries,
+            pending: r.pending,
+            records: Vec::new(),
+            artifact: None,
+            changes: Changes::default(),
+            info: Default::default(),
+        };
+        let changes = self.apply_extra(incoming, finished, Default::default(), None)?.changes;
         Ok((changes, stores))
     }
 
     /// The Swift predecessor's verified history as this account holds it, for a host that shows
     /// the person the predecessor's last entries before they confirm (§15.1 step 3).
     pub fn swift_predecessor(&self) -> Result<swift::History> {
-        swift::verify(&self.objects.predecessor)
+        crate::v05::history::succession::swift_history(self.d.auth.state())
+            .cloned()
+            .ok_or_else(|| malformed("this account has no verified Swift predecessor"))
     }
 }
 

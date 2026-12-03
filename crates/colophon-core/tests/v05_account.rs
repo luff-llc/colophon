@@ -2506,8 +2506,8 @@ fn a_key_a_pending_removal_would_remove_is_suspended_by_a_signer_of_it() {
 }
 
 #[test]
-fn the_stored_state_of_another_account_is_not_mixed_into_this_one() {
-    let mut f1 = create(&["notes"]);
+fn an_authenticated_checkpoint_binds_reopen_to_its_account() {
+    let f1 = create(&["notes"]);
     let mut f2 = create_v(&["notes"], 1);
     // Account 2's state, exported for account 2's identity under the same key.
     let theirs = f2.account.export_persisted(&KEY, [4; 32]).unwrap();
@@ -2521,7 +2521,8 @@ fn the_stored_state_of_another_account_is_not_mixed_into_this_one() {
     .unwrap();
     assert_eq!(a.id(), f1.account.id());
     assert_eq!(a.status().seq, f1.account.status().seq);
-    // Even for the same identity ID it is account 1's objects that stand, not account 2's.
+    // The authenticated account wins when the identity matches, even if the
+    // supplied folder holds only the other account's genesis and entries.
     let b = Account::open(
         f1.account.objects().clone(),
         vec![],
@@ -2532,10 +2533,10 @@ fn the_stored_state_of_another_account_is_not_mixed_into_this_one() {
     .unwrap();
     assert_eq!(
         b.id(),
-        f1.account.id(),
-        "the blob claims another account and is dropped"
+        f2.account.id(),
+        "the verified blob binds this identity to account 2"
     );
-    let _ = &mut f1;
+    assert_eq!(b.head(), f2.account.head());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3902,4 +3903,84 @@ fn malformed_next_header_allows_revoke() {
     run(&mut f.account, &f.host, action);
     assert_eq!(f.account.status().seq, seq);
     assert_eq!(f.account.status().code, "ok");
+}
+
+
+#[test]
+fn a_foreign_native_genesis_cannot_replace_the_saved_upgraded_account() {
+    use colophon_core::v05::history::verify_history;
+    use colophon_core::v05::records::RecordAuthority;
+    let prefix = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/0.5/upgrade/accept/records/authority");
+    let mut objects = Objects {
+        entries: (1..=3)
+            .map(|seq| std::fs::read(prefix.join(format!("{seq:08}.json"))).unwrap())
+            .collect(),
+        ..Default::default()
+    };
+    let foreign = create_v(&[], 1);
+    let now = colophon_core::v05::encoding::parse_date("2026-11-20T00:00:00Z").unwrap();
+    let me = Identity::Controller(foreign.d.clone());
+    let mut upgraded = Account::open(objects.clone(), vec![], None, me.clone(), now).unwrap();
+    let saved = upgraded.export_persisted(&KEY, [9; 32]).unwrap();
+    let checkpoint = Persisted::checkpoint(&objects, &Persisted::default(), now);
+    let checkpoint = Persisted::from_bytes(&checkpoint.to_bytes().unwrap()).unwrap();
+    let foreign_genesis = foreign.account.objects().entries[0].clone();
+    objects.entries.push(foreign_genesis.clone());
+
+    let reopened = Account::open(objects.clone(), vec![], Some((&saved, &KEY)), me.clone(), now)
+        .unwrap();
+    assert_eq!(reopened.id(), upgraded.id());
+    assert_eq!(reopened.head(), upgraded.head());
+    assert!(!reopened.objects().entries.contains(&foreign_genesis));
+    let verdict = verify_history(&objects, &checkpoint, now);
+    assert_eq!(verdict.state.unwrap().account(), upgraded.id());
+    let bound = Persisted::for_account(upgraded.id().clone());
+    assert_eq!(verify_history(&objects, &bound, now).branch, verdict.branch);
+
+    let unbound = verify_history(&objects, &Persisted::default(), now);
+    assert!(unbound.state.is_none());
+    assert_eq!(unbound.code(), "refused:fork");
+    assert!(matches!(
+        RecordAuthority::from_objects(&objects, now),
+        Err(Failure::Refused(Reason::Fork))
+    ));
+    assert!(Account::open(objects, vec![], None, me, now).is_err());
+}
+
+#[test]
+fn junk_two_sequences_ahead_does_not_block_revoke() {
+    let mut f = create(&["notes"]);
+    let member = f.host.identity(30);
+    admit(
+        &mut f,
+        &member,
+        "Reader",
+        "agent",
+        agent_terms("read"),
+        agent_terms("read"),
+    );
+    let seq = f.account.status().seq + 1;
+    let raw = canonical(&json!({"seq":seq + 1})).unwrap();
+    let junk = canonical(&json!({"body":b64(&raw)})).unwrap();
+    let now = f.account.now_ms();
+    f.account
+        .merge(
+            Incoming {
+                objects: Objects { entries: vec![junk.clone()], ..Default::default() },
+                records: vec![],
+            },
+            now,
+        )
+        .unwrap();
+    let action = f.account
+        .begin_revoke(&member, &RevokeKeep::Nothing, &[f.d.clone()], f.host.fresh())
+        .unwrap();
+    run(&mut f.account, &f.host, action);
+    let status = f.account.status();
+    assert_eq!(status.seq, seq);
+    assert_eq!(status.stop_seq, Some(seq + 1));
+    assert_eq!(status.code, "malformed");
+    assert!(status.unverified_suffix && status.is_clean());
+    assert!(f.account.objects().entries.contains(&junk));
 }

@@ -112,7 +112,7 @@ pub(crate) fn check_upgrade_body(
 pub(super) fn bootstrap(
     objects: &Objects,
     now_ms: i64,
-    native_genesis: impl FnOnce() -> bool,
+    expected: Option<&crate::v05::ids::AccountId>,
 ) -> Option<std::result::Result<State, Stop>> {
     type Candidate = (Vec<u8>, AuthorityEnvelope, Value);
     // Candidates by seq, then by body digest. Several envelopes over one body are one object
@@ -124,15 +124,19 @@ pub(super) fn bootstrap(
     for bytes in &objects.entries {
         if let Ok(env) = AuthorityEnvelope::from_json(bytes) {
             if let Ok(v) = env.body_value() {
-                if v["seq"] == 1 && v["protocol"] == "colophon/authority/4" {
-                    legacy = true;
-                }
                 if v["protocol"] == "colophon/authority/4" {
                     if let Some(seq) = v["seq"].as_u64() {
+                        let digest = encoding::digest(&env.body);
+                        if seq == 1 {
+                            if expected.is_some_and(|id| id.as_str() != digest) {
+                                continue;
+                            }
+                            legacy = true;
+                        }
                         groups
                             .entry(seq)
                             .or_default()
-                            .entry(encoding::digest(&env.body))
+                            .entry(digest)
                             .or_default()
                             .entry(bytes.clone())
                             .or_insert((bytes.clone(), env, v));
@@ -141,7 +145,7 @@ pub(super) fn bootstrap(
             }
         }
     }
-    if !legacy || native_genesis() {
+    if !legacy {
         return None;
     }
     let run = || -> std::result::Result<State, Stop> {

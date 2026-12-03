@@ -224,6 +224,9 @@ pub struct Status {
     pub detail: Option<String>,
     /// The persisted high-water mark is not on the verified branch (§13.3).
     pub rollback: bool,
+    /// The stop diagnostic comes from an unauthenticated suffix of the verified history.
+    #[serde(default)]
+    pub unverified_suffix: bool,
     /// Set when this reader is **stopped** for the account (§1 "A stop"): a verified state, not
     /// an error. The account was moved to a format this reader does not know; it keeps
     /// reading what it holds, as of the stop, and builds nothing (see [`Account::stopped`]).
@@ -246,7 +249,7 @@ pub struct Stopped {
 impl Status {
     /// True when nothing stops writing.
     pub fn is_clean(&self) -> bool {
-        self.code == "ok" && !self.rollback
+        (self.code == "ok" || self.unverified_suffix) && !self.rollback && self.stopped.is_none()
     }
     fn of(v: &Verdict, objects: &Objects) -> Self {
         let (stop_seq, detail) = match &v.stop {
@@ -261,6 +264,7 @@ impl Status {
             stop_seq,
             detail,
             rollback: v.rollback,
+            unverified_suffix: v.has_unverified_suffix(),
             stopped: stopped_of(v, objects),
         }
     }
@@ -678,12 +682,10 @@ impl Account {
     /// optionally the verifier's stored state (§17.2): the bytes [`Account::export_persisted`]
     /// made and the same 32-byte device-held key.
     ///
-    /// **Stored state is a cache authenticated by a device-held key; without it the account
-    /// replays.** With no key, a wrong key, a failed tag, an unknown format, a blob for another
-    /// account or identity, or any shape failure, the account silently replays the history from
-    /// the objects it is given (it is never an error that stops it opening), and the per-home
-    /// head marks are lost. Only a blob whose tag verified supplies its retained objects, its
-    /// folded state and its head marks. An account with no verified genesis does not open.
+    /// A blob authenticated for this identity binds the open to the account it names.
+    /// Its retained objects and head marks are local state. Without an authenticated blob,
+    /// the account is determined by replaying the supplied objects. An account with no
+    /// verified genesis does not open.
     pub fn open(
         objects: Objects,
         records: Vec<HeldRecord>,
@@ -703,20 +705,18 @@ impl Account {
         }
         let verified = stored.and_then(|(b, k)| stored::unprotect(b, k, &me));
         if let Some((kept, account)) = verified {
+            let account = AccountId::parse(&account)?;
             let persisted = match kept {
-                stored::Stored::Readable(p) => *p,
-                // A format change made the saved state unreadable: replay from the objects, and
-                // carry over the head marks (local memory no replay can recompute).
-                stored::Stored::Unreadable(old) => Persisted::rebuild(&given.objects, &old, now_ms),
+                stored::Stored::Readable(p) => p.bind_account(account.clone()),
+                // A format change made the saved state unreadable. Replay only the named
+                // account, carrying over local marks and the stop floor.
+                stored::Stored::Unreadable(old) => {
+                    Persisted::rebuild_bound(&given.objects, &old, now_ms, Some(account.clone()))
+                }
             };
-            let tried = Self::open_with(&given, persisted, &me, now_ms)
-                .ok()
-                .filter(|a| a.d.auth.account().as_str() == account);
-            if let Some(a) = tried {
-                return Ok(a);
-            }
+            return Self::open_with(&given, persisted, &me, now_ms, Some(&account));
         }
-        Self::open_with(&given, Persisted::default(), &me, now_ms)
+        Self::open_with(&given, Persisted::default(), &me, now_ms, None)
     }
 
     fn open_with(
@@ -724,6 +724,7 @@ impl Account {
         persisted: Persisted,
         me: &Identity,
         now_ms: i64,
+        account: Option<&AccountId>,
     ) -> Result<Self> {
         let mut all = Objects::default();
         if let Some(p) = persisted.objects() {
@@ -738,6 +739,10 @@ impl Account {
             union(&mut all, p);
         }
         union(&mut all, &given.objects);
+        if let Some(account) = account {
+            all.entries
+                .retain(|b| crate::v05::history::belongs_to_account(b, account));
+        }
         let mut held = Vec::new();
         union_records(&mut held, &given.records);
         let seeds = SeedRing::default();
@@ -2100,19 +2105,9 @@ impl Account {
         if was_stopped {
             incoming.records.clear();
         }
-        let ours = self.d.verdict.branch.first().cloned();
         let before = incoming.objects.entries.len();
         incoming.objects.entries.retain(|b| {
-            let Ok(e) = crate::v05::history::envelope::AuthEnvelope::parse(
-                b,
-                crate::v05::encoding::bounds::AUTHORITY_BODY,
-                crate::v05::encoding::bounds::AUTHORITY_BODY.saturating_mul(2),
-                false,
-            ) else {
-                return true;
-            };
-            let genesis = e.value.get("seq").and_then(serde_json::Value::as_u64) == Some(1);
-            !genesis || Some(&e.digest) == ours.as_ref()
+            crate::v05::history::belongs_to_account(b, self.d.auth.account())
         });
         let foreign = before - incoming.objects.entries.len();
         let only_records = incoming.objects.entries.is_empty()

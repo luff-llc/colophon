@@ -693,6 +693,13 @@ impl RecordAuthority {
                 return Err(failure.clone());
             }
         }
+        if verdict.state.is_none() {
+            match &verdict.stop {
+                Some(Stop::Fork { .. }) => return Err(Failure::Refused(Reason::Fork)),
+                Some(Stop::Held { why, .. }) => return Err(Failure::Unavailable(why.clone())),
+                _ => {}
+            }
+        }
         Self::from_verdict(objects, verdict)
     }
     /// The record-layer view of a verdict the caller already holds, over the same `objects`

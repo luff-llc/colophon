@@ -9,10 +9,8 @@
 //! names the account and the identity the state was exported for, so a blob moved to another
 //! account or session fails its tag.
 //!
-//! Anything that does not verify (no key, a wrong key, a failed tag, an unknown format, a
-//! blob for another identity or account, a shape failure) means the account replays from the
-//! objects it is given. It is never an error that stops an account opening. The per-home head
-//! marks are carried over only from a blob whose tag verified.
+//! A blob whose tag verifies for this identity binds replay to the account in its header,
+//! even when its checkpoint needs to be rebuilt. Only authenticated blobs supply head marks.
 use super::Identity;
 use crate::crypto::{self, Entropy};
 use crate::v05::encoding::canonical;

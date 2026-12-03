@@ -79,21 +79,6 @@ fn stop_error(stop: &Option<Stop>) -> Result<()> {
     }
 }
 
-/// The verified state of the held objects. An entry that fails to verify is malformed evidence
-/// (§8.5) and the accepted history ends before it, so a stop that is `Failed` leaves the state
-/// before it and does not stop a builder; a held entry (a time in the future) or an unresolved
-/// fork does, and so does a history with no state at all.
-fn state_of(objects: &Objects, now_ms: i64) -> Result<crate::v05::history::State> {
-    let verdict = verify_history(objects, &Persisted::default(), now_ms);
-    match &verdict.stop {
-        None | Some(Stop::Failed { .. }) => {}
-        other => stop_error(other)?,
-    }
-    verdict
-        .state
-        .ok_or_else(|| malformed("the held objects hold no genesis"))
-}
-
 fn role_name(r: &Role) -> Option<&'static str> {
     match r {
         Role::Approve => Some("approve"),
@@ -910,7 +895,7 @@ pub fn prepare_swift_freeze(p: &SwiftFreezeParams, now_ms: i64) -> Result<Pendin
     let mut objects = p.successor.clone();
     objects.predecessor = p.predecessor.clone();
     check_earlier_attempts(&p.predecessor, &head.history, &p.earlier_attempts, now_ms)?;
-    let state = state_of(&objects, now_ms)?;
+    let state = head_state(&objects, now_ms)?;
     let status = succession_status(&state)
         .ok_or_else(|| malformed("the successor holds no genesis with a predecessor"))?;
     require(
@@ -1122,7 +1107,7 @@ pub fn prepare_succession_vetoed(
     now_ms: i64,
     veto_digest: &str,
 ) -> Result<PendingBatch> {
-    let state = state_of(objects, now_ms)?;
+    let state = head_state(objects, now_ms)?;
     let status =
         succession_status(&state).ok_or_else(|| malformed("this account has no predecessor"))?;
     let t = status
@@ -1276,18 +1261,19 @@ pub fn prepare_migration(
     now_ms: i64,
     p: &MigrationParams,
 ) -> Result<PendingBatch> {
-    let all = swift::verify(&p.predecessor)?;
     let held = Objects {
         predecessor: p.predecessor.clone(),
         ..objects.clone()
     };
-    let state = state_of(&held, now_ms)?;
+    let state = head_state(&held, now_ms)?;
     let status =
         succession_status(&state).ok_or_else(|| malformed("migration needs a predecessor"))?;
     require(
         status.format == SWIFT_FORMAT,
         "migration here is for a Swift predecessor",
     )?;
+    let all = crate::v05::history::succession::swift_history(&state)
+        .ok_or_else(|| malformed("migration needs a verified Swift predecessor"))?;
     // F is what the verifier's migration rule reads (§15.4, revision 14): the entry after `head`,
     // a `layout` above 2 naming this account, issued after the due time, with the handover
     // authorized and the window open. It does not depend on how old the homes' heads are.

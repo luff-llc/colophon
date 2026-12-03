@@ -444,8 +444,11 @@ pub(crate) fn parse_transition_grant(
     let (request, terms, unknown) = read_granted(&mut fields, account)?;
     fields.finish_closed()?;
     check_granted(&request, &terms, namespaces, known_keys, issued_ms)?;
+    require(
+        terms.serves_home() == home,
+        "only a home appointment grants serves: home",
+    )?;
     if home {
-        require(terms.serves_home(), "an appointed home must serve home")?;
         require(
             terms.records().is_none() && terms.services().is_none() && !terms.import(),
             "an appointed home cannot receive records, services or import",

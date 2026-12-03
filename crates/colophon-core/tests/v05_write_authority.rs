@@ -316,6 +316,21 @@ fn body_digest_of_env(env: &[u8]) -> String {
     digest(&STANDARD.decode(v["body"].as_str().unwrap()).unwrap())
 }
 
+fn signed_candidate(chain: &Chain, kind: Kind, issued: i64, signer: &Key) -> Vec<u8> {
+    let header = Header {
+        seq: chain.seq() + 1,
+        previous: chain.state().history().last().cloned(),
+        issued: format_date(issued),
+        by: signer.id.clone(),
+    };
+    let body = kind.body(&header).unwrap();
+    canonical(&json!({"body": b64(&body), "signature": b64(&signer.sign_raw(&body))})).unwrap()
+}
+
+fn incomplete_entry(seq: u64) -> Vec<u8> {
+    canonical(&json!({"body": b64(&canonical(&json!({"seq":seq})).unwrap())})).unwrap()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Genesis.
 
@@ -773,17 +788,24 @@ fn removing_a_slotted_key_retires_the_vault_and_a_vault_entry_ends_it() {
     let st = chain.state();
     assert!(st.vault_retiring());
     assert_eq!(st.keyring().controllers.len(), 1);
-    // A, holding the seed, rotates the vault.
-    chain.signed(
-        &f.host,
-        Kind::Vault {
-            vault: json!({"signing": b64(&key(0x62).point), "agreement": b64(&key(0x63).point)}),
-            slots: vec![slot_for(&f.a.id, "A")],
-            previous_vault: json!({"enc": b64(&key(0x70).point), "ciphertext": b64(&[1u8; 48])}),
-        },
-        T0 + 3_600 * SEC,
-        &[&f.a],
-    );
+    // A, holding the seed, rotates the vault. Unknown content in a rotation is
+    // a failed entry, never a format stop a single retiring-vault signer can set.
+    let mut previous = json!({"enc": b64(&key(0x70).point), "ciphertext": b64(&[1u8; 48])});
+    let rotation = |previous_vault| Kind::Vault {
+        vault: json!({"signing": b64(&key(0x62).point), "agreement": b64(&key(0x63).point)}),
+        slots: vec![slot_for(&f.a.id, "A")],
+        previous_vault,
+    };
+    let valid = rotation(previous.clone());
+    previous["future"] = json!(1);
+    let mut objects = chain.objects.clone();
+    objects.entries.push(signed_candidate(&chain, rotation(previous), chain.now, &f.a));
+    let verdict = verify_history(&objects, &Persisted::default(), chain.now);
+    assert_eq!(verdict.code(), "malformed");
+    assert_eq!(verdict.stopped, None);
+    assert!(verdict.state.unwrap().vault_retiring());
+    let issued = chain.now;
+    chain.signed(&f.host, valid, issued, &[&f.a]);
     assert!(!chain.state().vault_retiring());
 }
 
@@ -4228,4 +4250,223 @@ fn membership_shares_are_bound_to_the_recipient_scope_and_epoch() {
             );
         }
     }
+}
+
+#[test]
+fn approve_only_self_slot_unknown_content_does_not_stop_history() {
+    let mut f = fixture();
+    let approver = key(40);
+    f.host.add(&approver);
+    let mut kr = keyring(
+        vec![
+            raw_controller(&f.a, &key(2), "A", &["approve", "control", "recover"]),
+            raw_controller(&f.b, &key(4), "B", &["control"]),
+            raw_controller(&approver, &key(41), "Approver", &["approve"]),
+        ],
+        vec![slot_for(&f.a.id, "A"), slot_for(&f.b.id, "B")],
+        2,
+        1,
+    );
+    kr["addThreshold"] = json!(2);
+    kr["policy"]["memberRule"] = json!("control");
+    let mut chain = Chain::new(T0 + 3600 * SEC);
+    chain.genesis(&f.host, "Self slot", &[], kr.clone(), &[f.a.id.clone(), f.b.id.clone()]);
+    kr["slots"].as_array_mut().unwrap().push(slot_for(&approver.id, "Own"));
+    let valid = signed_candidate(&chain, Kind::Keyring { keyring: kr.clone() }, T0 + SEC, &approver);
+    kr["future"] = json!(1);
+    let unknown = signed_candidate(&chain, Kind::Keyring { keyring: kr }, T0 + SEC, &approver);
+    chain.objects.entries.push(unknown);
+    let rejected = chain.verdict();
+    assert_eq!(rejected.code(), "malformed");
+    assert_eq!(rejected.branch.len(), 1);
+    assert_eq!(rejected.stopped, None);
+    chain.objects.entries.push(valid.clone());
+    let accepted = chain.verdict();
+    assert_eq!(accepted.code(), "ok");
+    assert_eq!(accepted.branch[1], body_digest_of_env(&valid));
+}
+
+#[test]
+fn malformed_member_entries_outside_the_member_rule_leave_revoke_available() {
+    let f = fixture();
+    let mut chain = Chain::new(T0 + 3600 * SEC);
+    chain.genesis(&f.host, "Members", &[], fixture_keyring(&f), &[f.a.id.clone()]);
+    let expired = key(40);
+    let account = chain.account();
+    let mut expiring = grant_kind(&account, 40);
+    if let Kind::Grant { terms, .. } = &mut expiring {
+        terms["expires"] = json!(format_date(T0 + 60 * SEC));
+    }
+    chain.signed(&f.host, expiring, T0 + SEC, &[&f.a]);
+    let current = key(42);
+    chain.signed(&f.host, grant_kind(&account, 42), T0 + 120 * SEC, &[&f.a]);
+
+    let candidates = [
+        signed_candidate(
+            &chain, Kind::EndSessions { member: expired.id.clone() }, T0 + 30 * SEC, &expired,
+        ),
+        signed_candidate(
+            &chain, Kind::EndSessions { member: expired.id.clone() }, T0 + 130 * SEC, &current,
+        ),
+        signed_candidate(
+            &chain, Kind::EndSessions { member: current.id.clone() }, T0 + 80 * SEC, &current,
+        ),
+    ];
+    for candidate in candidates {
+        let mut objects = chain.objects.clone();
+        objects.entries.push(candidate);
+        let verdict = verify_history(&objects, &Persisted::default(), chain.now);
+        assert_eq!(verdict.code(), "malformed");
+        assert!(verdict.has_unverified_suffix());
+        let batch = prepare_signed(
+            &objects,
+            chain.now,
+            Kind::Revoke { member: expired.id.clone(), kept: vec![], heads: vec![], epochs: vec![] },
+            chain.now,
+            &[f.a.id.clone()],
+        ).unwrap();
+        let signed = f.host.sign(batch.steps());
+        assert_eq!(batch.finish(signed).unwrap().entries[0].0, chain.seq() + 1);
+    }
+}
+
+#[test]
+fn sign_only_and_suspended_controllers_cannot_block_an_authority_write() {
+    let mut f = fixture();
+    let sign_only = key(40);
+    f.host.add(&sign_only);
+    let mut kr = fixture_keyring(&f);
+    let controllers = kr["controllers"].as_array_mut().unwrap();
+    let mut signer = raw_controller(&sign_only, &key(41), "Sign only", &["sign"]);
+    signer["audiences"] = json!(["https://projects.example"]);
+    controllers.push(signer);
+    controllers.sort_by_key(controller_id);
+    let (mut chain, h, host) = account_with_home(&f);
+    let mut with_signer = Chain::new(chain.now);
+    with_signer.genesis(&f.host, "Signing role", &[], kr, &[f.a.id.clone()]);
+    let account = with_signer.account();
+    with_signer.signed(&f.host, grant_kind(&account, 42), T0 + SEC, &[&f.a]);
+    let wrong_role = signed_candidate(&with_signer, Kind::Rekey { epochs: vec![] }, T0 + 2 * SEC, &sign_only);
+    with_signer.objects.entries.push(wrong_role);
+    let verdict = with_signer.verdict();
+    assert_eq!(verdict.code(), "badSignature");
+    assert!(verdict.has_unverified_suffix());
+
+    let account = chain.account();
+    let kind = grant_kind(&account, 42);
+    chain.signed(&host, kind, T0 + 50 * SEC, &[&f.a]);
+    let issued = T0 + 100 * SEC;
+    let p = transition_params(&chain, issued, &[&f.a], json!({"keyring":{"remove":[f.b.id]}}));
+    let b = prepare_transition(&chain.objects, chain.now, &p).unwrap();
+    let r = chain.run(&host, b);
+    let t = body_digest_of_env(&r.pending[0]);
+    chain.objects.pending.push(receipt(&account, &h, &t, issued + SEC));
+    chain.signed_suspend(&host, &f, &t, issued + 2 * SEC);
+    let ends = chain.state().active_suspensions(issued + 2 * SEC)[0].ends_ms();
+    let future = signed_candidate(&chain, Kind::Rekey { epochs: vec![] }, ends + SEC, &f.b);
+    chain.objects.entries.push(future);
+    let verdict = chain.verdict();
+    assert_eq!(verdict.code(), "malformed");
+    assert!(verdict.has_unverified_suffix());
+
+    for (chain, host) in [(&chain, &host), (&with_signer, &f.host)] {
+        let batch = prepare_signed(
+            &chain.objects,
+            chain.now,
+            Kind::Revoke { member: key(42).id, kept: vec![], heads: vec![], epochs: vec![] },
+            chain.now,
+            &[f.a.id.clone()],
+        ).unwrap();
+        let sigs = host.sign(batch.steps());
+        assert_eq!(batch.finish(sigs).unwrap().entries[0].0, chain.verdict().branch.len() as u64 + 1);
+    }
+}
+
+#[test]
+fn junk_never_hides_a_valid_held_or_newer_format_candidate() {
+    let f = fixture();
+    let mut chain = Chain::new(T0 + 3600 * SEC);
+    chain.genesis(&f.host, "Candidates", &[], fixture_keyring(&f), &[f.a.id.clone()]);
+    let account = chain.account();
+    let grant = grant_kind(&account, 40);
+    let valid = signed_candidate(&chain, grant.clone(), T0 + SEC, &f.a);
+    let held = signed_candidate(&chain, grant.clone(), chain.now + 61 * SEC, &f.a);
+    // Unknown kinds use the control rule, even when memberRule is single.
+    let body = canonical(&json!({
+        "protocol":"colophon/authority/5", "seq":2, "previous":chain.state().history()[0],
+        "issued":format_date(T0 + SEC), "by":f.a.id, "kind":"future"
+    })).unwrap();
+    let newer = canonical(&json!({"body":b64(&body), "signature":b64(&f.a.sign_raw(&body))})).unwrap();
+    for (entry, code, head) in [(valid, "ok", 2), (held, "held", 1), (newer, "newerFormat", 1)] {
+        let mut objects = chain.objects.clone();
+        objects.entries.extend([incomplete_entry(2), entry]);
+        let verdict = verify_history(&objects, &Persisted::default(), chain.now);
+        assert_eq!(verdict.code(), code);
+        assert_eq!(verdict.branch.len(), head);
+        assert!(!verdict.has_unverified_suffix());
+        if head == 1 {
+            assert!(prepare_signed(&objects, chain.now, grant.clone(), T0 + 2 * SEC, &[f.a.id.clone()]).is_err());
+        }
+    }
+}
+
+#[test]
+fn veto_recording_can_finish_before_an_unauthenticated_suffix() {
+    let f = fixture();
+    let (mut chain, _, _, transition, veto, _) = vetoable(&f, 30 * SEC, 5 * SEC);
+    let seq = chain.seq() + 1;
+    chain.objects.entries.extend([incomplete_entry(seq), incomplete_entry(seq + 1)]);
+    let batch = prepare_vetoed(&chain.objects, chain.now, &transition, &veto).unwrap();
+    assert_eq!(batch.finish(vec![]).unwrap().entries[0].0, seq);
+}
+
+#[test]
+fn unknown_member_content_sets_no_new_stop_but_a_saved_home_floor_still_applies() {
+    use colophon_core::v05::history::home::{admit, HomeState, ServingInterval};
+    let f = fixture();
+    let (mut chain, h, host) = account_with_home(&f);
+    let account = chain.account();
+    let member = key(42);
+    chain.signed(&host, grant_kind(&account, 42), T0 + 100 * SEC, &[&f.a]);
+    let seq = chain.seq() + 1;
+    let issued = T0 + 101 * SEC;
+    let valid = signed_candidate(&chain, Kind::EndSessions { member: member.id.clone() }, issued, &member);
+    let envelope: Value = serde_json::from_slice(&valid).unwrap();
+    let mut body: Value = serde_json::from_slice(&STANDARD.decode(envelope["body"].as_str().unwrap()).unwrap()).unwrap();
+    body["future"] = json!(1);
+    let body = canonical(&body).unwrap();
+    let unknown = canonical(&json!({"body":b64(&body), "signature":b64(&member.sign_raw(&body))})).unwrap();
+
+    let home = HomeState::new(
+        h.id, &chain.objects, vec![ServingInterval { from_ms: i64::MIN, through_ms: None }], issued,
+    ).unwrap();
+    let rejected = admit(&home, &unknown, &format_date(issued));
+    assert_eq!(rejected.result.unwrap_err().code(), "malformed");
+    assert!(!rejected.state.is_stopped(issued).unwrap());
+    assert!(admit(&rejected.state, &valid, &format_date(issued)).result.is_ok());
+
+    // This is the local state an older home could have persisted after refusing
+    // the unknown body. The body itself was never stored by the home.
+    let old = home.persisted().unwrap().with_stop_floor(seq, None).to_bytes().unwrap();
+    let mut stored: Value = serde_json::from_slice(&home.to_bytes().unwrap()).unwrap();
+    stored["checkpoint"] = json!(b64(&old));
+    let old_home = HomeState::from_bytes(&canonical(&stored).unwrap()).unwrap();
+    assert_eq!(old_home.verified_history(issued).unwrap().1.stopped, Some(seq));
+    assert_eq!(admit(&old_home, &valid, &format_date(issued)).result.unwrap_err().code(), "newerFormat");
+}
+
+#[test]
+fn only_a_home_appointment_can_grant_home_service() {
+    let f = fixture();
+    let mut chain = Chain::new(T0 + 3600 * SEC);
+    chain.genesis(&f.host, "Home", &[], fixture_keyring(&f), &[f.a.id.clone()]);
+    let account = chain.account();
+    let terms = json!({"serves":["home"], "services":[{"audience":"https://projects.example/scopes/7","purposes":["task.read"]}]});
+    let req = request(&account, &key(40), &key(41), "Home", "server", terms.clone());
+    let p = transition_params(&chain, T0 + SEC, &[&f.a], json!({"grant":{"request":b64(&req), "terms":terms}}));
+    let result = prepare_transition(&chain.objects, chain.now, &p).and_then(|batch| {
+        let sigs = f.host.sign(batch.steps());
+        batch.finish(sigs)
+    });
+    assert!(matches!(result, Err(Failure::Malformed(_))), "{result:?}");
 }

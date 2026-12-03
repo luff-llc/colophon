@@ -176,6 +176,11 @@ pub(crate) fn handover_authorized(
     }
 }
 
+/// The Swift history already checked against this successor's claim.
+pub(crate) fn swift_history(state: &State) -> Option<&swift::History> {
+    state.succession.as_ref()?.swift.as_ref()
+}
+
 pub(super) fn prepare(e: &Entry, predecessor: &[Vec<u8>], now: i64) -> Result<Option<Succession>> {
     let Some(claim) = e.env.value.get("predecessor") else {
         require(e.env.handover.is_empty(), "handover without predecessor")?;
