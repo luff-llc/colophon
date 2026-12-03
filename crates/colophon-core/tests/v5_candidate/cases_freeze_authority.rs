@@ -477,8 +477,8 @@ fn f2(o: &mut Out) {
         o,
         "f2-end-sessions-current-unknown-field",
         &c,
-        bad("newerFormat", 3),
-        "A current member's own endSessions with an unknown field: the member rule holds, then the unknown field is newerFormat.",
+        bad("malformed", 3),
+        "A current member's own endSessions with an unknown field: the member rule holds, then the unknown field is malformed. A member cannot stop readers; a format is closed, and a new field needs a new format.",
         &["1", "8.5"],
     );
 

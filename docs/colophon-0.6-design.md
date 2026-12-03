@@ -1,0 +1,117 @@
+# Colophon 0.6: design around the primitives
+
+Status: working design, 2 December 2026. This replaces `colophon-0.6-scope.md` (21 November) as
+the statement of what 0.6 is. It is written from the primitives, not from the code that exists.
+Where the code differs, the code changes.
+
+## The one sentence
+
+An **account** is a thing with its own authority and its own state. Its **controllers** have the
+final say; its **members** act within **grants**; its **records** are encrypted and typed by
+**kind**; its **homes** store and relay but decide nothing; and anything outside it checks a
+**signed call** rather than asking a server who someone is.
+
+## Primitives
+
+| Primitive | What it is | Rule that must hold |
+| --- | --- | --- |
+| Account | The unit of ownership: a person's library, or a project | Its identifier and history verify with no server. It is not owned by an app, a company or a host |
+| Controller | A key that can change the account's rules | At least two by default, and at least one that is not bound to any web domain, so no relying party or vendor can lock the account |
+| Member | A device, app, agent or server that acts in the account | Holds its own key. Has exactly the grant a controller approved. Can be removed by a controller without anyone's cooperation |
+| Grant | What a member may read, write and call, until when, under which conditions | Narrow by default. A member can pass on only less than it holds |
+| Record kind | A named type of record with a schema and a merge rule | Defined outside the core, by any app. The core stores, orders and encrypts; it does not know what a book is |
+| Namespace | A group of record kinds encrypted under one key line | Can be added after the account exists, by its controllers |
+| Home | A host that stores encrypted objects, orders the authority history and relays live traffic | Replaceable. An account can add a home, move to it and drop the old one, with the old one offline |
+| Live cell | Small, short-lived shared state (now playing, presence, a claim on a task) | Never the source of truth. Lost cells cost nothing but a refresh |
+| Signed call | A request a member signs, bound to the account's current history | Any server can verify it with the account's history alone. This is how apps, Galley and agents authenticate |
+| Export | Everything the account holds, in a documented form | Complete, readable without Colophon's code, and enough to rebuild the account elsewhere |
+
+A project is an account: its stakeholders are controllers, contributors and agents are members,
+its board, decisions and evidence are record kinds, and Galley is a coordinator that holds a
+member grant, not the place the project lives.
+
+## What 0.6 removes
+
+No user holds data that needs these. One upgrade tool is written after the design is final and is
+tested against the owner's own library.
+
+- Every format before 0.5: the library code at the crate root, `legacy_draft1`, the 0.1 to 0.4
+  conformance sets, `ColophonMigration`, the 0.4 `Library` entry in `js/`.
+- The `/4` upgrade and Swift-library succession inside 0.5 (`history/upgrade.rs`,
+  `history/succession.rs`, `history/swift.rs`, `write/succession.rs`, `account/moving.rs`, the
+  Swift slot and copy modules).
+- The four record domains compiled into the core. They become record kinds shipped as data and as
+  small libraries beside the core.
+
+## What 0.6 adds, in order of need
+
+1. **Create or join, one call.** `open(account?)` in every SDK: with nothing, it creates an account
+   with a passkey controller and a second, domain-free controller (a recovery key the person
+   keeps); with an account identifier and a home, it asks to join and waits for approval. No app
+   needs another app to be installed first.
+2. **Headless members.** A CLI or server holds a file-protected key, asks to join, is approved
+   once, and then reads and writes within its grant. This is how agents get access. (Keys and
+   call checking are on this branch; the join request from an identifier is not.)
+3. **Record kinds outside the core.** A kind is a document: name, version, schema, merge rule
+   chosen from a small fixed set (last writer wins per field, set union, ordered list, counter).
+   The core validates and merges by rule name. No code runs from a kind document.
+4. **Namespaces after creation.** A controller-signed entry adds a namespace and starts its key
+   line. Existing members get it only by a new grant.
+5. **Live cells in apps.** The 0.6 sessions, cells and stream already exist; 0.6 ships them in
+   use: now playing in Taupe, reading now in Tawny, presence and claims for agents.
+6. **Export.** One command and one SDK call writes the authority history, the decrypted records
+   by kind, the kind documents and the member list.
+7. **`colophon` CLI.** Local home, development account, request, approve, read, write, export.
+   This is the "as easy as a hosted backend" test: empty project to a synced write on two devices
+   in about fifteen minutes with no LUFF server.
+
+## Rules for formats
+
+- A format version is closed. An unknown field under a known version is `malformed`. A new field
+  needs a new version, and a reader that meets a version it does not know answers `newerFormat`.
+  Only controllers can raise the version, so a member can never stop other readers.
+- Every signed object names its algorithms. Nothing is implied by the version alone.
+- Identifiers are derived from keys and content, never assigned by a host.
+
+## Compatibility with wider standards
+
+We are not the only ones building this. The plan is to keep our own formats small and leave
+seams, then add a mapping when something on the other side needs it. Nothing below is built in
+0.6 unless marked. Each mapping must be checked against the current text of the standard before
+work starts; the notes here are from memory.
+
+| Area | Standard | Seam we keep now | Mapping later |
+| --- | --- | --- | --- |
+| Human keys | WebAuthn passkeys | Already used. The domain-free second controller removes the single relying-party dependency | Passkeys from more than one relying party as controllers |
+| Member and account identifiers | DID (`did:key`, `did:web`) | Member keys are plain P-256 public keys; the account identifier is a digest of its first entry | Show a member as `did:key`; publish an account at a `did:web` document that points at its homes |
+| Grants | UCAN, ZCAP-LD | A grant is: issuer, audience, resources, actions, expiry, conditions, and may be narrowed when passed on. Keep exactly those fields | Export and accept a grant as a capability token |
+| Signed calls | HTTP Message Signatures (RFC 9421), DPoP (RFC 9449) | A call covers method, path, body digest, time and a nonce. Keep the covered set a subset of what RFC 9421 can express | Carry the same signature in `Signature` and `Signature-Input` headers |
+| Sign-in to third parties | OAuth 2.1, OpenID Connect | A signed call is proof of key possession | A small issuer that turns a signed call into a token, run by anyone, for services that only speak OAuth |
+| Encryption to members | HPKE (RFC 9180) | Already used | None needed |
+| Group keys | MLS (RFC 9420) | Namespace key lines are behind one interface (`rekey`, wrap to member) | Replace the key line with MLS if groups grow past what rewrapping handles |
+| Signed objects | JCS (RFC 8785), COSE, JOSE | Canonical JSON with a stated algorithm | A COSE or JWS envelope around the same bytes |
+| Record kinds | JSON Schema; AT Protocol lexicons | Kind documents are JSON Schema plus a merge rule name | Publish kinds as lexicons; read AT Protocol records of a matching kind |
+| Homes | AT Protocol PDS, Solid pods | A home is an object store plus an ordered log, reached over HTTP | A home that also serves an account's public kinds as a PDS |
+| Agents | MCP, A2A | An agent is a member with a grant. MCP is an adapter in front of a member, never the authority | An MCP server generated from the kind documents a grant covers |
+| Agent payments and mandates | AP2 | A grant can carry conditions (limits, expiry) | Express a spending mandate as a grant condition |
+| Evidence and provenance | in-toto, SLSA, C2PA, Sigstore | Records are signed by the member that wrote them | Attach attestations as a record kind; log account heads to a transparency log |
+
+Two choices follow from this table and are made now, because they are cheap today and costly
+later:
+
+1. Grants keep the capability shape (issuer, audience, resources, actions, expiry, conditions,
+   narrowing only). Nothing in a grant refers to a LUFF service by name.
+2. Kind documents are JSON Schema with a merge rule, stored as records in the account, so the
+   export describes itself.
+
+## What stays out of 0.6
+
+Metering and entitlements, cross-account receipts, a module host that runs third-party code,
+QUIC transport, a second implementation. Each waits for an app or customer that needs it.
+
+## How we know 0.6 is done
+
+The outcomes in the LUFF program, on real devices and sessions: a new app syncs on two devices
+with no LUFF server; an agent session reads the book library after one approval in Sepia; an
+episode playing on one device continues on another at the same position; Tawny works with no
+other app installed.

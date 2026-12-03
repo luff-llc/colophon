@@ -315,7 +315,7 @@ unknown field get `newerFormat`, a stop by a key that is no longer current.
 | `rules/f2-end-sessions-expired-member` | `badSignature` (today `ok`) |
 | `rules/f2-end-sessions-provisional-member` | `badSignature` |
 | `rules/f2-end-sessions-expired-unknown-field` | `badSignature`, never `newerFormat` |
-| `rules/f2-end-sessions-current-unknown-field` | `newerFormat` |
+| `rules/f2-end-sessions-current-unknown-field` | `malformed` (a member cannot stop readers) |
 | `rules/f2-unknown-kind-single-approve` | `badSignature` (unchanged rule, now a vector) |
 | `rules/f2-unknown-kind-control-rule` | `newerFormat` |
 | `rules/f2-unknown-component-control-rule` | `newerFormat` at the `activate` |
