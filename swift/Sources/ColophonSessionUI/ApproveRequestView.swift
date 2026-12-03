@@ -39,17 +39,39 @@ public struct ApproveRequestView: View {
                 ? "This request was read from the other device's screen, so it is the one that device made."
                 : "A name alone does not identify a device. Approve only if the other device shows exactly these six digits.") }
             Section("Can Use") {
-                ForEach(model.request.namespaces, id: \.self) { namespace in
-                    Toggle(LibraryWords.namespace(namespace), isOn: Binding(
+                ForEach(model.review?.records ?? [], id: \.namespace) { record in
+                    let namespace = record.namespace
+                    Toggle(isOn: Binding(
                         get: { model.namespaces.contains(namespace) },
-                        set: { if $0 { model.namespaces.insert(namespace) } else { model.namespaces.remove(namespace) } }))
-                        .accessibilityIdentifier("library.approve.namespace.\(namespace)")
+                        set: { if $0 { model.namespaces.insert(namespace) } else { model.namespaces.remove(namespace) } })) {
+                        Text(LibraryWords.namespace(namespace))
+                        Text(verbatim: ([record.access] + (record.kinds ?? [])).joined(separator: " · "))
+                    }
+                    .accessibilityIdentifier("library.approve.namespace.\(namespace)")
                 }
                 Toggle("Read only", isOn: $model.readOnly)
                     .disabled(!model.request.access.contains(.write) || !model.request.access.contains(.read))
                     .accessibilityIdentifier("library.approve.readOnly")
             }
+            ForEach(model.review?.services ?? [], id: \.audience) { service in
+                Section {
+                    ForEach(service.purposes, id: \.self) { purpose in
+                        Toggle(isOn: Binding(
+                            get: { model.selectedPurposes[service.audience]?.contains(purpose) == true },
+                            set: { keep in
+                                if keep { model.selectedPurposes[service.audience, default: []].insert(purpose) }
+                                else { model.selectedPurposes[service.audience]?.remove(purpose) }
+                            })) { Text(verbatim: purpose) }
+                    }
+                } header: { Text(verbatim: service.audience).textCase(nil) }
+            }
             Section("Limits") {
+                if let expires = model.review?.expires { LabeledContent("Requested expiry", value: expires) }
+                if let writes = model.review?.writes { LabeledContent("Requested change limit", value: String(writes)) }
+                if let conditions = model.review?.conditions {
+                    Text("Requested conditions")
+                    Text(verbatim: conditions).font(.body.monospaced()).fixedSize(horizontal: false, vertical: true)
+                }
                 Toggle("Set an expiry", isOn: $model.limitsExpiry).accessibilityIdentifier("library.approve.limitExpiry")
                 if model.limitsExpiry {
                     DatePicker("Access ends", selection: $model.expires, displayedComponents: [.date, .hourAndMinute])
@@ -65,7 +87,7 @@ public struct ApproveRequestView: View {
                 }
             }
             Section {
-                LibraryErrorView(message: model.action.error)
+                LibraryErrorView(message: model.reviewError ?? model.action.error)
                 if model.action.isWorking { ProgressView("Approving access") }
                 Button("Approve Access") {
                     Task { if await model.approve(session: session) { dismiss() } }

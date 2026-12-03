@@ -37,6 +37,23 @@ class CountingKeys implements AsyncKeyProvider {
   sharedSecret(peer: Uint8Array, signal?: AbortSignal) { return this.inner.sharedSecret(peer, signal); }
 }
 
+test('appointment refuses a home requesting records', async () => {
+  const home = await RelayHome.make(host, 'https://home.example');
+  const device = await Device.make({ homes: [{ endpoint: home.base, request: account =>
+    home.memberRequest(account, '{"serves":["home"],"records":[{"namespace":"notes","access":"read"}]}') }] });
+  try {
+    await device.session.create();
+    expect(device.session.state.lastError).toContain('only home service');
+  } finally { device.close(); }
+});
+
+test('default approval withholds requested services', () => {
+  const records = [{ access: 'read', namespace: 'notes' }];
+  const services = [{ audience: AUDIENCE, purposes: [PURPOSE] }];
+  expect(JSON.parse(narrowedTerms(JSON.stringify({ records, services })))).toEqual({ records });
+  expect(() => narrowedTerms(JSON.stringify({ services }))).toThrow();
+});
+
 test('services in request terms, and a grant that narrows them', () => {
   const services = [{ audience: AUDIENCE, purposes: [PURPOSE, 'home.read'] }];
   expect(terms([], ['read', 'write'], undefined, undefined, services)).toBe(`{"services":[{"audience":"${AUDIENCE}","purposes":["home.provision","home.read"]}]}`);

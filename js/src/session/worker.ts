@@ -726,7 +726,8 @@ export class SessionWorker {
   approve(request: AccessRequest, pairing: glue.AccountPairing, termsJson?: string, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
       const signers = this.signers(owner, ownerId, glue.SignerNeed.Member);
-      await owner.execute(custody, e => withEntropy(32, entropy => e.begin_approve(request.record, termsJson ?? request.termsJson, signers, pairing, entropy)), this.persistOn(owner), waiting);
+      const granted = termsJson ?? narrowedTerms(request.termsJson);
+      await owner.execute(custody, e => withEntropy(32, entropy => e.begin_approve(request.record, granted, signers, pairing, entropy)), this.persistOn(owner), waiting);
       // The confirmed pairing gave its reservation back; keep the ledger (a lost write only leaves it counted).
       if (this.accountId !== undefined) await this.keepLedgerChange(this.accountId);
     });
@@ -898,7 +899,11 @@ export class SessionWorker {
           if (!makeRequest) continue;
           const raw = await raceAbort(makeRequest(account), waiting);
           const info = plain<RequestInfo>(glue.account_request_info(raw));
-          appoint.push({ request: base64(raw), terms: JSON.parse(info.termsJson) as unknown });
+          const terms: unknown = JSON.parse(info.termsJson);
+          if (JSON.stringify(terms) !== '{"serves":["home"]}') {
+            throw new SessionError('invalidCommand', { message: 'A home appointment may grant only home service.' });
+          }
+          appoint.push({ request: base64(raw), terms });
         }
         if (appoint.length > 0) {
           const change = JSON.stringify({ homes: { appoint } });
@@ -1353,7 +1358,7 @@ export function servicesCover(services: readonly ServiceTerms[], audience: strin
  * one; `conditions` are added to any the request carries. Everything else is kept as asked. A grant wider than the
  * request, or one that would leave no `records`, `services` or `serves`, is `invalidCommand`.
  */
-export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant): string {
+export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant = { services: [] }): string {
   let terms: Record<string, unknown>;
   try {
     const parsed: unknown = JSON.parse(requestTermsJson);

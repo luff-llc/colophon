@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.8 (unreleased)
+
+- Swift, Kotlin and JavaScript sessions reject a home appointment when its signed request asks for anything beyond `{"serves":["home"]}`.
+
+- The Swift approval sheet shows service purposes, record kinds and requested limits, and refuses undisplayed fields. Default session approval on Swift, Kotlin and JavaScript withholds services.
+
 ## 0.5.7 — 2026-11-25
 
 No format change. The spec stays Colophon 0.5, revision 18; §13.3 now states which heads a reader keeps, and §4.3, §12.3 and §13.4 state the passkey read below (changes §A.15, rows 242 and 243). The heads fix is in the core alone. **A home must be redeployed** for the passkey read: a 0.5.6 home refuses every passkey-signed call with `refused:origin`.

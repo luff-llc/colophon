@@ -150,6 +150,14 @@ actor SessionWorker {
         guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
         return String(decoding: data, as: UTF8.self)
     }
+    nonisolated static func homeTerms(_ json: String) throws -> [String: [String]] {
+        let expected = ["serves": ["home"]]
+        guard let terms = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: [String]],
+              terms == expected else {
+            throw SessionError.invalidCommand("A home appointment may grant only home service.")
+        }
+        return expected
+    }
     /// The `services` a member's terms ask for (spec §10.1); anything not of that shape is left out.
     nonisolated static func requestedServices(_ termsJSON: String) -> [ServiceTerms] {
         guard let object = try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8)) as? [String: Any],
@@ -215,7 +223,7 @@ actor SessionWorker {
             if let access = options.access, !access.contains(.write) {
                 records = records.map { var entry = $0; entry["access"] = "read"; return entry }
             }
-            terms["records"] = records
+            if records.isEmpty { terms.removeValue(forKey: "records") } else { terms["records"] = records }
         }
         if let expires = options.expires { terms["expires"] = expires }
         if let budget = options.writeBudget { terms["writes"] = budget }
@@ -1001,12 +1009,11 @@ actor SessionWorker {
 
     /// Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). The core
     /// refuses any other pairing; it is spent whatever the answer.
-    func approve(_ request: AccessRequest, pairing: AccountPairing, terms: String?) async throws -> SessionSnapshot {
+    func approve(_ request: AccessRequest, pairing: AccountPairing, terms: String) async throws -> SessionSnapshot {
         try await gated {
             if engine == nil { _ = try await reconcile() }
             try await withOwner { owner, custody, ownerID in
                 let signers = try await signers(owner, ownerID: ownerID, need: .member)
-                let terms = terms ?? request.termsJSON
                 let written = try await owner.execute(custody: custody) { engine in try withEntropy(32) { try engine.beginApprove(request: request.record, termsJson: terms, signers: signers, pairing: pairing, entropy: $0) } }
                 try await persist(written, on: owner)
             }
@@ -1188,7 +1195,7 @@ actor SessionWorker {
                     let body = Self.requestBody(raw)
                     guard body.account == account, covers(body.endpoints, home) else { throw SessionError.invalidCommand }
                     let info = try accountRequestInfo(raw: raw)
-                    appoint.append(["request": raw.base64EncodedString(), "terms": try JSONSerialization.jsonObject(with: Data(info.termsJson.utf8))])
+                    appoint.append(["request": raw.base64EncodedString(), "terms": try Self.homeTerms(info.termsJson)])
                 }
                 // The controller: exactly the requested one, in the keyring or pending, or else added here.
                 var add: [Any] = []
@@ -1353,7 +1360,7 @@ actor SessionWorker {
                 guard let makeRequest = home.request else { continue }
                 let raw = try await makeRequest(account)
                 let info = try accountRequestInfo(raw: raw)
-                appoint.append(["request": raw.base64EncodedString(), "terms": (try JSONSerialization.jsonObject(with: Data(info.termsJson.utf8)))])
+                appoint.append(["request": raw.base64EncodedString(), "terms": try Self.homeTerms(info.termsJson)])
             }
             if !appoint.isEmpty {
                 let change: [String: Any] = ["homes": ["appoint": appoint]]

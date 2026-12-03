@@ -60,7 +60,7 @@ sealed class SessionError(message: String) : Exception(message) {
     class NotReady : SessionError("The library is not ready. Restore access and retry.")
     class StaleRevision : SessionError("The library changed while this action was open. Review the current values and try again.")
     class DestinationChanged : SessionError("The selected library or member changed. Start this action again.")
-    class InvalidCommand : SessionError("This command is invalid.")
+    class InvalidCommand(message: String = "This command is invalid.") : SessionError(message)
     /** The account would be created without a home and the host did not opt out (spec §18). */
     class NoHome : SessionError("This account has no home. Without one there is no witness of time or order for your changes; add a home before relying on it.")
     /** A step needs the owner controller and this configuration holds none the account's keyring names. */

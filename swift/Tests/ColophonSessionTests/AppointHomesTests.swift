@@ -10,6 +10,17 @@ import ColophonSavedKit
 @MainActor @Suite(.serialized) struct AppointHomesTests {
     nonisolated private static let t0: Int64 = 1_795_165_200_000 // 2026-11-20T09:00:00Z
 
+    @Test func appointmentRefusesHomeRequestingRecords() async throws {
+        let home = SimHome()
+        let config = HomeConfiguration(endpoint: URL(string: home.base + "/")!, request: { account in
+            try home.memberRequest(account: account, createdMs: home.now() - 5000,
+                terms: #"{"serves":["home"],"records":[{"namespace":"notes","access":"read"}]}"#)
+        }, transport: home)
+        let device = Device(homes: [config], createWithoutHome: false)
+        await device.session.create()
+        #expect(device.session.lastError?.contains("only home service") == true)
+    }
+
     /// Starts its relay for the account the first time the session asks for the home's request; later calls (a second
     /// `appointHomes`) get a fresh request from the running relay.
     private final class Once: @unchecked Sendable {
