@@ -22,8 +22,10 @@ export const DEFAULT_LIMITS = Object.freeze({
   slotBytes: 0, // 0 = no per-slot quota (at a home slot: its data only)
   historyBytes: 64 * 1024 * 1024, // a home slot's history and the module's files; 0 = none
   // Home slots only (not published at GET {base}):
-  authorityBodyBytes: 16 * 1024 * 1024,
-  pendingBodyBytes: 12 * 1024 * 1024,
+  authorityBodyBytes: 4 * 1024 * 1024,
+  pendingBodyBytes: 10 * 1024 * 1024,
+  inFlightBodyBytes: 256 * 1024 * 1024,
+  bodyRequestsPerAddress: 4,
   replayRows: 65536, // replay rows per slot, shared out per principal by the home module
   requestsPerMinute: 1200, // per address; 0 = unlimited
   // Forwarding to the account's other homes (§13.1), bounded in memory and in concurrency:
@@ -32,7 +34,7 @@ export const DEFAULT_LIMITS = Object.freeze({
   forwardPasses: 64, // passes running at once for the whole home
 });
 /** Limits that are the home's own business, not published at `GET {base}`. */
-const UNPUBLISHED = ['slotBytes', 'historyBytes', 'authorityBodyBytes', 'pendingBodyBytes', 'replayRows', 'requestsPerMinute', 'peerAnswerBytes', 'forwardPeersPerSlot', 'forwardPasses'];
+const UNPUBLISHED = ['inFlightBodyBytes', 'bodyRequestsPerAddress', 'slotBytes', 'historyBytes', 'authorityBodyBytes', 'pendingBodyBytes', 'replayRows', 'requestsPerMinute', 'peerAnswerBytes', 'forwardPeersPerSlot', 'forwardPasses'];
 
 const SLOT = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** A released slot's directory, renamed aside before it is removed (never a slot name: slots
@@ -463,22 +465,52 @@ async function writeDurable(file, bytes, tmpDir) {
   await syncDir(path.dirname(file));
 }
 
-function readBody(req, max) {
+// Shared by every listener and slot in the process. Keep the reservation through
+// handler completion: a complete upload may still be waiting for its slot lock.
+let inFlightBytes = 0;
+const bodyRequests = new Map();
+const bodyReservations = new WeakMap();
+
+function releaseBody(req) {
+  const reservation = bodyReservations.get(req);
+  if (!reservation) return;
+  bodyReservations.delete(req);
+  inFlightBytes -= reservation.length;
+  const count = bodyRequests.get(reservation.address) - 1;
+  if (count) bodyRequests.set(reservation.address, count);
+  else bodyRequests.delete(reservation.address);
+}
+
+function receiveBody(req, max, limits, address) {
+  const declared = req.headers['content-length'];
+  if (declared === undefined) throw new HttpError(411, 'Content-Length is required');
+  if (!/^\d+$/.test(declared)) throw new HttpError(400, 'Invalid Content-Length');
+  const length = Number(declared);
+  if (length > max) throw new HttpError(413, 'Record exceeds the relay limit', { connection: 'close' });
+  const count = bodyRequests.get(address) ?? 0;
+  if (inFlightBytes + length > limits.inFlightBodyBytes || count >= limits.bodyRequestsPerAddress) {
+    throw new HttpError(503, 'Upload capacity exhausted', { 'retry-after': '1', connection: 'close' });
+  }
+  inFlightBytes += length;
+  bodyRequests.set(address, count + 1);
+  bodyReservations.set(req, { length, address });
   return new Promise((resolve, reject) => {
-    const declared = req.headers['content-length'];
-    if (declared === undefined) { reject(new HttpError(411, 'Content-Length is required')); req.resume(); return; }
-    if (!/^\d+$/.test(declared)) { reject(new HttpError(400, 'Invalid Content-Length')); req.resume(); return; }
-    if (Number(declared) > max) { reject(new HttpError(413, 'Record exceeds the relay limit', { connection: 'close' })); req.resume(); return; }
-    const chunks = []; let size = 0;
+    const body = Buffer.allocUnsafe(length);
+    let size = 0;
     req.on('data', (chunk) => {
+      if (size + chunk.length > length) {
+        reject(new HttpError(400, 'Body exceeds Content-Length'));
+        req.destroy();
+        return;
+      }
+      chunk.copy(body, size);
       size += chunk.length;
-      if (size > max) { reject(new HttpError(413, 'Record exceeds the relay limit', { connection: 'close' })); req.destroy(); return; }
-      chunks.push(chunk);
     });
     req.on('end', () => {
-      if (size !== Number(declared)) reject(new HttpError(400, 'Body length does not match Content-Length'));
-      else resolve(Buffer.concat(chunks));
+      if (size !== length) reject(new HttpError(400, 'Body length does not match Content-Length'));
+      else resolve(body);
     });
+    req.on('aborted', () => reject(new HttpError(400, 'Upload interrupted')));
     req.on('error', reject);
   });
 }
@@ -503,7 +535,8 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (hook) await hook(point);
   };
   const effective = { ...DEFAULT_LIMITS, ...limits };
-  for (const k of ['peerAnswerBytes', 'forwardPeersPerSlot', 'forwardPasses']) {
+  const readBody = (req, max) => receiveBody(req, max, effective, clientAddress(req));
+  for (const k of ['inFlightBodyBytes', 'bodyRequestsPerAddress', 'peerAnswerBytes', 'forwardPeersPerSlot', 'forwardPasses']) {
     if (!Number.isSafeInteger(effective[k]) || effective[k] < 1) throw new Error(`limits.${k} must be a positive integer`);
   }
   if (!Number.isSafeInteger(effective.historyBytes) || effective.historyBytes < 0) throw new Error('limits.historyBytes must be a whole number of bytes (0: none)');
@@ -1123,7 +1156,9 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
 
   async function handle(req, res, work, scope) {
     if (closing) throw relayClosing();
-    const url = new URL(req.url, 'http://relay.invalid');
+    let url;
+    try { url = new URL(req.url, 'http://relay.invalid'); }
+    catch { throw new HttpError(400, 'Invalid request target'); }
     if (url.pathname === '/healthz' && req.method === 'GET') return send(res, 200, { ok: true });
     if (scope !== 'all' && (scope === 'private') !== privatePath(url.pathname)) { req.resume(); throw new HttpError(404, 'Not found'); }
     if (provisioning.enabled && url.pathname === '/v1/provision') return door(req, res);
@@ -1296,6 +1331,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       if (error instanceof HttpError) send(res, error.status, error.body !== undefined ? error.body : { error: error.message }, error.headers);
       else { console.error(error); send(res, 500, { error: 'Internal relay error' }); }
     });
+    settled.finally(() => releaseBody(req));
     requests.add(settled);
     settled.finally(() => requests.delete(settled));
     Promise.all([settled, ended(res)]).then(() => { if (work.slot) leave(work.slot); });

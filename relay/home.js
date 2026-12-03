@@ -14,6 +14,11 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { constants as fsc, promises as fsp, writeSync } from 'node:fs';
 import path from 'node:path';
+import { lookup } from 'node:dns/promises';
+import https from 'node:https';
+import { isIP } from 'node:net';
+import { Readable } from 'node:stream';
+import { isPublicPeerAddress } from './provision.js';
 import { appendLines, readLogRows, replayRow, writeAll } from './files.js';
 
 const b64 = (bytes) => Buffer.from(bytes).toString('base64');
@@ -195,6 +200,7 @@ export class HomeSlot {
    */
   constructor(o) {
     Object.assign(this, o);
+    this.allowPrivatePeers = process.env.COLOPHON_PEER_ALLOW_PRIVATE === '1';
     this.lock = chain();
     this.replayLock = chain();
     this.state = null;
@@ -664,7 +670,7 @@ export class HomeSlot {
   // -------------------------------------------------------------------------------------------
   // Who may do what (§13.4, §14): the module's `access` decision, all of it.
 
-  async access(req, section, rest, effect, body) {
+  async access(req, section, rest, effect, body, parsedKey) {
     const { HttpError } = this.deps;
     const header = req.headers.authorization ?? '';
     const m = /^Colophon ([A-Za-z0-9_-]+)$/.exec(header);
@@ -672,7 +678,7 @@ export class HomeSlot {
     return this.replayLock(async () => {
       let existing = null; let signerRows = [];
       if (call) {
-        const k = this.wasm.call({ op: 'call_key', call });
+        const k = parsedKey ?? this.wasm.call({ op: 'call_key', call });
         if (k.parsed) {
           const row = this.rows.get(k.key);
           existing = row ? { at: row.at, digest: row.digest } : null;
@@ -715,6 +721,12 @@ export class HomeSlot {
 
   async handle(req, res, url, section, rest) {
     const { HttpError, send, readBody, clampInt } = this.deps;
+    const rawPath = req.url.split('?', 1)[0];
+    const prefix = `/v1/libraries/${this.slot.name}`;
+    const canonical = prefix + (section ? '/' + section : '') + (rest ? '/' + rest : '');
+    if (rawPath !== canonical || /[%\\]|\/\/|(?:^|\/)\.{1,2}(?:\/|$)/.test(rawPath)) {
+      throw new HttpError(400, 'Noncanonical home path');
+    }
     await this.keepLease();
     if (!this.rate.take(this.deps.clientAddress(req), this.clock())) {
       throw new HttpError(429, 'Too many requests', { 'retry-after': '60' });
@@ -729,8 +741,16 @@ export class HomeSlot {
     const recordWrite = writing && typeof rest === 'string' && !rest.startsWith('heads/');
     const predecessorPut = section === 'predecessor' && method === 'PUT';
     if (recordWrite || predecessorPut) {
+      const token = /^Colophon ([A-Za-z0-9_-]+)$/.exec(req.headers.authorization ?? '')?.[1];
+      const key = token && this.wasm.call({ op: 'call_key', call: b64(Buffer.from(token, 'base64url')) });
+      if (!key?.parsed || !key.hasBodyDigest) {
+        // Preserve the module's challenge, method and pre-genesis decisions. A missing
+        // digest cannot bind even the empty body. Bootstrap is judged again under lock.
+        const decision = await this.access(req, section, rest, null, null, key);
+        if (!predecessorPut || decision.via !== 'open') throw new HttpError(401, 'A Colophon write call is required');
+      }
       const body = await readBody(req, rest?.startsWith('blobs/') ? this.limits.blobBytes : this.limits.recordBytes);
-      await this.lockedWrite(req, res, url, section, rest, body);
+      await this.lockedWrite(req, res, url, section, rest, body, key);
       return true;
     }
     // Reads of the change feed and of the history (pages, and the history's own files):
@@ -836,13 +856,13 @@ export class HomeSlot {
    * judged, and its reservation names the effect (what is at the path now), under the slot's
    * lock, which the write holds until it is stored: an upload that revokes the writer is ordered
    * wholly before the judgement or wholly after the write, never between them. */
-  async lockedWrite(req, res, url, section, rest, body) {
+  async lockedWrite(req, res, url, section, rest, body, keyInfo) {
     const { HttpError, send } = this.deps;
     await this.deps.reach?.(`${section} locking`); // a test hook (traced builds only)
     await this.lock(async () => {
       const effectPath = section === 'predecessor' ? `predecessor/${rest}` : rest;
       const effect = { path: effectPath, prior: this.slot.current.get(effectPath)?.sha256 ?? null };
-      const allowed = await this.access(req, section, rest, effect, body);
+      const allowed = await this.access(req, section, rest, effect, body, keyInfo);
       await this.deps.reach?.(`access ${section}`); // a test hook (traced builds only)
       const key = allowed.reserve?.key;
       if (this.suspended || this.suspensionUncertain) {
@@ -1025,6 +1045,52 @@ export class HomeSlot {
     if (lastStarted >= 0) this.forwardCursor = lastStarted + 1;
   }
 
+  async fetchPeer(target, init) {
+    const url = new URL(target);
+    if (url.username || url.password || url.hash || url.search ||
+        (url.protocol !== 'https:' && !(this.allowPrivatePeers && url.protocol === 'http:')) ||
+        (!this.allowPrivatePeers && (url.port || isIP(url.hostname) || url.hostname.startsWith('[')))) {
+      throw new Error('Invalid peer endpoint');
+    }
+    let response;
+    if (this.allowPrivatePeers) {
+      response = await fetch(url.href, { ...init, redirect: 'manual' });
+    } else {
+      // Dial the checked IP directly. Keep the appointed name for HTTP Host, TLS SNI
+      // and certificate verification, so a second DNS answer cannot redirect a request.
+      const { signal } = init;
+      signal.throwIfAborted();
+      let abort;
+      const interrupted = new Promise((_, reject) => {
+        abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+      });
+      let addresses;
+      try {
+        addresses = await Promise.race([(this.lookupPeer ?? lookup)(url.hostname, { all: true }), interrupted]);
+      } finally { signal.removeEventListener('abort', abort); }
+      if (!addresses.length || !addresses.every(({ address }) => isPublicPeerAddress(address))) {
+        throw new Error('Refused peer address');
+      }
+      signal.throwIfAborted();
+      // node:https returns the first HTTP response and never follows a Location header.
+      response = await new Promise((resolve, reject) => {
+        const req = https.request({ hostname: addresses[0].address, servername: url.hostname,
+          path: url.pathname, method: init.method, agent: false, rejectUnauthorized: true, signal,
+          headers: { ...init.headers, host: url.host, 'content-length': Buffer.byteLength(init.body) } }, res => {
+          resolve({ status: res.statusCode, headers: new Headers(res.headers), body: Readable.toWeb(res) });
+        });
+        req.on('error', reject);
+        req.end(init.body);
+      });
+    }
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error('Peer redirect refused');
+    }
+    return response;
+  }
+
   /** A request to another home: its own time limit, or shutdown, whichever comes first. */
   peerSignal(timeout) {
     const limit = AbortSignal.timeout(timeout);
@@ -1069,7 +1135,7 @@ export class HomeSlot {
   async offer(base, objects, peerId, deadline) {
     const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
     if (timeout <= 0) return false;
-    const r = await fetch(`${base}/pending`, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ objects }) });
+    const r = await this.fetchPeer(`${base}/pending`, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ objects }) });
     // Bounded: a peer's answer (its receipts) is read up to `peerAnswerBytes`, and an answer over
     // it counts as not delivered (offered again later), never held whole.
     const body = await readCapped(r, this.limits?.peerAnswerBytes ?? 1024 * 1024);
@@ -1176,13 +1242,23 @@ export class HomeSlot {
       if (now >= deadline) return 0;
       row.entries = mark; row.entriesAt = now;
       await this.saveForward();
-      const body = JSON.stringify({ from: fwd.from, entries: fwd.entries.map((e) => JSON.parse(unb64(e))), receipts: [] });
+      return sendBatch(fwd.from, fwd.entries.map((e) => JSON.parse(unb64(e))));
+    };
+    const sendBatch = async (from, entries) => {
+      const body = JSON.stringify({ from, entries, receipts: [] });
       const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
       if (timeout <= 0) return 0;
-      const r = await fetch(`${base}/authority`, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      const r = await this.fetchPeer(`${base}/authority`, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      if (r.status === 413 && entries.length > 1) {
+        await r.body?.cancel().catch(() => {});
+        const half = Math.floor(entries.length / 2);
+        const first = await sendBatch(from, entries.slice(0, half));
+        if (!(first >= 200 && first < 300) && !(fwd.exchange && first === 409)) return first;
+        return sendBatch(from + half, entries.slice(half));
+      }
       const said = r.status === 200 ? '' : await noteText(r);
       if (r.status === 200) await r.body?.cancel().catch(() => {});
-      this.note(`entries ${peerId}`, r.status === 200 ? '' : `home ${peerId} did not take this home's entries from ${fwd.from}: ${r.status} ${said}`);
+      this.note(`entries ${peerId}`, r.status === 200 ? '' : `home ${peerId} did not take this home's entries from ${from}: ${r.status} ${said}`);
       return r.status;
     };
     const putHead = async () => {
@@ -1193,7 +1269,7 @@ export class HomeSlot {
       if (sha(text) === row.head) return;
       const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
       if (timeout <= 0) return;
-      const r = await fetch(`${base}/records/heads/${this.key.memberId}.json`, { signal: this.peerSignal(timeout), method: 'PUT', headers: { 'content-type': 'application/json' }, body: text });
+      const r = await this.fetchPeer(`${base}/records/heads/${this.key.memberId}.json`, { signal: this.peerSignal(timeout), method: 'PUT', headers: { 'content-type': 'application/json' }, body: text });
       if (r.status === 200) { await r.body?.cancel().catch(() => {}); row.head = sha(text); await this.saveForward(); this.note(`head ${peerId}`, ''); }
       else this.note(`head ${peerId}`, `home ${peerId} refused this home's head: ${r.status} ${await noteText(r)}`);
     };

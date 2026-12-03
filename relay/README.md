@@ -559,9 +559,25 @@ The 0.3 guarantees hold as before: immutable files are staged, `fsync`ed and `li
 replacement needs `If-Match`, blob chunks must hash to their name, paths follow the grammar (a
 home slot's grammar is the 0.5 one; `requests/` is not a 0.5 path), symlinks are refused, bodies
 above their limit are 413 before anything is read, and a torn log or a changed file gives a new
-instance ID so old cursors answer 410. Bounds in a home slot: authority POST 16 MiB, pending POST
-12 MiB, 64 entries or 16 objects per request, the replay table 4,096 rows, 1,200 requests a minute
-per address.
+instance ID so old cursors answer 410. A home compares the raw path before the query with the routed path and answers 400
+for percent escapes, backslashes, repeated slashes, dot segments or a different spelling.
+
+By default an authority POST takes up to 64 entries within 4 MiB (`limits.authorityBodyBytes`).
+A pending POST takes up to 16 objects within 10 MiB (`limits.pendingBodyBytes`).
+Send fewer entries per authority POST when the encoded batch would exceed the byte limit.
+The relay reserves each upload's declared length until its handler finishes. The process
+defaults to 256 MiB of concurrent uploads (`limits.inFlightBodyBytes`) and four concurrent
+uploads per client address (`limits.bodyRequestsPerAddress`). Capacity refusals answer 503
+with `Retry-After`. Protected PUTs require a call declaring a body digest before the relay
+buffers the upload. The module checks the digest against the received bytes under the slot lock.
+The pre-appointment predecessor upload in §14 shares the same upload budget. Each home slot
+also defaults to 1,200 requests per minute per address and 65,536 replay rows.
+
+Peer forwarding requires an HTTPS hostname on the default port. The relay checks every DNS
+answer, connects directly to a checked address and verifies TLS for the appointed name.
+Redirects and URLs containing credentials are refused. Set `COLOPHON_PEER_ALLOW_PRIVATE=1`
+only where account owners are trusted to select internal destinations. This permits private
+addresses, IP literals, HTTP and non-default ports, including the loopback two-home harness.
 
 ## How it is built
 

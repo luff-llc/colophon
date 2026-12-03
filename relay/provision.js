@@ -193,6 +193,22 @@ function ipBits(text) {
   return { family, value: groups.reduce((v, g) => (v << 16n) | BigInt(parseInt(g, 16)), 0n) };
 }
 
+// Only globally routable unicast destinations for account-appointed peers. Restrict
+// IPv6 to global unicast and omit transition ranges that can encode an IPv4 target.
+export function isPublicPeerAddress(address) {
+  const bits = ipBits(address);
+  if (!bits) return false;
+  if (bits.family === 6) {
+    return bits.value >> 125n === 1n && bits.value >> 112n !== 0x2002n
+      && bits.value >> 96n !== 0x20010000n && bits.value >> 96n !== 0x20010db8n;
+  }
+  const [a, b, c] = address.split('.').map(Number);
+  return a !== 0 && a !== 10 && a !== 127 && a < 224 && !(a === 100 && b >= 64 && b <= 127)
+    && !(a === 169 && b === 254) && !(a === 172 && b >= 16 && b <= 31)
+    && !(a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) && !(a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100)))
+    && !(a === 203 && b === 0 && c === 113);
+}
+
 /** An IPv4-mapped IPv6 address as IPv4; IPv6 lower case. */
 function normalIp(a) {
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(a);

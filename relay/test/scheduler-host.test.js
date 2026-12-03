@@ -13,6 +13,7 @@ const HEAD = { body: 'e30=', signature: 'AA==' };
  * function of the request); `asked` lists every call as `[op, now]`. */
 function slot(answers) {
   const h = Object.create(HomeSlot.prototype);
+  h.allowPrivatePeers = true; // the network is stubbed
   h.state = 's1';
   h.key = { memberId: 'a'.repeat(32) };
   h.slot = { name: 'home', current: new Map() };
