@@ -240,6 +240,36 @@ pub struct EpochSeals {
     /// Recipient IDs sealed to.
     pub recipients: BTreeSet<String>,
 }
+impl EpochSeals {
+    pub(crate) fn check_share(
+        &self,
+        member: &str,
+        terms: &Terms,
+        epochs: Option<&BTreeMap<String, u64>>,
+    ) -> Result<()> {
+        require(
+            self.recipients.len() == 1 && self.recipients.contains(member),
+            "share must be sealed only to the member",
+        )?;
+        require(
+            terms
+                .records()
+                .unwrap_or_default()
+                .iter()
+                .any(|r| r.namespace == self.namespace),
+            "share outside the member's scope",
+        )?;
+        require(
+            epochs.is_none_or(|epochs| {
+                epochs
+                    .get(&self.namespace)
+                    .is_some_and(|latest| self.epoch <= *latest)
+            }),
+            "share for an epoch that does not exist",
+        )
+    }
+}
+
 fn parse_epochs(items: Vec<Value>, field: &str, unknown: &mut Unknown) -> Result<Vec<EpochSeals>> {
     items
         .into_iter()
@@ -446,17 +476,8 @@ impl Grant {
         if terms.records().is_none() {
             require(shares.is_empty(), "shares must be empty without records")?;
         }
-        for s in &shares {
-            require(
-                terms
-                    .records()
-                    .is_some_and(|r| r.iter().any(|e| e.namespace == s.namespace)),
-                "share for a namespace not granted",
-            )?;
-            require(
-                s.recipients.contains(&member),
-                "share not sealed to the member",
-            )?;
+        for share in &shares {
+            share.check_share(&member, &terms, ctx.epochs)?;
         }
         if let (Some(epochs), Some(records)) = (ctx.epochs, terms.records()) {
             for r in records {

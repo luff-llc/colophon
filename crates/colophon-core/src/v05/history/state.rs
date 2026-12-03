@@ -3138,44 +3138,17 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
                 return Err(malformed("renewing a home is a transition").into());
             }
             let r = Renew::parse(fields, e.issued, current, m.and_then(|m| m.expires_ms))?;
-            if r.expires_ms.is_none() {
-                // The shares-only form (§9.4): each share is for an epoch of the member's scope
-                // that exists, that it lacks, once, and sealed to the member.
-                let m = m.ok_or_else(|| malformed("renew of an unknown member"))?;
-                let scope: BTreeSet<&str> = m
-                    .terms
-                    .records()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|r| r.namespace.as_str())
-                    .collect();
-                let mut seen = BTreeSet::new();
-                for sh in &r.shares {
+            let m = m.ok_or_else(|| malformed("renew of an unknown member"))?;
+            let mut seen = BTreeSet::new();
+            for share in &r.shares {
+                share.check_share(&r.member, &m.terms, Some(&s.epochs))?;
+                if r.expires_ms.is_none() {
+                    let key = (share.namespace.clone(), share.epoch);
                     crate::v05::require(
-                        scope.contains(sh.namespace.as_str()),
-                        "renew: a share outside the member's scope",
-                    )
-                    .map_err(Outcome::from)?;
-                    crate::v05::require(
-                        s.epochs.get(&sh.namespace).is_some_and(|l| sh.epoch <= *l),
-                        "renew: a share for an epoch that does not exist",
-                    )
-                    .map_err(Outcome::from)?;
-                    crate::v05::require(
-                        !m.sealed.contains(&(sh.namespace.clone(), sh.epoch)),
+                        !m.sealed.contains(&key),
                         "renew: a share for an epoch the member already has",
-                    )
-                    .map_err(Outcome::from)?;
-                    crate::v05::require(
-                        seen.insert((sh.namespace.clone(), sh.epoch)),
-                        "renew: one share per epoch",
-                    )
-                    .map_err(Outcome::from)?;
-                    crate::v05::require(
-                        sh.recipients.contains(&r.member),
-                        "renew: a share not sealed to the member",
-                    )
-                    .map_err(Outcome::from)?;
+                    )?;
+                    crate::v05::require(seen.insert(key), "renew: one share per epoch")?;
                 }
             }
             charge_rate(&mut n, e, true)?;
