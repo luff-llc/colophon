@@ -15,7 +15,7 @@ engine's; the session only chooses what to show and what to call next. The contr
 | Module | What it is |
 | --- | --- |
 | `ColophonFFI` / `ColophonKit` | The XCFramework (built locally, git-ignored) and the generated Swift (committed). Wrappers: `ColophonError` (the typed `AccountError`), `ColophonEngine`, `KeyCustody` (answers the engine's signing steps, PRF requests, unlock inputs and epoch agreements through `AsyncKeyProvider`), `SecretBytes` (secret memory the SDK owns and zeroes) and `withEntropy`. |
-| `ColophonKitStorage` | `RecordMedium`: the synchronous record store the engine reads (`listing()` with versions in one batch, `read`, `readBlob`, `write` all-or-none, `changes()`). `FolderMedium` (private container, App Group, iCloud: each `write` is published through a journal in `.colophon.nosync/` (staged and synchronised files, a synchronised batch record as the commit point, then links and renames into place) under an exclusive `flock` inside file coordination, so a batch is all or none across a kill at any step and any process's later open completes or discards it; listings and reads take the same lock shared, so an app extension never lists half a batch; every path is opened component by component with `O_NOFOLLOW` from a directory handle; iCloud placeholders are `unavailable`, never absence) and `MemoryMedium` (tests, with fault injection). |
+| `ColophonKitStorage` | `RecordMedium`: the synchronous record store the engine reads (`listing()` with versions in one batch, `read`, `readBlob`, `write` all-or-none, `changes()`). `FolderMedium` (private container or iCloud: each `write` is published through a journal in `.colophon.nosync/` (staged and synchronised files, a synchronised batch record as the commit point, then links and renames into place) under an exclusive `flock` inside file coordination, so a batch is all or none across a kill at any step and any process's later open completes or discards it; listings and reads take the same lock shared, so an app extension never lists half a batch; every path is opened component by component with `O_NOFOLLOW` from a directory handle; iCloud placeholders are `unavailable`, never absence) and `MemoryMedium` (tests, with fault injection). |
 | `ColophonKeys` | Passkeys (`PasskeyProvider`, `SecurityKeyProvider`) with `authorityOrigins` at registration, the protocol descriptor (`KeyDescriptor.view`), `user.id` per spec §17.4 (`PasskeyProvider.userID(account:)`), Secure Enclave owner keys. |
 | `ColophonSession` | The session, the gate's source, blobs, the in-flight exchange loop, the owner operations. |
 | `ColophonSessionUI` | `LibraryGate` and its states, `NoticesView`. |
@@ -23,20 +23,26 @@ engine's; the session only chooses what to show and what to call next. The contr
 
 ## Configuration
 
+Call from the main actor with the expanded Keychain access group named in each app's entitlement.
+
 ```swift
-let session = ColophonSession(configuration: .init(
-    memberLabel: "Later", namespaces: ["reading.saved"],
-    location: .appGroup(identifier: "group.org.luff.later", libraryName: "Library"),
-    privateContainer: privateURL,
-    keys: KeychainKeys(service: "org.luff.later"),                 // this app's member key (Secure Enclave)
-    ownerController: passkeyProvider,                              // the person's passkey: approve, veto, add a device
-    recoveryKeys: nil,
-    homes: [HomeConfiguration(endpoint: url, request: { account in try await service.memberRequest(for: account) })]))
+let app = DeviceApp(deviceLabel: "My iPhone", namespaces: ["reading.saved"],
+    deviceNamespaces: ["reading.saved", "reading.books"], libraryNamespaces: ["reading.saved", "reading.books"],
+    records: .folder(recordsURL), privateContainer: privateURL,
+    keychain: DeviceKeychain(accessGroup: publisherAccessGroup))
+
+switch try await ColophonDevice.open(app) {
+case .opened(let session): showLibrary(session)
+case .waiting(let request): showRequest(request.request)
+case .noAccount: showCreateOrJoin()
+}
 ```
 
-* `keys` is the content member: it signs records and opens the member's epoch shares (an ECDH, silent for a Secure
-  Enclave key). `ownerController` is a controller of the account (the person's passkey or an owner key). It is asked only for
-  owner operations: creation, approving a member, revoking, adding a controller, veto, seed transfer.
+The group holds the device member's keys, the account note and the per-account key that seals saved state. Apps keep
+their own records and private session files. The grant covers `deviceNamespaces` and this app opens `namespaces`.
+`ColophonDevice.create` takes the controller separately. Pass the account ID and home to `ColophonDevice.join`,
+then call `open` again after approval.
+
 * **Homes (spec §18).** A host creates every account with at least one home, unless the account syncs only through a
   shared folder, in which case it may have none. One home is the supported configuration in 0.5; more than one is
   experimental (spec §13.1). `create()` refuses with `SessionError.noHome` unless `homes` is non-empty or

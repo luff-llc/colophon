@@ -48,8 +48,7 @@ import SwiftUI
     func keepFollowUp(seq: UInt64) async throws {}
     static var host: LibraryHostActions {
         .init(containers: [
-            .init(id: "cloud", title: "iCloud Drive", kind: .iCloud, location: .iCloud(container: "preview", libraryName: "Library")),
-            .init(id: "suite", title: "Apps on This Device", kind: .appGroup, location: .appGroup(identifier: "preview", libraryName: "Library"))
+            .init(id: "cloud", title: "iCloud Drive", kind: .iCloud, location: .iCloud(container: "preview", libraryName: "Library"))
         ], connect: { _, _ in }, exportRecoveryKit: { "PREVIEW ONLY — not a recovery key" }, importRecoveryKit: { _ in })
     }
 }

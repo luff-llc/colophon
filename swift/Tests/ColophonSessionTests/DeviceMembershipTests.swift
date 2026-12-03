@@ -1,0 +1,144 @@
+import Foundation
+import Security
+import Testing
+@testable import ColophonSession
+
+private final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [KeychainItem: (secret: SecretBytes, tag: Data?)] = [:]
+
+    func read(_ item: KeychainItem) throws -> SecretBytes? { lock.withLock { entries[item]?.secret } }
+
+    func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus {
+        lock.withLock {
+            guard entries[item] == nil else { return errSecDuplicateItem }
+            entries[item] = (secret, tag)
+            return errSecSuccess
+        }
+    }
+
+    func update(_ item: KeychainItem, data: Data, matchingTag: Data) -> OSStatus {
+        lock.withLock {
+            guard entries[item]?.tag == matchingTag else { return errSecItemNotFound }
+            entries[item] = (SecretBytes(copying: data), matchingTag)
+            return errSecSuccess
+        }
+    }
+
+    func remove(_ item: KeychainItem) throws {
+        lock.withLock {
+            entries = entries.filter { key, _ in
+                key.service != item.service || key.accessGroup != item.accessGroup || (item.account != nil && key.account != item.account)
+            }
+        }
+    }
+}
+
+@MainActor struct DeviceMembershipTests {
+    #if DEBUG || targetEnvironment(simulator)
+    @Test(.timeLimit(.minutes(10))) func appsShareOneDeviceGrantAndAnotherDeviceCanJoin() async throws {
+        let namespaces = ["notes", "reading.saved"]
+        let base = "https://device-membership.test/v1/accounts/swift"
+        let endpoint = try #require(URL(string: base + "/"))
+        let relay = RelayHome(base: base, port: RelayHome.freePort())
+        defer { relay.stop() }
+        let transport = relay.transport()
+        let home = HomeConfiguration(endpoint: endpoint, request: { account in
+            try relay.start(account: account)
+            return try relay.memberRequest(account: account)
+        }, transport: transport)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let items = MemoryKeychainItems()
+        func app(_ name: String, namespace: String, items: MemoryKeychainItems) -> DeviceApp {
+            let folder = root.appendingPathComponent(name)
+            return DeviceApp(deviceLabel: name, namespaces: [namespace], deviceNamespaces: namespaces, libraryNamespaces: namespaces,
+                             records: .folder(folder.appendingPathComponent("records")), privateContainer: folder.appendingPathComponent("session"),
+                             keychain: DeviceKeychain(accessGroup: "test.device", backend: .software, items: items), homeTransport: transport)
+        }
+        let a = app("A", namespace: "notes", items: items)
+        let b = app("B", namespace: "reading.saved", items: items)
+        guard case .noAccount = try await ColophonDevice.open(a) else {
+            Issue.record("expected a device without an account")
+            return
+        }
+        let owner = try await ColophonDevice.create(a, home: home, owner: SoftwareKeys())
+        defer { owner.stopSync() }
+        try await publish(owner)
+
+        #expect(try b.records.resolve().listing().isEmpty)
+        guard case .opened(let sibling) = try await ColophonDevice.open(b) else {
+            Issue.record("expected app B to open with the existing device grant")
+            return
+        }
+        defer { sibling.stopSync() }
+        #expect(sibling.memberID == owner.memberID)
+        #expect(Set(owner.namespaceRevisions.keys) == ["notes", "colophon.authority"])
+        #expect(Set(sibling.namespaceRevisions.keys) == ["reading.saved", "colophon.authority"])
+        let devices = sibling.members.filter { !$0.home }
+        #expect(devices.count == 1)
+        #expect(devices.first?.kind == .device)
+        #expect(devices.first?.grant?.namespaces == namespaces)
+        let link = try #require(URL(string: "https://example.org"))
+        let receipt = try await sibling.perform(try .saveLink(url: link, title: "From B"), observed: sibling.observedRevision)
+        guard case .saved = receipt else {
+            Issue.record("expected app B to write with the device grant")
+            return
+        }
+
+        let other = app("Other device", namespace: "notes", items: MemoryKeychainItems())
+        let account = try #require(owner.libraryID)
+        guard case .waiting(let request) = try await ColophonDevice.join(other, account: account, home: endpoint, homeLabel: home.label) else {
+            Issue.record("expected a new device to wait for approval")
+            return
+        }
+        #expect(try other.keychain.account()?.account == account)
+        #expect(request.memberID != owner.memberID)
+        let scanned = try await owner.scanRequest(request.request)
+        try await owner.approve(scanned.request, pairing: scanned.pairing)
+        try await publish(owner)
+        guard case .opened(let joined) = try await ColophonDevice.open(other) else {
+            Issue.record("expected the approved device to open")
+            return
+        }
+        defer { joined.stopSync() }
+        #expect(joined.phase == .ready)
+        #expect(joined.memberID == request.memberID)
+        #expect(joined.members.first { $0.id == request.memberID }?.grant?.namespaces == namespaces)
+
+        owner.stopSync()
+        sibling.stopSync()
+        try await ColophonDevice.leave(a)
+        guard case .noAccount = try await ColophonDevice.open(b) else {
+            Issue.record("leaving should clear the shared account note")
+            return
+        }
+    }
+    #endif
+
+    @Test func theAccountNoteRefusesASecondAccount() throws {
+        let items = MemoryKeychainItems()
+        let first = DeviceKeychain(accessGroup: "test.device", backend: .secureEnclave, items: items)
+        let second = DeviceKeychain(accessGroup: "test.device", backend: .secureEnclave, items: items)
+        let home = try #require(URL(string: "https://device-membership.test"))
+        let original = DeviceAccount(account: String(repeating: "a", count: 64), home: home, homeLabel: "Home")
+        try first.setAccount(original)
+        try second.setAccount(DeviceAccount(account: original.account, home: home, homeLabel: "Renamed"))
+        #expect(try first.account()?.homeLabel == "Renamed")
+        let other = DeviceAccount(account: String(repeating: "b", count: 64), home: home, homeLabel: "Other")
+        #expect(throws: SessionError.destinationChanged) { try second.setAccount(other) }
+        #expect(try first.account()?.account == original.account)
+        try second.forget()
+        #expect(try first.account() == nil)
+    }
+
+    #if DEBUG || targetEnvironment(simulator)
+    private func publish(_ session: ColophonSession) async throws {
+        for _ in 0..<40 {
+            if await session.syncNow(), session.homeIssues.isEmpty, session.homeFaults.isEmpty { return }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        throw StorageError.unavailable("Home did not settle: \(session.homeIssues), \(session.homeFaults)")
+    }
+    #endif
+}

@@ -852,7 +852,7 @@ import ColophonSession
 
     @Test func aMemberThatMayOnlyReadFollowsButPlaysLocally() async throws {
         let w = try await world()
-        let (owner, reader) = try await member(grant: .narrowing(access: [.read]))
+        let (owner, reader) = try await member(grant: RecordGrantOptions(namespaces: nil, access: [.read], expires: nil, writeBudget: nil))
         defer { owner.close(); reader.close() }
         let r = try await player(w, reader, "R", label: "Reader")
         #expect(r.session.state.availability == .unavailable(.readOnly))
@@ -863,7 +863,7 @@ import ColophonSession
 
     @Test func aMemberWithoutTheNamespaceIsNotEntitledAndPlaysLocally() async throws {
         let w = try await world()
-        let (owner, outsider) = try await member(grant: .narrowing(namespaces: ["notes"]))
+        let (owner, outsider) = try await member(grant: RecordGrantOptions(namespaces: ["notes"], access: nil, expires: nil, writeBudget: nil))
         defer { owner.close(); outsider.close() }
         let o = try await player(w, outsider, "O", label: "Outsider")
         #expect(o.session.state.availability == .unavailable(.notEntitled))

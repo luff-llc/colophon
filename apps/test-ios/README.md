@@ -60,7 +60,7 @@ takes the same `{"slot","base","account"}` request as `apps/test-home` and gives
   new device's screen, the session pairs that request's key (nothing is stored), and you Approve or Reject it. A pasted
   or linked request is not approved (debug builds take a request link only from the test harness, standing in for the
   camera). Five failed scans in an hour block further ones for the hour (the session's §7.3 limiter). The new device
-  learns its approval through the home ("Check for approval", or the automatic sync).
+  checks its approval and fetches its verified history through the home ("Check for approval").
 * **Notes**: `note.put` records in `notes`, shared by every device, with an optional photo (a required blob). Each row
   shows the member that wrote it. Pull to sync; the app also asks for a sync every 15 s on this screen.
 * **Status**: phase, account ID, this device's key ID, the home URL, the last head (seq and issued time, read from the
@@ -87,8 +87,7 @@ scripted runs.
   transfer is not built).
 * The invite is unauthenticated (a signed invite is 0.6). Approval uses the SDK's scan path (§9.1); the six-digit code
   ceremony is in the SDK but these apps have no channel between two phones to carry it, so they do not offer it.
-* The invite carries the account's history because a device with nothing cannot fetch it from a home that keeps it for
-  members. Even a new account's invite (about 10 KB) is too large for one QR code: the app says "too large for one
-  QR code" and offers Copy. In 0.5 an invite goes by link or paste; a short QR invite is planned for 0.6. The request
-  (about 760 characters) fits a QR code.
+* The test invite format carries history, so even a new account's invite (about 10 KB) can exceed one QR code.
+  The iOS app verifies the invite in memory and fetches history from the home after approval. Use a link or paste
+  for long invites. The request (about 760 characters) fits a QR code.
 * Delivery routes for notices are not registered (the relay offers none); the app polls.

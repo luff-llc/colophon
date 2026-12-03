@@ -100,12 +100,6 @@ public enum WriteReceipt: Equatable, Sendable {
     case queued
 }
 
-public enum EnrollmentPolicy: Sendable {
-    case pairing
-    /// Approve device-local App Group app members through this controller's current authority.
-    case deviceOnlyAppGroup(controller: any AsyncKeyProvider)
-}
-
 /// A home the account names, as this host reaches it.
 public struct HomeConfiguration: Sendable {
     /// The home's base URL, as named in the account (`Home.endpoints`).
@@ -151,6 +145,8 @@ public struct SessionConfiguration: Sendable {
     public let memberLabel: String
     public let memberKind: AccountMemberKind
     public let namespaces: [String]
+    /// Namespaces requested by the member, which may cover more than this app opens.
+    public let requestNamespaces: [String]
     public let access: [AccessKind]
     /// Services this member asks for (spec §10.1 `services`): each an audience and the purposes it may call there. Its
     /// request's terms then carry them, beside `records` when `namespaces` is not empty (a member that only signs calls,
@@ -159,11 +155,10 @@ public struct SessionConfiguration: Sendable {
     public let libraryNamespaces: [String]
     public let location: StorageLocation
     public let privateContainer: URL
-    /// Per-app content member; never reused as a controller or vault.
+    /// Device member key, shared by the publisher’s apps. Never reused as a controller or vault.
     public let keys: any AsyncKeyProvider
     /// Owner controller provider, separate from the content member. Hosts own persistence and presence policy.
     public let ownerController: any AsyncKeyProvider
-    public let enrollment: EnrollmentPolicy
     /// Optional host-persisted recovery-kit controller (`recover` only, with its own sealed slot).
     public let recoveryKeys: (any AsyncKeyProvider)?
     /// The homes to appoint at creation and to exchange with. Spec §18: a host creates every account with
@@ -186,10 +181,10 @@ public struct SessionConfiguration: Sendable {
     /// `policy.headQuorum` for a new account (spec §12.3): how many homes' fresh heads a call needs. Nil: the default.
     public let headQuorum: Int?
     /// Whether the owner key alone is enough to sign the controller's own steps (no other control key).
-    public init(memberLabel: String, memberKind: AccountMemberKind = .app, namespaces: [String], access: [AccessKind] = [.read, .write],
+    public init(memberLabel: String, memberKind: AccountMemberKind = .device, namespaces: [String], requestNamespaces: [String]? = nil, access: [AccessKind] = [.read, .write],
                 services: [ServiceTerms] = [], libraryNamespaces: [String]? = nil, location: StorageLocation, privateContainer: URL,
                 keys: any AsyncKeyProvider, ownerController: any AsyncKeyProvider, recoveryKeys: (any AsyncKeyProvider)? = nil,
-                enrollment: EnrollmentPolicy = .pairing, homes: [HomeConfiguration] = [], createWithoutHome: Bool = false, additionalControllers: [AdditionalController] = [],
+                homes: [HomeConfiguration] = [], createWithoutHome: Bool = false, additionalControllers: [AdditionalController] = [],
                 deviceSecrets: any DeviceSecretStore = KeychainDeviceSecrets(), recoveryDelay: Int? = nil,
                 history: HistoryAccess? = nil, headQuorum: Int? = nil,
                 now: @escaping @Sendable () -> Date = { Date() }) {
@@ -198,7 +193,7 @@ public struct SessionConfiguration: Sendable {
         self.additionalControllers = additionalControllers
         self.memberLabel = memberLabel; self.memberKind = memberKind; self.namespaces = namespaces
         self.access = access; self.services = services; self.libraryNamespaces = libraryNamespaces ?? namespaces
-        self.enrollment = enrollment; self.deviceSecrets = deviceSecrets; self.recoveryDelay = recoveryDelay; self.now = now
+        self.requestNamespaces = requestNamespaces ?? namespaces; self.deviceSecrets = deviceSecrets; self.recoveryDelay = recoveryDelay; self.now = now
         self.location = location; self.privateContainer = privateContainer; self.keys = keys; self.recoveryKeys = recoveryKeys
     }
 }

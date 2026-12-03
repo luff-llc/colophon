@@ -4,10 +4,8 @@ import Foundation
 /// The two payloads the test apps pass between devices (as a QR code, a pasted text or a deep link), the same bytes on
 /// iPhone and Android:
 ///
-/// * an **invite** (`CTJ1.`), shown by a device of the account: the home's prefix and slot, the account ID, and the
-///   account's `authority/` history. A 0.5 device with nothing cannot fetch the history from a home that keeps it for
-///   members (docs/session.md), so the joining device takes it from the invite, writes it to its own store and verifies
-///   it like any other copy;
+/// * an **invite**: the home's prefix and slot, the account ID, and the account's `authority/` history. iOS verifies
+///   the invite in memory and reads its own history from the home after admission.
 /// * a **request** (`CTR1.`), shown by the joining device: its signed member request (`exportRequest()`), whose pairing
 ///   code both screens show.
 ///

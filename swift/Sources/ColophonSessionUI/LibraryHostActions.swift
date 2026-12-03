@@ -3,9 +3,9 @@ import Foundation
 
 public enum LibraryConnectionPurpose: Sendable { case join, connectAnotherDevice }
 
-/// Only list containers for which the host has entitlements. App Groups share on this device.
+/// Only list containers for which the host has entitlements.
 public struct LibraryContainerChoice: Identifiable, Sendable {
-    public enum Kind: Sendable { case iCloud, appGroup }
+    public enum Kind: Sendable { case iCloud }
     public let id: String
     public let title: String
     public let kind: Kind

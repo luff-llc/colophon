@@ -18,7 +18,8 @@ public enum JoinHistory: Sendable, Equatable {
 public struct AdmittedHistory: Sendable, Equatable {
     /// The files to store (`authority/<seq, eight digits>.json`) before the session is opened.
     public let files: [String: Data]
-    init(files: [String: Data]) { self.files = files }
+    let request: Data
+    init(files: [String: Data], request: Data) { self.files = files; self.request = request }
 
     /// The passkey of controller `keyID` in this accepted history, when it is a current WebAuthn controller; nil for a
     /// removed, provisional, suspended or raw controller, or one the keyring does not hold. `KeyDescriptor(passkey:)`
@@ -134,7 +135,16 @@ public struct ColophonJoin: Sendable {
     /// was served) is read again, at most `attempts` times in all; a home that keeps serving less than it signed then
     /// fails with `refused:rollback`.
     public func fetchHistory() async throws -> JoinHistory {
-        let request = try await request()
+        let original = try await request()
+        return try await fetchHistory(using: original)
+    }
+
+    // A sibling app can recover the approved request from the signed authority branch.
+    func fetchDeviceHistory() async throws -> JoinHistory {
+        try await fetchHistory(using: nil)
+    }
+
+    private func fetchHistory(using original: Data?) async throws -> JoinHistory {
         let member = try await memberID()
         var attempt = 0
         while true {
@@ -142,9 +152,12 @@ public struct ColophonJoin: Sendable {
             guard let entries = try await readHistory() else { return .notAdmitted }
             let signedHead = try await get("/head", authorization: nil)
             guard signedHead.status == 200 else { throw refused(signedHead) }
+            let raw: Data
+            if let granted = original ?? Self.grantedRequest(in: entries, member: member) { raw = granted }
+            else { raw = try await request() }
             let verdict: JoinedHistory
             do {
-                verdict = try accountVerifyAtHead(account: account, seq: seq, head: head, member: member, request: request, base: base,
+                verdict = try accountVerifyAtHead(account: account, seq: seq, head: head, member: member, request: raw, base: base,
                                                   signedHead: signedHead.body, entries: entries, nowMs: nowMs)
             } catch {
                 let e = ColophonError.wrap(error)
@@ -153,8 +166,35 @@ public struct ColophonJoin: Sendable {
                 throw JoinError.rejected(code: typed.code, detail: typed.detail)
             }
             guard verdict.admitted else { return .notAdmitted }
-            return .admitted(AdmittedHistory(files: Dictionary(uniqueKeysWithValues: verdict.stores.map { ($0.path, $0.bytes) })))
+            return .admitted(AdmittedHistory(files: Dictionary(uniqueKeysWithValues: verdict.stores.map { ($0.path, $0.bytes) }), request: raw))
         }
+    }
+
+    private static func grantedRequest(in entries: [ByteString], member: String) -> Data? {
+        func body(_ bytes: Data) -> [String: Any]? {
+            guard let envelope = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                  let text = envelope["body"] as? String, let bytes = Data(base64Encoded: text) else { return nil }
+            return try? JSONSerialization.jsonObject(with: bytes) as? [String: Any]
+        }
+        func request(_ value: Any?) -> Data? {
+            guard let text = value as? String, let raw = Data(base64Encoded: text),
+                  let info = try? accountRequestInfo(raw: raw), info.member == member else { return nil }
+            return raw
+        }
+        for entry in entries.reversed() {
+            guard let fields = body(entry.bytes) else { continue }
+            switch fields["kind"] as? String {
+            case "grant":
+                if let raw = request(fields["request"]) { return raw }
+            case "activate":
+                guard let text = fields["transition"] as? String, let bytes = Data(base64Encoded: text),
+                      let change = body(bytes)?["change"] as? [String: Any],
+                      let grant = change["grant"] as? [String: Any] else { continue }
+                if let raw = request(grant["request"]) { return raw }
+            default: break
+            }
+        }
+        return nil
     }
 
     /// Every page of the history, or nil when the home refuses the read as from a non-member.
@@ -316,7 +356,7 @@ public struct ColophonJoin: Sendable {
     }
 
     /// The files of an accepted history, stored where they are missing; one already stored must hold the same bytes.
-    private static func store(_ files: [String: Data], request: Data, member: String, medium: any RecordMedium) async throws {
+    @concurrent static func store(_ files: [String: Data], request: Data, member: String, medium: any RecordMedium) async throws {
         let held = Set(try medium.listing().map(\.path))
         var writes: [MediumWrite] = []
         for (path, bytes) in files.sorted(by: { $0.key < $1.key }) {

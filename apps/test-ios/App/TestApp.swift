@@ -27,15 +27,17 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if model.settings.slot == nil {
-                NavigationStack { SetupView() }
+            if model.opening {
+                ProgressView("Opening")
+            } else if model.waiting != nil {
+                NavigationStack { WaitingView() }
             } else if let session = model.session {
                 switch session.phase {
                 case .waitingForApproval: NavigationStack { WaitingView() }
                 default: MainTabs()
                 }
             } else {
-                ProgressView("Opening")
+                NavigationStack { SetupView() }
             }
         }
         .overlay(alignment: .bottom) {

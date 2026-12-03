@@ -11,7 +11,7 @@ enum OwnRequest {
         let publicKeys = try await keys.publicKeys()
         let spec = RequestSpec(account: account, signing: publicKeys.signing, agreement: publicKeys.agreement, label: configuration.memberLabel,
             kind: configuration.memberKind,
-            termsJson: SessionWorker.terms(namespaces: configuration.namespaces, access: configuration.access, expires: nil, budget: nil, services: configuration.services),
+            termsJson: SessionWorker.terms(namespaces: configuration.requestNamespaces, access: configuration.access, expires: nil, budget: nil, services: configuration.services),
             created: try accountFormatDate(ms: nowMs - 1000), custody: nil, operator: nil, endpoints: [])
         let request = try AccountRequest.prepare(spec: spec)
         let signature = try await keys.sign(body: try request.step().body)

@@ -67,8 +67,10 @@ import Observation
     @ObservationIgnored var refreshWillFinish: (@MainActor () async throws -> Void)?
     @ObservationIgnored private var retryCreate = false
 
-    public init(configuration: SessionConfiguration) {
-        worker = SessionWorker(configuration: configuration); homesConfigured = !configuration.homes.isEmpty
+    public convenience init(configuration: SessionConfiguration) { self.init(configuration: configuration, expectedAccount: nil) }
+
+    init(configuration: SessionConfiguration, expectedAccount: String?) {
+        worker = SessionWorker(configuration: configuration, expectedAccount: expectedAccount); homesConfigured = !configuration.homes.isEmpty
         if homesConfigured { syncState = .idle }
     }
     deinit { checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel(); syncTask?.cancel(); dueTask?.cancel() }

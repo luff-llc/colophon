@@ -142,7 +142,10 @@ actor SessionWorker {
     /// Every home this session may reach: the configuration's, then those appointed since it started.
     private var homeConfigurations: [HomeConfiguration] { configuration.homes + appointedHomes }
 
-    init(configuration: SessionConfiguration) {
+    private let expectedAccount: String?
+
+    init(configuration: SessionConfiguration, expectedAccount: String? = nil) {
+        self.expectedAccount = expectedAccount
         self.configuration = configuration; memberKeys = SessionKeys(base: configuration.keys)
         journalURL = configuration.privateContainer.appendingPathComponent("session.json")
         cache = CheckpointCache(privateContainer: configuration.privateContainer)
@@ -418,6 +421,7 @@ actor SessionWorker {
     private func openEngine(_ entries: [MediumEntry]) async throws {
         let account = try journal.account ?? discoverAccount(entries)
         if let known = journal.account, known != account { throw SessionError.destinationChanged }
+        if let expectedAccount, expectedAccount != account { throw SessionError.destinationChanged }
         let keyID = try await KeyCustody.keyID(of: memberKeys)
         memberID = keyID
         memberCustody = try await KeyCustody([memberKeys])
@@ -425,7 +429,7 @@ actor SessionWorker {
         let key = try configuration.deviceSecrets.key(for: account)
         let source = MediumSource(try storage())
         let opened = try await ColophonEngine.open(source: source, listing: listed(entries),
-            identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.libraryNamespaces,
+            identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.namespaces,
             saved: saved, deviceKey: key, nowMs: nowMs)
         engine = opened; accountID = account; engineSource = source
         // Without a baseline the next reconcile refreshes in full: never a reason to fail this one. A read the open
@@ -576,7 +580,7 @@ actor SessionWorker {
         case .controller:
             phase = .failed(error: .other(detail: "this identity is a controller, not a member"))
         case .member:
-            let readiness = try await memberReadiness(standing.member, nowMs: nowMs, namespaces: configuration.libraryNamespaces) { namespace in
+            let readiness = try await memberReadiness(standing.member, nowMs: nowMs, namespaces: configuration.namespaces) { namespace in
                 try await engine.run { try $0.access(namespace: namespace) }
             }
             phase = readiness.phase
@@ -1385,7 +1389,7 @@ actor SessionWorker {
             _ = try await owner.run { try $0.advance(nowMs: at) }
             let own = try AccountPairing.scanRequest(account: account, request: memberRaw,
                                                      limiter: PairingFailureLimiter.fresh(), nowMs: at)
-            let terms = Self.terms(namespaces: configuration.namespaces, access: configuration.access, expires: nil, budget: nil, services: configuration.services)
+            let terms = Self.terms(namespaces: configuration.requestNamespaces, access: configuration.access, expires: nil, budget: nil, services: configuration.services)
             let signers = try await signers(owner, ownerID: ownerID, need: .member)
             let approve = try await owner.execute(custody: custody) { engine in try withEntropy(32) { try engine.beginApprove(request: memberRaw, termsJson: terms, signers: signers, pairing: own, entropy: $0) } }
             try await persist(approve, on: owner)

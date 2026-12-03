@@ -11,35 +11,29 @@ language mode with strict concurrency and has no warnings on macOS, iOS and visi
 
 ## 2. One session per process
 
+Give every app from the publisher the same Keychain access group in its `keychain-access-groups` entitlement,
+for example `$(AppIdentifierPrefix)works.luff.device`. List the app’s private group first if it uses the default
+group for any private keys. Pass the expanded shared group to the SDK. Each app supplies its own records folder and
+private state directory.
+
 ```swift
-@main struct LaterApp: App {
-    @State private var session = ColophonSession(configuration: .init(
-        memberLabel: "Later", namespaces: ["reading.saved"],
-        location: .appGroup(identifier: "group.org.luff.later", libraryName: "Library"),
-        privateContainer: privateContainer,
-        keys: KeychainKeys(service: "org.luff.later"),
-        ownerController: owner,
-        homes: [HomeConfiguration(endpoint: homeURL, request: { try await homeService.request(for: $0) })]))
-    @State private var saved: SavedStore
-    var body: some Scene {
-        WindowGroup {
-            LibraryGate(session: session, presentation: .init(appName: "Later", promise: "Keep what you read.")) {
-                Root().environment(saved)
-            }
-        }
-    }
+let app = DeviceApp(deviceLabel: "My iPhone", namespaces: ["reading.saved"],
+    deviceNamespaces: ["reading.saved", "reading.books"], libraryNamespaces: ["reading.saved", "reading.books"],
+    records: .folder(recordsURL), privateContainer: privateURL,
+    keychain: DeviceKeychain(accessGroup: publisherAccessGroup))
+
+switch try await ColophonDevice.open(app) {
+case .opened(let session): showLibrary(session)
+case .waiting(let request): showRequest(request.request)
+case .noAccount: showCreateOrJoin()
 }
 ```
 
-* `keys` is the app's member key: a Secure Enclave key (`KeychainKeys(service:)`). `KeychainKeys(backend: .software)` exists only
-  in debug and simulator builds; a release build for a device has no software backend.
-* `ownerController` is the person's key. Use a `SecureEnclaveOwnerKey`, or construct a `PasskeyProvider` from a
-  controller descriptor recovered through `ColophonJoin`. Set `authorityOrigins` to the authority-ceremony origin,
-  the bare `rp` origin and the app's platform origin (spec §18).
-* A host creates every account with a home, unless it syncs only through a shared folder (spec §18): pass `homes`, or, for a
-  folder-only library, `createWithoutHome: true` after warning the person (spec §6.4); a host SHOULD NOT add `recoveryKeys` or another recover-only controller without a home, and MUST also warn that it then has no theft safety;
-  `session.notices.noHome` repeats the warning. **`create()` needs a `HomeConfiguration`**: with `homes` empty and no opt-out it refuses
-  with `SessionError.noHome`, and with an endpoint that is not `https` it refuses with `SessionError.insecureHome`.
+Use `ColophonDevice.create` with a provisioned `HomeConfiguration`, the owner provider and any recovery controllers.
+Use `ColophonDevice.join` with the account ID and home URL. After a controller approves the signed request, call
+`open` again. Keep the returned session for the process. When creating a library, use a `SecureEnclaveOwnerKey` or
+a passkey owner with the authority-ceremony origin, the bare `rp` origin and the app's platform origin in
+`authorityOrigins` (spec §18).
 
 ### Provisioning a home
 

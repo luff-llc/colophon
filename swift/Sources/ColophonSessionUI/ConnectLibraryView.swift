@@ -21,15 +21,13 @@ public struct ConnectLibraryView: View {
                 Section {
                     Label(purpose == .join ? "Find Your Library" : "Use Your Library Elsewhere", systemImage: "externaldrive.badge.person.crop")
                         .font(.title2.bold())
-                    Text("iCloud Drive or a shared folder carries your library between devices. Every new identity still needs approval.")
-                    Text("An App Group shares a library between apps on this device. It does not sync to another device.")
-                        .foregroundStyle(.secondary)
+                    Text("iCloud Drive or a shared folder carries your library between devices. Each new device needs approval.")
                 }
                 Section("Library Location") {
                     ForEach(host.containers) { choice in
-                        Button(choice.title, systemImage: choice.kind == .iCloud ? "icloud" : "apps.iphone") {
+                        Button(choice.title, systemImage: "icloud") {
                             connect(choice.location)
-                        }.accessibilityIdentifier("addDevice.\(choice.kind == .iCloud ? "iCloud" : "appGroup").\(choice.id)")
+                        }.accessibilityIdentifier("addDevice.iCloud.\(choice.id)")
                     }
                     Button("Choose Folder…", systemImage: "folder") { choosingFolder = true }
                         .accessibilityIdentifier("addDevice.folder")
