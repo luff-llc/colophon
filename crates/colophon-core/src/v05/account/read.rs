@@ -1019,6 +1019,25 @@ impl Account {
         }
     }
 
+    /// Every declared namespace in name order: `{namespace, epoch, kinds}`, where `kinds` holds
+    /// the kind documents a `namespace.add` declared it with (empty for a namespace the reader
+    /// knows by name). Signed history only: the same for every member and home.
+    pub fn declared_namespaces(&self) -> Value {
+        let auth = &self.d.auth;
+        Value::Array(
+            auth.namespaces()
+                .iter()
+                .map(|ns| {
+                    json!({
+                        "namespace": ns,
+                        "epoch": auth.latest_epoch(ns),
+                        "kinds": auth.kinds(ns).map(|k| k.documents()).unwrap_or_default(),
+                    })
+                })
+                .collect(),
+        )
+    }
+
     /// The tools this session's terms allow, from the domain modules' specs (0.4's `tools`).
     pub fn tools(&self) -> Vec<Spec> {
         let mut tools = Vec::new();

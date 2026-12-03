@@ -1,0 +1,32 @@
+[
+  {
+    "name": "check",
+    "version": 1,
+    "merge": "append",
+    "fields": {
+      "repo": { "type": "string", "max": 200 },
+      "pr": { "type": "integer" },
+      "commit": { "type": "string", "max": 64 },
+      "verdict": { "type": "string", "max": 40 },
+      "report_sha256": { "type": "string", "max": 64 },
+      "report_url": { "type": "string", "max": 2000 }
+    },
+    "required": ["commit", "repo", "verdict"],
+    "maxBytes": 4096
+  },
+  {
+    "name": "claim",
+    "version": 1,
+    "merge": "append",
+    "fields": {
+      "repo": { "type": "string", "max": 200 },
+      "pr": { "type": "integer" },
+      "commit": { "type": "string", "max": 64 },
+      "statement": { "type": "string", "max": 2000 },
+      "report_sha256": { "type": "string", "max": 64 },
+      "report_url": { "type": "string", "max": 2000 }
+    },
+    "required": ["repo", "statement"],
+    "maxBytes": 4096
+  }
+]

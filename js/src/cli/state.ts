@@ -15,9 +15,14 @@ export interface Configuration {
   records: RecordScope[];
   account?: string;
   services?: ServiceTerms[];
+  /** The subdirectory holding this directory's current member key, once it has taken a fresh one. */
+  memberKeys?: string;
+  /** Member IDs this directory used before, to revoke once the current one is admitted. */
+  retired?: string[];
 }
 
 const filename = 'cli.json';
+const replacement = 'cli.next.json';
 const kinds = { owner: 'Device', device: 'Device', agent: 'Agent', server: 'Server' } as const;
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -30,7 +35,8 @@ export function homeUrl(text: string): string {
 }
 
 export function load(directory: SecretDirectory): Configuration | undefined {
-  const bytes = directory.read(filename, 32 * 1024);
+  // A replacement that was written whole and not yet moved into place is the configuration.
+  const bytes = directory.read(replacement, 32 * 1024) ?? directory.read(filename, 32 * 1024);
   if (!bytes) return undefined;
   try { return JSON.parse(decoder.decode(bytes)) as Configuration; }
   catch { throw new CliError('malformed', 'The state directory configuration is invalid.'); }
@@ -47,7 +53,18 @@ export function configure(directory: SecretDirectory, config: Configuration): Co
   return config;
 }
 
-type OpenOptions = { transport?: HomeTransport; provisionToken?: string; readOnly?: boolean };
+/** Replaces the configuration: the new one is stored whole before the old one is removed. */
+export function replaceConfiguration(directory: SecretDirectory, config: Configuration): void {
+  const bytes = encoder.encode(JSON.stringify(config));
+  if (bytes.length > 32 * 1024) usage('The account configuration is too large.');
+  directory.remove(replacement);
+  directory.insert(replacement, bytes);
+  directory.remove(filename);
+  directory.insert(filename, bytes);
+  directory.remove(replacement);
+}
+
+export type OpenOptions = { transport?: HomeTransport; provisionToken?: string; readOnly?: boolean };
 
 export async function open(directory: SecretDirectory, config: Configuration, options: OpenOptions) {
   await init();
@@ -85,7 +102,7 @@ export async function open(directory: SecretDirectory, config: Configuration, op
     services: config.services,
     medium: new FileMedium(join(root, 'records')),
     privateStore: new FilePrivateStore(join(root, 'private')),
-    keys: await FileKeyProvider.openOrCreate(root),
+    keys: await FileKeyProvider.openOrCreate(config.memberKeys ? join(root, config.memberKeys) : root),
     ownerController: config.role === 'owner' ? await FileKeyProvider.openOrCreate(join(root, 'owner')) : undefined,
     deviceSecrets: new FileDeviceSecrets(join(root, 'secrets')),
     homes: [{ endpoint: config.home, request, transport }],

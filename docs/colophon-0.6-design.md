@@ -41,7 +41,7 @@ tested against the owner's own library.
   `history/succession.rs`, `history/swift.rs`, `write/succession.rs`, `account/moving.rs`, the
   Swift slot and copy modules).
 - The four record domains compiled into the core. They become record kinds shipped as data and as
-  small libraries beside the core.
+  small libraries beside the core. (Not removed yet: see item 3 below.)
 
 ## What 0.6 adds, in order of need
 
@@ -52,11 +52,61 @@ tested against the owner's own library.
 2. **Headless members.** A CLI or server holds a file-protected key, asks to join, is approved
    once, and then reads and writes within its grant. This is how agents get access. (Keys and
    call checking are on this branch; the join request from an identifier is not.)
-3. **Record kinds outside the core.** A kind is a document: name, version, schema, merge rule
-   chosen from a small fixed set (last writer wins per field, set union, ordered list, counter).
-   The core validates and merges by rule name. No code runs from a kind document.
-4. **Namespaces after creation.** A controller-signed entry adds a namespace and starts its key
-   line. Existing members get it only by a new grant.
+3. **Record kinds outside the core.** A kind is a document: name, version, typed fields with
+   bounds, required fields, a size bound and one merge rule. The core validates and merges by
+   rule name. No code runs from a kind document.
+   *In the core, wasm, the JS session and the CLI (3 December). The Swift and Kotlin bindings
+   export the engine calls (`beginAddNamespaces`, `namespacesJson`); their sessions have no
+   method for adding a namespace yet.* The format, closed (an unknown field, type or rule is `malformed`):
+
+   ```json
+   {"name": "item", "version": 1, "merge": "fields",
+    "fields": {"title": {"type": "string", "max": 200}, "updated": {"type": "timestamp"}},
+    "required": ["title"], "maxBytes": 2048}
+   ```
+
+   - Field types: `string`, `integer`, `boolean`, `bytes` (base64), `timestamp` (the protocol's
+     date), `id` (another record's `id`), `list` with `of` one of those, and `json` (an object
+     the core stores and never reads). `max` bounds bytes for `string`, `bytes` and `json`, and
+     length for `list`.
+   - Merge rules: `replace` (one record per `id`; the latest operation holds all of it),
+     an operation that carries no field still replaces what was there),
+     `fields` (one record per `id`; each field holds the value of the latest operation that
+     carried it; the record is listed once it holds every required field) and `append` (every
+     operation is its own item, never merged). "Latest" is the fold order the core already
+     has: clock, then author, then operation ID. `set` and `counter` are not in the format.
+   - A namespace declared with kinds folds through one reducer. An operation of a kind the
+     namespace does not declare, or with a payload outside its document, is refused before
+     signing; one signed anyway is counted (`invalid`) and changes nothing.
+   - Queries: `read`, `kinds`, `get {kind, id}` and `list {kind, limit, cursor}`.
+   - Kind documents are fixed when their namespace is declared. Changing a kind, deleting a
+     record and the `export` of kind documents are not built.
+   - The four built-in domains are still compiled into the core and are chosen by namespace
+     name when a namespace has no kind documents. Converting them is not done.
+   - Examples in use: `docs/domains/board.kinds.json`, `docs/domains/typeset.kinds.json`.
+4. **Namespaces after creation.** A controller-signed `namespace.add` entry adds namespaces,
+   each with its kind documents, and starts each key line at epoch 1 sealed to the vault and to
+   no member. Existing members get it only by a new grant.
+   *Built (3 December), in the current authority format: there is no layout raise.* The entry:
+
+   ```json
+   {"kind": "namespace.add",
+    "namespaces": [{"namespace": "board", "kinds": [ ...kind documents by name... ]}],
+    "epochs": [{"namespace": "board", "epoch": 1, "seals": {"<vault id>": {...}}}]}
+   ```
+
+   It needs the control rule, is refused while the vault is retiring, and is closed: any other
+   field, a seal to anyone but the vault or a name already declared is `malformed`. Because the
+   kinds ride in the entry they are ordered in the authority history and the same for every
+   member and home. `kinds` may be empty for a namespace a reader knows by name.
+   A build from before this entry stops at it (`newerFormat`) and records the stop in its
+   checkpoint. The checkpoint format is 9 for that reason: a device rebuilds an older checkpoint
+   from its retained objects, and a home folds its own again from the objects it holds when it
+   loads, so the recorded stop is gone after the update. An operator deploys the new home
+   module and does nothing else. The home kept nothing of the entry it refused, so that
+   entry has to be uploaded to it again.
+   A grant is never widened, so a member that should reach the new namespace asks again with a
+   fresh key. The CLI does this for the owner's own directory (`docs/cli.md`).
 5. **Live cells in apps.** The 0.6 sessions, cells and stream already exist; 0.6 ships them in
    use: now playing in Taupe, reading now in Tawny, presence and claims for agents.
 6. **Export.** One command and one SDK call writes the authority history, the decrypted records

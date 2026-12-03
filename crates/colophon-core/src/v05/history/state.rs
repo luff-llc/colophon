@@ -5,14 +5,18 @@ use super::Entry;
 use crate::v05::descriptor::{Controller, Policy, Role};
 use crate::v05::encoding::{bounds, Obj};
 use crate::v05::ids::{key_id, AccountId};
-use crate::v05::members::{AuthorityHeader, Grant, GrantContext, Renew, Request, Revoke};
+use crate::v05::kinds::Kinds;
+use crate::v05::members::{
+    parse_epochs, AuthorityHeader, Grant, GrantContext, Renew, Request, Revoke,
+};
 use crate::v05::signature::{
     verify_authority_signature_with, AuthorityRule, Checked, PreparedKeys, RawEnvelope,
 };
-use crate::v05::terms::Terms;
+use crate::v05::terms::{valid_namespace, Terms};
 use crate::v05::{bad_signature, malformed, Failure, Result};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 const SEC: i64 = 1_000;
 const DAY: i64 = 86_400 * SEC;
@@ -151,6 +155,9 @@ pub struct State {
     /// Every controller ever present, with the seqs it was present at.
     pub(crate) ever: BTreeMap<String, Vec<(u64, Option<Controller>)>>,
     namespaces: Vec<String>,
+    /// The kind documents of each namespace a `namespace.add` declared with them.
+    #[serde(default, with = "kinds_by_namespace")]
+    kinds: BTreeMap<String, Arc<Kinds>>,
     epochs: BTreeMap<String, u64>,
     pub(crate) members: Vec<MemberRecord>,
     pub(crate) recorded: BTreeSet<String>,
@@ -176,6 +183,29 @@ pub struct State {
     pub(crate) raises: Vec<u64>,
 }
 
+mod kinds_by_namespace {
+    use super::{Arc, BTreeMap, Kinds};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    pub fn serialize<S: Serializer>(
+        v: &BTreeMap<String, Arc<Kinds>>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        v.iter()
+            .map(|(ns, kinds)| (ns, kinds.as_ref()))
+            .collect::<BTreeMap<_, _>>()
+            .serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<BTreeMap<String, Arc<Kinds>>, D::Error> {
+        let held = BTreeMap::<String, Kinds>::deserialize(d)?;
+        Ok(held.into_iter().map(|(ns, k)| (ns, Arc::new(k))).collect())
+    }
+}
+
+/// One namespace a `namespace.add` declares: its name and, when it has them, its kinds.
+pub(crate) type AddedNamespace = (String, Option<Arc<Kinds>>);
+
 /// The layout a 0.5 reader understands (§8.2, §20).
 pub(crate) const LAYOUT_5: u64 = 2;
 
@@ -188,6 +218,7 @@ impl State {
                 && self.keyring_at.len() == len
                 && self.delay_at.len() == len
                 && self.delay_at.iter().all(|d| *d <= 2_592_000)
+                && self.kinds.keys().all(|ns| self.namespaces.contains(ns))
                 && self
                     .epochs
                     .values()
@@ -240,6 +271,70 @@ impl State {
     /// True while the vault is retiring (§8.3).
     pub fn vault_retiring(&self) -> bool {
         self.retiring.is_some()
+    }
+    /// Declared namespaces: the genesis's and those added since, sorted.
+    pub fn namespaces(&self) -> &[String] {
+        &self.namespaces
+    }
+    /// The kind documents of a namespace declared with them.
+    pub fn kinds(&self, namespace: &str) -> Option<&Arc<Kinds>> {
+        self.kinds.get(namespace)
+    }
+    /// Check the fields of a `namespace.add` against this state (the entry's signatures and
+    /// rule are the caller's): `namespaces`, one or more `{namespace, kinds}` sorted by name,
+    /// each new to the account, with `kinds` empty or a namespace's kind documents; and
+    /// `epochs`, epoch 1 of each in the same order, sealed to the current vault and no one
+    /// else. The format is closed: any other field is `malformed`.
+    pub(crate) fn check_namespace_add(&self, mut fields: Obj) -> Result<Vec<AddedNamespace>> {
+        use crate::v05::require;
+        require(
+            self.retiring.is_none(),
+            "namespace.add: no epoch may be introduced while the vault is retiring",
+        )?;
+        let declared = fields.array("namespaces")?;
+        require(!declared.is_empty(), "namespace.add: namespaces must not be empty")?;
+        super::check_namespace_count(self.namespaces.len().saturating_add(declared.len()))?;
+        let mut added: Vec<AddedNamespace> = Vec::new();
+        for item in declared {
+            let mut o = Obj::new(item, "namespaces")?;
+            let name = o.string("namespace")?;
+            require(
+                valid_namespace(&name) && !name.starts_with("colophon."),
+                "namespace.add: invalid or reserved namespace",
+            )?;
+            require(
+                added.last().is_none_or(|(p, _)| *p < name),
+                "namespace.add: namespaces are sorted and distinct",
+            )?;
+            require(
+                !self.namespaces.contains(&name),
+                "namespace.add: the namespace is already declared",
+            )?;
+            let documents = o.array("kinds")?;
+            let kinds = if documents.is_empty() {
+                None
+            } else {
+                Some(Arc::new(Kinds::parse(documents)?))
+            };
+            o.finish_closed()?;
+            added.push((name, kinds));
+        }
+        let mut unknown = crate::v05::Unknown::default();
+        let epochs = parse_epochs(fields.array("epochs")?, "epochs", &mut unknown)?;
+        require(unknown.is_empty(), "namespace.add: unexpected field in epochs")?;
+        fields.finish_closed()?;
+        let vault = crate::v05::vault::VaultPublic::from_pair(&self.keyring.vault).id();
+        require(
+            epochs.len() == added.len()
+                && epochs.iter().zip(&added).all(|(e, (name, _))| {
+                    e.namespace == *name
+                        && e.epoch == 1
+                        && e.recipients.len() == 1
+                        && e.recipients.contains(&vault)
+                }),
+            "namespace.add: epoch 1 of each namespace, in order, sealed only to the current vault",
+        )?;
+        Ok(added)
     }
     /// Members.
     pub fn members(&self) -> &[MemberRecord] {
@@ -746,6 +841,7 @@ pub(crate) fn genesis(
         meta,
         ever,
         namespaces,
+        kinds: BTreeMap::new(),
         epochs,
         members: Vec::new(),
         recorded: BTreeSet::new(),
@@ -3148,6 +3244,19 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
                     }
                 }
             }
+        }
+        "namespace.add" => {
+            let (_, fields) = AuthorityHeader::split(v.clone())?;
+            let added = s.check_namespace_add(fields)?;
+            charge_rate(&mut n, e, false)?;
+            for (namespace, kinds) in added {
+                n.epochs.insert(namespace.clone(), 1);
+                if let Some(kinds) = kinds {
+                    n.kinds.insert(namespace.clone(), kinds);
+                }
+                n.namespaces.push(namespace);
+            }
+            n.namespaces.sort();
         }
         "keyring" => keyring_entry(s, &mut n, e, &signers, &mut undecidable)?,
         other => {

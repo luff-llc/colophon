@@ -34,8 +34,8 @@ use crate::v05::write::calls::{
     PreparedCall, PreparedLink,
 };
 use crate::v05::write::records::{
-    prepare_grant, prepare_rekey, prepare_renew, prepare_resolution, prepare_revoke, Keep,
-    OperationSpec, PreparedOperation,
+    prepare_add_namespaces, prepare_grant, prepare_rekey, prepare_renew, prepare_resolution,
+    prepare_revoke, Keep, NamespaceDeclaration, OperationSpec, PreparedOperation,
 };
 use crate::v05::write::{format_date, KeptHead, Kind, SignatureResult, SigningStep};
 use crate::v05::{malformed, require, Failure, Reason, Result};
@@ -721,6 +721,31 @@ impl Account {
             seed,
         )?;
         let mut a = self.batch_action("rekey", batch);
+        if let Stage::Sign(s) = &mut a.stage {
+            s.keys = keys;
+        }
+        Ok(a)
+    }
+
+    /// Declare namespaces after the genesis (`namespace.add`): each with its kind documents and
+    /// its epoch 1, sealed to the vault. The signers must meet the control rule. No member
+    /// gains access by this: a grant made afterwards names the namespace.
+    pub fn begin_add_namespaces(
+        &self,
+        declarations: &[NamespaceDeclaration],
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<PendingAction> {
+        self.require_writable()?;
+        let (batch, keys) = prepare_add_namespaces(
+            &self.writable_objects(),
+            self.now_ms,
+            signers,
+            self.now_ms,
+            declarations,
+            seed,
+        )?;
+        let mut a = self.batch_action("namespace.add", batch);
         if let Stage::Sign(s) = &mut a.stage {
             s.keys = keys;
         }
@@ -1680,7 +1705,17 @@ impl Account {
                 "an authenticated app or device is required for this kind",
             )?;
         }
-        if let Some(module) = crate::domain::module(namespace) {
+        if let Some(kinds) = self.d.auth.kinds(namespace) {
+            // A namespace declared with kind documents takes only what they describe.
+            if !kind.starts_with("colophon.") {
+                let document = kinds
+                    .get(kind)
+                    .ok_or_else(|| malformed("the namespace declares no such kind"))?;
+                document
+                    .check(&payload)
+                    .map_err(|why| malformed(format!("kind {kind}: {why}")))?;
+            }
+        } else if let Some(module) = crate::domain::module(namespace) {
             if let Some(spec) = module.operations().iter().find(|s| s.name == kind) {
                 require(
                     crate::domain::validate_input(&spec.input_schema, &payload),

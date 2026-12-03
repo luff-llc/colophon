@@ -1277,6 +1277,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginAddController(controller: ControllerSpec, mode: AddMode, signers: [String], rule: RuleKind, entropy: Data) throws  -> AccountAction
     
     /**
+     * Declare namespaces after the genesis (`namespace.add`). `declarations_json` is an array
+     * of `{"namespace": name, "kinds": [kind documents]}`. Each namespace starts at epoch 1,
+     * sealed to the vault only; a member reaches it under a grant made afterwards. The signers
+     * must meet the control rule. 32 bytes of entropy.
+     */
+    func beginAddNamespaces(declarationsJson: String, signers: [String], entropy: Data) throws  -> AccountAction
+    
+    /**
      * A self-slot (§8.4). 32 bytes of entropy.
      */
     func beginAddSlot(signer: String, plan: SlotPlan, entropy: Data) throws  -> AccountAction
@@ -1584,6 +1592,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Paths a checkpoint covered that the listing no longer names.
      */
     func missingCovered() throws  -> [String]
+    
+    /**
+     * Every declared namespace as JSON: `[{namespace, epoch, kinds}]`, with the kind documents
+     * of each namespace declared with them.
+     */
+    func namespacesJson() throws  -> String
     
     /**
      * What a person must be shown (§17.5). The host keeps `shown_seq` and the transitions it
@@ -1981,6 +1995,24 @@ open func beginAddController(controller: ControllerSpec, mode: AddMode, signers:
         FfiConverterTypeAddMode_lower(mode),
         FfiConverterSequenceString.lower(signers),
         FfiConverterTypeRuleKind_lower(rule),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Declare namespaces after the genesis (`namespace.add`). `declarations_json` is an array
+     * of `{"namespace": name, "kinds": [kind documents]}`. Each namespace starts at epoch 1,
+     * sealed to the vault only; a member reaches it under a grant made afterwards. The signers
+     * must meet the control rule. 32 bytes of entropy.
+     */
+open func beginAddNamespaces(declarationsJson: String, signers: [String], entropy: Data)throws  -> AccountAction  {
+    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_add_namespaces(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(declarationsJson),
+        FfiConverterSequenceString.lower(signers),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
 })
@@ -2814,6 +2846,19 @@ open func missingCovered()throws  -> [String]  {
     return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_missing_covered(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Every declared namespace as JSON: `[{namespace, epoch, kinds}]`, with the kind documents
+     * of each namespace declared with them.
+     */
+open func namespacesJson()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_namespaces_json(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -14712,6 +14757,7 @@ public enum ActionKind: Equatable, Hashable {
     case `import`
     case link
     case call
+    case addNamespaces
 
 
 
@@ -14776,6 +14822,8 @@ public struct FfiConverterTypeActionKind: FfiConverterRustBuffer {
         case 21: return .link
         
         case 22: return .call
+        
+        case 23: return .addNamespaces
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -14871,6 +14919,10 @@ public struct FfiConverterTypeActionKind: FfiConverterRustBuffer {
         
         case .call:
             writeInt(&buf, Int32(22))
+        
+        
+        case .addNamespaces:
+            writeInt(&buf, Int32(23))
         
         }
     }
@@ -20386,6 +20438,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_add_controller() != 49895) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces() != 55744) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_add_slot() != 16458) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -20555,6 +20610,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_missing_covered() != 53781) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_namespaces_json() != 51895) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_notices() != 30105) {

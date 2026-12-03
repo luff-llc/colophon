@@ -23,6 +23,7 @@ AccountEngine.advance
 AccountEngine.apply_live
 AccountEngine.apply_paths
 AccountEngine.begin_add_controller
+AccountEngine.begin_add_namespaces
 AccountEngine.begin_add_slot
 AccountEngine.begin_add_slot_with_signers
 AccountEngine.begin_approve
@@ -86,6 +87,7 @@ AccountEngine.lock
 AccountEngine.me
 AccountEngine.members
 AccountEngine.missing_covered
+AccountEngine.namespaces_json
 AccountEngine.notices
 AccountEngine.open
 AccountEngine.open_blob_chunk
@@ -263,6 +265,7 @@ enum:AccountMemberKind.Device
 enum:AccountMemberKind.Server
 enum:AccountMemberKind.Unknown
 enum:ActionKind.AddController
+enum:ActionKind.AddNamespaces
 enum:ActionKind.AddSlot
 enum:ActionKind.Approve
 enum:ActionKind.Call

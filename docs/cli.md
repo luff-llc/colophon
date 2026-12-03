@@ -64,11 +64,50 @@ With namespace flags, approval caps access per namespace. With neither flag it
 allows the requested records at up to read or write. `members` shows the SDK’s
 aggregate record access.
 
+## Namespaces with your own record kinds
+
+An account can gain a namespace after it exists. Its record kinds are JSON documents, not
+code: each names its fields and types, the fields a record must hold, a size bound and one
+merge rule (`replace`, `fields` or `append`; the format is in `docs/colophon-0.6-design.md`,
+item 3). The owner signs them into the account's history, so every member and home holds the
+same documents. Two kind files in use are `docs/domains/board.kinds.json` and
+`docs/domains/typeset.kinds.json`.
+
+```sh
+colophon --dir .owner namespace add board --kinds docs/domains/board.kinds.json
+colophon --dir .owner namespaces
+request=$(colophon --dir .agent2 request --account "$account" --home "$home" \
+  --role agent --label 'Board agent' --write board)
+colophon --dir .owner approve "$request"
+colophon --dir .owner write board item '{"id":"ship-06","title":"Ship 0.6","state":"open"}'
+colophon --dir .agent2 write board item '{"id":"ship-06","state":"doing","owner":"Board agent"}'
+colophon --dir .agent2 write board message '{"to":"Owner","text":"Picked it up"}'
+colophon --dir .owner read board
+colophon --dir .owner read board get '{"kind":"item","id":"ship-06"}'
+colophon --dir .owner read board list '{"kind":"message","limit":20}'
+```
+
+- `namespace add` needs the owner directory. Running it again with the same file changes
+  nothing; a name already declared with other kinds is `refused:conflict`. Kinds cannot be
+  changed after the namespace is declared.
+- No existing member gains the namespace: a grant is never widened. A member that should
+  reach it runs `request` in a new directory and is approved again. For the owner directory
+  the command does this itself: it makes a fresh member key (in `member-<n>/`), approves it
+  for the directory's namespaces and the new one, and revokes the directory's previous member.
+- `write` refuses a kind the namespace does not declare and a payload outside its kind
+  document (`malformed`) before anything is signed.
+- `read <namespace>` prints the admitted operations and, under `state`, the merged records by
+  kind and the count of signed operations that fit no document (`invalid`). `get` returns one
+  record or `null`. `list` returns a page (`limit` 1 to 200, default 50) and `nextCursor`.
+- Under `fields`, two members can write different fields of one `id` and both read one
+  record. Under `append`, every write is its own item with the operation ID as its `id`.
+
 ## State directory
 
 `--dir` defaults to `./.colophon`. Reuse it across runs. It contains the 0600
 member key, the separate owner controller key for `create`, device sealing keys,
-records, the session journal and `cli.json`. The directory must be 0700. Keep it
+records, the session journal and `cli.json` (and `member-<n>/` once `namespace add` gave the
+directory a fresh member key). The directory must be 0700. Keep it
 out of Git and run one command at a time per directory. `status` attempts a sync
 and reports its result. `--json` emits JSON on stdout and errors on stderr. In
 watch mode each update is a separate JSON line.

@@ -719,27 +719,17 @@ impl RecordAuthority {
                 }
             }
         }
-        let mut namespaces = Vec::new();
+        let namespaces = state.namespaces().to_vec();
         let mut introductions = Vec::new();
         let mut sealed: BTreeMap<(String, u64), BTreeMap<String, SealedBox>> = BTreeMap::new();
         let mut revokes = BTreeMap::new();
         for (seq, v) in &by_seq {
-            if *seq == 1 {
-                namespaces = v
-                    .get("namespaces")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|n| n.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-            }
             let kind = v.get("kind").and_then(Value::as_str);
             for (field, introduces) in [("epochs", true), ("shares", false)] {
                 if !matches!(
                     (kind, introduces),
-                    (Some("rekey" | "revoke"), true) | (Some("grant" | "renew"), false)
+                    (Some("rekey" | "revoke" | "namespace.add"), true)
+                        | (Some("grant" | "renew"), false)
                 ) {
                     continue;
                 }
@@ -845,9 +835,13 @@ impl RecordAuthority {
     pub fn fork_seq(&self) -> Option<u64> {
         self.fork_seq
     }
-    /// Declared namespaces, from the genesis.
+    /// Declared namespaces: the genesis's and those a `namespace.add` declared since.
     pub fn namespaces(&self) -> &[String] {
         &self.namespaces
+    }
+    /// The kind documents of a namespace declared with them.
+    pub fn kinds(&self, namespace: &str) -> Option<&std::sync::Arc<super::kinds::Kinds>> {
+        self.state.kinds(namespace)
     }
     /// A member by ID (revoked members included).
     pub fn member(&self, id: &str) -> Option<&MemberRecord> {

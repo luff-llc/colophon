@@ -666,7 +666,7 @@ impl Derived {
                 // and the snapshots after it are gone with the operations they covered.
                 let (state, from) = match f.fold.checkpoints.pop() {
                     Some(s) => (s.state, s.position),
-                    None => (crate::domain::State::new(&ns), 0),
+                    None => (crate::domain::State::new(&ns, self.auth.kinds(&ns)), 0),
                 };
                 let mut tail: Vec<FoldItem> = Vec::new();
                 for i in from..f.keys.len() {
@@ -958,7 +958,7 @@ impl Derived {
         let (mut state, from) = match snap {
             Some(s) => (s.state.clone(), s.position),
             None if p == base.keys.len() => (base.fold.state.clone(), p),
-            None => (crate::domain::State::new(ns), 0),
+            None => (crate::domain::State::new(ns, self.auth.kinds(ns)), 0),
         };
         let mut h = base.fold.hashes.get(from).copied()?;
         let mut tail: Vec<OperationView> = Vec::new();
@@ -986,7 +986,7 @@ impl Derived {
         let _ = h;
         Some(Overlaid {
             fold: {
-                let mut n = crate::engine::Namespace::new(ns);
+                let mut n = crate::engine::Namespace::new(ns, self.auth.kinds(ns));
                 n.state = state;
                 n
             },
@@ -1052,7 +1052,7 @@ impl Derived {
             };
             let (mut fold, mut admitted, start) = match chosen {
                 Some(f) => (f.fold.clone(), f.admitted.clone(), f.fold.order.len()),
-                None => (Namespace::new(&ns), Vec::new(), 0),
+                None => (Namespace::new(&ns, self.auth.kinds(&ns)), Vec::new(), 0),
             };
             // Snapshots are copies of the state, so a fold from far back lays down only those
             // it will keep: at the multiples of the interval in the last `SNAPSHOTS_KEPT`.
@@ -1330,7 +1330,7 @@ pub(super) fn reference_merged(d: &Derived, ns: &str) -> Option<(u64, String, St
         every: 0,
         retain: 0,
     };
-    let mut fold = Namespace::new(ns);
+    let mut fold = Namespace::new(ns, d.auth.kinds(ns));
     let mut admitted = Vec::new();
     for (k, v, c) in &ops {
         fold.append(&k.3, v, c.clone(), &policy);

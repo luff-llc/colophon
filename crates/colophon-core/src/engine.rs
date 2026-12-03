@@ -77,9 +77,9 @@ pub(crate) struct Namespace {
     pub applied: u64,
 }
 impl Namespace {
-    pub fn new(ns: &str) -> Self {
+    pub fn new(ns: &str, kinds: Option<&Arc<crate::v05::kinds::Kinds>>) -> Self {
         Self {
-            state: State::new(ns),
+            state: State::new(ns, kinds),
             order: Vec::new(),
             hashes: vec![[0; 32]],
             clock: 0,

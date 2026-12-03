@@ -1002,6 +1002,13 @@ export class SessionWorker {
       }
       for (const due of plain<Written[]>(owner.run(e => e.record_due()))) await this.persist(due.stores, owner);
     }
+    await this.approveOwnMember(owner, account, ownerId, custody, waiting);
+    this.journal.setupPending = false;
+    await this.saveJournal();
+  }
+
+  /** Approves this device's own member key with the owner controller, for the session's namespaces, unless it is a member already. */
+  private async approveOwnMember(owner: ColophonEngine, account: string, ownerId: string, custody: KeyCustody, waiting: AbortSignal): Promise<void> {
     this.memberId = await keyIdOf(this.memberKeys);
     this.accountId = account;
     if (!plain<AccountMember[]>(owner.run(e => e.members())).some(m => m.id === this.memberId)) {
@@ -1018,9 +1025,33 @@ export class SessionWorker {
       const signers = this.signers(owner, ownerId, glue.SignerNeed.Member);
       await owner.execute(custody, e => withEntropy(32, entropy => e.begin_approve(memberRaw, memberTerms, signers, own, entropy)), this.persistOn(owner), waiting);
     }
-    this.journal.setupPending = false;
-    await this.saveJournal();
   }
+
+  /**
+   * Declares namespaces after the account exists (`namespace.add`): `declarationsJson` is an array of
+   * `{"namespace", "kinds"}`, each namespace with its kind documents. The owner's control rule signs. Each namespace
+   * starts its own key line, sealed to the vault only: no member gains access, this device's included.
+   */
+  addNamespaces(declarationsJson: string, signal?: AbortSignal): Promise<SessionSnapshot> {
+    return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
+      await owner.execute(custody, e => withEntropy(32, entropy => e.begin_add_namespaces(declarationsJson, signers, entropy)), this.persistOn(owner), waiting);
+    });
+  }
+  /**
+   * Admits this device's member key by the owner controller it also holds, with the session's namespaces: how the
+   * owner's own device reaches a namespace added after its first grant (a grant is never widened; a fresh member key
+   * gets a new one).
+   */
+  admitOwnDevice(signal?: AbortSignal): Promise<SessionSnapshot> {
+    return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      const account = this.accountId;
+      if (account === undefined) throw new SessionError('notReady');
+      await this.approveOwnMember(owner, account, ownerId, custody, waiting);
+    });
+  }
+  /** Every declared namespace with its kind documents, from the verified history (`namespaces_json`). */
+  declaredNamespaces(): string { return this.requireEngine().run(e => e.namespaces_json()); }
 
   // Leave and rejoin
 

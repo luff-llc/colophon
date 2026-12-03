@@ -1,7 +1,9 @@
 //! Deterministic domain reducers and generated operation/query specifications.
 use crate::domains::books::{BooksState, ReadingBooks};
 use crate::model::OperationView;
+use crate::v05::kinds::{KindState, Kinds};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use serde_json::{json, Value};
 
 /// A portable tool/operation/query description using JSON Schema.
@@ -208,10 +210,17 @@ pub(crate) enum ProjectionState {
     Saved(Box<SavedState>),
     Podcasts(Box<PodcastsState>),
     Notes(NotesState),
+    /// A namespace declared with kind documents: the one generic reducer.
+    Kinds(Box<KindState>),
     Unknown,
 }
 impl ProjectionState {
-    pub fn new(namespace: &str) -> Self {
+    /// A namespace declared with kind documents folds by them, whatever its name. Any other is
+    /// one of the built-in domains by name, or holds its operations with an empty fold.
+    pub fn new(namespace: &str, kinds: Option<&Arc<Kinds>>) -> Self {
+        if let Some(kinds) = kinds {
+            return Self::Kinds(Box::new(KindState::new(kinds.clone())));
+        }
         match namespace {
             "reading.books" => Self::Books(Box::default()),
             "reading.saved" => Self::Saved(Box::default()),
@@ -226,7 +235,7 @@ impl ProjectionState {
             Self::Saved(s) => s.identity_exists(category, id),
             Self::Podcasts(s) => s.identity_exists(category, id),
             Self::Notes(s) => s.identity_exists(category, id),
-            Self::Unknown => false,
+            Self::Kinds(_) | Self::Unknown => false,
         }
     }
     /// Authenticated role context comes only from the verified authority chain.
@@ -249,6 +258,7 @@ impl ProjectionState {
                 },
             ),
             Self::Notes(s) => Notes.apply_with_member_kind(s, op, kind),
+            Self::Kinds(s) => s.apply(op),
             Self::Unknown => {}
         }
     }
@@ -258,6 +268,7 @@ impl ProjectionState {
             Self::Saved(s) => ReadingSaved.query(s, name, args),
             Self::Podcasts(s) => ListeningPodcasts.query(s, name, args),
             Self::Notes(s) => Notes.query(s, name, args),
+            Self::Kinds(s) => s.query(name, args),
             Self::Unknown => Ok(json!({})),
         }
     }
@@ -313,15 +324,20 @@ pub(crate) struct State {
     playback_order: std::collections::BTreeMap<String, (u64, String, String)>,
 }
 impl State {
-    pub fn new(namespace: &str) -> Self {
+    pub fn new(namespace: &str, kinds: Option<&Arc<Kinds>>) -> Self {
         Self {
-            projection: ProjectionState::new(namespace),
+            projection: ProjectionState::new(namespace, kinds),
             sidecar: crate::imports::ImportState::new(namespace),
             playback_order: Default::default(),
         }
     }
     pub fn apply_with_context(&mut self, op: &AdmittedOperation, context: Option<&AuthorContext>) {
         let Some(context) = context else { return };
+        // Kind documents decide everything about their namespace: no import sidecar.
+        if let ProjectionState::Kinds(state) = &mut self.projection {
+            state.apply(op);
+            return;
+        }
         self.sidecar.apply(&mut self.projection, op, context);
         if matches!(
             op.kind.as_str(),
@@ -354,8 +370,13 @@ impl State {
         }
     }
     pub fn query(&self, name: &str, args: &Value) -> crate::Result<Value> {
+        // The engine asks every namespace the sidecar's queries (blobs during exchange), so an
+        // empty sidecar still answers them for a namespace declared with kinds.
         if let Some(value) = self.sidecar.query(name, args, &self.projection)? {
             return Ok(value);
+        }
+        if let ProjectionState::Kinds(state) = &self.projection {
+            return state.query(name, args);
         }
         self.projection.query(name, args)
     }

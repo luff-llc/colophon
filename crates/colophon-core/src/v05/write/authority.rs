@@ -311,6 +311,9 @@ fn immediate_rule(
                     .ok_or_else(unmet)
             }
         }
+        Kind::AddNamespaces { .. } => control_rule(k, signers, k.threshold)
+            .then_some(AuthorityRule::Control)
+            .ok_or_else(unmet),
         Kind::Keyring { keyring } => {
             let all_control = signers
                 .iter()
@@ -488,7 +491,7 @@ fn possession_controllers(old: &Keyring, new: &Keyring) -> Vec<Controller> {
 
 /// Prepare an immediate or otherwise signed entry: `grant`, `renew`, `revoke`, `endSessions`
 /// (by a controller; for the member's own, [`prepare_end_sessions_by_member`]), `rekey`,
-/// `keyring`, `vault` and `suspend`. `signers[0]` is `by`; the others cosign. The signers must
+/// `namespace.add`, `keyring`, `vault` and `suspend`. `signers[0]` is `by`; the others cosign. The signers must
 /// meet the rule §8.4 gives the kind, or the result is `badSignature` and nothing is prepared.
 pub fn prepare_signed(
     objects: &Objects,

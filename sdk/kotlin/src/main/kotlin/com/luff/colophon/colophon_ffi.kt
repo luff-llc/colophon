@@ -793,6 +793,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_add_controller(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_add_slot(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_add_slot_with_signers(
@@ -906,6 +908,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_members(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_missing_covered(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_namespaces_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_notices(
     ): Int
@@ -1324,6 +1328,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_add_controller(`ptr`: Long,`controller`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`rule`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_add_namespaces(`ptr`: Long,`declarationsJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_add_slot(`ptr`: Long,`signer`: RustBuffer.ByValue,`plan`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_add_slot_with_signers(`ptr`: Long,`entrySigners`: RustBuffer.ByValue,`plan`: RustBuffer.ByValue,`prfSalt`: RustBuffer.ByValue,`prfChallenge`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1437,6 +1443,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_members(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_missing_covered(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_namespaces_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_notices(`ptr`: Long,`shownSeq`: Long,`shownTransitions`: RustBuffer.ByValue,`localKeys`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2116,6 +2124,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_controller() and 0xFFFF) != 49895) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces() and 0xFFFF) != 55744) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_slot() and 0xFFFF) != 16458) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2285,6 +2296,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_missing_covered() and 0xFFFF) != 53781) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_namespaces_json() and 0xFFFF) != 51895) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_notices() and 0xFFFF) != 30105) {
@@ -4392,6 +4406,14 @@ public interface AccountEngineInterface {
     fun `beginAddController`(`controller`: ControllerSpec, `mode`: AddMode, `signers`: List<kotlin.String>, `rule`: RuleKind, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
+     * Declare namespaces after the genesis (`namespace.add`). `declarations_json` is an array
+     * of `{"namespace": name, "kinds": [kind documents]}`. Each namespace starts at epoch 1,
+     * sealed to the vault only; a member reaches it under a grant made afterwards. The signers
+     * must meet the control rule. 32 bytes of entropy.
+     */
+    fun `beginAddNamespaces`(`declarationsJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
      * A self-slot (§8.4). 32 bytes of entropy.
      */
     fun `beginAddSlot`(`signer`: kotlin.String, `plan`: SlotPlan, `entropy`: kotlin.ByteArray): AccountAction
@@ -4699,6 +4721,12 @@ public interface AccountEngineInterface {
      * Paths a checkpoint covered that the listing no longer names.
      */
     fun `missingCovered`(): List<kotlin.String>
+    
+    /**
+     * Every declared namespace as JSON: `[{namespace, epoch, kinds}]`, with the kind documents
+     * of each namespace declared with them.
+     */
+    fun `namespacesJson`(): kotlin.String
     
     /**
      * What a person must be shown (§17.5). The host keeps `shown_seq` and the transitions it
@@ -5144,6 +5172,29 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterTypeAddMode.lower(`mode`),
         FfiConverterSequenceString.lower(`signers`),
         FfiConverterTypeRuleKind.lower(`rule`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Declare namespaces after the genesis (`namespace.add`). `declarations_json` is an array
+     * of `{"namespace": name, "kinds": [kind documents]}`. Each namespace starts at epoch 1,
+     * sealed to the vault only; a member reaches it under a grant made afterwards. The signers
+     * must meet the control rule. 32 bytes of entropy.
+     */
+    @Throws(AccountException::class)override fun `beginAddNamespaces`(`declarationsJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_add_namespaces(
+        it,
+        
+        FfiConverterString.lower(`declarationsJson`),
+        FfiConverterSequenceString.lower(`signers`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
     }
@@ -6261,6 +6312,24 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_missing_covered(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Every declared namespace as JSON: `[{namespace, epoch, kinds}]`, with the kind documents
+     * of each namespace declared with them.
+     */
+    @Throws(AccountException::class)override fun `namespacesJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_namespaces_json(
         it,
         _status)
 }
@@ -19084,7 +19153,8 @@ enum class ActionKind {
     RESOLUTION,
     IMPORT,
     LINK,
-    CALL;
+    CALL,
+    ADD_NAMESPACES;
 
     
 
