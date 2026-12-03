@@ -125,8 +125,8 @@ export interface SessionConfiguration {
   privateStore: PrivateStore;
   /** This app's content member key. Never reused as a controller. */
   keys: AsyncKeyProvider;
-  /** The person's controller key (a passkey or an owner key): asked only for owner operations. */
-  ownerController: AsyncKeyProvider;
+  /** The person's controller key (a passkey or an owner key). Omit for a member that performs no owner operations. */
+  ownerController?: AsyncKeyProvider;
   /** An optional recovery kit controller (`recover` only, with its own slot). */
   recoveryKeys?: AsyncKeyProvider;
   /** Spec §18: a host creates every account with at least one home and warns when there is none. */

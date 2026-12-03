@@ -49,8 +49,8 @@ session.subscribe(state => render(state));
 ```
 
 * `keys` is the content member: it signs records and opens the member's epoch shares (a silent ECDH). `ownerController`
-  is a controller of the account, asked only for owner operations: creation, approving a member, revoking, adding a
-  controller, veto, seed transfer.
+  is optional. Owner operations such as creation, approval, revocation, veto and seed transfer require it and reject
+  with `SessionError` code `noOwnerController` when it is absent.
 * **One home** is the supported configuration in 0.5; more than one is experimental (spec §13.1).
 * **Homes (spec §18).** `create()` refuses with `noHome` unless `homes` is non-empty or `createWithoutHome` is set
   (`createWithoutHome` is the supported path for a library that syncs only through a shared folder; see the host rules in
@@ -135,6 +135,32 @@ over; copies the JavaScript engine makes when it moves or grows an array; the co
 overwrites that one: the three secret records are wiped by the call that consumes them, and freed blocks by the
 zero-on-free allocator); and a page that is frozen or paged out. No secret is in an error, a `toString` or a
 `toJSON`.
+
+### Headless members
+
+Use the same local directories on every start. The records directory must already hold the account's authority
+history, for example from a shared folder. On first restore, send `await session.exportRequest()` to an owner for
+approval. The session becomes ready when the approved authority history reaches its records directory.
+
+```ts
+import { init, ColophonSession } from '@colophon/core/session';
+import { FileDeviceSecrets, FileKeyProvider, FileMedium, FilePrivateStore } from '@colophon/core/session/node';
+
+await init();
+const session = new ColophonSession({
+  memberLabel: 'Notes agent', namespaces: ['notes'],
+  medium: new FileMedium('./library'),
+  privateStore: new FilePrivateStore('./device/private'),
+  keys: await FileKeyProvider.openOrCreate('./device/keys'),
+  deviceSecrets: new FileDeviceSecrets('./device/secrets'),
+});
+await session.restore();
+```
+
+Keep the key and secret directories on a local POSIX filesystem under a trusted parent, outside the records
+directory. Their directories use mode `0700` and files use `0600`. Both P-256 private keys are stored as PKCS#8
+and imported into non-extractable WebCrypto handles on open. The on-disk keys and the per-account 32-byte
+device secrets rely on filesystem permissions for protection. The core seals saved session state with the device secret.
 
 ## Transport
 
