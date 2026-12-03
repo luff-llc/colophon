@@ -24,6 +24,7 @@ if [[ "${COLOPHON_SKIP_BUILD:-}" != 1 ]]; then
 fi
 export COLOPHON_HOME_WASM="${COLOPHON_HOME_WASM:-$target/wasm32-unknown-unknown/release/colophon_home_wasm.wasm}"
 [[ -f "$COLOPHON_HOME_WASM" ]] || { echo "test-hosts: the home module is missing: $COLOPHON_HOME_WASM" >&2; exit 1; }
+rm -rf js/dist
 mkdir -p js/dist/wasm js/.conformance
 wasm-bindgen --target web --out-dir js/dist/wasm --out-name colophon_wasm "$target/wasm32-unknown-unknown/release-wasm/colophon_wasm.wasm"
 wasm-bindgen --target web --out-dir js/.conformance --out-name colophon_conformance "$target/wasm32-unknown-unknown/release-wasm/colophon_conformance_wasm.wasm"

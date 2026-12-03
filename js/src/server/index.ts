@@ -104,7 +104,7 @@ export class CallVerifier {
     const blobs = (bytes: readonly Uint8Array[] = []) => bytes.map(b => new glue.ByteString(b));
     const call = wasmCall<PreparedCall>(() => glue.server_prepare_call(
       envelope,
-      new glue.AuthorityObjects(blobs(held.entries), blobs(held.pending), blobs(held.heads), blobs(held.predecessor)),
+      new glue.AuthorityObjects(blobs(held.entries), blobs(held.pending), blobs(held.heads)),
       new glue.CallTarget(this.audiences, this.origins.map(([rp, origins]) => new glue.CallOrigin(rp, origins)), this.purposes, []),
       BigInt(now), existing?.digest, existing === undefined ? undefined : BigInt(existing.at),
     ));

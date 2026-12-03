@@ -310,7 +310,7 @@ account with two members A and B entitled to write `listening.podcasts`, each wi
 The fast policy is the default with `beatMs` 400, `holderTimeoutMs` 1,500, `askTimeoutMs` 300 and
 `presenceTimeoutMs` 1,500; the rules are the same as with the defaults.
 
-The session's own test suites (`npm test`, `bun test test05`) still pass with the two worker
+The session's own tests (`bun test test05`) passed with the two worker
 additions this stage makes (`streamCall`, `transportOf`).
 
 ## 5. What the runtimes cannot report, and what was not run

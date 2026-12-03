@@ -65,8 +65,8 @@ jobs:
         run: cargo check -p colophon-core -p colophon-wasm -p colophon-home-wasm --target wasm32-unknown-unknown --locked
       - name: Install matching WASM bindings generator
         run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
-      - name: Build @colophon/core and run Node unit and smoke tests
-        run: npm ci --prefix js && npm --prefix js run build && npm --prefix js test
+      - name: Build @colophon/core
+        run: npm ci --prefix js && npm --prefix js run build
       # Exercise the 0.5 session against real relays without the browser/helper
       # cleanup race documented for scripts/test-js.sh in docs/known-issues.md.
       - name: Build the home module for JS session journeys

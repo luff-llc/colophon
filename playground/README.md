@@ -5,21 +5,9 @@ library in their browser tab — real keys, real signed records, the real Rust
 core running as WebAssembly — and an AI agent knocks, gets narrow access, does
 useful work, and is shown the door.
 
-## Run
-
-```sh
-cd playground
-npm install
-npm run dev      # http://localhost:5173
-npm run build    # static output in playground/dist
-```
-
-`?demo` enables guided demo mode: a bar steps through intro → Knock → Grant →
-Act → End → Recover with a Next button. Example: `http://localhost:5173/?demo`.
-
-The playground depends on the real core via `"@colophon/core": "file:../js"`,
-so build `js/` first (`npm --prefix js run build`, Rust on PATH). Vite emits
-the core's `.wasm` as a build asset; no extra plugins needed.
+This playground targets the retired Colophon 0.4 SDK and requires a checkout
+that still provides its `Library` API. The current `@colophon/core` package
+exports the [JavaScript session](../docs/js-session.md).
 
 ## Device sessions and recovery
 
@@ -51,12 +39,6 @@ never persists the vault seed. The demo kit handle is
 stored alongside the device handles for convenience; this is not an exported
 or independently stored recovery kit. The 0.4 storage keys do not reopen older
 libraries.
-
-Focused flow tests (requires the already-built local `@colophon/core` package):
-
-```sh
-npm test
-```
 
 ## The agent
 

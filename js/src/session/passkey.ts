@@ -88,7 +88,7 @@ export class PasskeyProvider implements AsyncKeyProvider {
     if (extensions.prf?.enabled === false) throw new KeyCustodyError('unsupportedHere', 'This passkey does not support the PRF extension, which the vault needs.');
     const response = credential.response as AuthenticatorAttestationResponse;
     // The core checks the RP binding and extracts the key; nothing here trusts the attestation.
-    const parsed = JSON.parse(glue.WasmLibrary.parse_registration(new Uint8Array(response.attestationObject), options.rpId)) as { form?: string; signing?: string; credential?: string; rp?: string };
+    const parsed = JSON.parse(glue.parse_registration(new Uint8Array(response.attestationObject), options.rpId)) as { form?: string; signing?: string; credential?: string; rp?: string };
     if (parsed.form !== 'webauthn' || typeof parsed.signing !== 'string' || typeof parsed.credential !== 'string') throw new KeyCustodyError('credentialMissing', 'The registration is not a WebAuthn ES256 credential');
     const id = fromBase64(parsed.credential);
     if (!same(id, new Uint8Array(credential.rawId))) throw new KeyCustodyError('credentialMissing', 'The registered credential does not match its attestation');

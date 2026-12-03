@@ -605,12 +605,13 @@ Native (UniFFI crate), all through the exports:
 * name tests in both crates, the converter unit tests.
 
 **The web build ran** (after B2's fix round): `colophon-wasm` built for `wasm32-unknown-unknown` in release,
-glue generated with wasm-bindgen 0.2.130 (see `tests/smoke/README.md` for the tool and the exact commands),
-and `smoke.mjs` passes under **Node 24 and Bun 1.4**. It shows, through the glue: an engine over a JS source;
+glue generated with wasm-bindgen 0.2.130, and the binding smoke tests passed under **Node 24 and Bun 1.4**.
+They exercised an engine over a JS source;
 an action through `begin_*` and `finish`; an `AccountFault` that is a real `Error` with `kind`, `code`,
 `detail` and `reason`; a throwing source arriving as `Host`; a `Promise`, `undefined` or `Array` returned by
 `read` arriving as a typed `Host` error naming `JsSource.read`; the allocator zeroing a freed secret on the
-wasm heap (with the allocator-off build as the positive control). **Numbers on the web:** `u64` and `i64`
+wasm heap (with the allocator-off build as the positive control). Run the current JavaScript suites with
+`bash scripts/test-js.sh`. **Numbers on the web:** `u64` and `i64`
 (seq, clocks, times in ms, sizes, counters, entropy-independent ids) are `bigint` and cross exactly,
 including above 2^53 and `u64::MAX`; `u32` (an HTTP status) is a `number`; a `Number` passed for a
 `bigint` is a plain `TypeError`, and a negative `bigint` passed for a `u64` wraps (wasm-bindgen's own

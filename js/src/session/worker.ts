@@ -192,7 +192,7 @@ export class SessionWorker {
     const medium = this.storage;
     const objects = (prefix: string): glue.ByteString[] => entries.filter(e => e.path.startsWith(prefix)).map(e => new glue.ByteString(medium.read(e.path)));
     const pending = [...objects('transitions/'), ...objects('vetoes/'), ...objects('receipts/')];
-    const report = plain<HistoryReport>(glue.account_verify_history(new glue.AuthorityObjects(objects('authority/'), pending, objects('heads/'), objects('predecessor/')), BigInt(this.nowMs)));
+    const report = plain<HistoryReport>(glue.account_verify_history(new glue.AuthorityObjects(objects('authority/'), pending, objects('heads/')), BigInt(this.nowMs)));
     // A history that stops at a final layout raise still names its account: the engine opens it, stopped (spec §1).
     if (report.kind === glue.StatusKind.NewerFormat && report.account === undefined) throw makeFault('NewerFormat', report.code, report.detail ?? '');
     if (report.account === undefined) throw makeFault('Malformed', report.code, report.detail ?? "the library's history does not verify");

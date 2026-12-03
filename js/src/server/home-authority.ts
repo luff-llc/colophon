@@ -5,7 +5,6 @@ export interface AuthorityObjects {
   entries: readonly Uint8Array[];
   heads: readonly Uint8Array[];
   pending?: readonly Uint8Array[];
-  predecessor?: readonly Uint8Array[];
 }
 
 export interface HomeAuthorityOptions {
@@ -13,8 +12,6 @@ export interface HomeAuthorityOptions {
   account: string;
   homes: readonly string[];
   transport?: HomeTransport;
-  /** Supply predecessor entries when the account claims a Swift predecessor. */
-  predecessor?: AuthorityObjects['predecessor'];
   /** Millisecond clock for cache age. */
   now?: () => number;
 }
@@ -33,7 +30,6 @@ export class HomeAuthority {
   readonly account: string;
   private readonly homes: string[];
   private readonly transport: HomeTransport;
-  private readonly predecessor: AuthorityObjects['predecessor'];
   private readonly clock: () => number;
   private cached?: { at: number; objects: AuthorityObjects };
   private loading?: Promise<AuthorityObjects>;
@@ -43,7 +39,6 @@ export class HomeAuthority {
     this.homes = [...new Set(options.homes.map(home => home.replace(/\/$/, '')))];
     if (this.homes.length === 0) throw new TypeError('Configure at least one current home');
     this.transport = options.transport ?? new FetchHomeTransport();
-    this.predecessor = options.predecessor;
     this.clock = options.now ?? (() => performance.now());
   }
 
@@ -86,7 +81,6 @@ export class HomeAuthority {
     return {
       entries: [...entries.values()], pending: [...pending.values()],
       heads: (await heads).flatMap(result => result.status === 'fulfilled' ? [result.value] : []),
-      predecessor: this.predecessor,
     };
   }
 

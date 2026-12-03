@@ -141,8 +141,21 @@ async function main(): Promise<void> {
     const relay = await RelayHome.make(host, `https://home.test/v1/accounts/passkey-${tag}`);
     const homes = (creating: boolean): HomeConfiguration[] => [{ endpoint: `${relay.base}/`, transport: relay.transport(),
       request: creating ? async account => { await relay.start(account, []); return relay.memberRequest(account); } : undefined }];
-    const passkey = await PasskeyProvider.register({ rpId: location.hostname, rpName: 'Colophon test', userName: 'owner' });
+    const passkey = await PasskeyProvider.register({ rpId: location.hostname, rpName: 'Colophon test', userName: 'owner' }, {
+      create: async options => {
+        const credential = await navigator.credentials.create(options);
+        assert(credential instanceof PublicKeyCredential, 'the browser returns a public-key credential');
+        const response = credential.response as AuthenticatorAttestationResponse;
+        const attestation = new Uint8Array(response.attestationObject);
+        await rejects(Promise.resolve().then(() => glue.parse_registration(attestation, 'other.example')),
+          error => typeof error === 'string' && error.includes('registration RP hash'), 'registration is bound to its RP');
+        return credential;
+      },
+      get: options => navigator.credentials.get(options),
+    });
     const descriptor: KeyDescriptor = await passkey.keyDescriptor();
+    equal(descriptor.rp, location.hostname, 'registration returns the RP ID');
+    equal(descriptor.signing.length, 65, 'registration extracts the uncompressed ES256 public key');
     equal(descriptor.authorityOrigins.join(), location.origin, 'the passkey names this origin as an authority origin');
     assert(descriptor.origins.includes(location.origin), 'an authority origin is also among the origins');
     const names = { medium: `colophon-lib-${tag}`, private: `colophon-private-${tag}`, keys: `colophon-keys-${tag}`, device: `colophon-device-${tag}` };

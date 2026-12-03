@@ -86,7 +86,7 @@ covers the crates and dependency pins, and
 | `sdk/kotlin`, `sdk/android` | The Kotlin session and the Android library |
 | `js/` | `@colophon/core`, the JavaScript session |
 | `conformance/` | Vectors for 0.3, 0.4 and 0.5; the keys in it are test keys, never for a real library |
-| `apps/`, `examples/`, `playground/` | Test apps, a sample app and the browser playground |
+| `apps/`, `examples/`, `playground/` | Test apps, a sample app and the historical 0.4 browser playground |
 | `reference/swift` | The independent Swift reference implementation of 0.1, kept for migration |
 
 ## Why

@@ -1,6 +1,6 @@
 # The JavaScript session on Colophon 0.5
 
-`ColophonSession` (`@colophon/core/session`, source in `js/src/session/`) is the one object a web app holds over a
+`ColophonSession` (from `@colophon/core` or `@colophon/core/session`, source in `js/src/session/`) is the one object a web app holds over a
 Colophon 0.5 account. It gives a web app what [the Apple session](session.md) and [the Kotlin session](android.md) give
 native apps, with the same names where JavaScript allows, over the `web05` wasm-bindgen exports
 ([bindings-05.md](bindings-05.md)). It also runs under Bun and Node (tools, agents, tests).
@@ -26,7 +26,7 @@ the engine's; the session only chooses what to show and what to call next.
 
 ```ts
 import { init, ColophonSession, IndexedDBMedium, IndexedDBPrivateStore, WebCryptoKeyStore, WebCryptoKeyProvider,
-         WebCryptoDeviceSecrets, PasskeyProvider, attachPageLifecycle } from '@colophon/core/session';
+         WebCryptoDeviceSecrets, PasskeyProvider, attachPageLifecycle } from '@colophon/core';
 
 await init(wasmUrl);                                             // once; a bundled app passes the module's URL
 const session = new ColophonSession({
