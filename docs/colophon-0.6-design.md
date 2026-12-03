@@ -55,8 +55,9 @@ tested against the owner's own library.
 3. **Record kinds outside the core.** A kind is a document: name, version, typed fields with
    bounds, required fields, a size bound and one merge rule. The core validates and merges by
    rule name. No code runs from a kind document.
-   *In the core, wasm, the JS session and the CLI (3 December); not in the Swift and Kotlin
-   bindings.* The format, closed (an unknown field, type or rule is `malformed`):
+   *In the core, wasm, the JS session and the CLI (3 December). The Swift and Kotlin bindings
+   export the engine calls (`beginAddNamespaces`, `namespacesJson`); their sessions have no
+   method for adding a namespace yet.* The format, closed (an unknown field, type or rule is `malformed`):
 
    ```json
    {"name": "item", "version": 1, "merge": "fields",
@@ -69,6 +70,7 @@ tested against the owner's own library.
      the core stores and never reads). `max` bounds bytes for `string`, `bytes` and `json`, and
      length for `list`.
    - Merge rules: `replace` (one record per `id`; the latest operation holds all of it),
+     an operation that carries no field still replaces what was there),
      `fields` (one record per `id`; each field holds the value of the latest operation that
      carried it; the record is listed once it holds every required field) and `append` (every
      operation is its own item, never merged). "Latest" is the fold order the core already
@@ -97,6 +99,12 @@ tested against the owner's own library.
    field, a seal to anyone but the vault or a name already declared is `malformed`. Because the
    kinds ride in the entry they are ordered in the authority history and the same for every
    member and home. `kinds` may be empty for a namespace a reader knows by name.
+   A build from before this entry stops at it (`newerFormat`) and records the stop in its
+   checkpoint. The checkpoint format is 9 for that reason: a device rebuilds an older checkpoint
+   from its retained objects, and a home folds its own again from the objects it holds when it
+   loads, so the recorded stop is gone after the update. An operator deploys the new home
+   module and does nothing else. The home kept nothing of the entry it refused, so that
+   entry has to be uploaded to it again.
    A grant is never widened, so a member that should reach the new namespace asks again with a
    fresh key. The CLI does this for the owner's own directory (`docs/cli.md`).
 5. **Live cells in apps.** The 0.6 sessions, cells and stream already exist; 0.6 ships them in

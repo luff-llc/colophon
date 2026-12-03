@@ -6,11 +6,12 @@
     "fields": {
       "title": { "type": "string", "max": 200 },
       "owner": { "type": "string", "max": 200 },
-      "state": { "type": "string", "max": 40 },
+      "state": { "type": "string", "max": 4000 },
+      "detail": { "type": "string", "max": 8000 },
       "updated": { "type": "timestamp" }
     },
     "required": ["title"],
-    "maxBytes": 2048
+    "maxBytes": 16384
   },
   {
     "name": "message",
