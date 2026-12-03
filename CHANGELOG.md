@@ -2,6 +2,13 @@
 
 ## 0.6.0 (unreleased)
 
+- Every format before 0.5, and every path that moved an older library into 0.5, is removed from the Rust crates, the SDKs and the JavaScript package. There is no migration or compatibility layer; one upgrade tool will follow. The JavaScript package root is the session API.
+- New `colophon` command-line client: create an account, ask to join one, approve, read and write records, exchange messages between members (`say`, `inbox`), sign calls for a service, and import books and saved articles. See `docs/cli.md`.
+- New `colophon mcp`: a member serves its granted library to a chat app over MCP, on standard input and output, local HTTP, or through a relay with device pairing.
+- Swift: the device is the member. `ColophonDevice` opens, creates, joins and leaves an account with one key per device shared by the apps of a team, so each app works without another app installed.
+- Swift approval reads its terms from the signed request, and a pairing is spent after a substituted request is refused.
+- JavaScript: file-backed member keys for Node and Bun, and `@colophon/core/server` to verify signed calls in a service.
+- Swift and Kotlin bindings regenerated for the reduced surface.
 - Malformed HTTP request targets and noncanonical home paths receive 400 before authorization and dispatch.
 - Relay uploads are checked against per-route limits and share a 10 MiB process-wide budget and per-address concurrency limits. Protected record and predecessor writes check call syntax before buffering. Authority and pending uploads are capped at 4 MiB and 10 MiB by default.
 - Home forwarding checks all DNS answers, pins the connection to a checked public address, refuses redirects, and splits authority uploads that receive 413.
