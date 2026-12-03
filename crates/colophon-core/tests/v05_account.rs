@@ -3900,3 +3900,256 @@ fn malformed_next_header_allows_revoke() {
     assert_eq!(f.account.status().seq, seq);
     assert_eq!(f.account.status().code, "ok");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Namespaces after creation, declared with kind documents (0.6 design, items 3 and 4).
+
+use colophon_core::v05::history::verify_history;
+use colophon_core::v05::records::{EpochKeys, RecordAuthority};
+use colophon_core::v05::write::records::{prepare_operation, NamespaceDeclaration, OperationSpec};
+
+fn kinds_file(name: &str) -> Vec<Value> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/domains")
+        .join(format!("{name}.kinds.json"));
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn declaration(name: &str) -> NamespaceDeclaration {
+    NamespaceDeclaration {
+        namespace: name.into(),
+        kinds: kinds_file(name),
+    }
+}
+
+fn declare(f: &mut Fixture, name: &str) -> Finished {
+    let seed = f.host.fresh();
+    let action = f
+        .account
+        .begin_add_namespaces(&[declaration(name)], &[f.d.clone()], seed)
+        .unwrap();
+    run(&mut f.account, &f.host, action)
+}
+
+fn ns_terms(namespace: &str, access: &str) -> Value {
+    json!({"records": [{"namespace": namespace, "access": access}]})
+}
+
+fn body_of(envelope: &[u8]) -> Value {
+    let v: Value = serde_json::from_slice(envelope).unwrap();
+    serde_json::from_slice(&STANDARD.decode(v["body"].as_str().unwrap()).unwrap()).unwrap()
+}
+
+/// The verdict on the account's history followed by `body`, signed raw by `signer`.
+fn verdict_with(f: &Fixture, body: &Value, signer: &str) -> String {
+    let bytes = canonical(body).unwrap();
+    let signature = f.host.ids[signer].sign(&bytes).to_vec();
+    let envelope =
+        canonical(&json!({"body": b64(&bytes), "signature": b64(&signature)})).unwrap();
+    let mut objects = f.account.objects().clone();
+    objects.entries.push(envelope);
+    verify_history(&objects, &Persisted::default(), f.account.now_ms()).code()
+}
+
+#[test]
+fn a_namespace_is_added_by_the_control_rule_only_and_its_entry_is_a_closed_format() {
+    let mut f = create(&["notes"]);
+    let member = f.host.identity(30);
+    admit(&mut f, &member, "Claude", "agent", agent_terms("write"), agent_terms("write"));
+    // The writer refuses signers that do not meet the control rule (the kit holds `recover`).
+    let seed = f.host.fresh();
+    let refused = f
+        .account
+        .begin_add_namespaces(&[declaration("board")], &[f.k.clone()], seed);
+    assert!(matches!(refused, Err(Failure::BadSignature(_))), "{refused:?}");
+    // The entry the device controller would sign, as the verifier sees it.
+    let seed = f.host.fresh();
+    let action = f
+        .account
+        .begin_add_namespaces(&[declaration("board")], &[f.d.clone()], seed)
+        .unwrap();
+    let body: Value = serde_json::from_slice(action.steps()[0].body()).unwrap();
+    assert_eq!(body["kind"], "namespace.add");
+    assert_eq!(verdict_with(&f, &body, &f.d), "ok");
+    // Signed by a member, or by a controller without control: the signature rule fails.
+    for outsider in [&member, &f.k] {
+        let mut forged = body.clone();
+        forged["by"] = json!(outsider);
+        assert_eq!(verdict_with(&f, &forged, outsider), "badSignature");
+    }
+    // Anything the format does not name is malformed, wherever it sits.
+    let vault_seal = body["epochs"][0]["seals"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    let edits: Vec<Box<dyn Fn(&mut Value)>> = vec![
+        Box::new(|b| b["later"] = json!(true)),
+        Box::new(|b| b["namespaces"][0]["later"] = json!(true)),
+        Box::new(|b| b["namespaces"][0]["kinds"][0]["later"] = json!(true)),
+        Box::new(|b| b["namespaces"][0]["kinds"][0]["fields"]["title"]["later"] = json!(1)),
+        Box::new(|b| b["namespaces"][0]["kinds"][0]["merge"] = json!("script")),
+        Box::new(|b| b["epochs"][0]["later"] = json!(true)),
+        // A seal to anyone but the vault would hand a member the key with no grant.
+        Box::new({
+            let (member, seal) = (member.clone(), vault_seal.clone());
+            move |b| b["epochs"][0]["seals"][&member] = seal.clone()
+        }),
+        Box::new(|b| b["epochs"][0]["epoch"] = json!(2)),
+        Box::new(|b| b["namespaces"][0]["namespace"] = json!("notes")),
+        Box::new(|b| b["namespaces"][0]["namespace"] = json!("colophon.x")),
+        Box::new(|b| b["namespaces"] = json!([])),
+    ];
+    for (i, edit) in edits.iter().enumerate() {
+        let mut changed = body.clone();
+        edit(&mut changed);
+        assert_eq!(verdict_with(&f, &changed, &f.d), "malformed", "edit {i}");
+    }
+    // Signed and merged, the namespace and its documents are part of the verified account.
+    let done = run(&mut f.account, &f.host, action);
+    assert_eq!(done.entries.len(), 1);
+    let auth = RecordAuthority::from_objects(f.account.objects(), f.account.now_ms()).unwrap();
+    assert_eq!(auth.namespaces(), ["board".to_string(), "notes".to_string()]);
+    assert_eq!(auth.kinds("board").unwrap().documents(), kinds_file("board"));
+    assert!(auth.kinds("notes").is_none());
+    // The same name cannot be declared twice.
+    let seed = f.host.fresh();
+    let again = f
+        .account
+        .begin_add_namespaces(&[declaration("board")], &[f.d.clone()], seed);
+    assert!(matches!(again, Err(Failure::Malformed(_))), "{again:?}");
+}
+
+#[test]
+fn an_added_namespace_is_closed_to_existing_members_until_a_new_grant() {
+    let mut f = create(&["notes"]);
+    let old = f.host.identity(30);
+    admit(&mut f, &old, "Old", "agent", agent_terms("write"), agent_terms("write"));
+    let done = declare(&mut f, "board");
+    // The key line starts sealed to the vault and to no member.
+    let body = body_of(&done.entries[0].1);
+    let seals = body["epochs"][0]["seals"].as_object().unwrap();
+    let auth = RecordAuthority::from_objects(f.account.objects(), f.account.now_ms()).unwrap();
+    assert_eq!(seals.keys().collect::<Vec<_>>(), [&auth.vault().id()]);
+    assert_eq!(auth.latest_epoch("board"), 1);
+    assert!(auth.epoch_seal_request("board", 1, &old).is_none());
+    assert!(auth.owed_shares().iter().all(|o| o.member != old));
+    // The existing member holds its notes share and nothing of the new namespace.
+    let m = member_session(&f, &old);
+    assert!(m.begin_unlock_epochs().iter().all(|s| s.namespace != "board"));
+    let seed = f.host.fresh();
+    let denied = m
+        .begin_write("board", "message", json!({"text": "hi"}), Level::Write, seed)
+        .unwrap();
+    assert_eq!(denied.unwrap_err().reason, "notGranted");
+    assert!(format!("{:?}", m.view("board").unwrap()).contains("notGranted"));
+    // A grant made after the namespace exists carries its share.
+    let new = f.host.identity(40);
+    admit(&mut f, &new, "New", "agent", ns_terms("board", "write"), ns_terms("board", "write"));
+    let mut n = member_session(&f, &new);
+    let seed = f.host.fresh();
+    let action = n
+        .begin_write("board", "message", json!({"text": "hi"}), Level::Write, seed)
+        .unwrap()
+        .unwrap();
+    let wrote = run(&mut n, &f.host, action);
+    let now = f.account.now_ms();
+    f.account
+        .merge(Incoming { objects: Objects::default(), records: wrote.records }, now)
+        .unwrap();
+    let listed = f.account.query("board", "list", json!({"kind": "message"})).unwrap();
+    assert!(format!("{listed:?}").contains("\"hi\""), "{listed:?}");
+}
+
+#[test]
+fn a_payload_outside_its_kind_document_is_refused_and_cannot_change_the_fold() {
+    let mut f = create(&["notes"]);
+    declare(&mut f, "board");
+    let ann = f.host.identity(30);
+    let bob = f.host.identity(40);
+    let reader = f.host.identity(50);
+    for (id, label, access) in [(&ann, "Ann", "write"), (&bob, "Bob", "write"), (&reader, "Reader", "read")] {
+        admit(&mut f, id, label, "agent", ns_terms("board", access), ns_terms("board", access));
+    }
+    let mut a = member_session(&f, &ann);
+    let mut b = member_session(&f, &bob);
+    // The writer refuses before a signature is asked for.
+    for (kind, payload) in [
+        ("item", json!({"id": "x", "title": 7})),
+        ("item", json!({"id": "x", "title": "T", "script": "run()"})),
+        ("item", json!({"title": "no id"})),
+        ("message", json!({"to": "Ann"})),
+        ("ghost", json!({"id": "x"})),
+    ] {
+        let seed = f.host.fresh();
+        let refused = a.begin_write("board", kind, payload.clone(), Level::Write, seed);
+        assert!(matches!(refused, Err(Failure::Malformed(_))), "{kind} {payload}");
+    }
+    // A member with a grant can still sign such a payload with its own tools. It is admitted as
+    // a record of the namespace and counted, and the fold takes nothing from it.
+    let now = f.account.now_ms();
+    let auth = RecordAuthority::from_objects(f.account.objects(), now).unwrap();
+    let request = auth.epoch_seal_request("board", 1, &bob).unwrap();
+    let dh = f.host.ids[&bob].agree(&request.enc).unwrap();
+    let mut keys = EpochKeys::new();
+    keys.insert(auth.open_epoch("board", 1, &bob, &dh).unwrap()).unwrap();
+    let seed = f.host.fresh();
+    let prepared = prepare_operation(
+        f.account.objects(),
+        f.account.records(),
+        &keys,
+        now,
+        &OperationSpec {
+            namespace: "board",
+            author: &bob,
+            level: Level::Write,
+            kind: "item",
+            payload: json!({"id": "x", "title": 7, "owner": "Mallory"}),
+            clock: Some(9),
+        },
+        seed,
+    )
+    .unwrap();
+    let signature = SignatureResult {
+        signature: f.host.ids[&bob].sign(prepared.step().body()).to_vec(),
+        assertion: None,
+    };
+    let forged = prepared.finish(signature).unwrap();
+    let forged = HeldRecord { path: forged.path, bytes: forged.envelope };
+    let mut write = |m: &mut Account, payload: Value| {
+        let seed = f.host.fresh();
+        let action = m
+            .begin_write("board", "item", payload, Level::Write, seed)
+            .unwrap()
+            .unwrap();
+        run(m, &f.host, action).records
+    };
+    let mut records = write(&mut a, json!({"id": "x", "title": "Ship 0.6", "state": "open"}));
+    records.extend(write(&mut b, json!({"id": "x", "state": "doing", "owner": "Bob"})));
+    records.push(forged);
+    assert_eq!(records.len(), 3);
+    // Two readers take the same three records in opposite orders, one at a time.
+    let read = |order: Vec<HeldRecord>| {
+        let mut r = member_session(&f, &reader);
+        for record in order {
+            r.merge(Incoming { objects: Objects::default(), records: vec![record] }, now)
+                .unwrap();
+        }
+        let view = match r.view("board").unwrap() {
+            colophon_core::model::Outcome::Success { value, .. } => value,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(view.admitted.len(), 3);
+        view.state
+    };
+    let forward = read(records.clone());
+    let backward = read(records.into_iter().rev().collect());
+    assert_eq!(forward, backward);
+    assert_eq!(forward["invalid"], 1);
+    let item = &forward["records"]["item"][0];
+    assert_eq!(item["value"]["title"], "Ship 0.6");
+    assert_eq!(item["value"]["owner"], "Bob");
+    assert!(forward["records"]["message"].as_array().unwrap().is_empty());
+}

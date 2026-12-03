@@ -1,0 +1,894 @@
+//! Record kinds as documents (0.6 design, item 3).
+//!
+//! A kind is data: a name, a version, typed fields with bounds, the fields a record must hold
+//! and one merge rule from a fixed set. A `namespace.add` authority entry carries the kind
+//! documents of the namespace it declares, so they are controller-signed, ordered in the
+//! history and the same for every member and home. The core validates each operation's payload
+//! against its kind document and merges by the rule's name. Nothing in a kind document is
+//! executed.
+//!
+//! The format is closed: a field this reader does not know, an unknown type or an unknown merge
+//! rule is `malformed`.
+//!
+//! Merge rules:
+//!
+//! - `replace`: one record per `id`. The operation latest in `(clock, author, operation id)`
+//!   order holds the whole record.
+//! - `fields`: one record per `id`. Each field holds the value of the latest operation that
+//!   carried it, in the same order. A record is listed once it holds every required field.
+//! - `append`: every operation is its own item, identified by its operation ID and listed in
+//!   `(clock, author, operation id)` order. Items are never merged.
+//!
+//! Every rule gives the same state for the same set of operations in any arrival order.
+use super::encoding::{bounds, byte_len_in, canonical, decode_base64, parse_date, uint, Obj};
+use super::terms::valid_kind;
+use super::{malformed, require, Result};
+use crate::model::OperationView;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// Most kind documents in one namespace.
+pub const MAX_KINDS: usize = 64;
+/// Most fields in one kind document.
+pub const MAX_FIELDS: usize = 64;
+/// Largest canonical kind document, in bytes.
+pub const MAX_DOCUMENT_BYTES: usize = 16_384;
+/// Largest `maxBytes` a kind may allow its payloads.
+pub const MAX_PAYLOAD_BYTES: u64 = 262_144;
+/// Longest record `id`, in bytes.
+pub const MAX_ID_BYTES: usize = 256;
+
+/// How operations of a kind combine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Merge {
+    /// The latest operation holds the whole record.
+    Replace,
+    /// The latest operation that carried a field holds that field.
+    Fields,
+    /// Every operation is its own item.
+    Append,
+}
+impl Merge {
+    /// The rule's name in a kind document.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Replace => "replace",
+            Self::Fields => "fields",
+            Self::Append => "append",
+        }
+    }
+    fn keyed(self) -> bool {
+        !matches!(self, Self::Append)
+    }
+}
+
+/// A scalar field type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Scalar {
+    /// A string. `max` bounds its bytes.
+    String,
+    /// An integer from −(2^53 − 1) to 2^53 − 1.
+    Integer,
+    /// `true` or `false`.
+    Boolean,
+    /// Standard padded base64. `max` bounds the decoded bytes.
+    Bytes,
+    /// A date as the protocol writes it: `YYYY-MM-DDTHH:mm:ssZ`, optionally with `.sss`.
+    Timestamp,
+    /// The `id` of another record: 1 to 256 bytes with no control characters.
+    Id,
+}
+impl Scalar {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "string" => Self::String,
+            "integer" => Self::Integer,
+            "boolean" => Self::Boolean,
+            "bytes" => Self::Bytes,
+            "timestamp" => Self::Timestamp,
+            "id" => Self::Id,
+            _ => return None,
+        })
+    }
+    fn sized(self) -> bool {
+        matches!(self, Self::String | Self::Bytes)
+    }
+    fn accepts(self, value: &Value, max: Option<u64>) -> bool {
+        let within = |n: usize| max.is_none_or(|m| n as u64 <= m);
+        match self {
+            Self::String => value.as_str().is_some_and(|s| within(s.len())),
+            Self::Integer => match value {
+                Value::Number(n) if !n.is_f64() => n
+                    .as_i64()
+                    .is_some_and(|v| v.unsigned_abs() <= bounds::MAX_INTEGER),
+                _ => false,
+            },
+            Self::Boolean => value.is_boolean(),
+            Self::Bytes => value.as_str().is_some_and(|s| {
+                let limit = max.unwrap_or(MAX_PAYLOAD_BYTES) as usize;
+                decode_base64(s, limit).is_ok()
+            }),
+            Self::Timestamp => value.as_str().is_some_and(|s| parse_date(s).is_some()),
+            Self::Id => value.as_str().is_some_and(valid_id),
+        }
+    }
+}
+
+/// A field's type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FieldType {
+    /// One scalar.
+    Scalar(Scalar),
+    /// A list of one scalar type. `max` bounds its length.
+    List(Scalar),
+    /// A JSON object the core stores and never looks inside. `max` bounds its canonical bytes.
+    Json,
+}
+
+/// One declared field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Field {
+    /// Its type.
+    pub ty: FieldType,
+    /// Its bound, when the document gives one (see each type).
+    pub max: Option<u64>,
+}
+impl Field {
+    fn accepts(&self, value: &Value) -> bool {
+        match self.ty {
+            FieldType::Scalar(s) => s.accepts(value, self.max),
+            FieldType::List(s) => value.as_array().is_some_and(|items| {
+                self.max.is_none_or(|m| items.len() as u64 <= m)
+                    && items.iter().all(|item| s.accepts(item, None))
+            }),
+            FieldType::Json => {
+                value.is_object()
+                    && self.max.is_none_or(|m| {
+                        canonical(value).is_ok_and(|bytes| bytes.len() as u64 <= m)
+                    })
+            }
+        }
+    }
+}
+
+/// A record `id`: 1 to 256 bytes with no control characters.
+pub fn valid_id(s: &str) -> bool {
+    byte_len_in(s, 1, MAX_ID_BYTES) && !s.chars().any(char::is_control)
+}
+
+/// A field name: 1 to 64 bytes of `A–Z a–z 0–9 _`. `id` is the record's identity and cannot be
+/// declared.
+fn valid_field_name(s: &str) -> bool {
+    byte_len_in(s, 1, 64)
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && s != "id"
+}
+
+/// One kind document, parsed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kind {
+    /// The operation kind this document describes.
+    pub name: String,
+    /// The document's version, from 1. Recorded and exported, never interpreted.
+    pub version: u64,
+    /// How operations combine.
+    pub merge: Merge,
+    /// Declared fields by name.
+    pub fields: BTreeMap<String, Field>,
+    /// Fields a record must hold.
+    pub required: BTreeSet<String>,
+    /// Largest canonical payload, in bytes.
+    pub max_bytes: u64,
+    /// The document as signed, for export.
+    pub document: Value,
+}
+impl Kind {
+    /// Parse one kind document. Anything outside the format is `malformed`.
+    pub fn parse(document: Value) -> Result<Self> {
+        require(
+            canonical(&document).is_ok_and(|b| b.len() <= MAX_DOCUMENT_BYTES),
+            "kind: the document is too large or not canonical JSON",
+        )?;
+        let mut o = Obj::new(document.clone(), "kind")?;
+        let name = o.string("name")?;
+        require(
+            valid_kind(&name) && !name.starts_with("colophon."),
+            "kind: invalid or reserved name",
+        )?;
+        let version = o.uint("version")?;
+        require(version >= 1, "kind: versions start at 1")?;
+        let merge = match o.string("merge")?.as_str() {
+            "replace" => Merge::Replace,
+            "fields" => Merge::Fields,
+            "append" => Merge::Append,
+            _ => return Err(malformed("kind: unknown merge rule")),
+        };
+        let Value::Object(declared) = o.value("fields")? else {
+            return Err(malformed("kind: fields must be an object"));
+        };
+        require(
+            !declared.is_empty() && declared.len() <= MAX_FIELDS,
+            "kind: 1 to 64 fields",
+        )?;
+        let mut fields = BTreeMap::new();
+        for (field, spec) in declared {
+            require(valid_field_name(&field), "kind: invalid field name")?;
+            let mut f = Obj::new(spec, "kind.fields")?;
+            let type_name = f.string("type")?;
+            let ty = match type_name.as_str() {
+                "list" => {
+                    let of = f.string("of")?;
+                    FieldType::List(
+                        Scalar::parse(&of).ok_or_else(|| malformed("kind: unknown list type"))?,
+                    )
+                }
+                "json" => FieldType::Json,
+                other => FieldType::Scalar(
+                    Scalar::parse(other).ok_or_else(|| malformed("kind: unknown field type"))?,
+                ),
+            };
+            let max = f.opt_uint("max")?;
+            let bounded = match ty {
+                FieldType::Scalar(s) => s.sized(),
+                FieldType::List(_) | FieldType::Json => true,
+            };
+            require(
+                max.is_none_or(|m| bounded && m >= 1 && m <= MAX_PAYLOAD_BYTES),
+                "kind: max is out of range or not allowed for this type",
+            )?;
+            f.finish_closed()?;
+            fields.insert(field, Field { ty, max });
+        }
+        let mut required = BTreeSet::new();
+        let mut previous: Option<String> = None;
+        for item in o.array("required")? {
+            let Value::String(field) = item else {
+                return Err(malformed("kind: required holds field names"));
+            };
+            require(
+                fields.contains_key(&field) && previous.as_ref().is_none_or(|p| *p < field),
+                "kind: required names declared fields, sorted and distinct",
+            )?;
+            previous = Some(field.clone());
+            required.insert(field);
+        }
+        let max_bytes = o.uint("maxBytes")?;
+        require(
+            (1..=MAX_PAYLOAD_BYTES).contains(&max_bytes),
+            "kind: maxBytes out of range",
+        )?;
+        o.finish_closed()?;
+        Ok(Self {
+            name,
+            version,
+            merge,
+            fields,
+            required,
+            max_bytes,
+            document,
+        })
+    }
+
+    /// Whether one operation's payload fits this kind: an object within `maxBytes`, an `id`
+    /// where the rule keys records by it, only declared fields of the declared types, and the
+    /// required fields where one operation is the whole record (`replace`, `append`). Under
+    /// `fields` an operation carries any one or more fields.
+    pub fn check(&self, payload: &Value) -> std::result::Result<(), &'static str> {
+        let Some(map) = payload.as_object() else {
+            return Err("the payload is not an object");
+        };
+        if !canonical(payload).is_ok_and(|b| b.len() as u64 <= self.max_bytes) {
+            return Err("the payload exceeds the kind's maxBytes");
+        }
+        match (self.merge.keyed(), map.get("id")) {
+            (true, Some(Value::String(id))) if valid_id(id) => {}
+            (true, _) => return Err("the payload needs a valid id"),
+            (false, Some(_)) => return Err("an appended item takes its id from its operation"),
+            (false, None) => {}
+        }
+        let mut carried = 0usize;
+        for (name, value) in map {
+            if name == "id" {
+                continue;
+            }
+            match self.fields.get(name) {
+                Some(field) if field.accepts(value) => carried += 1,
+                Some(_) => return Err("a field does not match its declared type or bound"),
+                None => return Err("the payload holds a field the kind does not declare"),
+            }
+        }
+        if self.merge == Merge::Fields {
+            if carried == 0 {
+                return Err("the payload carries no field");
+            }
+        } else if !self.required.iter().all(|f| map.contains_key(f)) {
+            return Err("the payload lacks a required field");
+        }
+        Ok(())
+    }
+}
+
+/// The kind documents of one namespace, sorted by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kinds(Vec<Kind>);
+impl Kinds {
+    /// Parse a namespace's kind documents: 1 to 64, sorted by name and distinct.
+    pub fn parse(documents: Vec<Value>) -> Result<Self> {
+        require(
+            !documents.is_empty() && documents.len() <= MAX_KINDS,
+            "kinds: 1 to 64 kind documents",
+        )?;
+        let mut kinds: Vec<Kind> = Vec::with_capacity(documents.len());
+        for document in documents {
+            let kind = Kind::parse(document)?;
+            require(
+                kinds.last().is_none_or(|p| p.name < kind.name),
+                "kinds: documents are sorted by name and distinct",
+            )?;
+            kinds.push(kind);
+        }
+        Ok(Self(kinds))
+    }
+    /// The document for an operation kind.
+    pub fn get(&self, name: &str) -> Option<&Kind> {
+        self.0
+            .binary_search_by(|k| k.name.as_str().cmp(name))
+            .ok()
+            .and_then(|i| self.0.get(i))
+    }
+    /// Every kind, by name.
+    pub fn iter(&self) -> impl Iterator<Item = &Kind> {
+        self.0.iter()
+    }
+    /// The documents as signed, by name.
+    pub fn documents(&self) -> Vec<Value> {
+        self.0.iter().map(|k| k.document.clone()).collect()
+    }
+}
+
+/// Serde for the shared documents (serde's `rc` feature is off in this workspace).
+pub(crate) mod shared {
+    use super::Kinds;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::sync::Arc;
+    pub fn serialize<S: Serializer>(v: &Arc<Kinds>, s: S) -> Result<S::Ok, S::Error> {
+        Kinds::serialize(v, s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Kinds>, D::Error> {
+        Kinds::deserialize(d).map(Arc::new)
+    }
+}
+
+/// Where an operation stands in the fold: `(clock, author, operation id)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Stamp {
+    clock: u64,
+    author: String,
+    id: String,
+}
+impl Stamp {
+    fn of(op: &OperationView) -> Self {
+        Self {
+            clock: op.clock,
+            author: op.author.clone(),
+            id: op.id.clone(),
+        }
+    }
+    fn cursor(&self) -> String {
+        format!("{}/{}/{}", self.clock, self.author, self.id)
+    }
+    fn from_cursor(text: &str) -> Option<Self> {
+        let mut parts = text.splitn(3, '/');
+        Some(Self {
+            clock: parts.next()?.parse().ok()?,
+            author: parts.next()?.into(),
+            id: parts.next()?.into(),
+        })
+    }
+}
+
+/// Who wrote a value, for answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Source {
+    stamp: Stamp,
+    label: String,
+    origin: String,
+    created: String,
+}
+impl Source {
+    fn of(op: &OperationView) -> Self {
+        Self {
+            stamp: Stamp::of(op),
+            label: op.author_label.clone(),
+            origin: op.origin.clone(),
+            created: op.created.clone(),
+        }
+    }
+    fn json(&self) -> Value {
+        json!({
+            "operation": self.stamp.id,
+            "author": self.stamp.author,
+            "authorLabel": self.label,
+            "origin": self.origin,
+            "created": self.created,
+            "clock": self.stamp.clock,
+        })
+    }
+}
+
+/// One keyed record: each field with the operation that last set it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Record {
+    fields: BTreeMap<String, (Value, Source)>,
+}
+impl Record {
+    fn latest(&self) -> Option<&Source> {
+        self.fields.values().map(|(_, s)| s).max_by(|a, b| a.stamp.cmp(&b.stamp))
+    }
+}
+
+/// One appended item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Item {
+    source: Source,
+    value: Map<String, Value>,
+}
+
+/// The one reducer for every namespace declared with kind documents. Applying the same
+/// operations in any order gives the same state.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct KindState {
+    #[serde(with = "shared")]
+    kinds: Arc<Kinds>,
+    /// Kind name, then record `id`.
+    records: BTreeMap<String, BTreeMap<String, Record>>,
+    /// Kind name, then items in stamp order.
+    items: BTreeMap<String, Vec<Item>>,
+    /// Admitted operations that fit no kind document. They change nothing else.
+    invalid: u64,
+}
+impl KindState {
+    /// An empty state for a namespace with these kinds.
+    pub fn new(kinds: Arc<Kinds>) -> Self {
+        Self {
+            kinds,
+            records: BTreeMap::new(),
+            items: BTreeMap::new(),
+            invalid: 0,
+        }
+    }
+
+    /// The namespace's kind documents.
+    pub fn kinds(&self) -> &Kinds {
+        &self.kinds
+    }
+
+    /// Apply one admitted operation. An operation of an unknown kind, or whose payload does
+    /// not fit its kind document, is counted and otherwise ignored, so it cannot change what
+    /// any other operation means.
+    pub fn apply(&mut self, op: &OperationView) {
+        if op.kind.starts_with("colophon.") {
+            return;
+        }
+        let kinds = self.kinds.clone();
+        let Some(kind) = kinds.get(&op.kind).filter(|k| k.check(&op.payload).is_ok()) else {
+            self.invalid += 1;
+            return;
+        };
+        let Some(payload) = op.payload.as_object() else {
+            return;
+        };
+        let source = Source::of(op);
+        if kind.merge == Merge::Append {
+            let items = self.items.entry(kind.name.clone()).or_default();
+            let at = items.partition_point(|i| i.source.stamp < source.stamp);
+            if items.get(at).is_none_or(|i| i.source.stamp != source.stamp) {
+                items.insert(
+                    at,
+                    Item {
+                        source,
+                        value: payload.clone(),
+                    },
+                );
+            }
+            return;
+        }
+        let Some(id) = payload.get("id").and_then(Value::as_str) else {
+            return;
+        };
+        let record = self
+            .records
+            .entry(kind.name.clone())
+            .or_default()
+            .entry(id.to_string())
+            .or_default();
+        if kind.merge == Merge::Replace {
+            if record.latest().is_none_or(|l| l.stamp < source.stamp) {
+                record.fields = payload
+                    .iter()
+                    .filter(|(name, _)| *name != "id")
+                    .map(|(name, value)| (name.clone(), (value.clone(), source.clone())))
+                    .collect();
+            }
+            return;
+        }
+        for (name, value) in payload.iter().filter(|(name, _)| *name != "id") {
+            let newer = record
+                .fields
+                .get(name)
+                .is_none_or(|(_, held)| held.stamp < source.stamp);
+            if newer {
+                record
+                    .fields
+                    .insert(name.clone(), (value.clone(), source.clone()));
+            }
+        }
+    }
+
+    fn record_json(kind: &Kind, id: &str, record: &Record) -> Option<Value> {
+        if !kind.required.iter().all(|f| record.fields.contains_key(f)) {
+            return None;
+        }
+        let latest = record.latest()?;
+        let value: Map<String, Value> = record
+            .fields
+            .iter()
+            .map(|(name, (value, _))| (name.clone(), value.clone()))
+            .collect();
+        Some(json!({"id": id, "kind": kind.name, "value": value, "updated": latest.json()}))
+    }
+
+    fn item_json(kind: &Kind, item: &Item) -> Value {
+        json!({"id": item.source.stamp.id, "kind": kind.name, "value": item.value, "updated": item.source.json()})
+    }
+
+    fn all(&self, kind: &Kind) -> Vec<Value> {
+        if kind.merge == Merge::Append {
+            self.items
+                .get(&kind.name)
+                .into_iter()
+                .flatten()
+                .map(|item| Self::item_json(kind, item))
+                .collect()
+        } else {
+            self.records
+                .get(&kind.name)
+                .into_iter()
+                .flatten()
+                .filter_map(|(id, record)| Self::record_json(kind, id, record))
+                .collect()
+        }
+    }
+
+    /// Answer one of the generic queries:
+    ///
+    /// - `read {}`: every record and item by kind, and the count of invalid operations.
+    /// - `kinds {}`: the kind documents as signed.
+    /// - `get {kind, id}`: one record or item, or `null`.
+    /// - `list {kind, limit?, cursor?}`: a page (default 50, at most 200) and `nextCursor`,
+    ///   `null` at the end. Records are in `id` order, items in fold order.
+    pub fn query(&self, name: &str, args: &Value) -> crate::Result<Value> {
+        let bad = |why: &str| crate::Error(format!("{name}: {why}"));
+        let arg = |key: &str| args.get(key).and_then(Value::as_str);
+        let kind = |allowed: &[&str]| -> crate::Result<&Kind> {
+            let known = args
+                .as_object()
+                .is_some_and(|m| m.keys().all(|k| allowed.contains(&k.as_str())));
+            if !known {
+                return Err(bad("unknown argument"));
+            }
+            arg("kind")
+                .and_then(|k| self.kinds.get(k))
+                .ok_or_else(|| bad("the namespace declares no such kind"))
+        };
+        match name {
+            "read" => {
+                let records: Map<String, Value> = self
+                    .kinds
+                    .iter()
+                    .map(|k| (k.name.clone(), Value::Array(self.all(k))))
+                    .collect();
+                Ok(json!({"records": records, "invalid": self.invalid}))
+            }
+            "kinds" => Ok(Value::Array(self.kinds.documents())),
+            "get" => {
+                let kind = kind(&["kind", "id"])?;
+                let id = arg("id").ok_or_else(|| bad("id is required"))?;
+                Ok(if kind.merge == Merge::Append {
+                    self.items
+                        .get(&kind.name)
+                        .into_iter()
+                        .flatten()
+                        .find(|item| item.source.stamp.id == id)
+                        .map_or(Value::Null, |item| Self::item_json(kind, item))
+                } else {
+                    self.records
+                        .get(&kind.name)
+                        .and_then(|records| records.get(id))
+                        .and_then(|record| Self::record_json(kind, id, record))
+                        .unwrap_or(Value::Null)
+                })
+            }
+            "list" => {
+                let kind = kind(&["kind", "limit", "cursor"])?;
+                let limit = match args.get("limit") {
+                    None => 50,
+                    Some(v) => uint(v, "limit")
+                        .ok()
+                        .filter(|n| (1..=200).contains(n))
+                        .ok_or_else(|| bad("limit is 1 to 200"))? as usize,
+                };
+                let cursor = match args.get("cursor") {
+                    None => None,
+                    Some(Value::String(c)) => Some(c.as_str()),
+                    Some(_) => return Err(bad("cursor is a string")),
+                };
+                let mut page = Vec::new();
+                let mut next = Value::Null;
+                if kind.merge == Merge::Append {
+                    let items = self.items.get(&kind.name).map_or(&[][..], Vec::as_slice);
+                    let from = match cursor {
+                        None => 0,
+                        Some(c) => {
+                            let after =
+                                Stamp::from_cursor(c).ok_or_else(|| bad("invalid cursor"))?;
+                            items.partition_point(|i| i.source.stamp <= after)
+                        }
+                    };
+                    for item in items.iter().skip(from).take(limit) {
+                        page.push(Self::item_json(kind, item));
+                    }
+                    if from + page.len() < items.len() {
+                        if let Some(last) = items.get(from + page.len() - 1) {
+                            next = json!(last.source.stamp.cursor());
+                        }
+                    }
+                } else if let Some(records) = self.records.get(&kind.name) {
+                    let mut listed = records
+                        .iter()
+                        .filter(|(id, _)| cursor.is_none_or(|c| id.as_str() > c))
+                        .filter_map(|(id, r)| Self::record_json(kind, id, r).map(|v| (id, v)));
+                    let mut last = None;
+                    for (id, value) in listed.by_ref().take(limit) {
+                        page.push(value);
+                        last = Some(id);
+                    }
+                    if listed.next().is_some() {
+                        next = json!(last);
+                    }
+                }
+                Ok(json!({"items": page, "nextCursor": next}))
+            }
+            _ => Err(bad("unknown query")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn doc(name: &str, merge: &str) -> Value {
+        json!({
+            "name": name, "version": 1, "merge": merge,
+            "fields": {
+                "title": {"type": "string", "max": 40},
+                "state": {"type": "string"},
+                "tags": {"type": "list", "of": "string", "max": 3},
+                "count": {"type": "integer"},
+                "updated": {"type": "timestamp"},
+                "blob": {"type": "bytes", "max": 4},
+                "extra": {"type": "json", "max": 64},
+            },
+            "required": ["title"],
+            "maxBytes": 512,
+        })
+    }
+
+    fn op(kind: &str, clock: u64, author: &str, id: &str, payload: Value) -> OperationView {
+        OperationView {
+            id: id.into(),
+            kind: kind.into(),
+            author: author.into(),
+            author_label: author.to_uppercase(),
+            origin: "person".into(),
+            clock,
+            created: "2026-12-03T00:00:00Z".into(),
+            payload,
+        }
+    }
+
+    /// Every permutation of up to six operations.
+    fn permutations(n: usize) -> Vec<Vec<usize>> {
+        fn go(rest: &mut Vec<usize>, at: usize, out: &mut Vec<Vec<usize>>) {
+            if at == rest.len() {
+                out.push(rest.clone());
+                return;
+            }
+            for i in at..rest.len() {
+                rest.swap(at, i);
+                go(rest, at + 1, out);
+                rest.swap(at, i);
+            }
+        }
+        let mut out = Vec::new();
+        go(&mut (0..n).collect(), 0, &mut out);
+        out
+    }
+
+    #[test]
+    fn an_unknown_field_type_or_rule_in_a_kind_document_is_malformed() {
+        assert!(Kind::parse(doc("item", "fields")).is_ok());
+        let change = |edit: fn(&mut Value)| {
+            let mut d = doc("item", "fields");
+            edit(&mut d);
+            Kind::parse(d)
+        };
+        let cases: [fn(&mut Value); 12] = [
+            |d| d["later"] = json!(true),
+            |d| d["fields"]["title"]["pattern"] = json!("x"),
+            |d| d["fields"]["title"]["type"] = json!("float"),
+            |d| d["fields"]["tags"]["of"] = json!("json"),
+            |d| d["merge"] = json!("counter"),
+            |d| d["required"] = json!(["missing"]),
+            |d| d["required"] = json!(["title", "title"]),
+            |d| d["fields"]["id"] = json!({"type": "string"}),
+            |d| d["fields"]["count"]["max"] = json!(4),
+            |d| d["name"] = json!("colophon.item"),
+            |d| d["version"] = json!(0),
+            |d| d["maxBytes"] = json!(MAX_PAYLOAD_BYTES + 1),
+        ];
+        for (i, edit) in cases.into_iter().enumerate() {
+            let failed = change(edit);
+            assert!(
+                matches!(failed, Err(crate::v05::Failure::Malformed(_))),
+                "case {i}: {failed:?}"
+            );
+        }
+        for field in ["name", "version", "merge", "fields", "required", "maxBytes"] {
+            let mut d = doc("item", "fields");
+            d.as_object_mut().unwrap().remove(field);
+            assert!(Kind::parse(d).is_err(), "{field} is required");
+        }
+        let unsorted = Kinds::parse(vec![doc("b", "append"), doc("a", "append")]);
+        assert!(unsorted.is_err());
+        assert!(Kinds::parse(vec![doc("a", "append"), doc("a", "append")]).is_err());
+        assert!(Kinds::parse(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_payload_is_checked_against_its_kind_document() {
+        let fields = Kind::parse(doc("item", "fields")).unwrap();
+        let replace = Kind::parse(doc("item", "replace")).unwrap();
+        let append = Kind::parse(doc("item", "append")).unwrap();
+        assert!(fields.check(&json!({"id": "a", "state": "open"})).is_ok());
+        assert!(replace.check(&json!({"id": "a", "title": "T", "count": -3})).is_ok());
+        assert!(append
+            .check(&json!({"title": "T", "tags": ["x", "y"], "blob": "AQID",
+                "updated": "2026-12-03T10:00:00.000Z", "extra": {"any": [1, null]}}))
+            .is_ok());
+        for (kind, payload) in [
+            (&fields, json!({"state": "open"})),
+            (&fields, json!({"id": "a"})),
+            (&fields, json!({"id": "", "state": "open"})),
+            (&fields, json!({"id": "a", "other": 1})),
+            (&fields, json!({"id": "a", "title": 7})),
+            (&fields, json!({"id": "a", "title": "x".repeat(41)})),
+            (&fields, json!({"id": "a", "tags": ["a", "b", "c", "d"]})),
+            (&fields, json!({"id": "a", "tags": ["a", 1]})),
+            (&fields, json!({"id": "a", "count": 1.5})),
+            (&fields, json!({"id": "a", "count": 9_007_199_254_740_992u64})),
+            (&fields, json!({"id": "a", "updated": "yesterday"})),
+            (&fields, json!({"id": "a", "blob": "AQIDBAU="})),
+            (&fields, json!({"id": "a", "blob": "not base64"})),
+            (&fields, json!({"id": "a", "extra": [1]})),
+            (&fields, json!({"id": "a", "extra": {"k": "v".repeat(80)}})),
+            (&fields, json!({"id": "a", "state": "s".repeat(600)})),
+            (&fields, json!({"id": "a", "state": null})),
+            (&replace, json!({"id": "a", "state": "open"})),
+            (&append, json!({"id": "a", "title": "T"})),
+            (&append, json!({"state": "open"})),
+            (&append, json!([1])),
+        ] {
+            assert!(kind.check(&payload).is_err(), "{payload}");
+        }
+    }
+
+    #[test]
+    fn each_merge_rule_gives_one_state_in_any_arrival_order() {
+        let kinds = Arc::new(
+            Kinds::parse(vec![
+                doc("card", "fields"),
+                doc("note", "append"),
+                doc("page", "replace"),
+            ])
+            .unwrap(),
+        );
+        let ops = [
+            op("card", 1, "ann", "o1", json!({"id": "c", "title": "First", "state": "open"})),
+            op("card", 2, "bob", "o2", json!({"id": "c", "state": "doing"})),
+            op("card", 2, "ann", "o3", json!({"id": "c", "title": "Second"})),
+            op("page", 3, "ann", "o4", json!({"id": "p", "title": "Old", "count": 1})),
+            op("page", 3, "bob", "o5", json!({"id": "p", "title": "New"})),
+            op("note", 1, "bob", "o6", json!({"title": "one"})),
+            op("note", 1, "ann", "o7", json!({"title": "two"})),
+            // Refused by their documents: they are counted and change nothing.
+            op("card", 9, "bob", "o8", json!({"id": "c", "title": 5})),
+            op("ghost", 9, "bob", "o9", json!({"id": "c"})),
+        ];
+        let fold = |order: &[usize]| {
+            let mut state = KindState::new(kinds.clone());
+            for i in order {
+                state.apply(&ops[*i]);
+            }
+            state.query("read", &json!({})).unwrap()
+        };
+        let first = fold(&(0..ops.len()).collect::<Vec<_>>());
+        assert_eq!(first["invalid"], 2);
+        let card = &first["records"]["card"][0];
+        assert_eq!(card["value"], json!({"title": "Second", "state": "doing"}));
+        assert_eq!(card["updated"]["operation"], "o2");
+        // `replace` keeps the latest operation whole: the earlier count is gone.
+        assert_eq!(first["records"]["page"][0]["value"], json!({"title": "New"}));
+        let notes: Vec<_> = first["records"]["note"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["value"]["title"].clone())
+            .collect();
+        assert_eq!(notes, [json!("two"), json!("one")]);
+        // Six operations at a time: 720 orders each.
+        let picks: Vec<usize> = vec![0, 1, 2, 3, 4, 7];
+        let expected = fold(&picks);
+        for order in permutations(picks.len()) {
+            let chosen: Vec<usize> = order.iter().map(|i| picks[*i]).collect();
+            assert_eq!(fold(&chosen), expected, "{chosen:?}");
+        }
+        let picks: Vec<usize> = vec![3, 4, 5, 6, 8, 2];
+        let expected = fold(&picks);
+        for order in permutations(picks.len()) {
+            let chosen: Vec<usize> = order.iter().map(|i| picks[*i]).collect();
+            assert_eq!(fold(&chosen), expected, "{chosen:?}");
+        }
+        // The same operation delivered twice changes nothing.
+        let mut twice: Vec<usize> = (0..ops.len()).collect();
+        twice.extend(0..ops.len());
+        let mut doubled = fold(&twice);
+        doubled["invalid"] = first["invalid"].clone();
+        assert_eq!(doubled, first);
+    }
+
+    #[test]
+    fn a_record_is_listed_once_it_holds_its_required_fields_and_lists_page() {
+        let kinds = Arc::new(Kinds::parse(vec![doc("card", "fields"), doc("note", "append")]).unwrap());
+        let mut state = KindState::new(kinds);
+        state.apply(&op("card", 1, "ann", "o1", json!({"id": "b", "state": "open"})));
+        assert_eq!(state.query("get", &json!({"kind": "card", "id": "b"})).unwrap(), Value::Null);
+        state.apply(&op("card", 2, "ann", "o2", json!({"id": "b", "title": "B"})));
+        state.apply(&op("card", 3, "ann", "o3", json!({"id": "a", "title": "A"})));
+        state.apply(&op("card", 4, "ann", "o4", json!({"id": "c", "title": "C"})));
+        let got = state.query("get", &json!({"kind": "card", "id": "b"})).unwrap();
+        assert_eq!(got["value"], json!({"state": "open", "title": "B"}));
+        let page = state.query("list", &json!({"kind": "card", "limit": 2})).unwrap();
+        assert_eq!(page["items"].as_array().unwrap().len(), 2);
+        assert_eq!(page["nextCursor"], "b");
+        let rest = state.query("list", &json!({"kind": "card", "cursor": "b"})).unwrap();
+        assert_eq!(rest["items"][0]["id"], "c");
+        assert_eq!(rest["nextCursor"], Value::Null);
+        for i in 0..3u64 {
+            state.apply(&op("note", i, "ann", &format!("n{i}"), json!({"title": "t"})));
+        }
+        let page = state.query("list", &json!({"kind": "note", "limit": 2})).unwrap();
+        let cursor = page["nextCursor"].as_str().unwrap().to_string();
+        let rest = state.query("list", &json!({"kind": "note", "cursor": cursor})).unwrap();
+        assert_eq!(rest["items"][0]["id"], "n2");
+        assert_eq!(rest["nextCursor"], Value::Null);
+        assert_eq!(state.query("get", &json!({"kind": "note", "id": "n1"})).unwrap()["id"], "n1");
+        assert!(state.query("list", &json!({"kind": "nope"})).is_err());
+        assert!(state.query("list", &json!({"kind": "note", "offset": 1})).is_err());
+        assert_eq!(state.query("kinds", &json!({})).unwrap().as_array().unwrap().len(), 2);
+    }
+}

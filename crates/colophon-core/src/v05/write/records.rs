@@ -171,6 +171,70 @@ pub fn prepare_rekey(
     Ok((batch, keys))
 }
 
+/// One namespace to declare with [`prepare_add_namespaces`].
+#[derive(Clone, Debug)]
+pub struct NamespaceDeclaration {
+    /// The new namespace's name.
+    pub namespace: String,
+    /// Its kind documents, sorted by name. Empty for a namespace the reader knows by name.
+    pub kinds: Vec<Value>,
+}
+
+/// `namespace.add`: declare namespaces after the genesis. Each carries its kind documents and
+/// starts its key line at epoch 1, sealed to the current vault and to no member: a member reads
+/// or writes a new namespace only under a grant made after it. The signers must meet the
+/// control rule. Returns the batch to sign and the new epoch keys.
+pub fn prepare_add_namespaces(
+    objects: &Objects,
+    now_ms: i64,
+    signers: &[String],
+    issued_ms: i64,
+    declarations: &[NamespaceDeclaration],
+    seed: [u8; 32],
+) -> Result<(PendingBatch, EpochKeys)> {
+    let auth = RecordAuthority::from_objects(objects, now_ms)?;
+    auth.require_clean()?;
+    if auth.vault_retiring() {
+        return Err(Failure::Unavailable(
+            "the vault is retiring (§8.3): hosts MUST NOT introduce epochs; complete the `vault` entry first".into(),
+        ));
+    }
+    let mut declarations = declarations.to_vec();
+    declarations.sort_by(|a, b| a.namespace.cmp(&b.namespace));
+    let vault = auth.vault();
+    let mut entropy = Entropy::new(seed);
+    let mut namespaces = Vec::new();
+    let mut epochs = Vec::new();
+    let mut keys = EpochKeys::new();
+    for d in &declarations {
+        let mut bytes = entropy.take::<32>().map_err(entropy_error)?;
+        let key = EpochKey::from_secret(auth.account(), &d.namespace, 1, bytes);
+        bytes = [0; 32];
+        std::hint::black_box(&bytes);
+        let seal = seal_json(auth.account(), &key, &vault.id(), &vault.agreement, &mut entropy)?;
+        // Documents go in by name, as the verifier requires.
+        let mut kinds = d.kinds.clone();
+        kinds.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        namespaces.push(json!({"namespace": d.namespace, "kinds": kinds}));
+        epochs.push(json!({"namespace": d.namespace, "epoch": 1, "seals": {vault.id(): seal}}));
+        keys.insert(key)?;
+    }
+    // The verifier's own check of the fields, before anyone is asked to sign.
+    let fields = crate::v05::encoding::Obj::new(
+        json!({"namespaces": namespaces, "epochs": epochs}),
+        "",
+    )?;
+    auth.state().check_namespace_add(fields)?;
+    let batch = prepare_signed(
+        objects,
+        now_ms,
+        Kind::AddNamespaces { namespaces, epochs },
+        issued_ms,
+        signers,
+    )?;
+    Ok((batch, keys))
+}
+
 /// `grant` (§9.2): `shares` seal every historical epoch of every granted namespace to the
 /// member's agreement key, taken from the verified request. `keys` must hold each of those
 /// epoch keys (opened with [`RecordAuthority::open_epoch`] or made by this account's builders).

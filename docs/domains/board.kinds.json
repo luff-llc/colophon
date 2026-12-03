@@ -1,0 +1,26 @@
+[
+  {
+    "name": "item",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "title": { "type": "string", "max": 200 },
+      "owner": { "type": "string", "max": 200 },
+      "state": { "type": "string", "max": 40 },
+      "updated": { "type": "timestamp" }
+    },
+    "required": ["title"],
+    "maxBytes": 2048
+  },
+  {
+    "name": "message",
+    "version": 1,
+    "merge": "append",
+    "fields": {
+      "to": { "type": "string", "max": 200 },
+      "text": { "type": "string", "max": 8000 }
+    },
+    "required": ["text"],
+    "maxBytes": 8192
+  }
+]

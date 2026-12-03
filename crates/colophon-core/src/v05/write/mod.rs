@@ -102,6 +102,13 @@ pub enum Kind {
         /// Epoch objects sorted by namespace.
         epochs: Vec<Value>,
     },
+    /// Declares namespaces after the genesis, each with its kind documents and its epoch 1.
+    AddNamespaces {
+        /// `{namespace, kinds}` objects sorted by namespace.
+        namespaces: Vec<Value>,
+        /// Epoch 1 of each namespace, in the same order, sealed to the vault.
+        epochs: Vec<Value>,
+    },
     /// Admits a member (§9.2).
     Grant {
         /// The embedded request envelope.
@@ -202,6 +209,7 @@ impl Kind {
         match self {
             Self::Genesis { .. } => "genesis",
             Self::Rekey { .. } => "rekey",
+            Self::AddNamespaces { .. } => "namespace.add",
             Self::Grant { .. } => "grant",
             Self::Renew { .. } => "renew",
             Self::Revoke { .. } => "revoke",
@@ -239,6 +247,10 @@ impl Kind {
                 put("keyring", keyring.clone());
             }
             Self::Rekey { epochs } => put("epochs", Value::Array(epochs.clone())),
+            Self::AddNamespaces { namespaces, epochs } => {
+                put("namespaces", Value::Array(namespaces.clone()));
+                put("epochs", Value::Array(epochs.clone()));
+            }
             Self::Grant {
                 request,
                 terms,

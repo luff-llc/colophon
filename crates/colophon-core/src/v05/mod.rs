@@ -19,6 +19,7 @@ pub mod home_stream;
 pub(crate) mod hpke_wiped;
 pub mod ids;
 pub mod join;
+pub mod kinds;
 pub mod live;
 pub mod members;
 pub mod pairing;

@@ -270,7 +270,11 @@ impl EpochSeals {
     }
 }
 
-fn parse_epochs(items: Vec<Value>, field: &str, unknown: &mut Unknown) -> Result<Vec<EpochSeals>> {
+pub(crate) fn parse_epochs(
+    items: Vec<Value>,
+    field: &str,
+    unknown: &mut Unknown,
+) -> Result<Vec<EpochSeals>> {
     items
         .into_iter()
         .map(|item| {
