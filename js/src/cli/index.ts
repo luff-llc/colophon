@@ -2,13 +2,19 @@ import { type ColophonSession, type HomeTransport } from '../session/index.js';
 import { SecretDirectory } from '../session/node.js';
 import { CliError, help, jsonObject, parseArgs, required, usage } from './args.js';
 import { importBooks } from './books.js';
-import { createMcpHandler, mcpNamespaces } from './mcp.js';
-import { mcpHttpOptions, serveMcpHttp, serveMcpStdio } from './mcp-io.js';
+import { createMcpHandler, mcpLogger, mcpNamespaces } from './mcp.js';
+import { mcpHttpOptions, readMcpVerificationCode, serveMcpHttp, serveMcpStdio } from './mcp-io.js';
+import { mcpStatus, requestMcpCode, startMcpControl } from './mcp-control.js';
 import { McpPairings } from './mcp-pairings.js';
 import { mcpRelayOrigin, requireRelayRuntime, serveMcpRelay } from './mcp-relay.js';
 import { accountConfiguration, approve, describeMember, encodeRequest, errorInfo, resolveMember } from './members.js';
 import { inbox, read, say, write } from './records.js';
 import { configure, connect, load, open, sync, type Configuration } from './state.js';
+
+declare const process: {
+  on(event: 'SIGINT' | 'SIGTERM', listener: () => void): void;
+  off(event: 'SIGINT' | 'SIGTERM', listener: () => void): void;
+};
 
 interface RunOptions {
   out?: (line: string) => void;
@@ -76,7 +82,33 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
     const directory = new SecretDirectory(args.directory);
     switch (command) {
       case 'mcp-pairings': print(new McpPairings(directory).list()); return 0;
-      case 'mcp-approve': print(new McpPairings(directory).decide(positionals[0]!, 'approved')); return 0;
+      case 'mcp-code': {
+        const code = await requestMcpCode(directory);
+        print({ code }, code);
+        return 0;
+      }
+      case 'mcp-status': print(mcpStatus(directory)); return 0;
+      case 'mcp-approve': {
+        const pairings = new McpPairings(directory);
+        if (!flags.has('wait')) {
+          if (!positionals[0] || flags.has('code')) usage('Expected mcp-approve <code> or mcp-approve --wait <seconds> [--code <code>].');
+          print(pairings.decide(positionals[0], 'approved'));
+          return 0;
+        }
+        const wait = required(flags, 'wait');
+        const seconds = Number(wait);
+        if (positionals.length || !/^\d+$/.test(wait) || !Number.isSafeInteger(seconds) || seconds < 1) {
+          usage('Expected --wait <positive whole seconds> and an optional --code <code>.');
+        }
+        print(await pairings.approveNext(seconds, async ({ name, client, code }) => {
+          err(`Pairing request from ${stringify(name)} (${stringify(client)}). Verification code ${code}.`);
+          const supplied = flags.get('code');
+          if (supplied !== undefined) return supplied;
+          err('Enter the verification code shown by the chat app.');
+          return readMcpVerificationCode();
+        }));
+        return 0;
+      }
       case 'mcp-deny': print(new McpPairings(directory).decide(positionals[0]!, 'denied')); return 0;
       case 'mcp-revoke': print(new McpPairings(directory).revoke(positionals[0]!)); return 0;
     }
@@ -112,11 +144,30 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
       return result.lastSync.ok ? 0 : 1;
     }
     if (command === 'mcp') {
-      const handler = await createMcpHandler(session, config, served!, { warn: err, relay: !!relay });
-      if (relay) await serveMcpRelay(handler, directory, relay, { out: tunnel => print({ tunnel }, tunnel), err });
-      else if (http) await (await serveMcpHttp(handler, http)).closed;
-      else await serveMcpStdio(handler, out);
-      return 0;
+      const log = mcpLogger(err);
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      const control = startMcpControl(directory, relay ? 'relay' : http ? 'http' : 'stdio', line => log('warning', { message: line }));
+      let handler: Awaited<ReturnType<typeof createMcpHandler>> | undefined;
+      if (relay) {
+        process.on('SIGINT', stop);
+        process.on('SIGTERM', stop);
+      }
+      try {
+        handler = await createMcpHandler(session, config, served!, { warn: line => log('warning', { message: line }),
+          log, relay: !!relay, previous: control.previous, onStatus: status => control.home(status) });
+        if (relay) await serveMcpRelay(handler, directory, relay, { out: tunnel => print({ tunnel }, tunnel), err, control, signal: controller.signal });
+        else if (http) await (await serveMcpHttp(handler, http)).closed;
+        else await serveMcpStdio(handler, out);
+        return 0;
+      } finally {
+        if (relay) {
+          process.off('SIGINT', stop);
+          process.off('SIGTERM', stop);
+        }
+        handler?.close();
+        control.close();
+      }
     }
 
     await connect(session, config);

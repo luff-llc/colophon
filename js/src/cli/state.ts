@@ -106,7 +106,7 @@ function syncRefusal(session: ColophonSession): string | undefined {
   return session.homeFaults.find(f => f.fault.code?.startsWith('refused:'))?.fault.code;
 }
 
-export async function sync(session: ColophonSession, home: string, attempts = 3): Promise<void> {
+export async function sync(session: ColophonSession, home: string, attempts = 3, signal?: AbortSignal): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     if (session.phase.kind === 'stopped' || session.phase.kind === 'updateRequired') {
       throw new CliError('newerFormat', 'This account requires a newer Colophon client.');
@@ -114,7 +114,7 @@ export async function sync(session: ColophonSession, home: string, attempts = 3)
     if (!session.homes.some(entry => entry.status === glue.HomeStatus.Home && entry.endpoints.some(url => url.replace(/\/+$/, '') === home))) {
       throw new CliError('noHome', 'The configured home is absent from the verified account.');
     }
-    const ok = await session.syncNow();
+    const ok = await session.syncNow(signal);
     const code = syncRefusal(session);
     if (!code && ok && !session.homeIssues.length && !session.homeFaults.length) return;
     if (attempt + 1 === attempts || (code && code !== 'unavailable')) {
@@ -124,8 +124,8 @@ export async function sync(session: ColophonSession, home: string, attempts = 3)
   }
 }
 
-export async function connect(session: ColophonSession, config: Configuration, attempts = 3): Promise<void> {
-  if (config.account && !session.libraryId && !await session.join(config.account)) {
+export async function connect(session: ColophonSession, config: Configuration, attempts = 3, signal?: AbortSignal): Promise<void> {
+  if (config.account && !session.libraryId && !await session.join(config.account, signal)) {
     throw new CliError('waitingForApproval', 'The owner’s approval has not reached this home yet.');
   }
   if (!session.libraryId || session.state.setupPending) {
@@ -134,5 +134,5 @@ export async function connect(session: ColophonSession, config: Configuration, a
   if (config.account && session.libraryId !== config.account) {
     throw new CliError('destinationChanged', 'The local account differs from the requested account.');
   }
-  await sync(session, config.home, attempts);
+  await sync(session, config.home, attempts, signal);
 }

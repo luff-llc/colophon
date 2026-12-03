@@ -300,9 +300,9 @@ export class ColophonSession {
   }
 
   /** Fetch and verify this member's admission from the first configured home. False while waiting for approval. */
-  async join(account: string): Promise<boolean> {
+  async join(account: string, signal?: AbortSignal): Promise<boolean> {
     await this.restore();
-    const snapshot = await this.worker.join(account, this.life.signal);
+    const snapshot = await this.worker.join(account, signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal);
     this.apply(snapshot);
     return snapshot.libraryId === account && snapshot.phase.kind !== 'waitingForApproval';
   }

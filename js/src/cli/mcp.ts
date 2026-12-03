@@ -1,9 +1,9 @@
 import type { ColophonSession } from '../session/index.js';
 import { CliError, namespaces, usage } from './args.js';
 import { booksNamespace, booksQuery, bookStatuses, type BookRow, type BooksFold } from './books.js';
-import { errorInfo } from './members.js';
+import { describeMember, errorInfo } from './members.js';
 import { inbox, read } from './records.js';
-import { connect, sync, type Configuration } from './state.js';
+import { connect, type Configuration } from './state.js';
 
 type Fields = Record<string, unknown>;
 type RpcId = string | number | null;
@@ -108,31 +108,128 @@ function paginated<T extends { id: string }>(rows: T[], args: Fields, scope: unk
   return { rows: selected, nextCursor: selected.length + start < rows.length ? JSON.stringify([context, selected.at(-1)!.id]) : null };
 }
 
+export interface McpHomeStatus {
+  lastExchange: { at: string; result: string } | null;
+  lastSynced: string | null;
+  refusal: string | null;
+  member: ReturnType<typeof describeMember> | null;
+}
+
+export function mcpLogger(write: (line: string) => void) {
+  return (event: string, fields: Fields = {}) => {
+    const details = JSON.stringify(fields).replace(/[\u007f-\u009f\u2028\u2029]/g, char =>
+      '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+    write(`${new Date().toISOString()} ${event} ${details}`);
+  };
+}
+
+const refused = (code: string) => code.startsWith('refused:') || ['waitingForApproval', 'newerFormat', 'destinationChanged', 'noHome'].includes(code);
+
+function accessError(code: string) {
+  return new CliError(code, code === 'refused:revoked' ? 'The member’s access has been revoked.'
+    : code === 'refused:expired' ? 'The member’s grant has expired.' : 'The member cannot access this library.');
+}
+
 /** A single MCP session over an opened Colophon member. Call handleLine with one JSON-RPC message. */
 export async function createMcpHandler(session: ColophonSession, config: Configuration, requested: readonly string[],
-  options: { warn?: (line: string) => void; now?: () => number; relay?: boolean } = {}) {
+  options: { warn?: (line: string) => void; log?: ReturnType<typeof mcpLogger>; now?: () => number;
+    deadline?: (expire: () => void) => () => void; relay?: boolean;
+    previous?: McpHomeStatus; onStatus?: (status: McpHomeStatus) => void } = {}) {
   session.stopSync();
-  await connect(session, config, 1);
   const now = options.now ?? (() => performance.now());
-  let lastAttemptFinished = now();
-  let requestedRead = 0;
-  let checkedThrough = 0;
-  let syncError: unknown;
+  const deadline = options.deadline ?? (expire => {
+    const timer = setTimeout(expire, 5000);
+    return () => clearTimeout(timer);
+  });
+  let lastSuccess = -Infinity;
+  let lastSynced = options.previous?.lastSynced ?? null;
+  let lastExchange = options.previous?.lastExchange ?? null;
+  let refusal = options.previous?.refusal ?? null;
+  let warnedAt = -Infinity;
+  let flight: { controller: AbortController; done: Promise<void> } | undefined;
+  let closed = false;
   let fold: ReturnType<typeof projectLibrary> | undefined;
   let catalog: BookRow[] | undefined;
   let messages: Awaited<ReturnType<typeof inbox>>['messages'] | undefined;
   let cachedRevision: number | undefined;
 
-  function currentMember() {
+  function currentRefusal() {
     const me = session.members.find(entry => entry.id === session.memberId);
-    if (me?.revokedAt !== undefined || me?.provisional) throw new CliError('refused:revoked', 'This member has been revoked or is provisional.');
-    if (me?.expiresMs !== undefined && BigInt(Date.now()) > me.expiresMs) throw new CliError('refused:expired', 'This member’s grant has expired.');
-    return me;
+    if (me?.revokedAt !== undefined || me?.provisional) return 'refused:revoked';
+    if (me?.expiresMs !== undefined && BigInt(Date.now()) >= me.expiresMs) return 'refused:expired';
+    if (session.phase.kind === 'stopped' || session.phase.kind === 'updateRequired') return 'newerFormat';
+    return refusal;
+  }
+
+  function warnRevoked(code: string | null) {
+    if (code === 'refused:revoked' && now() - warnedAt >= 60 * 60_000) {
+      warnedAt = now();
+      options.log?.('member revoked');
+    }
+  }
+
+  function reportStatus() {
+    const me = session.members.find(entry => entry.id === session.memberId);
+    const denied = currentRefusal();
+    warnRevoked(denied);
+    if (!closed) options.onStatus?.({ lastExchange, lastSynced, refusal: denied, member: me ? describeMember(me) : null });
+  }
+
+  function exchange(): Promise<void> {
+    if (flight) return flight.done;
+    const controller = new AbortController();
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    // Share the deadline, but keep the pass in flight until the SDK finishes cancelling it.
+    flight = { controller, done };
+    let expired = false;
+    function record(result: string) {
+      lastExchange = { at: new Date().toISOString(), result };
+      reportStatus();
+    }
+    const cancel = deadline(() => {
+      expired = true;
+      controller.abort();
+      record('timeout');
+      finish();
+    });
+    void (async () => {
+      try {
+        await connect(session, config, 1, controller.signal);
+        if (!expired && !controller.signal.aborted) {
+          lastSuccess = now();
+          lastSynced = new Date().toISOString();
+          refusal = null;
+          record('ok');
+        }
+      } catch (error) {
+        let { code } = errorInfo(error);
+        if (code === 'syncFailed') {
+          if (session.state.syncState.kind === 'unauthorized') code = 'refused:unauthorized';
+          else if (session.state.syncState.kind === 'offline') code = 'unavailable';
+        }
+        if (refused(code)) refusal = code;
+        if (!expired && !closed) record(code);
+        else if (refused(code) && !closed) reportStatus();
+      } finally {
+        cancel();
+        flight = undefined;
+        finish();
+      }
+    })();
+    return done;
+  }
+
+  function requireAccess() {
+    const denied = currentRefusal();
+    warnRevoked(denied);
+    if (denied) throw accessError(denied);
   }
 
   function member() {
-    const me = currentMember();
-    if (!me?.grant || !session.hasUsableContent || session.phase.kind === 'stopped') {
+    requireAccess();
+    const me = session.members.find(entry => entry.id === session.memberId);
+    if (!me?.grant || !session.hasUsableContent) {
       throw new CliError('notReady', 'This member cannot read the library.');
     }
     return { label: me.label, grant: me.grant };
@@ -146,28 +243,16 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
     return [...(serves(booksNamespace) ? bookTools : []), ...(serves('notes') ? [messageTool] : [])];
   }
 
+  await exchange();
   for (const namespace of requested) {
-    if (!await session.writeDenial(namespace)) {
+    if (session.hasUsableContent && !currentRefusal() && !await session.writeDenial(namespace)) {
       options.warn?.(`Warning: this member has write access to ${namespace}. MCP tools are read-only.`);
     }
   }
+  const background = setInterval(() => { if (!flight) void exchange(); }, syncIntervalMs);
+  (background as { unref?: () => void }).unref?.();
 
-  async function beforeRead(ticket: number): Promise<void> {
-    currentMember();
-    if (ticket > checkedThrough) {
-      // Ligature gives the entire device request 30 seconds, including the home exchange.
-      const delay = options.relay ? 0 : lastAttemptFinished + syncIntervalMs - now();
-      if (delay > 0) await new Promise(resolve => setTimeout(resolve, Math.ceil(delay)));
-      currentMember();
-      // Calls already waiting share this exchange. A later call needs fresh confirmation.
-      checkedThrough = requestedRead;
-      fold = catalog = messages = undefined;
-      try { await sync(session, config.home, 1); syncError = undefined; }
-      catch (error) { syncError = error; }
-      finally { lastAttemptFinished = now(); }
-    }
-    if (syncError !== undefined) throw syncError;
-    member();
+  function refreshCache() {
     if (cachedRevision !== session.revision) {
       cachedRevision = session.revision;
       fold = catalog = messages = undefined;
@@ -202,7 +287,7 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
         const records = await Promise.all(grant.namespaces.filter(ns => requested.includes(ns)).map(async namespace =>
           ({ namespace, access: await session.writeDenial(namespace) ? 'read' : 'write' })));
         return { ...value, totalNotes, member: { label, grant: { records, expires: grant.expires ?? null } },
-          lastSynced: session.state.lastSyncedMs === undefined ? null : new Date(session.state.lastSyncedMs).toISOString() };
+          lastSynced };
       }
       case 'search_library':
       case 'search_books': {
@@ -241,7 +326,7 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
 
   let tail: Promise<unknown> = Promise.resolve();
 
-  async function handleLine(line: string) {
+  async function handleLine(line: string, pairingId: string | null = null, markUsed?: () => void) {
     let request: unknown;
     try { request = JSON.parse(line); } catch { return rpcError(null, -32700, 'Parse error'); }
     if (!object(request) || request.jsonrpc !== '2.0' || typeof request.method !== 'string' ||
@@ -264,27 +349,41 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
       case 'ping':
         return result({});
       case 'tools/list':
+        try { return result({ tools: available() }); }
+        catch (error) {
+          const { code, message } = errorInfo(error);
+          return rpcError(id, -32000, `${code}: ${message}`);
+        }
       case 'tools/call': {
-        const ticket = request.method === 'tools/call' ? ++requestedRead : 0;
+        const started = now();
+        const name = object(params) ? params.name : undefined;
+        const tool = [...bookTools, messageTool, ...relayTools].find(spec => spec.name === name)?.name ?? 'unknown';
+        markUsed?.();
+        if (!currentRefusal() && now() - lastSuccess >= syncIntervalMs) await exchange();
+        const servedLastSynced = lastSynced;
+        const needsSync = now() - lastSuccess >= syncIntervalMs;
         const run = tail.then(async () => {
+          let outcome = 'ok';
+          let stale = false;
+          let value;
           try {
-            if (request.method === 'tools/list') {
-              if (syncError !== undefined) throw syncError;
-              return result({ tools: available() });
-            }
-            await beforeRead(ticket);
-            const spec = available().find(item => item.name === (object(params) ? params.name : undefined));
+            requireAccess();
+            stale = needsSync;
+            refreshCache();
+            const spec = available().find(item => item.name === name);
             if (!spec || !object(params)) throw new CliError('invalidArguments', 'The tool is unknown or outside this member’s grant.');
-            const value = await call(spec.name, validateArgs(spec, params.arguments === undefined ? {} : params.arguments));
+            value = await call(spec.name, validateArgs(spec, params.arguments === undefined ? {} : params.arguments));
             if (!available().includes(spec)) throw new CliError('denied:notGranted', 'The tool is outside this member’s current grant.');
-            return result(toolResult(value));
           } catch (error) {
             const { code, message } = errorInfo(error);
-            if (request.method === 'tools/list') return rpcError(id, -32000, `${code}: ${message}`);
-            const detail = code === 'refused:revoked' ? 'The member’s access has been revoked.'
-              : code === 'refused:expired' ? 'The member’s grant has expired.' : message;
-            return result(toolResult({ code, message: detail }, true));
+            outcome = code;
+            if (currentRefusal()) stale = false;
+            value = { code, message };
           }
+          const reply = result(toolResult({ ...value, ...(stale && { stale: true, lastSynced: servedLastSynced }) }, outcome !== 'ok'));
+          options.log?.('tool call', { pairingId, tool, durationMs: Math.round(now() - started),
+            resultBytes: new TextEncoder().encode(JSON.stringify(reply.result)).length, outcome, stale });
+          return reply;
         });
         tail = run;
         return run;
@@ -294,5 +393,9 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
     }
   }
 
-  return { handleLine };
+  return { handleLine, close() {
+    closed = true;
+    clearInterval(background);
+    flight?.controller.abort();
+  } };
 }

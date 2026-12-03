@@ -105,6 +105,11 @@ export class McpPairings {
   decide(code: string, state: 'approved' | 'denied') {
     const pairing = this.entries().find(entry => entry.code === code && this.state(entry) === 'pending');
     if (!pairing) throw new CliError('pairingNotFound', 'No pending pairing with that verification code.');
+    return this.decidePairing(pairing, state);
+  }
+
+  private decidePairing(pairing: Pairing, state: 'approved' | 'denied') {
+    if (this.state(pairing) !== 'pending') throw new CliError('pairingNotFound', 'This pairing is no longer pending.');
     const nonce = randomUUID();
     const name = `decision-${pairing.id}`;
     this.insert(name, { state, nonce });
@@ -112,6 +117,47 @@ export class McpPairings {
       throw new CliError('pairingNotFound', 'This pairing has already been answered.');
     }
     return { id: pairing.id, state };
+  }
+
+  async approveNext(seconds: number, compare: (request: { name: string; client: string; code: string }) => Promise<string>) {
+    const until = performance.now() + seconds * 1000;
+    for (;;) {
+      const pairing = this.entries().filter(entry => this.state(entry) === 'pending')
+        .sort((a, b) => a.expires - b.expires || a.id.localeCompare(b.id))[0];
+      if (pairing) {
+        const { name, client, code } = pairing;
+        if ((await compare({ name, client, code })).trim() !== code) {
+          throw new CliError('codeMismatch', 'The verification codes do not match. The pairing is still pending.');
+        }
+        return this.decidePairing(pairing, 'approved');
+      }
+      const remaining = until - performance.now();
+      if (remaining <= 0) throw new CliError('pairingTimeout', 'No pairing request arrived in time.');
+      await new Promise(resolve => setTimeout(resolve, Math.min(200, remaining)));
+    }
+  }
+
+  approved() {
+    return this.entries().filter(pairing => this.state(pairing) === 'approved').map(({ id, name }) => ({
+      id, name, lastUsed: this.read<string>(`used-${id}`) ?? null,
+    }));
+  }
+
+  markUsed(id: string): void {
+    void new FilePrivateStore(this.directory.path).write(`used-${id}`, encoder.encode(JSON.stringify(new Date().toISOString())))
+      .catch(() => { /* a usage timestamp is advisory */ });
+  }
+
+  events() {
+    return this.entries().flatMap(pairing => {
+      const { id } = pairing;
+      const decision = this.read<{ state: 'approved' | 'denied' }>(`decision-${id}`);
+      const events: { id: string; event: 'approved' | 'denied' | 'expired' | 'revoked' }[] = [];
+      if (decision) events.push({ id, event: decision.state });
+      if (this.read(`revoked-${id}`)) events.push({ id, event: 'revoked' });
+      else if (this.state(pairing) === 'expired') events.push({ id, event: 'expired' });
+      return events;
+    });
   }
 
   revoke(id: string) {
@@ -145,14 +191,15 @@ export class McpPairings {
     return { ...publicFields, state, token, scopes: [libraryRead], mcp: '/mcp' };
   }
 
-  async canRead(token: string): Promise<boolean> {
+  async authorizedPairing(token: string): Promise<string | undefined> {
     const digest = await sha256(token);
-    let authorized = false;
+    let authorized: string | undefined;
     for (const file of readdirSync(this.directory.path, { withFileTypes: true })) {
       if (!file.name.startsWith('key-') || !idPattern.test(file.name.slice(4))) continue;
+      const id = file.name.slice(4);
       const key = this.read<{ hash: string; scopes: string[] }>(file.name);
       if (key && matches(digest, key.hash) && key.scopes.includes(libraryRead) &&
-          !this.read(`revoked-${file.name.slice(4)}`)) authorized = true;
+          !this.read(`revoked-${id}`)) authorized = id;
     }
     return authorized;
   }

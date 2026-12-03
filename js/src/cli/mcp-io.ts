@@ -5,8 +5,15 @@ import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs
 import { CliError, required, usage } from './args.js';
 import type { createMcpHandler } from './mcp.js';
 
-declare const process: { stdin: Parameters<typeof createInterface>[0]['input'] };
+declare const process: { stdin: Parameters<typeof createInterface>[0]['input'] & { isTTY?: boolean } };
 type Handler = Awaited<ReturnType<typeof createMcpHandler>>;
+
+export async function readMcpVerificationCode(): Promise<string> {
+  if (!process.stdin.isTTY) usage('Use a terminal or provide --code with the code shown by the chat app.');
+  const input = createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
+  for await (const line of input) return line;
+  throw new CliError('codeRequired', 'No verification code was entered.');
+}
 
 const bodyLimit = 1024 * 1024;
 const tokenLimit = 4096;

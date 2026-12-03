@@ -2,7 +2,8 @@ import { Buffer } from 'node:buffer';
 import { createCipheriv, createDecipheriv, createPrivateKey, createPublicKey, diffieHellman, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { SecretDirectory } from '../session/node.js';
 import { CliError, usage } from './args.js';
-import type { createMcpHandler } from './mcp.js';
+import { mcpLogger, type createMcpHandler } from './mcp.js';
+import type { McpControl } from './mcp-control.js';
 import { hex, McpPairings, randomSecret, sha256 } from './mcp-pairings.js';
 
 declare const Bun: unknown;
@@ -71,14 +72,6 @@ function envelope(value: unknown): value is Envelope {
   const request = value as Partial<Envelope>;
   return Number.isSafeInteger(request.id) && typeof request.method === 'string' && typeof request.path === 'string' &&
     typeof request.body === 'string' && !!request.headers && typeof request.headers === 'object';
-}
-
-function quoteShell(value: string): string {
-  return "'" + value.replaceAll("'", "'\\''") + "'";
-}
-
-function logText(value: string): string {
-  return JSON.stringify(value.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' '));
 }
 
 function base64(bytes: Uint8Array): string {
@@ -152,8 +145,7 @@ function makeSealedRouter(key: JsonWebKey, route: (request: DeviceRequest) => Pr
   };
 }
 
-function makeRouter(directory: SecretDirectory, handler: Handler, proofKey: CryptoKey, log: (line: string) => void) {
-  const pairings = new McpPairings(directory);
+function makeRouter(pairings: McpPairings, handler: Handler, proofKey: CryptoKey, log: ReturnType<typeof mcpLogger>) {
   const json = (status: number, value: unknown) => ({ status, contentType: jsonType, body: base64(encoder.encode(JSON.stringify(value))) });
   const error = (status: number, code: string, message: string) => json(status, { error: { code, message } });
   const unauthenticated = () => error(401, 'unauthorized', 'A valid agent key is required.');
@@ -187,7 +179,7 @@ function makeRouter(directory: SecretDirectory, handler: Handler, proofKey: Cryp
       }
       try {
         const pending = await pairings.request(body.name.trim(), body.client, body.scopes);
-        log(`MCP pairing from ${logText(body.name)} (${logText(body.client)}) · verification code ${pending.code} · colophon --dir ${quoteShell(directory.path)} mcp-approve ${pending.code}`);
+        log('pairing requested', { pairingId: pending.id, name: body.name, client: body.client, verificationCode: pending.code });
         return json(200, pending);
       } catch (failure) {
         if (!(failure instanceof CliError)) throw failure;
@@ -201,13 +193,14 @@ function makeRouter(directory: SecretDirectory, handler: Handler, proofKey: Cryp
     }
     if (request.path === '/mcp') {
       const auth = headers.get('authorization');
-      if (typeof auth !== 'string' || !/^Bearer mrg_[a-f0-9]{64}$/.test(auth) ||
-          !await pairings.canRead(auth.slice(7))) return unauthenticated();
+      const pairingId = typeof auth === 'string' && /^Bearer mrg_[a-f0-9]{64}$/.test(auth)
+        ? await pairings.authorizedPairing(auth.slice(7)) : undefined;
+      if (!pairingId) return unauthenticated();
       if (request.method !== 'POST') return error(405, 'methodNotAllowed', 'MCP requires POST.');
       let line: string;
       try { line = decoder.decode(Uint8Array.from(atob(request.body), character => character.charCodeAt(0))); }
       catch { return error(400, 'invalidBody', 'Invalid MCP body.'); }
-      const reply = await handler.handleLine(line);
+      const reply = await handler.handleLine(line, pairingId, () => pairings.markUsed(pairingId));
       return reply === undefined ? { status: 202, contentType: jsonType, body: '' } : json(200, reply);
     }
     return error(404, 'notFound', 'Unknown device path.');
@@ -215,13 +208,15 @@ function makeRouter(directory: SecretDirectory, handler: Handler, proofKey: Cryp
 }
 
 export async function serveMcpRelay(handler: Handler, directory: SecretDirectory, origin: string,
-  options: { out: (tunnel: string) => void; err: (line: string) => void; signal?: AbortSignal }): Promise<void> {
+  options: { out: (tunnel: string) => void; err: (line: string) => void; control: McpControl; signal?: AbortSignal }): Promise<void> {
   requireRelayRuntime();
   const identity = await relayIdentity(directory, origin);
   const secretHash = await sha256(identity.secret);
   const tunnel = hex(new Uint8Array(secretHash).subarray(0, 16));
   const proofKey = await crypto.subtle.importKey('raw', secretHash, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const route = makeRouter(directory, handler, proofKey, options.err);
+  const log = mcpLogger(options.err);
+  const pairings = new McpPairings(directory);
+  const route = makeRouter(pairings, handler, proofKey, log);
   const routeSealed = makeSealedRouter(identity.key, route);
   const url = new URL(`/v1/tunnels/${tunnel}/connect`, origin);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -234,85 +229,135 @@ export async function serveMcpRelay(handler: Handler, directory: SecretDirectory
   const signal = options.signal;
   options.out(tunnel);
   let backoff = 1000;
-
-  while (!signal?.aborted) {
-    await new Promise<void>(resolve => {
-      let socket: WebSocket;
-      try { socket = new BunWebSocket(url, { headers }); } catch { resolve(); return; }
-      let heartbeat: ReturnType<typeof setInterval> | undefined;
-      let codeTimer: ReturnType<typeof setTimeout> | undefined;
-      let finished = false;
-      let lastPong = Date.now();
-      const timeout = setTimeout(() => finish(), 30_000);
-      const finish = () => {
-        if (finished) return;
-        finished = true;
-        clearTimeout(timeout);
-        clearTimeout(codeTimer);
-        clearInterval(heartbeat);
-        signal?.removeEventListener('abort', finish);
-        try { socket.close(); } catch { /* already closed */ }
-        resolve();
-      };
-      const send = (message: unknown) => {
-        if (finished) return;
-        try { socket.send(JSON.stringify(message)); } catch { finish(); }
-      };
-      socket.onopen = () => {
-        clearTimeout(timeout);
-        lastPong = Date.now();
-        send({ type: 'ready', key: identity.key.x });
-        if (finished) return;
-        backoff = 1000;
-        send({ type: 'pairing-code' });
-        heartbeat = setInterval(() => {
-          if (Date.now() - lastPong > 50_000) finish();
-          else send({ type: 'ping' });
-        }, 25_000);
-      };
-      socket.onmessage = event => {
-        if (finished || typeof event.data !== 'string') return;
-        let message: unknown;
-        try { message = JSON.parse(event.data); } catch { return; }
-        if (!message || typeof message !== 'object') return;
-        const control = message as { type?: string; code?: string };
-        if (control.type === 'ping') send({ type: 'pong' });
-        if (control.type === 'pong') lastPong = Date.now();
-        if (control.type === 'pairing-code') {
-          clearTimeout(codeTimer);
-          if (typeof control.code === 'string' && /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{3}-?[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{3}$/.test(control.code)) {
-            options.err(`MCP relay selection code ${control.code} · enter it at ${origin}/oauth/authorize when the chat app opens sign-in.`);
-          } else {
-            // The Worker stores the ready key asynchronously before it can mint a code.
-            codeTimer = setTimeout(() => send({ type: 'pairing-code' }), 1000);
-          }
+  let startupCode = true;
+  let reconnect = false;
+  let checkRequests: (() => void) | undefined;
+  const history = new Set(pairings.events().map(({ id, event }) => `${id}:${event}`));
+  const watch = setInterval(() => {
+    try {
+      for (const { id, event } of pairings.events()) {
+        const key = `${id}:${event}`;
+        if (!history.has(key)) {
+          history.add(key);
+          log(`pairing ${event}`, { pairingId: id });
         }
-        if (envelope(message)) {
-          const sealed = message.path === '/sealed';
-          const dispatch = sealed ? routeSealed : route;
-          void dispatch(message).then(reply => send({ id: message.id, ...reply }), () => {
-            send({ id: message.id, ...deviceError, ...(sealed && { body: '' }) });
-          });
-        }
-      };
-      socket.onerror = finish;
-      socket.onclose = finish;
-      signal?.addEventListener('abort', finish, { once: true });
-      if (signal?.aborted) finish();
-    });
-
-    if (signal?.aborted) break;
-    options.err(`MCP relay disconnected. Reconnecting in ${backoff / 1000}s.`);
-    await new Promise<void>(resolve => {
-      const timer = setTimeout(finish, backoff);
-      function finish() {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', finish);
-        resolve();
       }
-      signal?.addEventListener('abort', finish, { once: true });
-      if (signal?.aborted) finish();
-    });
-    backoff = Math.min(backoff * 2, 60_000);
-  }
+      checkRequests?.();
+    } catch {
+      log('relay control error');
+    }
+  }, 200);
+
+  try {
+    while (!signal?.aborted) {
+      if (reconnect) log('relay reconnect attempt');
+      reconnect = true;
+      await new Promise<void>(resolve => {
+        let socket: WebSocket;
+        try { socket = new BunWebSocket(url, { headers }); }
+        catch { log('relay disconnected', { reason: 'could not open WebSocket' }); resolve(); return; }
+        let heartbeat: ReturnType<typeof setInterval> | undefined;
+        let codeRetry: ReturnType<typeof setTimeout> | undefined;
+        let codeTimer: ReturnType<typeof setTimeout> | undefined;
+        let minting = false;
+        let request: string | undefined;
+        let finished = false;
+        let lastPong = performance.now();
+        const timeout = setTimeout(() => finish('connection timed out'), 30_000);
+        const abort = () => finish('server stopping');
+        function finish(reason: string) {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timeout);
+          clearTimeout(codeRetry);
+          clearTimeout(codeTimer);
+          clearInterval(heartbeat);
+          checkRequests = undefined;
+          signal?.removeEventListener('abort', abort);
+          try { socket.close(); } catch { /* already closed */ }
+          options.control.relay(false);
+          log('relay disconnected', { reason });
+          try { if (request) options.control.answerCode(request, { error: 'The relay connection closed before issuing a code.' }); }
+          catch { log('relay control error'); }
+          resolve();
+        }
+        const send = (message: unknown) => {
+          if (finished) return;
+          try { socket.send(JSON.stringify(message)); } catch { finish('WebSocket send failed'); }
+        };
+        const mint = () => {
+          if (minting) return;
+          request = options.control.nextCodeRequest();
+          if (!startupCode && !request) return;
+          minting = true;
+          codeTimer = setTimeout(() => finish('selection code response timed out'), 8000);
+          send({ type: 'pairing-code' });
+        };
+        socket.onopen = () => {
+          if (finished) return;
+          clearTimeout(timeout);
+          lastPong = performance.now();
+          options.control.relay(true);
+          log('relay connected');
+          send({ type: 'ready', key: identity.key.x });
+          if (finished) return;
+          backoff = 1000;
+          checkRequests = mint;
+          heartbeat = setInterval(() => {
+            if (performance.now() - lastPong >= 45_000) finish('heartbeat timed out');
+            else send({ type: 'ping' });
+          }, 10_000);
+        };
+        socket.onmessage = event => {
+          if (finished || typeof event.data !== 'string') return;
+          let message: unknown;
+          try { message = JSON.parse(event.data); } catch { return; }
+          if (!message || typeof message !== 'object') return;
+          const control = message as { type?: string; code?: string };
+          if (control.type === 'ping') send({ type: 'pong' });
+          if (control.type === 'pong') lastPong = performance.now();
+          if (control.type === 'pairing-code' && minting) {
+            if (typeof control.code === 'string' && /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{3}-?[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{3}$/.test(control.code)) {
+              clearTimeout(codeTimer);
+              clearTimeout(codeRetry);
+              log('selection code issued', { code: control.code });
+              try { if (request) options.control.answerCode(request, { code: control.code }); }
+              catch { log('relay control error'); }
+              startupCode = false;
+              minting = false;
+              request = undefined;
+            } else {
+              // The Worker stores the ready key asynchronously before it can mint a code.
+              clearTimeout(codeRetry);
+              codeRetry = setTimeout(() => send({ type: 'pairing-code' }), 1000);
+            }
+          }
+          if (envelope(message)) {
+            const sealed = message.path === '/sealed';
+            const dispatch = sealed ? routeSealed : route;
+            void dispatch(message).then(reply => send({ id: message.id, ...reply }), () => {
+              send({ id: message.id, ...deviceError, ...(sealed && { body: '' }) });
+            });
+          }
+        };
+        socket.onerror = () => finish('WebSocket error');
+        socket.onclose = event => finish(`WebSocket closed (${event.code})`);
+        signal?.addEventListener('abort', abort, { once: true });
+        if (signal?.aborted) abort();
+      });
+
+      if (signal?.aborted) break;
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(finish, backoff);
+        function finish() {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', finish);
+          resolve();
+        }
+        signal?.addEventListener('abort', finish, { once: true });
+        if (signal?.aborted) finish();
+      });
+      backoff = Math.min(backoff * 2, 60_000);
+    }
+  } finally { clearInterval(watch); }
 }

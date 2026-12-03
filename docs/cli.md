@@ -96,45 +96,112 @@ colophon --dir .library-agent mcp --http 8765 --token-file mcp.token
 ```
 
 If forwarding an Origin header, list its exact origin with `--allow-origin`.
-In stdio and plain HTTP modes, data calls may wait for the next 30-second sync
-to verify access.
+All transports exchange with the home at startup and every 30 seconds while
+running. Tool calls use local data immediately for 30 seconds after a successful
+exchange. After that they try one exchange, shared with any exchange already in
+progress, with a five-second deadline. If the home is unavailable or the
+exchange times out, the result includes `"stale": true` and `lastSynced` (an
+ISO timestamp or `null` if no exchange has succeeded). An expired, revoked, or
+refused member receives an error while the server stays up.
 
 ### Ligature relay
 
 Keep the read-only library member running on the Mac mini. Relay mode uses Bun
 for the outbound WebSocket and opens no local listener. Use the same member
-directory for the server and its pairing commands.
+directory for the server and its pairing commands. Run one MCP server per state
+directory.
 
 ```sh
 bun "$(command -v colophon)" --dir .library-agent mcp --relay https://ligature.toolsperson.com
 ```
 
-The command prints the stable tunnel ID and logs a one-use relay selection code
-to stderr. Restart it to get another selection code. Use your relay's configured
-origin in both the command and the chat app.
+The server prints the stable tunnel ID and logs an initial selection code to
+stderr. Request a fresh code from the running server with `mcp-code`. Ligature
+keeps one live code per library. A fresh code replaces the previous one and
+works once within ten minutes.
 
 1. Add a custom MCP connector in ChatGPT or Claude with
    `https://ligature.toolsperson.com/mcp` and start its OAuth sign-in.
 2. On the relay's “Connect … to your library” screen, enter the six-character
-   selection code from stderr and click **Continue**. The same field also
+   selection code from `mcp-code` and click **Continue**. The same field also
    accepts the full library address, `https://ligature.toolsperson.com/t/TUNNEL_ID/mcp`,
    using the tunnel ID from stdout.
 3. On the “Allow … in Marginalia” screen, compare the verification code with the
-   pending request on the Mac mini. Approve only the request you initiated.
+   request printed by `mcp-approve --wait`. Enter the code shown in the browser
+   when the terminal prompts for it. Approve only the request you initiated.
    The browser polls for approval and returns you to the chat app.
 
 ```sh
+colophon --dir .library-agent mcp-code
+colophon --dir .library-agent mcp-approve --wait 120
+colophon --dir .library-agent mcp-status
 colophon --dir .library-agent mcp-pairings
 colophon --dir .library-agent mcp-approve 481-902
 colophon --dir .library-agent mcp-deny 481-902
 colophon --dir .library-agent mcp-revoke "$pairing_id"
 ```
 
-Use `mcp-deny` in place of approval to reject a pending request. Pending
-requests expire after ten minutes. Revoke an approved pairing by the ID shown
-by `mcp-pairings`. Approval grants only book search and book detail. The relay
+`--wait` takes the oldest pending request, or waits up to the given number of
+seconds for one to arrive. Pass `--code` with the verification code from the
+browser to skip the terminal prompt. Use `mcp-deny` in place of approval to
+reject a pending request. Pending requests expire after ten minutes. Revoke an
+approved pairing by the ID shown by `mcp-pairings`. Approval grants only book search and book detail. The relay
 can read the calls and replies.
 
 The Ligature Worker seals its OAuth pairing and MCP requests to the device's
 public key. The device returns sealed replies and also accepts authenticated
 direct relay requests.
+
+`mcp-status` checks the server PID and shows the relay connection and since when,
+the last home exchange and its result, the member's grant and expiry, and
+approved pairings with the time of their last tool call. Use `--json` for
+structured output.
+
+Server events go to stderr, one line per event with an ISO timestamp. They cover
+relay connections, disconnections and reconnect attempts, selection codes,
+pairing requests and decisions, expiry and revocation. Tool call lines include
+the pairing ID (null for stdio or HTTP), tool name, duration in milliseconds,
+result bytes, outcome, and stale flag. A separate member revocation notice is
+logged at most once an hour. The log includes selection and verification codes,
+so keep it private.
+
+#### launchd on macOS
+
+Save this as `~/Library/LaunchAgents/com.example.colophon-mcp.plist`. Use
+absolute paths for Bun, the installed CLI script, the agent directory, and the
+log file. Create the log first with mode 0600.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.example.colophon-mcp</string>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/bun</string><string>/absolute/path/to/colophon</string>
+    <string>--dir</string><string>/absolute/path/to/.library-agent</string>
+    <string>mcp</string><string>--relay</string><string>https://ligature.toolsperson.com</string>
+  </array>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>/absolute/path/to/colophon-mcp.log</string>
+</dict></plist>
+```
+
+Load it with `launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.example.colophon-mcp.plist`.
+
+#### systemd on Linux
+
+Save this as `~/.config/systemd/user/colophon-mcp.service` and replace the paths.
+
+```ini
+[Unit]
+Description=Colophon MCP relay
+
+[Service]
+ExecStart=/absolute/path/to/bun /absolute/path/to/colophon --dir %h/.library-agent mcp --relay https://ligature.toolsperson.com
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Start with `systemctl --user enable --now colophon-mcp.service`. Read the log with
+`journalctl --user -u colophon-mcp.service`.

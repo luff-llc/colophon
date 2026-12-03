@@ -6,7 +6,7 @@ import { run } from '../src/cli/index.js';
 import { createMcpHandler, mcpNamespaces } from '../src/cli/mcp.js';
 import { serveMcpHttp } from '../src/cli/mcp-io.js';
 import { load, open } from '../src/cli/state.js';
-import { FetchHomeTransport, type HomeTransport } from '../src/session/index.js';
+import { FetchHomeTransport, HomeTransportError, type HomeTransport } from '../src/session/index.js';
 import { SecretDirectory } from '../src/session/node.js';
 import { BunRelayHost } from './relay-bun.ts';
 
@@ -26,8 +26,17 @@ test('a read-only MCP member reads imported books from a real home until revoked
   const home = prefix + 'library1';
   const local = new URL(host.local(port)).origin;
   const inner = new FetchHomeTransport({ allowingLoopbackHttp: true });
+  let homeCalls = 0;
+  let homeMode: 'up' | 'down' | 'hang' = 'up';
+  let onHang: (() => void) | undefined;
   const transport: HomeTransport = {
     send: async (request, signal) => {
+      homeCalls++;
+      if (homeMode === 'down') throw new HomeTransportError('offline', 'Home unreachable');
+      if (homeMode === 'hang') {
+        onHang?.();
+        return new Promise(() => {});
+      }
       expect(new URL(request.url).origin).toBe(origin);
       await host.touchClock(port);
       return inner.send({ ...request, url: local + request.url.slice(origin.length) }, signal);
@@ -74,12 +83,19 @@ test('a read-only MCP member reads imported books from a real home until revoked
     const state = new SecretDirectory(reader);
     const config = load(state)!;
     const { session } = await open(state, config, { transport, readOnly: true });
+    let handler: Awaited<ReturnType<typeof createMcpHandler>> | undefined;
     try {
+      const beforeStartup = homeCalls;
       await session.restore();
       session.stopSync();
       // Advance the server's sync interval without changing the real home's clock.
       let now = 0;
-      const handler = await createMcpHandler(session, config, mcpNamespaces('reading.books,notes'), { now: () => now });
+      let expire!: () => void;
+      handler = await createMcpHandler(session, config, mcpNamespaces('reading.books,notes'), {
+        now: () => now, deadline: callback => { expire = callback; return () => {}; },
+      });
+      const warmCalls = homeCalls;
+      expect(warmCalls).toBeGreaterThan(beforeStartup);
       const rpc = (method: string, params?: object) => JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
       expect(await handler.handleLine(rpc('initialize', { protocolVersion: '2025-03-26' }))).toMatchObject({
         result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'colophon' } },
@@ -87,12 +103,13 @@ test('a read-only MCP member reads imported books from a real home until revoked
       const listed = await handler.handleLine(rpc('tools/list'));
       const tools = listed && 'result' in listed ? listed.result.tools as { name: string }[] : [];
       expect(tools.map(tool => tool.name)).toEqual(['library_overview', 'search_books', 'get_book', 'list_notes']);
-      now += 30_000;
+      now += 29_999;
       expect(await handler.handleLine(rpc('tools/call', { name: 'search_books', arguments: { query: 'LE GUIN', finished_year: 2025 } })))
         .toMatchObject({ result: { structuredContent: { books: [
           { id: '1', title: 'The Dispossessed', author: 'Ursula K. Le Guin', status: 'finished',
             started: '2025-01-02', finished: '2025-01-13', noteCount: 1 },
         ], nextCursor: null } } });
+      expect(homeCalls).toBe(warmCalls);
 
       const token = crypto.randomUUID();
       writeFileSync(tokenFile, token + '\n', { mode: 0o600 });
@@ -111,10 +128,34 @@ test('a read-only MCP member reads imported books from a real home until revoked
         } } });
       } finally { http.close(); await http.closed; }
 
+      const search = rpc('tools/call', { name: 'search_books' });
+      homeMode = 'down';
+      now += 30_000;
+      const beforeOffline = homeCalls;
+      const expectStale = (reply: Awaited<ReturnType<NonNullable<typeof handler>['handleLine']>>) => {
+        expect(reply).toMatchObject({ result: { structuredContent: { stale: true } } });
+        const data = reply && 'result' in reply ? reply.result.structuredContent as { books: { id: string }[]; lastSynced: string } : undefined;
+        expect(data?.books.map(book => book.id).sort()).toEqual(['1', '2', '3']);
+        expect(Number.isFinite(Date.parse(data?.lastSynced ?? ''))).toBe(true);
+      };
+      expectStale(await handler.handleLine(search));
+      expect(homeCalls).toBeGreaterThan(beforeOffline);
+
+      homeMode = 'hang';
+      const hung = new Promise<void>(resolve => { onHang = resolve; });
+      const timed = handler.handleLine(search);
+      await hung;
+      expire();
+      expectStale(await timed);
+
+      homeMode = 'up';
       await success(owner, 'revoke', member);
       now += 30_000;
       const refused = await handler.handleLine(rpc('tools/call', { name: 'search_books' }));
       expect(refused).toMatchObject({ result: { isError: true, structuredContent: { code: 'refused:revoked' } } });
-    } finally { session.shutdown(); }
+      expect(refused && 'result' in refused ? Object.keys(refused.result.structuredContent as object).sort() : []).toEqual(['code', 'message']);
+      homeMode = 'down';
+      expect(await handler.handleLine(search)).toMatchObject({ result: { isError: true, structuredContent: { code: 'refused:revoked' } } });
+    } finally { handler?.close(); session.shutdown(); }
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }, 180_000);

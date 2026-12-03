@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run } from '../src/cli/index.js';
 import { createMcpHandler, mcpNamespaces } from '../src/cli/mcp.js';
+import { startMcpControl } from '../src/cli/mcp-control.js';
 import { serveMcpRelay } from '../src/cli/mcp-relay.js';
 import { load, open } from '../src/cli/state.js';
 import { FetchHomeTransport, type HomeTransport } from '../src/session/index.js';
@@ -94,6 +95,8 @@ test('a Ligature device opens sealed OAuth and MCP calls, requires consent and r
   const abort = new AbortController();
   let relay: Server | undefined;
   let device: Promise<void> | undefined;
+  let handler: Awaited<ReturnType<typeof createMcpHandler>> | undefined;
+  let control: ReturnType<typeof startMcpControl> | undefined;
   let session: Awaited<ReturnType<typeof open>>['session'] | undefined;
   try {
     const port = await host.freePort();
@@ -133,12 +136,14 @@ test('a Ligature device opens sealed OAuth and MCP calls, requires consent and r
     const config = load(state)!;
     ({ session } = await open(state, config, { transport, readOnly: true }));
     await session.restore();
-    const handler = await createMcpHandler(session, config, mcpNamespaces(), { relay: true });
+    handler = await createMcpHandler(session, config, mcpNamespaces(), { relay: true });
 
     let secret: string | undefined;
     let socket: Socket | undefined;
     let publicKey: string | undefined;
     let pong = false;
+    let liveCode: string | undefined;
+    let issued = 0;
     const replies = new Map<number, RelayReply>();
     let sequence = 0;
     let tunnel: string | undefined;
@@ -163,7 +168,8 @@ test('a Ligature device opens sealed OAuth and MCP calls, requires consent and r
             publicKey = message.key;
             connection.send('{"type":"ping"}');
           } else if (message.type === 'pairing-code') {
-            connection.send('{"type":"pairing-code","code":"K7Q-2MF"}');
+            liveCode = ++issued === 1 ? 'K7Q-2MF' : '8PQ-3NT';
+            connection.send(JSON.stringify({ type: 'pairing-code', code: liveCode }));
           } else if (message.type === 'pong') {
             pong = true;
           } else if (typeof message.id === 'number') {
@@ -172,13 +178,20 @@ test('a Ligature device opens sealed OAuth and MCP calls, requires consent and r
         },
       },
     });
+    const noServer: string[] = [];
+    expect(await run(['--dir', reader, 'mcp-code'], { err: line => noServer.push(line) })).toBe(1);
+    expect(noServer[0]).toContain('notRunning');
+    control = startMcpControl(state, 'relay', line => logs.push(line));
     device = serveMcpRelay(handler, state, `http://127.0.0.1:${relay.port}`, {
-      out: value => { tunnel = value; }, err: line => logs.push(line), signal: abort.signal,
+      out: value => { tunnel = value; }, err: line => logs.push(line), control, signal: abort.signal,
     });
     const connected = await waitFor(() => pong ? socket : undefined);
     expect(publicKey?.length).toBe(43);
     expect(tunnel).toBe(hex(await digest(secret!)).slice(0, 32));
     await waitFor(() => logs.find(line => line.includes('K7Q-2MF')));
+    expect(await success(reader, 'mcp-code')).toEqual({ code: '8PQ-3NT' });
+    expect(liveCode).toBe('8PQ-3NT');
+    expect(issued).toBe(2);
 
     async function sendEnvelope(method: string, path: string, headers: object, body = '') {
       const id = ++sequence;
@@ -207,18 +220,26 @@ test('a Ligature device opens sealed OAuth and MCP calls, requires consent and r
     const tampered = fromBase64url(pairing.envelope.ct);
     tampered[tampered.length - 1] = tampered.at(-1)! ^ 1;
     expect(await sendSealed({ ...pairing.envelope, ct: base64url(tampered.buffer) })).toMatchObject({ status: 400, body: '' });
+    const mismatch: string[] = [];
+    const waiting = run(['--dir', reader, 'mcp-approve', '--wait', '3', '--code', 'wrong'],
+      { err: line => mismatch.push(line) });
     const opened = await pairing.openReply(await sendSealed(pairing.envelope));
     expect(opened).toMatchObject({ status: 200, body: { state: 'pending', scopes: ['library.read'] } });
     expect(await sendSealed(pairing.envelope)).toMatchObject({ status: 400, body: '' });
     const { id, code, secret: pairingSecret } = opened.body;
     const poll = () => send('GET', path + '/' + id, { 'x-pairing-secret': pairingSecret });
-    expect(logs.at(-1)).toContain('mcp-approve ' + code);
+    expect(logs.find(line => line.includes('pairing requested'))).toContain(code);
     expect(await poll()).toMatchObject({ status: 200, body: { state: 'pending' } });
     const directPoll = await sendEnvelope('GET', path + '/' + id, { 'x-pairing-secret': pairingSecret });
     expect(directPoll.status).toBe(200);
     expect(JSON.parse(decoder.decode(fromBase64(directPoll.body)))).toMatchObject({ state: 'pending' });
     expect(await success(reader, 'mcp-pairings')).toMatchObject([{ id, code, state: 'pending' }]);
-    expect(await success(reader, 'mcp-approve', code)).toMatchObject({ id, state: 'approved' });
+    expect(await waiting).toBe(1);
+    expect(mismatch[0]).toContain('ChatGPT');
+    expect(mismatch[0]).toContain(code);
+    expect(mismatch.at(-1)).toContain('codeMismatch');
+    expect(await poll()).toMatchObject({ status: 200, body: { state: 'pending' } });
+    expect(await success(reader, 'mcp-approve', '--wait', '1', '--code', code)).toMatchObject({ id, state: 'approved' });
     const approved = await poll();
     expect(approved).toMatchObject({ status: 200, body: { state: 'approved', scopes: ['library.read'] } });
     const { token } = approved.body;
@@ -258,6 +279,8 @@ test('a Ligature device opens sealed OAuth and MCP calls, requires consent and r
     abort.abort();
     try { await device; } finally {
       await relay?.stop(true);
+      handler?.close();
+      control?.close();
       session?.shutdown();
       rmSync(directory, { recursive: true, force: true });
     }
