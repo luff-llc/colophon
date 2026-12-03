@@ -9,6 +9,7 @@ import { McpPairings } from './mcp-pairings.js';
 import { mcpRelayOrigin, requireRelayRuntime, serveMcpRelay } from './mcp-relay.js';
 import { accountConfiguration, approve, describeMember, encodeRequest, errorInfo, resolveMember } from './members.js';
 import { inbox, read, say, write } from './records.js';
+import { importSaved } from './saved.js';
 import { configure, connect, load, open, sync, type Configuration } from './state.js';
 
 declare const process: {
@@ -68,7 +69,7 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
     const { command, flags, positionals } = args;
     const print = (value: unknown, lines?: string): void => out(json ? stringify(value) : lines ?? plainLines(value));
     if (command === 'help') { print(help); return 0; }
-    if (command === 'import' && positionals[0] !== 'books') usage('Expected import books <file.json>.');
+    if (command === 'import' && !['books', 'saved'].includes(positionals[0]!)) usage('Expected import books or import saved followed by a JSON file.');
     const relay = flags.has('relay') ? mcpRelayOrigin(required(flags, 'relay')) : undefined;
     if (relay) {
       if (['http', 'token-file', 'allow-origin'].some(flag => flags.has(flag))) usage('--relay cannot be combined with HTTP server options.');
@@ -76,7 +77,7 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
     }
     const http = command === 'mcp' ? mcpHttpOptions(flags) : undefined;
     const served = command === 'mcp' ? mcpNamespaces(flags.get('namespaces')) : undefined;
-    if (relay && (served?.length !== 1 || served[0] !== 'reading.books')) usage('Relay MCP serves reading.books.');
+    if (relay && served?.includes('notes')) usage('Relay MCP serves reading.books and reading.saved.');
 
     const initial = command === 'create' || command === 'request' ? accountConfiguration(command, flags) : undefined;
     const directory = new SecretDirectory(args.directory);
@@ -191,6 +192,11 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
         out(await read(session, first!, second, third));
         break;
       case 'import': {
+        if (first === 'saved') {
+          const { summary, wrote } = await importSaved(session, second!, flags.has('dry-run'));
+          print(wrote ? await publish(session, config.home, summary) : summary);
+          return Object.keys(summary.skipped).length || Object.keys(summary.notes.skipped).length ? 1 : 0;
+        }
         const { summary, wrote } = await importBooks(session, second!, flags.has('dry-run'));
         print(wrote ? await publish(session, config.home, summary) : summary);
         return summary.refusals.length ? 1 : 0;

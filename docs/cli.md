@@ -73,6 +73,39 @@ out of Git and run one command at a time per directory. `status` attempts a sync
 and reports its result. `--json` emits JSON on stdout and errors on stderr. In
 watch mode each update is a separate JSON line.
 
+## Import saved articles from Reader
+
+Use Node 24 or later to export the old Reader SQLite database. The export writes
+a new private JSON file with an `articles` array and a `notes` array on each
+article. It includes every article with complete ingestion or a valid HTTP(S)
+URL. Import into the owner directory for the account that holds your books and
+has `reading.saved` enabled.
+
+```sh
+node scripts/export-reader.mjs data.db reader.json
+colophon --dir .owner import saved reader.json --dry-run
+colophon --dir .owner import saved reader.json
+```
+
+The report counts imported and unchanged articles and notes, and groups skips
+by reason. Dry-run previews those counts without writing library records.
+Re-importing the same file leaves existing records alone. An interrupted run
+can resume missing source and note writes. An oversized article or note is
+skipped as a unit, and the command exits with status 1 if anything was skipped.
+
+| Reader fields | Saved records |
+| --- | --- |
+| Article `id`, `title`, `url`, `status` | `capture.id` as `reader:<id>`, `title`, valid `url`, and reading state. Unread, reading and finished map to `notStarted`, `inProgress` and `completed`. Archived sets `retention` to `released`. |
+| `author` | `editMetadata.creator`. |
+| `content_html`, `content_md` | `retainSource.manifest.original` contains the HTML or, when HTML is absent, the Markdown as plain text. When both exist the Markdown is in the source metadata blob. |
+| Article metadata, including `site_name`, original URL, `url_hash`, dates, counts, ingestion status and page progress | Reader fields are retained in the source metadata blob. `added_at` also maps to `manifest.capturedAt` when valid. Articles without a body use `retainSourceMetadata` with the raw article blob and typed source name, saved date, published date and last read date where available. |
+| Note `id`, `article_id`, `note_md`, `page_number` | `reviseAnnotation.id` and `thread` as `reader-note:<id>`, enclosing saved item ID, annotation `text`, and an unresolved anchor with the legacy page as its location. Notes without a page use an item anchor. |
+
+Colophon dates and attributes the new records at import time. Reader note
+timestamps and the `user` or `hexx` label stay in the JSON export. Reader's
+page progress stays in source metadata because its page numbers do not identify
+positions in the retained HTML or Markdown.
+
 ## A chat session reads a library
 
 Use an owner directory on an account with `reading.books`. Preview the import with `--dry-run`.
@@ -84,6 +117,21 @@ request=$(colophon --dir .library-agent request --account "$account" --home "$ho
 colophon --dir .owner approve "$request" --read reading.books --expires 7d
 colophon --dir .library-agent mcp
 ```
+
+For a server that should also see saved items, request and approve
+`--read reading.books,reading.saved`. MCP serves the granted namespaces by
+default. Use `--namespaces` to narrow that selection or to explicitly include
+`notes` in stdio or HTTP mode. An existing books-only server grant needs a new
+approval that includes `reading.saved`.
+
+`search_library` uses `kind: "all"` by default and accepts `"book"` or
+`"saved"`. It returns books and saved items in their respective `books` and
+`saved` arrays on the same page, with one `nextCursor`. Search matches titles
+and authors, plus URLs for saved items. `status` and `finished_year` filter
+books. Pass the result ID to `get_item`, with `kind` to disambiguate an ID
+shared by both namespaces. Saved details include item metadata and a page of
+note previews. Retained article bodies remain in Colophon source blobs.
+`library_overview` in stdio and HTTP mode includes saved counts under `saved`.
 
 Run the request and MCP commands on the Mac that holds the agent directory.
 For a plain HTTP MCP deployment, put an HTTPS endpoint in front of the Mac's
@@ -145,8 +193,9 @@ colophon --dir .library-agent mcp-revoke "$pairing_id"
 seconds for one to arrive. Pass `--code` with the verification code from the
 browser to skip the terminal prompt. Use `mcp-deny` in place of approval to
 reject a pending request. Pending requests expire after ten minutes. Revoke an
-approved pairing by the ID shown by `mcp-pairings`. Approval grants only book search and book detail. The relay
-can read the calls and replies.
+approved pairing by the ID shown by `mcp-pairings`. Approved pairings can call
+`search_library` and `get_item` within the server member's grant. The relay can
+read the calls and replies.
 
 The Ligature Worker seals its OAuth pairing and MCP requests to the device's
 public key. The device returns sealed replies and also accepts authenticated
