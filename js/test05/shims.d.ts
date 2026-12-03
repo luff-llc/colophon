@@ -19,7 +19,7 @@ declare module 'node:fs' {
   export function chmodSync(path: string, mode: number): void;
   export function symlinkSync(target: string, path: string, type?: 'file' | 'dir'): void;
   export function mkdtempSync(prefix: string): string;
-  export function writeFileSync(path: string, data: string | Uint8Array): void;
+  export function writeFileSync(path: string, data: string | Uint8Array, options?: { mode: number }): void;
   export function readFileSync(path: string, encoding: 'utf8'): string;
   export function readFileSync(path: string | URL): Uint8Array;
   export function readdirSync(path: string): string[];

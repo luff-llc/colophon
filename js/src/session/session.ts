@@ -1,6 +1,6 @@
 import { KeyCustodyError, HomeTransportError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
 import { keyDescriptorOf, type AsyncKeyProvider } from './keys.js';
-import type { AccountMember, Home, SealedSeed } from './records.js';
+import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.js';
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
@@ -293,11 +293,30 @@ export class ColophonSession {
   /** This device's own signed membership request (its canonical envelope), to show as a QR code for the approving device to scan (`scanRequest`). */
   async exportRequest(): Promise<Uint8Array> { await this.restore(); return this.worker.exportRequest(); }
 
+  /** Prepare and save a signed request from just an account ID. Give the bytes to the owner for `scanRequest`. */
+  async requestJoin(account: string, records?: { namespace: string; access: 'read' | 'write' }[]): Promise<Uint8Array> {
+    await this.restore();
+    return this.worker.requestJoin(account, records, this.life.signal);
+  }
+
+  /** Fetch and verify this member's admission from the first configured home. False while waiting for approval. */
+  async join(account: string, signal?: AbortSignal): Promise<boolean> {
+    await this.restore();
+    const snapshot = await this.worker.join(account, signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal);
+    this.apply(snapshot);
+    return snapshot.libraryId === account && snapshot.phase.kind !== 'waitingForApproval';
+  }
+
   /** A bounded core query (`query_json`), fenced against namespace and identity changes. Returns the value's JSON. */
   async query(namespace: string, name: string, argumentsJson = '{}'): Promise<string> {
     await this.restore();
     if (!this.hasUsableContent) throw new SessionError('notReady');
     try { return this.worker.query(namespace, name, argumentsJson); } catch (error) { this.handleCommandError(error); throw error; }
+  }
+  /** The verified reason this member may not write a namespace, or undefined when allowed. */
+  async writeDenial(namespace: string): Promise<AccountDenial | undefined> {
+    await this.restore();
+    return this.worker.writeDenial(namespace);
   }
   /** The namespace's fold as the engine reports it (`view_json`, `{"ok":...,"value":...}`), for screens and tests. */
   async view(namespace: string): Promise<string> {
