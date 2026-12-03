@@ -14,7 +14,6 @@ public struct SupportReport: Encodable, Equatable, Sendable {
         case .opening: phase = "opening"
         case .noLibrary: phase = "noLibrary"
         case .creating: phase = "creating"
-        case .migrating: phase = "migrating"
         case .waitingForDownload: phase = "waitingForDownload"
         case .waitingForApproval: phase = "waitingForApproval"
         case .denied: phase = "denied"

@@ -53,13 +53,12 @@ test('protected PUTs with missing or malformed calls are refused before reading'
   h.deps.readBody = () => assert.fail('read before challenge');
   h.wasm = { call: ({ call }) => ({ parsed: call === 'Y2FsbA==', hasBodyDigest: false }) };
   h.access = async () => { throw new HttpError(401); };
-  for (const section of ['records', 'predecessor']) {
-    const rest = section === 'records' ? 'blobs/' + '0'.repeat(64) : 'authority/00000001.json';
-    const path = `/v1/libraries/home/${section}/${rest}`;
-    for (const authorization of [undefined, 'Bearer token', 'Colophon bm90LWpzb24', 'Colophon Y2FsbA']) {
-      const req = { method: 'PUT', url: path, headers: { authorization } };
-      await assert.rejects(h.handle(req, {}, new URL(path, 'http://relay.invalid'), section, rest), { status: 401 });
-    }
+  const section = 'records';
+  const rest = 'blobs/' + '0'.repeat(64);
+  const path = `/v1/libraries/home/${section}/${rest}`;
+  for (const authorization of [undefined, 'Bearer token', 'Colophon bm90LWpzb24', 'Colophon Y2FsbA']) {
+    const req = { method: 'PUT', url: path, headers: { authorization } };
+    await assert.rejects(h.handle(req, {}, new URL(path, 'http://relay.invalid'), section, rest), { status: 401 });
   }
 });
 
@@ -69,7 +68,7 @@ test('body reservations span slots until the handler settles and release on fail
     limits: { inFlightBodyBytes: 8, bodyRequestsPerAddress: 1 } });
   function upload(name, address, length, batch = false) {
     const req = Object.assign(new PassThrough(), {
-      url: `/v1/libraries/${name}/records/${batch ? 'batch' : 'ops/a/1.json'}`,
+      url: `/v1/libraries/${name}/records/${batch ? 'batch' : 'ops/a/notes/1.json'}`,
       method: batch ? 'POST' : 'PUT', socket: { remoteAddress: address },
       headers: { 'content-length': String(length), 'if-none-match': '*', 'content-type': 'application/json' },
     });

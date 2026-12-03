@@ -12,8 +12,6 @@
 	<string>$(COLOPHON_STAGING_PREFIX)</string>
 	<key>ColophonStagingProvisioner</key>
 	<string>$(COLOPHON_STAGING_PROVISIONER)</string>
-	<key>ColophonRelyingParty</key>
-	<string>$(COLOPHON_RELYING_PARTY)</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan another device's Colophon test invite or request.</string>
 	<key>NSAppTransportSecurity</key>

@@ -658,47 +658,6 @@ fn import_legacy_malformed_rejected_unknown_and_invalid_history() {
     let r = transform(&state, &bad);
     assert!(r.commands.iter().all(|c| c.kind != "setCopyLoan"));
 }
-mod support;
-use support::books as books_vector;
-#[test]
-fn deterministic_books_vector() {
-    books_vector::check(true);
-}
-#[test]
-fn reverse_record_arrival_and_engine_checkpoint_match_fresh_replay() {
-    use support::*;
-    let (records, _) = books_vector::scenario();
-    let owner = keys(5);
-    let expected = success(
-        opened(records.clone(), &owner)
-            .view("reading.books", NOW)
-            .unwrap(),
-    );
-    let authority = records
-        .iter()
-        .filter(|(p, _)| !p.starts_with("ops/"))
-        .map(|(p, b)| (p.clone(), b.clone()))
-        .collect();
-    let mut lib = opened(authority, &owner);
-    lib.set_checkpoint_policy(colophon_core::engine::CheckpointPolicy {
-        every: 2,
-        retain: 4,
-    });
-    for (p, b) in records.iter().rev().filter(|(p, _)| p.starts_with("ops/")) {
-        lib.merge(std::collections::BTreeMap::from([(p.clone(), b.clone())]))
-            .unwrap();
-        let rebuilt = opened(lib.records().clone(), &owner);
-        assert_eq!(
-            success(lib.view("reading.books", NOW).unwrap()),
-            success(rebuilt.view("reading.books", NOW).unwrap())
-        );
-    }
-    assert_eq!(success(lib.view("reading.books", NOW).unwrap()), expected);
-    let bytes = lib.checkpoint("reading.books").unwrap();
-    assert!(lib.restore_checkpoint("reading.books", &bytes).unwrap());
-    assert_eq!(success(lib.view("reading.books", NOW).unwrap()), expected);
-}
-
 #[test]
 fn orphan_import_materialization_and_output_binding_preserve_attribution() {
     let first = src(

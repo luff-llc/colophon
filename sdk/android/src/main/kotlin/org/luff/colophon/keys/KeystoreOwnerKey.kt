@@ -1,10 +1,9 @@
 package org.luff.colophon.keys
 
 import android.security.keystore.KeyProperties
-import com.luff.colophon.ControllerProvider
-import com.luff.colophon.KeyForm
-import com.luff.colophon.KeyProvider
-import com.luff.colophon.WebauthnResult
+import com.luff.colophon.session.AsyncKeyProvider
+import com.luff.colophon.session.KeyPublicPoints
+import com.luff.colophon.session.SecretBytes
 import java.math.BigInteger
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
@@ -15,7 +14,6 @@ import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
 import java.security.spec.ECPoint
 import java.security.spec.ECPublicKeySpec
-import java.util.Base64
 import javax.crypto.KeyAgreement
 
 /** Positive validity window: the host authenticates once before an action's signing rounds. */
@@ -51,23 +49,21 @@ interface OwnerKeyStore {
  * stay in Android Keystore. Authenticate through BiometricPrompt/device credentials before an
  * action; the positive validity window covers its signing and ECDH rounds.
  */
-class KeystoreOwnerKey private constructor(private val signing: StoredOwnerKey, private val agreement: StoredOwnerKey) : ControllerProvider, KeyProvider {
+class KeystoreOwnerKey private constructor(private val signing: StoredOwnerKey, private val agreement: StoredOwnerKey) : AsyncKeyProvider {
     /** True when both keys reside in StrongBox; otherwise custody is Android Keystore/TEE. */
     val usedStrongBox: Boolean get() = signing.strongBox && agreement.strongBox
     /** Persisted authentication validity shared by both keys. */
     val presence: OwnerPresence get() = signing.presence
-    override fun form(): KeyForm = KeyForm.RAW
-    override fun signingPublicKey(): ByteArray = point(signing.pair.public as ECPublicKey)
-    override fun agreementPublicKey(): ByteArray = point(agreement.pair.public as ECPublicKey)
-    override fun descriptor(): ByteArray =
-        """{"form":"raw","signing":"${base64(signingPublicKey())}","agreement":"${base64(agreementPublicKey())}"}""".toByteArray()
-    override fun sign(body: ByteArray): ByteArray = keyCall {
+    private fun signingPublicKey(): ByteArray = point(signing.pair.public as ECPublicKey)
+    private fun agreementPublicKey(): ByteArray = point(agreement.pair.public as ECPublicKey)
+    override suspend fun publicKeys() = KeyPublicPoints(signingPublicKey(), agreementPublicKey())
+    override suspend fun sign(body: ByteArray): ByteArray = keyCall {
         val signer = Signature.getInstance("SHA256withECDSA")
         signer.initSign(signing.pair.private)
         signer.update(body)
         rawSignature(signer.sign())
     }
-    override fun agree(peer: ByteArray): ByteArray = keyCall {
+    override suspend fun sharedSecret(peer: ByteArray): SecretBytes = keyCall {
         require(peer.size == 65 && peer[0] == 4.toByte()) { "Expected P-256 point" }
         val params = AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec("secp256r1")) }
             .getParameterSpec(ECParameterSpec::class.java)
@@ -79,15 +75,15 @@ class KeystoreOwnerKey private constructor(private val signing: StoredOwnerKey, 
         ka.init(private)
         ka.doPhase(public, true)
         val secret = ka.generateSecret()
-        when {
+        val point = when {
             secret.size == 32 -> secret
             secret.size in 1..31 -> ByteArray(32 - secret.size) + secret
             secret.size == 33 && secret[0] == 0.toByte() -> secret.copyOfRange(1, 33)
             else -> keyFailure(KeyOutcome.HARDWARE_UNAVAILABLE, "Invalid P-256 ECDH output")
         }
+        if (point !== secret) secret.fill(0)
+        SecretBytes.adopt(point)
     }
-    override fun assert(challenge: String, prfSalt: ByteArray?): WebauthnResult =
-        keyFailure(KeyOutcome.UNSUPPORTED_HERE, "Raw keys do not provide WebAuthn assertions")
 
     companion object {
         /** Open a dedicated owner alias pair. Existing partial/lost keys are never replaced. */
@@ -121,7 +117,6 @@ class KeystoreOwnerKey private constructor(private val signing: StoredOwnerKey, 
         }
     }
 }
-private fun base64(bytes: ByteArray) = Base64.getEncoder().encodeToString(bytes)
 private fun coordinate(value: BigInteger): ByteArray {
     val bytes = value.toByteArray()
     require(bytes.size <= 33)

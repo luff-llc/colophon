@@ -376,11 +376,6 @@ pub(super) fn entry_kinds(objects: &Objects, branch: &[String]) -> BTreeMap<Stri
             bounds::AUTHORITY_BODY.saturating_mul(2),
             false,
         ) else {
-            if let Some(d) = entry_digest(b) {
-                if on.contains(&d) {
-                    out.insert(d, "upgrade-prefix".to_string());
-                }
-            }
             continue;
         };
         if on.contains(&env.digest) {

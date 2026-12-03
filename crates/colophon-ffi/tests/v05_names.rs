@@ -27,7 +27,6 @@ fn every_refusal_reason_is_a_typed_code() {
         Reason::WrongEpoch,
         Reason::ClockJump,
         Reason::BudgetSpent,
-        Reason::WrongFormat,
         Reason::InvalidPayload,
         Reason::CaveatedLive,
         Reason::VaultLocked,

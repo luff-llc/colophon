@@ -242,7 +242,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val medium = storage()
         fun objects(prefix: String) = entries.filter { it.path.startsWith(prefix) }.map { ByteString(medium.read(it.path)) }
         val pending = objects("transitions/") + objects("vetoes/") + objects("receipts/")
-        val report = accountVerifyHistory(AuthorityObjects(objects("authority/"), pending, objects("heads/"), objects("predecessor/")), nowMs)
+        val report = accountVerifyHistory(AuthorityObjects(objects("authority/"), pending, objects("heads/")), nowMs)
         // A history that stops at a final layout raise still names its account: the engine opens it, stopped (spec §1).
         if (report.kind == StatusKind.NEWER_FORMAT && report.account == null) throw AccountException.NewerFormat(report.code, report.detail ?: "")
         return report.account ?: throw AccountException.Malformed(report.code, report.detail ?: "the library's history does not verify")

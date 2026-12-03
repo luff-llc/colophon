@@ -28,7 +28,7 @@ describe('batch record fetch', () => {
   };
   test('ordered ops, blobs and missing records with integrity and CORS headers', async () => {
     const op = Buffer.from('{"opaque":"record"}'), blob = Buffer.from([0, 255, 128, 42]);
-    const paths = ['ops/member/one.json', `blobs/${sha256(blob)}`, 'ops/member/missing.json'];
+    const paths = ['ops/member/notes/one.json', `blobs/${sha256(blob)}`, 'ops/member/notes/missing.json'];
     await put(paths[0], op); await put(paths[1], blob);
     const r = await batch(paths, { headers: { ...headers, origin: 'https://client.example' } });
     assert.equal(r.status, 200);
@@ -42,24 +42,24 @@ describe('batch record fetch', () => {
   });
   test('single-record bearer gate', async () => {
     for (const authorization of [undefined, 'Bearer wrong']) {
-      const r = await batch(['ops/member/one.json'], { headers: { 'content-type': 'application/json', ...(authorization ? { authorization } : {}) } });
+      const r = await batch(['ops/member/notes/one.json'], { headers: { 'content-type': 'application/json', ...(authorization ? { authorization } : {}) } });
       assert.equal(r.status, 401); assert.equal(r.headers.get('www-authenticate'), 'Bearer');
     }
   });
   test('invalid JSON, shapes, paths, duplicates, oversized batches and bodies', async () => {
-    for (const body of ['{', 'null', '[]', '{}', '{"paths":null}', '{"paths":"ops/a/b.json"}',
-      ...[[], [null], ['../secret'], ['ops/a/../secret.json'], ['ops/a/%2e.json'],
-        ['ops/a/b.json', 'ops/a/b.json'], Array.from({ length: 257 }, (_, i) => `ops/a/${i}.json`)]
+    for (const body of ['{', 'null', '[]', '{}', '{"paths":null}', '{"paths":"ops/a/notes/b.json"}',
+      ...[[], [null], ['../secret'], ['ops/a/../secret.json'], ['ops/a/notes/%2e.json'],
+        ['ops/a/notes/b.json', 'ops/a/notes/b.json'], Array.from({ length: 257 }, (_, i) => `ops/a/notes/${i}.json`)]
         .map(paths => JSON.stringify({ paths }))]) {
       assert.equal((await batch([], { body })).status, 400, body);
     }
-    assert.equal((await batch(['ops/a/b.json'], { headers: { ...headers, 'content-type': 'text/plain' } })).status, 415);
+    assert.equal((await batch(['ops/a/notes/b.json'], { headers: { ...headers, 'content-type': 'text/plain' } })).status, 415);
     assert.equal((await batch([], { body: ' '.repeat(64 * 1024 + 1) })).status, 413);
     assert.equal((await fetch(`${base}/records/batch`, { headers })).status, 405);
   });
   test('4 MiB encoded response budget and pagination', async () => {
     const bytes = Buffer.alloc(1024 * 1024, 42);
-    const paths = ['ops/large/one.json', 'ops/large/two.json', 'ops/large/three.json'];
+    const paths = ['ops/large/notes/one.json', 'ops/large/notes/two.json', 'ops/large/notes/three.json'];
     for (const p of paths) await put(p, bytes);
     const response = await (await batch(paths)).text();
     assert.ok(Buffer.byteLength(response) <= 4 * 1024 * 1024);
@@ -70,7 +70,7 @@ describe('batch record fetch', () => {
     assert.equal(Buffer.from(next.records[0].bytes, 'base64').length, bytes.length);
   });
   test('oversized records return 413 without reading or encoding, and make progress', async () => {
-    const p = 'ops/large/single.json', bytes = Buffer.alloc(5 * 1024 * 1024);
+    const p = 'ops/large/notes/single.json', bytes = Buffer.alloc(5 * 1024 * 1024);
     await put(p, bytes);
     const slot = await running.relay.slot('batch');
     const readFile = slot.readFile;
@@ -79,7 +79,7 @@ describe('batch record fetch', () => {
       return readFile.call(this, recordPath);
     };
     try {
-      const response = await (await batch([p, 'ops/member/one.json'])).text();
+      const response = await (await batch([p, 'ops/member/notes/one.json'])).text();
       assert.ok(Buffer.byteLength(response) < 1024);
       const first = JSON.parse(response);
       assert.equal(first.truncated, false); assert.equal(first.records.length, 2);
@@ -89,14 +89,14 @@ describe('batch record fetch', () => {
   });
   test('changed bytes, wrong sizes and symlinks never leak stored bytes', async () => {
     for (const [name, changed] of [['digest', 'evil'], ['size', 'longer']]) {
-      const p = `ops/corrupt/${name}.json`; await put(p, Buffer.from('good'));
+      const p = `ops/corrupt/notes/${name}.json`; await put(p, Buffer.from('good'));
       await writeFile(path.join(dir, 'batch/records', p), changed);
       const r = await batch([p]); assert.equal(r.status, 500);
       assert.equal((await r.text()).includes(changed), false);
     }
-    const p = 'ops/corrupt/symlink.json'; await put(p, Buffer.from('good'));
+    const p = 'ops/corrupt/notes/symlink.json'; await put(p, Buffer.from('good'));
     const file = path.join(dir, 'batch/records', p);
-    await unlink(file); await symlink(path.join(dir, 'batch/records/ops/member/one.json'), file);
+    await unlink(file); await symlink(path.join(dir, 'batch/records/ops/member/notes/one.json'), file);
     assert.equal((await batch([p])).status, 500);
   });
 });

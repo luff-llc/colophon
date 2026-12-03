@@ -2139,7 +2139,6 @@ impl Account {
             && extra.objects.entries.is_empty()
             && extra.objects.pending.is_empty()
             && extra.objects.heads.is_empty()
-            && extra.objects.predecessor.is_empty()
             && !extra.records.is_empty()
             && !finished.records.is_empty();
         if records_only {

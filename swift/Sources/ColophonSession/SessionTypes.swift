@@ -4,7 +4,7 @@ import Foundation
 @_exported import ColophonKitStorage
 
 public enum SessionPhase: Equatable, Sendable {
-    case opening, noLibrary, creating, migrating
+    case opening, noLibrary, creating
     case waitingForDownload
     /// This device asked to join and is not approved yet. It shows no code of its own: the six-digit code
     /// appears only while it pairs with the approving device (`ColophonSession.beginJoinPairing()`).
@@ -56,7 +56,7 @@ public enum HomesAppointment: Sendable, Equatable {
 }
 
 public enum SessionError: Error, Equatable, Sendable {
-    case notReady, staleRevision, destinationChanged, publicationUncertain, migrationCollision
+    case notReady, staleRevision, destinationChanged, publicationUncertain
     case invalidCommand(String)
     public static var invalidCommand: Self { .invalidCommand("This command or extension envelope is invalid.") }
     /// New in 0.5: the account was created without a home and the host did not opt out (spec §18).
@@ -149,9 +149,9 @@ public enum HistoryAccess: String, Sendable {
 
 public struct SessionConfiguration: Sendable {
     public let memberLabel: String
-    public let memberKind: MemberKind
+    public let memberKind: AccountMemberKind
     public let namespaces: [String]
-    public let access: [Access]
+    public let access: [AccessKind]
     /// Services this member asks for (spec §10.1 `services`): each an audience and the purposes it may call there. Its
     /// request's terms then carry them, beside `records` when `namespaces` is not empty (a member that only signs calls,
     /// such as a test rig, asks for no namespace). `ColophonSession.signCall` signs only for what is asked here.
@@ -186,7 +186,7 @@ public struct SessionConfiguration: Sendable {
     /// `policy.headQuorum` for a new account (spec §12.3): how many homes' fresh heads a call needs. Nil: the default.
     public let headQuorum: Int?
     /// Whether the owner key alone is enough to sign the controller's own steps (no other control key).
-    public init(memberLabel: String, memberKind: MemberKind = .app, namespaces: [String], access: [Access] = [.read, .write],
+    public init(memberLabel: String, memberKind: AccountMemberKind = .app, namespaces: [String], access: [AccessKind] = [.read, .write],
                 services: [ServiceTerms] = [], libraryNamespaces: [String]? = nil, location: StorageLocation, privateContainer: URL,
                 keys: any AsyncKeyProvider, ownerController: any AsyncKeyProvider, recoveryKeys: (any AsyncKeyProvider)? = nil,
                 enrollment: EnrollmentPolicy = .pairing, homes: [HomeConfiguration] = [], createWithoutHome: Bool = false, additionalControllers: [AdditionalController] = [],
@@ -203,6 +203,21 @@ public struct SessionConfiguration: Sendable {
     }
 }
 
+/// Restrictions on requested record access. A nil field keeps the request’s value.
+public struct RecordGrantOptions: Equatable, Sendable {
+    public let namespaces: [String]?
+    public let access: [AccessKind]?
+    public let expires: String?
+    public let writeBudget: UInt64?
+
+    public init(namespaces: [String]?, access: [AccessKind]?, expires: String?, writeBudget: UInt64?) {
+        self.namespaces = namespaces
+        self.access = access
+        self.expires = expires
+        self.writeBudget = writeBudget
+    }
+}
+
 /// One `services` entry of a member's terms (spec §10.1): an audience and the purposes (or `["*"]`) it may call there.
 public struct ServiceTerms: Equatable, Hashable, Sendable {
     public let audience: String
@@ -211,7 +226,7 @@ public struct ServiceTerms: Equatable, Hashable, Sendable {
 }
 
 /// What an approver grants of a request that asks for `services`, narrowing it (spec §10.1, §10.3), beside
-/// `GrantOptions`: `services` keeps entries for audiences the request names with purposes it asks (nil: as requested);
+/// `RecordGrantOptions`: `services` keeps entries for audiences the request names with purposes it asks (nil: as requested);
 /// `expires` (a §2.2 date) and `conditionsJSON` (a JSON array of §10.4 predicates) are added. A grant wider than the
 /// request is `SessionError.invalidCommand`, and nothing is signed.
 public struct ServiceGrant: Equatable, Sendable {
@@ -261,7 +276,7 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
     /// The namespaces the request asks for, read from its terms.
     public var namespaces: [String] { records.map(\.0) }
     /// The access it asks for: read, plus write when any record entry asks for it.
-    public var access: [Access] { records.contains { $0.1 == "write" } ? [.read, .write] : [.read] }
+    public var access: [AccessKind] { records.contains { $0.1 == "write" } ? [.read, .write] : [.read] }
     /// The services it asks for (spec §10.1), read from its terms.
     public var services: [ServiceTerms] { SessionWorker.requestedServices(termsJSON) }
     private var records: [(String, String)] {
@@ -303,7 +318,6 @@ public struct SessionNotices: Equatable, Sendable {
 extension SessionError: LocalizedError {
     public var errorDescription: String? {
         switch self {
-        case .migrationCollision: "A native object already uses this imported identity. Review and remap the source occurrence before continuing the upgrade."
         case .publicationUncertain: "Publication needs review. Refresh and inspect the ledger before retrying this action."
         case .notReady: "The library is not ready. Restore access and retry."
         case .staleRevision: "The library changed while this action was open. Review the current values and try again."

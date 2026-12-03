@@ -18,7 +18,7 @@ use colophon_core::v05::signature::{
 use p256::ecdsa::{signature::hazmat::PrehashSigner, signature::Signer, Signature, SigningKey};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use support::webauthn::{verify_webauthn, OriginRule, Strictness};
+use support::webauthn::{verify_webauthn, OriginRule};
 use support::Rng;
 
 const N: [u8; 32] = [
@@ -301,7 +301,6 @@ fn check(
     client: &str,
     uv: bool,
     rule: OriginRule<'_>,
-    strict: Strictness,
 ) -> Result<(), SigFailure> {
     let der = sign_assert(k, ad, client.as_bytes());
     verify_webauthn(
@@ -315,7 +314,6 @@ fn check(
         },
         uv,
         rule,
-        strict,
     )
     .map(|_| ())
 }
@@ -381,7 +379,6 @@ fn webauthn_origin_matrix() {
             &cd(body, o),
             false,
             OriginRule::General,
-            Strictness::Current,
         );
         if &got != want {
             lines.push(format!("General {o:?}: got {got:?}, expected {want:?}"));
@@ -404,7 +401,6 @@ fn webauthn_origin_matrix() {
             &cd(body, o),
             true,
             OriginRule::Authority,
-            Strictness::Current,
         );
         if got != want {
             lines.push(format!(
@@ -429,7 +425,6 @@ fn webauthn_origin_matrix() {
             &cd(body, o),
             true,
             OriginRule::Authority,
-            Strictness::Current,
         );
         if got != want {
             lines.push(format!(
@@ -452,30 +447,9 @@ fn webauthn_origin_matrix() {
             &cd(body, o),
             false,
             OriginRule::Call(&call_origins),
-            Strictness::Current,
         );
         if got != want {
             lines.push(format!("Call {o:?}: got {got:?}, expected {want:?}"));
-        }
-    }
-    // Swift predecessor: general rule with no origins/authorityOrigins at all.
-    for (o, want) in [
-        ("https://a.id.example", Ok(())),
-        ("android:apk-key-hash:abc", Err(Origin)),
-        ("https://partner.example", Err(Origin)),
-    ] {
-        let got = check(
-            &k,
-            &d_auth,
-            body,
-            &ad,
-            &cd(body, o),
-            true,
-            OriginRule::Authority,
-            Strictness::SwiftPredecessor,
-        );
-        if got != want {
-            lines.push(format!("Swift {o:?}: got {got:?}, expected {want:?}"));
         }
     }
     for l in &lines {
@@ -729,7 +703,6 @@ fn webauthn_client_and_authenticator_data() {
             &client,
             uv,
             OriginRule::Authority,
-            Strictness::Current,
         );
         if got != want {
             bad.push(format!("{name}: got {got:?}, expected {want:?}"));
@@ -754,7 +727,6 @@ fn webauthn_client_and_authenticator_data() {
             &client,
             false,
             OriginRule::Authority,
-            Strictness::Current,
         );
         if got.is_ok() != want {
             bad.push(format!("clientData of {} bytes: {got:?}", client.len()));
@@ -773,7 +745,6 @@ fn webauthn_client_and_authenticator_data() {
         },
         false,
         OriginRule::Authority,
-        Strictness::Current,
     );
     if r != Err(Verify) {
         bad.push(format!("other key: {r:?}"));

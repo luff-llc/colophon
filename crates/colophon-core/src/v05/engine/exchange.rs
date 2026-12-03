@@ -314,12 +314,6 @@ enum Tag {
         /// SHA-256 hex of the receipts among them (remembered as sent to this home).
         receipts: Vec<String>,
     },
-    PullPredecessor {
-        seq: u64,
-    },
-    PutPredecessor {
-        seq: u64,
-    },
     Changes,
     PullRecord {
         path: String,
@@ -414,8 +408,6 @@ struct Home {
     pend_entries: usize,
     /// Receipts (by SHA-256 hex) already submitted to this home.
     sent_receipts: BTreeSet<String>,
-    /// Predecessor entries pulled this pass.
-    pred_pulled: usize,
     /// Faults found while planning, reported with the next answer.
     notes: Vec<Fault>,
     genesis_asked: BTreeSet<String>,
@@ -464,7 +456,6 @@ impl Default for Home {
             pend_pages: 0,
             pend_entries: 0,
             sent_receipts: BTreeSet::new(),
-            pred_pulled: 0,
             notes: Vec::new(),
             genesis_asked: BTreeSet::new(),
             twins: BTreeSet::new(),
@@ -545,21 +536,6 @@ fn is_public(tag: &Tag) -> bool {
         Tag::Head | Tag::PeerHead { .. } | Tag::PushAuthority { .. } | Tag::PushPending { .. }
     )
 }
-/// The sequence number of an authority entry's body, for naming a predecessor file.
-fn entry_seq(bytes: &[u8]) -> Option<u64> {
-    let v: Value = serde_json::from_slice(bytes).ok()?;
-    let b = crate::v05::encoding::decode_base64(
-        v.get("body")?.as_str()?,
-        crate::v05::encoding::bounds::AUTHORITY_BODY,
-    )
-    .ok()?;
-    serde_json::from_slice::<Value>(&b)
-        .ok()?
-        .get("seq")?
-        .as_u64()
-}
-/// Predecessor entries pulled or pushed in one pass.
-pub const MAX_PREDECESSOR_PER_PASS: usize = 256;
 fn purpose_of(method: Method) -> String {
     crate::v05::calls::home_call_purpose(method.as_str()).into()
 }
@@ -747,14 +723,6 @@ impl<S: RecordSource> Engine<S> {
                         } else {
                             h.require_write
                         });
-                // The first predecessor PUT can discover a home requires write calls after
-                // this phase was planned. Drop its retry and any other unauthorized entries.
-                if needs
-                    && matches!(item.0, Tag::PutPredecessor { .. })
-                    && !self.can_push_path(&endpoint, &item.2)
-                {
-                    continue;
-                }
                 let ticket = self.exchange.next_ticket;
                 self.exchange.next_ticket += 1;
                 if needs {
@@ -784,7 +752,6 @@ impl<S: RecordSource> Engine<S> {
                 h.seen_cursors.clear();
                 h.pend_pages = 0;
                 h.pend_entries = 0;
-                h.pred_pulled = 0;
                 h.genesis_asked.clear();
                 h.verified_live.clear();
                 h.batch_off_pass = false;
@@ -952,7 +919,6 @@ impl<S: RecordSource> Engine<S> {
             Phase::Records => {
                 self.plan_pull_records(home);
                 self.plan_push(home, endpoint, false)?;
-                self.plan_predecessor(home, endpoint);
             }
             Phase::Live => self.plan_live(home),
             Phase::LivePush => self.plan_live_push(home, endpoint),
@@ -1026,9 +992,7 @@ impl<S: RecordSource> Engine<S> {
 
     /// What `home` is owed (§14 `POST /pending`, §17.5 "Submitting"): the transitions and vetoes
     /// this account holds that it has not receipted, while they can still be receipted (300 s
-    /// after their `issued`); a held veto of the succession (it names the successor's genesis,
-    /// §15.1 step 4); and the receipts other homes made of them, so that every home holds the
-    /// quorum's receipts.
+    /// after their `issued`), and the receipts other homes made of them.
     fn plan_push_pending(&mut self, home: &str) -> Result<()> {
         use crate::v05::encoding::bounds;
         let now = self.account.now_ms();
@@ -1039,12 +1003,6 @@ impl<S: RecordSource> Engine<S> {
             open.insert(t.digest.clone());
             open.extend(t.vetoes.iter().cloned());
         }
-        let status =
-            crate::v05::history::succession_status(self.account.record_authority().state());
-        let succession_start = status
-            .as_ref()
-            .and_then(|s| s.timing.as_ref().map(|t| t.window_start_ms));
-        let genesis = status.map(|s| s.genesis_digest);
         let sent = self.home_mut(home).sent_receipts.clone();
         let mut todo: Vec<(String, Vec<u8>, bool)> = Vec::new();
         let mut receipts: Vec<(String, Vec<u8>, String)> = Vec::new();
@@ -1058,19 +1016,8 @@ impl<S: RecordSource> Engine<S> {
                 continue;
             };
             match env.value.get("protocol").and_then(Value::as_str) {
-                Some(proto @ ("colophon/transition/5" | "colophon/veto/5")) => {
-                    // A veto of the succession is submitted only when it verifies against it
-                    // (eligible signers, signatures and UV, inside its deadline): a forged one in
-                    // the folder is never sent.
-                    let succession_veto = proto == "colophon/veto/5"
-                        && genesis.is_some()
-                        && env.value.get("transition").and_then(Value::as_str)
-                            == genesis.as_deref()
-                        && crate::v05::history::succession::veto_is_valid(
-                            self.account.record_authority().state(),
-                            p,
-                        );
-                    if !(open.contains(&env.digest) || succession_veto) {
+                Some("colophon/transition/5" | "colophon/veto/5") => {
+                    if !open.contains(&env.digest) {
                         continue;
                     }
                     // A home refuses what it first sees 300 s after its `issued`.
@@ -1092,30 +1039,11 @@ impl<S: RecordSource> Engine<S> {
                     if sent.contains(&sha) {
                         continue;
                     }
-                    // Another home's receipt of an object this home may need: only a receipt
-                    // a current home signed, of an object still pending or of the genesis.
+                    // Another home’s receipt of a pending object.
                     let Some((object, by, _)) = self.receipt_fields(p) else {
                         continue;
                     };
-                    if by == home
-                        || !(open.contains(&object) || genesis.as_deref() == Some(object.as_str()))
-                    {
-                        continue;
-                    }
-                    // Its window must hold too: a receipt of a transition or veto (§13.5), or of
-                    // the successor's genesis (§15.1 step 2).
-                    let in_window = self.receipt_of(p).is_some()
-                        || (genesis.as_deref() == Some(object.as_str())
-                            && succession_start.is_some_and(|w0| {
-                                crate::v05::history::succession::receipt_is_valid(
-                                    self.account.record_authority().state(),
-                                    p,
-                                    &object,
-                                    w0,
-                                    i64::MAX,
-                                )
-                            }));
-                    if !in_window {
+                    if by == home || !open.contains(&object) || self.receipt_of(p).is_none() {
                         continue;
                     }
                     receipts.push((object, p.clone(), sha));
@@ -1147,187 +1075,6 @@ impl<S: RecordSource> Engine<S> {
         Ok(())
     }
 
-    /// The history of a Swift predecessor, through its final entry, that this account's homes
-    /// serve (§14): pulled when the account claims a Swift predecessor and holds less than the
-    /// claim needs, and published to a home that does not list it.
-    fn plan_predecessor(&mut self, home: &str, endpoint: &str) {
-        let Some(s) =
-            crate::v05::history::succession_status(self.account.record_authority().state())
-        else {
-            return;
-        };
-        if s.format != "colophon/swift-keyring/2" {
-            return;
-        }
-        let through = s.head_seq.saturating_add(1);
-        let held: BTreeSet<u64> = self
-            .account
-            .objects()
-            .predecessor
-            .iter()
-            .filter_map(|b| entry_seq(b))
-            .collect();
-        let h = self.home_mut(home);
-        let require_write = h.require_write;
-        let remote: BTreeSet<String> = h.remote.keys().cloned().collect();
-        let mut budget = MAX_PREDECESSOR_PER_PASS;
-        // Pull the first entry this account lacks; the answer queues the next.
-        if let Some(seq) = (1..=through).find(|n| !held.contains(n)) {
-            self.enqueue(
-                home,
-                Tag::PullPredecessor { seq },
-                Method::Get,
-                format!("/predecessor/authority/{seq:08}.json"),
-                vec![],
-                vec![],
-            );
-        }
-        // Publish what we hold and the home does not list.
-        let entries: Vec<(u64, Vec<u8>)> = self
-            .account
-            .objects()
-            .predecessor
-            .iter()
-            .filter_map(|b| entry_seq(b).map(|n| (n, b.clone())))
-            .filter(|(n, _)| *n <= through)
-            .collect();
-        for (seq, bytes) in entries {
-            if budget == 0 {
-                break;
-            }
-            let path = format!("predecessor/authority/{seq:08}.json");
-            if remote.contains(&path) {
-                continue;
-            }
-            let http_path = format!("/{path}");
-            if require_write && !self.can_push_path(endpoint, &http_path) {
-                continue;
-            }
-            budget -= 1;
-            self.enqueue(
-                home,
-                Tag::PutPredecessor { seq },
-                Method::Put,
-                http_path,
-                bytes,
-                vec![
-                    ("If-None-Match".into(), "*".into()),
-                    ("Content-Type".into(), "application/json".into()),
-                ],
-            );
-        }
-    }
-
-    fn on_pull_predecessor(
-        &mut self,
-        home: &str,
-        seq: u64,
-        r: &Response,
-        report: &mut Report,
-    ) -> Result<()> {
-        if r.status == 404 {
-            return Ok(());
-        }
-        if r.status != 200 {
-            report.faults.push(Fault::Status {
-                home: home.into(),
-                status: r.status,
-            });
-            return Ok(());
-        }
-        // One entry: it must be the entry the request named, and within the bound.
-        if r.body.len() > crate::v05::encoding::bounds::AUTHORITY_BODY.saturating_mul(2)
-            || entry_seq(&r.body) != Some(seq)
-        {
-            report.faults.push(Fault::BadObject {
-                home: home.into(),
-                code: "notAPredecessorEntry".into(),
-            });
-            return Ok(());
-        }
-        // The history check reads a succession without an invalid optional final entry, so it
-        // no longer refuses one. Refuse it here: an entry that breaks a chain that verifies
-        // without it is not held, stored or forwarded.
-        {
-            let mut chain: Vec<Vec<u8>> = self
-                .account
-                .objects()
-                .predecessor
-                .iter()
-                .filter(|b| entry_seq(b).is_some_and(|n| n < seq))
-                .cloned()
-                .collect();
-            if !chain.is_empty() && crate::v05::history::swift::verify(&chain).is_ok() {
-                chain.push(r.body.clone());
-                if crate::v05::history::swift::verify(&chain).is_err() {
-                    report.faults.push(Fault::BadObject {
-                        home: home.into(),
-                        code: "notAPredecessorEntry".into(),
-                    });
-                    return Ok(());
-                }
-            }
-        }
-        let before = self.account.objects().predecessor.len();
-        // A home's forged entry is a fault of that home, never an error of the engine.
-        if self
-            .merge_objects(
-                Objects {
-                    predecessor: vec![r.body.clone()],
-                    ..Default::default()
-                },
-                report,
-                home,
-            )
-            .is_err()
-        {
-            report.faults.push(Fault::BadObject {
-                home: home.into(),
-                code: "notAPredecessorEntry".into(),
-            });
-            return Ok(());
-        }
-        if self.account.objects().predecessor.len() == before {
-            return Ok(());
-        }
-        let path = format!("predecessor/authority/{seq:08}.json");
-        if !self.ix.have.contains_key(&path) {
-            self.ix.have.insert(
-                path.clone(),
-                Have {
-                    sha: super::sha(&r.body),
-                    version: None,
-                },
-            );
-            self.ix.listing.insert(path.clone());
-            report.store.push((path, r.body.clone()));
-        }
-        let h = self.home_mut(home);
-        h.pred_pulled += 1;
-        if h.pred_pulled >= MAX_PREDECESSOR_PER_PASS {
-            report.faults.push(Fault::More {
-                home: home.into(),
-                feed: "predecessor".into(),
-            });
-            return Ok(());
-        }
-        let Some(s) =
-            crate::v05::history::succession_status(self.account.record_authority().state())
-        else {
-            return Ok(());
-        };
-        if seq < s.head_seq.saturating_add(1) {
-            self.enqueue(
-                home,
-                Tag::PullPredecessor { seq: seq + 1 },
-                Method::Get,
-                format!("/predecessor/authority/{:08}.json", seq + 1),
-                vec![],
-                vec![],
-            );
-        }
-        Ok(())
-    }
 
     /// Homes whose receipt of `object` the account holds and verifies (a current home's own
     /// signature on exactly that object, inside its window), plus those whose answer the engine
@@ -1883,22 +1630,6 @@ impl<S: RecordSource> Engine<S> {
             Tag::PushPending { digests, receipts } => {
                 self.on_push_pending(home, &digests, &receipts, &response, &mut report)?
             }
-            Tag::PullPredecessor { seq } => {
-                self.on_pull_predecessor(home, seq, &response, &mut report)?
-            }
-            Tag::PutPredecessor { seq } => {
-                if matches!(response.status, 200 | 201 | 412) {
-                    self.home_mut(home).remote.insert(
-                        format!("predecessor/authority/{seq:08}.json"),
-                        String::new(),
-                    );
-                } else {
-                    report.faults.push(Fault::Status {
-                        home: home.into(),
-                        status: response.status,
-                    });
-                }
-            }
             Tag::Changes => self.on_changes(home, &response, &mut report)?,
             Tag::PullRecord { path, sha } => {
                 self.on_pull_record(home, &path, &sha, &response, &mut report)?
@@ -1957,7 +1688,6 @@ impl<S: RecordSource> Engine<S> {
         if objects.entries.is_empty()
             && objects.pending.is_empty()
             && objects.heads.is_empty()
-            && objects.predecessor.is_empty()
         {
             return Ok(());
         }
@@ -2397,11 +2127,7 @@ impl<S: RecordSource> Engine<S> {
         }
     }
 
-    /// How a pending object stands before it is held: `Some(false)` for a transition, a receipt
-    /// or a succession veto that verifies as far as a holder can tell (the envelope's
-    /// signatures against the keys the verified history names), `Some(true)` for an ordinary
-    /// veto that waits for its transition to be held, `None` for what is not an object of this
-    /// account's pending feed or does not verify. Nothing unverified is held.
+    /// A verified transition or receipt is ready; a veto waits for its transition.
     fn pending_standing(&self, b: &[u8]) -> Option<bool> {
         let env = crate::v05::history::envelope::AuthEnvelope::parse(
             b,
@@ -2419,13 +2145,7 @@ impl<S: RecordSource> Engine<S> {
                 .is_ok()
                 .then_some(false),
             "colophon/receipt/5" => self.receipt_fields(b).map(|_| false),
-            "colophon/veto/5" => {
-                if crate::v05::history::succession::veto_is_valid(state, b) {
-                    Some(false)
-                } else {
-                    Some(true)
-                }
-            }
+            "colophon/veto/5" => Some(true),
             _ => None,
         }
     }
@@ -2478,7 +2198,7 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// Hold the verified objects of one page of the pending feed, and hand the host the ones
-    /// the account took. A transition, receipt or succession veto is taken first; a veto of a
+    /// the account took. A transition or receipt is taken first; a veto of a
     /// transition then needs that transition held. Objects that do not verify are dropped.
     fn take_pending(
         &mut self,

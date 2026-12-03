@@ -14,7 +14,6 @@ import Observation
     public private(set) var namespaceRevisions: [String: UInt64] = [:]
     public private(set) var libraryID: String?
     public private(set) var memberID: String?
-    /// New in 0.5: `AccountMember` (the 0.4 `Member` record is the old export's).
     public private(set) var members: [AccountMember] = []
     public private(set) var requests: [AccessRequest] = []
     public private(set) var lastError: String?
@@ -260,13 +259,13 @@ import Observation
     /// devices) or by `scanRequest`. Any other pairing is refused; a pairing is spent whatever the answer.
     /// This overload omits services. In `grant`, a field left nil inherits the request; a field given must narrow it: an expiry later than a requested
     /// one or a write budget larger than a requested one is `SessionError.invalidCommand`, and the pairing is not spent.
-    public func approve(_ request: AccessRequest, pairing: AccountPairing, grant: GrantOptions? = nil) async throws {
+    public func approve(_ request: AccessRequest, pairing: AccountPairing, grant: RecordGrantOptions? = nil) async throws {
         try await approve(request, pairing: pairing, services: ServiceGrant(services: []), grant: grant)
     }
     /// Approves a request that asks for services (spec §10.1), narrowed by `services` (the services granted, an expiry,
     /// conditions) and, for its records, by `grant`. A grant wider than the request is `SessionError.invalidCommand`, and
     /// the pairing is not spent.
-    public func approve(_ request: AccessRequest, pairing: AccountPairing, services: ServiceGrant, grant: GrantOptions? = nil) async throws {
+    public func approve(_ request: AccessRequest, pairing: AccountPairing, services: ServiceGrant, grant: RecordGrantOptions? = nil) async throws {
         try await approve(request, pairing: pairing, terms: {
             // Both are judged against the request as signed: `grant` first (its expiry and write budget), then `services`.
             if let grant { try SessionWorker.checkBounds(requestTerms: request.termsJSON, options: grant) }

@@ -794,10 +794,8 @@ fn run_identifiers() -> Vec<(String, Outcome)> {
         let env = json(&repo().join("conformance").join(src));
         let id = AccountId::of_genesis(&b64(env["body"].as_str().unwrap()));
         let ok = id.as_str() == c["accountID"]
-            && id.legacy_library_id() == c["legacyLibraryID"]
             && id.text() == c["text"]
-            && AccountId::parse_text(c["text"].as_str().unwrap()).as_ref() == Ok(&id)
-            && id.has_legacy_id(c["legacyLibraryID"].as_str().unwrap());
+            && AccountId::parse_text(c["text"].as_str().unwrap()).as_ref() == Ok(&id);
         out.push((
             format!("identifiers.json:{src}"),
             if ok {
@@ -911,7 +909,7 @@ fn run_identical_activation(dir: &Path) -> Outcome {
     };
     let rebuilt = kind
         .body(&header)
-        .and_then(|bd| envelope(&bd, None, &[], &[], &[]));
+        .and_then(|bd| envelope(&bd, None, &[], &[]));
     match rebuilt {
         Ok(r) if r == a => Outcome::Pass(
             "identical bytes; the vector ships no history, so only the encoder is exercised".into(),
@@ -927,7 +925,7 @@ fn classify(rel: &str) -> Option<&'static str> {
 
 /// Name prefixes of the freeze package's `rules/` cases (`docs/design-freeze-package.md`: F2,
 /// the current principal, and F3, the layout door); each is a history case. `records/`,
-/// `calls/`, `heads/`, `succession/` and `upgrade/` cases are routed by their directory,
+/// `calls/` and `heads/` cases are routed by their directory,
 /// whatever their name.
 const FREEZE_RULES_PREFIXES: [&str; 2] = ["f2-", "f3-"];
 
@@ -958,8 +956,6 @@ fn candidate_conformance() {
         "heads",
         "records",
         "rules",
-        "succession",
-        "upgrade",
     ] {
         let p = cand().join(top);
         if p.join("case.json").exists() {
@@ -983,27 +979,8 @@ fn candidate_conformance() {
         let name = rel.rsplit('/').next().unwrap().to_string();
         let outcome = if let Some(why) = classify(&rel) {
             Outcome::NotImplemented(why)
-        } else if rel.starts_with("upgrade/") {
-            let v = verify_history(
-                &objects_of(&dir),
-                &Persisted::default(),
-                ms("2026-12-01T00:00:00Z"),
-            );
-            let want = case["expected"]["colophon-0.5"].as_str().unwrap();
-            if v.code() == want {
-                Outcome::Pass(format!("{} at {}", v.code(), v.seq()))
-            } else {
-                Outcome::Fail(format!(
-                    "want {want}, got {} at {}: {:?}",
-                    v.code(),
-                    v.seq(),
-                    v.stop
-                ))
-            }
         } else if rel.starts_with("records/") {
             run_records(&dir, &case)
-        } else if rel.starts_with("succession/") {
-            run_succession(&dir, &case)
         } else if rel == "account" {
             let v = verify_history(
                 &objects_of(&dir),
@@ -1171,86 +1148,9 @@ fn hex_row(s: &str) -> Vec<u8> {
         .collect()
 }
 
-fn run_succession(dir: &Path, case: &Value) -> Outcome {
-    let mut objects = Objects {
-        entries: files_in(&dir.join("successor/authority")),
-        predecessor: files_in(&dir.join("predecessor/authority")),
-        ..Default::default()
-    };
-    if dir.join("genesis-receipt.json").exists() {
-        objects
-            .pending
-            .push(fs::read(dir.join("genesis-receipt.json")).unwrap());
-    }
-    if dir.join("successor-head.json").exists() {
-        objects
-            .heads
-            .push(fs::read(dir.join("successor-head.json")).unwrap());
-    }
-    let now = ms(case["expected"]["now"]
-        .as_str()
-        .unwrap_or("2026-11-14T10:15:00Z"));
-    let v = verify_history(&objects, &Persisted::default(), now);
-    let verified = v
-        .state
-        .as_ref()
-        .is_some_and(|s| s.verified_succession().is_some());
-    let want = case["expected"]["succession"] == "verified";
-    if verified != want {
-        return Outcome::Fail(format!(
-            "succession verified={verified}, want {want}; {} at {}: {:?}",
-            v.code(),
-            v.seq(),
-            v.stop
-        ));
-    }
-    if let Some(code) = case["expected"]["genesis"].as_str() {
-        if v.code() != code || v.seq() != 1 {
-            return Outcome::Fail(format!(
-                "genesis want {code} at 1, got {} at {}",
-                v.code(),
-                v.seq()
-            ));
-        }
-    }
-    if let Some(code) = case["expected"]["seq3"].as_str() {
-        let wanted = code.rsplit(' ').next().unwrap();
-        if v.code() != wanted {
-            return Outcome::Fail(format!(
-                "seq3 want {wanted}, got {}: {:?}",
-                v.code(),
-                v.stop
-            ));
-        }
-    }
-    if case["expected"]["migration"] == "recorded"
-        && v.state.as_ref().is_none_or(|s| s.migration.is_none())
-    {
-        return Outcome::Fail(format!(
-            "the migration entry is not recorded; history {} at {}: {:?}",
-            v.code(),
-            v.seq(),
-            v.stop
-        ));
-    }
-    if case["expected"].get("evidence").is_some()
-        && v.state
-            .as_ref()
-            .is_none_or(|s| s.predecessor_evidence() != [4])
-    {
-        return Outcome::Fail("missing after-final evidence".into());
-    }
-    Outcome::Pass(format!(
-        "succession {} (history {} at {})",
-        if verified { "verified" } else { "unverified" },
-        v.code(),
-        v.seq()
-    ))
-}
-
 /// The namespace vectors (`records/*`): the authority history through the history verifier, the
 /// holders' seals opened with their agreement scalars (public test secrets) through the
-/// record layer, then every held header judged end to end (`/5` and legacy `/3`), in the given
+/// record layer, then every held header judged end to end, in the given
 /// order and in reverse (the verdict is a function of the set), against the outcomes the
 /// vector states; plus proposals, chains and the opened set.
 fn run_records(dir: &Path, case: &Value) -> Outcome {

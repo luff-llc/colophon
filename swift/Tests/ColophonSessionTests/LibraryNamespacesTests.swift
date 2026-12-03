@@ -69,7 +69,7 @@ import ColophonSavedKit
     }
 }
 
-/// `GrantOptions` fields left nil inherit the request, not the approving app's own namespaces.
+/// `RecordGrantOptions` fields left nil inherit the request, not the approving app's own namespaces.
 @MainActor struct GrantInheritanceTests {
     @Test func aGrantWithOnlyABudgetKeepsTheRequestsNamespaces() async throws {
         let approver = Device(namespaces: ["reading.saved"], libraryNamespaces: ["notes", "reading.saved"])
@@ -77,7 +77,7 @@ import ColophonSavedKit
         await approver.session.create()
         await joining.session.restore()
         try await approveByScan(joining: joining.session, approving: approver.session,
-                                grant: GrantOptions(namespaces: nil, access: nil, expires: nil, writeBudget: 100))
+                                grant: RecordGrantOptions(namespaces: nil, access: nil, expires: nil, writeBudget: 100))
         await joining.session.refresh()
         #expect(joining.session.phase == .ready, "\(joining.session.phase)")
         let member = try #require(approver.session.members.first { $0.id == joining.session.memberID })
@@ -136,7 +136,7 @@ import ColophonSavedKit
         let second = Device(medium: first.medium, namespaces: ["reading.saved", "notes"], libraryNamespaces: library)
         await second.session.restore()
         try await approveByScan(joining: second.session, approving: first.session,
-                                grant: GrantOptions(namespaces: ["notes"], access: [.read, .write], expires: nil, writeBudget: nil))
+                                grant: RecordGrantOptions(namespaces: ["notes"], access: [.read, .write], expires: nil, writeBudget: nil))
         await second.session.refresh()
         #expect(second.session.phase == .ready, "\(second.session.phase) \(second.session.lastError ?? "")")
         #expect(published(second.session) == ["notes"], "\(second.session.namespaceRevisions)")
@@ -167,7 +167,7 @@ import ColophonSavedKit
         await second.session.restore()
         let expires = ISO8601DateFormatter().string(from: clock.now.addingTimeInterval(3600))
         try await approveByScan(joining: second.session, approving: first.session,
-                                grant: GrantOptions(namespaces: ["notes"], access: [.read, .write], expires: expires, writeBudget: nil))
+                                grant: RecordGrantOptions(namespaces: ["notes"], access: [.read, .write], expires: expires, writeBudget: nil))
         await second.session.refresh()
         #expect(second.session.phase == .ready, "\(second.session.phase) \(second.session.lastError ?? "")")
         #expect(published(second.session) == ["notes"], "\(second.session.namespaceRevisions)")

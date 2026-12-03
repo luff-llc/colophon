@@ -1,4 +1,3 @@
-import ColophonKeys
 import ColophonSession
 import Foundation
 import Observation
@@ -38,9 +37,8 @@ struct SyncOutcome: Sendable {
     var actionError: String?
     /// The last pairing payload this device showed (an invite or its request).
     private(set) var shownPayload: String?
-    let presentation = WebAuthnPresentationContext()
 
-    var isOwner: Bool { settings.owner == .passkey || settings.owner == .software }
+    var isOwner: Bool { settings.owner == .software }
     var hasAccount: Bool { settings.slot != nil && session != nil }
 
     init() {
@@ -141,13 +139,6 @@ struct SyncOutcome: Sendable {
 
     private func ownerKeys() -> any AsyncKeyProvider {
         switch settings.owner {
-        case .passkey:
-            if let record = settings.passkey,
-               let descriptor = try? KeyDescriptor(attestationObject: record.attestationObject, relyingParty: record.relyingParty,
-                                                   authorityOrigins: record.authorityOrigins) {
-                return PasskeyProvider(descriptor: descriptor)
-            }
-            return NoOwner()
         case .software:
             #if DEBUG || targetEnvironment(simulator)
             return KeychainKeys(service: Self.service, account: "owner", backend: .software)
@@ -208,7 +199,6 @@ struct SyncOutcome: Sendable {
             var next = settings
             next.slot = Settings.newSlot()
             next.owner = owner
-            if owner == .passkey { next.passkey = try await registerPasskey() }
             guard let base = next.homeBase else { return }
             let service = next.provisioner, token = next.provisionerToken, slot = next.slot ?? ""
             settings = next
@@ -218,32 +208,12 @@ struct SyncOutcome: Sendable {
                 try await Provisioner.memberRequest(service: service, token: token, slot: slot, base: base, account: account)
             })
             guard let session else { return }
-            if owner == .passkey {
-                try await presentation.perform { await session.create() }
-            } else {
-                await session.create()
-            }
+            await session.create()
             if session.phase != .ready {
                 throw Provisioner.Failure(text: "the account was not created: phase \(session.phase), \(session.lastError ?? "no error given")")
             }
             record("account \(session.libraryID ?? "-") created; this device's member \(session.memberID ?? "-")")
         }
-    }
-
-    /// Registers a passkey for the relying party (ASAuthorization). The attestation object is public and kept so the
-    /// descriptor can be rebuilt each launch.
-    private func registerPasskey() async throws -> PasskeyRecord {
-        let rp = BuildDefaults.current.relyingParty
-        let origins = ["https://\(rp)"]
-        let recorder = RecordingCeremonies()
-        let challenge = try SecretBytes.random(count: 32).withUnsafeBytes { Data($0) }
-        let userID = try PasskeyProvider.userID(account: nil)
-        _ = try await presentation.perform {
-            try await PasskeyProvider.register(relyingParty: rp, userID: userID, userName: "Colophon test", challenge: challenge,
-                                               authorityOrigins: origins, ceremonies: recorder)
-        }
-        guard let attestation = recorder.attestation else { throw KeyProviderError.credentialMissing }
-        return PasskeyRecord(attestationObject: attestation, relyingParty: rp, authorityOrigins: origins)
     }
 
     /// An invite that a link, a scan or a paste brought, waiting for the person to confirm it. Nothing is stored and no
@@ -488,7 +458,7 @@ struct SyncOutcome: Sendable {
             observer.reset()
             try await Self.wipeAccount()
             var next = settings
-            next.slot = nil; next.owner = nil; next.passkey = nil
+            next.slot = nil; next.owner = nil
             settings = next
             try Paths.save(settings)
             record("signed out: local account state wiped")
@@ -545,31 +515,13 @@ struct SyncOutcome: Sendable {
 
 /// A device that joined an account holds no owner key: every owner step fails plainly.
 struct NoOwner: AsyncKeyProvider {
-    var form: KeyForm { .raw }
+    var form: SignForm { .raw }
     func assert(challenge: String, prfSalt: Data?) async throws -> KeyAssertion? { throw SessionError.ownerRequired }
     func prf(salt: Data) async throws -> SecretBytes? { throw SessionError.ownerRequired }
-    func publicKeys() async throws -> PublicKeys { throw SessionError.ownerRequired }
+    func publicKeys() async throws -> KeyPublicPoints { throw SessionError.ownerRequired }
     func sign(body: Data) async throws -> Data { throw SessionError.ownerRequired }
     func sharedSecret(peer: Data) async throws -> SecretBytes { throw SessionError.ownerRequired }
     func keyDescriptor() async throws -> KeyDescriptorView { throw SessionError.ownerRequired }
-}
-
-/// The system ceremonies, keeping the registration's attestation object (public) so the descriptor can be rebuilt.
-final class RecordingCeremonies: WebAuthnCeremonies, @unchecked Sendable {
-    private let base = SystemWebAuthnCeremonies()
-    private let lock = NSLock()
-    private var stored: Data?
-    var attestation: Data? { lock.withLock { stored } }
-    var supportsSecurityKeys: Bool { base.supportsSecurityKeys }
-    func supportsPRF(kind: CredentialKind) -> Bool { base.supportsPRF(kind: kind) }
-    func register(kind: CredentialKind, rpID: String, userID: Data, userName: String, challenge: Data) async throws -> Registration {
-        let registration = try await base.register(kind: kind, rpID: rpID, userID: userID, userName: userName, challenge: challenge)
-        lock.withLock { stored = registration.attestationObject }
-        return registration
-    }
-    func assert(kind: CredentialKind, rpID: String, credential: Data, challenge: Data, prfSalt: Data?, requireVerification: Bool) async throws -> AssertionResult {
-        try await base.assert(kind: kind, rpID: rpID, credential: credential, challenge: challenge, prfSalt: prfSalt, requireVerification: requireVerification)
-    }
 }
 
 extension String {

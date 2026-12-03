@@ -837,7 +837,7 @@ import ColophonSession
 
     /// A member approved with `grant` (narrowed terms) on an account of its own, which declares `listening.podcasts` and
     /// `notes`. Its own account, so that the shared pair's authority head does not move under the other tests.
-    func member(grant: GrantOptions) async throws -> (owner: Device, member: Device) {
+    func member(grant: RecordGrantOptions) async throws -> (owner: Device, member: Device) {
         let owner = Device(namespaces: [listening, "notes"])
         await owner.session.create()
         try #require(owner.session.phase == .ready)

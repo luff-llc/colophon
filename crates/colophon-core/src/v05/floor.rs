@@ -4,7 +4,7 @@
 //! caller that verifies an account counts what it verifies with a [`FloorCounter`]: every
 //! authority entry, every pending object (transitions, vetoes and receipts held outside the history; copies embedded in entries count only as those entries), every envelope byte and
 //! every signature verification (authority entries, transitions, vetoes, receipts, heads,
-//! `handover`, `additions`, embedded requests). Exceeding a limit is `unavailable` (history
+//! `additions`, embedded requests). Exceeding a limit is `unavailable` (history
 //! incomplete), never partial validity.
 use super::{Failure, Result};
 
@@ -90,7 +90,7 @@ impl FloorCounter {
         Ok(())
     }
     /// Count one authority entry of `envelope_bytes` bytes carrying `signatures` signatures
-    /// (primary, cosignatures, `additions`, `handover`, embedded requests).
+    /// (primary, cosignatures, `additions`, embedded requests).
     pub fn entry(&mut self, envelope_bytes: u64, signatures: u64) -> Result<()> {
         self.entries = self.entries.saturating_add(1);
         self.bytes = self.bytes.saturating_add(envelope_bytes);

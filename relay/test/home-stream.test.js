@@ -100,16 +100,6 @@ testHome('notice route registration refuses a body over 4 KiB', async ({ signed 
   assert.equal((await signed('/routes', 'POST', oversized)).status, 413);
 });
 
-testHome('routes of the unshipped W2 layout are re-keyed on load', async ({ signed, files, restart }) => {
-  const legacy = [[sha('push\0legacy-token'), { kind: 'push', address: 'legacy-token', reaches: 'Old', by: `controller:${fixture.controller.id}` }]];
-  await writeFile(files('routes.json'), JSON.stringify(legacy));
-  await restart();
-  const { routes } = await (await signed('/routes')).json();
-  assert.equal(routes.length, 1);
-  assert.notEqual(routes[0].id, legacy[0][0]);
-  assert.deepEqual((await register(signed, { kind: 'push', address: 'legacy-token', reaches: 'Old' })).id, routes[0].id);
-});
-
 // ---------------------------------------------------------------------------------------------
 // Tickets.
 

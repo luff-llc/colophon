@@ -47,14 +47,10 @@ struct SetupView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             } header: { Text("Home") }
             Section {
-                Button("Create with a passkey") { save(); Task { await model.create(owner: .passkey) } }
-                    .accessibilityIdentifier("createPasskey")
                 if softwareOwnerAvailable {
                     Button("Create with a software owner key (test only)") { save(); Task { await model.create(owner: .software) } }
                         .accessibilityIdentifier("createSoftware")
                 }
-                Text("Passkey: relying party \(BuildDefaults.current.relyingParty). It works only where that domain lists this app (see the README).")
-                    .font(.footnote).foregroundStyle(.secondary)
             } header: { Text("New account") }
             Section {
                 TextField("Paste an invite (CTJ1.…)", text: $invite, axis: .vertical).lineLimit(3...6)

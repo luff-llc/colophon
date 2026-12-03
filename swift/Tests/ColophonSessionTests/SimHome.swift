@@ -122,7 +122,7 @@ final class SimHome: HomeTransport, @unchecked Sendable {
                     if proposed[seq] == nil { proposed[seq] = bytes }
                 }
                 let ordered = proposed.keys.sorted().compactMap { proposed[$0] }.map { ByteString(bytes: $0) }
-                if let report = try? accountVerifyHistory(objects: AuthorityObjects(entries: ordered, pending: [], heads: [], predecessor: []), nowMs: now()),
+                if let report = try? accountVerifyHistory(objects: AuthorityObjects(entries: ordered, pending: [], heads: []), nowMs: now()),
                    report.account == nil {
                     return response(422, ["result": report.code])
                 }

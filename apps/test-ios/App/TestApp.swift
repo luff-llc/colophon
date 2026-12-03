@@ -1,4 +1,3 @@
-import ColophonKeys
 import ColophonSession
 import SwiftUI
 
@@ -10,7 +9,6 @@ import SwiftUI
         WindowGroup {
             RootView()
                 .environment(model)
-                .webAuthnPresentation(model.presentation, identity: model.settings.slot ?? "")
                 .onOpenURL { url in Task { await model.open(url) } }
                 .onChange(of: scenePhase) { _, phase in
                     // Lock in the background (no secret held while away), unlock on return.

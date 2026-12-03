@@ -1,9 +1,0 @@
-{
-  "description": "combined duplicate controllers",
-  "expected": "malformed",
-  "probe": "authority",
-  "sections": [
-    "2.2",
-    "5.2"
-  ]
-}

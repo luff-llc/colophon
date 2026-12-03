@@ -238,7 +238,7 @@ pub fn authority_fields(kind: &str, body: &Value) -> Option<Unknown> {
         "renew" => &["member", "expires", "shares"],
         "revoke" => &["member", "kept", "heads", "epochs"],
         "endSessions" => &["member"],
-        "genesis" => &["label", "namespaces", "keyring", "predecessor"],
+        "genesis" => &["label", "namespaces", "keyring"],
         _ => return None,
     };
     let all: Vec<&str> = HEADER.iter().chain(known.iter()).copied().collect();
@@ -329,6 +329,5 @@ mod tests {
         ] {
             assert!(s.contains(want), "{want} in {s}");
         }
-        assert!(authority_fields("upgrade", &json!({})).is_none());
     }
 }

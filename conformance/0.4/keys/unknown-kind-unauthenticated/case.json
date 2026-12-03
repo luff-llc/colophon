@@ -1,8 +1,0 @@
-{
-  "description": "unknown kind unauthenticated",
-  "expected": "badSignature",
-  "probe": "authority",
-  "sections": [
-    "6.3"
-  ]
-}

@@ -8,11 +8,9 @@
 //! * [`RecordAuthority`]: the record-layer view **derived from the verifier's own verdict**
 //!   (`verify_history`): members and their terms, expiry and revocation, the epoch current at
 //!   each authority seq, the revocation `kept`/`heads` fields, the seals each epoch object
-//!   carries, the upgrade fence. Nothing in it is caller-supplied.
-//! * [`judge_records`]: end-to-end admission of a held set of headers, `/5` and the legacy `/3`
-//!   headers of an in-place upgraded account (§11.5 last paragraph, §16.1), in fold order, with
-//!   the §9.5 revocation walk, the §11.4 clock bound, the §11.5 budget, opening with the epoch
-//!   keys held, and the §11.6 proposal fold.
+//!   carries. Nothing is caller-supplied.
+//! * [`judge_records`]: end-to-end admission of a held set of headers in fold order,
+//!   opening with held keys and folding proposals (§11.6).
 //! * [`EpochKey`]: an opaque epoch key, bound to its account, namespace and epoch.
 //!
 //! **The epoch key guarantee, and the trust boundary, exactly.** An [`EpochKey`] has private
@@ -465,12 +463,12 @@ pub fn is_member_id(s: &str) -> bool {
 // Epoch keys.
 
 /// The HPKE `info` and AAD of an epoch seal (§11.1):
-/// `colophon/epoch/3\n<libraryID>\n<namespace>\n<epoch>\n<recipientID>`, `<libraryID>` the
+/// `colophon/epoch/3\n<account-prefix>\n<namespace>\n<epoch>\n<recipientID>`, `<account-prefix>` the
 /// first 32 characters of the account ID.
 pub fn epoch_info(account: &AccountId, namespace: &str, epoch: u64, recipient: &str) -> Vec<u8> {
     format!(
         "colophon/epoch/3\n{}\n{namespace}\n{epoch}\n{recipient}",
-        account.legacy_library_id()
+        &account.as_str()[..32]
     )
     .into_bytes()
 }
@@ -668,18 +666,13 @@ pub struct RecordAuthority {
 }
 
 fn entry_value(bytes: &[u8]) -> Option<(String, Value)> {
-    if let Ok(env) = AuthEnvelope::parse(
+    let env = AuthEnvelope::parse(
         bytes,
         bounds::AUTHORITY_BODY,
         bounds::AUTHORITY_BODY.saturating_mul(2),
         false,
-    ) {
-        return Some((env.digest.clone(), env.value));
-    }
-    // The 0.4 prefix of an upgraded account.
-    let env = crate::keys::AuthorityEnvelope::from_json(bytes).ok()?;
-    let value = env.body_value().ok()?;
-    Some((super::encoding::digest(&env.body), value))
+    ).ok()?;
+    Some((env.digest, env.value))
 }
 
 impl RecordAuthority {
@@ -744,15 +737,10 @@ impl RecordAuthority {
             }
             let kind = v.get("kind").and_then(Value::as_str);
             for (field, introduces) in [("epochs", true), ("shares", false)] {
-                // A /4 keyring rotation both shares old epochs and introduces new ones.
-                let legacy_rotation =
-                    v["protocol"] == "colophon/authority/4" && kind == Some("keyring");
-                if !legacy_rotation
-                    && !matches!(
-                        (kind, introduces),
-                        (Some("rekey" | "revoke"), true) | (Some("grant" | "renew"), false)
-                    )
-                {
+                if !matches!(
+                    (kind, introduces),
+                    (Some("rekey" | "revoke"), true) | (Some("grant" | "renew"), false)
+                ) {
                     continue;
                 }
                 let Some(items) = v.get(field).and_then(Value::as_array) else {
@@ -787,7 +775,6 @@ impl RecordAuthority {
             if v.get("kind").and_then(Value::as_str) == Some("revoke") {
                 let member = v
                     .get("member")
-                    .or_else(|| v.get("memberID"))
                     .and_then(Value::as_str);
                 if let Some(member) = member {
                     let kept = v
@@ -857,10 +844,6 @@ impl RecordAuthority {
     /// The seq of an unresolved fork, if any.
     pub fn fork_seq(&self) -> Option<u64> {
         self.fork_seq
-    }
-    /// The `upgrade` seq of an in-place upgraded account (§16.1).
-    pub fn upgrade_seq(&self) -> Option<u64> {
-        self.state.upgrade_seq
     }
     /// Declared namespaces, from the genesis.
     pub fn namespaces(&self) -> &[String] {
@@ -1103,14 +1086,6 @@ pub struct HeldRecord {
     /// The envelope bytes (`{"body","signature"}`).
     pub bytes: Vec<u8>,
 }
-/// Which header format a record had.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HeaderFormat {
-    /// `colophon/operation/5`.
-    V5,
-    /// The legacy `colophon/operation/3` of an upgraded account (§11.5, §16.1).
-    V3,
-}
 /// The admission result of one header (§11.5, §19).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -1145,8 +1120,6 @@ pub struct Judged {
     pub path: String,
     /// The result.
     pub outcome: Outcome,
-    /// The format, when it parsed.
-    pub format: Option<HeaderFormat>,
     /// The header body digest, when it parsed.
     pub digest: Option<String>,
     /// Author.
@@ -1157,7 +1130,7 @@ pub struct Judged {
     pub id: Option<String>,
     /// Clock.
     pub clock: u64,
-    /// Level (`/3` is always `Write`).
+    /// Level.
     pub level: Option<Level>,
     /// The opened plaintext, when it authenticated and was admitted.
     pub plaintext: Option<Value>,
@@ -1166,7 +1139,7 @@ pub struct Judged {
     /// The header passed §11.5 steps 1–8 and so reserved a budget slot and counted its clock,
     /// whatever opening then found.
     pub reserved: bool,
-    /// The author-chain predecessor named by the header (`None` for the first, and for `/3`).
+    /// The previous header digest, or `None` when this header starts a chain.
     pub previous: Option<String>,
     /// The header carries a live stamp (a retained copy of a replaceable revision).
     pub live: bool,
@@ -1180,7 +1153,6 @@ impl Judged {
         Self {
             path: path.to_string(),
             outcome: Outcome::Invalid(why.code()),
-            format: None,
             digest: None,
             author: None,
             namespace: None,
@@ -1201,120 +1173,20 @@ impl Judged {
 struct Cand {
     path: String,
     digest: String,
-    format: HeaderFormat,
     header: OperationHeader,
     aad: Vec<u8>,
-    library: Option<String>,
 }
 
-fn legacy_aad(c: &Cand) -> Result<Vec<u8>> {
-    let h = &c.header;
-    canonical(&json!({
-        "author": h.author,
-        "authority": h.authority,
-        "clock": h.clock,
-        "created": h.created.0,
-        "epoch": h.epoch,
-        "id": h.id,
-        "library": c.library.clone().unwrap_or_default(),
-        "namespace": h.namespace,
-        "protocol": "colophon/operation/3",
-    }))
-}
-
-/// Parse a held record: `/5` through [`OperationHeader::parse`], `/3` as 0.3 §5 states the
-/// header (`library` in place of `account`, no `level` and no `previous`).
+/// Parse a held 0.5 operation header.
 fn parse_candidate(held: &HeldRecord) -> Result<Cand> {
-    let raw = RawEnvelope::parse(&held.bytes, bounds::OPERATION_HEADER_BODY, false)?;
-    let protocol = raw
-        .value
-        .get("protocol")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    match protocol.as_str() {
-        "colophon/operation/5" => {
-            let (header, _) = OperationHeader::parse(&held.bytes)?;
-            let aad = header.aad()?;
-            Ok(Cand {
-                path: held.path.clone(),
-                digest: header.digest(),
-                format: HeaderFormat::V5,
-                header,
-                aad,
-                library: None,
-            })
-        }
-        "colophon/operation/3" => {
-            let mut o = Obj::new(raw.value.clone(), "header")?;
-            let _ = o.string("protocol")?;
-            let library = o.string("library")?;
-            require(is_lower_hex(&library, 32), "library must be 32 hex")?;
-            let namespace = o.string("namespace")?;
-            require(valid_namespace(&namespace), "invalid namespace")?;
-            let author = o.key_id("author")?;
-            let epoch = o.uint("epoch")?;
-            require(epoch >= 1, "epoch starts at 1")?;
-            let id = o.key_id("id")?;
-            let clock = o.uint("clock")?;
-            require(
-                (1..=bounds::MAX_INTEGER).contains(&clock),
-                "clock out of range",
-            )?;
-            let authority = o.uint("authority")?;
-            require(authority >= 1, "authority must cite a seq")?;
-            let created = o.date("created")?;
-            let nonce = o.bytes("nonce", 12)?;
-            require(nonce.len() == 12, "nonce must be 12 bytes")?;
-            let ciphertext = o.bytes("ciphertext", bounds::OPERATION_HEADER_BODY)?;
-            require(ciphertext.len() >= 16, "ciphertext shorter than its tag")?;
-            let live = match o.opt_obj("live")? {
-                None => None,
-                Some(mut l) => {
-                    let account = l.string("libraryID")?;
-                    let slot = l.string("slot")?;
-                    let generation = l.uint("generation")?;
-                    let operation_id = l.key_id("operationID")?;
-                    l.finish_closed()?;
-                    Some(LiveStamp {
-                        account,
-                        slot,
-                        generation,
-                        operation_id,
-                    })
-                }
-            };
-            o.finish_closed()?;
-            let header = OperationHeader {
-                body: raw.body.clone(),
-                account: AccountId::parse(&"0".repeat(64))?,
-                namespace,
-                author,
-                epoch,
-                id,
-                clock,
-                authority,
-                created,
-                level: Level::Write,
-                previous: None,
-                nonce,
-                ciphertext,
-                live,
-                unknown: Unknown::default(),
-            };
-            let mut cand = Cand {
-                path: held.path.clone(),
-                digest: super::encoding::digest(&raw.body),
-                format: HeaderFormat::V3,
-                header,
-                aad: Vec::new(),
-                library: Some(library),
-            };
-            cand.aad = legacy_aad(&cand)?;
-            Ok(cand)
-        }
-        _ => Err(malformed("not a colophon/operation header")),
-    }
+    let (header, _) = OperationHeader::parse(&held.bytes)?;
+    let aad = header.aad()?;
+    Ok(Cand {
+        path: held.path.clone(),
+        digest: header.digest(),
+        header,
+        aad,
+    })
 }
 
 /// What the §9.5 walk needs of a held header.
@@ -1471,12 +1343,11 @@ fn resolution_targets(plaintext: &Value) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// Admit a held set of headers end to end (§11.5), `/5` and, for an upgraded account, `/3`.
+/// Admit a held set of 0.5 headers end to end (§11.5).
 ///
 /// Every record is checked in this order: parse, then signature under the author's member key
-/// from the verified state, account (or `library`) binding and path (a failure is
-/// `Outcome::Invalid` and reserves nothing); the upgrade fence (§11.5, last paragraph:
-/// `wrongFormat`); then steps 1–8 in fold order `(clock, author, id)` through [`admit`] with the
+/// from the verified state, account binding and path (a failure is
+/// `Outcome::Invalid` and reserves nothing); then steps 1–8 in fold order `(clock, author, id)` through [`admit`] with the
 /// author and namespace views derived from `auth`, including the walk of §9.5; then, for an
 /// admitted header, opening with the key in `keys` (`held:unavailable` without one;
 /// `invalidPayload`, `duplicateID`, `outOfScope` and `newerFormat` after it). Step 8 reserves a
@@ -1514,9 +1385,8 @@ fn stage_one(
         Err(f) => return Stage::Bad(Box::new(Judged::invalid(&h.path, f))),
     };
     let hd = &c.header;
-    // A `/5` header of another account is not this account's record at all. A `/3` header
-    // with another library is fenced out by format (§11.5), later.
-    if c.format == HeaderFormat::V5 && &hd.account != account {
+    // Account binding is checked before the signature and path.
+    if &hd.account != account {
         return Stage::Bad(Box::new(Judged::invalid(
             &h.path,
             malformed("header names another account"),
@@ -1596,7 +1466,6 @@ struct JudgeEnv<'a> {
     auth: &'a RecordAuthority,
     keys: &'a EpochKeys,
     account: AccountId,
-    upgrade: Option<u64>,
     /// The §9.5 kept set of each revoked member whose revocation is on the verified branch.
     kept: &'a BTreeMap<String, KeptSet>,
 }
@@ -1665,7 +1534,6 @@ fn judge_candidate(
     let mut j = Judged {
         path: c.path.clone(),
         outcome: Outcome::Admitted,
-        format: Some(c.format),
         digest: Some(c.digest.clone()),
         author: Some(hd.author.clone()),
         namespace: Some(hd.namespace.clone()),
@@ -1682,23 +1550,6 @@ fn judge_candidate(
     };
     if early {
         j.outcome = Outcome::Refused("notGranted");
-        return j;
-    }
-    // The upgrade fence (§11.5).
-    let fenced = match (env.upgrade, c.format) {
-        (Some(u), HeaderFormat::V3) => {
-            hd.authority >= u
-                || !c
-                    .library
-                    .as_deref()
-                    .is_some_and(|l| auth.account().has_legacy_id(l))
-        }
-        (Some(u), HeaderFormat::V5) => hd.authority < u,
-        (None, HeaderFormat::V3) => true,
-        (None, HeaderFormat::V5) => false,
-    };
-    if fenced {
-        j.outcome = Outcome::Refused("wrongFormat");
         return j;
     }
     let Some(member) = auth.member(&hd.author) else {
@@ -2084,7 +1935,7 @@ impl JudgeCache {
 /// [`judge_core`] with a cache, for a caller (the account) that judges a growing set again and
 /// again. `print` must be a hash of everything the judgement reads from `auth` that `auth`'s
 /// verified branch does not fix (members and their terms, expiries, revocations, the fork
-/// and upgrade seqs); the walk is resumed only when it is equal to the previous call's.
+/// seq); the walk is resumed only when it is equal to the previous call's.
 pub(crate) fn judge_cached(
     auth: &RecordAuthority,
     keys: &EpochKeys,
@@ -2280,7 +2131,6 @@ fn judge_with_prepared(
         auth,
         keys,
         account: account.clone(),
-        upgrade: auth.upgrade_seq(),
         kept: &kept,
     };
     for &ci in &walk {
@@ -2569,7 +2419,6 @@ pub(crate) fn judge_extend(
         auth,
         keys,
         account,
-        upgrade: auth.upgrade_seq(),
         kept: &kept,
     };
     let mut judged_new: Vec<(usize, Judged)> = Vec::with_capacity(fresh.len());
@@ -2795,7 +2644,7 @@ fn fold_proposals(
 }
 
 /// Admit a held set against the account's authority objects: the verifier's verdict, then
-/// [`judge_records`]. This is the end-to-end admission API for `/5` and legacy `/3` records.
+/// [`judge_records`]. This is the end-to-end admission API.
 pub fn admit_records(
     objects: &Objects,
     now_ms: i64,
@@ -2822,10 +2671,8 @@ pub struct HeaderInfo {
     pub clock: u64,
     /// Epoch.
     pub epoch: u64,
-    /// `previous` (always `None` for a `/3` header).
+    /// The previous header digest.
     pub previous: Option<String>,
-    /// Format.
-    pub format: HeaderFormat,
     /// Nonce.
     pub nonce: Vec<u8>,
     /// The path it is held at.
@@ -2848,7 +2695,6 @@ pub fn verified_headers(auth: &RecordAuthority, held: &[HeldRecord]) -> Vec<Head
                 clock: c.header.clock,
                 epoch: c.header.epoch,
                 previous: c.header.previous.clone(),
-                format: c.format,
                 nonce: c.header.nonce.clone(),
                 path: c.path.clone(),
                 live: c.header.live.is_some(),
@@ -2865,7 +2711,6 @@ pub fn chain_heads(headers: &[HeaderInfo], author: &str, namespace: &str) -> Vec
         .filter(|h| {
             h.author == author
                 && h.namespace == namespace
-                && h.format == HeaderFormat::V5
                 && !h.live
         })
         .collect();
@@ -2907,14 +2752,13 @@ pub fn revocation_reach(
 impl Outcome {
     /// The refusal as a [`Failure`], or `None` for `Admitted`.
     pub fn failure(&self) -> Option<Failure> {
-        const REASONS: [Reason; 12] = [
+        const REASONS: [Reason; 11] = [
             Reason::NotGranted,
             Reason::Expired,
             Reason::Revoked,
             Reason::WrongEpoch,
             Reason::ClockJump,
             Reason::BudgetSpent,
-            Reason::WrongFormat,
             Reason::InvalidPayload,
             Reason::OutOfScope,
             Reason::Fork,

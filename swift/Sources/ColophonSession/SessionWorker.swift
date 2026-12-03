@@ -150,12 +150,12 @@ actor SessionWorker {
 
     // MARK: Gate
 
-    nonisolated func termsJSONNonisolated(namespaces: [String], access: [Access], expires: String?, budget: UInt64?) -> String {
+    nonisolated func termsJSONNonisolated(namespaces: [String], access: [AccessKind], expires: String?, budget: UInt64?) -> String {
         Self.terms(namespaces: namespaces, access: access, expires: expires, budget: budget)
     }
     /// A member's terms (§9.1, §10.1): `records` for `namespaces` (sorted; absent when there are none) and `services`
     /// when asked, keys sorted.
-    nonisolated static func terms(namespaces: [String], access: [Access], expires: String?, budget: UInt64?, services: [ServiceTerms] = []) -> String {
+    nonisolated static func terms(namespaces: [String], access: [AccessKind], expires: String?, budget: UInt64?, services: [ServiceTerms] = []) -> String {
         var terms: [String: Any] = [:]
         if !namespaces.isEmpty { terms["records"] = namespaces.sorted().map { ["namespace": $0, "access": access.contains(.write) ? "write" : "read"] } }
         if !services.isEmpty { terms["services"] = servicesValue(services) }
@@ -202,7 +202,7 @@ actor SessionWorker {
     /// one, or a write budget larger than a requested one. `narrowed(requestTerms:options:)` replaces both as given, and
     /// the core does not compare them with the request (the approver sets them), so this is checked against the request
     /// as signed before anything is composed or signed.
-    nonisolated static func checkBounds(requestTerms: String, options: GrantOptions) throws {
+    nonisolated static func checkBounds(requestTerms: String, options: RecordGrantOptions) throws {
         guard let terms = (try? JSONSerialization.jsonObject(with: Data(requestTerms.utf8))) as? [String: Any] else { throw SessionError.invalidCommand }
         if let expires = options.expires, let asked = terms["expires"] as? String, expires > asked { throw SessionError.invalidCommand }
         if let budget = options.writeBudget, let asked = (terms["writes"] as? NSNumber)?.uint64Value, budget > asked { throw SessionError.invalidCommand }
@@ -237,7 +237,7 @@ actor SessionWorker {
     /// The request's own terms, narrowed by `options` (spec §9.1: a grant is covered by its request). A nil field keeps
     /// the request's; `namespaces` keeps only those record entries; `access` without `.write` lowers each entry to read;
     /// `expires` and `writeBudget` are added. Everything else in the request (kinds, services, conditions) is kept.
-    nonisolated static func narrowed(requestTerms: String, options: GrantOptions) -> String {
+    nonisolated static func narrowed(requestTerms: String, options: RecordGrantOptions) -> String {
         guard var terms = (try? JSONSerialization.jsonObject(with: Data(requestTerms.utf8))) as? [String: Any] else { return requestTerms }
         if var records = terms["records"] as? [[String: Any]] {
             if let keep = options.namespaces { records = records.filter { keep.contains(($0["namespace"] as? String) ?? "") } }
@@ -406,7 +406,7 @@ actor SessionWorker {
         }
         let pending = try objects("transitions/") + objects("vetoes/") + objects("receipts/")
         let report = try accountVerifyHistory(objects: AuthorityObjects(entries: try objects("authority/"), pending: pending,
-            heads: try objects("heads/"), predecessor: try objects("predecessor/")), nowMs: nowMs)
+            heads: try objects("heads/")), nowMs: nowMs)
         // A history that stops at a final layout raise still names its account: the engine opens it, stopped (spec §1).
         if report.kind == .newerFormat, report.account == nil { throw ColophonError.newerFormat(code: report.code, detail: report.detail ?? "") }
         guard let account = report.account else {
@@ -968,11 +968,7 @@ actor SessionWorker {
         _ = try? withLedger(account) { _ in () }
     }
 
-    static func accountKind(_ kind: MemberKind) -> AccountMemberKind {
-        switch kind { case .device: .device; case .app: .app; case .agent: .agent; case .server: .server }
-    }
-
-    func termsJSON(namespaces: [String], access: [Access], expires: String?, budget: UInt64?) -> String {
+    func termsJSON(namespaces: [String], access: [AccessKind], expires: String?, budget: UInt64?) -> String {
         Self.terms(namespaces: namespaces, access: access, expires: expires, budget: budget)
     }
 

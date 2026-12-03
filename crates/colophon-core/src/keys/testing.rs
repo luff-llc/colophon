@@ -1,9 +1,23 @@
 //! Published, fixed software keys for synthetic conformance assertions only.
 //! Never use this authenticator to protect a real library.
-use super::{malformed, Assertion, KeyDescriptor};
+use super::{malformed, KeyDescriptor};
 use crate::Result;
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use sha2::{Digest, Sha256};
+
+/// The exact bytes of a WebAuthn assertion, apart from its signature.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Assertion {
+    /// RP hash, flags, counter and any signed extension bytes.
+    pub authenticator_data: Vec<u8>,
+    /// The clientDataJSON bytes as signed.
+    pub client_data: Vec<u8>,
+}
+impl Assertion {
+    fn new(authenticator_data: Vec<u8>, client_data: Vec<u8>) -> Self {
+        Self { authenticator_data, client_data }
+    }
+}
 
 /// A deterministic test authenticator whose public private scalar is `[1; 32]`.
 #[doc(hidden)]
@@ -58,7 +72,7 @@ impl SyntheticAuthenticator {
     ) -> Result<SyntheticAssertion> {
         let client_data = crate::records::canonical(&serde_json::json!({
             "type": "webauthn.get",
-            "challenge": super::challenge(body),
+            "challenge": crate::v05::signature::challenge(body),
             "origin": origin,
         }))
         .map_err(malformed)?;

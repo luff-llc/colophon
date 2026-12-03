@@ -212,7 +212,6 @@ impl WriteIndex {
         records: impl Iterator<Item = &'a crate::v05::records::Judged>,
         auth: &RecordAuthority,
     ) {
-        use crate::v05::records::HeaderFormat;
         for r in records {
             let (Some(ns), Some(a)) = (r.namespace.as_deref(), r.author.as_deref()) else {
                 continue;
@@ -229,7 +228,7 @@ impl WriteIndex {
                 }
             }
             let signed = !matches!(r.outcome, Outcome::Invalid(_)) && auth.member(a).is_some();
-            if !(signed && r.format == Some(HeaderFormat::V5) && !r.live) {
+            if !(signed && !r.live) {
                 continue;
             }
             let Some(d) = r.digest.as_ref() else {
@@ -261,7 +260,7 @@ impl WriteIndex {
 }
 
 /// A hash of everything the judgement of records reads from the verified state besides the
-/// branch's own entries: the fork and upgrade seqs and every member with its terms, expiry,
+/// branch's own entries: the fork seq and every member with its terms, expiry,
 /// revocation and provisional standing.
 fn auth_print(verdict: &crate::v05::history::Verdict, auth: &RecordAuthority) -> [u8; 32] {
     use sha2::{Digest, Sha256};
@@ -270,14 +269,7 @@ fn auth_print(verdict: &crate::v05::history::Verdict, auth: &RecordAuthority) ->
         h.update(d.as_bytes());
         h.update(b"\n");
     }
-    h.update(
-        format!(
-            "fork:{:?};upgrade:{:?};",
-            auth.fork_seq(),
-            auth.upgrade_seq()
-        )
-        .as_bytes(),
-    );
+    h.update(format!("fork:{:?};", auth.fork_seq()).as_bytes());
     let members = auth.state().members();
     match serde_json::to_vec(members) {
         Ok(b) => h.update(b),
@@ -286,19 +278,15 @@ fn auth_print(verdict: &crate::v05::history::Verdict, auth: &RecordAuthority) ->
     h.finalize().into()
 }
 
-/// The body digest of a held authority entry, `/5` or the 0.4 prefix of an upgraded account.
+/// The body digest of a held authority entry.
 pub(super) fn entry_digest(bytes: &[u8]) -> Option<String> {
     use crate::v05::encoding::bounds;
-    if let Ok(e) = AuthEnvelope::parse(
+    AuthEnvelope::parse(
         bytes,
         bounds::AUTHORITY_BODY,
         bounds::AUTHORITY_BODY.saturating_mul(2),
         false,
-    ) {
-        return Some(e.digest);
-    }
-    let env = crate::keys::AuthorityEnvelope::from_json(bytes).ok()?;
-    Some(digest(&env.body))
+    ).ok().map(|e| e.digest)
 }
 
 pub(super) fn model_kind(k: &MemberKind) -> ModelKind {
@@ -341,7 +329,7 @@ pub(super) struct Retimed {
 impl Derived {
     /// The history verified at `inputs.now_ms`, when it leaves everything the record layer was
     /// derived from as `prior` has it: the same branch and the same `print` (members and their
-    /// terms, expiries, revocations, standing, fork and upgrade seqs). The epoch keys follow
+    /// terms, expiries, revocations, standing, fork seq). The epoch keys follow
     /// from the branch and the seeds, so they are the same too. `None` otherwise.
     pub(super) fn retimed(inputs: &Inputs<'_>, prior: &Derived) -> Option<Retimed> {
         let verdict = verify_history(inputs.objects, inputs.persisted, inputs.now_ms);

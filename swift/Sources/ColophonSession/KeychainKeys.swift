@@ -125,7 +125,7 @@ public actor KeychainKeys: AsyncKeyProvider {
     }
     #endif
 
-    public func publicKeys() async throws -> PublicKeys { try await withKey { try await $0.publicKeys() } }
+    public func publicKeys() async throws -> KeyPublicPoints { try await withKey { try await $0.publicKeys() } }
     public func sign(body: Data) async throws -> Data { try await withKey { try await $0.sign(body: body) } }
     public func sharedSecret(peer: Data) async throws -> SecretBytes { try await withKey { try await $0.sharedSecret(peer: peer) } }
 }

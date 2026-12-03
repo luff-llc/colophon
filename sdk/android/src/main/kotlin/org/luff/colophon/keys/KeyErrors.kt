@@ -1,21 +1,20 @@
 package org.luff.colophon.keys
 
-import com.luff.colophon.BindingException
 import java.util.concurrent.CancellationException
 
-/** Portable outcomes carried in BindingException.KeyProvider across the W5 callback. */
+/** Portable outcomes from Android platform key operations. */
 enum class KeyOutcome(val value: String) {
     CANCELLED("cancelled"), PRESENCE_FAILED("presenceFailed"), UNSUPPORTED_HERE("unsupportedHere"),
     CREDENTIAL_MISSING("credentialMissing"), HARDWARE_UNAVAILABLE("hardwareUnavailable"),
 }
 
-/** Read a portable provider outcome, including after a trip across the native callback. */
-fun keyOutcome(error: Throwable): KeyOutcome? = (error as? BindingException.KeyProvider)?.detail?.let { detail ->
-    KeyOutcome.entries.firstOrNull { detail.startsWith("${it.value}:") }
-}
+private class PlatformKeyFailure(val outcome: KeyOutcome, detail: String) : Exception(detail)
+
+/** Read a portable provider outcome. */
+fun keyOutcome(error: Throwable): KeyOutcome? = (error as? PlatformKeyFailure)?.outcome
 
 internal fun keyFailure(outcome: KeyOutcome, detail: String): Nothing =
-    throw BindingException.KeyProvider("${outcome.value}: $detail")
+    throw PlatformKeyFailure(outcome, detail)
 
 internal inline fun <T> keyCall(block: () -> T): T = try { block() } catch (error: Exception) {
     if (keyOutcome(error) != null) throw error

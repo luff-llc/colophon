@@ -74,10 +74,18 @@ describe('a 0.5 home slot', { skip: ready ? false : `build the module first: car
 
   test('before it is appointed a home serves nothing but its identity: every read is 404', async () => {
     for (const p of ['/head', '/authority?after=0&limit=64', '/pending?after=0&limit=64', '/pending/' + '0'.repeat(64),
-      '/changes', '/records/authority/00000001.json', '/records/blobs/' + '0'.repeat(64), '/predecessor/authority/00000001.json']) {
+      '/changes', '/records/authority/00000001.json', '/records/blobs/' + '0'.repeat(64)]) {
       assert.equal((await fetch(url(p))).status, 404, p);
     }
     assert.equal((await fetch(url(''))).status, 200);
+  });
+
+  test('predecessor paths are gone before any write can be admitted', async () => {
+    const retired = '/predecessor/authority/00000001.json';
+    for (const method of ['GET', 'HEAD', 'PUT']) {
+      assert.equal((await fetch(url(retired), { method })).status, 404, method);
+    }
+    assert.equal((await fetch(url('/records' + retired))).status, 400);
   });
 
   test('a body that is not strict JSON, or not the shape of the endpoint, is 422 malformed and stores nothing', async () => {

@@ -25,9 +25,9 @@ import ColophonSession
     func rejoin(keys: any AsyncKeyProvider) async {}
     func scanRequest(_ data: Data) async throws -> ScannedRequest { throw SessionError.notReady }
     func rejectPairing(_ pairing: AccountPairing) async throws {}
-    func approve(_ request: AccessRequest, pairing: AccountPairing, grant: GrantOptions?) async throws {}
+    func approve(_ request: AccessRequest, pairing: AccountPairing, grant: RecordGrantOptions?) async throws {}
     var approvedServices: [ServiceTerms]?
-    func approve(_ request: AccessRequest, pairing: AccountPairing, services: ServiceGrant, grant: GrantOptions?) async throws {
+    func approve(_ request: AccessRequest, pairing: AccountPairing, services: ServiceGrant, grant: RecordGrantOptions?) async throws {
         approvedServices = services.services
     }
     func revoke(memberID: String) async throws {}
@@ -61,7 +61,7 @@ private func activation() -> SeenActivation {
 
 @MainActor struct GateStateTests {
     private let presentation = LibraryPresentation(appName: "Later", promise: "Keep it.")
-    private static let allPhases: [SessionPhase] = [.opening, .noLibrary, .creating, .migrating, .waitingForDownload, .waitingForApproval,
+    private static let allPhases: [SessionPhase] = [.opening, .noLibrary, .creating, .waitingForDownload, .waitingForApproval,
         .denied, .unavailable(reason: "offline"), .updateRequired, .stopped(seq: 4, layout: 3), .ready, .refreshing, .retry, .locked,
         .failed(error: .keysUnavailable(detail: "locked")), .failed(error: .other(detail: "x"))]
 
@@ -80,7 +80,7 @@ private func activation() -> SeenActivation {
         let expected: [String: [GateAction]] = [
             "library.opening": [], "library.creating": [], "library.waitingForDownload": [], "library.refreshing": [],
             "library.noLibrary": [.create, .join], "library.locked": [.unlock], "library.retryPhase": [.retry],
-            "library.updateRequired": [.retry], "library.stopped": [], "library.migrating": [.retry], "library.waitingForApproval": [.checkAgain, .cancelPairing],
+            "library.updateRequired": [.retry], "library.stopped": [], "library.waitingForApproval": [.checkAgain, .cancelPairing],
             "library.denied": [.retry], "library.unavailable": [.retry], "library.failed": [.retry],
         ]
         var seen: Set<String> = []
@@ -118,9 +118,6 @@ private func activation() -> SeenActivation {
         #expect(stopped.title == "Update to Continue" && stopped.message.contains("moved to a newer format") && stopped.message.contains("Update the app"))
         #expect(GateModel.content(phase: .stopped(seq: 4, layout: 3), usable: true, presentation: presentation, capabilities: .init(rejoin: false, recovery: false))
                 == .content(status: StoppedWords.status, controls: []), "a stopped account keeps showing what it holds")
-        guard case .screen(let migrating) = GateModel.content(phase: .migrating, usable: false, presentation: presentation,
-                                                              capabilities: .init(rejoin: false, recovery: false), migrationProgress: 1.7) else { Issue.record("migrating"); return }
-        #expect(migrating.progress == .fraction("Upgrading library", 1), "progress is clamped")
     }
 
     /// With usable content the gate shows the content; a status line (never a blank) while it refreshes or retries.

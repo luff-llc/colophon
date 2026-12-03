@@ -1,6 +1,4 @@
 #![allow(clippy::unwrap_used)]
-mod support;
-use base64::{engine::general_purpose::STANDARD, Engine};
 use colophon_core::{
     domain::{DomainModule, Reducer},
     domains::saved::{import::*, source_id, ReadingSaved, SavedState},
@@ -8,7 +6,6 @@ use colophon_core::{
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use support::*;
 fn blob(n: u8, media: &str) -> Value {
     json!({"digest":format!("{n:064x}"),"size":128,"mediaType":media})
 }
@@ -631,112 +628,6 @@ fn import_effects_head_rebase_and_no_presence_or_enablement() {
     );
 }
 
-fn saved_vector() -> Value {
-    let (mut lib, owner, _) = create();
-    let m = manifest(1, false);
-    let commands = vec![
-        (
-            "capture",
-            json!({"id":"item","title":"Synthetic retained document","future":{"preserved":true}}),
-        ),
-        (
-            "retainSource",
-            json!({"id":m["id"],"item":"item","manifest":m,"select":true,"expect":null}),
-        ),
-        (
-            "position",
-            json!({"item":"item","source":m["id"],"position":{"kind":"passage","id":"p","offsetUTF16":4},"expect":null}),
-        ),
-        ("reviseAnnotation", annotation("a", json!([]), "create", &m)),
-        (
-            "reviseAnnotation",
-            annotation("b", json!(["a"]), "edit", &m),
-        ),
-        (
-            "reviseAnnotation",
-            annotation("c", json!(["a"]), "edit", &m),
-        ),
-        (
-            "editMetadata",
-            json!({"id":"item","title":"Stale title","expect":"missing"}),
-        ),
-        (
-            "capture",
-            json!({"id":"link","title":"Link","url":"https://example.org/a"}),
-        ),
-        (
-            "followFeed",
-            json!({"id":"feed","url":"https://example.org/feed","title":"Feed","folders":[],"expect":null}),
-        ),
-        (
-            "reviseView",
-            json!({"id":"view-root","view":"view","parents":[],"name":"Saved","query":{"retention":"saved"},"deleted":false}),
-        ),
-        (
-            "setMagazineSubscription",
-            json!({"id":"sub","publication":"wired","status":"active","plan":"digital","expect":null}),
-        ),
-    ];
-    for (i, (kind, p)) in commands.into_iter().enumerate() {
-        write(&mut lib, &owner, "reading.saved", kind, p, 100 + i as u8);
-    }
-    let activity = success(
-        lib.query("reading.saved", "item", json!({"id":"link"}), NOW)
-            .unwrap(),
-    )["value"]["heads"]["activity"]
-        .clone();
-    write(
-        &mut lib,
-        &owner,
-        "reading.saved",
-        "delete",
-        json!({"id":"link","expectActivity":activity}),
-        120,
-    );
-    write(
-        &mut lib,
-        &owner,
-        "reading.saved",
-        "editMetadata",
-        json!({"id":"link","title":"Late"}),
-        121,
-    );
-    let cases = vec![
-        ("items", json!({"limit":1})),
-        ("item", json!({"id":"item"})),
-        ("item", json!({"id":"link"})),
-        ("readingCounts", json!({})),
-        ("sources", json!({"item":"item","kind":"versions"})),
-        ("position", json!({"item":"item"})),
-        ("annotations", json!({})),
-        ("annotation", json!({"thread":"thread"})),
-        ("annotationHistory", json!({"thread":"thread","limit":2})),
-        ("feeds", json!({})),
-        ("feedEntries", json!({"feed":"feed"})),
-        ("savedViews", json!({})),
-        ("savedView", json!({"id":"view"})),
-        ("reviewQueue", json!({})),
-        ("reviewHistory", json!({})),
-        ("answers", json!({})),
-        ("answer", json!({"id":"absent"})),
-        ("connections", json!({})),
-        ("subscriptions", json!({})),
-        ("conflicts", json!({"object":"item"})),
-    ];
-    let queries:Vec<_>=cases.into_iter().map(|(name,args)|json!({"name":name,"args":args,"expected":success(lib.query("reading.saved",name,args.clone(),NOW).unwrap())})).collect();
-    let records: BTreeMap<_, _> = lib
-        .records()
-        .iter()
-        .map(|(path, bytes)| (path.clone(), STANDARD.encode(bytes)))
-        .collect();
-    let vector = json!({"namespace":"reading.saved","queries":queries,"records":records});
-    vector
-}
-#[test]
-fn deterministic_saved_vector() {
-    assert_eq!(saved_vector(), saved_vector());
-}
-
 #[test]
 fn every_legacy_kind_has_a_verified_effect_mapping() {
     let m = manifest(31, false);
@@ -955,54 +846,6 @@ fn feed_browse_window_does_not_delete_kept_items() {
 }
 
 #[test]
-fn saved_records_random_delivery_and_checkpoint_replay() {
-    let vector = saved_vector();
-    let mut records: Vec<_> = vector["records"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(p, b)| (p.clone(), STANDARD.decode(b.as_str().unwrap()).unwrap()))
-        .collect();
-    let mut seed = 0x1234567u64;
-    for i in (1..records.len()).rev() {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        records.swap(i, seed as usize % (i + 1));
-    }
-    let mut partial = BTreeMap::new();
-    for chunk in records.chunks(5) {
-        partial.extend(chunk.iter().cloned());
-        let lib = colophon_core::library::Library::open(partial.clone(), keys(1).public());
-        if let Ok(mut lib) = lib {
-            unlock(&mut lib, &keys(1));
-            if let Ok(checkpoint) = lib.checkpoint("reading.saved") {
-                let before = success(lib.view("reading.saved", NOW).unwrap());
-                assert!(lib
-                    .restore_checkpoint("reading.saved", &checkpoint)
-                    .unwrap());
-                assert_eq!(before, success(lib.view("reading.saved", NOW).unwrap()));
-            }
-        }
-    }
-    let lib = opened(partial, &keys(1));
-    for query in vector["queries"].as_array().unwrap() {
-        assert_eq!(
-            success(
-                lib.query(
-                    "reading.saved",
-                    query["name"].as_str().unwrap(),
-                    query["args"].clone(),
-                    NOW
-                )
-                .unwrap()
-            ),
-            query["expected"]
-        );
-    }
-}
-
-#[test]
 fn content_identity_can_be_shared_without_merging_occurrences() {
     let (mut s, m) = populated();
     add(
@@ -1060,28 +903,4 @@ fn shelf_ties_use_admitted_order_and_ignore_claimed_dates() {
         q(&s, "items", json!({"query":{"sort":"oldest"}}))["rows"][0]["id"],
         "z"
     );
-}
-
-#[test]
-fn generated_tools_validate_nested_shapes_and_enums_before_signing() {
-    let (lib, _, _) = create();
-    assert!(lib
-        .begin_write(
-            "reading.saved",
-            "setState",
-            json!({"id":"x","consumption":"invented"}),
-            NOW,
-            [201; 32]
-        )
-        .is_err());
-    let m = manifest(44, false);
-    assert!(lib
-        .begin_write(
-            "reading.saved",
-            "retainSource",
-            json!({"id":m["id"],"item":"x","manifest":m,"select":true}),
-            NOW,
-            [202; 32]
-        )
-        .is_err());
 }

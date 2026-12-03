@@ -80,15 +80,15 @@ describe('a stored record', () => {
       const s = await running.relay.slot('test');
       const body = Buffer.from('a record');
       const given = 'f'.repeat(64); // not the body's digest: shows which one is used
-      assert.equal(await s.putImmutable('ops/a/1.json', body, given), 201);
-      assert.equal(s.current.get('ops/a/1.json').sha256, given);
+      assert.equal(await s.putImmutable('ops/a/notes/1.json', body, given), 201);
+      assert.equal(s.current.get('ops/a/notes/1.json').sha256, given);
       assert.equal(await s.replaceRequest('requests/r.json', body, undefined, given), 201);
       assert.equal(s.current.get('requests/r.json').sha256, given);
       // Without one, the body's own digest.
-      assert.equal(await s.putImmutable('ops/a/2.json', body), 201);
-      assert.equal(s.current.get('ops/a/2.json').sha256, sha(body));
+      assert.equal(await s.putImmutable('ops/a/notes/2.json', body), 201);
+      assert.equal(s.current.get('ops/a/notes/2.json').sha256, sha(body));
       // A read still checks the stored bytes against the index.
-      const res = await fetch(`http://127.0.0.1:${running.port}/v1/libraries/test/records/ops/a/1.json`);
+      const res = await fetch(`http://127.0.0.1:${running.port}/v1/libraries/test/records/ops/a/notes/1.json`);
       assert.equal(res.status, 500);
     } finally { await running.close(); await rm(dir, { recursive: true, force: true }); }
   });

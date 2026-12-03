@@ -33,19 +33,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: rust-core
-      # cargo fmt --all -- --check fails on origin/main (57 existing files).
-      # Keep the verified clean scope until that formatting debt is fixed separately.
-      - name: Check formatting of legacy conformance code
-        run: >-
-          rustfmt --edition 2021 --check
-          crates/colophon-core/src/legacy_draft1/mod.rs
-          crates/colophon-core/src/legacy_draft1/terms.rs
-          crates/colophon-core/src/legacy_draft1/speaks.rs
-          crates/colophon-core/tests/legacy_draft1_conformance.rs
       - name: Clippy (all workspace targets, warnings denied)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Replay committed legacy vectors
-        run: cargo test -p colophon-core --test legacy_draft1_conformance --locked
       - name: Colophon 0.5 engine and conformance runner
         run: cargo test -p colophon-core --test v05_engine --test v05_candidate --locked -- --nocapture
       - name: Check deterministic candidate vector regeneration

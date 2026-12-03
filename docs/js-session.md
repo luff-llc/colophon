@@ -8,11 +8,6 @@ native apps, with the same names where JavaScript allows, over the `web05` wasm-
 What the session decides: nothing about the account. Every verdict (phase, access, notices, deadlines, who may veto) is
 the engine's; the session only chooses what to show and what to call next.
 
-The 0.4 package (`@colophon/core`, `js/src/index.ts`, [js-api.md](js-api.md)) is unchanged and still built from the same
-wasm module. What still applies from it: the build (`js/scripts/build.sh`), and the shape of its WebCrypto and passkey
-providers, which the session's own `WebCryptoKeyProvider` and `PasskeyProvider` follow. Its `Library` object and
-`KeyProvider` are 0.4 only.
-
 ## The pieces
 
 | File | What it is |
@@ -331,7 +326,7 @@ refused:revoked` at the door, or refused by its own check once it has synced the
 * Cancellation is an `AbortSignal`. `lock()` and `shutdown()` are synchronous.
 * Blob calls are functions taking the session (`putBlob(session, data, …)`), and take bytes, not files or streams.
 * `RecordMedium.write` is asynchronous; `changes(listener)` returns the function that stops it.
-* Not built here: the session-level steps of the Swift move (`ColophonMigration`), a UI kit, `rejoin` with a recovery
+* Not built here: a UI kit, `rejoin` with a recovery
   kit screen, file watching for `FileMedium`.
 
 ## What was run, and what was not

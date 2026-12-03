@@ -48,7 +48,7 @@ import Observation
     public convenience init(scanned: ScannedRequest, session: any LibrarySessionSource, now: Date = .now) {
         self.init(request: scanned.request, pairing: scanned.pairing, code: nil, session: session, now: now)
     }
-    public func grant(now: Date = .now) throws -> GrantOptions {
+    public func grant(now: Date = .now) throws -> RecordGrantOptions {
         if let reviewError { throw LibraryUIError.unavailable(reviewError) }
         guard code == nil || codeMatches else { throw LibraryUIError.unavailable("Compare the code on both devices before approving.") }
         guard (!namespaces.isEmpty || !services.isEmpty), namespaces.isSubset(of: Set(request.namespaces)) else {
@@ -62,7 +62,7 @@ import Observation
             guard let value = UInt64(budget), value > 0 else { throw LibraryUIError.unavailable("Enter a whole number of changes greater than zero.") }
             writeBudget = value
         }
-        return GrantOptions(namespaces: request.namespaces.filter(namespaces.contains), access: access,
+        return RecordGrantOptions(namespaces: request.namespaces.filter(namespaces.contains), access: access,
                             expires: limitsExpiry ? expires.ISO8601Format() : nil, writeBudget: writeBudget)
     }
     public func approve(session: any LibrarySessionSource, now: Date = .now) async -> Bool {

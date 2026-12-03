@@ -43,11 +43,11 @@ private class StoredKeys(private val directory: File, private val name: String) 
     }
     private val signing = pair("signing")
     private val agreement = pair("agreement")
-    override suspend fun publicKeys() = PublicKeys(P256.point(signing.public as ECPublicKey), P256.point(agreement.public as ECPublicKey))
+    override suspend fun publicKeys() = KeyPublicPoints(P256.point(signing.public as ECPublicKey), P256.point(agreement.public as ECPublicKey))
     override suspend fun sign(body: ByteArray) = P256.sign(signing.private, body)
     override suspend fun sharedSecret(peer: ByteArray) = SecretBytes.adopt(P256.agree(agreement.private, peer))
 }
-private class RemoteOwner(private val keys: PublicKeys) : AsyncKeyProvider {
+private class RemoteOwner(private val keys: KeyPublicPoints) : AsyncKeyProvider {
     override suspend fun publicKeys() = keys
     override suspend fun sign(body: ByteArray) = decode(event(mapOf("event" to "sign", "body" to encode(body))).string("signature")!!)
     override suspend fun sharedSecret(peer: ByteArray): SecretBytes = error("remote ECDH not offered")
@@ -118,7 +118,7 @@ private class CrossDriver {
                 })
             }
             val extra = (c["extra"] as? Map<String, String>)?.let {
-                listOf(AdditionalController(RemoteOwner(PublicKeys(decode(it.getValue("signing")), decode(it.getValue("agreement")))), "Other platform owner"))
+                listOf(AdditionalController(RemoteOwner(KeyPublicPoints(decode(it.getValue("signing")), decode(it.getValue("agreement")))), "Other platform owner"))
             } ?: listOf()
             // A member that also asks for services (a rig provisioning by grant): [{audience, purposes}].
             val services = (c["services"] as? List<Map<String, Any?>> ?: listOf()).map { ServiceTerms(it["audience"] as String, it["purposes"] as List<String>) }

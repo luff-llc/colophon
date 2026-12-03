@@ -377,10 +377,7 @@ impl State {
                 .bind_admitted_prefix(state, &crate::records::hex(&digest));
         }
     }
-    pub(crate) fn can_insert_retained(&self, op: &AdmittedOperation) -> bool {
-        self.sidecar.can_insert_retained()
-            && matches!(&self.projection, ProjectionState::Podcasts(state) if state.can_insert_retained(op))
-    }
+
     pub(crate) fn live_is_after(&self, op: &AdmittedOperation) -> bool {
         self.playback_order
             .get(op.payload["id"].as_str().unwrap_or(""))

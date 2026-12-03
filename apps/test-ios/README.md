@@ -43,7 +43,6 @@ line or with the `COLOPHON_*` environment variables the build script passes thro
 | Reach over | `http://127.0.0.1:8790/v1/libraries/` | Where the home's requests go instead (the relay on this Mac). Empty: sent as named. Plain `http` only to loopback. |
 | Home service | `http://127.0.0.1:8791/provision` | Provisions a new account's slot. |
 | Home service token | (none) | The token `colophon-test-home` prints at start-up; it refuses requests without it. |
-| Relying party (build only) | `id.toolsperson.com` | The passkey's WebAuthn relying party. |
 
 "Use staging" fills `https://colophon.toolsperson.com/v1/libraries/` (`COLOPHON_STAGING_PREFIX`), empties "Reach
 over" and sets "Home service" to `https://colophon.toolsperson.com/v1/provision` (`COLOPHON_STAGING_PROVISIONER`), which
@@ -52,7 +51,7 @@ takes the same `{"slot","base","account"}` request as `apps/test-home` and gives
 
 ## Use it
 
-* **Create**: with a passkey, or (simulator and debug builds) a software owner key in the Keychain, labelled "test only".
+* **Create**: with a software owner key (simulator and debug builds) in the Keychain, labelled "test only".
 * **Add a device** (owner): Devices shows an invite (QR and text: the home, the account ID and the account's
   `authority/` history). On the new device, scan it, paste it or open its link: that only fills a confirmation screen
   with the home's host and the account ID in short form. Nothing is stored and nothing is sent until you tap "Ask to
@@ -80,25 +79,8 @@ No secret is shown or logged: the log holds phases, outcomes, errors, key IDs an
 and the last invite or request shown to `Documents/log.txt` and `Documents/outbox.txt` in the app's container, for
 scripted runs.
 
-## Passkeys on a real iPhone
-
-ASAuthorization only offers a passkey for a relying party whose domain lists the app. The association file for
-`works.luff.colophon.testapp` is now live on `id.toolsperson.com`
-(`https://id.toolsperson.com/.well-known/apple-app-site-association`, served as `application/json`, no redirect), in
-this form:
-
-```json
-{"webcredentials": {"apps": ["<TEAMID>.works.luff.colophon.testapp"]}}
-```
-
-and the app must be signed with that team and carry the entitlement `com.apple.developer.associated-domains =
-["webcredentials:id.toolsperson.com"]`. Neither the entitlement nor a team is checked in: add both locally for a device
-build. In the Simulator without them, "Create with a passkey" fails with the platform's error, shown in full.
-
 ## What is not implemented or not proven
 
-* Passkey creation has not run: the association file is live, but the entitlement and a signing team are not in this
-  repository and no signed device build was made. The software owner key path is what the UI test runs.
 * The camera scanner (VisionKit) is not available in the Simulator; the scripted run feeds the scanned request through a
   debug-only link, so the camera path itself has not run.
 * A joined device is a member only: it cannot approve, revoke or veto (adding it as a second controller with the seed

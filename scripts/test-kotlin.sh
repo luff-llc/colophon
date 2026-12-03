@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds what the Kotlin SDK's JVM tests need and runs them (sdk/kotlin): the release library, the generated
 # bindings (checked against the committed ones), the conformance library and its bindings, the relay's home module,
-# then every test: the 0.4 wrappers, the 0.5 session and the 0.6 hosts, including the journeys against the real relay
+# then every test: the 0.5 session and the 0.6 hosts, including the journeys against the real relay
 # (Bun with the Rust home module) over real WebSockets. Without Bun or the
 # module the journeys fail; they never pass by skipping. Extra arguments go to Gradle (for example
 # `--tests 'com.luff.colophon.session.*'`).

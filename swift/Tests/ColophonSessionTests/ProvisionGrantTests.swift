@@ -21,10 +21,10 @@ final class CountingKeys: AsyncKeyProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
     var signs: Int { lock.withLock { count } }
-    var form: KeyForm { inner.form }
+    var form: SignForm { inner.form }
     func assert(challenge: String, prfSalt: Data?) async throws -> KeyAssertion? { try await inner.assert(challenge: challenge, prfSalt: prfSalt) }
     func prf(salt: Data) async throws -> SecretBytes? { try await inner.prf(salt: salt) }
-    func publicKeys() async throws -> PublicKeys { try await inner.publicKeys() }
+    func publicKeys() async throws -> KeyPublicPoints { try await inner.publicKeys() }
     func sign(body: Data) async throws -> Data { lock.withLock { count += 1 }; return try await inner.sign(body: body) }
     func sharedSecret(peer: Data) async throws -> SecretBytes { try await inner.sharedSecret(peer: peer) }
     func keyDescriptor() async throws -> KeyDescriptorView { try await inner.keyDescriptor() }
@@ -100,7 +100,7 @@ final class CountingKeys: AsyncKeyProvider, @unchecked Sendable {
         }
     }
 
-    /// The public combined overload, for a request with finite bounds (an expiry and a write budget): a `GrantOptions`
+    /// The public combined overload, for a request with finite bounds (an expiry and a write budget): a `RecordGrantOptions`
     /// expiry later than requested, or a budget larger than requested, is refused before anything is signed and the
     /// pairing is not spent; one inside the bounds is approved with it.
     @Test func theCombinedApprovalRefusesToWidenTheRequestsOwnBounds() async throws {
@@ -120,17 +120,17 @@ final class CountingKeys: AsyncKeyProvider, @unchecked Sendable {
         let scanned = try await op.session.scanRequest(raw)
         await #expect(throws: SessionError.invalidCommand) {
             try await op.session.approve(scanned.request, pairing: scanned.pairing, services: ServiceGrant(),
-                                         grant: GrantOptions(namespaces: nil, access: nil, expires: Self.date(Self.t0 + 2 * 86_400_000), writeBudget: nil))
+                                         grant: RecordGrantOptions(namespaces: nil, access: nil, expires: Self.date(Self.t0 + 2 * 86_400_000), writeBudget: nil))
         }
         await #expect(throws: SessionError.invalidCommand) {
             try await op.session.approve(scanned.request, pairing: scanned.pairing, services: ServiceGrant(),
-                                         grant: GrantOptions(namespaces: nil, access: nil, expires: nil, writeBudget: 10))
+                                         grant: RecordGrantOptions(namespaces: nil, access: nil, expires: nil, writeBudget: 10))
         }
         #expect(!op.session.members.contains { $0.id == scanned.request.id }, "nothing was granted")
         // The same pairing, never spent, approves inside the bounds.
         let inside = Self.t0 + 3_600_000
         try await op.session.approve(scanned.request, pairing: scanned.pairing, services: ServiceGrant(),
-                                     grant: GrantOptions(namespaces: nil, access: nil, expires: Self.date(inside), writeBudget: 3))
+                                     grant: RecordGrantOptions(namespaces: nil, access: nil, expires: Self.date(inside), writeBudget: 3))
         let granted = try #require(op.session.members.first { $0.id == scanned.request.id })
         #expect(granted.expiresMs == inside)
         #expect(granted.grant?.writeBudget == 3)

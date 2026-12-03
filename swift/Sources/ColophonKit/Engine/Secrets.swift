@@ -16,7 +16,6 @@ import Security
 ///   zeroes those when they are released), the `CFData` a Keychain read returns and the Keychain's own
 ///   buffers on write;
 /// * registers and stack slots the compiler uses while bytes are copied in, and pages the system swaps;
-/// * the generated 0.4 `KeyProvider` callback interface, which can only return a `Data` (see `SoftwareKeys`).
 public final class SecretBytes: @unchecked Sendable {
     // Immutable after `init`: the memory is written once, read through borrowed views, and zeroed in `deinit`.
     private let base: UnsafeMutableRawPointer?

@@ -73,7 +73,6 @@ fn role(r: wr::StepRole) -> StepRole {
         wr::StepRole::Primary => StepRole::Primary,
         wr::StepRole::Cosignature => StepRole::Cosignature,
         wr::StepRole::Possession => StepRole::Possession,
-        wr::StepRole::Handover => StepRole::Handover,
     }
 }
 pub(crate) fn step(s: &wr::SigningStep) -> AccountSigningStep {
@@ -241,31 +240,25 @@ pub(crate) fn epoch_secrets(
     r
 }
 pub(crate) fn slots(a: &acc::Account) -> Result<Vec<SlotInfo>, AccountError> {
-    Ok(a.slots()?
+    a.slots()?
         .into_iter()
-        .map(|s| SlotInfo {
+        .map(|s| Ok(SlotInfo {
             index: s.index as u64,
-            kind: slot_kind(&s.kind),
-            kind_raw: slot_kind_raw(&s.kind),
+            kind: slot_kind(&s.kind)?,
             label: s.label,
-            controllers: s
-                .controllers
+            controllers: s.controllers
                 .into_iter()
                 .map(|(id, label)| SlotController { id, label })
                 .collect(),
-        })
-        .collect())
+        }))
+        .collect()
 }
-pub(crate) fn slot_kind_raw(s: &str) -> Option<String> {
-    (slot_kind(s) == SlotKind::Unknown).then(|| s.to_string())
-}
-/// A slot's protocol spelling as a typed kind.
-pub(crate) fn slot_kind(s: &str) -> SlotKind {
+fn slot_kind(s: &str) -> Result<SlotKind, AccountError> {
     match s {
-        "sealed" => SlotKind::Sealed,
-        "prf" => SlotKind::Prf,
-        "combined" => SlotKind::Combined,
-        _ => SlotKind::Unknown,
+        "sealed" => Ok(SlotKind::Sealed),
+        "prf" => Ok(SlotKind::Prf),
+        "combined" => Ok(SlotKind::Combined),
+        _ => Err(AccountError::internal("unknown vault slot kind")),
     }
 }
 /// The §1 result code split into its kind and the reason after `refused:`.
@@ -769,7 +762,6 @@ pub(crate) fn authority_objects(
         entries: take(o.entries, "an entry")?,
         pending: take(o.pending, "a pending object")?,
         heads: take(o.heads, "a head")?,
-        predecessor: take(o.predecessor, "a predecessor entry")?,
     })
 }
 pub(crate) fn earlier_attempts(
@@ -833,9 +825,8 @@ mod tests {
             denial_reason("revoked"),
             (AccountDenialReason::Revoked, None)
         );
-        assert_eq!(slot_kind_raw("strange").as_deref(), Some("strange"));
-        assert_eq!(slot_kind("combined"), SlotKind::Combined);
-        assert_eq!(slot_kind("strange"), SlotKind::Unknown);
+        assert_eq!(slot_kind("combined").unwrap(), SlotKind::Combined);
+        assert!(slot_kind("strange").is_err());
         assert_eq!(controller_role("approve"), ControllerRole::Approve);
         assert_eq!(controller_role("strange"), ControllerRole::Unknown);
     }

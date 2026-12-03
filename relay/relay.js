@@ -153,18 +153,16 @@ export function classifyPath(p) {
   if (!p.endsWith('.json')) return null;
   if (parts.length === 2 && parts[0] === 'authority') return 'record';
   if (parts.length === 2 && parts[0] === 'requests') return 'request';
-  if (parts.length === 3 && parts[0] === 'ops') return 'record';
   if (parts.length === 4 && parts[0] === 'ops') return 'record';
   if (parts.length === 4 && parts[0] === 'history') return 'record';
   if (parts.length === 4 && parts[0] === 'state') return 'state';
   return null;
 }
 
-/** Authority, requests and legacy three-part ops always match; namespaced paths match `ns`. */
+/** Authority and requests always match; namespaced paths match `ns`. */
 export function pathInNamespace(p, ns) {
   const parts = p.split('/');
   if (parts[0] === 'authority' || parts[0] === 'requests') return true;
-  if (parts.length === 3 && parts[0] === 'ops') return true;
   if (parts.length === 4 && (parts[0] === 'ops' || parts[0] === 'state' || parts[0] === 'history')) {
     return parts[2] === ns;
   }
@@ -649,7 +647,6 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       continue;
     }
     if (entry && entry.open === true) auth.set(name, null);
-    else if (entry && entry.home && !entry.token && !entry.tokenSha256) auth.set(name, Buffer.alloc(32)); // calls only: no bearer matches
     else if (entry && typeof entry.tokenSha256 === 'string' && HEX64.test(entry.tokenSha256)) auth.set(name, Buffer.from(entry.tokenSha256, 'hex'));
     else if (entry && typeof entry.token === 'string' && entry.token.length >= 16) auth.set(name, createHash('sha256').update(entry.token).digest());
     else throw new Error(`Library slot ${name} needs tokenSha256, a token of at least 16 characters, or open: true`);
@@ -1255,7 +1252,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (scope !== 'all' && (scope === 'private') !== privatePath(url.pathname)) { req.resume(); throw new HttpError(404, 'Not found'); }
     if (provisioning.enabled && url.pathname === '/v1/provision') return door(req, res);
     if (url.pathname.startsWith('/v1/operator/')) return operator(req, res, url);
-    const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|predecessor|routes|stream)(?:\/(.*))?)?$/.exec(url.pathname);
+    const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|routes|stream)(?:\/(.*))?)?$/.exec(url.pathname);
     if (!route) throw new HttpError(404, 'Not found');
     const [, name, section, recordPath] = route;
     // With provisioning on, a slot this home does not hold is named as such (an app asks for its
@@ -1285,7 +1282,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       }
       return serveBatch(res, s, paths.map((path) => ({ path, status: 200 })));
     }
-    if (!s.home && ['head', 'authority', 'pending', 'predecessor'].includes(section)) throw new HttpError(404, 'Not found');
+    if (!s.home && ['head', 'authority', 'pending'].includes(section)) throw new HttpError(404, 'Not found');
     if (!section) {
       if (req.method !== 'GET') throw new HttpError(405, 'Method not allowed', { allow: 'GET' });
       const published = Object.fromEntries(Object.entries(effective).filter(([k]) => !UNPUBLISHED.includes(k)));

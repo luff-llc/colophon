@@ -5,8 +5,8 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
-import com.luff.colophon.BindingException
-import com.luff.colophon.KeyProvider
+import com.luff.colophon.session.AsyncKeyProvider
+import com.luff.colophon.session.SecretBytes
 import com.luff.colophon.PlatformKeys
 import java.security.InvalidAlgorithmParameterException
 import java.security.KeyFactory
@@ -28,17 +28,16 @@ import java.security.spec.ECGenParameterSpec
  */
 class KeystoreKeys private constructor(
     private val load: () -> Loaded,
-) : KeyProvider {
+) : AsyncKeyProvider {
     private class Loaded(val keys: PlatformKeys, val strongBox: Boolean)
     private val loaded by lazy { load() }
 
     /** True only after the provider has been materialized and StrongBox generation succeeded. */
     val usedStrongBox: Boolean get() = loaded.strongBox
 
-    override fun signingPublicKey(): ByteArray = loaded.keys.signingPublicKey()
-    override fun agreementPublicKey(): ByteArray = loaded.keys.agreementPublicKey()
-    override fun sign(body: ByteArray): ByteArray = loaded.keys.sign(body)
-    override fun agree(peer: ByteArray): ByteArray = loaded.keys.agree(peer)
+    override suspend fun publicKeys() = loaded.keys.publicKeys()
+    override suspend fun sign(body: ByteArray) = loaded.keys.sign(body)
+    override suspend fun sharedSecret(peer: ByteArray): SecretBytes = loaded.keys.sharedSecret(peer)
 
     companion object {
         private const val STORE = "AndroidKeyStore"
@@ -55,7 +54,7 @@ class KeystoreKeys private constructor(
                 "Invalid Keystore alias prefix"
             }
             return KeystoreKeys {
-                if (Build.VERSION.SDK_INT < 31) throw BindingException.KeyProvider("Keystore agreement keys require Android API 31+")
+                if (Build.VERSION.SDK_INT < 31) throw IllegalStateException("Keystore agreement keys require Android API 31+")
                 materialize(prefix, presence)
             }
         }
@@ -68,7 +67,7 @@ class KeystoreKeys private constructor(
                 val hasSigning = store.containsAlias(signingAlias)
                 val hasAgreement = store.containsAlias(agreementAlias)
                 if (hasSigning != hasAgreement) {
-                    throw BindingException.KeyProvider("Incomplete Keystore identity for $prefix")
+                    throw IllegalStateException("Incomplete Keystore identity for $prefix")
                 }
                 if (hasSigning) {
                     checkPresence(store, signingAlias, presence)
@@ -80,10 +79,8 @@ class KeystoreKeys private constructor(
                 } else {
                     create(signingAlias, agreementAlias, presence)
                 }
-            } catch (error: BindingException) {
-                throw error
             } catch (error: Exception) {
-                throw BindingException.KeyProvider(error.message ?: "Keystore operation failed")
+                throw IllegalStateException(error.message ?: "Keystore operation failed")
             }
         }
 
@@ -154,19 +151,19 @@ class KeystoreKeys private constructor(
 
         private fun loadPair(store: KeyStore, alias: String): KeyPair {
             val private = store.getKey(alias, null) as? PrivateKey
-                ?: throw BindingException.KeyProvider("Missing Keystore private key $alias")
+                ?: throw IllegalStateException("Missing Keystore private key $alias")
             val public = store.getCertificate(alias)?.publicKey
-                ?: throw BindingException.KeyProvider("Missing Keystore certificate $alias")
+                ?: throw IllegalStateException("Missing Keystore certificate $alias")
             return KeyPair(public, private)
         }
 
         private fun checkPresence(store: KeyStore, alias: String, presence: KeystorePresence?) {
-            val key = store.getKey(alias, null) ?: throw BindingException.KeyProvider("Missing Keystore key $alias")
+            val key = store.getKey(alias, null) ?: throw IllegalStateException("Missing Keystore key $alias")
             val info = KeyFactory.getInstance(key.algorithm, STORE).getKeySpec(key, KeyInfo::class.java)
             if (info.isUserAuthenticationRequired != (presence != null) ||
                 (presence != null && (info.userAuthenticationValidityDurationSeconds != presence.validitySeconds ||
                     info.userAuthenticationType != presence.authenticationTypes))) {
-                throw BindingException.KeyProvider("Existing Keystore presence policy differs for $alias; use a separate alias pair")
+                throw IllegalStateException("Existing Keystore presence policy differs for $alias; use a separate alias pair")
             }
         }
 

@@ -38,7 +38,7 @@ import ColophonKeys
 
     private func invite(_ medium: MemoryMedium) throws -> (UInt64, String) {
         let entries = medium.snapshot().filter { $0.key.hasPrefix("authority/") }.sorted { $0.key < $1.key }.map { ByteString(bytes: $0.value) }
-        let report = try accountVerifyHistory(objects: AuthorityObjects(entries: entries, pending: [], heads: [], predecessor: []), nowMs: RelayHome.nowMs())
+        let report = try accountVerifyHistory(objects: AuthorityObjects(entries: entries, pending: [], heads: []), nowMs: RelayHome.nowMs())
         try #require(report.code == "ok")
         return (UInt64(report.branch.count), report.branch.last!)
     }

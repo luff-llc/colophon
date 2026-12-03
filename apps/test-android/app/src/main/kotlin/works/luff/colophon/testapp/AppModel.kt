@@ -1,6 +1,5 @@
 package works.luff.colophon.testapp
 
-import android.app.Activity
 import android.app.Application
 import android.content.Context
 import com.luff.colophon.AccountMember
@@ -9,7 +8,7 @@ import com.luff.colophon.AuthorityObjects
 import com.luff.colophon.ByteString
 import com.luff.colophon.accountVerifyHistory
 import com.luff.colophon.Pending
-import com.luff.colophon.PublicKeys
+import com.luff.colophon.session.KeyPublicPoints
 import com.luff.colophon.session.ScannedRequest
 import com.luff.colophon.session.AsyncKeyProvider
 import com.luff.colophon.session.ColophonSession
@@ -36,16 +35,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.luff.colophon.keys.CredentialClient
-import org.luff.colophon.keys.CredentialManagerAdapter
-import org.luff.colophon.keys.PasskeyProvider
-import org.luff.colophon.keys.appPasskeyOrigins
 import org.luff.colophon.session.AndroidSession
 import org.luff.colophon.session.KeystoreDeviceSecrets
-import org.luff.colophon.session.PasskeyController
-import java.lang.ref.WeakReference
 import java.security.KeyStore
-import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -112,10 +104,7 @@ class AppModel(private val app: Context) {
     var actionError: String? = null
     var shownPayload: String? = null; private set
     private var watch: Job? = null
-    /** The activity in front, for Credential Manager's UI. */
-    var activity: WeakReference<Activity> = WeakReference(null)
-
-    val isOwner: Boolean get() = settings.owner == OwnerChoice.PASSKEY || settings.owner == OwnerChoice.DEVICE_KEY
+    val isOwner: Boolean get() = settings.owner == OwnerChoice.DEVICE_KEY
 
     init {
         if (settings.slot != null) openSession(null)
@@ -138,13 +127,9 @@ class AppModel(private val app: Context) {
     // MARK: Session
 
     private fun ownerKeys(): AsyncKeyProvider = when (settings.owner) {
-        OwnerChoice.PASSKEY -> settings.passkeyDescriptor?.let {
-            PasskeyController(PasskeyProvider.restore(it.toByteArray(), ActivityCredentials()), passkeyOrigins())
-        } ?: NoOwner
         OwnerChoice.DEVICE_KEY -> TestOwner.keys(app, OWNER_ALIAS) ?: NoOwner
         OwnerChoice.NONE, null -> NoOwner
     }
-    private fun passkeyOrigins(): List<String> = runCatching { appPasskeyOrigins(app) }.getOrDefault(listOf()) + "https://${BuildDefaults.relyingParty}"
 
     /** Builds the one session for this install's account. `request` is set only when this device creates the account. */
     private fun openSession(request: (suspend (String) -> ByteArray)?) {
@@ -197,8 +182,7 @@ class AppModel(private val app: Context) {
     suspend fun create(owner: OwnerChoice) = perform("Create account") {
         if (settings.provisioner.isEmpty()) throw Provisioner.Failure("Set the home service URL first: it provisions the home for the new account.")
         if (owner == OwnerChoice.DEVICE_KEY && !TestOwner.AVAILABLE) throw Provisioner.Failure("this build has no test owner key")
-        var next = settings.copy(slot = Settings.newSlot(), owner = owner)
-        if (owner == OwnerChoice.PASSKEY) next = next.copy(passkeyDescriptor = registerPasskey())
+        val next = settings.copy(slot = Settings.newSlot(), owner = owner)
         val base = next.homeBase!!
         val service = next.provisioner
         val token = next.provisionerToken
@@ -213,13 +197,6 @@ class AppModel(private val app: Context) {
             throw Provisioner.Failure("the account was not created: phase ${session.phase}, ${session.lastError ?: "no error given"}")
         }
         record("account ${session.libraryId} created; this device's member ${session.memberId}")
-    }
-
-    /** Registers a passkey with Credential Manager and keeps its core-parsed descriptor (public). */
-    private suspend fun registerPasskey(): String {
-        val userID = ByteArray(32).also(SecureRandom()::nextBytes)
-        val provider = PasskeyProvider.register(BuildDefaults.relyingParty, "Colophon test", userID, "Colophon test", "Colophon test", ActivityCredentials())
-        return String(provider.descriptor())
     }
 
     /** An invite that a link, a scan or a paste brought, waiting for the person to confirm. Nothing is stored until then. */
@@ -427,7 +404,7 @@ class AppModel(private val app: Context) {
     suspend fun signOut() = perform("Sign out") {
         stopSession()
         wipeAccount()
-        settings = settings.copy(slot = null, owner = null, passkeyDescriptor = null)
+        settings = settings.copy(slot = null, owner = null)
         withContext(Dispatchers.IO) { paths.save(settings) }
         record("signed out: local account state wiped")
     }
@@ -472,17 +449,11 @@ class AppModel(private val app: Context) {
         }
     }
 
-    /** Credential Manager needs the activity in front; this looks it up at each ceremony. */
-    private inner class ActivityCredentials : CredentialClient {
-        private fun adapter() = CredentialManagerAdapter(activity.get() ?: throw IllegalStateException("no activity for the passkey prompt"))
-        override suspend fun create(requestJson: String): String = adapter().create(requestJson)
-        override suspend fun get(requestJson: String): String = adapter().get(requestJson)
-    }
 }
 
 /** A device that joined an account holds no owner key: every owner step fails plainly. */
 object NoOwner : AsyncKeyProvider {
-    override suspend fun publicKeys(): PublicKeys = throw SessionError.OwnerRequired()
+    override suspend fun publicKeys(): KeyPublicPoints = throw SessionError.OwnerRequired()
     override suspend fun sign(body: ByteArray): ByteArray = throw SessionError.OwnerRequired()
     override suspend fun sharedSecret(peer: ByteArray): SecretBytes = throw SessionError.OwnerRequired()
 }

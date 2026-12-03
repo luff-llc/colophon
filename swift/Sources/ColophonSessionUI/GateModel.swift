@@ -47,7 +47,7 @@ public struct GateControl: Equatable, Identifiable, Sendable {
 
 /// A full-screen state of the gate (everything but ready content).
 public struct GateScreen: Equatable, Sendable {
-    public enum Progress: Equatable, Sendable { case indeterminate(String), fraction(String, Double) }
+    public enum Progress: Equatable, Sendable { case indeterminate(String) }
     public let title: String
     public let message: String
     public let identifier: String
@@ -94,8 +94,7 @@ public enum GateModel {
 
     // MARK: Screens
 
-    public static func content(phase: SessionPhase, usable: Bool, presentation: LibraryPresentation, capabilities: GateCapabilities,
-                               migrationProgress: Double? = nil) -> GateContent {
+    public static func content(phase: SessionPhase, usable: Bool, presentation: LibraryPresentation, capabilities: GateCapabilities) -> GateContent {
         let retry = GateControl(.retry, "Retry", "library.retry")
         let rejoin = capabilities.rejoin ? [GateControl(.rejoin, "Rejoin Library", "library.rejoin")] : []
         let recovery = capabilities.recovery ? [GateControl(.useRecoveryKit, "Use Recovery Kit", "library.recoverFromPairing")] : []
@@ -134,11 +133,6 @@ public enum GateModel {
         case .updateRequired:
             return screen("Update Required", "This library uses a newer storage layout. Update this app to open it. Your folder, identity and records are unchanged.",
                           "library.updateRequired", [retry])
-        case .migrating:
-            let progress: GateScreen.Progress = migrationProgress.flatMap { $0.isFinite ? .fraction("Upgrading library", min(1, max(0, $0))) : nil }
-                ?? .indeterminate("Upgrading library")
-            return screen("Your Library Is Being Upgraded", "Your existing library is kept while the upgrade completes.", "library.migrating",
-                          progress: progress, [retry])
         case .waitingForApproval:
             return screen("Waiting for Approval",
                           "On a device with access, open Library settings and scan this device's request, or pair with the six-digit code. Approve \(presentation.appName) only when both devices show the same code.",

@@ -4,16 +4,13 @@
 //! signatures and the entry builders are written out again, so the vectors stay independent of
 //! the code they test.
 #![allow(clippy::unwrap_used)]
-use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
 use base64::{
     alphabet,
     engine::{general_purpose::GeneralPurpose, DecodePaddingMode, GeneralPurposeConfig},
     Engine,
 };
-use hkdf::Hkdf;
 use p256::ecdsa::signature::{Signer as EcSigner, Verifier as EcVerifier};
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -417,7 +414,6 @@ pub fn write_raw(o: &mut Out, rel: &str, data: Vec<u8>) {
 pub struct Opt<'a> {
     pub cos: Sl<'a>,
     pub adds: Sl<'a>,
-    pub handover: Sl<'a>,
     pub origin: Option<&'a str>,
 }
 
@@ -432,7 +428,6 @@ pub fn seal_bytes(body: &[u8], primary: &dyn Signer, o: Opt) -> Value {
     for (name, group) in [
         ("cosignatures", o.cos),
         ("additions", o.adds),
-        ("handover", o.handover),
     ] {
         if !group.is_empty() {
             let mut items: Vec<Value> = group
@@ -540,61 +535,6 @@ pub fn secs(date: &str) -> i64 {
         - base_epoch()
 }
 
-// ---------------------------------------------------------------------------------------
-// Parsing with duplicate-name detection (an independent strict pass for the 0.4 self-check).
-
-pub struct Tracked(pub Value, pub bool);
-
-impl<'de> Deserialize<'de> for Tracked {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = Tracked;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("json")
-            }
-            fn visit_unit<E>(self) -> Result<Tracked, E> {
-                Ok(Tracked(Value::Null, false))
-            }
-            fn visit_bool<E>(self, b: bool) -> Result<Tracked, E> {
-                Ok(Tracked(Value::Bool(b), false))
-            }
-            fn visit_i64<E>(self, n: i64) -> Result<Tracked, E> {
-                Ok(Tracked(json!(n), false))
-            }
-            fn visit_u64<E>(self, n: u64) -> Result<Tracked, E> {
-                Ok(Tracked(json!(n), false))
-            }
-            fn visit_f64<E>(self, n: f64) -> Result<Tracked, E> {
-                Ok(Tracked(json!(n), false))
-            }
-            fn visit_str<E>(self, s: &str) -> Result<Tracked, E> {
-                Ok(Tracked(json!(s), false))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Tracked, A::Error> {
-                let (mut items, mut dup) = (Vec::new(), false);
-                while let Some(Tracked(v, d)) = a.next_element()? {
-                    items.push(v);
-                    dup |= d;
-                }
-                Ok(Tracked(Value::Array(items), dup))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Tracked, A::Error> {
-                let (mut m, mut dup) = (Map::new(), false);
-                while let Some((k, Tracked(v, d))) = a.next_entry::<String, Tracked>()? {
-                    dup |= d || m.contains_key(&k);
-                    m.insert(k, v);
-                }
-                Ok(Tracked(Value::Object(m), dup))
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-// ---------------------------------------------------------------------------------------
-// Files.
-
 pub fn read_json(p: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
 }
@@ -619,17 +559,15 @@ pub fn conformance() -> PathBuf {
 pub fn candidate() -> PathBuf {
     conformance().join("0.5")
 }
-pub fn v4() -> PathBuf {
-    conformance().join("0.4")
-}
 
 pub const AUD: &str = "https://projects.example/scopes/7";
 
-pub static PUBLISHED: LazyLock<Value> = LazyLock::new(|| read_json(&v4().join("keys/keys.json")));
+pub static KEY_MATERIAL: LazyLock<Value> =
+    LazyLock::new(|| serde_json::from_str(include_str!("key-material.json")).unwrap());
 
-/// The published 0.4 software keys, in file order.
+/// The native conformance vectors' fixed software keys, in fixture order.
 pub static SOFTWARE: LazyLock<Vec<Key>> = LazyLock::new(|| {
-    PUBLISHED["software"]
+    KEY_MATERIAL["software"]
         .as_array()
         .unwrap()
         .iter()
@@ -650,10 +588,6 @@ pub static SOFTWARE: LazyLock<Vec<Key>> = LazyLock::new(|| {
         .collect()
 });
 
-pub fn software(id: &str) -> Option<Key> {
-    SOFTWARE.iter().find(|k| k.id == id).cloned()
-}
-
 macro_rules! published_key {
     ($name:ident, $i:expr) => {
         pub static $name: LazyLock<Key> = LazyLock::new(|| SOFTWARE[$i].clone());
@@ -668,12 +602,6 @@ published_key!(MK, 5);
 
 pub static AGENT_K: LazyLock<Key> = LazyLock::new(|| derived("r2/agent/signing"));
 pub static AGENT_A: LazyLock<Key> = LazyLock::new(|| derived("r2/agent/agreement"));
-
-/// The 0.4 genesis whose keyring (and slot and vault) the 0.5 vectors reuse.
-pub static G4: LazyLock<Value> = LazyLock::new(|| {
-    let env = read_json(&v4().join("keys/genesis-one-raw/records/authority/00000001.json"));
-    body_json(&env)
-});
 
 pub fn default_policy() -> Value {
     json!({"callWindow": 300, "headMaxAge": 300, "headQuorum": 1, "history": "members", "linkMaxAge": 86400,
@@ -727,7 +655,7 @@ impl Default for Kr<'_> {
 pub fn keyring(ctrls: Vec<Value>, o: Kr) -> Value {
     json!({"controllers": sorted_ctrls(ctrls), "threshold": o.threshold, "recoverThreshold": o.rt, "addThreshold": o.add,
            "countBy": o.count, "policy": o.policy.unwrap_or_else(default_policy),
-           "vault": G4["keyring"]["vault"], "slots": [G4["keyring"]["slots"][0].clone()]})
+           "vault": KEY_MATERIAL["vault"], "slots": [KEY_MATERIAL["slot"].clone()]})
 }
 /// `dict(POLICY, name=value, ...)`.
 pub fn policy_with(extra: &[(&str, Value)]) -> Value {
@@ -828,7 +756,6 @@ pub fn grant_agent(chain: &mut Chain, by: &dyn Signer, issued: &str, signer: &dy
 pub struct Gen<'a> {
     pub label: &'a str,
     pub namespaces: Vec<&'a str>,
-    pub predecessor: Option<Value>,
     pub opt: Opt<'a>,
 }
 impl Default for Gen<'_> {
@@ -836,7 +763,6 @@ impl Default for Gen<'_> {
         Gen {
             label: "Account",
             namespaces: vec![],
-            predecessor: None,
             opt: Opt::default(),
         }
     }
@@ -845,9 +771,6 @@ impl Default for Gen<'_> {
 pub fn genesis(chain: &mut Chain, kr: &Value, signers: Sl, g: Gen) -> Value {
     let (primary, cos) = signers.split_first().unwrap();
     let mut fields = json!({"label": g.label, "namespaces": g.namespaces, "keyring": kr});
-    if let Some(p) = g.predecessor {
-        fields["predecessor"] = p;
-    }
     let o = Opt { cos, ..g.opt };
     chain.add("genesis", *primary, T0, *primary, o, fields)
 }
@@ -899,31 +822,4 @@ pub fn write_case(
         &format!("rules/{name}/case.json"),
         &json!({"description": description, "sections": sections, "expected": expected, "verifier": verifier}),
     );
-}
-
-// ---------------------------------------------------------------------------------------
-// Sealed seed for the Swift keyring (matches the shipped Swift app's `colophon/sealed-key/1`).
-
-pub fn swift_sealed(
-    seed: &[u8],
-    recipient_sign: &[u8],
-    recipient_agree: &[u8],
-    eph_name: &str,
-) -> Value {
-    let eph = derived(eph_name);
-    let secret = p256::SecretKey::from_slice(&eph.scalar).unwrap();
-    let peer = p256::PublicKey::from_sec1_bytes(recipient_agree).unwrap();
-    let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
-    let mut key = [0u8; 32];
-    Hkdf::<Sha256>::new(Some(recipient_sign), shared.raw_secret_bytes().as_slice())
-        .expand(b"colophon/sealed-key/1", &mut key)
-        .unwrap();
-    let nonce = sha_raw(eph_name.as_bytes())[..12].to_vec();
-    let ct = Aes256Gcm::new_from_slice(&key)
-        .unwrap()
-        .encrypt(Nonce::from_slice(&nonce), seed)
-        .unwrap();
-    let mut boxed = nonce;
-    boxed.extend(ct);
-    json!({"box": b64(&boxed), "ephemeral": b64(&eph.point)})
 }

@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// sequencing, `previous`, monotonic `issued` and signer binding are §8.5 (not here).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthorityHeader {
-    /// `colophon/authority/5` (or `/4` in an upgraded prefix).
+    /// `colophon/authority/5`.
     pub protocol: String,
     /// Sequence number from 1.
     pub seq: u64,

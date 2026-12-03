@@ -120,7 +120,7 @@ class PasskeyRecoveryTest {
             val account = owner.session.libraryId!!
             val files = owner.medium.snapshot().filterKeys { it.startsWith("authority/") }.toSortedMap()
             val seq = files.size.toLong()
-            val head = com.luff.colophon.accountVerifyHistory(com.luff.colophon.AuthorityObjects(files.values.map { com.luff.colophon.ByteString(it) }, listOf(), listOf(), listOf()), System.currentTimeMillis()).branch.last()
+            val head = com.luff.colophon.accountVerifyHistory(com.luff.colophon.AuthorityObjects(files.values.map { com.luff.colophon.ByteString(it) }, listOf(), listOf()), System.currentTimeMillis()).branch.last()
 
             // A short invite's join: the joiner waits, then approves itself with the owner's passkey (named by key ID).
             val joiner = Device(homes = listOf(HomeConfiguration("$base/", transport = relay.transport())), createWithoutHome = false).also { devices.add(it) }

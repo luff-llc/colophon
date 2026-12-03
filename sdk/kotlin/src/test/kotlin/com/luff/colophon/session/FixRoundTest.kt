@@ -5,7 +5,6 @@ import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AccountRequest
 import com.luff.colophon.EpochAgreement
 import com.luff.colophon.HttpMethod
-import com.luff.colophon.PublicKeys
 import com.luff.colophon.RequestSpec
 import com.luff.colophon.Signature
 import com.luff.colophon.UnlockInput
@@ -196,7 +195,7 @@ class FixRoundTest {
     }
 
     private suspend fun homeRequest(keys: SoftwareKeys, account: String, endpoint: String, terms: String = """{"serves":["home"]}"""): ByteArray {
-        val p: PublicKeys = keys.publicKeys()
+        val p: KeyPublicPoints = keys.publicKeys()
         val spec = RequestSpec(account, p.signing, p.agreement, "Home", AccountMemberKind.SERVER, terms,
             accountFormatDate(System.currentTimeMillis() - 5_000), null, null, listOf(endpoint))
         return AccountRequest.prepare(spec).use { r -> r.finish(Signature(keys.sign(r.step().body), null, null)).raw }

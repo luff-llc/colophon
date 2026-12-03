@@ -1897,7 +1897,6 @@ fn the_same_objects_in_any_order_give_the_same_account() {
             entries: shuffled(&s.objects.entries, seed),
             pending: shuffled(&s.objects.pending, seed + 1),
             heads: shuffled(&s.objects.heads, seed + 2),
-            predecessor: vec![],
         };
         let a = open_unlocked(&s, o, shuffled(&s.records, seed + 3), None);
         assert_eq!(fingerprint(&a, &s.host, &s.d), want, "open, seed {seed}");
@@ -1967,7 +1966,6 @@ fn a_resumed_account_and_a_replayed_one_agree() {
             .collect(),
         pending: s.objects.pending.clone(),
         heads: s.objects.heads.clone(),
-        predecessor: vec![],
     };
     // Sensitivity: the mid-story state alone is a different account state.
     let mid_only = open_unlocked(&s, Objects::default(), vec![], Some(&s.mid));
@@ -3253,7 +3251,6 @@ fn assert_order_independent(
             entries: shuffled(&objects.entries, seed),
             pending: shuffled(&objects.pending, seed + 1),
             heads: shuffled(&objects.heads, seed + 2),
-            predecessor: vec![],
         };
         assert_eq!(
             fp(&opened(o, shuffled(records, seed + 3))),

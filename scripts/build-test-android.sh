@@ -8,7 +8,7 @@
 #
 # Needs JDK 17, the Android SDK, and the JNI libraries in sdk/android/native/jni (the cargo-ndk step of
 # scripts/build-android.sh). Build defaults can be overridden with COLOPHON_HOME_PREFIX, COLOPHON_HOME_REACH,
-# COLOPHON_PROVISIONER, COLOPHON_RELYING_PARTY, COLOPHON_STAGING_PREFIX and COLOPHON_STAGING_PROVISIONER.
+# COLOPHON_PROVISIONER, COLOPHON_STAGING_PREFIX and COLOPHON_STAGING_PROVISIONER.
 # The debug APK is signed with the Android debug key on this machine; nothing is signed from the repository.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,7 +28,7 @@ for abi in arm64-v8a x86_64; do
     echo "build-test-android: missing sdk/android/native/jni/$abi/libcolophon_ffi.so (cargo ndk, see scripts/build-android.sh)" >&2; exit 1; }
 done
 props=()
-for name in COLOPHON_HOME_PREFIX COLOPHON_HOME_REACH COLOPHON_PROVISIONER COLOPHON_RELYING_PARTY COLOPHON_STAGING_PREFIX COLOPHON_STAGING_PROVISIONER; do
+for name in COLOPHON_HOME_PREFIX COLOPHON_HOME_REACH COLOPHON_PROVISIONER COLOPHON_STAGING_PREFIX COLOPHON_STAGING_PROVISIONER; do
   if [[ -n "${!name:-}" ]]; then props+=("-P$name=${!name}"); fi
 done
 echo "sdk.dir=$ANDROID_HOME" > apps/test-android/local.properties

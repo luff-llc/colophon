@@ -43,14 +43,11 @@ environment variables the build script passes through):
 | Reach over | `http://127.0.0.1:8790/v1/libraries/` (plain `http` only to loopback; the network security config allows only that) |
 | Home service | `http://127.0.0.1:8791/provision` |
 | Home service token | none: the token `colophon-test-home` prints at start-up |
-| Relying party (build only) | `id.toolsperson.com` |
 | Staging ("Use staging") | `https://colophon.toolsperson.com/v1/libraries/`, reached directly, with the home service `https://colophon.toolsperson.com/v1/provision` (same request and answer as `apps/test-home`; requests carry `Content-Length`, a chunked body is refused 411). Not yet run against staging. |
 
 ## Use it
 
-Tabs: Notes, Devices, Status, Log. The flows and payloads are the iPhone app's (see `apps/test-ios/README.md`): create
-with a passkey (Credential Manager with PRF) or, in debug builds only, a **Keystore owner key (test only)** for emulators
-that cannot do PRF (it lives in `src/debug`; a release build has no such key);
+Tabs: Notes, Devices, Status, Log. The flows and payloads are the iPhone app's (see `apps/test-ios/README.md`): create with a **Keystore owner key (test only)** in debug builds;
 add a device with an invite and a request (QR via ZXing, Copy, paste, or the links `colophontest://join?p=…` and
 `colophontest://request?p=…`). A link, scan or paste only fills a confirmation screen (the home's host, the account ID
 in short form); nothing is stored or sent until "Ask to join", and the history must verify in memory as the claimed
@@ -64,26 +61,8 @@ members with Revoke, Lock, Unlock, Sign out and Reset. The app locks in `onStop`
 sync every 15 s while it is in front. Debug builds mirror the log and the last invite or request shown to
 `files/log.txt` and `files/outbox.txt` (`adb exec-out run-as works.luff.colophon.testapp cat files/log.txt`).
 
-## Passkeys on a real phone
-
-Credential Manager offers a passkey for `id.toolsperson.com` only if that domain lists the app. The asset links file for
-`works.luff.colophon.testapp` is now live at `https://id.toolsperson.com/.well-known/assetlinks.json`, in this form:
-
-```json
-[{"relation": ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],
-  "target": {"namespace": "android_app", "package_name": "works.luff.colophon.testapp",
-             "sha256_cert_fingerprints": ["<SHA-256 of the signing certificate, AA:BB:…>"]}}]
-```
-
-with the fingerprint of the key that signs the APK people install (a debug key differs per machine: use one shared
-signing key for test builds, kept outside the repository). The controller's `authorityOrigins` also name the APK's
-`android:apk-key-hash:` origin, which the app computes at run time.
-
 ## What is not implemented or not proven
 
-* Passkey creation has not run: the asset links file is live, but no APK signed with the listed key was built, and the
-  emulator has no passkey provider set up. The
-  Keystore owner key path is what the UI test runs.
 * The camera scanner (camera2 and ZXing) was built but not exercised: the emulator's camera is a virtual scene. Paste
   and links were used.
 * In 0.5 an invite goes by link or paste: even a new account's invite (about 10 KB) is too large for one QR code, and the

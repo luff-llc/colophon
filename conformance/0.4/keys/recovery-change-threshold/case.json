@@ -1,8 +1,0 @@
-{
-  "description": "recovery change threshold",
-  "expected": "badSignature",
-  "probe": "authority",
-  "sections": [
-    "6.3"
-  ]
-}

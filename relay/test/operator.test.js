@@ -82,9 +82,8 @@ async function homeKey() {
 }
 
 /** The data writes a home takes with no call, each as a request a home can judge without an
- * account: a predecessor entry (before the first upload) and a forwarded head. */
+ * account: a forwarded head. */
 const WRITES = [
-  ['PUT', '/predecessor/authority/00000001.json', {}, '{}'],
   ['PUT', '/records/heads/' + '1'.repeat(32) + '.json', {}, 'garbage'],
 ];
 /** The account's authority history: a history upload (member, keyring and home changes) and
@@ -106,7 +105,7 @@ const CALLED_WRITES = [
   ['DELETE', OP, {}, undefined],
 ];
 /** Reads: the slot's description, its head, its history, its pending list, the change feed, a
- * record, a blob chunk and a predecessor entry. */
+ * record and a blob chunk. */
 const READS = [
   ['GET', ''],
   ['GET', '/head'],
@@ -116,7 +115,6 @@ const READS = [
   ['GET', '/changes?wait=1'],
   ['GET', OP],
   ['HEAD', '/records/blobs/' + sha('x')],
-  ['GET', '/predecessor/authority/00000001.json'],
 ];
 const write = (port, slot, [method, p, headers, body]) => raw(port, `/v1/libraries/${slot}${p}`, { method, headers, body });
 const read = (port, slot, [method, p]) => raw(port, `/v1/libraries/${slot}${p}`, { method });
@@ -251,11 +249,11 @@ describe('the operator API', { skip: ready ? false : `build the module first (${
   });
 
   test('a write admitted before a suspension ends before it; none is judged after it', async () => {
-    // The pause point: a predecessor put, judged, holds the slot's lock. The suspension waits for it.
+    // The pause point: a forwarded head, judged, holds the slot's lock. The suspension waits for it.
     let resume; const gate = new Promise((r) => { resume = r; });
     let paused; const pausedAt = new Promise((r) => { paused = r; });
     let armed = false;
-    const hook = (point) => { if (point === 'access predecessor' && armed) { armed = false; paused(); return gate; } return undefined; };
+    const hook = (point) => { if (point === 'head write locked' && armed) { armed = false; paused(); return gate; } return undefined; };
     const port = await fresh({}, { tracing: true, hook });
     assert.equal((await ask(port, SLOT)).status, 200);
     const before = answer(await write(port, SLOT, WRITES[0]));
@@ -375,7 +373,7 @@ describe('the operator API', { skip: ready ? false : `build the module first (${
     let draining = 0;
     let armed = false;
     const hook = (point) => {
-      if (point === 'access predecessor' && armed) { armed = false; paused(); return gate; }
+      if (point === 'authority locked' && armed) { armed = false; paused(); return gate; }
       if (point.startsWith('release draining')) draining += 1;
       return undefined;
     };
@@ -384,7 +382,7 @@ describe('the operator API', { skip: ready ? false : `build the module first (${
     now = T0 + 2 * HOUR; // the operator's slot is younger: not released below
     assert.equal((await ask(port, SLOT)).status, 200);
     armed = true;
-    const slow = write(port, 'tslot00000b', WRITES[0]);
+    const slow = write(port, 'tslot00000b', AUTHORITY[0]);
     await pausedAt;
     now = T0 + 25 * HOUR;
     // Without the token, the door refuses before any cleanup.
@@ -531,14 +529,14 @@ describe('the operator API', { skip: ready ? false : `build the module first (${
     let draining; const drainingAt = new Promise((r) => { draining = r; });
     let armed = false;
     const hook = (point) => {
-      if (point === 'access predecessor' && armed) { armed = false; paused(); return gate; }
+      if (point === 'authority locked' && armed) { armed = false; paused(); return gate; }
       if (point.startsWith('release draining')) draining();
       return undefined;
     };
     const port = await fresh({ unclaimedHours: 24, maxSlots: 1 }, { tracing: true, hook });
     assert.equal((await ask(port, SLOT)).status, 200);
     armed = true;
-    const slow = write(port, SLOT, WRITES[0]);
+    const slow = write(port, SLOT, AUTHORITY[0]);
     await pausedAt;
     now = T0 + 25 * HOUR;
     // A token request that starts the release (and is then refused for its body) ...
@@ -633,10 +631,9 @@ describe('the operator API', { skip: ready ? false : `build the module first (${
     const port = await fresh({}, { limits: { requestsPerMinute: 0, slotBytes: 1 } });
     assert.equal((await ask(port, SLOT)).status, 200);
     assert.equal(json(await raw(port, `/v1/libraries/${SLOT}`)).quotaBytes, 1);
-    // History the module stores (a staged predecessor entry here) is never refused by it.
+    // History the module stores is never refused by it.
     const s = await running.relay.slot(SLOT);
     assert.equal(s.isData('authority/00000001.json'), false);
-    assert.equal(s.isData('predecessor/authority/00000001.json'), false);
     for (const p of ['ops/a/b/c.json', 'history/a/b/c.json', 'state/a/b/c.json', 'blobs/' + '0'.repeat(64)]) assert.equal(s.isData(p), true, p);
     assert.doesNotThrow(() => s.checkQuota(1000, 'authority/00000001.json'));
     assert.throws(() => s.checkQuota(2, 'ops/a/b/c.json'), (e) => e.status === 507 && e.body?.result === 'refused:overQuota');
@@ -647,7 +644,7 @@ describe('the operator API', { skip: ready ? false : `build the module first (${
     assert.equal((await ask(port, SLOT)).status, 200);
     const big = JSON.stringify({ from: 1, entries: [{ pad: 'x'.repeat(100) }], receipts: [] });
     for (const [method, p, body] of [['POST', '/authority', big], ['POST', '/pending', JSON.stringify({ objects: [{ pad: 'x'.repeat(100) }] })],
-      ['PUT', '/predecessor/authority/00000001.json', 'x'.repeat(100)], ['PUT', '/records/heads/' + '1'.repeat(32) + '.json', 'x'.repeat(100)]]) {
+      ['PUT', '/records/heads/' + '1'.repeat(32) + '.json', 'x'.repeat(100)]]) {
       const r = await raw(port, `/v1/libraries/${SLOT}${p}`, { method, headers: JSON_TYPE, body });
       assert.equal(r.status, 507, `${method} ${p}`);
       assert.deepEqual(json(r), { result: 'refused:historyQuota' }, `${method} ${p}`);

@@ -1,5 +1,8 @@
 package com.luff.colophon
 
+import com.luff.colophon.session.KeyPublicPoints
+import com.luff.colophon.session.AsyncKeyProvider
+import com.luff.colophon.session.SecretBytes
 import java.math.BigInteger
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -14,18 +17,18 @@ import java.security.spec.ECPublicKeySpec
 import javax.crypto.KeyAgreement
 
 /** JCA handles; private keys are never exported. Android hosts can supply Keystore KeyPairs. */
-class PlatformKeys(private val signing: KeyPair, private val agreement: KeyPair) : KeyProvider {
-    override fun signingPublicKey(): ByteArray = point(signing.public as ECPublicKey)
-    override fun agreementPublicKey(): ByteArray = point(agreement.public as ECPublicKey)
-    override fun sign(body: ByteArray): ByteArray = providerCall {
+class PlatformKeys(private val signing: KeyPair, private val agreement: KeyPair) : AsyncKeyProvider {
+    override suspend fun publicKeys(): KeyPublicPoints =
+        KeyPublicPoints(point(signing.public as ECPublicKey), point(agreement.public as ECPublicKey))
+    override suspend fun sign(body: ByteArray): ByteArray {
         // AndroidKeyStore does not advertise SHA256withECDSA itself. The platform
         // workaround provider selects it when initSign receives a Keystore key.
         val signature = Signature.getInstance("SHA256withECDSA")
         signature.initSign(signing.private)
         signature.update(body)
-        derToRaw(signature.sign())
+        return derToRaw(signature.sign())
     }
-    override fun agree(peer: ByteArray): ByteArray = providerCall {
+    override suspend fun sharedSecret(peer: ByteArray): SecretBytes {
         require(peer.size == 65 && peer[0] == 4.toByte()) { "Expected uncompressed P-256 point" }
         val parameters = AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec("secp256r1")) }
             .getParameterSpec(ECParameterSpec::class.java)
@@ -34,7 +37,9 @@ class PlatformKeys(private val signing: KeyPair, private val agreement: KeyPair)
         val keyAgreement = keyAgreement(agreement.private)
         keyAgreement.doPhase(publicKey, true)
         val secret = keyAgreement.generateSecret()
-        if (isAndroidKeyStore(agreement.private)) p256Coordinate(secret) else secret
+        val point = if (isAndroidKeyStore(agreement.private)) p256Coordinate(secret) else secret
+        if (point !== secret) secret.fill(0)
+        return SecretBytes.adopt(point)
     }
     private fun keyAgreement(key: java.security.PrivateKey): KeyAgreement {
         if (!isAndroidKeyStore(key)) {
@@ -89,10 +94,5 @@ class PlatformKeys(private val signing: KeyPair, private val agreement: KeyPair)
             require(offset == der.size)
             return raw
         }
-        private inline fun <T> providerCall(block: () -> T): T = try { block() } catch (error: Exception) {
-            throw BindingException.KeyProvider(error.message ?: "Platform key operation failed")
-        }
     }
 }
-
-fun KeyProvider.publicKeys() = PublicKeys(signingPublicKey(), agreementPublicKey())

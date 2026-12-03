@@ -86,7 +86,7 @@ macro_rules! cenum {
 
 cenum! {
     /// What a signature is for in a batch.
-    pub enum StepRole { Primary, Cosignature, Possession, Handover }
+    pub enum StepRole { Primary, Cosignature, Possession }
 }
 cenum! {
     /// The signature form a signer uses. `Unknown` is a form a newer writer made: it can be
@@ -106,13 +106,8 @@ cenum! {
     }
 }
 cenum! {
-    /// What step of moving an old library a prepared move is. `Finished` once it was finished or
-    /// consumed.
-    pub enum MoveKind { Upgrade, SwiftVeto, SwiftFreeze, SwiftMigration, RenewShares, Finished }
-}
-cenum! {
-    /// How a vault slot opens. `Unknown` is a Swift slot of a form this reader does not know.
-    pub enum SlotKind { Sealed, Prf, Combined, Unknown }
+    /// How a vault slot opens.
+    pub enum SlotKind { Sealed, Prf, Combined }
 }
 cenum! {
     /// Whether a home is serving, or its removal has not activated finally.
@@ -130,10 +125,6 @@ cenum! {
         Challenge, Origin, CrossOrigin, RelyingParty, UserPresence, UserVerification, Form,
         CallOrigin
     }
-}
-cenum! {
-    /// How a threshold counts signers.
-    pub enum CountBy { Keys, Holders }
 }
 cenum! {
     /// The kind of an identity: a session is a controller or a member.
@@ -214,12 +205,12 @@ cenum! {
 }
 cenum! {
     /// Which check `account_webauthn_check` applies.
-    pub enum CheckKind { Authority, Call, SwiftPredecessor }
+    pub enum CheckKind { Authority, Call }
 }
 cenum! {
     /// The authority rule a signature is checked for.
     pub enum AuthorityRuleKind {
-        Control, Recovery, KeyringEntry, Transition, Veto, Handover, Single, Suspend, Possession
+        Control, Recovery, KeyringEntry, Transition, Veto, Single, Suspend, Possession
     }
 }
 cenum! {
@@ -356,7 +347,6 @@ record! {
     pub struct SlotInfo {
         pub index: u64,
         pub kind: SlotKind,
-        pub kind_raw: Option<String>,
         pub label: String,
         pub controllers: Vec<SlotController>,
     }
@@ -881,7 +871,6 @@ record! {
         pub entries: Vec<ByteString>,
         pub pending: Vec<ByteString>,
         pub heads: Vec<ByteString>,
-        pub predecessor: Vec<ByteString>,
     }
 }
 record! {
@@ -906,7 +895,7 @@ record! {
 record! {
     /// How `account_webauthn_check` judges a signature. `kind` selects the fields used:
     /// `rule`, `verification`, `sign_controller` for Authority; `origins`, `uv_required` for
-    /// Call; `uv_required` for SwiftPredecessor.
+    /// Call.
     pub struct WebauthnMode {
         pub kind: CheckKind,
         pub rule: AuthorityRuleKind,
@@ -921,134 +910,8 @@ record! {
     pub struct WebauthnOk { pub uv: bool, pub origin: String, pub counter: u32 }
 }
 record! {
-    /// An entry of a verified Swift predecessor.
-    pub struct SwiftEntry {
-        pub seq: Option<u64>,
-        pub digest: String,
-        pub issued_ms: i64,
-        pub layout: Option<u64>,
-    }
-}
-record! {
-    /// A verified Swift predecessor history.
-    pub struct SwiftPredecessor { pub account: String, pub entries: Vec<SwiftEntry> }
-}
-record! {
-    /// The 0.5 settings an in-place upgrade adds (§16.1). `count_by` is `keys` or `holders`.
-    pub struct UpgradeParams {
-        pub policy_json: String,
-        pub add_threshold: u64,
-        pub count_by: CountBy,
-        pub issued_ms: i64,
-        pub signers: Vec<String>,
-    }
-}
-record! {
-    /// The 0.4 account's authority records, by path.
-    pub struct LegacyHistory { pub records: Vec<Store> }
-}
-record! {
     /// The pairing reveal a joiner sends: its ephemeral point and nonce.
     pub struct PairingReveal { pub e: Vec<u8>, pub nb: Vec<u8> }
-}
-
-cenum! {
-    /// Where a Swift succession stands.
-    pub enum MoveStage { WindowNotOpen, Waiting, Due, Frozen, Verified, Vetoed, Migrated }
-}
-record! {
-    /// The succession window and the times derived from it.
-    pub struct SuccessionTiming {
-        pub window_start_ms: i64,
-        pub window_end_ms: i64,
-        pub recovery_delay_s: u64,
-        pub veto_deadline_ms: i64,
-        pub due_ms: i64,
-        pub quorum: u64,
-        pub homes: Vec<String>,
-        pub vetoers: Vec<String>,
-        pub keys_needed: u64,
-    }
-}
-record! {
-    /// The Swift succession an account claims (§15.1).
-    pub struct SwiftSuccession {
-        pub stage: MoveStage,
-        pub format: String,
-        pub predecessor: String,
-        pub head_seq: u64,
-        pub head_digest: String,
-        pub genesis_digest: String,
-        pub handover_count: u64,
-        pub authorized: bool,
-        pub vetoed: bool,
-        pub verified_seq: Option<u64>,
-        pub verified_digest: Option<String>,
-        pub timing: Option<SuccessionTiming>,
-    }
-}
-record! {
-    /// The `authorityOrigins` of one carried WebAuthn controller (1 to 32 strictly ascending
-    /// origins).
-    pub struct OriginsFor { pub controller: String, pub origins: Vec<String> }
-}
-record! {
-    /// The agreement point of one carried raw controller whose agreement key the predecessor
-    /// does not show.
-    pub struct AgreementFor { pub controller: String, pub agreement: Vec<u8> }
-}
-record! {
-    /// What the host chooses for the genesis of the account that succeeds a Swift library
-    /// (§15.1, §16.2). The predecessor's controllers are carried with the roles they held.
-    pub struct SwiftSuccessorParams {
-        pub label: String,
-        pub namespaces: Vec<String>,
-        pub include_stewards: bool,
-        pub authority_origins: Vec<OriginsFor>,
-        pub agreements: Vec<AgreementFor>,
-        pub threshold: Option<u64>,
-        pub recover_threshold: Option<u64>,
-        pub add_threshold: Option<u64>,
-        pub count_by_holders: bool,
-        pub policy_json: String,
-        pub signers: Vec<String>,
-        pub handover: Vec<String>,
-        pub issued_ms: i64,
-        pub earlier_attempts: Vec<AuthorityObjects>,
-    }
-}
-record! {
-    /// One passkey ceremony that rebuilds one slot (§7.2): ONE WebAuthn assertion over
-    /// `challenge` that evaluates `new_salt` first and `old_salt` second. Its first PRF output
-    /// answers `prf_requests[request]`; its second opens the Swift slot `old_slot` through
-    /// `SwiftSource.finish_open_slot`. `user_verification` is required.
-    pub struct SwiftCeremony {
-        pub request: u64,
-        pub old_slot: u64,
-        pub controller: String,
-        pub rp: String,
-        pub credential: Vec<u8>,
-        pub old_salt: Vec<u8>,
-        pub new_salt: Vec<u8>,
-        pub challenge: Vec<u8>,
-        pub user_verification: bool,
-    }
-}
-record! {
-    /// What a finished move step produced. `stores` are to be stored in the account's store as
-    /// given: F at `predecessor/authority/<seq>.json`, a copier's shares at
-    /// `authority/<seq>.json`, the migration at `transitions/<digest>.json`, a veto at
-    /// `vetoes/<digest>.json` (`veto_path`). For F, `frozen_entry` is also the exact Swift bytes
-    /// the Swift side appends to the predecessor.
-    pub struct MoveResult {
-        pub stores: Vec<Store>,
-        pub veto: Option<Vec<u8>>,
-        pub veto_path: Option<String>,
-        pub frozen_entry: Option<Vec<u8>>,
-        pub frozen_seq: Option<u64>,
-        pub succession_verified: bool,
-        pub changes: Option<Changes>,
-    }
 }
 
 record! {
@@ -1072,105 +935,6 @@ record! {
         pub home_endpoints: Vec<String>,
     }
 }
-record! {
-    /// One slot of a Swift keyring. `controller` is the one it names, `problem` why it cannot be read.
-    pub struct SwiftSlotInfo {
-        pub index: u64,
-        pub kind: SlotKind,
-        pub kind_raw: Option<String>,
-        pub label: String,
-        pub controller: Option<String>,
-        pub problem: Option<String>,
-    }
-}
-record! {
-    /// An epoch of a Swift namespace and the seq of the entry that introduced it.
-    pub struct SwiftEpoch { pub namespace: String, pub epoch: u64, pub seq: u64 }
-}
-record! {
-    /// A Swift predecessor member as the fold has it at the head.
-    pub struct SwiftMemberInfo {
-        pub id: String,
-        pub label: String,
-        pub role: Option<String>,
-        pub revoked: bool,
-        pub budget: bool,
-    }
-}
-record! {
-    /// A Swift operation as the source reader judged it, for the host's translator.
-    pub struct SwiftOpInfo {
-        pub source_library: String,
-        pub author_id: String,
-        pub author_label: String,
-        pub operation_id: String,
-        pub signed_body_digest: String,
-        pub kind: String,
-        pub version: u64,
-        pub payload_json: String,
-        pub admitted_order: u64,
-    }
-}
-record! {
-    /// An output of a translated record: a destination module operation and its clean payload.
-    /// `baseline` is a trusted importer receipt, never inferred from a payload.
-    pub struct SwiftChild { pub key: String, pub kind: String, pub payload_json: String, pub baseline: bool }
-}
-record! {
-    /// A source occurrence key reserved as `(category, destination id)`.
-    pub struct SwiftIdentity { pub source_key: String, pub category: String, pub destination_id: String }
-}
-record! {
-    /// What the host's translator says about one admitted Swift operation: everything an import
-    /// batch can carry. The core adds the batch key and the evidence binding it to its source;
-    /// a translator can change the representation, never add a record or drop one silently.
-    pub struct SwiftBatch {
-        pub children: Vec<SwiftChild>,
-        pub alternatives_json: Vec<String>,
-        pub identities: Vec<SwiftIdentity>,
-        pub blobs_json: Vec<String>,
-        pub outcome: String,
-        pub evidence_json: String,
-    }
-}
-record! {
-    /// A source record the plan omitted, with the reason.
-    pub struct SwiftOmission { pub namespace: String, pub source_digest: String, pub reason: String }
-}
-record! {
-    /// How many source records a namespace holds.
-    pub struct NamespaceCount { pub namespace: String, pub count: u64 }
-}
-record! {
-    /// An import write of a copy plan, to be signed by the copying member.
-    pub struct CopyItem { pub namespace: String, pub source_digest: String, pub key: String, pub payload_json: String }
-}
-record! {
-    /// One namespace of a migration (§15.4).
-    pub struct MigratedNamespace { pub namespace: String, pub source: u64, pub copied: Vec<String>, pub omitted: u64 }
-}
-record! {
-    /// A source record not copied.
-    pub struct Omitted { pub source_digest: String, pub reason: String }
-}
-record! {
-    /// What a finished copy holds.
-    pub struct CopyOutcome {
-        pub namespaces: Vec<MigratedNamespace>,
-        pub omitted: Vec<Omitted>,
-        pub blobs_not_copied: Vec<String>,
-    }
-}
-record! {
-    /// A predecessor member's fate in a migration: `dropped` empty means it rejoins.
-    pub struct MigratedMemberInput {
-        pub id: String,
-        pub label: String,
-        pub kind: AccountMemberKind,
-        pub dropped: Option<String>,
-    }
-}
-
 // --- The 0.6 home stream (`stream.rs`) ---------------------------------------------------------
 
 record! {

@@ -51,13 +51,13 @@ import ColophonSession
 }
 
 /// Pairs by the code and approves.
-@MainActor func approveByCode(joining: ColophonSession, approving: ColophonSession, grant: GrantOptions? = nil) async throws {
+@MainActor func approveByCode(joining: ColophonSession, approving: ColophonSession, grant: RecordGrantOptions? = nil) async throws {
     let (request, pairing) = try await pairByCode(joining: joining, approving: approving)
     try await approving.approve(request, pairing: pairing, grant: grant)
 }
 
 /// The scan path: the approving device scans the joining device's request (its canonical envelope) and approves it.
-@MainActor func approveByScan(joining: ColophonSession, approving: ColophonSession, grant: GrantOptions? = nil) async throws {
+@MainActor func approveByScan(joining: ColophonSession, approving: ColophonSession, grant: RecordGrantOptions? = nil) async throws {
     let scanned = try await approving.scanRequest(try await joining.exportRequest())
     try await approving.approve(scanned.request, pairing: scanned.pairing, grant: grant)
 }

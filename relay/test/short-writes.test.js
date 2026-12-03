@@ -75,12 +75,12 @@ describe('short writes', () => {
     const running = await startRelay({ port: 0, dataDir: root, libraries: { test: { open: true } } });
     try {
       const body = Buffer.from('a record a good deal longer than five bytes');
-      const res = await fetch(`http://127.0.0.1:${running.port}/v1/libraries/test/records/ops/a/1.json`, { method: 'PUT', body, headers: { 'if-none-match': '*' } });
+      const res = await fetch(`http://127.0.0.1:${running.port}/v1/libraries/test/records/ops/a/notes/1.json`, { method: 'PUT', body, headers: { 'if-none-match': '*' } });
       assert.equal(res.status, 201);
-      assert.deepEqual(await readFile(path.join(root, 'test', 'records', 'ops', 'a', '1.json')), body);
+      assert.deepEqual(await readFile(path.join(root, 'test', 'records', 'ops', 'a', 'notes', '1.json')), body);
       const logged = await lines(path.join(root, 'test', 'log.jsonl'));
-      assert.deepEqual(logged.map((e) => e.path), ['ops/a/1.json']);
-      const read = await fetch(`http://127.0.0.1:${running.port}/v1/libraries/test/records/ops/a/1.json`);
+      assert.deepEqual(logged.map((e) => e.path), ['ops/a/notes/1.json']);
+      const read = await fetch(`http://127.0.0.1:${running.port}/v1/libraries/test/records/ops/a/notes/1.json`);
       assert.equal(read.status, 200);
     } finally { await running.close(); }
   });
@@ -148,7 +148,7 @@ describe('the change log after an append it could not cut back', () => {
     const put = (p) => fetch(`http://127.0.0.1:${running.port}/v1/libraries/test/records/${p}`, { method: 'PUT', body: 'x', headers: { 'if-none-match': '*' } });
     const open = fsp.open;
     try {
-      assert.equal((await put('ops/a/1.json')).status, 201);
+      assert.equal((await put('ops/a/notes/1.json')).status, 201);
       // The next append writes part of its line, fails, and cannot be cut back.
       fsp.open = async (file, ...rest) => {
         const handle = await open.call(fsp, file, ...rest);
@@ -161,9 +161,9 @@ describe('the change log after an append it could not cut back', () => {
         handle.truncate = async () => { throw Object.assign(new Error('i/o error'), { code: 'EIO' }); };
         return handle;
       };
-      assert.equal((await put('ops/a/2.json')).status, 500);
+      assert.equal((await put('ops/a/notes/2.json')).status, 500);
       fsp.open = open;
-      assert.equal((await put('ops/a/3.json')).status, 500, 'the log takes nothing after the fragment');
+      assert.equal((await put('ops/a/notes/3.json')).status, 500, 'the log takes nothing after the fragment');
       const text = await readFile(path.join(root, 'test', 'log.jsonl'), 'utf8');
       assert.ok(!/\n[^\n]*\{[^\n]*\n.+/.test(text.slice(text.indexOf('\n') + 1)), JSON.stringify(text));
       assert.equal(text.split('\n').filter(Boolean).length, 2, 'one whole line and the fragment');

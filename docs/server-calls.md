@@ -55,7 +55,7 @@ Bun.serve({
 });
 ```
 
-For member-only history, pass the service's own `{ entries, heads, pending?, predecessor? }` directly to `verify()`. Supply the account's held authority entries, relevant pending objects and receipts, and current homes' signed heads as envelope bytes. Include Swift predecessor entries when the account requires them. You can also supply those predecessor bytes to `HomeAuthority` when the rest of the history is public. Keep the home URLs in service configuration current as homes change.
+For member-only history, pass the service's own `{ entries, heads, pending? }` directly to `verify()`. Supply the account's held authority entries, relevant pending objects and receipts, and current homes' signed heads as envelope bytes. Include Swift predecessor entries when the account requires them. You can also supply those predecessor bytes to `HomeAuthority` when the rest of the history is public. Keep the home URLs in service configuration current as homes change.
 
 The verifier checks the three HTTP binding fields before reserving the call. If the request differs or the binding is missing, it returns `requestMismatch` once the call passes protocol verification. In Node, pass a Fetch `Request` or an object with `method`, the absolute HTTPS `url`, `headers` and raw `Uint8Array` body bytes when there is a body. The Fetch path reads a clone so the handler can still read the request.
 

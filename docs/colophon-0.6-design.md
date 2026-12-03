@@ -65,6 +65,22 @@ tested against the owner's own library.
    This is the "as easy as a hosted backend" test: empty project to a synced write on two devices
    in about fifteen minutes with no LUFF server.
 
+## Where a member's key lives
+
+One rule for every kind of session: it is a member with its own key and its own grant, approved
+once by a controller. Only the place the key lives differs.
+
+| Session | Where the key lives | How it is approved |
+| --- | --- | --- |
+| CLI or server on a machine | A file in a private directory (the platform key store later) | It prints a request; a controller approves it once |
+| A hosted coding agent (Devin and similar) | Made on its own machine, kept in its secret store or a persistent directory | Same |
+| A phone or desktop app | The device key store | In the app, or by another device |
+| A session started from an app | The app hands it a narrower grant that expires | In the app |
+| A chat session with no disk | It cannot hold a key. An adapter (an MCP server) is the member, with a narrow grant per conversation that expires | A controller approves the adapter once, then each conversation's scope |
+
+The adapter in the last row can read what its grant covers, so whoever runs it is trusted with
+that much. Run it on hardware the owner controls.
+
 ## Rules for formats
 
 - A format version is closed. An unknown field under a known version is `malformed`. A new field

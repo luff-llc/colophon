@@ -1,0 +1,78 @@
+{
+  "warning": "Public test keys for native Colophon vectors. Never use these for real data.",
+  "authenticators": [
+    {
+      "signing": "BG/wO5SSQc4drdQ1GeaWDgqFtBppoFwygQOqK84VlMoWPE91OlW/AdxT9sCwx+7ni0DG/30lqW4igrmJzvccFEo=",
+      "signingScalar": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+    },
+    {
+      "signing": "BFUPRxAD89+Xw99QaseX9nIfsaH7e49vg9IkSYplyI4kE2CT1wEuUJpzcVy9CwCjzA/0tcAbP/oZarH7MnA2uOY=",
+      "signingScalar": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="
+    }
+  ],
+  "software": [
+    {
+      "id": "b609e0fd25ac2aefc193156581e112cb",
+      "signingScalar": "dovyy1NbCPZUPYcPFSTZ6TiD9wu/oybz5HictiC8ido=",
+      "public": {
+        "agreement": "BMR8aqb74CN0TYO6NScPLwwml8GGB7haxa/uxAc8PdaIROQob+eyZkVxbiAzMXeOgw3w90xPpDDoMsM3onTXb7s=",
+        "signing": "BPA51hVtCtJuyDJNb4HIqyuZw+c+FmxfbFrpZNqHRrR3QmdtJ67CXwFQle1aGPJdCMIjY7X8AwiRr85UDaS5i0c="
+      }
+    },
+    {
+      "id": "1ea74636684021c2d78cfbd99d2f011b",
+      "signingScalar": "EbWy15iBLLnKiUTYKokm3HPa+kV0lJX5wPi+4gCG0M4=",
+      "public": {
+        "agreement": "BNbzkHfwopodB6xA/XTPI0nNpvTya7Shfx0kyCulcoIO1rZQyNQikZfqVgiedU9xSiy05x6DA65Zyii8XW0Uemk=",
+        "signing": "BGRMGEnWKSsWYhHMLOxC3+Tc6X02/c8w1IsBt9dFj1MNJVrFRXPn2Pd2lOwyw7x6yezGxDwpxn+uU1ycfiw82v4="
+      }
+    },
+    {
+      "id": "7a14b43d4e9010e7987d86ec054f0d79",
+      "signingScalar": "id80t+/xzfSTKahC2n/94WfRFIp6+LgYRP5rbrynjqY=",
+      "public": {
+        "agreement": "BG6hIYzW9p+RTQy8KTaqM50aD8TO52tPcv8tiu6ycPyPUNrix8HWQ+Be3nSsFn3o2uy/MbQ/yEwVW2IhczOWvfo=",
+        "signing": "BBRuhcwvNg+uge2Ckgxa6C7+SZkLSLRpNqWEvpKf307mYh7UCqY6B1V5GaDeAHd74smLSJ5MpvNfWuLMbb2LYnw="
+      }
+    },
+    {
+      "id": "cb5d08ab6e3f0f885f06b39be159fb30",
+      "signingScalar": "idfYgfS+dhzM0FwtD3WQV3VRD5gbMYkbo5Uvc9rOI2E=",
+      "public": {
+        "agreement": "BB5lD8PXOR1Apo78hEh6cvCcWJ1rIO44E/13Zp+5RILNSinmZ4MbmqO3TgzP2qk8kzugHAHf9u+wgYXrlJY8j8g=",
+        "signing": "BDyE7Eh/NqPu+SE1pd0gBgLzcrJbAWKwPg2UqTdiocY24rr6h0z2jL5K43BnhuyJEk6xIc/N6eULylrqr6BmbXw="
+      }
+    },
+    {
+      "id": "2465e067258c84eb0609e644930adb56",
+      "signingScalar": "gHQWZMkaCfH2JdZNGIs9vosVFIdW5+leuXwZ1uTjCOY=",
+      "public": {
+        "agreement": "BGl51bbKSPCPdrX1X8p7xjJwD/Logo4e+ppZBCSY2vt8NLIb75BnkanVIxx+tffc090rX2JoKOYvkMo8NaPMeZY=",
+        "signing": "BEP1ZiTuA1naijd4K7W1bIsiO4l8T6HIlcrcUOyhZ51YIgbLZHLxF0VI1sB+KOwkSum/0FnNG0EYRJ+5JeSM0Ak="
+      }
+    },
+    {
+      "id": "b89656e81e77b5d5e7c55b67c6e004e5",
+      "signingScalar": "ITnQjTu826gyWUQcaCsDzA4WuSY79/T4MkXQ+mxaZsI=",
+      "public": {
+        "agreement": "BMz6KbKuSI9obg1QIJLVDwoWMf8V07GldklOd30Z379Qnu10g3ro0mI1Jhu8RMW8cay4B6jUMRitDIHePaScnGk=",
+        "signing": "BKlCGZwuc/A5zolqJ8p0M6Xhl0tJxTZYEGij4fo9McS86Hvo+xw7zGt0ItaTO6qpRvru+rXND3W0V6AfUbE3lvQ="
+      }
+    }
+  ],
+  "vault": {
+    "agreement": "BNqBy3sdXSFIz4j0CnaQtdBwpjMgfq5h0j1hCll78HjSSGt4UI7oTbfQQgdpz8ehWep7vffx9b4cHO0Z9AvscI8=",
+    "signing": "BJyDs3wFZeVe4BC/TtOe97DjvyI4XakLd2TgUXnHDtDGB6s8uUKhtVjxSvzM3KVFrZ+qqlEd2z9G0aiwhBO9xNg="
+  },
+  "slot": {
+    "controllers": [
+      "b609e0fd25ac2aefc193156581e112cb"
+    ],
+    "kind": "sealed",
+    "label": "raw 11",
+    "sealed": {
+      "ciphertext": "dS/oc+DquvdZiceBNFn07DyhgjVcgKl9i5PCdFBApGaTi3Yr0+D+T1edCrXKND3r",
+      "enc": "BBv8mFUhtD1g+ucV+7eSwLoSgLdWwrdwswTPMm6BDMJ/1+P36kuL4jQLAPc+8qatCJUDbtZKs2bKFTEBZEb5FNA="
+    }
+  }
+}

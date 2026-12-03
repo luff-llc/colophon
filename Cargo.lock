@@ -263,10 +263,8 @@ dependencies = [
 name = "colophon-ffi"
 version = "0.6.0-dev"
 dependencies = [
- "aes-gcm",
  "base64",
  "colophon-core",
- "serde",
  "serde_json",
  "uniffi",
  "zeroize",
@@ -276,10 +274,8 @@ dependencies = [
 name = "colophon-home-wasm"
 version = "0.6.0-dev"
 dependencies = [
- "aes-gcm",
  "base64",
  "colophon-core",
- "hkdf",
  "p256",
  "serde",
  "serde_json",

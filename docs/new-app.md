@@ -33,9 +33,9 @@ language mode with strict concurrency and has no warnings on macOS, iOS and visi
 
 * `keys` is the app's member key: a Secure Enclave key (`KeychainKeys(service:)`). `KeychainKeys(backend: .software)` exists only
   in debug and simulator builds; a release build for a device has no software backend.
-* `ownerController` is the person's key. A passkey: register it with `PasskeyProvider.register(relyingParty:userID:userName:challenge:authorityOrigins:)`,
-  `userID` from `PasskeyProvider.userID(account:)`, keep the returned `KeyDescriptor` (public) and make a `PasskeyProvider(descriptor:)`
-  each launch. Set `authorityOrigins` to the authority-ceremony origin, the bare `rp` origin and the app's platform origin (spec §18).
+* `ownerController` is the person's key. Use a `SecureEnclaveOwnerKey`, or construct a `PasskeyProvider` from a
+  controller descriptor recovered through `ColophonJoin`. Set `authorityOrigins` to the authority-ceremony origin,
+  the bare `rp` origin and the app's platform origin (spec §18).
 * A host creates every account with a home, unless it syncs only through a shared folder (spec §18): pass `homes`, or, for a
   folder-only library, `createWithoutHome: true` after warning the person (spec §6.4); a host SHOULD NOT add `recoveryKeys` or another recover-only controller without a home, and MUST also warn that it then has no theft safety;
   `session.notices.noHome` repeats the warning. **`create()` needs a `HomeConfiguration`**: with `homes` empty and no opt-out it refuses
@@ -100,13 +100,3 @@ the two run the pairing ceremony (`transferSeed`, `acceptSeedTransfer`). See [se
 `MemoryMedium`, `MemoryDeviceSecrets` and `SoftwareKeys` run the whole session in a unit test with no Keychain and no network. The
 repository's tests also use a software passkey and an in-process home (`swift/Tests/ColophonSessionTests/SimHome.swift`, a stand-in
 for the relay-as-a-home package) to run two sessions through creation, approval, sync, blobs, a veto and a seed transfer.
-
-## Moving an app from the 0.4 session
-
-1. `SessionConfiguration`: drop `relay`, `migrationMarker`, `migrationWriter`, `importExpires`, `importedFrom`; add `homes` (and `ownerController`
-   must be a key the new account can name as a controller).
-2. `members` is `[AccountMember]`, `ledger` is `ledger()` (JSON), `requests` is the new `AccessRequest`; `syncConflicts` is `homeFaults`.
-3. `perform`, `query`, the blob API, `drain`, `refresh`, `restore`, `syncNow`, `requestSync`, `leave`, `rejoin` keep their names and meaning.
-4. Handle `.locked`; `LibraryGate` locks on background and shows `session.notices` and `session.duties`.
-5. Existing 0.4 libraries are not opened by the 0.5 session: the move is the upgrade or the Swift move ([session.md](session.md)).
-6. Account IDs are 64 hex (`IngressEnvelope.libraryID`, `CheckpointCache`).

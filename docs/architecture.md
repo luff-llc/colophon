@@ -3,7 +3,7 @@
 Colophon is a standard first and a library second. The repository holds:
 
 ```
-spec/          the protocol (colophon-0.1.md)
+spec/          the protocol (colophon-0.5.md)
 conformance/   vectors every implementation must reproduce (spec §11)
 crates/        the Rust core, the one implementation every platform runs
   colophon-core/   records, identities, authority, admission, sealing, domain reducers
@@ -11,8 +11,8 @@ crates/        the Rust core, the one implementation every platform runs
   colophon-ffi/    UniFFI bindings for Swift and Kotlin; host-owned keys
 js/            @colophon/core: the npm package wrapping colophon-wasm, plus a WebCrypto key provider
 playground/    the interactive introduction: a library and an agent, in a browser tab
-Package.swift  ColophonSDK: only the Rust-backed 0.3 Apple SDK
-swift/         0.3 SDK sources and tests
+Package.swift  ColophonSDK: the Rust-backed Apple SDK
+swift/         Apple SDK sources and tests
 reference/swift/ independent 0.1 reference package, CLI, tests and legacy migration adapter
 docs/          this file and design notes
 ```
@@ -34,7 +34,7 @@ refer to the 0.1 spec, which 0.3 revises):
 
 - reading and writing records (spec §2): signed bodies, verification over the stored bytes,
   key-derived IDs;
-- the authority history (§6): roots, grants, caveats, revocation with `kept`, handover;
+- the authority history (§6): roots, grants, caveats and revocation;
 - admission (§8.3): admitted, held, refused, each with a reason;
 - namespace keys (§4) and operations (§8): unsealing, opening, ordering, sealing;
 - domain reducers (§9): cached incremental state, deterministic replay, skipping unknown kinds,
@@ -83,42 +83,6 @@ pinned set of audited crates and nothing else: RustCrypto (`p256`, `aes-gcm`, `h
 only. Native bindings additionally use `uniffi` (proc-macro mode) to generate matching Swift and
 Kotlin transports, typed outcomes, and host key-provider callbacks. Every
 addition is recorded here with its reason.
-
-## Colophon 0.3: a clean break
-
-The Rust core implements Colophon 0.3. It keeps 0.1's model (members with their own keys, a
-user-held authority history, scoped grants, revocation that keeps the past, deterministic folds)
-and drops what only existed for the apps that shipped first:
-
-- **No backward compatibility with 0.1 libraries.** No legacy kinds, bridge imports or
-  app-named wire constants. Purposes and digest seeds are `colophon/...` strings.
-- **One curve family.** P-256 for signing and agreement everywhere, because it is what the
-  Secure Enclave, Android Keystore and WebCrypto all hold natively.
-- **HPKE for sealing** (RFC 9180 base mode: DHKEM(P-256, HKDF-SHA256), HKDF-SHA256,
-  AES-256-GCM), implemented so the decapsulation's ECDH can be done by the host (two-phase).
-- **Member kinds are part of the grant**: `device`, `app`, `agent` or `server`. Everything an
-  `agent` writes is marked `origin: ai` by the core from the author's key, never by a payload
-  field.
-- **Caveats are a small closed set** in 0.3: namespaces, read/write, expiry and a write budget.
-  Richer delegation (attenuating sub-grants for agent swarms) is the next research step.
-- **The keyring and WebAuthn controllers wait** until after 0.3's core is stable.
-
-`spec/colophon-0.3.md` states the format. `conformance/0.3/` holds vectors the Rust core writes
-and every other implementation must reproduce. The Swift reference and `conformance/` (0.1)
-stay as the record of what shipped.
-
-## Roadmap
-
-1. Rust core (0.3): records, authority, admission, sealing and the `reading.saved`,
-   `listening.podcasts` and `notes` folds, with its own conformance vectors.
-2. WASM bindings, the `@colophon/core` package and the playground.
-3. UniFFI bindings; Swift apps adopt the core behind their existing API.
-4. Android moves from the legacy journal to Colophon through the same bindings.
-5. Server members: a KMS key provider and the transcript worker as the first server member.
-6. Verified-history persistence for fast cold open, bounded-memory host storage, and capability
-   negotiation between module versions. Device-local projection checkpoints are implemented.
-7. Delegation research for agent swarms (attenuating grants, approval laundering, tamper-evident
-   forensics).
 
 ## JavaScript session tools (0.5)
 
@@ -216,7 +180,7 @@ See the [0.3 specification](../spec/colophon-0.3.md) for the precise wire fields
 
 The core preserves the public `Library` API while adding reducer-backed queries, local revisions,
 change summaries, batched key unlock and authenticated device-local projection checkpoints.
-[Engine API](engine.md) defines the query names, paging, digest seed, cache authentication and
+[Native bindings](bindings-05.md) defines the query names, paging, digest seed, cache authentication and
 invalidation contract. No new crates were added for the engine or its `std::time::Instant`
 benchmark. `DomainModule::fold` and the full `NamespaceView` remain compatibility APIs.
 

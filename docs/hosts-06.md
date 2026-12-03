@@ -897,11 +897,6 @@ hellos, as the JVM journey does); the client dropped the socket at once after cl
 that caused could discard its close frame (it now waits for the server or the close deadline); Android's error
 handler replaced a corrupt file (above).
 
-Three older instrumented tests of the 0.4 session (`SessionInstrumentedTest`: `keystoreCreateWriteQueryRevokeAndColdReopen`,
-`keystoreMaterialIsDeferredAndAPartialOrMissingIdentityFailsClosed`, `rejoinWithIncompleteKeystoreIdentityFailsClosed`)
-fail on this emulator ("an owner controller provider is required for creation", and a session not ready); they and the
-code they test are unchanged by this work and are outside it.
-
 ### 7.6 Not verified
 
 On physical devices: Doze, App Standby and the network cut-offs around maintenance windows (the emulator does not

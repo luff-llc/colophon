@@ -20,7 +20,6 @@ engine's; the session only chooses what to show and what to call next. The contr
 | `ColophonSession` | The session, the gate's source, blobs, the in-flight exchange loop, the owner operations. |
 | `ColophonSessionUI` | `LibraryGate` and its states, `NoticesView`. |
 | `ColophonSavedKit`, `ColophonBooksKit`, `ColophonListeningKit`, `ColophonNotesKit` | Typed commands and queries over `session.perform` and `session.query`. Unchanged by 0.5. |
-| `ColophonMigration` | The session-level steps of the Swift move (below). |
 
 ## Configuration
 
@@ -204,8 +203,8 @@ at least every `recoveryDelay / 6`).
 
 ## Writes, reads, blobs
 
-`perform(_:observed:)` is 0.4's call: refresh, require `observed == revision`, prepare, sign, finish, **write the stores all
-or none**, then publish the new state. `.saved(operationID:)` means durable in this device's medium; homes receive it on the next
+`perform(_:observed:)` refreshes and requires `observed == revision`, then prepares, signs and finishes the action, **writes the stores all
+or none**, and publishes the new state. `.saved(operationID:)` means durable in this device's medium; homes receive it on the next
 exchange. If the disk refuses the stores, the engine is ahead of the disk: it is discarded and reopened from what is really
 stored, and the error is thrown. Reads are `query(namespace:name:arguments:)` and the typed stores of the domain kits.
 
@@ -219,8 +218,8 @@ what was written before it. A claimed date later than now is `SessionError.inval
 cannot write by claiming an earlier date. Any earlier date is allowed. `created` was always the signer's claim (spec §11.2), so
 readers need nothing new.
 
-The blob API keeps 0.4's names (`putBlob`, `blobAvailability`, `blobData`, `blobFile`, `blobStream`, `prefetchBlob`,
-`downloadRequiredBlobs`, `setBlobReference`). Chunks are written before the manifest is published; a required blob arrives with
+The blob API includes `putBlob`, `blobAvailability`, `blobData`, `blobFile`, `blobStream`, `prefetchBlob`,
+`downloadRequiredBlobs` and `setBlobReference`. Chunks are written before the manifest is published; a required blob arrives with
 the exchange, an optional one on `prefetchBlob`. `collectBlobGarbage` does nothing: the core collects none.
 
 No file work runs on the main actor or inside the session's gate. `putBlob(contentsOf:)` reads the file twice, 64 KiB at a
@@ -242,7 +241,7 @@ The sheet shows access and kinds for each namespace, requested expiry, write lim
 The default session approval omits services. A custom approver can grant
 them with `approve(_:pairing:services:grant:)` and a `ServiceGrant`: the services granted (each an audience the request
 names, with purposes it asks; nil: as requested), `expires`, and `conditionsJSON` (a JSON array of §10.4 predicates).
-A grant wider than the request is `SessionError.invalidCommand`, and the pairing is not spent. The `GrantOptions`
+A grant wider than the request is `SessionError.invalidCommand`, and the pairing is not spent. The `RecordGrantOptions`
 given with it are checked against the request as signed first: an expiry later than a requested one, or a write budget
 larger than a requested one, is refused the same way (the core does not compare these with the request: the approver
 sets them).
@@ -300,14 +299,6 @@ refused:revoked` at the door, or refused by its own check once it has synced the
 `lock()` overwrites the engine's keys and opened plaintext, drops it, and publishes `locked`; call it when the app enters the
 background. `unlock()` opens it again (silent for a Secure Enclave member key); `LibraryGate` calls it when the scene becomes active. `restore()` and `refresh()` leave a locked session locked.
 
-## The Swift move
-
-`ColophonSession.swiftSuccession()`, `vetoSwiftSuccession()`, `acceptPredecessorEntry(_:)` and `swiftMoveNextStep()` (ColophonMigration)
-are the session-level steps. The successor genesis, the copy with the app's own translator and the migration are driven with the
-generated objects (`SwiftSuccessorCreation`, `SwiftSource`, `SwiftCopyPlan`) by the app, which has the record translators and
-can write the freezing entry to its Swift library. Not built here: translators, and a passkey ceremony with two PRF salts
-(the Swift move needs one assertion with the new salt first and the old second; `AsyncKeyProvider.assert` takes one).
-
 ## Errors
 
 Every engine error is a `ColophonError` with `code`, `detail` and, for `refused`/`denied`, `reason`. Key failures are
@@ -326,39 +317,13 @@ providers return `SecretBytes` (`AsyncKeyProvider.sharedSecret(peer:)`, `prf(sal
 What the SDK cannot reach, exactly: the copies a platform API keeps before it hands the value over (AuthenticationServices'
 credential object, CryptoKit's own key and secret storage, which CryptoKit zeroes on release, the `CFData` a Keychain read
 returns and the Keychain's own buffers), registers and stack slots during the copy-in, swapped pages, and the UniFFI lowering
-copy (the Rust side overwrites that one through the zero-on-free allocator, which the XCFramework has on). The 0.4 exports
-(`Library`, `StorageLibrary`) take `Data` in expression position; their secrets are single allocations zeroed on release.
+copy (the Rust side overwrites that one through the zero-on-free allocator, which the XCFramework has on).
 `PrfAnswer`, `UnlockSecret`, `EpochAnswer`, `SecretBytes` and the `Host…` answers print as redacted. No secret is in an error,
 a `description` or a `Codable` output.
 
 `KeychainKeys` is a Secure Enclave identity in production. Its software backend exists only in debug and simulator builds
 (`#if DEBUG || targetEnvironment(simulator)`), keeps the scalars in a fixed binary layout (never JSON) and decodes them per
 operation (nothing cached).
-
-## Public differences from the 0.4 session
-
-An app written against 0.4's session reads the same where the meaning is unchanged. Everything else:
-
-* `SessionConfiguration`: removed `relay`, `migrationMarker`, `migrationWriter`, `importExpires`, `importedFrom`. Added `homes`,
-  `createWithoutHome`, `additionalControllers`, `deviceSecrets`, `recoveryDelay`, `now`. (`RelayConfiguration` is
-  `HomeConfiguration`; `RelayToken` is unchanged and unused by the session.)
-* `StorageLocation.memory` takes a `MemoryMedium`. `RecordStore`, `FolderRecordStore`, `MemoryRecordStore`, `BlobStore`,
-  `RelayClient`, `RelaySync`, `RecordPath` are gone: `RecordMedium`, `FolderMedium`, `MemoryMedium`, `RecordPaths`.
-  `CheckpointCache` takes a 64-hex account ID.
-* `ColophonSession`: `members` is `[AccountMember]`; `ledger` (a property) is `ledger()` returning JSON; `requests` holds the new
-  `AccessRequest` (`id`, `label`, `kind: AccountMemberKind`, `termsJSON`, `record`, and `namespaces` /
-  `access` read from its terms; no code). `syncConflicts` is `homeFaults`. `syncState` is `HomeSyncState` (`RelaySyncState` is an alias).
-  Removed: `performMigration`, `migrationBlob`, `restoreDevice(using:)`, `recoveryKeys()`. New: `notices`, `homes`, `lock()`,
-  `unlock()`, `veto(_:)`, `acknowledgeActivation(seq:)`, `addController`, `transferSeed`, `acceptSeedTransfer`, `exportRequest()`,
-  `scanRequest(_:)`, `beginJoinPairing()`, `beginApproval(commitment:)`, `approvalCode(pairing:e:nb:)`, `rejectPairing(_:)`,
-  `abandonApproval(_:)`, `approve(_:pairing:grant:)`, `receipts(for:)`. Removed in the freeze package: `importRequest`.
-* `SessionPhase.locked`; `SessionError.noHome`, `.ownerRequired`; `SessionKeyFailure` is public.
-* `IngressEnvelope.libraryID` is the 64-hex account ID.
-* `AsyncKeyProvider.keyDescriptor()` is a requirement with a default (raw keys). `KeyDescriptor.view` is the 0.5 form.
-* `LibrarySessionSource` gains `notices`, `veto`, `acknowledgeActivation`, `unlock` and loses `ledger`; `ColophonLedgerView` and
-  `SupportReport.ledgerEntryCount` are removed.
-* `ColophonMigration`: the 0.4 clean copy (`LibraryMigration`, `LegacyLibrarySource`, `MigrationState`) is removed (its engine, the
-  0.4 session, is gone). The 0.4 `NativeEngine`/`Library` wrappers in ColophonKit remain for tools that read a 0.4 library.
 
 ## Proven against the real relay
 

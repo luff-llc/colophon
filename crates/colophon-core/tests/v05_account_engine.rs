@@ -776,7 +776,6 @@ fn the_path_grammar_accepts_the_store_and_nothing_else() {
     let d = "cd".repeat(32);
     let ok = [
         "authority/00000001.json".to_string(),
-        "predecessor/authority/00000007.json".to_string(),
         format!("transitions/{d}.json"),
         format!("vetoes/{d}.json"),
         format!("heads/{a}.json"),

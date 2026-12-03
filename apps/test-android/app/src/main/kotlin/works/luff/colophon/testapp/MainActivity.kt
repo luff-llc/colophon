@@ -34,7 +34,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
-import java.lang.ref.WeakReference
 import java.text.DateFormat
 import java.util.Date
 
@@ -80,7 +79,6 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        model.activity = WeakReference(this)
         renderJob = model.scope.launch { model.changes.collectLatest { render() } }
         // Automatic sync while the app is in front, besides the session's own loop; unlock on return.
         syncJob = model.scope.launch {
@@ -242,11 +240,9 @@ class MainActivity : Activity() {
         content.text("A new account gets the slot “t…” under the prefix. “Reach over” sends the home's requests there instead (a relay on the Mac, through adb reverse); leave it empty for a real https home.", 12f, color = Color.GRAY)
         fun save() = model.updateHome(prefix.text.toString(), reach.text.toString(), provisioner.text.toString(), token.text.toString())
         content.header("New account")
-        content.button("Create with a passkey", "createPasskey") { save(); launch { model.create(OwnerChoice.PASSKEY) } }
         if (TestOwner.AVAILABLE) {
             content.button("Create with a Keystore owner key (test only)", "createDeviceKey") { save(); launch { model.create(OwnerChoice.DEVICE_KEY) } }
         }
-        content.text("Passkey: relying party ${BuildDefaults.relyingParty}; it works only where that domain lists this app (see the README).", 12f, color = Color.GRAY)
         content.header("Join an account")
         val invite = content.field("Paste an invite (CTJ1.…)", "", "invite", lines = 6)
         content.button("Join", "join") { launch { model.prepareJoin(invite.text.toString()) } }

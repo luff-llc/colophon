@@ -1,1 +1,0 @@
-{"expected":"ok","name":"depth-4-bound","probe":"parse","spec":{"conditions":[{"not":{"not":{"not":{"eq":["args.amount",1]}}}}],"scope":[{"access":"write","namespace":"notes"}]}}

@@ -44,15 +44,14 @@ describe('reference relay', () => {
   test('path grammar matches the SDK adapters', () => {
     assert.equal(classifyPath('authority/00000001.json'), 'record');
     assert.equal(classifyPath('requests/abc.json'), 'request');
-    assert.equal(classifyPath('ops/a/000000000001-x.json'), 'record');
+    assert.equal(classifyPath('ops/a/000000000001-x.json'), null);
     assert.equal(classifyPath('ops/a/notes/000000000001-x.json'), 'record');
     assert.equal(classifyPath('state/a/listening.podcasts/slot.json'), 'state');
     assert.equal(classifyPath('history/a/listening.podcasts/000000000001-x.json'), 'record');
     assert.equal(classifyPath(`blobs/${'a'.repeat(64)}`), 'blob');
-    assert.equal(pathInNamespace('ops/a/notes/000000000001-x.json', 'notes'), true);
     assert.equal(pathInNamespace('ops/a/notes/000000000001-x.json', 'listening.podcasts'), false);
     assert.equal(pathInNamespace('authority/00000001.json', 'notes'), true);
-    assert.equal(pathInNamespace('ops/a/000000000001-x.json', 'notes'), true);
+    assert.equal(pathInNamespace('ops/a/000000000001-x.json', 'notes'), false);
     for (const bad of ['../x.json', 'authority/../x.json', 'ops/a.json', 'authority/.x.json', 'authority/x.txt',
       'ops/a/b/c/d.json', 'other/x.json', 'authority//x.json', `blobs/${'A'.repeat(64)}`, 'authority/a%2f.json', 'authority/a\\b.json']) {
       assert.equal(classifyPath(bad), null, bad);
@@ -89,16 +88,16 @@ describe('reference relay', () => {
 
   test('changes feed pages with a cursor and only returns later entries', async () => {
     for (let i = 1; i <= 5; i++) {
-      assert.equal((await put(`${relay.home}/records/ops/m/00000000000${i}-op${i}.json`, Buffer.from(`op${i}`))).status, 201);
+      assert.equal((await put(`${relay.home}/records/ops/m/notes/00000000000${i}-op${i}.json`, Buffer.from(`op${i}`))).status, 201);
     }
     const all = await listAll(relay.home);
     const paths = all.entries.map((e) => e.path);
     assert.ok(paths.includes('authority/00000001.json'));
     assert.equal(paths.filter((p) => p.startsWith('ops/m/')).length, 5);
     for (const e of all.entries) assert.match(e.sha256, /^[0-9a-f]{64}$/);
-    assert.equal((await put(`${relay.home}/records/ops/m/000000000006-op6.json`, Buffer.from('op6'))).status, 201);
+    assert.equal((await put(`${relay.home}/records/ops/m/notes/000000000006-op6.json`, Buffer.from('op6'))).status, 201);
     const later = await listAll(relay.home, all.cursor);
-    assert.deepEqual(later.entries.map((e) => e.path), ['ops/m/000000000006-op6.json']);
+    assert.deepEqual(later.entries.map((e) => e.path), ['ops/m/notes/000000000006-op6.json']);
     const none = await listAll(relay.home, later.cursor);
     assert.equal(none.entries.length, 0);
     assert.equal(none.cursor, later.cursor);
@@ -111,9 +110,9 @@ describe('reference relay', () => {
     const started = Date.now();
     const waiting = fetch(`${relay.home}/changes?after=${cursor}&wait=10`, { headers: auth }).then((r) => r.json());
     await new Promise((r) => setTimeout(r, 100));
-    await put(`${relay.home}/records/ops/m/000000000007-op7.json`, Buffer.from('op7'));
+    await put(`${relay.home}/records/ops/m/notes/000000000007-op7.json`, Buffer.from('op7'));
     const page = await waiting;
-    assert.deepEqual(page.entries.map((e) => e.path), ['ops/m/000000000007-op7.json']);
+    assert.deepEqual(page.entries.map((e) => e.path), ['ops/m/notes/000000000007-op7.json']);
     assert.ok(Date.now() - started < 5000);
     const idle = await (await fetch(`${relay.home}/changes?after=${page.cursor}&wait=1`, { headers: auth })).json();
     assert.deepEqual(idle, { entries: [], cursor: page.cursor, more: false }, 'an elapsed wait returns an empty page');
@@ -166,7 +165,7 @@ describe('reference relay', () => {
   test('size limits reject oversized bodies without storing a prefix', async () => {
     const small = await relayAt(path.join(dir, 'small'), { limits: { recordBytes: 1024 } });
     try {
-      const url = `${small.home}/records/ops/m/000000000001-big.json`;
+      const url = `${small.home}/records/ops/m/notes/000000000001-big.json`;
       assert.equal((await put(url, Buffer.alloc(2048))).status, 413);
       assert.equal((await fetch(url, { headers: auth })).status, 404);
     } finally { await small.running.close(); }
@@ -179,25 +178,25 @@ describe('relay durability', () => {
     try {
       let r = await relayAt(dir);
       await put(`${r.home}/records/authority/00000001.json`, Buffer.from('genesis'));
-      await put(`${r.home}/records/ops/m/000000000001-a.json`, Buffer.from('a'));
+      await put(`${r.home}/records/ops/m/notes/000000000001-a.json`, Buffer.from('a'));
       const first = await listAll(r.home);
       await r.running.close();
 
       // A crash after linking a record but before logging it is recovered on open.
-      await mkdir(path.join(dir, 'home/records/ops/m'), { recursive: true });
-      await writeFile(path.join(dir, 'home/records/ops/m/000000000002-b.json'), 'b');
+      await mkdir(path.join(dir, 'home/records/ops/m/notes'), { recursive: true });
+      await writeFile(path.join(dir, 'home/records/ops/m/notes/000000000002-b.json'), 'b');
       await appendFile(path.join(dir, 'home/log.jsonl'), '{"path":"torn');
       r = await relayAt(dir);
       const resumed = await listAll(r.home, first.cursor);
-      assert.deepEqual(resumed.entries.map((e) => e.path), ['ops/m/000000000002-b.json']);
+      assert.deepEqual(resumed.entries.map((e) => e.path), ['ops/m/notes/000000000002-b.json']);
       assert.equal(Buffer.from(await (await fetch(`${r.home}/records/authority/00000001.json`, { headers: auth })).arrayBuffer()).toString(), 'genesis');
       await r.running.close();
 
-      await rm(path.join(dir, 'home/records/ops/m/000000000001-a.json'));
+      await rm(path.join(dir, 'home/records/ops/m/notes/000000000001-a.json'));
       r = await relayAt(dir);
       assert.equal((await fetch(`${r.home}/changes?after=${resumed.cursor}`, { headers: auth })).status, 410);
       const relisted = await listAll(r.home);
-      assert.deepEqual(relisted.entries.map((e) => e.path).sort(), ['authority/00000001.json', 'ops/m/000000000002-b.json']);
+      assert.deepEqual(relisted.entries.map((e) => e.path).sort(), ['authority/00000001.json', 'ops/m/notes/000000000002-b.json']);
       await r.running.close();
     } finally { await rm(dir, { recursive: true, force: true }); }
   });

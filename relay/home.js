@@ -57,10 +57,10 @@ export function retainedAt(at, now, retentionMs) {
 
 const ROUTE_BODY_BYTES = 4096;
 /** The directories the history's own files (§13.4) lie in, by the module's path grammar
- * (authority, predecessor, pending and receipt files): a read under one is judged and selected
+ * (authority, pending and receipt files): a read under one is judged and selected
  * under the slot's lock, as the history pages are. A path there that is not a history file is
  * refused by the module either way, so no module call is needed to choose. */
-const HISTORY_DIRS = new Set(['authority', 'predecessor', 'transitions', 'vetoes', 'receipts']);
+const HISTORY_DIRS = new Set(['authority', 'transitions', 'vetoes', 'receipts']);
 const NOTICE_COMMIT = 'notice-commit.json';
 
 /** The slot's suspension (operator behaviour, not protocol): while this file is in the slot's
@@ -460,26 +460,19 @@ export class HomeSlot {
   }
 
   /** Routes and the slot's secret route key (route IDs are keyed by it, so a listed ID reveals
-   * no address). `routes.json` is `{"key","routes":[[id, route]…]}`. A file of the unshipped W2
-   * layout (a bare list, IDs an unkeyed digest of the address) is re-keyed on load. */
+   * no address). `routes.json` is `{"key","routes":[[id, route]…]}`. */
   async loadRoutes() {
     const held = await this.readOptionalJson('routes.json');
-    if (held && !Array.isArray(held)) {
-      if (typeof held.key !== 'string' || !/^[0-9a-f]{64}$/.test(held.key) || !Array.isArray(held.routes)) {
-        throw new Error('routes.json is damaged');
-      }
-      this.routeKey = held.key;
-      this.routes = new Map(held.routes);
+    if (held === null) {
+      this.routeKey = randomBytes(32).toString('hex');
+      this.routes = new Map();
       return;
     }
-    this.routeKey = randomBytes(32).toString('hex');
-    this.routes = new Map();
-    if (!held) return;
-    for (const [, r] of held) {
-      const { id } = this.wasm.call({ op: 'route_id', key: this.routeKey, principal: r.by, kind: r.kind, address: r.address });
-      this.routes.set(id, r);
+    if (typeof held.key !== 'string' || !/^[0-9a-f]{64}$/.test(held.key) || !Array.isArray(held.routes)) {
+      throw new Error('routes.json is damaged');
     }
-    await this.saveRoutes(this.routes);
+    this.routeKey = held.key;
+    this.routes = new Map(held.routes);
   }
 
   async saveRoutes(routes) {
@@ -690,7 +683,7 @@ export class HomeSlot {
   // -------------------------------------------------------------------------------------------
   // Suspension (operator behaviour): the slot's data is read-only. Every data write is refused
   // under the slot's lock, where every write commits, after its call (if it needs one) is
-  // judged: a record, live value or blob chunk put, a predecessor put, a forwarded head, and a
+  // judged: a record, live value or blob chunk put, a forwarded head, and a
   // delete. A suspension is itself taken under that lock, so a write admitted before it ends
   // before it is answered, and none commits after it. The account's authority history is never
   // held back: history uploads (POST authority) and pending objects (POST pending: transitions,
@@ -700,7 +693,7 @@ export class HomeSlot {
   // the home's own upkeep (recording due entries, signing heads, forwarding) go on. Nothing is
   // deleted.
 
-  /** A history write (an upload, pending objects, a forwarded head, a predecessor entry) of
+  /** A history write (an upload, pending objects, a forwarded head) of
    * `added` bytes, refused before the module is asked when the slot's history would pass
    * `historyBytes`: 507 `refused:historyQuota`. Checked before anything commits, so the state and
    * its files never part; what the home itself appends (entries, receipts, heads) is never
@@ -1022,14 +1015,13 @@ export class HomeSlot {
     const writing = section === 'records' && method === 'PUT';
     // Final authorization binds the write to the received bytes under the slot lock.
     const recordWrite = writing && typeof rest === 'string' && !rest.startsWith('heads/');
-    const predecessorPut = section === 'predecessor' && method === 'PUT';
-    if (recordWrite || predecessorPut) {
+    if (recordWrite) {
       const call = colophonCall(req);
       const keyInfo = call ? this.wasm.call({ op: 'call_key', call }) : null;
       if (!keyInfo?.parsed || !keyInfo.hasBodyDigest) {
         // Preserve the module's challenge, method and pre-genesis decisions.
-        const decision = await this.access(req, section, rest, null, null, call, null, keyInfo);
-        if (!predecessorPut || decision.via !== 'open') throw new HttpError(401, 'A Colophon write call is required');
+        await this.access(req, section, rest, null, null, call, null, keyInfo);
+        throw new HttpError(401, 'A Colophon write call is required');
       }
       const body = await readBody(req, rest?.startsWith('blobs/') ? this.limits.blobBytes : this.limits.recordBytes);
       await this.lockedWrite(req, res, url, section, rest, body, call, keyInfo);
@@ -1037,9 +1029,9 @@ export class HomeSlot {
     }
     // Reads of the change feed and of the history (pages, and the history's own files):
     // judged and selected over one state.
-    const historyFile = (method === 'GET' || method === 'HEAD') && (section === 'predecessor'
-      || (section === 'records' && typeof rest === 'string' && rest !== `heads/${this.key.memberId}.json` && !url.search
-        && HISTORY_DIRS.has(rest.split('/')[0])));
+    const historyFile = (method === 'GET' || method === 'HEAD') && section === 'records'
+      && typeof rest === 'string' && rest !== `heads/${this.key.memberId}.json` && !url.search
+      && HISTORY_DIRS.has(rest.split('/')[0]);
     if (historyFile || section === 'changes' || (section === 'authority' && method === 'GET') || (section === 'pending' && method !== 'POST')) {
       await this.lockedRead(req, res, url, section, rest);
       return true;
@@ -1070,7 +1062,6 @@ export class HomeSlot {
       await this.lock(() => this.postPending(res, body));
       return true;
     }
-    if (section === 'predecessor') { await this.servePredecessor(req, res, rest); return true; }
     if (section === 'records') {
       if (!writing && rest === `heads/${this.key.memberId}.json` && (method === 'GET' || method === 'HEAD')) { await this.serveOwnHead(res); return true; }
       if (!writing) { if (work) work.kind = allowed.kind; return false; } // a read the module allowed: the relay serves the file
@@ -1079,17 +1070,6 @@ export class HomeSlot {
       return true;
     }
     throw new HttpError(404, 'Not found');
-  }
-
-  /** `GET`/`HEAD {base}/predecessor/<path>`: the stored predecessor file. */
-  async servePredecessor(req, res, rest) {
-    const { HttpError } = this.deps;
-    const file = `predecessor/${rest}`;
-    const entry = this.slot.current.get(file);
-    if (!entry) throw new HttpError(404, 'Not found');
-    const bytes = await this.slot.readFile(file);
-    res.writeHead(200, { 'content-type': 'application/json', 'content-length': bytes.length, etag: `"${entry.sha256}"`, 'cache-control': 'no-store' });
-    res.end(req.method === 'HEAD' ? undefined : bytes);
   }
 
   /** `GET {base}/changes`, `GET {base}/authority`, `GET {base}/pending[/<digest>]`. The call is
@@ -1107,7 +1087,6 @@ export class HomeSlot {
         return;
       }
       if (section === 'records') { await this.deps.serveRecord(req, res, this.slot, rest); return; }
-      if (section === 'predecessor') { await this.servePredecessor(req, res, rest); return; }
       const after = () => clampInt(url.searchParams.get('after'), 0, 0, Number.MAX_SAFE_INTEGER);
       const limit = () => clampInt(url.searchParams.get('limit'), 64, 1, 64);
       if (section === 'authority') {
@@ -1134,16 +1113,15 @@ export class HomeSlot {
     if (judged) await this.deps.serveChanges(req, res, url, this.slot, rest, judged);
   }
 
-  /** `PUT {base}/records/<path>` (not a head) and `PUT {base}/predecessor/<path>`. The call is
+  /** `PUT {base}/records/<path>` (not a head). The call is
    * judged, and its reservation names the effect (what is at the path now), under the slot's
    * lock, which the write holds until it is stored: an upload that revokes the writer is ordered
    * wholly before the judgement or wholly after the write, never between them. */
   async lockedWrite(req, res, url, section, rest, body, call, keyInfo) {
-    const { HttpError, send } = this.deps;
+    const { HttpError } = this.deps;
     await this.deps.reach?.(`${section} locking`); // a test hook (traced builds only)
     await this.lock(async () => {
-      const effectPath = section === 'predecessor' ? `predecessor/${rest}` : rest;
-      const effect = { path: effectPath, prior: this.slot.current.get(effectPath)?.sha256 ?? null };
+      const effect = { path: rest, prior: this.slot.current.get(rest)?.sha256 ?? null };
       const digest = sha(body); // once, for the call, the index and the ETag
       const allowed = await this.access(req, section, rest, effect, body, call, digest, keyInfo);
       await this.deps.reach?.(`access ${section}`); // a test hook (traced builds only)
@@ -1155,21 +1133,8 @@ export class HomeSlot {
       }
       let ended = false;
       try {
-        if (section === 'predecessor') {
-          this.refuseIfHistoryFull(body.length);
-          const r = this.wasm.call({ op: 'put_predecessor', state: this.state, now: this.clock(), path: rest, bytes: b64(body) });
-          await this.commit(r.state);
-          await this.materialize(r.store);
-          if (r.outcome === 'conflict') send(res, 412, { result: 'conflict' });
-          else if (r.outcome !== 'ok') await this.answerOutcome(res, r);
-          else {
-            res.writeHead(r.created ? 201 : 200, { etag: `"${digest}"`, 'content-length': 0 });
-            res.end();
-          }
-        } else {
-          if (url.search) throw new HttpError(400, 'Record URLs take no query');
-          await this.putRecord(req, res, rest, body, digest);
-        }
+        if (url.search) throw new HttpError(400, 'Record URLs take no query');
+        await this.putRecord(req, res, rest, body, digest);
         ended = true;
       } finally {
         // A write that ended with an error may still have stored its file (its index line could
@@ -1231,6 +1196,7 @@ export class HomeSlot {
     const body = await readBody(req, 8192);
     await this.lock(async () => {
       await this.refuseIfSuspended();
+      await this.deps.reach?.('head write locked'); // a test hook (traced builds only)
       this.refuseIfHistoryFull(body.length);
       const r = this.wasm.call({ op: 'admit_one', state: this.state, now: this.clock(), bytes: b64(body), path: recordPath });
       await this.commit(r.state);

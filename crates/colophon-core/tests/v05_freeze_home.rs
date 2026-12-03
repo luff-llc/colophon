@@ -262,12 +262,6 @@ fn no_head_or_entry_or_unrelated_pending_object_is_admitted_after_stop() {
     extra["previous"] = json!(st.history().last().unwrap());
     let entry = canonical(&json!({"body":support::b64(&canonical(&extra).unwrap())})).unwrap();
     let additive = transition(&s.f, json!({"policy":{"callWindow":600}}), &s.f.d, DUE);
-    let successor = transition(
-        &s.f,
-        json!({"successor":{"account":"a".repeat(64)}}),
-        &s.f.k,
-        DUE,
-    );
     let other = fixture("members", &[(&s.keys, BASE_A)]);
     let genesis = other
         .account
@@ -281,7 +275,6 @@ fn no_head_or_entry_or_unrelated_pending_object_is_admitted_after_stop() {
     for object in [
         entry,
         additive,
-        successor,
         genesis,
         unrelated_receipt,
         head(&s.keys, p.objects().unwrap(), DUE + 1),

@@ -83,9 +83,8 @@ fn protect_plain(
 pub(super) enum Stored {
     /// The plaintext reads as persisted state of this format.
     Readable(Box<Persisted>),
-    /// The tag verified but the plaintext is of another format or shape: the device's own old
-    /// bytes, from which only the head marks and the succession flag can be carried over
-    /// ([`Persisted::rebuild`], §17.2).
+    /// The tag verified but the plaintext was refused. The head marks and stop floor can be
+    /// recovered when the checkpoint has the current version ([`Persisted::rebuild`], §17.2).
     Unreadable(Vec<u8>),
 }
 

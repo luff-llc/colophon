@@ -135,57 +135,15 @@ fn verdict_is_independent_of_object_order() {
     assert!(checked > 1200, "{checked}");
 }
 
-/// The other history vectors, as the conformance runner builds them: `account`, `upgrade/*`
-/// (a `/4` prefix incorporated by an `upgrade`) and `succession/*` (a `/5` or Swift
-/// predecessor beside the successor).
+/// The native identity account's vector.
 fn other_cases() -> Vec<(PathBuf, Objects, i64)> {
-    let mut v = vec![(
-        cand().join("account"),
-        objects_of(&cand().join("account")),
-        parse_date("2026-11-11T09:01:00Z").unwrap(),
-    )];
-    for top in ["upgrade", "succession"] {
-        let mut dirs: Vec<PathBuf> = fs::read_dir(cand().join(top))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.join("case.json").exists())
-            .collect();
-        dirs.sort();
-        for d in dirs {
-            if top == "upgrade" {
-                let o = objects_of(&d);
-                v.push((d, o, parse_date("2026-12-01T00:00:00Z").unwrap()));
-                continue;
-            }
-            let case: Value =
-                serde_json::from_slice(&fs::read(d.join("case.json")).unwrap()).unwrap();
-            let mut o = Objects {
-                entries: files(&d.join("successor/authority")),
-                predecessor: files(&d.join("predecessor/authority")),
-                ..Default::default()
-            };
-            for (name, list) in [
-                ("genesis-receipt.json", &mut o.pending),
-                ("successor-head.json", &mut o.heads),
-            ] {
-                if d.join(name).exists() {
-                    list.push(fs::read(d.join(name)).unwrap());
-                }
-            }
-            let now = parse_date(
-                case["expected"]["now"]
-                    .as_str()
-                    .unwrap_or("2026-11-14T10:15:00Z"),
-            )
-            .unwrap();
-            v.push((d, o, now));
-        }
-    }
-    v
+    let dir = cand().join("account");
+    let objects = objects_of(&dir);
+    vec![(dir, objects, parse_date("2026-11-11T09:01:00Z").unwrap())]
 }
 /// The whole verdict, for comparisons that must be exact: every field of the verdict (branch,
 /// stop, rollback, conflicts, held_until) and the whole folded state, by its `Debug` form and by
-/// its serialized form (policy, namespaces, members, suspensions, succession, migration...).
+/// its serialized form (policy, namespaces, members, suspensions).
 fn full(v: &Verdict) -> String {
     format!(
         "{v:?}\n{}",
@@ -194,22 +152,18 @@ fn full(v: &Verdict) -> String {
 }
 
 /// §8.6: the verdict is a function of the object set, for every history vector, however the
-/// entries, pending objects, heads and predecessor entries arrive: as stored, reversed, in byte
+/// entries, pending objects, and heads arrive: as stored, reversed, in byte
 /// order and shuffled, and the same on every repeat.
 #[test]
 fn every_history_vector_has_one_verdict_whatever_the_order() {
     let mut r = Rng(0x05de_0dde);
     let mut checked = 0;
     for (dir, plain, now) in other_cases() {
-        // The vector, and the vector with broken envelopes over one body of its entries and one
-        // of its predecessor entries: the set changes, so its verdict may too, but not with order.
         let mut broken = plain.clone();
-        for list in [&mut broken.entries, &mut broken.predecessor] {
-            if !list.is_empty() {
-                let i = r.below(list.len() as u64) as usize;
-                let copies = broken_copies(&list[i]);
-                list.extend(copies);
-            }
+        if !broken.entries.is_empty() {
+            let i = r.below(broken.entries.len() as u64) as usize;
+            let copies = broken_copies(&broken.entries[i]);
+            broken.entries.extend(copies);
         }
         for base in [plain, broken] {
             let want = full(&verify_history(&base, &Persisted::default(), now));
@@ -221,19 +175,16 @@ fn every_history_vector_has_one_verdict_whatever_the_order() {
                         o.entries.reverse();
                         o.pending.reverse();
                         o.heads.reverse();
-                        o.predecessor.reverse();
                     }
                     2 => {
                         o.entries.sort();
                         o.pending.sort();
                         o.heads.sort();
-                        o.predecessor.sort();
                     }
                     _ => {
                         shuffle(&mut r, &mut o.entries);
                         shuffle(&mut r, &mut o.pending);
                         shuffle(&mut r, &mut o.heads);
-                        shuffle(&mut r, &mut o.predecessor);
                     }
                 }
                 let got = full(&verify_history(&o, &Persisted::default(), now));
@@ -242,7 +193,7 @@ fn every_history_vector_has_one_verdict_whatever_the_order() {
             }
         }
     }
-    assert!(checked > 600, "{checked}");
+    assert_eq!(checked, 16);
 }
 
 /// Copies of an envelope over the same body that do not verify, each broken another way:
@@ -320,107 +271,6 @@ fn a_broken_envelope_over_a_valid_body_never_stands_in_for_it() {
     let plain = verify_history(&base, &Persisted::default(), now);
     assert_eq!((plain.code(), plain.seq()), ("ok".to_string(), 3));
     check("/5", &base, now, &[0, 2], |o| &mut o.entries);
-
-    // `/4` prefix: the 0.4 genesis and the `upgrade` entry.
-    let base = objects_of(&cand().join("upgrade/accept"));
-    let now = parse_date("2026-12-01T00:00:00Z").unwrap();
-    let plain = verify_history(&base, &Persisted::default(), now);
-    assert_eq!((plain.code(), plain.seq()), ("ok".to_string(), 3));
-    check("/4", &base, now, &[0, 2], |o| &mut o.entries);
-
-    // Swift predecessor: its genesis and the entry after it.
-    let (_, base, now) = other_cases()
-        .into_iter()
-        .find(|(d, _, _)| d.ends_with("succession/swift-keyring"))
-        .unwrap();
-    let plain = verify_history(&base, &Persisted::default(), now);
-    assert!(plain
-        .state
-        .as_ref()
-        .is_some_and(|s| s.verified_succession().is_some()));
-    check("Swift predecessor", &base, now, &[0, 1], |o| {
-        &mut o.predecessor
-    });
-}
-
-/// Envelopes that cannot be read (§16.3 "Envelopes"), beside the entry over `envelope`'s body
-/// at its seq: its body's `issued`, then `signer` unreadable (seq still readable); the body not
-/// JSON, `body` not a string, the outer JSON unreadable, and over 2 MiB (no seq readable).
-fn unreadable_copies(envelope: &[u8]) -> Vec<Vec<u8>> {
-    let v: Value = serde_json::from_slice(envelope).unwrap();
-    let body: Value =
-        serde_json::from_slice(&STANDARD.decode(v["body"].as_str().unwrap()).unwrap()).unwrap();
-    let with_body = |b: &Value| {
-        let mut w = v.clone();
-        w["body"] = Value::String(STANDARD.encode(canonical(b).unwrap()));
-        serde_json::to_vec(&w).unwrap()
-    };
-    let mut issued = body.clone();
-    issued["issued"] = Value::from("soon");
-    let mut signer = body.clone();
-    signer["by"] = Value::from("controller");
-    signer["signer"] = Value::from(7);
-    let mut not_json = v.clone();
-    not_json["body"] = Value::String(STANDARD.encode(b"not json"));
-    let mut not_string = v.clone();
-    not_string["body"] = Value::from(2);
-    let mut big = v.clone();
-    big["padding"] = Value::String("x".repeat(2_097_152));
-    vec![
-        with_body(&issued),
-        with_body(&signer),
-        serde_json::to_vec(&not_json).unwrap(),
-        serde_json::to_vec(&not_string).unwrap(),
-        b"{\"body\":".to_vec(),
-        serde_json::to_vec(&big).unwrap(),
-    ]
-}
-
-/// §16.3 "Envelopes", as §2.2 for `/5` and `/4` entries: an envelope that cannot be read is
-/// ignored where a readable entry stands at its seq, first or last, in the history verifier and
-/// in `swift::verify` called directly (as the library reader and the move paths call it); where
-/// nothing readable is at that seq the predecessor fails, with the same failure in every order.
-#[test]
-fn an_unreadable_swift_envelope_is_ignored_where_another_stands() {
-    use colophon_core::v05::history::swift;
-    let (_, base, now) = other_cases()
-        .into_iter()
-        .find(|(d, _, _)| d.ends_with("succession/swift-keyring"))
-        .unwrap();
-    let want = full(&verify_history(&base, &Persisted::default(), now));
-    let direct = format!("{:?}", swift::verify(&base.predecessor).map(|h| h.entries.len()));
-    assert!(direct.starts_with("Ok("), "{direct}");
-    for i in 0..base.predecessor.len() {
-        for (k, bad) in unreadable_copies(&base.predecessor[i]).into_iter().enumerate() {
-            for first in [true, false] {
-                let mut o = base.clone();
-                if first {
-                    o.predecessor.insert(0, bad.clone());
-                } else {
-                    o.predecessor.push(bad.clone());
-                }
-                let v = verify_history(&o, &Persisted::default(), now);
-                assert_eq!(full(&v), want, "entry {} copy {k} first={first}", i + 1);
-                let got = format!("{:?}", swift::verify(&o.predecessor).map(|h| h.entries.len()));
-                assert_eq!(got, direct, "direct: entry {} copy {k} first={first}", i + 1);
-            }
-        }
-    }
-    // Entry 2 replaced by two unreadable envelopes at seq 2: nothing readable stands there, so
-    // the predecessor fails, the same way whichever arrives first.
-    let copies = unreadable_copies(&base.predecessor[1]);
-    let mut o = base.clone();
-    o.predecessor[1] = copies[0].clone();
-    o.predecessor.push(copies[1].clone());
-    let a = swift::verify(&o.predecessor).map(|h| h.entries.len());
-    assert!(a.is_err(), "{a:?}");
-    let va = full(&verify_history(&o, &Persisted::default(), now));
-    o.predecessor.reverse();
-    assert_eq!(
-        format!("{:?}", swift::verify(&o.predecessor).map(|h| h.entries.len())),
-        format!("{a:?}")
-    );
-    assert_eq!(full(&verify_history(&o, &Persisted::default(), now)), va);
 }
 
 #[test]
@@ -583,7 +433,6 @@ fn no_panics_on_hostile_objects() {
             entries: garbage(4),
             pending: garbage(3),
             heads: garbage(3),
-            predecessor: garbage(3),
         };
         assert!(catch_unwind(AssertUnwindSafe(|| verify_history(
             &o,
@@ -686,7 +535,6 @@ fn persisted_folded_state_resumes_suffix_with_replay_equivalent_verdict() {
                 entries: all.entries[split..].to_vec(),
                 pending: all.pending.clone(),
                 heads: all.heads.clone(),
-                predecessor: all.predecessor.clone(),
             };
             shuffle(&mut rng, &mut suffix.entries);
             shuffle(&mut rng, &mut suffix.pending);
@@ -815,8 +663,7 @@ fn clock_retries_future_genesis_and_immediate_entry_at_sixty_second_boundary() {
 /// `verify_history` answers from an unchanged checkpoint without parsing the held objects
 /// (`resumes_unchanged`). Its verdict must be the full verifier's, field for field and state
 /// for state, wherever it is taken. Over every history vector (ordinary, held, forked, stopped by
-/// a format or a final raise, upgraded in place from `/4`, successors of `/5` and Swift
-/// predecessors), each checkpointed at several clock readings, resumed from an earlier
+/// a format or a final raise), each checkpointed at several clock readings, resumed from an earlier
 /// checkpoint, and with a high-water mark ahead of the branch, the verdict at clock readings
 /// before, at and 30 days after the checkpoint's is the full verifier's; wherever the shortcut
 /// is taken it is also the replay of the checkpoint's objects from genesis at that clock. A
@@ -841,12 +688,6 @@ fn an_unchanged_checkpoint_gives_the_full_verdict() {
             Some(Stop::Failed { .. }) if cold.stopped.is_some() => "stopped",
             Some(Stop::Failed { .. }) => "failed",
         });
-        if cold.state.as_ref().is_some_and(|s| s.upgrade_seq.is_some()) {
-            seen.insert("upgraded");
-        }
-        if cold.state.as_ref().is_some_and(|s| colophon_core::v05::history::succession_status(s).is_some()) {
-            seen.insert("successor");
-        }
         let mut checkpoints = Vec::new();
         for at in [*now - 60_000, *now + 7 * DAY] {
             let p = Persisted::checkpoint(objects, &Persisted::default(), at);
@@ -889,7 +730,7 @@ fn an_unchanged_checkpoint_gives_the_full_verdict() {
     }
     eprintln!("{compared} verdicts compared, {resumed} from an unchanged checkpoint, {cold_equal} of those equal to a replay from genesis; histories: {seen:?}");
     assert!(cold_differs.is_empty(), "a shortcut verdict is not the replay from genesis: {cold_differs:#?}");
-    for kind in ["ok", "held", "fork", "stopped", "failed", "upgraded", "successor"] {
+    for kind in ["ok", "held", "fork", "stopped", "failed"] {
         assert!(seen.contains(kind), "no {kind} history among the vectors: {seen:?}");
     }
     assert!(resumed * 8 > compared, "the shortcut was taken for {resumed} of {compared}");

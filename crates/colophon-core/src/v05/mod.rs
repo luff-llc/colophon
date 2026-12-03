@@ -2,11 +2,10 @@
 //!
 //! Canonical encoding (§2), keys and signatures (§3, §4), the authority history verifier and its
 //! write side (§8), vaults, slots and pairing (§7), members, terms and records (§9 to §11), calls
-//! and heads (§12, §13), homes (§13, `history::home`), upgrade and succession (§15, §16) and the
+//! and heads (§12, §13), homes (§13, `history::home`) and the
 //! account engine. See `spec/colophon-0.5-implementation-notes.md`.
 //!
-//! The 0.4 engine is kept beside it. This module shares only the strict duplicate-refusing JSON
-//! parser (`keys::strict_json`) and the `p256`, `sha2`, `base64` and `aes-gcm` primitives.
+//! The verifier uses the strict duplicate-refusing JSON parser in `keys::strict_json`.
 
 pub mod account;
 pub mod calls;
@@ -28,8 +27,6 @@ pub mod records;
 pub mod replay;
 pub mod signature;
 pub mod slots;
-pub mod swift_copy;
-pub mod swift_slots;
 pub mod terms;
 pub mod vault;
 /// Builders for 0.5 objects: prepare the exact bytes a host signs, then finish under the verifier.
@@ -70,8 +67,6 @@ pub enum Reason {
     ClockJump,
     /// §11.5: the member's `writes` budget is spent.
     BudgetSpent,
-    /// §11.5: the header is fenced out by format.
-    WrongFormat,
     /// §11.5, 0.3 §5: the payload doesn't authenticate or doesn't match its header.
     InvalidPayload,
     /// 0.3 §5.1 (§11.8): a live-stamped record of a writer whose terms for the namespace carry a
@@ -101,7 +96,6 @@ impl Reason {
             Self::WrongEpoch => "wrongEpoch",
             Self::ClockJump => "clockJump",
             Self::BudgetSpent => "budgetSpent",
-            Self::WrongFormat => "wrongFormat",
             Self::InvalidPayload => "invalidPayload",
             Self::CaveatedLive => "caveatedLive",
             Self::VaultLocked => "vaultLocked",

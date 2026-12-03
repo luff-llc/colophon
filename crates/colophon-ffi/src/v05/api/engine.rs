@@ -2,7 +2,7 @@
 //! account), reads the host's record source, and exposes reads, writes, live state, blobs,
 //! imports, checkpoints and the exchange with a home as typed values the host performs.
 //!
-//! `record_due`, `set_read_scope`, `lock`, `accept_seed_transfer`, `accept_predecessor_entry`
+//! `record_due`, `set_read_scope`, `lock`, `accept_seed_transfer`
 //! and the artifact of a link or call are forwards of the core's engine (see `session.rs`); a
 //! session is one object.
 use super::action::{next_owner, AccountAction};

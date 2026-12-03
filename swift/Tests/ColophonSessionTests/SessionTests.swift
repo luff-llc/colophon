@@ -156,7 +156,7 @@ import ColophonSession
         let second = Device(medium: first.medium)
         await second.session.restore()
         try await approveByCode(joining: second.session, approving: first.session,
-                                grant: GrantOptions(namespaces: ["reading.saved"], access: [.read], expires: nil, writeBudget: nil))
+                                grant: RecordGrantOptions(namespaces: ["reading.saved"], access: [.read], expires: nil, writeBudget: nil))
         await second.session.refresh()
         #expect(second.session.phase == .ready)
         let before = first.medium.snapshot().count

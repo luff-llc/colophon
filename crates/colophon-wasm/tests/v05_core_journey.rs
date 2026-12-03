@@ -75,7 +75,7 @@ fn the_web_build_creates_verifies_requests_pairs_and_refuses_hostile_input() {
             .collect::<Vec<_>>()
     };
     let report = account_verify_history(
-        AuthorityObjects::new(blobs(&o.entries), vec![], vec![], vec![]),
+        AuthorityObjects::new(blobs(&o.entries), vec![], vec![]),
         NOW,
     )
     .unwrap();
@@ -176,7 +176,6 @@ fn the_web_call_prepares_a_reservation_and_consults_the_held_replay_row() {
                 .collect(),
             vec![],
             vec![ByteString::new(head.to_vec())],
-            vec![],
         )
     };
     let target = |purpose: &str| {

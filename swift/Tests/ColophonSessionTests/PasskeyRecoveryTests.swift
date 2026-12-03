@@ -132,7 +132,7 @@ import ColophonKeys
         try await settle(owner)
         let account = try #require(owner.session.libraryID)
         let entries = owner.medium.snapshot().filter { $0.key.hasPrefix("authority/") }.sorted { $0.key < $1.key }.map { ByteString(bytes: $0.value) }
-        let report = try accountVerifyHistory(objects: AuthorityObjects(entries: entries, pending: [], heads: [], predecessor: []), nowMs: RelayHome.nowMs())
+        let report = try accountVerifyHistory(objects: AuthorityObjects(entries: entries, pending: [], heads: []), nowMs: RelayHome.nowMs())
         let passkeyID = try await KeyCustody.keyID(of: passkey)
 
         // A short invite's join: the joiner waits, then approves itself with the owner's passkey (named by key ID).

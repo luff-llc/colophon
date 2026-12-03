@@ -20,7 +20,7 @@ use colophon_core::v05::engine::paths::{self, Kind};
 use colophon_core::v05::heads::HeadContext;
 use colophon_core::v05::history::envelope::AuthEnvelope;
 use colophon_core::v05::history::home::{
-    admit, admit_first_with, admit_pending_batch_notices, admit_predecessor, admit_with, stage_predecessor, FirstUpload, HomeState, ReceiptToSign, Refusal,
+    admit, admit_first, admit_pending_batch_notices, admit_with, FirstUpload, HomeState, ReceiptToSign, Refusal,
 };
 use colophon_core::v05::history::{
     verify_history, Claim, HomeStatus, Objects, Persisted, Principal, State, Stop, Verdict,
@@ -35,13 +35,11 @@ use colophon_core::v05::replay::{
     retained, ReplayKey, ReplayState, ReplayStore, Reservation, RETENTION_MS,
 };
 use colophon_core::v05::signature::RawEnvelope;
-use colophon_core::v05::history::succession_status;
 use colophon_core::v05::write::calls::{
-    finish_genesis_receipt, finish_head, finish_receipt, prepare_genesis_receipt, prepare_head,
+    finish_head, finish_receipt, prepare_head,
     prepare_receipt, HeadSpec,
 };
 use colophon_core::v05::write::authority::VerifiedObjects;
-use colophon_core::v05::write::succession::prepare_succession_vetoed;
 use colophon_core::v05::write::{format_date, SignatureResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -56,8 +54,6 @@ const MAX_REQUEST: usize = 24 * 1024 * 1024;
 /// Entries a first upload may hold before this home is appointed in them (a bound on what an
 /// unappointed home keeps for its one account).
 const MAX_FIRST_UPLOAD: usize = 512;
-/// The bytes (base64) of a predecessor's entries held before the first upload.
-const BOOTING_PREDECESSOR_BYTES: usize = 8 * 1024 * 1024;
 /// Replay rows one principal may always hold, however many principals share the table.
 const MIN_SHARE: usize = 64;
 /// Replay rows of a slot when the host names no capacity.
@@ -107,7 +103,6 @@ fn run(input: &[u8]) -> R<Value> {
         "post_authority" => post_authority(&req),
         "post_pending" => post_pending(&req),
         "admit_one" => admit_one(&req),
-        "put_predecessor" => put_predecessor(&req),
         "finish_receipt" => op_finish_receipt(&req),
         "head_request" => head_request(&req),
         "finish_head" => op_finish_head(&req),
@@ -163,10 +158,6 @@ struct Slot {
     account: String,
     /// Entries of a first upload held until the history appoints this home (§13.1).
     booting: Vec<String>,
-    /// A Swift predecessor's entries published before the first upload (§14, §15.1), held
-    /// until the history appoints this home: the successor's genesis is verified with them.
-    #[serde(default)]
-    booting_predecessor: Vec<String>,
     /// `HomeState::to_bytes`, base64, once appointed.
     home_state: Option<String>,
 }
@@ -188,13 +179,11 @@ impl Loaded {
             home: self.slot.home.clone(),
             account: self.slot.account.clone(),
             booting: self.slot.booting.clone(),
-            booting_predecessor: self.slot.booting_predecessor.clone(),
             home_state: None,
         };
         if let Some(h) = &self.home {
             slot.home_state = Some(b64(&h.to_bytes().map_err(|e| e.to_string())?));
             slot.booting = Vec::new();
-            slot.booting_predecessor = Vec::new();
         }
         Ok(b64(&serde_json::to_vec(&slot).map_err(|e| e.to_string())?))
     }
@@ -236,7 +225,6 @@ fn init(req: &Value) -> R<Value> {
             home: home.to_string(),
             account: account.as_str().to_string(),
             booting: Vec::new(),
-            booting_predecessor: Vec::new(),
             home_state: None,
         },
         home: None,
@@ -424,7 +412,6 @@ fn classify(req: &Value) -> R<Value> {
 fn kind_of(path: &str) -> Option<&'static str> {
     paths::classify(path).and_then(|k| match k {
         Kind::Authority(_) => Some("authority"),
-        Kind::Predecessor(_) => Some("predecessor"),
         Kind::Pending => Some("pending"),
         Kind::Receipt => Some("receipt"),
         Kind::Head => Some("head"),
@@ -459,12 +446,6 @@ enum Class {
     StreamTicket,
     /// Writes, with what they write.
     Write(Vec<HomeWrite>),
-    /// `PUT {base}/predecessor/authority/<8 digits>.json` (§14): a predecessor entry published.
-    /// Nothing in 0.5 says who may make it; this home takes it under `colophon.home.write` from a
-    /// controller holding `approve` or `control`, not suspended, or a `sign` controller listing
-    /// `{base}` (the controllers §14 allows `colophon.home.write`), never from a member, and only
-    /// an entry the history verifier takes as part of the predecessor the genesis claims.
-    PredecessorPut,
 }
 
 fn answer(status: u16) -> R<Value> {
@@ -563,14 +544,6 @@ fn access(req: &Value) -> R<Value> {
             "DELETE" => Class::RouteWrite,
             _ => return not_allowed("DELETE"),
         },
-        // §14: a successor's home serves its Swift predecessor's history (a history path,
-        // §13.4) and takes it by `PUT`, with a call (below).
-        ("predecessor", Some(p)) => match (method, paths::classify(&format!("predecessor/{p}"))) {
-            ("GET" | "HEAD", Some(Kind::Predecessor(_))) => Class::History,
-            ("PUT", Some(Kind::Predecessor(_))) => Class::PredecessorPut,
-            (_, Some(Kind::Predecessor(_))) => return not_allowed("GET, PUT"),
-            _ => return answer(404),
-        },
         ("records", Some("batch")) => match method {
             "POST" => Class::BatchRead,
             _ => return not_allowed("POST"),
@@ -582,7 +555,6 @@ fn access(req: &Value) -> R<Value> {
             match (read, method, kind) {
                 (true, _, Kind::Head) => Class::Head,
                 (true, _, Kind::Authority(_) | Kind::Pending | Kind::Receipt) => Class::History,
-                (true, _, Kind::Predecessor(_)) => Class::History,
                 (true, _, _) => Class::RecordsRead,
                 (false, "PUT", Kind::Head) => Class::Admit,
                 // What a write writes is the core's rule, the one a signer builds its call by.
@@ -602,11 +574,6 @@ fn access(req: &Value) -> R<Value> {
     };
     let l = load(req)?;
     if matches!(class, Class::Identity | Class::Admit) {
-        return Ok(json!({"allowed": true, "via": "open"}));
-    }
-    // Before the first upload nobody can make a call this home could verify, and a successor's
-    // genesis needs its predecessor first: the `PUT` is taken, held, and judged with the upload.
-    if matches!(class, Class::PredecessorPut) && l.home.is_none() {
         return Ok(json!({"allowed": true, "via": "open"}));
     }
     let Some(h) = l.home.as_ref() else {
@@ -702,9 +669,6 @@ fn access(req: &Value) -> R<Value> {
         Ok(vc) => vc,
         Err(f) => return refuse(f.code()),
     };
-    if matches!(class, Class::PredecessorPut) && !matches!(vc.call.signer, CallSigner::Controller(_)) {
-        return refuse("refused:notGranted".into());
-    }
     // The replay table (§12.4): this principal's live rows, against its share of the table.
     let signer = signer_text(&vc.call.signer);
     let (live, oldest, drop) = signer_rows(req, now_ms);
@@ -1123,12 +1087,6 @@ fn entry_seq(bytes: &[u8]) -> R<u64> {
         .and_then(Value::as_u64)
         .ok_or_else(|| "entry without seq".into())
 }
-/// The `seq` in a predecessor entry's body (a Swift or `/5` envelope: `{"body": <base64>, …}`).
-fn predecessor_seq(bytes: &[u8]) -> Option<u64> {
-    let v: Value = serde_json::from_slice(bytes).ok()?;
-    let body = B64.decode(v.get("body")?.as_str()?).ok()?;
-    serde_json::from_slice::<Value>(&body).ok()?.get("seq")?.as_u64()
-}
 fn entry_path(seq: u64) -> String {
     format!("authority/{seq:08}.json")
 }
@@ -1225,11 +1183,6 @@ fn files_of(objects: &Objects, now_ms: i64) -> R<BTreeMap<String, Vec<u8>>> {
         };
         // The first stored envelope of an object stays (§14).
         out.entry(path).or_insert_with(|| p.clone());
-    }
-    for e in &objects.predecessor {
-        if let Some(seq) = predecessor_seq(e) {
-            out.entry(format!("predecessor/authority/{seq:08}.json")).or_insert_with(|| e.clone());
-        }
     }
     out.extend(served_heads(objects));
     Ok(out)
@@ -1366,13 +1319,7 @@ fn post_authority(req: &Value) -> R<Value> {
                         colophon_core::v05::Failure::Unavailable("first upload is too long".into()),
                     ))
                 } else {
-                    let predecessor: Vec<Vec<u8>> = l
-                        .slot
-                        .booting_predecessor
-                        .iter()
-                        .map(|e| B64.decode(e).map_err(|e| e.to_string()))
-                        .collect::<R<_>>()?;
-                    match admit_first_with(&l.slot.home, &l.slot.account, &held, &predecessor, &b, &now) {
+                    match admit_first(&l.slot.home, &l.slot.account, &held, &b, &now) {
                         Ok(FirstUpload::Held(entries)) => {
                             l.slot.booting = entries.iter().map(|e| b64(e)).collect();
                             Ok(())
@@ -1415,9 +1362,6 @@ fn post_authority(req: &Value) -> R<Value> {
                 l.home = Some(a.state);
             }
         }
-    }
-    if let Some(h) = &l.home {
-        sign.extend(genesis_receipt_request(h, &l.slot.home, now_ms)?);
     }
     let after = files_before(&l)?;
     let mut out = outcome;
@@ -1473,7 +1417,6 @@ fn post_pending(req: &Value) -> R<Value> {
             home: l.slot.home.clone(),
             account: l.slot.account.clone(),
             booting: vec![],
-            booting_predecessor: vec![],
             home_state: None,
         },
         home: Some(next),
@@ -1538,76 +1481,6 @@ fn admit_one(req: &Value) -> R<Value> {
     Ok(out)
 }
 
-/// A predecessor entry published by `PUT {base}/predecessor/authority/<8 digits>.json` (the
-/// call was judged by `access`): `{"outcome":"ok","created"}` with the state and files, or a
-/// refusal (`conflict` for another entry at that seq).
-fn put_predecessor(req: &Value) -> R<Value> {
-    let mut l = load(req)?;
-    let now_ms = i64_of(req, "now")?;
-    let unchanged = req.get("state").cloned().unwrap_or(Value::Null);
-    let path = str_of(req, "path")?;
-    let Some(Kind::Predecessor(seq)) = paths::classify(&format!("predecessor/{path}")) else {
-        return Ok(json!({"outcome": "refused", "result": "malformed", "state": unchanged, "store": []}));
-    };
-    let bytes = bytes_of(req, "bytes")?;
-    let Some(h) = l.home.take() else {
-        // Before the first upload appoints this home a successor's genesis cannot be verified
-        // without its predecessor (§15.1): the provisioned account's genesis is held, and the
-        // predecessor is taken only as the hash chain that genesis claims, from its head down
-        // (`stage_predecessor`): one entry per seq, at most the claimed head's seq (and 512, and
-        // 8 MiB). Bytes that do not fit the chain are refused and nothing of them is kept; nothing
-        // staged is served.
-        let held = l.booting_entries()?;
-        let Some(genesis) = held.first() else {
-            return Ok(json!({"outcome": "refused", "result": "unavailable",
-                             "why": "upload the genesis first", "state": unchanged, "store": []}));
-        };
-        let staged: Vec<Vec<u8>> = l
-            .slot
-            .booting_predecessor
-            .iter()
-            .map(|e| B64.decode(e).map_err(|e| e.to_string()))
-            .collect::<R<_>>()?;
-        let canon = match stage_predecessor(genesis, &staged, seq, &bytes) {
-            Ok(c) => c,
-            Err(r) => {
-                let mut out = refusal(&r);
-                out["state"] = unchanged;
-                out["store"] = json!([]);
-                return Ok(out);
-            }
-        };
-        let text = b64(&canon);
-        if l.slot.booting_predecessor.contains(&text) {
-            return Ok(json!({"outcome": "ok", "created": false, "state": unchanged, "store": []}));
-        }
-        let bytes_held: usize = l.slot.booting_predecessor.iter().map(String::len).sum();
-        if l.slot.booting_predecessor.len() >= MAX_FIRST_UPLOAD
-            || bytes_held + text.len() > BOOTING_PREDECESSOR_BYTES
-        {
-            return Ok(json!({"outcome": "refused", "result": "unavailable", "state": unchanged, "store": []}));
-        }
-        l.slot.booting_predecessor.push(text);
-        return Ok(json!({"outcome": "ok", "created": true, "state": l.dump()?, "store": []}));
-    };
-    let before = held(&h)?;
-    match admit_predecessor(&h, seq, &bytes, &format_date(now_ms)) {
-        Ok(next) => {
-            let after = held(&next)?;
-            let created = after.predecessor.len() > before.predecessor.len();
-            l.home = Some(next);
-            Ok(json!({"outcome": "ok", "created": created, "state": l.dump()?,
-                      "store": new_files(&before, &after, now_ms)?}))
-        }
-        Err(r) => {
-            let mut out = refusal(&r);
-            out["state"] = unchanged;
-            out["store"] = json!([]);
-            Ok(out)
-        }
-    }
-}
-
 fn op_finish_receipt(req: &Value) -> R<Value> {
     let mut l = load(req)?;
     let now_ms = i64_of(req, "now")?;
@@ -1624,26 +1497,7 @@ fn op_finish_receipt(req: &Value) -> R<Value> {
         assertion: None,
     };
     let before = held(&h)?;
-    let genesis = view(&h, now_ms)
-        .ok()
-        .and_then(|v| succession_status(&v.state))
-        .is_some_and(|s| s.genesis_digest == object);
-    let (env, next) = if genesis {
-        // The genesis receipt: rebuilt at its own `received` (the body is determined by it),
-        // assembled and checked by the succession verifier, then admitted like a forwarded one.
-        let body: Value = serde_json::from_slice(&sign.body).map_err(|e| e.to_string())?;
-        let received = body["received"].as_str().and_then(parse_date).ok_or("received")?;
-        let p = prepare_genesis_receipt(&before, &l.slot.home, received).map_err(|e| e.to_string())?;
-        if p.step().body() != sign.body.as_slice() {
-            return Err("the genesis receipt differs from its signing request".into());
-        }
-        let env = finish_genesis_receipt(&p, &sig).map_err(|e| e.to_string())?;
-        let a = admit(&h, &env, &now);
-        a.result.map_err(|r| r.code())?;
-        (env, a.state)
-    } else {
-        finish_receipt(&h, &prepared, &sig, &now).map_err(|e| e.to_string())?
-    };
+    let (env, next) = finish_receipt(&h, &prepared, &sig, &now).map_err(|e| e.to_string())?;
     let after = held(&next)?;
     l.home = Some(next);
     Ok(json!({
@@ -1881,9 +1735,7 @@ fn authority_page(req: &Value) -> R<Value> {
             }
         }
     }
-    // §14: `receipts` holds the receipts embedded in no entry, those of a successor genesis.
-    let receipts: Vec<String> = h.succession_receipts().iter().map(|r| b64(r)).collect();
-    Ok(json!({"entries": entries, "receipts": receipts, "more": more, "fork": v.fork}))
+    Ok(json!({"entries": entries, "more": more, "fork": v.fork}))
 }
 
 fn pending_page(req: &Value) -> R<Value> {
@@ -2115,8 +1967,7 @@ fn peer_answer(req: &Value) -> R<Value> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Recording entries (§8.7): the determined `activate`, `vetoed`, `final` (and, for a successor
-// home, `successionVetoed`), built by the same code a host's account uses, then admitted.
+// Recording entries (§8.7): the determined `activate`, `vetoed` and `final`.
 
 fn record_due(req: &Value) -> R<Value> {
     let mut l = load(req)?;
@@ -2154,7 +2005,6 @@ fn record_due(req: &Value) -> R<Value> {
                 entries: objects.entries.iter().filter(|e| entry_seq(e).is_ok_and(|s| s < activation.seq)).cloned().collect(),
                 heads: Vec::new(),
                 pending: objects.pending.clone(),
-                predecessor: objects.predecessor.clone(),
             };
             let Ok(batch) = colophon_core::v05::write::authority::prepare_vetoed(&prefix, now_ms, &activation.transition, &veto.digest) else { continue };
             let Ok(done) = batch.finish(Vec::new()) else { continue };
@@ -2204,31 +2054,6 @@ fn record_due(req: &Value) -> R<Value> {
             }
         },
     }
-    // A successor home (§15.1): a held valid veto of the succession is recorded as the one
-    // `successionVetoed` (step 4), and the genesis is receipted inside the succession window.
-    if let Ok(v) = view(&h, now_ms) {
-        if let Some(status) = succession_status(&v.state) {
-            if !status.vetoed && result == "ok" {
-                for veto in h.succession_vetoes(&status.genesis_digest) {
-                    let Ok(batch) = prepare_succession_vetoed(&held(&h)?, now_ms, &veto) else {
-                        continue;
-                    };
-                    let Ok(rec) = batch.finish(Vec::new()) else { continue };
-                    for (_, bytes) in rec.entries {
-                        let a = admit(&h, &bytes, &now);
-                        h = a.state;
-                        notify.extend(a.notices);
-                        match a.result {
-                            Ok(()) => recorded += 1,
-                            Err(r) => result = r.code(),
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-    }
-    sign.extend(genesis_receipt_request(&h, &l.slot.home, now_ms)?);
     // `wakeAt`: when this call recorded nothing and asks for nothing, the earliest clock reading
     // at which the same state could give something else (`VerifiedObjects::next_due_ms`, the
     // rules by which the clock alone makes an entry due). Until then, and while the state is
@@ -2267,26 +2092,6 @@ fn record_due(req: &Value) -> R<Value> {
 /// A `wakeAt` that never comes: nothing waits on the clock. The largest time a JSON number
 /// carries exactly in JavaScript (2^53 - 1 ms), so the host compares it like any other.
 const NEVER_MS: i64 = 9_007_199_254_740_991;
-
-/// The receipt this home owes the successor genesis now, if any (§13.5, §15.1 step 2: a home
-/// current at the window's entry receipts the genesis once, within the window), as a signing
-/// request the host answers through `finish_receipt` like any other.
-fn genesis_receipt_request(h: &HomeState, home: &str, now_ms: i64) -> R<Option<Value>> {
-    let (_, v) = h.verified_history(now_ms).map_err(|e| e.to_string())?;
-    if v.is_stopped() {
-        return Ok(None);
-    }
-    // An account with no predecessor owes no genesis receipt: whether it has one is its genesis's
-    // (the succession is set there, never later), so the verified view says it as a replay of
-    // the held objects would, and the replay is not run (it would fail with "no predecessor").
-    if v.state.as_ref().is_some_and(|s| succession_status(s).is_none()) {
-        return Ok(None);
-    }
-    let objects = held(h)?;
-    Ok(prepare_genesis_receipt(&objects, home, now_ms)
-        .ok()
-        .map(|p| json!({"object": p.object(), "body": b64(p.step().body())})))
-}
 
 /// [`waiting_over`], verifying the objects itself (for the tests).
 #[cfg(test)]
@@ -2429,7 +2234,7 @@ fn check_record(req: &Value) -> R<Value> {
             }
             Ok(json!({"allowed": true}))
         }
-        // History, heads, predecessors and pending objects arrive by their own endpoints.
+        // History, heads and pending objects arrive by their own endpoints.
         _ => refuse("malformed"),
     }
 }
