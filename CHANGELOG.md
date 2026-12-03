@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.8 (unreleased)
+
+- Grants and both renewal forms restrict shares to the named member and existing epochs in scope. The record reader takes initial seals from the epoch introduction.
+- A failed optional Swift predecessor final leaves the successor open with succession unverified.
+- The pending transition list displays only verified proposals.
+- Home appointments reject grants of record access, service access or import.
+- An unauthenticated next entry remains reportable and leaves the verified prefix available for account actions.
+- Unrelated legacy objects no longer select upgrade bootstrap for a verified native 0.5 history.
+- Unknown content in single-rule and member-rule entries fails as `malformed` without setting a reader stop.
+
 ## 0.5.7 — 2026-11-25
 
 No format change. The spec stays Colophon 0.5, revision 18; §13.3 now states which heads a reader keeps, and §4.3, §12.3 and §13.4 state the passkey read below (changes §A.15, rows 242 and 243). The heads fix is in the core alone. **A home must be redeployed** for the passkey read: a 0.5.6 home refuses every passkey-signed call with `refused:origin`.

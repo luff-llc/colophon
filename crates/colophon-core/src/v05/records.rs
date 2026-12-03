@@ -684,19 +684,21 @@ fn entry_value(bytes: &[u8]) -> Option<(String, Value)> {
 
 impl RecordAuthority {
     /// Run the history verifier over `objects` at `now_ms` and take the record-layer view of
-    /// its verdict. A history that failed outright is refused with its failure. A held entry
+    /// its verdict. An unauthenticated suffix leaves its verified prefix writable. A held entry
     /// or an unresolved fork leaves the verified prefix (the fork seq is kept: §11.5 step 4).
     pub fn from_objects(objects: &Objects, now_ms: i64) -> Result<Self> {
         let verdict = verify_history(objects, &Persisted::default(), now_ms);
         if let Some(Stop::Failed { failure, .. }) = &verdict.stop {
-            return Err(failure.clone());
+            if !verdict.unverified_suffix {
+                return Err(failure.clone());
+            }
         }
         Self::from_verdict(objects, verdict)
     }
     /// The record-layer view of a verdict the caller already holds, over the same `objects`
     /// the verdict was made from (the account layer's, which resumes from persisted state).
     /// A verdict that holds no genesis is refused. One that stopped with a failure after its
-    /// genesis gives the view of the verified prefix, which reads but never writes:
+    /// genesis gives the view of the verified prefix. For an authenticated failure,
     /// [`RecordAuthority::require_clean`] returns the failure.
     pub(crate) fn from_verdict(
         objects: &Objects,
@@ -740,7 +742,19 @@ impl RecordAuthority {
                     })
                     .unwrap_or_default();
             }
+            let kind = v.get("kind").and_then(Value::as_str);
             for (field, introduces) in [("epochs", true), ("shares", false)] {
+                // A /4 keyring rotation both shares old epochs and introduces new ones.
+                let legacy_rotation =
+                    v["protocol"] == "colophon/authority/4" && kind == Some("keyring");
+                if !legacy_rotation
+                    && !matches!(
+                        (kind, introduces),
+                        (Some("rekey" | "revoke"), true) | (Some("grant" | "renew"), false)
+                    )
+                {
+                    continue;
+                }
                 let Some(items) = v.get(field).and_then(Value::as_array) else {
                     continue;
                 };
@@ -751,19 +765,21 @@ impl RecordAuthority {
                     ) else {
                         continue;
                     };
-                    if introduces {
+                    let key = (ns.to_string(), epoch);
+                    let recipients = if introduces {
                         introductions.push((*seq, ns.to_string(), epoch));
-                    }
+                        sealed.entry(key).or_default()
+                    } else if let Some(recipients) = sealed.get_mut(&key) {
+                        recipients
+                    } else {
+                        continue;
+                    };
                     let Some(seals) = item.get("seals").and_then(Value::as_object) else {
                         continue;
                     };
                     for (rid, sb) in seals {
                         if let Ok(sb) = serde_json::from_value::<SealedBox>(sb.clone()) {
-                            sealed
-                                .entry((ns.to_string(), epoch))
-                                .or_default()
-                                .entry(rid.clone())
-                                .or_insert(sb);
+                            recipients.entry(rid.clone()).or_insert(sb);
                         }
                     }
                 }
@@ -805,15 +821,19 @@ impl RecordAuthority {
             authority_seq: verdict.branch.len() as u64,
             state,
             fork_seq,
-            stop: verdict.stop,
+            stop: if verdict.unverified_suffix {
+                None
+            } else {
+                verdict.stop
+            },
             namespaces,
             introductions,
             sealed,
             revokes,
         })
     }
-    /// `Ok` only when the verifier said `ok` over the whole object set: no held entry and no
-    /// fork. The write side requires it (a held result is `unavailable`, a fork `refused:fork`).
+    /// Whether the verified prefix is writable. Unauthenticated suffix diagnostics do not
+    /// block a write. A held entry is `unavailable` and a fork is `refused:fork`.
     pub fn require_clean(&self) -> Result<()> {
         match &self.stop {
             None => Ok(()),

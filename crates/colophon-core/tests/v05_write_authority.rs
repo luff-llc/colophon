@@ -4127,3 +4127,105 @@ fn join_refuses_a_head_signed_by_a_home_that_was_removed() {
     );
     assert!(mismatched.is_err());
 }
+
+#[test]
+fn home_appointment_refuses_data_and_service_access() {
+    let f = fixture();
+    let mut chain = Chain::new(T0 + 3600 * SEC);
+    chain.genesis(
+        &f.host,
+        "Identity",
+        &["notes"],
+        fixture_keyring(&f),
+        std::slice::from_ref(&f.a.id),
+    );
+    for extra in [
+        agent_terms(),
+        json!({"records":[{"namespace":"notes","access":"read"}]}),
+    ] {
+        let mut terms = extra;
+        terms["serves"] = json!(["home"]);
+        let req = request(
+            &chain.account(),
+            &key(40),
+            &key(41),
+            "Home",
+            "server",
+            terms.clone(),
+        );
+        let change = json!({"homes":{"appoint":[{"request":b64(&req),"terms":terms}]}});
+        let p = transition_params(&chain, T0 + SEC, &[&f.a], change);
+        let batch = prepare_transition(&chain.objects, chain.now, &p).unwrap();
+        let signatures = f.host.sign(batch.steps());
+        assert!(matches!(
+            batch.finish(signatures),
+            Err(Failure::Malformed(_))
+        ));
+    }
+}
+
+#[test]
+fn membership_shares_are_bound_to_the_recipient_scope_and_epoch() {
+    let f = fixture();
+    let signers = [f.a.id.clone()];
+    let mut chain = Chain::new(T0 + 3600 * SEC);
+    chain.genesis(&f.host, "Shares", &["notes"], fixture_keyring(&f), &signers);
+    let (batch, _) = prepare_rekey(
+        &chain.objects,
+        chain.now,
+        &signers,
+        T0 + SEC,
+        &["notes".into()],
+        [1; 32],
+    )
+    .unwrap();
+    chain.run(&f.host, batch);
+    let member = key(40);
+    let scope = json!({"records":[{"namespace":"notes","access":"read"}]});
+    let req = request(
+        &chain.account(),
+        &member,
+        &key(41),
+        "Reader",
+        "device",
+        scope.clone(),
+    );
+    let mut terms = scope;
+    terms["expires"] = json!("2026-11-18T08:00:00Z");
+    let seal = json!({"enc":b64(&key(42).point),"ciphertext":b64(&[0;48])});
+    let share = json!({"namespace":"notes","epoch":1,"seals":{(member.id.clone()):seal}});
+    let mut future = share.clone();
+    future["epoch"] = json!(2);
+    let mut extra = share.clone();
+    extra["seals"][&f.a.id] = seal;
+    let grant = |shares| Kind::Grant {
+        request: req.clone(),
+        terms: terms.clone(),
+        shares,
+    };
+    let rejected = |chain: &Chain, kind| {
+        let result = prepare_signed(&chain.objects, chain.now, kind, T0 + 3 * SEC, &signers)
+            .and_then(|batch| {
+                let signatures = f.host.sign(batch.steps());
+                batch.finish(signatures)
+            });
+        assert!(matches!(result, Err(Failure::Malformed(_))));
+    };
+    rejected(&chain, grant(vec![share.clone(), future.clone()]));
+    rejected(&chain, grant(vec![extra.clone()]));
+    chain.signed(&f.host, grant(vec![share.clone()]), T0 + 2 * SEC, &[&f.a]);
+    let mut outside = share;
+    outside["namespace"] = json!("other");
+    for invalid in [future, extra, outside] {
+        for expires in [None, Some("2026-11-25T08:00:00Z".to_string())] {
+            rejected(
+                &chain,
+                Kind::Renew {
+                    member: member.id.clone(),
+                    expires,
+                    shares: vec![invalid.clone()],
+                },
+            );
+        }
+    }
+}

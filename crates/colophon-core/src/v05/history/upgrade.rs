@@ -112,6 +112,7 @@ pub(crate) fn check_upgrade_body(
 pub(super) fn bootstrap(
     objects: &Objects,
     now_ms: i64,
+    native_genesis: impl FnOnce() -> bool,
 ) -> Option<std::result::Result<State, Stop>> {
     type Candidate = (Vec<u8>, AuthorityEnvelope, Value);
     // Candidates by seq, then by body digest. Several envelopes over one body are one object
@@ -140,7 +141,7 @@ pub(super) fn bootstrap(
             }
         }
     }
-    if !legacy {
+    if !legacy || native_genesis() {
         return None;
     }
     let run = || -> std::result::Result<State, Stop> {

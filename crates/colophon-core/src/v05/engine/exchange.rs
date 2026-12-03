@@ -1245,6 +1245,29 @@ impl<S: RecordSource> Engine<S> {
             });
             return Ok(());
         }
+        // The history check reads a succession without an invalid optional final entry, so it
+        // no longer refuses one. Refuse it here: an entry that breaks a chain that verifies
+        // without it is not held, stored or forwarded.
+        {
+            let mut chain: Vec<Vec<u8>> = self
+                .account
+                .objects()
+                .predecessor
+                .iter()
+                .filter(|b| entry_seq(b).is_some_and(|n| n < seq))
+                .cloned()
+                .collect();
+            if !chain.is_empty() && crate::v05::history::swift::verify(&chain).is_ok() {
+                chain.push(r.body.clone());
+                if crate::v05::history::swift::verify(&chain).is_err() {
+                    report.faults.push(Fault::BadObject {
+                        home: home.into(),
+                        code: "notAPredecessorEntry".into(),
+                    });
+                    return Ok(());
+                }
+            }
+        }
         let before = self.account.objects().predecessor.len();
         // A home's forged entry is a fault of that home, never an error of the engine.
         if self
