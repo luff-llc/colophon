@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import {
-  ColophonSession, FetchHomeTransport, HomeLimits, ProvisionRefusal, glue, homeRefusal, init,
+  ColophonSession, FetchHomeTransport, HomeLimits, HomeTransportError, ProvisionRefusal, glue, homeRefusal, init,
   type HomeTransport, type ServiceTerms,
 } from '../session/index.js';
 import { FileDeviceSecrets, FileKeyProvider, FileMedium, FilePrivateStore, SecretDirectory } from '../session/node.js';
@@ -47,14 +47,23 @@ export function configure(directory: SecretDirectory, config: Configuration): Co
   return config;
 }
 
-type OpenOptions = { transport?: HomeTransport; provisionToken?: string };
+type OpenOptions = { transport?: HomeTransport; provisionToken?: string; readOnly?: boolean };
 
 export async function open(directory: SecretDirectory, config: Configuration, options: OpenOptions) {
   await init();
   const root = directory.path;
-  const transport = options.transport ?? new FetchHomeTransport();
+  const baseTransport = options.transport ?? new FetchHomeTransport();
+  const transport: HomeTransport = options.readOnly ? {
+    send: async (request, signal) => {
+      // Exchange can publish pending records on a writable member. Only the batch POST reads.
+      if (request.method !== 'GET' && !(request.method === 'POST' && request.url === config.home + '/records/batch')) {
+        throw new HomeTransportError('invalidRequest', 'The read-only MCP session blocked a home write.');
+      }
+      return baseTransport.send(request, signal);
+    },
+  } : baseTransport;
   let provisioningError: unknown;
-  const request = config.role === 'owner' ? async (account: string): Promise<Uint8Array> => {
+  const request = config.role === 'owner' && !options.readOnly ? async (account: string): Promise<Uint8Array> => {
     try {
       const url = new URL(config.home);
       const slot = url.pathname.split('/').at(-1)!;
@@ -86,6 +95,7 @@ export async function open(directory: SecretDirectory, config: Configuration, op
 }
 
 function syncRefusal(session: ColophonSession): string | undefined {
+  if (session.phase.kind === 'stopped' || session.phase.kind === 'updateRequired') return 'newerFormat';
   const me = session.members.find(m => m.id === session.memberId);
   if (me?.revokedAt !== undefined || me?.provisional) return 'refused:revoked';
   if (me?.expiresMs !== undefined && BigInt(Date.now()) > me.expiresMs) return 'refused:expired';
@@ -96,7 +106,7 @@ function syncRefusal(session: ColophonSession): string | undefined {
   return session.homeFaults.find(f => f.fault.code?.startsWith('refused:'))?.fault.code;
 }
 
-export async function sync(session: ColophonSession, home: string): Promise<void> {
+export async function sync(session: ColophonSession, home: string, attempts = 3): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     if (session.phase.kind === 'stopped' || session.phase.kind === 'updateRequired') {
       throw new CliError('newerFormat', 'This account requires a newer Colophon client.');
@@ -107,14 +117,14 @@ export async function sync(session: ColophonSession, home: string): Promise<void
     const ok = await session.syncNow();
     const code = syncRefusal(session);
     if (!code && ok && !session.homeIssues.length && !session.homeFaults.length) return;
-    if (attempt === 2 || (code && code !== 'unavailable')) {
+    if (attempt + 1 === attempts || (code && code !== 'unavailable')) {
       throw new CliError(code ?? 'syncFailed', 'The home exchange did not complete.');
     }
     await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
   }
 }
 
-export async function connect(session: ColophonSession, config: Configuration): Promise<void> {
+export async function connect(session: ColophonSession, config: Configuration, attempts = 3): Promise<void> {
   if (config.account && !session.libraryId && !await session.join(config.account)) {
     throw new CliError('waitingForApproval', 'The owner’s approval has not reached this home yet.');
   }
@@ -124,5 +134,5 @@ export async function connect(session: ColophonSession, config: Configuration): 
   if (config.account && session.libraryId !== config.account) {
     throw new CliError('destinationChanged', 'The local account differs from the requested account.');
   }
-  await sync(session, config.home);
+  await sync(session, config.home, attempts);
 }

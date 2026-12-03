@@ -1,6 +1,9 @@
 import { type ColophonSession, type HomeTransport } from '../session/index.js';
 import { SecretDirectory } from '../session/node.js';
-import { CliError, help, jsonObject, parseArgs, required } from './args.js';
+import { CliError, help, jsonObject, parseArgs, required, usage } from './args.js';
+import { importBooks } from './books.js';
+import { createMcpHandler, mcpNamespaces } from './mcp.js';
+import { mcpHttpOptions, serveMcpHttp, serveMcpStdio } from './mcp-io.js';
 import { accountConfiguration, approve, describeMember, encodeRequest, errorInfo, resolveMember } from './members.js';
 import { inbox, read, say, write } from './records.js';
 import { configure, connect, load, open, sync, type Configuration } from './state.js';
@@ -57,6 +60,9 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
     const { command, flags, positionals } = args;
     const print = (value: unknown, lines?: string): void => out(json ? stringify(value) : lines ?? plainLines(value));
     if (command === 'help') { print(help); return 0; }
+    if (command === 'import' && positionals[0] !== 'books') usage('Expected import books <file.json>.');
+    const http = command === 'mcp' ? mcpHttpOptions(flags) : undefined;
+    const served = command === 'mcp' ? mcpNamespaces(flags.get('namespaces')) : undefined;
 
     const initial = command === 'create' || command === 'request' ? accountConfiguration(command, flags) : undefined;
     const directory = new SecretDirectory(args.directory);
@@ -65,7 +71,7 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
     if ((command === 'approve' || command === 'revoke') && config.role !== 'owner') {
       throw new CliError('noOwnerController', 'This directory does not hold an owner controller.');
     }
-    const opened = await open(directory, config, options);
+    const opened = await open(directory, config, { ...options, readOnly: command === 'mcp' });
     session = opened.session;
     await session.restore();
     session.stopSync();
@@ -91,6 +97,12 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
       print(result);
       return result.lastSync.ok ? 0 : 1;
     }
+    if (command === 'mcp') {
+      const handler = await createMcpHandler(session, config, served!, { warn: err });
+      if (http) await (await serveMcpHttp(handler, http)).closed;
+      else await serveMcpStdio(handler, out);
+      return 0;
+    }
 
     await connect(session, config);
     const [first, second, third] = positionals;
@@ -112,6 +124,11 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
       case 'read':
         out(await read(session, first!, second, third));
         break;
+      case 'import': {
+        const { summary, wrote } = await importBooks(session, second!, flags.has('dry-run'));
+        print(wrote ? await publish(session, config.home, summary) : summary);
+        return summary.refusals.length ? 1 : 0;
+      }
       case 'write':
         print(await publish(session, config.home, await write(session, first!, second!, third!)));
         break;

@@ -1063,6 +1063,9 @@ export class SessionWorker {
   /** Whether the member engine is open now: not locked, and not being opened or reopened. */
   hasOpenEngine(): boolean { return this.engine !== undefined && !this.lockedFlag && !this.engine.isLocked; }
   query(namespace: string, name: string, argumentsJson: string): string { return queryResult(this.requireEngine().run(e => e.query_json(namespace, name, argumentsJson))); }
+  writeDenial(namespace: string): AccountDenial | undefined {
+    return plain<AccountDenial | undefined>(this.requireEngine().run(e => e.write_denial(namespace)));
+  }
   /** The namespace's whole fold as the engine reports it (`view_json`), unchanged. */
   view(namespace: string): string { return this.requireEngine().run(e => e.view_json(namespace)); }
   ledger(): string { return this.requireEngine().run(e => e.ledger_json()); }

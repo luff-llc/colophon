@@ -34,4 +34,41 @@ declare module 'node:crypto' {
   export function createPublicKey(key: KeyObject): KeyObject;
   export function createHash(algorithm: 'sha256'): { update(data: Uint8Array): { digest(encoding: 'hex'): string } };
   export function randomUUID(): string;
+  export function timingSafeEqual(a: ArrayBuffer, b: ArrayBuffer): boolean;
+}
+// Node transport APIs used by the CLI, without a dependency on @types/node.
+declare module 'node:http' {
+  export interface IncomingMessage {
+    url?: string;
+    method?: string;
+    headers: Record<string, string | string[] | undefined>;
+    on(event: 'data', listener: (chunk: Uint8Array) => void): void;
+    on(event: 'end' | 'aborted', listener: () => void): void;
+    on(event: 'error', listener: (error: Error) => void): void;
+    pause(): void;
+  }
+
+  export interface ServerResponse {
+    statusCode: number;
+    headersSent: boolean;
+    setHeader(name: string, value: string): void;
+    end(text?: string): void;
+  }
+
+  interface Server {
+    once(event: 'error', listener: (error: Error) => void): void;
+    once(event: 'close', listener: () => void): void;
+    off(event: 'error', listener: (error: Error) => void): void;
+    listen(port: number, hostname: string, listener: () => void): void;
+    address(): { port: number } | null;
+    close(): void;
+    closeAllConnections(): void;
+  }
+
+  export function createServer(listener: (request: IncomingMessage, response: ServerResponse) => void): Server;
+}
+
+declare module 'node:readline' {
+  interface Input { on(event: string, listener: (...args: unknown[]) => void): unknown }
+  export function createInterface(options: { input: Input; crlfDelay: number; terminal: boolean }): AsyncIterable<string>;
 }

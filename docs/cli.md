@@ -72,3 +72,28 @@ records, the session journal and `cli.json`. The directory must be 0700. Keep it
 out of Git and run one command at a time per directory. `status` attempts a sync
 and reports its result. `--json` emits JSON on stdout and errors on stderr. In
 watch mode each update is a separate JSON line.
+
+## A chat session reads a library
+
+Use an owner directory on an account with `reading.books`. Preview the import with `--dry-run`.
+
+```sh
+colophon --dir .owner import books books.json
+request=$(colophon --dir .library-agent request --account "$account" --home "$home" \
+  --role agent --label 'Library chat' --read reading.books)
+colophon --dir .owner approve "$request" --read reading.books --expires 7d
+colophon --dir .library-agent mcp
+```
+
+Run the request and MCP commands on the Mac that holds the agent directory.
+For a hosted chat app, put an HTTPS endpoint in front of the Mac's loopback
+server. The endpoint must handle sign-in and forward MCP POSTs to
+`http://127.0.0.1:8765/mcp` with the bearer token. Create `mcp.token` with
+mode 0600 and fill it with a random token before starting the server.
+
+```sh
+colophon --dir .library-agent mcp --http 8765 --token-file mcp.token
+```
+
+If forwarding an Origin header, list its exact origin with `--allow-origin`.
+Data calls may wait for the next 30-second sync to verify access.

@@ -11,6 +11,8 @@ const commands = {
   revoke: [1, 1, ''],
   write: [3, 3, ''],
   read: [1, 3, ''],
+  import: [2, 2, 'dry-run'],
+  mcp: [0, 0, 'http token-file namespaces allow-origin'],
   say: [1, 1, 'to'],
   inbox: [0, 0, 'since watch'],
   sign: [0, 0, 'audience purpose args'],
@@ -32,9 +34,9 @@ export function parseArgs(argv: readonly string[]): Args {
     if (!literal && arg === '--') { literal = true; continue; }
     if (!literal && arg.startsWith('-')) {
       const name = arg === '-h' ? 'help' : arg.slice(2);
-      if (arg !== '-h' && !/^--[a-z]+$/.test(arg)) usage('Invalid option.');
+      if (arg !== '-h' && !/^--[a-z]+(?:-[a-z]+)*$/.test(arg)) usage('Invalid option.');
       if (flags.has(name)) usage(`Duplicate --${name}.`);
-      if (['json', 'watch', 'help'].includes(name)) { flags.set(name, ''); continue; }
+      if (['json', 'watch', 'help', 'dry-run'].includes(name)) { flags.set(name, ''); continue; }
       const value = argv[++i];
       if (!value || value.startsWith('--')) usage(`--${name} needs a value.`);
       flags.set(name, value);
@@ -81,6 +83,8 @@ export const help = [
   'request and approve also accept --service <audience> --purposes p,...',
   'status | members | revoke <member>',
   'write <namespace> <kind> <json> | read <namespace> [query-name] [args-json]',
+  'import books <file.json> [--dry-run]',
+  'mcp [--namespaces ns,...] [--http <port> --token-file <path> [--allow-origin <origin,...>]]',
   'say <text> [--to <member-or-label>] | inbox [--since <cursor>] [--watch]',
   'sign --audience <aud> --purpose <p> [--args <json>]',
 ];

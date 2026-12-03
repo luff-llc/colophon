@@ -1,6 +1,6 @@
 import { KeyCustodyError, HomeTransportError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
 import { keyDescriptorOf, type AsyncKeyProvider } from './keys.js';
-import type { AccountMember, Home, SealedSeed } from './records.js';
+import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.js';
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
@@ -312,6 +312,11 @@ export class ColophonSession {
     await this.restore();
     if (!this.hasUsableContent) throw new SessionError('notReady');
     try { return this.worker.query(namespace, name, argumentsJson); } catch (error) { this.handleCommandError(error); throw error; }
+  }
+  /** The verified reason this member may not write a namespace, or undefined when allowed. */
+  async writeDenial(namespace: string): Promise<AccountDenial | undefined> {
+    await this.restore();
+    return this.worker.writeDenial(namespace);
   }
   /** The namespace's fold as the engine reports it (`view_json`, `{"ok":...,"value":...}`), for screens and tests. */
   async view(namespace: string): Promise<string> {
