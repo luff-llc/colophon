@@ -15,7 +15,7 @@ use colophon_core::v05::calls::{
     ParsedCall,
 };
 use colophon_core::v05::descriptor::{HistoryAccess, Role};
-use colophon_core::v05::encoding::{bounds, canonical, digest, parse_date, strict_parse};
+use colophon_core::v05::encoding::{bounds, canonical, digest, is_digest, parse_date, strict_parse};
 use colophon_core::v05::engine::paths::{self, Kind};
 use colophon_core::v05::heads::HeadContext;
 use colophon_core::v05::history::envelope::AuthEnvelope;
@@ -1051,6 +1051,7 @@ fn call_key(req: &Value) -> R<Value> {
     let k = call.replay_key();
     Ok(json!({
         "parsed": true,
+        "hasBodyDigest": call.args.get("body").and_then(Value::as_str).is_some_and(is_digest),
         "key": key_text(&k),
         "signer": signer_text(&call.signer),
         "digest": call.digest,

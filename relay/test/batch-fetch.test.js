@@ -70,7 +70,7 @@ describe('batch record fetch', () => {
     assert.equal(Buffer.from(next.records[0].bytes, 'base64').length, bytes.length);
   });
   test('oversized records return 413 without reading or encoding, and make progress', async () => {
-    const p = 'ops/large/single.json', bytes = Buffer.alloc(16 * 1024 * 1024);
+    const p = 'ops/large/single.json', bytes = Buffer.alloc(5 * 1024 * 1024);
     await put(p, bytes);
     const slot = await running.relay.slot('batch');
     const readFile = slot.readFile;

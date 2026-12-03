@@ -23,6 +23,7 @@ async function until(fn) {
 /** A home slot with every dependency stubbed, one peer, and its head to forward. */
 function peered() {
   const h = Object.create(HomeSlot.prototype);
+  h.allowPrivatePeers = true; // the network is stubbed
   h.state = 's1';
   h.key = { memberId: 'a'.repeat(32) };
   h.slot = { name: 'home', current: new Map() };

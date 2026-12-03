@@ -9,6 +9,11 @@
 - An unauthenticated next entry remains reportable and leaves the verified prefix available for account actions.
 - Unrelated legacy objects no longer select upgrade bootstrap for a verified native 0.5 history.
 - Unknown content in single-rule and member-rule entries fails as `malformed` without setting a reader stop.
+## 0.6.0 (unreleased)
+
+- Malformed HTTP request targets and noncanonical home paths receive 400 before authorization and dispatch.
+- Relay uploads are checked against per-route limits and share a 10 MiB process-wide budget and per-address concurrency limits. Protected record and predecessor writes check call syntax before buffering. Authority and pending uploads are capped at 4 MiB and 10 MiB by default.
+- Home forwarding checks all DNS answers, pins the connection to a checked public address, refuses redirects, and splits authority uploads that receive 413.
 
 ## 0.5.7 — 2026-11-25
 

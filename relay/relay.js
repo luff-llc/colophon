@@ -7,7 +7,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { appendLines, writeAll } from './files.js';
 import { failingChecks, healthChecks } from './health.js';
-import { HomeKey, HomeModule, HomeSlot, ModuleError, SUSPENSION_FILE, moduleMemoryBytes } from './home.js';
+import { HomeKey, HomeModule, HomeSlot, ModuleError, SUSPENSION_FILE, isCanonicalHomePath, moduleMemoryBytes } from './home.js';
 import { streamOptions } from './stream.js';
 import {
   ProvisionReplay, ProvisionTable, REPLAY_DIR, TABLE_FILE, clientAddressConfig, tableKind, clientAddressResolver, isJsonType, memberRequest,
@@ -25,8 +25,10 @@ export const DEFAULT_LIMITS = Object.freeze({
   slotBytes: 0, // 0 = no per-slot quota (at a home slot: its data only)
   historyBytes: 64 * 1024 * 1024, // a home slot's history and the module's files; 0 = none
   // Home slots only (not published at GET {base}):
-  authorityBodyBytes: 16 * 1024 * 1024,
-  pendingBodyBytes: 12 * 1024 * 1024,
+  authorityBodyBytes: 4 * 1024 * 1024,
+  pendingBodyBytes: 10 * 1024 * 1024,
+  inFlightBodyBytes: 10 * 1024 * 1024,
+  bodyRequestsPerAddress: 4,
   replayRows: 65536, // replay rows per slot, shared out per principal by the home module
   requestsPerMinute: 1200, // per address; 0 = unlimited
   // Forwarding to the account's other homes (§13.1), bounded in memory and in concurrency:
@@ -35,13 +37,14 @@ export const DEFAULT_LIMITS = Object.freeze({
   forwardPasses: 64, // passes running at once for the whole home
 });
 /** Limits that are the home's own business, not published at `GET {base}`. */
-const UNPUBLISHED = ['slotBytes', 'historyBytes', 'authorityBodyBytes', 'pendingBodyBytes', 'replayRows', 'requestsPerMinute', 'peerAnswerBytes', 'forwardPeersPerSlot', 'forwardPasses'];
+const UNPUBLISHED = ['slotBytes', 'historyBytes', 'authorityBodyBytes', 'pendingBodyBytes', 'inFlightBodyBytes', 'bodyRequestsPerAddress', 'replayRows', 'requestsPerMinute', 'peerAnswerBytes', 'forwardPeersPerSlot', 'forwardPasses'];
 
 const SLOT = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** A released slot's directory, renamed aside before it is removed (never a slot name: slots
  * start with a letter or digit). Left by a crash, it is removed at the next start-up. */
 const RELEASED_PREFIX = '.released-';
 const HEX64 = /^[0-9a-f]{64}$/;
+const LIBRARY_PREFIX = /^\/v1\/libraries\/([^/\\]+)(?:[/\\]|$)/;
 const STREAM_PATH = /^\/v1\/libraries\/([a-z0-9][a-z0-9._-]{0,63})\/stream$/;
 /** The largest WebSocket message a stream takes (a 16,384-byte session frame and its wrapper). */
 const STREAM_MESSAGE_BYTES = 20_480;
@@ -470,31 +473,56 @@ async function writeDurable(file, bytes, tmpDir) {
   await syncDir(path.dirname(file));
 }
 
-function readBody(req, max) {
-  return new Promise((resolve, reject) => {
-    const declared = req.headers['content-length'];
-    if (declared === undefined) { reject(new HttpError(411, 'Content-Length is required')); req.resume(); return; }
-    if (!/^\d+$/.test(declared)) { reject(new HttpError(400, 'Invalid Content-Length')); req.resume(); return; }
-    if (Number(declared) > max) { reject(new HttpError(413, 'Record exceeds the relay limit', { connection: 'close' })); req.resume(); return; }
-    const chunks = []; let size = 0;
-    req.on('data', (chunk) => {
-      size += chunk.length;
-      if (size > max) { reject(new HttpError(413, 'Record exceeds the relay limit', { connection: 'close' })); req.destroy(); return; }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      if (size !== Number(declared)) reject(new HttpError(400, 'Body length does not match Content-Length'));
-      else resolve(Buffer.concat(chunks));
-    });
-    req.on('error', reject);
-  });
+// A body remains reserved while its handler waits for the slot lock and stores it.
+let inFlightBytes = 0;
+const bodyRequests = new Map();
+const bodyReservations = new WeakMap();
+
+function releaseBody(req) {
+  const reservation = bodyReservations.get(req);
+  if (!reservation) return;
+  bodyReservations.delete(req);
+  inFlightBytes -= reservation.length;
+  const count = bodyRequests.get(reservation.address) - 1;
+  if (count) bodyRequests.set(reservation.address, count);
+  else bodyRequests.delete(reservation.address);
 }
 
-function readBatchBody(req, url) {
-  if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed', { allow: 'POST' });
-  if (url.search) throw new HttpError(400, 'Record URLs take no query');
-  if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
-  return readBody(req, 64 * 1024);
+function receiveBody(req, max, limits, address) {
+  const declared = req.headers['content-length'];
+  if (declared === undefined) throw new HttpError(411, 'Content-Length is required', { connection: 'close' });
+  if (!/^\d+$/.test(declared)) throw new HttpError(400, 'Invalid Content-Length', { connection: 'close' });
+  const length = Number(declared);
+  if (length > Math.min(max, limits.inFlightBodyBytes)) {
+    throw new HttpError(413, 'Record exceeds the relay limit', { connection: 'close' });
+  }
+  if (req.destroyed) throw new HttpError(400, 'Upload interrupted');
+  const count = bodyRequests.get(address) ?? 0;
+  if (inFlightBytes + length > limits.inFlightBodyBytes || count >= limits.bodyRequestsPerAddress) {
+    throw new HttpError(503, 'Upload capacity exhausted', { 'retry-after': '1', connection: 'close' });
+  }
+  inFlightBytes += length;
+  bodyRequests.set(address, count + 1);
+  bodyReservations.set(req, { length, address });
+  return new Promise((resolve, reject) => {
+    const body = Buffer.allocUnsafe(length);
+    let size = 0;
+    req.on('data', (chunk) => {
+      if (size + chunk.length > length) {
+        reject(new HttpError(400, 'Body exceeds Content-Length'));
+        req.destroy();
+        return;
+      }
+      chunk.copy(body, size);
+      size += chunk.length;
+    });
+    req.on('end', () => {
+      if (size !== length) reject(new HttpError(400, 'Body length does not match Content-Length'));
+      else resolve(body);
+    });
+    req.on('aborted', () => reject(new HttpError(400, 'Upload interrupted')));
+    req.on('error', reject);
+  });
 }
 
 /** A home base as compared for duplicates: scheme and host case and trailing slashes ignored. */
@@ -552,7 +580,14 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (hook) await hook(point);
   };
   const effective = { ...DEFAULT_LIMITS, ...limits };
-  for (const k of ['peerAnswerBytes', 'forwardPeersPerSlot', 'forwardPasses']) {
+  const readBody = (req, max) => receiveBody(req, max, effective, clientAddress(req));
+  function readBatchBody(req, url) {
+    if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed', { allow: 'POST' });
+    if (url.search) throw new HttpError(400, 'Record URLs take no query');
+    if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
+    return readBody(req, 64 * 1024);
+  }
+  for (const k of ['inFlightBodyBytes', 'bodyRequestsPerAddress', 'peerAnswerBytes', 'forwardPeersPerSlot', 'forwardPasses']) {
     if (!Number.isSafeInteger(effective[k]) || effective[k] < 1) throw new Error(`limits.${k} must be a positive integer`);
   }
   if (!Number.isSafeInteger(effective.historyBytes) || effective.historyBytes < 0) throw new Error('limits.historyBytes must be a whole number of bytes (0: none)');
@@ -1193,9 +1228,25 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
    * the private listener serves nothing else. Without one, the public listener serves everything. */
   const privatePath = (pathname) => pathname === '/v1/provision' || pathname.startsWith('/v1/operator/');
 
-  async function handle(req, res, work, scope) {
+  function requestUrl(req) {
+    try { return new URL(req.url, 'http://relay.invalid'); }
+    catch { throw new HttpError(400, 'Invalid request target'); }
+  }
+
+  function noncanonicalHomePath(req, url) {
+    const rawPath = req.url.split('?', 1)[0];
+    if (rawPath === url.pathname && isCanonicalHomePath(rawPath)) return false;
+    // A dot segment can make the router enter or leave a home, including for a different API.
+    const rawSlot = LIBRARY_PREFIX.exec(rawPath)?.[1];
+    const routedSlot = LIBRARY_PREFIX.exec(url.pathname)?.[1];
+    return homeSlots.has(rawSlot) || homeSlots.has(routedSlot);
+  }
+
+  async function handle(req, res, work, scope, listed) {
+    const url = requestUrl(req);
+    if (noncanonicalHomePath(req, url)) throw new HttpError(400, 'Noncanonical home path');
+    if (req.method === 'OPTIONS') return answerOptions(req, res, listed);
     if (closing) throw relayClosing();
-    const url = new URL(req.url, 'http://relay.invalid');
     if (url.pathname === '/healthz' && req.method === 'GET') {
       const failing = failingChecks();
       return failing.length ? send(res, 503, { ok: false, failing }) : send(res, 200, { ok: true });
@@ -1238,6 +1289,8 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (!section) {
       if (req.method !== 'GET') throw new HttpError(405, 'Method not allowed', { allow: 'GET' });
       const published = Object.fromEntries(Object.entries(effective).filter(([k]) => !UNPUBLISHED.includes(k)));
+      published.recordBytes = Math.min(published.recordBytes, effective.inFlightBodyBytes);
+      published.blobBytes = Math.min(published.blobBytes, effective.inFlightBodyBytes);
       const { slotBytes } = effective;
       return send(res, 200, { protocol: PROTOCOL, slot: name, limits: published, ...(slotBytes ? { quotaBytes: slotBytes } : {}),
         ...(s.home ? { home: { member: s.home.key.memberId }, layouts: homeModule.call({ op: 'limits' }).layouts } : {}) });
@@ -1380,8 +1433,13 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
 
   async function upgrade(req, connect) {
     // The ticket is in the query: never log req.url (or this URL) anywhere.
-    const url = new URL(req.url, 'http://relay.invalid');
+    const url = requestUrl(req);
     const match = STREAM_PATH.exec(url.pathname);
+    if (noncanonicalHomePath(req, url)) {
+      // Preserve single use for a ticket presented to a routed stream, even on a refused URL.
+      if (!closing && match && homeSlots.has(match[1])) (await slot(match[1])).home.stream.take(url);
+      throw new HttpError(400, 'Noncanonical home path');
+    }
     if (!match || !homeSlots.has(match[1])) throw new HttpError(404, 'Not found');
     if (closing) throw relayClosing();
     const s = await slot(match[1]); // the home burns the ticket before any other refusal
@@ -1393,15 +1451,17 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
 
   const serve = (scope) => function listener(req, res) {
     const listed = enforceAnswerHeaders(req, res, origins);
-    if (req.method === 'OPTIONS') { answerOptions(req, res, listed); return; }
     const work = { slot: null };
-    const settled = handle(req, res, work, scope).catch((error) => {
+    const settled = handle(req, res, work, scope, listed).catch((error) => {
       if (res.headersSent || res.destroyed) { res.destroy(); return; }
       if (error instanceof HttpError) send(res, error.status, error.body !== undefined ? error.body : { error: error.message }, error.headers);
       else { console.error(error); send(res, 500, { error: 'Internal relay error' }); }
     });
     requests.add(settled);
-    settled.finally(() => requests.delete(settled));
+    settled.finally(() => {
+      releaseBody(req);
+      requests.delete(settled);
+    });
     Promise.all([settled, ended(res)]).then(() => { if (work.slot) leave(work.slot); });
   };
   // With `privateApi`, two listeners: the public one (everything but provisioning and the
