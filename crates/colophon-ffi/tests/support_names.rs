@@ -325,15 +325,6 @@ pub fn check(feature: &str, glue: Option<&Path>) {
         );
         return;
     }
-    // A crate may name exports the other build does not have yet (`web-only-names.txt` beside
-    // its manifest). Each must exist; the rest is the shared list.
-    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("web-only-names.txt");
-    let mut release = release;
-    if feature == "web05" && own.exists() {
-        for name in read_list(&own) {
-            assert!(release.remove(&name), "{name} is not exported");
-        }
-    }
     same(&release, &read_list(&list_file()), "surface-names.txt");
 }
 
