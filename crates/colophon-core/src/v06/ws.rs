@@ -23,6 +23,8 @@ use sha2::{Digest, Sha256};
 
 /// The GUID of RFC 6455 §1.3.
 const GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+/// Per-read budget shared by control frames and empty data frames.
+const MAX_LIGHT_FRAMES_PER_READ: usize = 256;
 /// The largest control-frame payload (§5.5).
 const MAX_CONTROL: usize = 125;
 /// The longest line of a response head, its whole size, and its most header lines.
@@ -81,7 +83,7 @@ impl Default for WsConfig {
 /// Where a `ws`/`wss` URL points. [`WsTarget::parse`] refuses anything else; whether a plain `ws`
 /// target may be connected to at all is the host's decision (a release host connects only to
 /// `secure` ones).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct WsTarget {
     /// `wss` (true) or `ws`.
     pub secure: bool,
@@ -98,6 +100,13 @@ pub struct WsTarget {
 /// Why a URL is not a WebSocket target. Names the rule, never the URL.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WsUrlError(pub &'static str);
+
+impl std::fmt::Debug for WsTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WsTarget").field("secure", &self.secure)
+            .field("host", &self.host).field("port", &self.port).finish_non_exhaustive()
+    }
+}
 
 impl WsTarget {
     /// Parses `url` (`ws` or `wss`, a host, an optional port, a path and query; no user
@@ -226,7 +235,7 @@ pub struct WsRefusal {
 }
 
 /// What the host must do, or tell its listeners, in order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum WsEffect {
     /// Write `bytes` to the connection, after every earlier `Write`, then report `written(id)`
     /// or `write_failed(id)`.
@@ -260,6 +269,20 @@ pub enum WsEffect {
     },
     /// Drop the connection now. Nothing more is to be written.
     CloseSocket,
+}
+
+impl std::fmt::Debug for WsEffect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Write { id, bytes } => f.debug_struct("Write").field("id", id).field("len", &bytes.len()).finish(),
+            Self::Opened => f.write_str("Opened"),
+            Self::Message(text) => f.debug_struct("Message").field("len", &text.len()).finish(),
+            Self::Refused(r) => f.debug_struct("Refused").field("status", &r.status).finish(),
+            Self::Ended { code, failure } => f.debug_struct("Ended").field("code", code).field("failure", failure).finish(),
+            Self::Sent { id, ok } => f.debug_struct("Sent").field("id", id).field("ok", ok).finish(),
+            Self::CloseSocket => f.write_str("CloseSocket"),
+        }
+    }
 }
 
 /// Why [`WsClient::send_text`] did not take a message (nothing was queued; it is loss).
@@ -758,25 +781,38 @@ impl WsClient {
     // MARK: Frames
 
     fn read_frames(&mut self, now_ms: i64, out: &mut Vec<WsEffect>) {
-        loop {
-            if !matches!(self.phase, Phase::Open | Phase::Closing) {
-                return;
-            }
-            match self.next_frame() {
-                Ok(None) => return,
-                Ok(Some((opcode, fin, payload))) => self.on_frame(opcode, fin, payload, now_ms, out),
+        let mut offset = 0;
+        let mut light_frames = 0;
+        while matches!(self.phase, Phase::Open | Phase::Closing) && !self.failing {
+            match self.next_frame(&mut offset) {
+                Ok(None) => break,
+                Ok(Some((opcode, fin, payload))) => {
+                    if opcode & 0x08 != 0 || payload.is_empty() {
+                        light_frames += 1;
+                        if light_frames > MAX_LIGHT_FRAMES_PER_READ {
+                            self.fail(1008, WsFailure::Protocol(1008, "too many control or empty frames"), now_ms, out);
+                            break;
+                        }
+                    }
+                    self.on_frame(opcode, fin, payload, now_ms, out);
+                }
                 Err((code, why)) => {
                     self.fail(code, WsFailure::Protocol(code, why), now_ms, out);
-                    return;
+                    break;
                 }
             }
+        }
+        if self.failing || self.phase == Phase::Done {
+            self.rx.clear();
+        } else {
+            self.rx.drain(..offset);
         }
     }
 
     /// One whole frame out of `rx`, or none yet. Every check that its header allows is made
     /// before its payload is awaited, so no claimed length is ever buffered towards.
-    fn next_frame(&mut self) -> Result<Option<Frame>, Violation> {
-        let rx = &self.rx;
+    fn next_frame(&self, offset: &mut usize) -> Result<Option<Frame>, Violation> {
+        let rx = &self.rx[*offset..];
         if rx.len() < 2 {
             return Ok(None);
         }
@@ -842,11 +878,11 @@ impl WsClient {
         }
         // `len` is now at most `max_message` (or 125).
         let len = len as usize;
-        if self.rx.len() < header + len {
+        if rx.len() < header + len {
             return Ok(None);
         }
-        let payload = self.rx[header..header + len].to_vec();
-        self.rx.drain(..header + len);
+        let payload = rx[header..header + len].to_vec();
+        *offset += header + len;
         Ok(Some((opcode, fin, payload)))
     }
 

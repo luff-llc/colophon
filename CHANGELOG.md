@@ -25,6 +25,11 @@
 - An unauthenticated next entry remains reportable and leaves the verified prefix available for account actions.
 - Unrelated legacy objects no longer select upgrade bootstrap for a verified native 0.5 history.
 - Unknown content in single-rule and member-rule entries fails as `malformed` without setting a reader stop.
+- The WebSocket reader compacts once per read and closes with 1008 after 256 control or empty data frames in one read. The FFI accepts chunks up to 64 KiB.
+- Stream diagnostics redact repeated ticket parameters and omit WebSocket request bytes.
+- Stream clients ignore hello and saved resume cursors over 256 bytes.
+- Session clock samples require a matching outstanding ping to the replying member. Each reply consumes its match.
+- The JavaScript host clock counts sleep when its performance clock pauses. The JavaScript WebSocket host requires TLS except for opted-in loopback tests, bounds incoming text to 20,480 UTF-8 bytes, and handles callback failures.
 
 ## 0.5.7 — 2026-11-25
 

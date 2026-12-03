@@ -14,7 +14,7 @@ use super::{guard, Cell};
 use colophon_core::v06::ws as cw;
 
 /// The largest chunk of received bytes taken in one call.
-const MAX_CHUNK: usize = 1 << 20;
+const MAX_CHUNK: usize = 64 * 1024;
 
 record! {
     /// Where a `ws`/`wss` URL points (`websocket_target`): what the host connects to (a release host
@@ -168,7 +168,7 @@ impl WebSocketClient {
     pub fn connected(&self, now_ms: i64) -> Result<Vec<WebSocketEffect>, AccountError> {
         guard(|| Ok(effects_out(self.c.lock()?.connected(now_ms))))
     }
-    /// Bytes arrived (any chunk, at most 1 MiB).
+    /// Bytes arrived (any chunk, at most 64 KiB).
     pub fn received(&self, bytes: Vec<u8>, now_ms: i64) -> Result<Vec<WebSocketEffect>, AccountError> {
         guard(|| {
             bytes_ok(&bytes, MAX_CHUNK, "a received chunk")?;
