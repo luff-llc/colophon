@@ -287,6 +287,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "colophon-sim"
+version = "0.6.0-dev"
+dependencies = [
+ "base64",
+ "colophon-core",
+ "p256",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "colophon-wasm"
 version = "0.6.0-dev"
 dependencies = [
