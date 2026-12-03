@@ -269,9 +269,11 @@ import Observation
     /// the pairing is not spent.
     public func approve(_ request: AccessRequest, pairing: AccountPairing, services: ServiceGrant, grant: RecordGrantOptions? = nil) async throws {
         try await approve(request, pairing: pairing, terms: {
-            // Both are judged against the request as signed: `grant` first (its expiry and write budget), then `services`.
-            if let grant { try SessionWorker.checkBounds(requestTerms: request.termsJSON, options: grant) }
-            let records = grant.map { SessionWorker.narrowed(requestTerms: request.termsJSON, options: $0) } ?? request.termsJSON
+            // Both are judged against the request as signed, read from the signed bytes and never from the caller's view of
+            // them: a substituted request then reaches the core, which refuses it and spends the pairing (§9.1).
+            let signed = try accountRequestInfo(raw: request.record).termsJson
+            if let grant { try SessionWorker.checkBounds(requestTerms: signed, options: grant) }
+            let records = grant.map { SessionWorker.narrowed(requestTerms: signed, options: $0) } ?? signed
             return try SessionWorker.narrowed(requestTerms: records, grant: services)
         })
     }

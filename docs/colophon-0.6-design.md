@@ -137,7 +137,7 @@ Taupe" and the `taupe://` hand-off in Tawny and Sepia; per-app member keys
 (`KeychainKeys(service: <bundle id>)`); `EnrollmentPolicy.deviceOnlyAppGroup`; `kind: app` as
 the default for an app session.
 
-Open for the owner (work proceeds on the first option of each):
+Decided by default on 3 December (the first option of each); the owner may revisit:
 
 1. Device grant: every namespace the publisher's apps use, narrowed by the approver if wanted;
    or only what the first app needs, widened by a second approval when another app arrives.
