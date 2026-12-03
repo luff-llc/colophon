@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+
+- Malformed HTTP request targets and noncanonical home paths receive 400 before authorization and dispatch.
+- Relay uploads are checked against per-route limits and share a 10 MiB process-wide budget and per-address concurrency limits. Protected record and predecessor writes check call syntax before buffering. Authority and pending uploads are capped at 4 MiB and 10 MiB by default.
+- Home forwarding checks all DNS answers, pins the connection to a checked public address, refuses redirects, and splits authority uploads that receive 413.
+
 ## 0.5.7 — 2026-11-25
 
 No format change. The spec stays Colophon 0.5, revision 18; §13.3 now states which heads a reader keeps, and §4.3, §12.3 and §13.4 state the passkey read below (changes §A.15, rows 242 and 243). The heads fix is in the core alone. **A home must be redeployed** for the passkey read: a 0.5.6 home refuses every passkey-signed call with `refused:origin`.

@@ -95,6 +95,11 @@ testHome('notice routes: a principal holds at most 8; others keep their share', 
   assert.equal(routes.length, 9);
 });
 
+testHome('notice route registration refuses a body over 4 KiB', async ({ signed }) => {
+  const oversized = route.padEnd(4097);
+  assert.equal((await signed('/routes', 'POST', oversized)).status, 413);
+});
+
 testHome('routes of the unshipped W2 layout are re-keyed on load', async ({ signed, files, restart }) => {
   const legacy = [[sha('push\0legacy-token'), { kind: 'push', address: 'legacy-token', reaches: 'Old', by: `controller:${fixture.controller.id}` }]];
   await writeFile(files('routes.json'), JSON.stringify(legacy));
@@ -117,7 +122,6 @@ testHome('stream tickets: minted by a stream call, single use, short-lived, neve
     // Only the reserved purpose, only for this request.
     assert.equal((await signed('/stream/ticket', 'POST', undefined, { purpose: 'colophon.home.read' })).status, 403);
     assert.equal((await request('/stream/ticket', 'POST', undefined, await call('POST', '/stream/ticket', '', { audience: 'https://wrong.example' }))).status, 403);
-    assert.equal((await request('/stream/ticket', 'POST', 'x', await call('POST', '/stream/ticket', 'x'))).status, 400);
     assert.equal((await signed('/stream/ticket', 'GET')).status, 405);
     assert.equal((await request('/stream')).status, 426);
     const replayed = await call('POST', '/stream/ticket');
@@ -153,6 +157,17 @@ testHome('stream tickets: minted by a stream call, single use, short-lived, neve
     assert.equal((await rejectedUpgrade(host(), `?ticket=${logged2}`)).status, 403);
     assert.ok(logged.every((line) => !line.includes(t) && !line.includes(late)), 'a ticket was logged');
   } finally { Object.assign(console, saved); }
+});
+
+testHome('stream ticket requests and upgrades reject HTTP bodies', async ({ signed, ticket, relay }) => {
+  assert.equal((await signed('/stream/ticket', 'POST', 'x')).status, 400);
+  for (const [suffix, headers] of [['/a/../stream', {}], ['/stream', { 'content-length': '1' }]]) {
+    const t = await ticket();
+    const upgrade = (path, headers) => relay().relay.upgrade(
+      { url: `${prefix}${path}?ticket=${t}`, headers }, () => assert.fail('opened a refused stream'));
+    await assert.rejects(upgrade(suffix, headers), { status: 400 });
+    await assert.rejects(upgrade('/stream', {}), { status: 403 });
+  }
 });
 
 testHome('a ticket whose member lost access before redeeming it is refused', async ({ request, host, ticket, advance }) => {

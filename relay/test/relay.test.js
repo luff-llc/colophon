@@ -67,7 +67,7 @@ describe('reference relay', () => {
     assert.equal(unknown.headers.get('www-authenticate'), 'Bearer');
     const info = await (await fetch(relay.home, { headers: auth })).json();
     assert.equal(info.protocol, 'colophon/relay/3');
-    assert.equal(info.limits.recordBytes, 16 * 1024 * 1024);
+    assert.equal(info.limits.recordBytes, 10 * 1024 * 1024);
     assert.equal((await fetch(`${relay.base}/open`)).status, 200, 'open slots need no token');
   });
 
