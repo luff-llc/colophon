@@ -127,7 +127,7 @@ session.state.collect { render(it.phase, it.notices) }                    // pen
 
 A session may ask for **services** (spec §10.1) beside or instead of namespaces: `services = listOf(ServiceTerms(audience,
 purposes))` in `SessionConfiguration`. Its member request then carries them (`records` too when `namespaces` is not
-empty; a rig that only signs calls passes `namespaces = listOf()`). An approver sees them as `AccessRequest.services` and
+empty; a rig that only signs calls passes `namespaces = listOf()`). Approval without an explicit grant omits services. An approver sees them as `AccessRequest.services` and
 grants them with `approve(request, pairing, ServiceGrant(...))`: the services granted (each an audience the request
 names, with purposes it asks; null: as requested), `expires`, and `conditionsJson` (a JSON array of §10.4 predicates).
 A grant wider than the request is `SessionError.InvalidCommand`, and the pairing is not spent.

@@ -68,6 +68,14 @@ class ProvisionGrantTest {
     private fun authorityOnly(medium: MemoryMedium) = MemoryMedium(medium.snapshot().filterKeys { it.startsWith("authority/") })
     private fun iso(ms: Long) = Instant.ofEpochMilli(ms).toString()
 
+    @Test fun defaultApprovalWithholdsRequestedServices() {
+        val services = listOf(ServiceTerms(audience, listOf(purpose)))
+        val mixed = SessionWorker.terms(listOf("notes"), setOf(AccessKind.READ), null, null, services)
+        assertEquals("""{"records":[{"access":"read","namespace":"notes"}]}""", SessionWorker.narrowed(mixed))
+        val onlyServices = SessionWorker.terms(listOf(), setOf(AccessKind.READ), null, null, services)
+        assertFailsWith<SessionError.InvalidCommand> { SessionWorker.narrowed(onlyServices) }
+    }
+
     @Test fun servicesInRequestTermsAndAGrantThatNarrowsThem() {
         val services = listOf(ServiceTerms(audience, listOf(purpose, "home.read")))
         val asked = SessionWorker.terms(listOf(), setOf(AccessKind.READ), null, null, services)

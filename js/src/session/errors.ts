@@ -25,7 +25,7 @@ const sessionMessages: Record<SessionErrorCode, string> = {
   cancelled: 'The operation was cancelled.',
 };
 export class SessionError extends Error {
-  constructor(readonly code: SessionErrorCode, options?: ErrorOptions) { super(sessionMessages[code], options); this.name = 'SessionError'; }
+  constructor(readonly code: SessionErrorCode, options?: ErrorOptions & { message?: string }) { super(options?.message ?? sessionMessages[code], options); this.name = 'SessionError'; }
 }
 
 export type HomeTransportReason = 'offline' | 'invalidRequest' | 'responseTooLarge' | 'insecureEndpoint' | 'redirected' | 'timeout';

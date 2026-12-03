@@ -37,8 +37,7 @@ final class SimHome: HomeTransport, @unchecked Sendable {
     var id: String { (try? accountKeyId(signing: key.publicKey.x963Representation)) ?? "" }
 
     /// The home's own member request (§9.1) for the account to appoint it.
-    func memberRequest(account: String, createdMs: Int64) throws -> Data {
-        let terms = "{\"serves\":[\"home\"]}"
+    func memberRequest(account: String, createdMs: Int64, terms: String = #"{"serves":["home"]}"#) throws -> Data {
         let spec = RequestSpec(account: account, signing: key.publicKey.x963Representation, agreement: agreement.publicKey.x963Representation,
             label: "Home", kind: .server, termsJson: terms, created: try accountFormatDate(ms: createdMs), custody: nil, operator: nil, endpoints: [base + "/"])
         let request = try AccountRequest.prepare(spec: spec)
