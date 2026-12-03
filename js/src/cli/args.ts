@@ -90,6 +90,7 @@ export const help = [
   'status | members | revoke <member>',
   'write <namespace> <kind> <json> | read <namespace> [query-name] [args-json]',
   'import books <file.json> [--dry-run]',
+  'import saved <file.json> [--dry-run]',
   'mcp [--namespaces ns,...] [--http <port> --token-file <path> [--allow-origin <origin,...>]]',
   'mcp --relay <https-origin> (requires Bun)',
   'mcp-code | mcp-status | mcp-pairings',

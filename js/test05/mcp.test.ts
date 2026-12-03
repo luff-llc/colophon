@@ -102,7 +102,10 @@ test('a read-only MCP member reads imported books from a real home until revoked
       });
       const listed = await handler.handleLine(rpc('tools/list'));
       const tools = listed && 'result' in listed ? listed.result.tools as { name: string }[] : [];
-      expect(tools.map(tool => tool.name)).toEqual(['library_overview', 'search_books', 'get_book', 'list_notes']);
+      expect(tools.map(tool => tool.name)).toEqual(['library_overview', 'search_books', 'get_book', 'list_notes',
+        'search_library', 'get_item']);
+      expect(await handler.handleLine(rpc('tools/call', { name: 'search_library', arguments: { query: 'le guin' } })))
+        .toMatchObject({ result: { structuredContent: { books: [{ id: '1', title: 'The Dispossessed' }] } } });
       now += 29_999;
       expect(await handler.handleLine(rpc('tools/call', { name: 'search_books', arguments: { query: 'LE GUIN', finished_year: 2025 } })))
         .toMatchObject({ result: { structuredContent: { books: [
@@ -156,6 +159,100 @@ test('a read-only MCP member reads imported books from a real home until revoked
       expect(refused && 'result' in refused ? Object.keys(refused.result.structuredContent as object).sort() : []).toEqual(['code', 'message']);
       homeMode = 'down';
       expect(await handler.handleLine(search)).toMatchObject({ result: { isError: true, structuredContent: { code: 'refused:revoked' } } });
+    } finally { handler?.close(); session.shutdown(); }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+}, 180_000);
+
+test('a server with a saved grant finds imported Reader articles through MCP', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'colophon-js-mcp-saved-'));
+  const owner = join(directory, 'owner');
+  const reader = join(directory, 'reader');
+  const source = join(directory, 'reader.json');
+  const port = await host.freePort();
+  const origin = 'https://mcp-saved-home.test';
+  const prefix = origin + '/v1/libraries/';
+  const home = prefix + 'library1';
+  const local = new URL(host.local(port)).origin;
+  const inner = new FetchHomeTransport({ allowingLoopbackHttp: true });
+  const transport: HomeTransport = {
+    send: async (request, signal) => {
+      expect(new URL(request.url).origin).toBe(origin);
+      await host.touchClock(port);
+      return inner.send({ ...request, url: local + request.url.slice(origin.length) }, signal);
+    },
+  };
+  const success = async <T>(dir: string, ...args: string[]): Promise<T> => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await run(['--json', '--dir', dir, ...args], { out: line => out.push(line), err: line => err.push(line), transport });
+    if (code !== 0) throw new Error(args[0] + ' failed: ' + err.join(' ') + out.join(' '));
+    expect(out.length).toBe(1);
+    return JSON.parse(out[0]!) as T;
+  };
+
+  try {
+    const signing = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const { kty, crv, x, y, d } = await crypto.subtle.exportKey('jwk', signing.privateKey);
+    await host.start({ port, account: 'ab'.repeat(32), base: prefix + 'home', jwk: { kty, crv, x, y, d }, peers: [],
+      config: { provision: { enabled: true, prefix, gate: 'open' } } });
+    const { account } = await success<{ account: string }>(owner, 'create', '--home', home, '--namespaces', 'reading.books,reading.saved');
+    await success(owner, 'write', 'reading.books', 'addBook', JSON.stringify({ id: '1', title: 'Library Book', creator: 'A. Writer' }));
+    writeFileSync(source, JSON.stringify({
+      articles: [{
+        id: '42', url: 'https://example.org/reading', title: 'Reading in the Library', author: 'A. Writer',
+        content_md: 'Some saved reading.', content_html: '<p>Some saved reading.</p>',
+        status: 'reading', ingestion_status: 'complete', added_at: 1_750_000_000_000,
+        notes: [{ id: '8', article_id: '42', page_number: 2, note_md: 'Read this again.', source: 'user' }],
+      }, {
+        id: '43', url: 'https://example.org/archived', title: 'Archived link', status: 'archived',
+        ingestion_status: 'failed', notes: [],
+      }],
+    }));
+    expect(await success(owner, 'import', 'saved', source, '--dry-run')).toMatchObject({
+      dryRun: true, imported: 2, unchanged: 0, skipped: {}, notes: { imported: 1, skipped: {} },
+    });
+    expect(await success(owner, 'import', 'saved', source)).toMatchObject({
+      dryRun: false, imported: 2, unchanged: 0, skipped: {}, notes: { imported: 1, skipped: {} },
+    });
+    expect(await success(owner, 'import', 'saved', source)).toMatchObject({
+      imported: 0, unchanged: 2, skipped: {}, notes: { imported: 0, unchanged: 1, skipped: {} },
+    });
+
+    const { request } = await success<{ request: string }>(reader, 'request', '--account', account,
+      '--home', home, '--role', 'server', '--label', 'Saved reader', '--read', 'reading.saved');
+    await success(owner, 'approve', request, '--read', 'reading.saved');
+    const state = new SecretDirectory(reader);
+    const config = load(state)!;
+    const { session } = await open(state, config, { transport, readOnly: true });
+    let handler: Awaited<ReturnType<typeof createMcpHandler>> | undefined;
+    try {
+      await session.restore();
+      handler = await createMcpHandler(session, config, mcpNamespaces(), { relay: true });
+      const rpc = (method: string, params?: object) => JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
+      const call = (name: string, args: object) => handler!.handleLine(rpc('tools/call', { name, arguments: args }));
+      const listed = await handler.handleLine(rpc('tools/list'));
+      const tools = listed && 'result' in listed ? listed.result.tools as { name: string }[] : [];
+      expect(tools.map(tool => tool.name)).toEqual(['search_library', 'get_item']);
+      const found = await call('search_library', { query: 'library' });
+      expect(found).toMatchObject({ result: { structuredContent: {
+        saved: [{ id: 'reader:42', title: 'Reading in the Library', creator: 'A. Writer', consumption: 'inProgress', noteCount: 1 }],
+        nextCursor: null,
+      } } });
+      const matches = found && 'result' in found ? found.result.structuredContent as { books?: unknown } : undefined;
+      expect(matches?.books).toBeUndefined();
+      const item = await call('get_item', { id: 'reader:42' });
+      expect(item).toMatchObject({ result: { structuredContent: {
+        item: { id: 'reader:42', url: 'https://example.org/reading' },
+        notes: [{ textPreview: { text: 'Read this again.' } }],
+      } } });
+      const detail = item && 'result' in item ? item.result.structuredContent as { selectedSource?: string } : undefined;
+      expect(/^[a-f0-9]{64}$/.test(detail?.selectedSource ?? '')).toBe(true);
+
+      handler.close();
+      handler = await createMcpHandler(session, config, mcpNamespaces());
+      expect(await call('library_overview', {})).toMatchObject({ result: { structuredContent: {
+        saved: { total: 2, readingNow: 1, archived: 1, notes: 1 }, totalNotes: 1,
+      } } });
     } finally { handler?.close(); session.shutdown(); }
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }, 180_000);

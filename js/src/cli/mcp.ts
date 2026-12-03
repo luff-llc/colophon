@@ -3,6 +3,7 @@ import { CliError, namespaces, usage } from './args.js';
 import { booksNamespace, booksQuery, bookStatuses, type BookRow, type BooksFold } from './books.js';
 import { describeMember, errorInfo } from './members.js';
 import { inbox, read } from './records.js';
+import { savedNamespace, savedQuery, type SavedRow } from './saved.js';
 import { connect, type Configuration } from './state.js';
 
 type Fields = Record<string, unknown>;
@@ -18,8 +19,8 @@ function tool(name: string, description: string, properties: Fields = {}, requir
     annotations: { readOnlyHint: true } };
 }
 
+const overviewTool = tool('library_overview', 'Counts for accessible books and saved items, total notes, and the current member and sync details.');
 const bookTools = [
-  tool('library_overview', 'Counts by reading status and finished year, total notes, and the current member and sync details.'),
   tool('search_books', 'Find books by title or author.', {
     query: string, status: { type: 'string', enum: bookStatuses },
     finished_year: { type: 'integer', minimum: 1, maximum: 9999 }, ...page,
@@ -29,10 +30,12 @@ const bookTools = [
 ];
 const messageTool = tool('recent_messages', 'Read recent inbox messages visible to this member.', { limit });
 const relayTools = [
-  tool('search_library', 'Find books in the library by title or author, with optional reading-status and finished-year filters.', {
-    ...bookTools[1]!.inputSchema.properties, kind: { type: 'string', enum: ['book'] },
+  tool('search_library', 'Find books and saved items by title or author, or saved items by URL. Status and finished year filter books.', {
+    ...bookTools[0]!.inputSchema.properties, kind: { type: 'string', enum: ['book', 'saved', 'all'], default: 'all' },
   }),
-  tool('get_item', 'Read a book, its reading history, and its notes by book ID.', bookTools[2]!.inputSchema.properties, ['id']),
+  tool('get_item', 'Read a book and its notes or a saved item by ID.', {
+    ...bookTools[1]!.inputSchema.properties, kind: { type: 'string', enum: ['book', 'saved'] },
+  }, ['id']),
 ];
 
 interface LibraryView {
@@ -58,9 +61,11 @@ function projectLibrary({ state, admitted }: LibraryView) {
   return { state, notes };
 }
 
-export function mcpNamespaces(input = booksNamespace): string[] {
+export function mcpNamespaces(input = `${booksNamespace},${savedNamespace}`): string[] {
   const requested = namespaces(input);
-  if (requested.some(ns => ns !== booksNamespace && ns !== 'notes')) usage('MCP supports reading.books and notes.');
+  if (requested.some(ns => ns !== booksNamespace && ns !== savedNamespace && ns !== 'notes')) {
+    usage('MCP supports reading.books, reading.saved and notes.');
+  }
   return requested;
 }
 
@@ -150,6 +155,7 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
   let closed = false;
   let fold: ReturnType<typeof projectLibrary> | undefined;
   let catalog: BookRow[] | undefined;
+  let savedCatalog: SavedRow[] | undefined;
   let messages: Awaited<ReturnType<typeof inbox>>['messages'] | undefined;
   let cachedRevision: number | undefined;
 
@@ -235,12 +241,17 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
     return { label: me.label, grant: me.grant };
   }
 
-  function available() {
+  function readableNamespaces() {
     const { grant } = member();
-    const serves = (ns: string) => requested.includes(ns) && grant.namespaces.includes(ns) &&
-      Object.hasOwn(session.state.namespaceRevisions, ns);
-    if (options.relay) return serves(booksNamespace) ? relayTools : [];
-    return [...(serves(booksNamespace) ? bookTools : []), ...(serves('notes') ? [messageTool] : [])];
+    return requested.filter(ns => grant.namespaces.includes(ns) && Object.hasOwn(session.state.namespaceRevisions, ns));
+  }
+
+  function available(namespaces = readableNamespaces()) {
+    const servesBooks = namespaces.includes(booksNamespace);
+    const servesLibrary = servesBooks || namespaces.includes(savedNamespace);
+    if (options.relay) return servesLibrary ? relayTools : [];
+    return [...(servesLibrary ? [overviewTool] : []), ...(servesBooks ? bookTools : []),
+      ...(servesLibrary ? relayTools : []), ...(namespaces.includes('notes') ? [messageTool] : [])];
   }
 
   await exchange();
@@ -255,7 +266,7 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
   function refreshCache() {
     if (cachedRevision !== session.revision) {
       cachedRevision = session.revision;
-      fold = catalog = messages = undefined;
+      fold = catalog = savedCatalog = messages = undefined;
     }
   }
 
@@ -278,36 +289,89 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
     return fold ??= projectLibrary((JSON.parse(await read(session, booksNamespace)) as { value: LibraryView }).value);
   }
 
-  async function call(name: string, args: Fields): Promise<Fields> {
+  async function savedItems(): Promise<SavedRow[]> {
+    if (savedCatalog) return savedCatalog;
+    const rows: SavedRow[] = [];
+    let cursor: string | null = null;
+    do {
+      const result: { rows: SavedRow[]; next: string | null } =
+        await savedQuery(session, 'items', { limit: 100, ...(cursor !== null && { cursor }) });
+      rows.push(...result.rows);
+      cursor = result.next;
+    } while (cursor !== null);
+    return savedCatalog = rows;
+  }
+
+  async function bookDetail(id: string) {
+    const { value: { book, extensions, ...detail } } =
+      await booksQuery<{ value: { book: Fields; extensions: Fields } & Fields }>(session, 'book', { id });
+    const data = await library();
+    return { ...detail, book: { ...book, extensions },
+      readings: data.state.books[id]?.readings ?? [], notes: data.notes.filter(note => note.book === id) };
+  }
+
+  async function call(name: string, args: Fields, namespaces: string[]): Promise<Fields> {
+    const servesBooks = namespaces.includes(booksNamespace);
+    const servesSaved = namespaces.includes(savedNamespace);
     switch (name) {
       case 'library_overview': {
         const { label, grant } = member();
-        const { value } = await booksQuery<{ value: Fields }>(session, 'bookCounts');
-        const totalNotes = (await books()).reduce((total, book) => total + book.noteCount, 0);
-        const records = await Promise.all(grant.namespaces.filter(ns => requested.includes(ns)).map(async namespace =>
+        const { value } = servesBooks ? await booksQuery<{ value: Fields }>(session, 'bookCounts') : { value: {} };
+        const saved = servesSaved ? await savedQuery<Fields & { notes: number }>(session, 'readingCounts') : undefined;
+        const bookNotes = servesBooks ? (await books()).reduce((total, book) => total + book.noteCount, 0) : 0;
+        const records = await Promise.all(namespaces.map(async namespace =>
           ({ namespace, access: await session.writeDenial(namespace) ? 'read' : 'write' })));
-        return { ...value, totalNotes, member: { label, grant: { records, expires: grant.expires ?? null } },
+        return { ...value, ...(saved && { saved }), totalNotes: bookNotes + (saved?.notes ?? 0),
+          member: { label, grant: { records, expires: grant.expires ?? null } },
           lastSynced };
       }
       case 'search_library':
       case 'search_books': {
         const query = (args.query as string | undefined ?? '').toLowerCase();
-        const rows = (await books()).filter(book =>
+        const kind = name === 'search_books' ? 'book' : args.kind ?? 'all';
+        const includeBooks = servesBooks && kind !== 'saved';
+        const includeSaved = servesSaved && kind !== 'book';
+        const booksRows = (includeBooks ? await books() : []).filter(book =>
           (args.status === undefined || args.status === book.status) &&
           (args.finished_year === undefined || String(args.finished_year).padStart(4, '0') === book.finished?.slice(0, 4)) &&
           (book.title.toLowerCase().includes(query) || book.creator.toLowerCase().includes(query)))
           .map(book => ({ id: book.id, title: book.title, author: book.creator, status: book.status,
             started: book.started ?? null, finished: book.finished ?? null, noteCount: book.noteCount }));
-        const result = paginated(rows, args, [name, session.state.namespaceRevisions[booksNamespace]?.toString(), query, args.status, args.finished_year]);
-        return { books: result.rows, nextCursor: result.nextCursor };
+        const bookRevision = includeBooks ? session.state.namespaceRevisions[booksNamespace]?.toString() : undefined;
+        if (name === 'search_books') {
+          const result = paginated(booksRows, args, [name, bookRevision, query, args.status, args.finished_year]);
+          return { books: result.rows, nextCursor: result.nextCursor };
+        }
+        const savedRows = (includeSaved ? await savedItems() : []).filter(item =>
+          [item.title, item.creator, item.url].some(value => value?.toLowerCase().includes(query)));
+        const savedRevision = includeSaved ? session.state.namespaceRevisions[savedNamespace]?.toString() : undefined;
+        const result = paginated([
+          ...booksRows.map(book => ({ id: `book:${book.id}`, book })),
+          ...savedRows.map(item => ({ id: `saved:${item.id}`, item })),
+        ], args, [name, kind, bookRevision, savedRevision, query, args.status, args.finished_year]);
+        return { ...(includeBooks && { books: result.rows.flatMap(row => 'book' in row ? [row.book] : []) }),
+          ...(includeSaved && { saved: result.rows.flatMap(row => 'item' in row ? [row.item] : []) }),
+          nextCursor: result.nextCursor };
       }
       case 'get_item':
       case 'get_book': {
-        const { value: { book, extensions, ...detail } } =
-          await booksQuery<{ value: { book: Fields; extensions: Fields } & Fields }>(session, 'book', { id: args.id });
-        const data = await library();
-        return { ...detail, book: { ...book, extensions },
-          readings: data.state.books[args.id as string]?.readings ?? [], notes: data.notes.filter(note => note.book === args.id) };
+        const id = args.id as string;
+        const includeSaved = name === 'get_item' && servesSaved && args.kind !== 'book';
+        if (servesBooks && args.kind !== 'saved') {
+          try { return await bookDetail(id); }
+          catch (error) {
+            const { code } = errorInfo(error);
+            if (!includeSaved || (code !== 'denied:notFound' && code !== 'denied:deleted')) throw error;
+          }
+        }
+        if (includeSaved) {
+          const detail = await savedQuery<Fields>(session, 'item', { id });
+          if (detail.item) {
+            const { rows: notes, next } = await savedQuery<{ rows: Fields[]; next: string | null }>(session, 'annotations', { item: id });
+            return { ...detail, notes, notesTruncated: next !== null };
+          }
+        }
+        throw new CliError('notFound', 'No accessible item has that ID.');
       }
       case 'list_notes': {
         const query = (args.query as string | undefined ?? '').toLowerCase();
@@ -357,7 +421,7 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
       case 'tools/call': {
         const started = now();
         const name = object(params) ? params.name : undefined;
-        const tool = [...bookTools, messageTool, ...relayTools].find(spec => spec.name === name)?.name ?? 'unknown';
+        const tool = [overviewTool, ...bookTools, messageTool, ...relayTools].find(spec => spec.name === name)?.name ?? 'unknown';
         markUsed?.();
         if (!currentRefusal() && now() - lastSuccess >= syncIntervalMs) await exchange();
         const servedLastSynced = lastSynced;
@@ -370,10 +434,14 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
             requireAccess();
             stale = needsSync;
             refreshCache();
-            const spec = available().find(item => item.name === name);
+            const namespaces = readableNamespaces();
+            const spec = available(namespaces).find(item => item.name === name);
             if (!spec || !object(params)) throw new CliError('invalidArguments', 'The tool is unknown or outside this member’s grant.');
-            value = await call(spec.name, validateArgs(spec, params.arguments === undefined ? {} : params.arguments));
-            if (!available().includes(spec)) throw new CliError('denied:notGranted', 'The tool is outside this member’s current grant.');
+            value = await call(spec.name, validateArgs(spec, params.arguments === undefined ? {} : params.arguments), namespaces);
+            const current = readableNamespaces();
+            if (namespaces.some(namespace => !current.includes(namespace))) {
+              throw new CliError('denied:notGranted', 'The tool is outside this member’s current grant.');
+            }
           } catch (error) {
             const { code, message } = errorInfo(error);
             outcome = code;
