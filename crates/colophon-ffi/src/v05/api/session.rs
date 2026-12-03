@@ -536,7 +536,7 @@ impl AccountCopyWrite {
     }
 }
 
-fn target_of(t: CallTarget) -> R<CoreTarget> {
+pub(crate) fn target_of(t: CallTarget) -> R<CoreTarget> {
     let mut out = CoreTarget {
         audiences: names(t.audiences, "audiences")?,
         controller_purposes: names(t.controller_purposes, "controller purposes")?,

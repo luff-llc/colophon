@@ -19,3 +19,4 @@ export { attachPageLifecycle, gateContent, performGateAction, StoppedWords, type
 export { ColophonEngine } from './engine.js';
 export type { ExchangeResult } from './worker.js';
 export { narrowedTerms } from './worker.js';
+export { signRequest, type RequestToSign } from './request.js';

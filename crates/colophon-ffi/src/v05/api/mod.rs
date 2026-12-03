@@ -62,6 +62,8 @@ pub use sessions::{
 pub use stream::{stream_default_config, stream_redact_url, HomeStream};
 pub use successor::SwiftSuccessorCreation;
 pub use types::*;
+#[cfg(feature = "web05")]
+pub(crate) use {convert::authority_objects, session::target_of};
 pub use verify::*;
 pub use websocket::*;
 
