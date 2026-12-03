@@ -28,6 +28,12 @@ const bookTools = [
   tool('list_notes', 'List notes, optionally filtered by book or by text and quote.', { book: string, query: string, ...page }),
 ];
 const messageTool = tool('recent_messages', 'Read recent inbox messages visible to this member.', { limit });
+const relayTools = [
+  tool('search_library', 'Find books in the library by title or author, with optional reading-status and finished-year filters.', {
+    ...bookTools[1]!.inputSchema.properties, kind: { type: 'string', enum: ['book'] },
+  }),
+  tool('get_item', 'Read a book, its reading history, and its notes by book ID.', bookTools[2]!.inputSchema.properties, ['id']),
+];
 
 interface LibraryView {
   state: BooksFold;
@@ -104,7 +110,7 @@ function paginated<T extends { id: string }>(rows: T[], args: Fields, scope: unk
 
 /** A single MCP session over an opened Colophon member. Call handleLine with one JSON-RPC message. */
 export async function createMcpHandler(session: ColophonSession, config: Configuration, requested: readonly string[],
-  options: { warn?: (line: string) => void; now?: () => number } = {}) {
+  options: { warn?: (line: string) => void; now?: () => number; relay?: boolean } = {}) {
   session.stopSync();
   await connect(session, config, 1);
   const now = options.now ?? (() => performance.now());
@@ -136,6 +142,7 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
     const { grant } = member();
     const serves = (ns: string) => requested.includes(ns) && grant.namespaces.includes(ns) &&
       Object.hasOwn(session.state.namespaceRevisions, ns);
+    if (options.relay) return serves(booksNamespace) ? relayTools : [];
     return [...(serves(booksNamespace) ? bookTools : []), ...(serves('notes') ? [messageTool] : [])];
   }
 
@@ -148,7 +155,8 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
   async function beforeRead(ticket: number): Promise<void> {
     currentMember();
     if (ticket > checkedThrough) {
-      const delay = lastAttemptFinished + syncIntervalMs - now();
+      // Ligature gives the entire device request 30 seconds, including the home exchange.
+      const delay = options.relay ? 0 : lastAttemptFinished + syncIntervalMs - now();
       if (delay > 0) await new Promise(resolve => setTimeout(resolve, Math.ceil(delay)));
       currentMember();
       // Calls already waiting share this exchange. A later call needs fresh confirmation.
@@ -196,6 +204,7 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
         return { ...value, totalNotes, member: { label, grant: { records, expires: grant.expires ?? null } },
           lastSynced: session.state.lastSyncedMs === undefined ? null : new Date(session.state.lastSyncedMs).toISOString() };
       }
+      case 'search_library':
       case 'search_books': {
         const query = (args.query as string | undefined ?? '').toLowerCase();
         const rows = (await books()).filter(book =>
@@ -207,6 +216,7 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
         const result = paginated(rows, args, [name, session.state.namespaceRevisions[booksNamespace]?.toString(), query, args.status, args.finished_year]);
         return { books: result.rows, nextCursor: result.nextCursor };
       }
+      case 'get_item':
       case 'get_book': {
         const { value: { book, extensions, ...detail } } =
           await booksQuery<{ value: { book: Fields; extensions: Fields } & Fields }>(session, 'book', { id: args.id });

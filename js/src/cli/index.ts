@@ -4,6 +4,8 @@ import { CliError, help, jsonObject, parseArgs, required, usage } from './args.j
 import { importBooks } from './books.js';
 import { createMcpHandler, mcpNamespaces } from './mcp.js';
 import { mcpHttpOptions, serveMcpHttp, serveMcpStdio } from './mcp-io.js';
+import { McpPairings } from './mcp-pairings.js';
+import { mcpRelayOrigin, requireRelayRuntime, serveMcpRelay } from './mcp-relay.js';
 import { accountConfiguration, approve, describeMember, encodeRequest, errorInfo, resolveMember } from './members.js';
 import { inbox, read, say, write } from './records.js';
 import { configure, connect, load, open, sync, type Configuration } from './state.js';
@@ -61,11 +63,23 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
     const print = (value: unknown, lines?: string): void => out(json ? stringify(value) : lines ?? plainLines(value));
     if (command === 'help') { print(help); return 0; }
     if (command === 'import' && positionals[0] !== 'books') usage('Expected import books <file.json>.');
+    const relay = flags.has('relay') ? mcpRelayOrigin(required(flags, 'relay')) : undefined;
+    if (relay) {
+      if (['http', 'token-file', 'allow-origin'].some(flag => flags.has(flag))) usage('--relay cannot be combined with HTTP server options.');
+      requireRelayRuntime();
+    }
     const http = command === 'mcp' ? mcpHttpOptions(flags) : undefined;
     const served = command === 'mcp' ? mcpNamespaces(flags.get('namespaces')) : undefined;
+    if (relay && (served?.length !== 1 || served[0] !== 'reading.books')) usage('Relay MCP serves reading.books.');
 
     const initial = command === 'create' || command === 'request' ? accountConfiguration(command, flags) : undefined;
     const directory = new SecretDirectory(args.directory);
+    switch (command) {
+      case 'mcp-pairings': print(new McpPairings(directory).list()); return 0;
+      case 'mcp-approve': print(new McpPairings(directory).decide(positionals[0]!, 'approved')); return 0;
+      case 'mcp-deny': print(new McpPairings(directory).decide(positionals[0]!, 'denied')); return 0;
+      case 'mcp-revoke': print(new McpPairings(directory).revoke(positionals[0]!)); return 0;
+    }
     const config = initial ? configure(directory, initial) : load(directory);
     if (!config) throw new CliError('notReady', 'Run create or request to set up this directory.');
     if ((command === 'approve' || command === 'revoke') && config.role !== 'owner') {
@@ -98,8 +112,9 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
       return result.lastSync.ok ? 0 : 1;
     }
     if (command === 'mcp') {
-      const handler = await createMcpHandler(session, config, served!, { warn: err });
-      if (http) await (await serveMcpHttp(handler, http)).closed;
+      const handler = await createMcpHandler(session, config, served!, { warn: err, relay: !!relay });
+      if (relay) await serveMcpRelay(handler, directory, relay, { out: tunnel => print({ tunnel }, tunnel), err });
+      else if (http) await (await serveMcpHttp(handler, http)).closed;
       else await serveMcpStdio(handler, out);
       return 0;
     }

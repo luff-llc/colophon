@@ -57,7 +57,9 @@ function textField(value: unknown, field: string, max: number): string {
 function sourceStatus(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined;
   const status = value.trim().toLowerCase();
-  if (status === 'inbox') return 'wantToRead';
+  if (status === 'inbox' || status === 'wish list' || status === 'at hand') return 'wantToRead';
+  if (/^read in \d{4}$/.test(status)) return 'finished';
+  if (status === 'parking lot') return 'paused';
   return bookStatuses.find(name => name.toLowerCase() === status) ?? 'unplanned';
 }
 

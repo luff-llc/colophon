@@ -86,8 +86,8 @@ colophon --dir .library-agent mcp
 ```
 
 Run the request and MCP commands on the Mac that holds the agent directory.
-For a hosted chat app, put an HTTPS endpoint in front of the Mac's loopback
-server. The endpoint must handle sign-in and forward MCP POSTs to
+For a plain HTTP MCP deployment, put an HTTPS endpoint in front of the Mac's
+loopback server. The endpoint must handle sign-in and forward MCP POSTs to
 `http://127.0.0.1:8765/mcp` with the bearer token. Create `mcp.token` with
 mode 0600 and fill it with a random token before starting the server.
 
@@ -96,4 +96,45 @@ colophon --dir .library-agent mcp --http 8765 --token-file mcp.token
 ```
 
 If forwarding an Origin header, list its exact origin with `--allow-origin`.
-Data calls may wait for the next 30-second sync to verify access.
+In stdio and plain HTTP modes, data calls may wait for the next 30-second sync
+to verify access.
+
+### Ligature relay
+
+Keep the read-only library member running on the Mac mini. Relay mode uses Bun
+for the outbound WebSocket and opens no local listener. Use the same member
+directory for the server and its pairing commands.
+
+```sh
+bun "$(command -v colophon)" --dir .library-agent mcp --relay https://ligature.toolsperson.com
+```
+
+The command prints the stable tunnel ID and logs a one-use relay selection code
+to stderr. Restart it to get another selection code. Use your relay's configured
+origin in both the command and the chat app.
+
+1. Add a custom MCP connector in ChatGPT or Claude with
+   `https://ligature.toolsperson.com/mcp` and start its OAuth sign-in.
+2. On the relay's “Connect … to your library” screen, enter the six-character
+   selection code from stderr and click **Continue**. The same field also
+   accepts the full library address, `https://ligature.toolsperson.com/t/TUNNEL_ID/mcp`,
+   using the tunnel ID from stdout.
+3. On the “Allow … in Marginalia” screen, compare the verification code with the
+   pending request on the Mac mini. Approve only the request you initiated.
+   The browser polls for approval and returns you to the chat app.
+
+```sh
+colophon --dir .library-agent mcp-pairings
+colophon --dir .library-agent mcp-approve 481-902
+colophon --dir .library-agent mcp-deny 481-902
+colophon --dir .library-agent mcp-revoke "$pairing_id"
+```
+
+Use `mcp-deny` in place of approval to reject a pending request. Pending
+requests expire after ten minutes. Revoke an approved pairing by the ID shown
+by `mcp-pairings`. Approval grants only book search and book detail. The relay
+can read the calls and replies.
+
+The Ligature Worker seals its OAuth pairing and MCP requests to the device's
+public key. The device returns sealed replies and also accepts authenticated
+direct relay requests.
