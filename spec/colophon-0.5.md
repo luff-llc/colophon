@@ -1227,7 +1227,7 @@ are set by approvers. Further:
 
 - The member ID and both member points are new to this account (§3.3).
 - Every granted namespace is declared; `shares` seals every historical epoch of every granted
-  namespace to the member's agreement key, and is empty when `records` is absent.
+  namespace to the member's agreement key, and is empty when `records` is absent. Each share names only that member and an already introduced epoch in its granted scope.
 - `serves` is never granted to an `agent`.
 
 ### 9.3 Import
@@ -1261,6 +1261,8 @@ its epochs by a shares-only `renew` (§9.4).
   at the entry's `issued` (extend it with the first form). Each share is for an epoch of the
   member's `records` scope that exists, that no earlier entry sealed to the member, once, and is
   sealed to the member; otherwise the entry is `malformed`.
+
+In both forms, each share names exactly one recipient, the renewed member, and an already introduced epoch in its granted scope. Readers take initial seals from the introducing entry's `epochs`. Later `shares` may add a missing recipient only.
 
 `shares` seals every epoch in the member's `records` scope it lacks, including epochs introduced
 while it was expired or provisional. Nothing else changes.

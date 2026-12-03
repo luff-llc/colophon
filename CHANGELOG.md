@@ -2,6 +2,7 @@
 
 ## 0.5.8 (unreleased)
 
+- Grants and both renewal forms restrict shares to the named member and existing epochs in scope. The record reader takes initial seals from the epoch introduction.
 - A failed optional Swift predecessor final leaves the successor open with succession unverified.
 - The pending transition list displays only verified proposals.
 - Home appointments reject grants of record access, service access or import.

@@ -732,7 +732,19 @@ impl RecordAuthority {
                     })
                     .unwrap_or_default();
             }
+            let kind = v.get("kind").and_then(Value::as_str);
             for (field, introduces) in [("epochs", true), ("shares", false)] {
+                // A /4 keyring rotation both shares old epochs and introduces new ones.
+                let legacy_rotation =
+                    v["protocol"] == "colophon/authority/4" && kind == Some("keyring");
+                if !legacy_rotation
+                    && !matches!(
+                        (kind, introduces),
+                        (Some("rekey" | "revoke"), true) | (Some("grant" | "renew"), false)
+                    )
+                {
+                    continue;
+                }
                 let Some(items) = v.get(field).and_then(Value::as_array) else {
                     continue;
                 };
@@ -743,19 +755,21 @@ impl RecordAuthority {
                     ) else {
                         continue;
                     };
-                    if introduces {
+                    let key = (ns.to_string(), epoch);
+                    let recipients = if introduces {
                         introductions.push((*seq, ns.to_string(), epoch));
-                    }
+                        sealed.entry(key).or_default()
+                    } else if let Some(recipients) = sealed.get_mut(&key) {
+                        recipients
+                    } else {
+                        continue;
+                    };
                     let Some(seals) = item.get("seals").and_then(Value::as_object) else {
                         continue;
                     };
                     for (rid, sb) in seals {
                         if let Ok(sb) = serde_json::from_value::<SealedBox>(sb.clone()) {
-                            sealed
-                                .entry((ns.to_string(), epoch))
-                                .or_default()
-                                .entry(rid.clone())
-                                .or_insert(sb);
+                            recipients.entry(rid.clone()).or_insert(sb);
                         }
                     }
                 }
