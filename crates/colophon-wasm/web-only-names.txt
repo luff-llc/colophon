@@ -1,0 +1,3 @@
+# Exported by the wasm build only, until the native bindings are regenerated with them.
+AccountEngine.begin_add_namespaces
+AccountEngine.namespaces_json

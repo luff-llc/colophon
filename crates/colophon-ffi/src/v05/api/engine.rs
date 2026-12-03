@@ -634,6 +634,53 @@ impl AccountEngine {
         })
     }
 }
+/// Web only in this pass (`colophon-wasm/web-only-names.txt`): the native bindings are generated
+/// files and take this call when they are next regenerated, as a `begin_methods!` entry.
+#[cfg(feature = "web05")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+impl AccountEngine {
+    /// Declare namespaces after the genesis (`namespace.add`). `declarations_json` is an array
+    /// of `{"namespace": name, "kinds": [kind documents]}`. Each namespace starts at epoch 1,
+    /// sealed to the vault only; a member reaches it under a grant made afterwards. The signers
+    /// must meet the control rule. 32 bytes of entropy.
+    pub fn begin_add_namespaces(
+        &self,
+        declarations_json: String,
+        signers: Vec<String>,
+        entropy: Vec<u8>,
+    ) -> Result<AccountAction, AccountError> {
+        use colophon_core::v05::write::records::NamespaceDeclaration;
+        self.prepare(ActionKind::Rekey, entropy, |e, s| {
+            let sd = seeds32(s, 1)?;
+            let Value::Array(items) = auth_json(&declarations_json, "the declarations")? else {
+                return Err(AccountError::bad("the declarations are an array"));
+            };
+            let mut declarations = Vec::with_capacity(items.len());
+            for item in items {
+                let (Some(namespace), Some(kinds), true) = (
+                    item.get("namespace").and_then(Value::as_str),
+                    item.get("kinds").and_then(Value::as_array),
+                    item.as_object().is_some_and(|m| m.len() == 2),
+                ) else {
+                    return Err(AccountError::bad(
+                        "a declaration is {namespace, kinds} and nothing else",
+                    ));
+                };
+                declarations.push(NamespaceDeclaration {
+                    namespace: namespace.to_string(),
+                    kinds: kinds.clone(),
+                });
+            }
+            let signers = names(signers, "signers")?;
+            done(e.account().begin_add_namespaces(&declarations, &signers, sd[0]))
+        })
+    }
+    /// Every declared namespace as JSON: `[{namespace, epoch, kinds}]`, with the kind documents
+    /// of each namespace declared with them.
+    pub fn namespaces_json(&self) -> Result<String, AccountError> {
+        self.run(|e| write_json!(e.account().declared_namespaces()))
+    }
+}
 #[cfg(feature = "native05")]
 #[uniffi::export]
 impl AccountEngine {

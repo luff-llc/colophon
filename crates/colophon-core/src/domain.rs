@@ -370,11 +370,13 @@ impl State {
         }
     }
     pub fn query(&self, name: &str, args: &Value) -> crate::Result<Value> {
-        if let ProjectionState::Kinds(state) = &self.projection {
-            return state.query(name, args);
-        }
+        // The engine asks every namespace the sidecar's queries (blobs during exchange), so an
+        // empty sidecar still answers them for a namespace declared with kinds.
         if let Some(value) = self.sidecar.query(name, args, &self.projection)? {
             return Ok(value);
+        }
+        if let ProjectionState::Kinds(state) = &self.projection {
+            return state.query(name, args);
         }
         self.projection.query(name, args)
     }
