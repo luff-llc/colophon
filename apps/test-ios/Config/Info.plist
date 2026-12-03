@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>ColophonDeviceAccessGroup</key>
+	<string>$(AppIdentifierPrefix)works.luff.device</string>
 	<key>ColophonHomePrefix</key>
 	<string>$(COLOPHON_HOME_PREFIX)</string>
 	<key>ColophonHomeReach</key>
@@ -12,8 +14,6 @@
 	<string>$(COLOPHON_STAGING_PREFIX)</string>
 	<key>ColophonStagingProvisioner</key>
 	<string>$(COLOPHON_STAGING_PROVISIONER)</string>
-	<key>ColophonRelyingParty</key>
-	<string>$(COLOPHON_RELYING_PARTY)</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan another device's Colophon test invite or request.</string>
 	<key>NSAppTransportSecurity</key>

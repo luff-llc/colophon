@@ -4,7 +4,7 @@ use super::fault::AccountError;
 use super::types::*;
 use super::{guard, Cell};
 use colophon_core::v05::account::{finish_request, prepare_request, request_info};
-use colophon_core::v05::history::{swift, verify_history, Persisted, Stop};
+use colophon_core::v05::history::{verify_history, Persisted, Stop};
 use colophon_core::v05::ids::{key_id, AccountId};
 use colophon_core::v05::signature::{
     webauthn_check, AssertionBytes, AuthorityRule, CheckMode, SigFailure,
@@ -26,15 +26,6 @@ macro_rules! free_fn {
     };
 }
 
-fn blobs(v: Vec<ByteString>, what: &str) -> R<Vec<Vec<u8>>> {
-    list_len(&v, what)?;
-    v.into_iter()
-        .map(|b| {
-            bytes_ok(&b.bytes, MAX_BYTES, what)?;
-            Ok(b.bytes)
-        })
-        .collect()
-}
 fn check_of(f: SigFailure) -> SignatureCheck {
     match f {
         SigFailure::Point => SignatureCheck::Point,
@@ -128,14 +119,6 @@ free_fn! {
     }
 }
 free_fn! {
-    /// The member kind a Swift predecessor's role migrates to (§15.4), exactly as the core
-    /// maps it: `device`, `app` or `web` (app), `agent`, `service` (server); none for a role
-    /// that has no mapping (the migration refuses it).
-    pub fn account_map_swift_role(role: String) -> Option<AccountMemberKind> {
-        colophon_core::v05::write::succession::map_swift_role(&role).map(cv::member_kind_from)
-    }
-}
-free_fn! {
     /// The standalone WebAuthn check (§17.2): the verified assertion, or `BadSignature` whose
     /// `code` is `badSignature:<check>` with the failed check named in the order of §4.3
     /// (`point rawLength scalar der verify clientData clientDataBound unknownForm type challenge
@@ -162,7 +145,6 @@ free_fn! {
                         AuthorityRuleKind::KeyringEntry => AuthorityRule::KeyringEntry,
                         AuthorityRuleKind::Transition => AuthorityRule::Transition,
                         AuthorityRuleKind::Veto => AuthorityRule::Veto,
-                        AuthorityRuleKind::Handover => AuthorityRule::Handover,
                         AuthorityRuleKind::Single => AuthorityRule::Single,
                         AuthorityRuleKind::Suspend => AuthorityRule::Suspend,
                         AuthorityRuleKind::Possession => AuthorityRule::Possession,
@@ -171,7 +153,6 @@ free_fn! {
                     sign_controller: mode.sign_controller,
                 },
                 CheckKind::Call => CheckMode::Call { origins: &mode.origins, uv_required: mode.uv_required },
-                CheckKind::SwiftPredecessor => CheckMode::SwiftPredecessor { uv_required: mode.uv_required },
             };
             match webauthn_check(&d, &body, &der_signature,
                 AssertionBytes { authenticator_data: &authenticator_data, client_data: &client_data }, cm) {
@@ -182,24 +163,6 @@ free_fn! {
                     detail: check_name(f).into(),
                 }),
             }
-        })
-    }
-}
-free_fn! {
-    /// The pure Swift predecessor verifier (§16.3): the account, and each verified entry.
-    pub fn account_verify_swift_predecessor(entries: Vec<ByteString>) -> Result<SwiftPredecessor, AccountError> {
-        guard(|| {
-            let e = blobs(entries, "an entry")?;
-            let h = swift::verify(&e)?;
-            Ok(SwiftPredecessor {
-                account: h.account.clone(),
-                entries: h.entries.iter().map(|r| SwiftEntry {
-                    seq: r.value.get("seq").and_then(serde_json::Value::as_u64),
-                    digest: r.digest.clone(),
-                    issued_ms: r.issued_ms,
-                    layout: r.value.get("layout").and_then(serde_json::Value::as_u64),
-                }).collect(),
-            })
         })
     }
 }

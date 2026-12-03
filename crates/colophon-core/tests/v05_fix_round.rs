@@ -127,49 +127,32 @@ fn h3_resume_reconsiders_a_candidate_held_at_checkpoint_time() {
     assert_eq!(resumed.conflicts, replay.conflicts);
 }
 
-fn chain_objects() -> (Objects, i64) {
-    let dir = cand().join("succession/authority5-chain");
-    let o = Objects {
-        entries: files(&dir.join("successor/authority")),
-        predecessor: files(&dir.join("predecessor/authority")),
-        ..Default::default()
-    };
-    (o, parse_date("2026-11-14T10:15:00Z").unwrap())
+#[test]
+fn unauthenticated_next_entry_leaves_verified_prefix_writable() {
+    use colophon_core::v05::records::RecordAuthority;
+    let (_, mut objects, now) = vector("t-vetoed-beats-activate");
+    objects.entries.truncate(1);
+    let genesis = body(&objects.entries[0]);
+    let mut next = genesis.clone();
+    next["seq"] = json!(2);
+    next["previous"] = json!(body_digest(&objects.entries[0]));
+    next["kind"] = json!("renew");
+    next["issued"] = json!("2099-01-01T00:00:00Z");
+    objects.entries.push(unsigned_env(&next));
+    let v = verify_history(&objects, &Persisted::default(), now);
+    assert_eq!(v.code(), "badSignature");
+    assert_eq!(v.branch.len(), 1);
+    RecordAuthority::from_objects(&objects, now)
+        .unwrap()
+        .require_clean()
+        .unwrap();
 }
 
 #[test]
-fn m3_chained_succession_verifies() {
-    let (o, now) = chain_objects();
-    let v = verify_history(&o, &Persisted::default(), now);
-    assert_eq!(v.code(), "ok");
-    let s = v.state.unwrap();
-    assert!(s.verified_succession().is_some());
-}
-
-#[test]
-fn m3_chain_without_the_older_history_is_unavailable() {
-    let (mut o, now) = chain_objects();
-    o.predecessor.drain(..2); // drop A's two entries, keep B's
-    let v = verify_history(&o, &Persisted::default(), now);
-    assert_ne!(v.code(), "ok");
-}
-
-/// Objects in the supplied set that no step of the chain reaches are ignored (§15.1 "Chain
-/// bound"): seventeen unrelated genesis entries do not change the verdict.
-#[test]
-fn m3_unrelated_genesis_entries_do_not_change_the_verdict() {
-    let (mut o, now) = chain_objects();
-    let want = verify_history(&o, &Persisted::default(), now);
-    let base = body(&o.predecessor[2]);
-    assert_eq!(base["kind"], "genesis");
-    for i in 0..17 {
-        let mut b = base.clone();
-        b["issued"] = json!(format!("2026-11-13T09:{:02}:00Z", i));
-        b["label"] = json!(format!("Unrelated {i}"));
-        o.predecessor.push(unsigned_env(&b));
-    }
-    let v = verify_history(&o, &Persisted::default(), now);
-    assert_eq!(v.code(), want.code());
-    assert_eq!(v.code(), "ok");
-    assert!(v.state.unwrap().verified_succession().is_some());
+fn member_content_errors_do_not_stop_history() {
+    let (_, objects, now) = vector("f2-end-sessions-current-unknown-field");
+    let verdict = verify_history(&objects, &Persisted::default(), now);
+    assert_eq!(verdict.code(), "malformed");
+    assert_eq!(verdict.branch.len(), 2);
+    assert_eq!(verdict.stopped, None);
 }

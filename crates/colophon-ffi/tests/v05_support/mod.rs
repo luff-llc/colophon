@@ -80,8 +80,6 @@ pub fn objects_of(stores: &[Store]) -> (Objects, Vec<colophon_core::v05::records
         let p = s.path.as_str();
         if p.starts_with("authority/") {
             o.entries.push(s.bytes.clone());
-        } else if p.starts_with("predecessor/") {
-            o.predecessor.push(s.bytes.clone());
         } else if p.starts_with("heads/") {
             o.heads.push(s.bytes.clone());
         } else if p.starts_with("transitions/")
@@ -106,7 +104,6 @@ pub fn authority_objects(o: &Objects) -> AuthorityObjects {
         entries: blobs(&o.entries),
         pending: blobs(&o.pending),
         heads: blobs(&o.heads),
-        predecessor: blobs(&o.predecessor),
     }
 }
 

@@ -241,7 +241,7 @@ a published feature list, and one expiry format.
 
 Neither the reference relay nor the simulated home showed a server bug. The engine was run
 against `relay/server.js` (Bun, home module in WebAssembly) in all existing real-relay suites
-(`v05_relay_journeys`, `_home`, `_h2`, `_succession`, `_stopped`), which now batch. The new
+(`v05_relay_journeys`, `_home`, `_h2`, `_stopped`), which now batch. The new
 `v06_relay_sync` covers both features: it mints a ticket, upgrades a real WebSocket, receives
 `hello`, receives `change` frames for another device's writes, wakes, and reads them in one
 batch. The points below are places where the two drafts are ambiguous or silent.

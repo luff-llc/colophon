@@ -13,7 +13,7 @@ export class StorageError extends Error {
   static limitExceeded(): StorageError { return new StorageError('limitExceeded', 'Storage limit exceeded'); }
 }
 
-export type SessionErrorCode = 'notReady' | 'staleRevision' | 'destinationChanged' | 'invalidCommand' | 'noHome' | 'ownerRequired' | 'insecureHome' | 'cancelled';
+export type SessionErrorCode = 'notReady' | 'staleRevision' | 'destinationChanged' | 'invalidCommand' | 'noHome' | 'ownerRequired' | 'noOwnerController' | 'insecureHome' | 'cancelled';
 const sessionMessages: Record<SessionErrorCode, string> = {
   notReady: 'The library is not ready. Restore access and retry.',
   staleRevision: 'The library changed while this action was open. Review the current values and try again.',
@@ -21,11 +21,12 @@ const sessionMessages: Record<SessionErrorCode, string> = {
   invalidCommand: 'This command is invalid.',
   noHome: 'This account has no home. Without one there is no witness of time or order for your changes; add a home before relying on it.',
   ownerRequired: "This step needs the account owner's key.",
+  noOwnerController: 'No owner controller is configured.',
   insecureHome: 'A home must be reached over HTTPS. This one is not, so it was not used.',
   cancelled: 'The operation was cancelled.',
 };
 export class SessionError extends Error {
-  constructor(readonly code: SessionErrorCode, options?: ErrorOptions) { super(sessionMessages[code], options); this.name = 'SessionError'; }
+  constructor(readonly code: SessionErrorCode, options?: ErrorOptions & { message?: string }) { super(options?.message ?? sessionMessages[code], options); this.name = 'SessionError'; }
 }
 
 export type HomeTransportReason = 'offline' | 'invalidRequest' | 'responseTooLarge' | 'insecureEndpoint' | 'redirected' | 'timeout';

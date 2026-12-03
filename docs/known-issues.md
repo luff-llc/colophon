@@ -67,8 +67,6 @@ in 0.5.x or in a host.
   the next one succeeds.
 - Phones, the wasm build and the FFI boundary are not measured, and nothing is proven on a
   physical device (§21.1 items 10 and 11). Sync makes one request per record.
-- Libraries of the shipped Swift apps move to 0.5 by a verified succession (`SwiftMove` in
-  `ColophonMigration`); there is no Kotlin or JS equivalent.
 - The Gradle build has no dependency verification metadata yet ([release packaging](release-packaging.md)).
 
 ## Tests

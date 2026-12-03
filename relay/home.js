@@ -12,9 +12,14 @@
 // module lists, under one lock; at start-up the files are reconciled with the state before
 // anything is served.
 import { createHash, randomBytes } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
 import { constants as fsc, promises as fsp, writeSync } from 'node:fs';
+import https from 'node:https';
+import { isIP } from 'node:net';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { appendLines, readLogRows, replayRow, writeAll } from './files.js';
+import { isPublicPeerAddress } from './provision.js';
 import { HomeStream } from './stream.js';
 
 // A Buffer is encoded as it is; anything else is viewed as bytes first (no copy of a Buffer).
@@ -35,6 +40,14 @@ function colophonCall(req) {
   return match ? b64(Buffer.from(match[1], 'base64url')) : null;
 }
 
+function routedPath(section, rest) {
+  return (section ? `/${section}` : '') + (rest ? `/${rest}` : '');
+}
+
+export function isCanonicalHomePath(pathname) {
+  return !pathname.endsWith('/') && !/[%\\]|\/\/|(?:^|\/)\.{1,2}(?:\/|$)/.test(pathname);
+}
+
 /** The module's replay retention rule, `retained(at, now)`: kept while `now - at <= retentionMs`
  * (inclusive; a row from a clock that later stepped back is kept). `at` is read as the module
  * reads it from JSON: anything but an integer in the 64-bit signed range is never retained. */
@@ -44,10 +57,10 @@ export function retainedAt(at, now, retentionMs) {
 
 const ROUTE_BODY_BYTES = 4096;
 /** The directories the history's own files (§13.4) lie in, by the module's path grammar
- * (authority, predecessor, pending and receipt files): a read under one is judged and selected
+ * (authority, pending and receipt files): a read under one is judged and selected
  * under the slot's lock, as the history pages are. A path there that is not a history file is
  * refused by the module either way, so no module call is needed to choose. */
-const HISTORY_DIRS = new Set(['authority', 'predecessor', 'transitions', 'vetoes', 'receipts']);
+const HISTORY_DIRS = new Set(['authority', 'transitions', 'vetoes', 'receipts']);
 const NOTICE_COMMIT = 'notice-commit.json';
 
 /** The slot's suspension (operator behaviour, not protocol): while this file is in the slot's
@@ -240,6 +253,7 @@ export class HomeSlot {
    */
   constructor(o) {
     Object.assign(this, o);
+    this.allowPrivatePeers = process.env.COLOPHON_PEER_ALLOW_PRIVATE === '1';
     this.lock = chain();
     this.replayLock = chain();
     this.state = null;
@@ -446,26 +460,19 @@ export class HomeSlot {
   }
 
   /** Routes and the slot's secret route key (route IDs are keyed by it, so a listed ID reveals
-   * no address). `routes.json` is `{"key","routes":[[id, route]…]}`. A file of the unshipped W2
-   * layout (a bare list, IDs an unkeyed digest of the address) is re-keyed on load. */
+   * no address). `routes.json` is `{"key","routes":[[id, route]…]}`. */
   async loadRoutes() {
     const held = await this.readOptionalJson('routes.json');
-    if (held && !Array.isArray(held)) {
-      if (typeof held.key !== 'string' || !/^[0-9a-f]{64}$/.test(held.key) || !Array.isArray(held.routes)) {
-        throw new Error('routes.json is damaged');
-      }
-      this.routeKey = held.key;
-      this.routes = new Map(held.routes);
+    if (held === null) {
+      this.routeKey = randomBytes(32).toString('hex');
+      this.routes = new Map();
       return;
     }
-    this.routeKey = randomBytes(32).toString('hex');
-    this.routes = new Map();
-    if (!held) return;
-    for (const [, r] of held) {
-      const { id } = this.wasm.call({ op: 'route_id', key: this.routeKey, principal: r.by, kind: r.kind, address: r.address });
-      this.routes.set(id, r);
+    if (typeof held.key !== 'string' || !/^[0-9a-f]{64}$/.test(held.key) || !Array.isArray(held.routes)) {
+      throw new Error('routes.json is damaged');
     }
-    await this.saveRoutes(this.routes);
+    this.routeKey = held.key;
+    this.routes = new Map(held.routes);
   }
 
   async saveRoutes(routes) {
@@ -676,7 +683,7 @@ export class HomeSlot {
   // -------------------------------------------------------------------------------------------
   // Suspension (operator behaviour): the slot's data is read-only. Every data write is refused
   // under the slot's lock, where every write commits, after its call (if it needs one) is
-  // judged: a record, live value or blob chunk put, a predecessor put, a forwarded head, and a
+  // judged: a record, live value or blob chunk put, a forwarded head, and a
   // delete. A suspension is itself taken under that lock, so a write admitted before it ends
   // before it is answered, and none commits after it. The account's authority history is never
   // held back: history uploads (POST authority) and pending objects (POST pending: transitions,
@@ -686,7 +693,7 @@ export class HomeSlot {
   // the home's own upkeep (recording due entries, signing heads, forwarding) go on. Nothing is
   // deleted.
 
-  /** A history write (an upload, pending objects, a forwarded head, a predecessor entry) of
+  /** A history write (an upload, pending objects, a forwarded head) of
    * `added` bytes, refused before the module is asked when the slot's history would pass
    * `historyBytes`: 507 `refused:historyQuota`. Checked before anything commits, so the state and
    * its files never part; what the home itself appends (entries, receipts, heads) is never
@@ -878,13 +885,13 @@ export class HomeSlot {
   // -------------------------------------------------------------------------------------------
   // Who may do what (§13.4, §14): the module's `access` decision, all of it.
 
-  /** `digest`: the SHA-256 of `body`, when the caller has it already. */
-  async access(req, section, rest, effect, body, call = colophonCall(req), digest = null) {
+  /** `digest` and `keyInfo`: the body's SHA-256 and the call's replay key, when already computed. */
+  async access(req, section, rest, effect, body, call = colophonCall(req), digest = null, keyInfo = null) {
     const { HttpError } = this.deps;
     return this.replayLock(async () => {
       let existing = null; let signerRows = [];
       if (call) {
-        const k = this.wasm.call({ op: 'call_key', call });
+        const k = keyInfo ?? this.wasm.call({ op: 'call_key', call });
         if (k.parsed) {
           const row = this.rows.get(k.key);
           existing = row ? { at: row.at, digest: row.digest } : null;
@@ -894,11 +901,12 @@ export class HomeSlot {
       // One clock reading, after the call's key and rows are looked up, for the count and the call.
       const now = this.clock();
       const share = this.signerShare(signerRows, now);
+      const query = req.url.indexOf('?');
       const r = this.wasm.call({
         op: 'access', state: this.state, now, method: req.method, section, rest,
         call, existing, ...(share ? { signerLive: share.live, signerOldest: share.oldest } : { signerRows }),
         replayRows: this.limits.replayRows, base: this.base,
-        path: this.relativePath(req),
+        path: routedPath(section, rest) + (query < 0 ? '' : req.url.slice(query)),
         ...(section === 'records' && rest === 'batch'
           ? { batchBody: b64(body) }
           : { bodySha256: digest ?? sha(body ?? Buffer.alloc(0)) }),
@@ -937,14 +945,6 @@ export class HomeSlot {
     return { live, oldest, expired };
   }
 
-  /** The request's path and query relative to the slot's base, exactly as sent: what a call's
-   * `args.path` names. */
-  relativePath(req) {
-    const prefix = `/v1/libraries/${this.slot.name}`;
-    const raw = req.url ?? '';
-    return raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
-  }
-
   // -------------------------------------------------------------------------------------------
   // HTTP. Returns true when it answered; false to let the relay's generic code serve the file,
   // the change feed or `GET {base}` (after the module allowed it).
@@ -964,9 +964,13 @@ export class HomeSlot {
   /** `work` is the relay's record of this request: an allowed read of a record gets its `kind`. */
   async handle(req, res, url, section, rest, work) {
     const { HttpError, send, readBody, clampInt } = this.deps;
+    const rawPath = req.url.split('?', 1)[0];
+    if (rawPath !== `/v1/libraries/${this.slot.name}${routedPath(section, rest)}` || !isCanonicalHomePath(rawPath)) {
+      throw new HttpError(400, 'Noncanonical home path');
+    }
     await this.rateGate(req, section, rest);
     if (section === 'routes') {
-      if (this.relativePath(req) !== (rest === undefined ? '/routes' : `/routes/${rest}`)) {
+      if (req.url.includes('?')) {
         throw new HttpError(400, 'Invalid notice route URL');
       }
       await this.handleRoutes(req, res, rest);
@@ -991,7 +995,7 @@ export class HomeSlot {
     }
     if (section === 'stream') {
       if (rest === undefined) throw new HttpError(426, 'WebSocket upgrade required', { upgrade: 'websocket' });
-      if (rest !== 'ticket' || this.relativePath(req) !== '/stream/ticket') throw new HttpError(404, 'Not found');
+      if (rest !== 'ticket' || req.url.includes('?')) throw new HttpError(404, 'Not found');
       if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed', { allow: 'POST' });
       if (req.headers['transfer-encoding'] || (req.headers['content-length'] ?? '0') !== '0') {
         req.resume();
@@ -1009,19 +1013,25 @@ export class HomeSlot {
     }
     const method = req.method;
     const writing = section === 'records' && method === 'PUT';
-    // A write's body is read (bounded) before its call is judged: the call is bound to its digest.
+    // Final authorization binds the write to the received bytes under the slot lock.
     const recordWrite = writing && typeof rest === 'string' && !rest.startsWith('heads/');
-    const predecessorPut = section === 'predecessor' && method === 'PUT';
-    if (recordWrite || predecessorPut) {
+    if (recordWrite) {
+      const call = colophonCall(req);
+      const keyInfo = call ? this.wasm.call({ op: 'call_key', call }) : null;
+      if (!keyInfo?.parsed || !keyInfo.hasBodyDigest) {
+        // Preserve the module's challenge, method and pre-genesis decisions.
+        await this.access(req, section, rest, null, null, call, null, keyInfo);
+        throw new HttpError(401, 'A Colophon write call is required');
+      }
       const body = await readBody(req, rest?.startsWith('blobs/') ? this.limits.blobBytes : this.limits.recordBytes);
-      await this.lockedWrite(req, res, url, section, rest, body);
+      await this.lockedWrite(req, res, url, section, rest, body, call, keyInfo);
       return true;
     }
     // Reads of the change feed and of the history (pages, and the history's own files):
     // judged and selected over one state.
-    const historyFile = (method === 'GET' || method === 'HEAD') && (section === 'predecessor'
-      || (section === 'records' && typeof rest === 'string' && rest !== `heads/${this.key.memberId}.json` && !url.search
-        && HISTORY_DIRS.has(rest.split('/')[0])));
+    const historyFile = (method === 'GET' || method === 'HEAD') && section === 'records'
+      && typeof rest === 'string' && rest !== `heads/${this.key.memberId}.json` && !url.search
+      && HISTORY_DIRS.has(rest.split('/')[0]);
     if (historyFile || section === 'changes' || (section === 'authority' && method === 'GET') || (section === 'pending' && method !== 'POST')) {
       await this.lockedRead(req, res, url, section, rest);
       return true;
@@ -1052,7 +1062,6 @@ export class HomeSlot {
       await this.lock(() => this.postPending(res, body));
       return true;
     }
-    if (section === 'predecessor') { await this.servePredecessor(req, res, rest); return true; }
     if (section === 'records') {
       if (!writing && rest === `heads/${this.key.memberId}.json` && (method === 'GET' || method === 'HEAD')) { await this.serveOwnHead(res); return true; }
       if (!writing) { if (work) work.kind = allowed.kind; return false; } // a read the module allowed: the relay serves the file
@@ -1061,17 +1070,6 @@ export class HomeSlot {
       return true;
     }
     throw new HttpError(404, 'Not found');
-  }
-
-  /** `GET`/`HEAD {base}/predecessor/<path>`: the stored predecessor file. */
-  async servePredecessor(req, res, rest) {
-    const { HttpError } = this.deps;
-    const file = `predecessor/${rest}`;
-    const entry = this.slot.current.get(file);
-    if (!entry) throw new HttpError(404, 'Not found');
-    const bytes = await this.slot.readFile(file);
-    res.writeHead(200, { 'content-type': 'application/json', 'content-length': bytes.length, etag: `"${entry.sha256}"`, 'cache-control': 'no-store' });
-    res.end(req.method === 'HEAD' ? undefined : bytes);
   }
 
   /** `GET {base}/changes`, `GET {base}/authority`, `GET {base}/pending[/<digest>]`. The call is
@@ -1089,7 +1087,6 @@ export class HomeSlot {
         return;
       }
       if (section === 'records') { await this.deps.serveRecord(req, res, this.slot, rest); return; }
-      if (section === 'predecessor') { await this.servePredecessor(req, res, rest); return; }
       const after = () => clampInt(url.searchParams.get('after'), 0, 0, Number.MAX_SAFE_INTEGER);
       const limit = () => clampInt(url.searchParams.get('limit'), 64, 1, 64);
       if (section === 'authority') {
@@ -1116,18 +1113,17 @@ export class HomeSlot {
     if (judged) await this.deps.serveChanges(req, res, url, this.slot, rest, judged);
   }
 
-  /** `PUT {base}/records/<path>` (not a head) and `PUT {base}/predecessor/<path>`. The call is
+  /** `PUT {base}/records/<path>` (not a head). The call is
    * judged, and its reservation names the effect (what is at the path now), under the slot's
    * lock, which the write holds until it is stored: an upload that revokes the writer is ordered
    * wholly before the judgement or wholly after the write, never between them. */
-  async lockedWrite(req, res, url, section, rest, body) {
-    const { HttpError, send } = this.deps;
+  async lockedWrite(req, res, url, section, rest, body, call, keyInfo) {
+    const { HttpError } = this.deps;
     await this.deps.reach?.(`${section} locking`); // a test hook (traced builds only)
     await this.lock(async () => {
-      const effectPath = section === 'predecessor' ? `predecessor/${rest}` : rest;
-      const effect = { path: effectPath, prior: this.slot.current.get(effectPath)?.sha256 ?? null };
+      const effect = { path: rest, prior: this.slot.current.get(rest)?.sha256 ?? null };
       const digest = sha(body); // once, for the call, the index and the ETag
-      const allowed = await this.access(req, section, rest, effect, body, colophonCall(req), digest);
+      const allowed = await this.access(req, section, rest, effect, body, call, digest, keyInfo);
       await this.deps.reach?.(`access ${section}`); // a test hook (traced builds only)
       const key = allowed.reserve?.key;
       if (this.suspended || this.suspensionUncertain) {
@@ -1137,21 +1133,8 @@ export class HomeSlot {
       }
       let ended = false;
       try {
-        if (section === 'predecessor') {
-          this.refuseIfHistoryFull(body.length);
-          const r = this.wasm.call({ op: 'put_predecessor', state: this.state, now: this.clock(), path: rest, bytes: b64(body) });
-          await this.commit(r.state);
-          await this.materialize(r.store);
-          if (r.outcome === 'conflict') send(res, 412, { result: 'conflict' });
-          else if (r.outcome !== 'ok') await this.answerOutcome(res, r);
-          else {
-            res.writeHead(r.created ? 201 : 200, { etag: `"${digest}"`, 'content-length': 0 });
-            res.end();
-          }
-        } else {
-          if (url.search) throw new HttpError(400, 'Record URLs take no query');
-          await this.putRecord(req, res, rest, body, digest);
-        }
+        if (url.search) throw new HttpError(400, 'Record URLs take no query');
+        await this.putRecord(req, res, rest, body, digest);
         ended = true;
       } finally {
         // A write that ended with an error may still have stored its file (its index line could
@@ -1213,6 +1196,7 @@ export class HomeSlot {
     const body = await readBody(req, 8192);
     await this.lock(async () => {
       await this.refuseIfSuspended();
+      await this.deps.reach?.('head write locked'); // a test hook (traced builds only)
       this.refuseIfHistoryFull(body.length);
       const r = this.wasm.call({ op: 'admit_one', state: this.state, now: this.clock(), bytes: b64(body), path: recordPath });
       await this.commit(r.state);
@@ -1359,6 +1343,52 @@ export class HomeSlot {
     if (lastStarted >= 0) this.forwardCursor = lastStarted + 1;
   }
 
+  async fetchPeer(target, init) {
+    const url = new URL(target);
+    if (url.username || url.password || url.hash || url.search ||
+        (url.protocol !== 'https:' && !(this.allowPrivatePeers && url.protocol === 'http:')) ||
+        (!this.allowPrivatePeers && (url.port || isIP(url.hostname) || url.hostname.startsWith('[')))) {
+      throw new Error('Invalid peer endpoint');
+    }
+    let response;
+    if (this.allowPrivatePeers) {
+      response = await fetch(url.href, { ...init, redirect: 'manual' });
+    } else {
+      // Dial the checked IP directly. Keep the appointed name for HTTP Host, TLS SNI
+      // and certificate verification, so a second DNS answer cannot redirect a request.
+      const { signal } = init;
+      signal.throwIfAborted();
+      let abort;
+      const interrupted = new Promise((_, reject) => {
+        abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+      });
+      let addresses;
+      try {
+        addresses = await Promise.race([(this.lookupPeer ?? lookup)(url.hostname, { all: true }), interrupted]);
+      } finally { signal.removeEventListener('abort', abort); }
+      if (!addresses.length || !addresses.every(({ address }) => isPublicPeerAddress(address))) {
+        throw new Error('Refused peer address');
+      }
+      signal.throwIfAborted();
+      // node:https returns the first HTTP response and never follows a Location header.
+      response = await new Promise((resolve, reject) => {
+        const req = https.request({ hostname: addresses[0].address, servername: url.hostname,
+          path: url.pathname, method: init.method, agent: false, rejectUnauthorized: true, signal,
+          headers: { ...init.headers, host: url.host, 'content-length': Buffer.byteLength(init.body) } }, res => {
+          resolve({ status: res.statusCode, headers: new Headers(res.headers), body: Readable.toWeb(res) });
+        });
+        req.on('error', reject);
+        req.end(init.body);
+      });
+    }
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error('Peer redirect refused');
+    }
+    return response;
+  }
+
   /** A request to another home: its own time limit, or shutdown, whichever comes first. */
   peerSignal(timeout) {
     const limit = AbortSignal.timeout(timeout);
@@ -1404,7 +1434,7 @@ export class HomeSlot {
   async offer(base, objects, peerId, deadline) {
     const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
     if (timeout <= 0) return false;
-    const r = await fetch(`${base}/pending`, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ objects }) });
+    const r = await this.fetchPeer(`${base}/pending`, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ objects }) });
     // Bounded: a peer's answer (its receipts) is read up to `peerAnswerBytes`, and an answer over
     // it counts as not delivered (offered again later), never held whole.
     const body = await readCapped(r, this.limits?.peerAnswerBytes ?? 1024 * 1024);
@@ -1511,13 +1541,23 @@ export class HomeSlot {
       if (now >= deadline) return 0;
       row.entries = mark; row.entriesAt = now;
       await this.saveForward();
-      const body = JSON.stringify({ from: fwd.from, entries: fwd.entries.map((e) => JSON.parse(unb64(e))), receipts: [] });
+      return sendBatch(fwd.from, fwd.entries.map((e) => JSON.parse(unb64(e))));
+    };
+    const sendBatch = async (from, entries) => {
+      const body = JSON.stringify({ from, entries, receipts: [] });
       const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
       if (timeout <= 0) return 0;
-      const r = await fetch(`${base}/authority`, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      const r = await this.fetchPeer(`${base}/authority`, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      if (r.status === 413 && entries.length > 1) {
+        await r.body?.cancel().catch(() => {});
+        const half = Math.floor(entries.length / 2);
+        const first = await sendBatch(from, entries.slice(0, half));
+        if (!(first >= 200 && first < 300) && !(fwd.exchange && first === 409)) return first;
+        return sendBatch(from + half, entries.slice(half));
+      }
       const said = r.status === 200 ? '' : await noteText(r);
       if (r.status === 200) await r.body?.cancel().catch(() => {});
-      this.note(`entries ${peerId}`, r.status === 200 ? '' : `home ${peerId} did not take this home's entries from ${fwd.from}: ${r.status} ${said}`);
+      this.note(`entries ${peerId}`, r.status === 200 ? '' : `home ${peerId} did not take this home's entries from ${from}: ${r.status} ${said}`);
       return r.status;
     };
     const putHead = async () => {
@@ -1528,7 +1568,7 @@ export class HomeSlot {
       if (sha(text) === row.head) return;
       const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
       if (timeout <= 0) return;
-      const r = await fetch(`${base}/records/heads/${this.key.memberId}.json`, { signal: this.peerSignal(timeout), method: 'PUT', headers: { 'content-type': 'application/json' }, body: text });
+      const r = await this.fetchPeer(`${base}/records/heads/${this.key.memberId}.json`, { signal: this.peerSignal(timeout), method: 'PUT', headers: { 'content-type': 'application/json' }, body: text });
       if (r.status === 200) { await r.body?.cancel().catch(() => {}); row.head = sha(text); await this.saveForward(); this.note(`head ${peerId}`, ''); }
       else this.note(`head ${peerId}`, `home ${peerId} refused this home's head: ${r.status} ${await noteText(r)}`);
     };

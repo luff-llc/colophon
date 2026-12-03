@@ -5,7 +5,7 @@
 //! settled transitions and vetoes and a few pending ones, and check the note against the
 //! original builder, which tried every held object and verified the history for each.
 #![allow(clippy::unwrap_used)]
-use super::{genesis_receipt_request, handle, held, load, view, waiting};
+use super::{handle, held, load, view, waiting};
 use crate::support::{
     controller_engine, engine_finish, pending_path, Fixture, Host, MemSource, HOUR, T0,
 };
@@ -464,20 +464,10 @@ fn a_transition_due_long_ago_with_nothing_appended_since_is_still_due() {
     assert_eq!(r["wakeAt"], Value::Null, "{}", r["result"]);
 }
 
-/// An account with no predecessor owes no genesis receipt, and finding that out reads the home's
-/// verified view once: no replay of the held history from genesis, on every `record_due` and
-/// every upload. A no-op `record_due` and `head_request` send no state back.
 #[test]
-fn a_home_without_a_succession_asks_for_no_genesis_receipt_and_replays_nothing() {
+fn a_quiet_home_returns_no_new_state() {
     let mut w = World::new();
     w.round(0, at(0), true, &mut |_, _| {});
-    let (h, _) = w.home.held();
-    for now in [at(1), at(1) + 7 * 24 * HOUR] {
-        work::reset();
-        let r = genesis_receipt_request(&h, h.home_id(), now).unwrap();
-        assert!(r.is_none());
-        assert_eq!(work::get().verifications, 1, "one verification, of the view");
-    }
     let now = at(1);
     let quiet = call(json!({"op": "record_due", "state": w.home.state, "now": now}));
     assert_eq!((quiet["result"].as_str(), quiet["store"].clone()), (Some("ok"), json!([])), "{quiet}");

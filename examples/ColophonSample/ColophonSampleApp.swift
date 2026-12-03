@@ -53,10 +53,10 @@ private actor DemoKeyFailure: AsyncKeyProvider {
     struct Locked: LocalizedError {
         var errorDescription: String? { "Demo: key access was locked. Retry to continue with this identity." }
     }
-    func publicKeys() async throws -> PublicKeys {
+    func publicKeys() async throws -> KeyPublicPoints {
         if locked { locked = false; throw Locked() }
         return try await keys.publicKeys()
     }
     func sign(body: Data) async throws -> Data { try keys.sign(body: body) }
-    func agree(peer: Data) async throws -> Data { try keys.agree(peer: peer) }
+    func sharedSecret(peer: Data) async throws -> SecretBytes { try await keys.sharedSecret(peer: peer) }
 }

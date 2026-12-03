@@ -13,10 +13,10 @@ struct FolderMediumTests {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let medium = FolderMedium(folder: root, coordinated: false)
         #expect(try medium.listing().isEmpty, "a folder that does not exist yet is an empty store")
-        try medium.write([MediumWrite(path: "authority/00000001.json", bytes: Data([1])), MediumWrite(path: "predecessor/authority/00000001.json", bytes: Data([2])),
+        try medium.write([MediumWrite(path: "authority/00000001.json", bytes: Data([1])),
                           MediumWrite(path: "ops/a/notes/000000000001-b.json", bytes: Data([3])), MediumWrite(path: "blobs/" + String(repeating: "c", count: 64), bytes: Data([4]))])
         let listing = try medium.listing()
-        #expect(listing.map(\.path) == ["authority/00000001.json", "blobs/" + String(repeating: "c", count: 64), "ops/a/notes/000000000001-b.json", "predecessor/authority/00000001.json"])
+        #expect(listing.map(\.path) == ["authority/00000001.json", "blobs/" + String(repeating: "c", count: 64), "ops/a/notes/000000000001-b.json"])
         #expect(listing.allSatisfy { $0.version?.isEmpty == false }, "every path carries a version in the one listing")
         #expect(try medium.read("authority/00000001.json") == Data([1]))
         #expect(try medium.readBlob("blobs/" + String(repeating: "c", count: 64)) == Data([4]))

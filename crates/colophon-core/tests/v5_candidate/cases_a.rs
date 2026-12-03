@@ -1,9 +1,8 @@
-//! Identifiers, the 0.4 upgrade, the identity account with its calls and heads (`generate.py`),
+//! The native 0.5 identity account, identifiers, calls and heads,
 //! then the origin, replay, encoding, pairing and malleation cases (`rules.py`).
 #![allow(clippy::unwrap_used)]
 use crate::kit::*;
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use std::sync::LazyLock;
 
 pub static P_PIN: LazyLock<Authenticator> = LazyLock::new(|| {
@@ -13,109 +12,6 @@ pub static P_PIN: LazyLock<Authenticator> = LazyLock::new(|| {
         json!({"authorityOrigins": ["https://keys.id.example"]}),
     )
 });
-
-pub struct Summary {
-    pub recanonicalized: usize,
-}
-
-fn authority_files(dir: PathBuf) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = sorted_dir(&dir)
-        .into_iter()
-        .filter(|p| p.extension().is_some_and(|e| e == "json"))
-        .collect();
-    v.sort();
-    v
-}
-
-/// Paths of `keys/*/records/authority/*.json` (sorted by path components), then the library's.
-fn all_authority_paths() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for case in sorted_dir(&v4().join("keys")) {
-        let d = case.join("records/authority");
-        if case.is_dir() && d.is_dir() {
-            out.extend(authority_files(d));
-        }
-    }
-    out.extend(authority_files(v4().join("library/records/authority")));
-    out
-}
-
-fn load_chain(case: &str) -> Vec<Vec<u8>> {
-    authority_files(v4().join("keys").join(case).join("records/authority"))
-        .iter()
-        .map(|p| std::fs::read(p).unwrap())
-        .collect()
-}
-
-type Mutate<'a> = Option<&'a dyn Fn(&mut Value)>;
-type Extra<'a> = Option<&'a dyn Fn(&Value, &Value, &Key) -> Vec<(String, Vec<u8>)>>;
-
-struct Up<'a> {
-    mutate: Mutate<'a>,
-    signer_id: Option<String>,
-    extra: Extra<'a>,
-    expected5: &'a str,
-    expected4: &'a str,
-}
-impl Default for Up<'_> {
-    fn default() -> Self {
-        Up {
-            mutate: None,
-            signer_id: None,
-            extra: None,
-            expected5: "ok",
-            expected4: "newerFormat",
-        }
-    }
-}
-
-fn upgrade_case(o: &mut Out, name: &str, base_case: &str, why: &str, u: Up) {
-    let chain = load_chain(base_case);
-    let envs: Vec<Value> = chain
-        .iter()
-        .map(|b| serde_json::from_slice(b).unwrap())
-        .collect();
-    let bodies: Vec<Vec<u8>> = envs.iter().map(body_of).collect();
-    let genesis: Value = serde_json::from_slice(&bodies[0]).unwrap();
-    let last: Value = serde_json::from_slice(bodies.last().unwrap()).unwrap();
-    let keyring = genesis["keyring"].clone();
-    let mut keyring5 = keyring.clone();
-    keyring5["addThreshold"] = json!(1);
-    keyring5["countBy"] = json!("keys");
-    keyring5["policy"] = default_policy();
-    let controller = &keyring["controllers"][0];
-    let cid_ = key_id(&unb64(controller["key"]["signing"].as_str().unwrap()));
-    let by = u.signer_id.clone().unwrap_or(cid_.clone());
-    let mut body = json!({"protocol": "colophon/authority/4", "seq": last["seq"].as_i64().unwrap() + 1,
-                          "previous": sha(bodies.last().unwrap()), "issued": "2026-11-11T09:00:00.000Z", "by": by,
-                          "kind": "upgrade", "account": sha(&bodies[0]), "keyring": keyring5});
-    if let Some(m) = u.mutate {
-        m(&mut body);
-    }
-    let signer = software(&by).unwrap_or_else(|| derived("outsider"));
-    let upgrade = envelope(&body, &signer);
-    let mut records: Vec<(String, Vec<u8>)> = Vec::new();
-    for (i, c) in chain.iter().enumerate() {
-        records.push((format!("records/authority/{:08}.json", i + 1), c.clone()));
-    }
-    records.push((
-        format!("records/authority/{:08}.json", chain.len() + 1),
-        env_bytes(&upgrade),
-    ));
-    if let Some(x) = u.extra {
-        records.extend(x(&body, &upgrade, &signer));
-    }
-    for (rel, data) in records {
-        write_raw(o, &format!("upgrade/{name}/{rel}"), data);
-    }
-    write(
-        o,
-        &format!("upgrade/{name}/case.json"),
-        &json!({"description": why, "base": format!("conformance/0.4/keys/{base_case}"), "sections": ["5.1", "8.5", "16.1"],
-                "expected": {"colophon-0.5": u.expected5, "colophon-0.4": u.expected4},
-                "accountID": sha(&bodies[0]), "legacyLibraryID": sha(&bodies[0])[..32]}),
-    );
-}
 
 pub struct P1 {
     pub account: String,
@@ -187,202 +83,12 @@ impl P1 {
     }
 }
 
-pub fn part1(o: &mut Out) -> (P1, Summary) {
-    // Self-check: the canonical encoder reproduces every 0.4 authority body byte for byte.
-    let mut recanonicalized = 0;
-    for path in all_authority_paths() {
-        let env = read_json(&path);
-        let body = unb64(env["body"].as_str().unwrap());
-        let t: Tracked = serde_json::from_slice(&body).unwrap();
-        if t.1 {
-            continue; // a published duplicate-name refuse case; not canonical by design
-        }
-        assert_eq!(
-            canonical(&t.0),
-            body,
-            "canonical mismatch: {}",
-            path.display()
-        );
-        recanonicalized += 1;
-    }
-
-    // 1. Identifiers (spec §5.1).
-    let mut identifiers = Vec::new();
-    let mut genesis_paths: Vec<PathBuf> = Vec::new();
-    for case in sorted_dir(&v4().join("keys")) {
-        let p = case.join("records/authority/00000001.json");
-        if p.is_file() {
-            genesis_paths.push(p);
-        }
-    }
-    genesis_paths.push(v4().join("library/records/authority/00000001.json"));
-    for path in &genesis_paths {
-        let body = unb64(read_json(path)["body"].as_str().unwrap());
-        let full = sha(&body);
-        identifiers.push(json!({"source": path.strip_prefix(conformance()).unwrap().to_str().unwrap(),
-                                "legacyLibraryID": &full[..32], "accountID": full, "text": format!("colophon:{full}")}));
-    }
-    // The 0.4 library fixture's operations bind `library`; it must equal the legacy prefix.
-    let mut ops: Vec<PathBuf> = Vec::new();
-    for a in sorted_dir(&v4().join("library/records/ops")) {
-        if a.is_dir() {
-            for b in sorted_dir(&a) {
-                if b.is_dir() {
-                    for c in sorted_dir(&b) {
-                        if c.extension().is_some_and(|e| e == "json") {
-                            ops.push(c);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    ops.sort();
-    let op_library = body_json(&read_json(&ops[0]))["library"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let lib_full = sha(&body_of(&read_json(
-        &v4().join("library/records/authority/00000001.json"),
-    )));
-    assert_eq!(op_library, lib_full[..32]);
-    write(
-        o,
-        "identifiers.json",
-        &json!({
-            "description": "0.5 account IDs (spec §5.1) of every published 0.4 genesis. The 0.4 library ID is the first 32 characters. The 0.4 library fixture's operation headers bind `library` = legacyLibraryID, checked by the generator.",
-            "cases": identifiers,
-            "references": [
-                {"reference": {"account": lib_full}, "expected": "ok"},
-                {"reference": {"account": &lib_full[..32]}, "expected": "malformed", "why": "a 32-character legacy ID is not a 0.5 account reference"},
-                {"reference": {"account": lib_full.to_uppercase()}, "expected": "malformed", "why": "uppercase hex"},
-                {"reference": {"account": lib_full, "hints": []}, "expected": "malformed", "why": "hints, when present, is non-empty"},
-                {"reference": {"account": lib_full, "hints": ["http://home.example/v1"]}, "expected": "malformed", "why": "hints are https only"},
-            ],
-        }),
+pub fn part1(o: &mut Out) {
+    let controller = A.clone();
+    let keyring5 = keyring(
+        vec![ctrl(&controller, &["approve", "control", "recover"], Some("raw 11"), json!({}))],
+        Kr { rt: 1, ..Kr::default() },
     );
-
-    // 2. Upgrade from 0.4 in place (spec §16.1), on the published seq-two-rekey chain.
-    upgrade_case(o, "accept", "seq-two-rekey", "Control-signed upgrade entry after genesis and the seq-2 rekey. A 0.4 reader stops with newerFormat.", Up::default());
-    upgrade_case(
-        o,
-        "wrong-account",
-        "seq-two-rekey",
-        "`account` is not the digest of the genesis body.",
-        Up {
-            mutate: Some(&|b| b["account"] = json!("0".repeat(64))),
-            expected5: "malformed",
-            ..Up::default()
-        },
-    );
-    upgrade_case(
-        o,
-        "legacy-account",
-        "seq-two-rekey",
-        "`account` gives only the 32-character legacy ID.",
-        Up {
-            mutate: Some(&|b| {
-                let a = b["account"].as_str().unwrap()[..32].to_string();
-                b["account"] = json!(a)
-            }),
-            expected5: "malformed",
-            ..Up::default()
-        },
-    );
-    upgrade_case(o, "keyring-changed", "seq-two-rekey", "The upgrade keyring changes a 0.4 field (a controller label); only addThreshold and policy may be added.",
-                 Up { mutate: Some(&|b| b["keyring"]["controllers"][0]["label"] = json!("renamed")), expected5: "malformed", ..Up::default() });
-    upgrade_case(
-        o,
-        "policy-out-of-range",
-        "seq-two-rekey",
-        "policy.headMaxAge below its range (30-86,400).",
-        Up {
-            mutate: Some(&|b| b["keyring"]["policy"]["headMaxAge"] = json!(10)),
-            expected5: "malformed",
-            ..Up::default()
-        },
-    );
-    upgrade_case(
-        o,
-        "add-threshold-above",
-        "seq-two-rekey",
-        "addThreshold exceeds threshold (1).",
-        Up {
-            mutate: Some(&|b| b["keyring"]["addThreshold"] = json!(2)),
-            expected5: "malformed",
-            ..Up::default()
-        },
-    );
-    upgrade_case(
-        o,
-        "foreign-signer",
-        "seq-two-rekey",
-        "Signed by a key that is not a controller of the prior keyring.",
-        Up {
-            signer_id: Some(derived("outsider").id),
-            expected5: "badSignature",
-            expected4: "badSignature",
-            ..Up::default()
-        },
-    );
-    upgrade_case(o, "at-seq-two", "genesis-only",
-                 "Upgrade as seq 2 of a library whose seq 2 must be its rekey (0.4 seq-2 rule stands). A 0.4 reader reports newerFormat because unknown-kind detection precedes transition rules.",
-                 Up { expected5: "malformed", ..Up::default() });
-
-    let then_layout = |body: &Value, upgrade: &Value, signer: &Key| -> Vec<(String, Vec<u8>)> {
-        let issued = "2026-11-11T09:00:01.000Z";
-        let seq = body["seq"].as_i64().unwrap();
-        let t = envelope(
-            &json!({"protocol": "colophon/transition/5", "account": body["account"],
-                    "anchor": {"seq": seq, "digest": sha(&body_of(upgrade))}, "issued": issued, "by": signer.id,
-                    "signers": [signer.id], "change": {"layout": 2}}),
-            signer,
-        );
-        let nxt = json!({"protocol": "colophon/authority/5", "seq": seq + 1, "previous": sha(&body_of(upgrade)), "issued": issued,
-                         "by": signer.id, "kind": "activate", "transition": b64(&env_bytes(&t)), "receipts": []});
-        vec![(
-            format!("records/authority/{:08}.json", seq + 1),
-            canonical(&json!({"body": b64(&canonical(&nxt))})),
-        )]
-    };
-    let then_v4 = |body: &Value, upgrade: &Value, signer: &Key| -> Vec<(String, Vec<u8>)> {
-        let seq = body["seq"].as_i64().unwrap();
-        let nxt = json!({"protocol": "colophon/authority/4", "seq": seq + 1, "previous": sha(&body_of(upgrade)),
-                         "issued": "2026-11-11T09:00:01.000Z", "by": signer.id, "kind": "layout", "layout": 2});
-        vec![(
-            format!("records/authority/{:08}.json", seq + 1),
-            env_bytes(&envelope(&nxt, signer)),
-        )]
-    };
-    upgrade_case(
-        o,
-        "then-v5-layout",
-        "seq-two-rekey",
-        "After the upgrade, a /5 layout transition under the control rule is accepted.",
-        Up {
-            extra: Some(&then_layout),
-            ..Up::default()
-        },
-    );
-    upgrade_case(
-        o,
-        "then-v4-entry",
-        "seq-two-rekey",
-        "A /4 entry after the upgrade.",
-        Up {
-            extra: Some(&then_v4),
-            expected5: "malformed",
-            ..Up::default()
-        },
-    );
-
-    // 3. A native 0.5 identity account with an agent and a home (spec §6, §9, §10, §12, §13).
-    let g4 = &*G4;
-    let controller = software("b609e0fd25ac2aefc193156581e112cb").unwrap();
-    let mut keyring5 = g4["keyring"].clone();
-    keyring5["addThreshold"] = json!(1);
-    keyring5["countBy"] = json!("keys");
-    keyring5["policy"] = default_policy();
 
     let (agent_sign, agent_agree) = (derived("agent/signing"), derived("agent/agreement"));
     let (home_sign, home_agree) = (derived("home/signing"), derived("home/agreement"));
@@ -394,6 +100,19 @@ pub fn part1(o: &mut Out) -> (P1, Summary) {
                          "by": controller.id, "kind": "genesis", "label": "Identity", "namespaces": [], "keyring": keyring5});
     let g_env = envelope(&genesis, &controller);
     let account = sha(&body_of(&g_env));
+    write(o, "identifiers.json", &json!({
+        "description": "0.5 account ID and references (spec §5).",
+        "cases": [{"source": "0.5/account/records/authority/00000001.json",
+                   "accountID": account, "text": format!("colophon:{account}")}],
+        "references": [
+            {"reference": {"account": account}, "expected": "ok"},
+            {"reference": {"account": &account[..32]}, "expected": "malformed",
+             "why": "an account ID is 64 lowercase hexadecimal characters"},
+            {"reference": {"account": account.to_uppercase()}, "expected": "malformed", "why": "uppercase hex"},
+            {"reference": {"account": account, "hints": []}, "expected": "malformed", "why": "hints, when present, is non-empty"},
+            {"reference": {"account": account, "hints": ["http://home.example/v1"]}, "expected": "malformed", "why": "hints are https only"},
+        ],
+    }));
 
     let agent_request = json!({"protocol": "colophon/request/5", "account": account,
         "member": {"agreement": b64(&agent_agree.point), "signing": b64(&agent_sign.point)},
@@ -621,7 +340,7 @@ pub fn part1(o: &mut Out) -> (P1, Summary) {
         "keys.json",
         &json!({
         "warning": "PUBLIC TEST SECRETS. Never use these keys for real data.",
-        "derivation": "scalar = SHA-256('colophon-0.5-candidate/' + name) mod n; controller keys are the published 0.4 software keys.",
+        "derivation": "scalar = SHA-256('colophon-0.5-candidate/' + name) mod n; controller keys are the fixed test keys in v5_candidate/key-material.json.",
         "keys": keys}),
     );
 
@@ -636,7 +355,6 @@ pub fn part1(o: &mut Out) -> (P1, Summary) {
         .ok();
 
     part2(o, &p1, &attacker);
-    (p1, Summary { recanonicalized })
 }
 
 pub static CHECK_KEYS: std::sync::OnceLock<Vec<Key>> = std::sync::OnceLock::new();

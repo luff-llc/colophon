@@ -94,7 +94,7 @@ describe('CORS on a plain relay with an origin list', () => {
   async function answers(headers) {
     const out = [];
     round += 1;
-    const op = `${slot}/records/ops/a/${String(round).padStart(12, '0')}-x.json`;
+    const op = `${slot}/records/ops/a/notes/${String(round).padStart(12, '0')}-x.json`;
     const ask = async (status, url, opts = {}) => {
       const r = await raw(url, { ...opts, headers: { ...headers, ...(opts.headers ?? {}) } });
       assert.equal(r.status, status, `${opts.method ?? 'GET'} ${url}: ${r.body}`);
@@ -117,13 +117,13 @@ describe('CORS on a plain relay with an origin list', () => {
     assert.equal(unauth.headers['www-authenticate'], 'Bearer');
     await ask(401, `${root}/v1/libraries/nobody`);
     await ask(404, `${root}/nowhere`);
-    await ask(404, `${slot}/records/ops/a/999999999999-x.json`, { headers: AUTH });
+    await ask(404, `${slot}/records/ops/a/notes/999999999999-x.json`, { headers: AUTH });
     await ask(405, `${slot}/changes`, { method: 'POST', body: '', headers: AUTH });
     await ask(410, `${slot}/changes?after=nope.1`, { headers: AUTH });
     await ask(411, rec, { method: 'PUT', headers: { ...AUTH, 'if-none-match': '*', 'transfer-encoding': 'chunked' }, body: 'x' });
     await ask(412, op, put('two'));
     await ask(413, rec, put('x'.repeat(65)));
-    await ask(428, `${slot}/records/ops/a/000000000002-x.json`, { method: 'PUT', body: 'z', headers: AUTH });
+    await ask(428, `${slot}/records/ops/a/notes/000000000002-x.json`, { method: 'PUT', body: 'z', headers: AUTH });
     await ask(500, `${root}/v1/libraries/broken`, { headers: AUTH });
     return out;
   }
@@ -169,7 +169,7 @@ describe('CORS on a plain relay with an origin list', () => {
     const d = await mkdtemp(path.join(tmpdir(), 'colophon-cors-'));
     const r = await startRelay({ port: 0, dataDir: d, cors: { origins: [ORIGIN] }, libraries: { q: { token: TOKEN } }, limits: { slotBytes: 4 } });
     try {
-      const a = await raw(`http://127.0.0.1:${r.port}/v1/libraries/q/records/ops/a/000000000001-x.json`,
+      const a = await raw(`http://127.0.0.1:${r.port}/v1/libraries/q/records/ops/a/notes/000000000001-x.json`,
         { method: 'PUT', body: 'too big', headers: { ...AUTH, 'if-none-match': '*', origin: ORIGIN } });
       assert.equal(a.status, 507);
       assertListed(a, ORIGIN, '507');
@@ -178,7 +178,7 @@ describe('CORS on a plain relay with an origin list', () => {
 
   test('a preflight is 204 with the methods, headers and max age, before any slot or bearer work', async () => {
     const before = (await readdir(dir)).sort();
-    for (const url of [`${root}/v1/libraries/untouched/records/ops/a/000000000001-x.json`, `${root}/v1/libraries/untouched`,
+    for (const url of [`${root}/v1/libraries/untouched/records/ops/a/notes/000000000001-x.json`, `${root}/v1/libraries/untouched`,
       `${root}/v1/libraries/nobody/head`, `${root}/healthz`, `${root}/anything/at/all`]) {
       for (const method of ['GET', 'PUT', 'POST', 'DELETE']) {
         const r = await raw(url, { method: 'OPTIONS', headers: { origin: ORIGIN, 'access-control-request-method': method,
@@ -231,7 +231,7 @@ describe('a relay with no origin list', () => {
         const headers = origin ? { origin } : {};
         for (const [status, url, opts] of [
           [200, `${root}/healthz`, {}], [401, `${root}/v1/libraries/home`, {}], [404, `${root}/x`, {}],
-          [201, `${root}/v1/libraries/home/records/ops/a/00000000000${origin ? 2 : 1}-x.json`, { method: 'PUT', body: 'b', headers: { ...AUTH, 'if-none-match': '*' } }],
+          [201, `${root}/v1/libraries/home/records/ops/a/notes/00000000000${origin ? 2 : 1}-x.json`, { method: 'PUT', body: 'b', headers: { ...AUTH, 'if-none-match': '*' } }],
           [204, `${root}/v1/libraries/home`, { method: 'OPTIONS', headers: { 'access-control-request-method': 'GET' } }],
         ]) {
           const r = await raw(url, { ...opts, headers: { ...headers, ...(opts.headers ?? {}) } });

@@ -25,7 +25,7 @@ use super::members::MemberKind;
 use super::replay::{ReplayKey, ReplayStore, Reservation, MAX_WINDOW_MS};
 use super::signature::{
     verify_assertion_possession, verify_raw, verify_webauthn, AssertionBytes, OriginRule,
-    RawEnvelope, SigFailure, Strictness,
+    RawEnvelope, SigFailure,
 };
 use super::terms::{valid_audience, valid_purpose, Terms, TermsKind, Truth};
 use super::{bad_signature, malformed, require, Failure, Reason, Result, Unknown};
@@ -948,6 +948,10 @@ impl Call {
             request_id: self.request_id.clone(),
         }
     }
+    /// The delegation terms and expiry of each link, from the member outward.
+    pub fn link_terms(&self) -> impl Iterator<Item = (&Terms, i64)> {
+        self.links.iter().map(|link| (&link.terms, link.expires_ms))
+    }
 }
 
 /// `|a − b| ≤ window`, in checked arithmetic over any `i64` inputs.
@@ -1334,7 +1338,7 @@ pub fn home_purposes(method: &str, path: &str) -> &'static [&'static str] {
 
 /// Whether `path` (relative to a home's base, as sent, its query ignored) serves the history,
 /// transitions, vetoes, receipts or the head (§13.4): `/authority`, `/pending`,
-/// `/pending/<digest>`, and `/records/<p>` for `p` an authority entry, a predecessor's entry, a
+/// `/pending/<digest>`, and `/records/<p>` for `p` an authority entry, a
 /// transition or veto, a receipt or a head by the record store's path grammar. Everything else
 /// (the change feed, records, live values, blob chunks, anything that does not parse) does not.
 pub fn home_path_serves_history(path: &str) -> bool {
@@ -1351,7 +1355,6 @@ pub fn home_path_serves_history(path: &str) -> bool {
             classify(p),
             Some(
                 Kind::Authority(_)
-                    | Kind::Predecessor(_)
                     | Kind::Pending
                     | Kind::Receipt
                     | Kind::Head
@@ -1779,7 +1782,6 @@ fn verify_parsed(
                             a,
                             uv,
                             OriginRule::General,
-                            Strictness::Current,
                         )
                         .map_err(|e| match e {
                             SigFailure::ClientDataBound => {

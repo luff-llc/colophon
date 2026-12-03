@@ -34,7 +34,7 @@ use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use support::webauthn::{verify_webauthn, OriginRule, Strictness};
+use support::webauthn::{verify_webauthn, OriginRule};
 
 // ---------------------------------------------------------------------------------------
 // A tiny deterministic PRNG (no new dependency).
@@ -392,7 +392,6 @@ fn wa(
         },
         uv,
         rule,
-        Strictness::Current,
     )
     .map(|_| ())
 }
@@ -498,22 +497,6 @@ fn webauthn_negative_cases_in_order() {
         ),
         Err(SigFailure::CallOrigin)
     );
-    // Swift predecessors: the general rule only, whatever pins would say.
-    let sig = a.sign(&d, &sub);
-    verify_webauthn(
-        &a.point(),
-        &pinned,
-        body,
-        &sig,
-        AssertionBytes {
-            authenticator_data: &d,
-            client_data: &sub,
-        },
-        false,
-        OriginRule::Authority,
-        Strictness::SwiftPredecessor,
-    )
-    .unwrap();
     // crossOrigin.
     for co in ["true", "\"false\"", "null"] {
         let c = String::from_utf8(ok_client.clone())
@@ -600,7 +583,6 @@ fn webauthn_negative_cases_in_order() {
             },
             false,
             OriginRule::General,
-            Strictness::Current
         ),
         Err(SigFailure::Verify)
     );
@@ -617,7 +599,6 @@ fn webauthn_negative_cases_in_order() {
             },
             false,
             OriginRule::General,
-            Strictness::Current
         ),
         Err(SigFailure::Der)
     );

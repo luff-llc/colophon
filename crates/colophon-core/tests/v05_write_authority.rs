@@ -1389,7 +1389,7 @@ fn activate_on(seq: u64, previous: &str, transition: &[u8], issued_ms: i64, by: 
     }
     .body(&header)
     .unwrap();
-    envelope(&body, None, &[], &[], &[]).unwrap()
+    envelope(&body, None, &[], &[]).unwrap()
 }
 
 /// A resolve transition keeping `kept` (its branch's entry at seq 2), signed by `signers`,
@@ -2410,7 +2410,7 @@ fn veto_evidence_convicts_only_a_home_that_receipted_in_time_and_witnessed_the_f
     }
     .body(&header)
     .unwrap();
-    let forged_final = envelope(&forged_body, None, &[], &[], &[]).unwrap();
+    let forged_final = envelope(&forged_body, None, &[], &[]).unwrap();
     assert!(matches!(
         equivocation_of_veto(&account, &activation, &veto, &rcpt, &forged_final, &ctx),
         Err(Failure::BadSignature(_))
@@ -2748,10 +2748,10 @@ fn published_scalars() -> BTreeMap<String, Vec<u8>> {
             );
         }
     }
-    let v = read_json(&repo().join("conformance/0.4/keys/keys.json"));
+    let v = read_json(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/v5_candidate/key-material.json"));
     for a in v["authenticators"].as_array().unwrap() {
         put(
-            a["descriptor"]["signing"].as_str().unwrap(),
+            a["signing"].as_str().unwrap(),
             a["signingScalar"].as_str().unwrap(),
         );
     }
@@ -2808,9 +2808,8 @@ fn kind_of(b: &Value) -> Option<(Kind, &'static [&'static str])> {
                 label: b["label"].as_str()?.into(),
                 namespaces: strs(&b["namespaces"])?,
                 keyring: b["keyring"].clone(),
-                predecessor: b.get("predecessor").cloned(),
             },
-            &["label", "namespaces", "keyring", "predecessor"],
+            &["label", "namespaces", "keyring"],
         ),
         "rekey" => (
             Kind::Rekey {
@@ -2903,14 +2902,6 @@ fn kind_of(b: &Value) -> Option<(Kind, &'static [&'static str])> {
                 heads: list(&b["heads"])?,
             },
             &["activation", "heads"],
-        ),
-        "successionVetoed" => (
-            Kind::SuccessionVetoed {
-                veto: dec(b["veto"].as_str()?)?,
-                receipts: list(&b["receipts"])?,
-                genesis_receipts: list(&b["genesisReceipts"])?,
-            },
-            &["veto", "receipts", "genesisReceipts"],
         ),
         _ => return None,
     })
@@ -3026,19 +3017,13 @@ fn kind_body_round_trips_the_candidate_vectors_field_names_and_encoding() {
             })
         };
         if kind.is_recording() {
-            let rebuilt = envelope(&body, None, &[], &[], &[]).unwrap();
+            let rebuilt = envelope(&body, None, &[], &[]).unwrap();
             if rebuilt == raw {
                 env_same += 1;
                 by_kind.get_mut(kind.name()).unwrap().2 += 1;
             } else {
                 env_mismatch.push(format!("{rel}: unsigned"));
             }
-            continue;
-        }
-        if env.get("handover").is_some() {
-            *skipped
-                .entry("handover (successor genesis, package E7)")
-                .or_default() += 1;
             continue;
         }
         let items = |f: &str| -> Option<Vec<Signature>> {
@@ -3057,7 +3042,7 @@ fn kind_body_round_trips_the_candidate_vectors_field_names_and_encoding() {
                 .or_default() += 1;
             continue;
         };
-        match envelope(&body, Some(&primary), &cos, &add, &[]) {
+        match envelope(&body, Some(&primary), &cos, &add) {
             Ok(r) if r == raw => {
                 env_same += 1;
                 by_kind.get_mut(kind.name()).unwrap().2 += 1;
@@ -3231,7 +3216,7 @@ fn replay_vector(
             hold(&mut objects);
             continue;
         }
-        if bv["protocol"] != "colophon/authority/5" || env.get("handover").is_some() {
+        if bv["protocol"] != "colophon/authority/5" {
             cell[3] += 1;
             hold(&mut objects);
             continue;
@@ -3550,7 +3535,11 @@ mod seed_paths {
         let sealed = opened
             .seal_previous(&my_new, &mut Entropy::new([1; 32]))
             .unwrap();
-        let keys = colophon_core::vault::derive(mine).unwrap();
+        let mut identity_seed = [0; 32];
+        hkdf::Hkdf::<sha2::Sha256>::new(Some(b"colophon/vault/4"), &mine)
+            .expand(b"identity", &mut identity_seed)
+            .unwrap();
+        let keys = colophon_core::crypto::SoftwareKeys::from_seed(identity_seed).unwrap();
         let info = format!(
             "colophon/vault-previous/5\n{}\n{}",
             my_public.id(),
@@ -3762,7 +3751,7 @@ fn activate_with(
     }
     .body(&header)
     .unwrap();
-    envelope(&body, None, &[], &[], &[]).unwrap()
+    envelope(&body, None, &[], &[]).unwrap()
 }
 
 fn chain_of(base: &Chain) -> Chain {
@@ -4126,4 +4115,106 @@ fn join_refuses_a_head_signed_by_a_home_that_was_removed() {
         &head(&account, &h, s, &d, chain.now - 10 * SEC), chain.objects.entries.clone(), chain.now,
     );
     assert!(mismatched.is_err());
+}
+
+#[test]
+fn home_appointment_refuses_data_and_service_access() {
+    let f = fixture();
+    let mut chain = Chain::new(T0 + 3600 * SEC);
+    chain.genesis(
+        &f.host,
+        "Identity",
+        &["notes"],
+        fixture_keyring(&f),
+        std::slice::from_ref(&f.a.id),
+    );
+    for extra in [
+        agent_terms(),
+        json!({"records":[{"namespace":"notes","access":"read"}]}),
+    ] {
+        let mut terms = extra;
+        terms["serves"] = json!(["home"]);
+        let req = request(
+            &chain.account(),
+            &key(40),
+            &key(41),
+            "Home",
+            "server",
+            terms.clone(),
+        );
+        let change = json!({"homes":{"appoint":[{"request":b64(&req),"terms":terms}]}});
+        let p = transition_params(&chain, T0 + SEC, &[&f.a], change);
+        let batch = prepare_transition(&chain.objects, chain.now, &p).unwrap();
+        let signatures = f.host.sign(batch.steps());
+        assert!(matches!(
+            batch.finish(signatures),
+            Err(Failure::Malformed(_))
+        ));
+    }
+}
+
+#[test]
+fn membership_shares_are_bound_to_the_recipient_scope_and_epoch() {
+    let f = fixture();
+    let signers = [f.a.id.clone()];
+    let mut chain = Chain::new(T0 + 3600 * SEC);
+    chain.genesis(&f.host, "Shares", &["notes"], fixture_keyring(&f), &signers);
+    let (batch, _) = prepare_rekey(
+        &chain.objects,
+        chain.now,
+        &signers,
+        T0 + SEC,
+        &["notes".into()],
+        [1; 32],
+    )
+    .unwrap();
+    chain.run(&f.host, batch);
+    let member = key(40);
+    let scope = json!({"records":[{"namespace":"notes","access":"read"}]});
+    let req = request(
+        &chain.account(),
+        &member,
+        &key(41),
+        "Reader",
+        "device",
+        scope.clone(),
+    );
+    let mut terms = scope;
+    terms["expires"] = json!("2026-11-18T08:00:00Z");
+    let seal = json!({"enc":b64(&key(42).point),"ciphertext":b64(&[0;48])});
+    let share = json!({"namespace":"notes","epoch":1,"seals":{(member.id.clone()):seal}});
+    let mut future = share.clone();
+    future["epoch"] = json!(2);
+    let mut extra = share.clone();
+    extra["seals"][&f.a.id] = seal;
+    let grant = |shares| Kind::Grant {
+        request: req.clone(),
+        terms: terms.clone(),
+        shares,
+    };
+    let rejected = |chain: &Chain, kind| {
+        let result = prepare_signed(&chain.objects, chain.now, kind, T0 + 3 * SEC, &signers)
+            .and_then(|batch| {
+                let signatures = f.host.sign(batch.steps());
+                batch.finish(signatures)
+            });
+        assert!(matches!(result, Err(Failure::Malformed(_))));
+    };
+    rejected(&chain, grant(vec![share.clone(), future.clone()]));
+    rejected(&chain, grant(vec![extra.clone()]));
+    chain.signed(&f.host, grant(vec![share.clone()]), T0 + 2 * SEC, &[&f.a]);
+    let mut outside = share;
+    outside["namespace"] = json!("other");
+    for invalid in [future, extra, outside] {
+        for expires in [None, Some("2026-11-25T08:00:00Z".to_string())] {
+            rejected(
+                &chain,
+                Kind::Renew {
+                    member: member.id.clone(),
+                    expires,
+                    shares: vec![invalid.clone()],
+                },
+            );
+        }
+    }
 }

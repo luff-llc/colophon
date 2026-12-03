@@ -205,7 +205,7 @@ pub struct Notice {
     pub kind: &'static str,
     /// The object's signed issue time.
     pub issued: String,
-    /// The corresponding transition or succession veto deadline.
+    /// The corresponding transition or veto deadline.
     pub deadline: String,
 }
 
@@ -550,7 +550,7 @@ impl HomeState {
         let mut iter = self
             .pending
             .iter()
-            .filter(|p| p.seq > after && p.kind != "succession" && self.visible(p, &state.recorded, now_ms, &targets));
+            .filter(|p| p.seq > after && self.visible(p, &state.recorded, now_ms, &targets));
         let objects = iter.by_ref().take(limit).cloned().collect();
         Ok(PendingPage {
             objects,
@@ -628,7 +628,7 @@ fn displaced_by_rule_1(
         }
         if x.previous == y.previous {
             let recording = |e: &super::Entry| {
-                ["activate", "vetoed", "final", "successionVetoed"].contains(&e.kind.as_str())
+                ["activate", "vetoed", "final"].contains(&e.kind.as_str())
             };
             return a != b
                 && (recording(x) || recording(y))
@@ -885,7 +885,7 @@ fn admit_full(
         // embeds them; the stored files stay where they are served.
         let before = next.pending.len();
         next.pending
-            .retain(|p| stopped || p.kind == "succession" || p.expires_ms.is_none_or(|e| now_ms <= e));
+            .retain(|p| stopped || p.expires_ms.is_none_or(|e| now_ms <= e));
         if next.pending.len() != before {
             let kept: BTreeSet<String> = next.pending.iter().map(|p| p.digest.clone()).collect();
             next.facts.retain(|d, _| kept.contains(d));
@@ -1028,15 +1028,6 @@ fn admit_full(
                     .get("transition")
                     .and_then(Value::as_str)
                     .ok_or_else(|| malformed("transition"))?;
-                // A veto of a Swift succession names the successor's genesis (§15.1 step 4).
-                if let Some(status) = super::succession_status(&st)
-                    .filter(|s| s.genesis_digest == target && s.timing.is_some())
-                {
-                    if let Some(notice) = admit_succession_veto(&mut next, &st, &env, incoming, &status, now_ms, &mut receipts, batch)? {
-                        notices.push(notice);
-                    }
-                    return Ok(());
-                }
                 let stored = next
                     .pending
                     .iter()
@@ -1154,43 +1145,9 @@ fn admit_full(
                 let (_, received) = o.date("received")?;
                 let by = o.key_id("by")?;
                 o.finish_closed()?;
-                // The signing home: a current home, or a home current at a succession window's
-                // entry (§15.1 fixes the homes that receipt the genesis and a veto of the
-                // succession at that entry; a later revocation does not unmake their receipts).
-                let key = st
-                    .home_key(&by)
-                    .or_else(|| window_home_key(&st, &by))
+                let key = st.home_key(&by)
                     .ok_or_else(|| bad_signature("receipt home is not current"))?;
                 raw.verify(&key).map_err(|e| bad_signature(e.to_string()))?;
-                let window_only = st.home_key(&by).is_none();
-                // A receipt of a successor genesis (§13.5, §15.1 step 2): judged by the
-                // succession verifier's own check (a window home, its key, `received` in the
-                // succession window) and kept with the history, served in `GET {base}/authority`
-                // `receipts`, never in the pending feed.
-                if let Some(status) =
-                    super::succession_status(&st).filter(|s| s.genesis_digest == target)
-                {
-                    let w0 = status
-                        .timing
-                        .as_ref()
-                        .map(|t| t.window_start_ms)
-                        .ok_or_else(|| Failure::Unavailable("the succession window has not opened".into()))?;
-                    let canon = canonical(&crate::v05::encoding::strict_parse(incoming)?)?;
-                    require(
-                        super::succession::receipt_is_valid(&st, &canon, &target, w0, i64::MAX),
-                        "not a valid receipt of the successor genesis",
-                    )?;
-                    let one_per_home = next.pending.iter().any(|p| {
-                        p.kind == "succession"
-                            && RawEnvelope::parse(&p.envelope, bounds::RECEIPT_BODY, false)
-                                .is_ok_and(|r| r.value.get("by").and_then(Value::as_str) == Some(&by))
-                    });
-                    if !one_per_home {
-                        next.add(&env, incoming, "succession", target, BTreeSet::new(), None)?;
-                    }
-                    let _ = received;
-                    return Ok(());
-                }
                 // Keep authenticated forwarded receipts even if their object has not arrived.
                 // Its time window is checked against the object before it can count.
                 let stored = next
@@ -1223,29 +1180,7 @@ fn admit_full(
                     }
                     return Err(Failure::Unavailable("receipt's object is not held".into()).into());
                 }
-                let succession_veto = stored.is_some_and(|p| {
-                    p.kind == "veto"
-                        && super::succession_status(&st).is_some_and(|s| s.genesis_digest == p.target)
-                });
-                if succession_veto {
-                    // A receipt of a veto of the succession: by a home current at the window's
-                    // entry, within 300 s of the veto's `issued` and before the veto deadline
-                    // (§15.1 step 4), judged by the succession verifier's own check.
-                    let object = stored.ok_or_else(|| malformed("veto"))?;
-                    let v = AuthEnvelope::parse(&object.envelope, bounds::VETO_BODY, bounds::VETO_ENVELOPE, false)?;
-                    let at = date(v.value.get("issued").and_then(Value::as_str).ok_or_else(|| malformed("issued"))?, "issued")?;
-                    let deadline = super::succession_status(&st)
-                        .and_then(|s| s.timing)
-                        .map(|t| t.veto_deadline_ms)
-                        .ok_or_else(|| malformed("no succession window"))?;
-                    let canon = canonical(&crate::v05::encoding::strict_parse(incoming)?)?;
-                    require(
-                        super::succession::receipt_is_valid(&st, &canon, &target, at, deadline),
-                        "not a valid receipt of the succession veto",
-                    )?;
-                } else if window_only {
-                    return Err(bad_signature("receipt home is not current").into());
-                } else if let Some(object) = stored {
+                if let Some(object) = stored {
                     let object = AuthEnvelope::parse(
                         &object.envelope,
                         bounds::TRANSITION_ENVELOPE,
@@ -1284,7 +1219,7 @@ fn admit_full(
                 let live = next
                     .pending
                     .iter()
-                    .filter(|p| p.kind != "succession" && next.visible(p, &st.recorded, now_ms, &targets))
+                    .filter(|p| next.visible(p, &st.recorded, now_ms, &targets))
                     .count();
                 if live >= 10_368 {
                     return Err(Failure::Unavailable("home pending storage full".into()).into());
@@ -1410,7 +1345,7 @@ const OFF_BRANCH: usize = 4;
 /// Replace the checkpoint's pending objects with exactly what the home stores and its heads with
 /// [`kept_heads`] (plus `new_head`, when one was just admitted). The checkpoint is rebuilt from
 /// those objects, not merged with the old ones, so nothing dropped comes back; the head marks,
-/// the succession flag and the higher high-water mark are kept.
+/// the higher high-water mark is kept.
 fn verification_clock(p: &Persisted, now_ms: i64) -> i64 {
     if p.stop_floor().is_some() || p.stopped().is_some() {
         p.objects().into_iter().flat_map(|o| &o.entries)
@@ -1453,7 +1388,6 @@ fn refresh_checkpoint(next: &mut HomeState, new_head: Option<&[u8]>, now_ms: i64
         entries: before.entries,
         pending,
         heads,
-        predecessor: before.predecessor,
     };
     let mut rebuilt = Persisted::rebuild(&objects, &p.to_bytes()?, now_ms);
     let lower = match (&p.high_water, &rebuilt.high_water) {
@@ -1491,7 +1425,7 @@ fn admit_entry(
     }
     let recording = matches!(
         entry.kind.as_str(),
-        "activate" | "vetoed" | "final" | "successionVetoed"
+        "activate" | "vetoed" | "final"
     );
     // §13.1 Ordering: a non-primary home stores an immediate entry once a primary head covers
     // it. The head may name a later entry of the same upload (`later`), so those count as the
@@ -1743,7 +1677,7 @@ fn admit_candidate(
 ) -> AdmitResult<Vec<Notice>> {
     let recording = matches!(
         entry.kind.as_str(),
-        "activate" | "vetoed" | "final" | "successionVetoed"
+        "activate" | "vetoed" | "final"
     );
     let Some(parent) = entry.previous.as_ref().filter(|p| held.iter().any(|e| &e.env.digest == *p)) else {
         return Err(Refusal::Conflict);
@@ -1761,7 +1695,6 @@ fn admit_candidate(
             entries: chain,
             pending: pending.clone(),
             heads: heads.clone(),
-            predecessor: persisted.objects().map(|o| o.predecessor.clone()).unwrap_or_default(),
         },
         &Persisted::default(),
         now_ms.max(entry.issued),
@@ -1900,227 +1833,6 @@ fn admit_candidate(
     Err(Refusal::Conflict)
 }
 
-/// A veto of a Swift succession (§15.1 step 4): stored when the succession verifier finds it
-/// valid (eligible predecessor keys, as many as `handover` has, inside the window and before
-/// the veto deadline) and receipted by a window home within 300 s of its `issued` and before the
-/// deadline. A successor home that holds a valid veto records `successionVetoed` (`record_due`).
-#[allow(clippy::too_many_arguments)]
-fn admit_succession_veto(
-    next: &mut HomeState,
-    st: &State,
-    env: &AuthEnvelope,
-    incoming: &[u8],
-    status: &super::SuccessionStatus,
-    now_ms: i64,
-    receipts: &mut Vec<ReceiptToSign>,
-    batch: &[Vec<u8>],
-) -> AdmitResult<Option<Notice>> {
-    let t = status.timing.as_ref().ok_or_else(|| malformed("no window"))?;
-    if !super::succession::veto_is_valid(st, incoming) {
-        return Err(malformed("not a valid veto of the succession").into());
-    }
-    let at = date(
-        env.value.get("issued").and_then(Value::as_str).ok_or_else(|| malformed("issued"))?,
-        "issued",
-    )?;
-    if now_ms < at {
-        return Err(Refusal::Early);
-    }
-    let in_window = now_ms <= at.saturating_add(WINDOW) && now_ms <= t.veto_deadline_ms;
-    // Receipts of it by the homes of the window's entry (§15.1 step 4), held already or in the
-    // same batch, judged by the succession verifier against that fixed set.
-    let home = next.home.clone();
-    let valid = |r: &Vec<u8>| {
-        super::succession::receipt_is_valid(st, r, &env.digest, at, t.veto_deadline_ms)
-            && RawEnvelope::parse(r, bounds::RECEIPT_BODY, false)
-                .is_ok_and(|e| e.value.get("by").and_then(Value::as_str) != Some(home.as_str()))
-    };
-    let held: Vec<Vec<u8>> = next
-        .unmatched_receipts
-        .iter()
-        .map(|r| r.envelope.clone())
-        .chain(batch.iter().cloned())
-        .filter_map(|r| crate::v05::encoding::strict_parse(&r).and_then(|v| canonical(&v)).ok())
-        .filter(|r| valid(r))
-        .collect();
-    if !in_window && held.is_empty() {
-        return Err(Refusal::Late);
-    }
-    next.add(env, incoming, "veto", status.genesis_digest.clone(), BTreeSet::new(), None)?;
-    for r in held {
-        let renv = AuthEnvelope::parse(&r, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, false)?;
-        if !next.pending.iter().any(|p| p.digest == renv.digest) {
-            next.add(&renv, &r, "receipt", env.digest.clone(), BTreeSet::new(), None)?;
-        }
-        next.unmatched_receipts.retain(|u| canonical(&crate::v05::encoding::strict_parse(&u.envelope).unwrap_or(Value::Null)).ok().as_ref() != Some(&r));
-    }
-    if in_window && t.homes.contains(&next.home) {
-        let draft = ReceiptToSign {
-            object: env.digest.clone(),
-            body: canonical(&json!({"protocol":"colophon/receipt/5", "account": st.account.as_str(),
-                "object": env.digest, "received": crate::v05::write::format_date(now_ms), "by": next.home}))?,
-        };
-        next.drafts.insert(env.digest.clone(), draft.clone());
-        receipts.push(draft);
-        return Ok(Some(Notice::new(env, "veto", at, t.veto_deadline_ms)));
-    }
-    Ok(None)
-}
-
-/// A predecessor entry published to this home (§14 `PUT {base}/predecessor/authority/<8
-/// digits>.json`, §15.1 "Published ... at the successor's homes under `{base}/predecessor/`"):
-/// the account must claim a Swift predecessor, the entry's `seq` must be the path's and at most
-/// F's (`head.seq + 1`), the home must hold no other entry at that seq, and the history verifier
-/// with it added must not stop (a forged or foreign entry stops it, or is not part of the chain
-/// the genesis claims). Returns the state to persist; an entry held already changes nothing.
-pub fn admit_predecessor(
-    home: &HomeState,
-    seq: u64,
-    incoming: &[u8],
-    now: &str,
-) -> AdmitResult<HomeState> {
-    let now_ms = date(now, "home clock")?;
-    if home.is_stopped(now_ms)? {
-        return Err(Failure::NewerFormat("the home is stopped; update it".into()).into());
-    }
-    let (persisted, st, fork) = home.context_any(now_ms)?;
-    if fork.is_some() {
-        return Err(Failure::Refused(crate::v05::Reason::Fork).into());
-    }
-    let status = super::succession_status(&st)
-        .filter(|s| s.format == "colophon/swift-keyring/2")
-        .ok_or(Failure::Refused(crate::v05::Reason::OutOfScope))?;
-    let canon = canonical(&crate::v05::encoding::strict_parse(incoming)?)?;
-    require(canon.len() <= bounds::AUTHORITY_BODY * 2, "predecessor entry too large")?;
-    let raw: Value = serde_json::from_slice(&canon).map_err(|e| malformed(e.to_string()))?;
-    let body = crate::v05::encoding::decode_base64(
-        raw.get("body").and_then(Value::as_str).ok_or_else(|| malformed("body"))?,
-        bounds::AUTHORITY_BODY * 2,
-    )?;
-    let b: Value = serde_json::from_slice(&body).map_err(|e| malformed(e.to_string()))?;
-    require(
-        b.get("seq").and_then(Value::as_u64) == Some(seq),
-        "the entry's seq is not its path's",
-    )?;
-    require(
-        seq >= 1 && seq <= status.head_seq.saturating_add(1),
-        "a predecessor entry after F",
-    )?;
-    let held = persisted.objects().map(|o| o.predecessor.clone()).unwrap_or_default();
-    let digest = crate::v05::encoding::digest(&body);
-    for h in &held {
-        let Ok(v) = serde_json::from_slice::<Value>(h) else { continue };
-        let Some(hb) = v
-            .get("body")
-            .and_then(Value::as_str)
-            .and_then(|t| crate::v05::encoding::decode_base64(t, bounds::AUTHORITY_BODY * 2).ok())
-        else {
-            continue;
-        };
-        if crate::v05::encoding::digest(&hb) == digest {
-            return Ok(home.clone());
-        }
-        let hv: Value = serde_json::from_slice(&hb).unwrap_or(Value::Null);
-        if hv.get("seq").and_then(Value::as_u64) == Some(seq) {
-            return Err(Refusal::Conflict);
-        }
-    }
-    let objects = Objects {
-        predecessor: vec![canon],
-        ..Default::default()
-    };
-    let verdict = verify_history(&objects, &persisted, now_ms);
-    if let Some(stop) = verdict.stop {
-        return Err(stop_failure(stop).into());
-    }
-    let mut next = home.clone();
-    next.set_checkpoint(Persisted::checkpoint(&objects, &persisted, now_ms).to_bytes()?);
-    Ok(next)
-}
-
-/// A predecessor entry published to a home before its first upload is verified (§14, §15.1):
-/// taken only as part of the hash chain the held genesis claims. `genesis` is the provisioned
-/// account's genesis the home holds; `staged` what it took so far. The entry at the claim's
-/// `head.seq` must have the claim's `head.digest`; an entry below it, the digest the staged entry
-/// above it names as `previous`. So the chain is published from the head down, exactly one entry
-/// fits each seq, and nothing else is kept: whoever sends other bytes is refused, and cannot
-/// occupy a place the genuine entry needs. Returns the canonical bytes to stage.
-pub fn stage_predecessor(
-    genesis: &[u8],
-    staged: &[Vec<u8>],
-    seq: u64,
-    incoming: &[u8],
-) -> AdmitResult<Vec<u8>> {
-    let g = parse_entry(genesis)?;
-    let claim = g
-        .env
-        .value
-        .get("predecessor")
-        .ok_or(Failure::Refused(crate::v05::Reason::OutOfScope))?;
-    let head_seq = claim["head"]["seq"].as_u64().ok_or_else(|| malformed("predecessor head"))?;
-    let head_digest = claim["head"]["digest"].as_str().ok_or_else(|| malformed("predecessor head"))?;
-    let canon = canonical(&crate::v05::encoding::strict_parse(incoming)?)?;
-    require(canon.len() <= bounds::AUTHORITY_BODY * 2, "predecessor entry too large")?;
-    let body_of = |b: &[u8]| -> Option<(u64, String, Option<String>)> {
-        let v: Value = serde_json::from_slice(b).ok()?;
-        let body = crate::v05::encoding::decode_base64(v.get("body")?.as_str()?, bounds::AUTHORITY_BODY * 2).ok()?;
-        let bv: Value = serde_json::from_slice(&body).ok()?;
-        Some((
-            bv.get("seq")?.as_u64()?,
-            crate::v05::encoding::digest(&body),
-            bv.get("previous").and_then(Value::as_str).map(str::to_string),
-        ))
-    };
-    let (s, d, _) = body_of(&canon).ok_or_else(|| malformed("predecessor entry"))?;
-    require(s == seq && seq >= 1 && seq <= head_seq, "a predecessor entry at its seq, up to the claimed head")?;
-    if staged.iter().any(|b| body_of(b).is_some_and(|(_, sd, _)| sd == d)) {
-        return Ok(canon);
-    }
-    let want = if seq == head_seq {
-        Some(head_digest.to_string())
-    } else {
-        staged
-            .iter()
-            .filter_map(|b| body_of(b))
-            .find(|(ss, _, _)| *ss == seq + 1)
-            .and_then(|(_, _, previous)| previous)
-    };
-    match want {
-        Some(w) if w == d => Ok(canon),
-        Some(_) => Err(malformed("not the entry the claimed chain names at this seq").into()),
-        None => Err(Failure::Unavailable(
-            "publish the predecessor from its head down: the entry above is not held".into(),
-        )
-        .into()),
-    }
-}
-
-impl HomeState {
-    /// The receipts of a successor genesis this home holds (its own and other window homes'),
-    /// served in `GET {base}/authority` `receipts` (§14).
-    pub fn succession_receipts(&self) -> Vec<Vec<u8>> {
-        self.pending
-            .iter()
-            .filter(|p| p.kind == "succession")
-            .map(|p| p.envelope.clone())
-            .collect()
-    }
-    /// The vetoes of a succession this home holds: the digests of held vetoes naming the
-    /// successor's genesis, for the recorder (`write::succession::prepare_succession_vetoed`).
-    pub fn succession_vetoes(&self, genesis: &str) -> Vec<String> {
-        self.pending
-            .iter()
-            .filter(|p| p.kind == "veto" && p.target == genesis)
-            .map(|p| p.digest.clone())
-            .collect()
-    }
-}
-
-/// The signing key of a home that was current at the succession window's entry (§15.1).
-fn window_home_key(st: &State, by: &str) -> Option<Vec<u8>> {
-    st.succession.as_ref()?.window.as_ref()?.homes.get(by).cloned()
-}
-
 /// The held entries from the genesis to `tip`, following `previous` (seq order).
 fn ancestry(held: &[super::Entry], tip: &str) -> Vec<Vec<u8>> {
     let by: BTreeMap<&str, &super::Entry> = held.iter().map(|e| (e.env.digest.as_str(), e)).collect();
@@ -2176,7 +1888,6 @@ fn branch_state(persisted: &Persisted, anchor: &str, now_ms: i64) -> Result<Stat
             entries: chain,
             pending: o.pending,
             heads: o.heads,
-            predecessor: o.predecessor,
         },
         &Persisted::default(),
         now_ms,
@@ -2278,22 +1989,6 @@ pub fn admit_first(
     incoming: &[u8],
     now: &str,
 ) -> AdmitResult<FirstUpload> {
-    admit_first_with(home, account, held, &[], incoming, now)
-}
-
-/// [`admit_first`] for a successor of a Swift library (§15.1): `predecessor` is the predecessor
-/// history published to this home before its first upload (§14 `PUT
-/// {base}/predecessor/authority/<8 digits>.json`), without which the genesis cannot be verified
-/// (`unavailable`: "predecessor history required"). Entries in it that are not the chain the
-/// genesis claims are ignored by the verifier (§15.1 "Envelopes", "Chain bound").
-pub fn admit_first_with(
-    home: &str,
-    account: &str,
-    held: &[Vec<u8>],
-    predecessor: &[Vec<u8>],
-    incoming: &[u8],
-    now: &str,
-) -> AdmitResult<FirstUpload> {
     let now_ms = date(now, "home clock")?;
     let entry = parse_entry(incoming)?;
     let have = held.len() as u64;
@@ -2315,22 +2010,10 @@ pub fn admit_first_with(
     entries.push(incoming.to_vec());
     let objects = Objects {
         entries,
-        predecessor: predecessor.to_vec(),
         ..Default::default()
     };
     let verdict = verify_history(&objects, &Persisted::default(), now_ms.max(entry.issued));
     if let Some(stop) = verdict.stop {
-        // A successor's genesis cannot be verified before its predecessor's history is held
-        // (§15.1), and that history is published to the home only after the genesis tells it
-        // which chain to take (`admit_predecessor_staged`). The genesis of the provisioned
-        // account (its body digest is the account ID, so nobody else can make one) is held, never
-        // served; anything else unverifiable is refused as before.
-        if have == 0
-            && matches!(&stop, Stop::Failed { seq: 1, failure: Failure::Unavailable(_) })
-            && entry.env.value.get("predecessor").is_some()
-        {
-            return Ok(FirstUpload::Held(objects.entries));
-        }
         return Err(stop_failure(stop).into());
     }
     if entry.issued > now_ms.saturating_add(60_000) {
@@ -2493,8 +2176,6 @@ mod visible_tests {
             object(11, "d", "transition", "t1", None),
             object(12, "d", "veto", "t2", None),
             object(13, "r7", "receipt", "d", None),
-            object(14, "s", "succession", "g", None),
-            object(15, "r8", "receipt", "s", None),
         ];
         let home = HomeState {
             version: STATE_VERSION,
@@ -2526,6 +2207,6 @@ mod visible_tests {
                 }
             }
         }
-        assert_eq!(compared, 4 * 6 * 15);
+        assert_eq!(compared, 4 * 6 * 13);
     }
 }

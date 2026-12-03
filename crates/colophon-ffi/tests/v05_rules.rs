@@ -351,15 +351,6 @@ fn identity_kinds_verdicts_status_and_controllers_are_typed() {
         Err(AccountError::BadSignature { check: Some(_), .. })
             | Err(AccountError::Malformed { .. })
     ));
-    assert_eq!(
-        account_map_swift_role("service".into()),
-        Some(AccountMemberKind::Server)
-    );
-    assert_eq!(
-        account_map_swift_role("web".into()),
-        Some(AccountMemberKind::App)
-    );
-    assert!(account_map_swift_role("robot".into()).is_none());
     assert_eq!(e.slots().unwrap()[0].kind, SlotKind::Sealed);
     // The status keeps the protocol's code and splits it.
     let s = e.status().unwrap();
@@ -399,7 +390,6 @@ fn identity_kinds_verdicts_status_and_controllers_are_typed() {
             }],
             pending: vec![],
             heads: vec![],
-            predecessor: vec![],
         },
         T0,
     )

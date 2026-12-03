@@ -1,6 +1,6 @@
 import { KeyCustodyError, HomeTransportError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
 import { keyDescriptorOf, type AsyncKeyProvider } from './keys.js';
-import type { AccountMember, Home, SealedSeed } from './records.js';
+import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.js';
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
@@ -159,6 +159,7 @@ export class ColophonSession {
    * homes appointed at once, with the creation's own engine (a passkey owner is asked once).
    */
   async create(): Promise<void> {
+    this.worker.requireOwnerController();
     await this.restore();
     // A new account, or the unfinished setup of one this device made.
     if (this.phase.kind !== 'noLibrary' && !this.current.setupPending) return;
@@ -211,12 +212,12 @@ export class ColophonSession {
    * Approves a member's request with the owner controller, spending `pairing`: confirmed on this device for exactly this
    * request's key (spec §9.1), by the six-digit code (`beginApproval`, `approvalCode`, then `pairing.confirm()` once the
    * person saw the same digits on both devices) or by `scanRequest`. Any other pairing is refused; a pairing is spent
-   * whatever the answer. `terms` overrides the requested terms: their JSON as given, or a `ServiceGrant` that narrows the
+   * whatever the answer. The default omits services. Explicit `terms` overrides the requested terms: their JSON as given, or a `ServiceGrant` that narrows the
    * request (its services, an expiry, conditions; `narrowedTerms`), refused as `invalidCommand` if it would widen it.
    */
-  approve(request: AccessRequest, pairing: glue.AccountPairing, terms?: string | ServiceGrant): Promise<void> {
-    let termsJson: string | undefined;
-    try { termsJson = typeof terms === 'object' ? narrowedTerms(request.termsJson, terms) : terms; } catch (error) { return Promise.reject(error); }
+  async approve(request: AccessRequest, pairing: glue.AccountPairing, terms?: string | ServiceGrant): Promise<void> {
+    this.worker.requireOwnerController();
+    const termsJson = typeof terms === 'object' ? narrowedTerms(request.termsJson, terms) : terms;
     return this.owner(signal => this.worker.approve(request, pairing, termsJson, signal));
   }
 
@@ -268,15 +269,15 @@ export class ColophonSession {
    */
   async beginJoinPairing(): Promise<glue.AccountPairing> { await this.restore(); return this.worker.beginJoinPairing(); }
   /** The approving device's person starts a ceremony for one incoming commitment: send `nonce` back. Call it only when the person asked (an incoming commitment is never started by itself). One ceremony at a time; every start counts toward five an hour until it confirms (§7.3). */
-  async beginApproval(commitment: Uint8Array): Promise<ApprovalStart> { await this.restore(); return this.worker.beginApproval(commitment); }
+  async beginApproval(commitment: Uint8Array): Promise<ApprovalStart> { this.worker.requireOwnerController(); await this.restore(); return this.worker.beginApproval(commitment); }
   /** The approving device received the reveal: the six digits to show. A reveal that does not open the commitment aborts and counts as a failure. */
-  approvalCode(pairing: glue.AccountPairing, e: Uint8Array, nb: Uint8Array): Promise<string> { return this.worker.approvalCode(pairing, e, nb); }
+  async approvalCode(pairing: glue.AccountPairing, e: Uint8Array, nb: Uint8Array): Promise<string> { this.worker.requireOwnerController(); return this.worker.approvalCode(pairing, e, nb); }
   /** The codes differed or the person stopped: the session ends on this device and counts as a failure. */
   rejectPairing(pairing: glue.AccountPairing): Promise<void> { return this.worker.rejectPairing(pairing); }
   /** Ends a ceremony this device started (the person cancelled, the other device went away). It stays counted. */
-  abandonApproval(pairing: glue.AccountPairing): Promise<void> { return this.worker.abandonApproval(pairing); }
+  async abandonApproval(pairing: glue.AccountPairing): Promise<void> { this.worker.requireOwnerController(); return this.worker.abandonApproval(pairing); }
   /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
-  async scanRequest(data: Uint8Array): Promise<ScannedRequest> { await this.restore(); return this.worker.scanRequest(data); }
+  async scanRequest(data: Uint8Array): Promise<ScannedRequest> { this.worker.requireOwnerController(); await this.restore(); return this.worker.scanRequest(data); }
   revoke(memberId: string): Promise<void> { return this.owner(signal => this.worker.revoke(memberId, signal)); }
   /** Leaves locally; does not revoke the member or delete the person's records. */
   async leave(): Promise<void> {
@@ -292,11 +293,30 @@ export class ColophonSession {
   /** This device's own signed membership request (its canonical envelope), to show as a QR code for the approving device to scan (`scanRequest`). */
   async exportRequest(): Promise<Uint8Array> { await this.restore(); return this.worker.exportRequest(); }
 
+  /** Prepare and save a signed request from just an account ID. Give the bytes to the owner for `scanRequest`. */
+  async requestJoin(account: string, records?: { namespace: string; access: 'read' | 'write' }[]): Promise<Uint8Array> {
+    await this.restore();
+    return this.worker.requestJoin(account, records, this.life.signal);
+  }
+
+  /** Fetch and verify this member's admission from the first configured home. False while waiting for approval. */
+  async join(account: string, signal?: AbortSignal): Promise<boolean> {
+    await this.restore();
+    const snapshot = await this.worker.join(account, signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal);
+    this.apply(snapshot);
+    return snapshot.libraryId === account && snapshot.phase.kind !== 'waitingForApproval';
+  }
+
   /** A bounded core query (`query_json`), fenced against namespace and identity changes. Returns the value's JSON. */
   async query(namespace: string, name: string, argumentsJson = '{}'): Promise<string> {
     await this.restore();
     if (!this.hasUsableContent) throw new SessionError('notReady');
     try { return this.worker.query(namespace, name, argumentsJson); } catch (error) { this.handleCommandError(error); throw error; }
+  }
+  /** The verified reason this member may not write a namespace, or undefined when allowed. */
+  async writeDenial(namespace: string): Promise<AccountDenial | undefined> {
+    await this.restore();
+    return this.worker.writeDenial(namespace);
   }
   /** The namespace's fold as the engine reports it (`view_json`, `{"ok":...,"value":...}`), for screens and tests. */
   async view(namespace: string): Promise<string> {
@@ -311,11 +331,12 @@ export class ColophonSession {
 
   /** Adds a controller key (a second device's owner key, a passkey, a security key). The owner confirms. */
   async addController(key: AsyncKeyProvider, label: string, roles: glue.ControllerRole[] = [glue.ControllerRole.Approve], immediate = true): Promise<void> {
+    this.worker.requireOwnerController();
     const descriptor = await keyDescriptorOf(key);
     return this.owner(signal => this.worker.addController(descriptor, label, roles, immediate ? glue.AddMode.Immediate : glue.AddMode.Transition, key, signal));
   }
   /** The existing device's half of "add a device": seals the vault seed to the new device. */
-  async transferSeed(pairing: glue.AccountPairing): Promise<SealedSeed> { await this.restore(); return this.worker.transferSeed(pairing, this.life.signal); }
+  async transferSeed(pairing: glue.AccountPairing): Promise<SealedSeed> { this.worker.requireOwnerController(); await this.restore(); return this.worker.transferSeed(pairing, this.life.signal); }
   /** The new device's half: takes the sealed seed and builds this controller's own slot. */
   acceptSeedTransfer(key: glue.PairingTransferKey, pairing: glue.AccountPairing, sealed: SealedSeed, label: string): Promise<void> {
     return this.owner(signal => this.worker.acceptSeedTransfer(key, pairing, sealed, label, signal));
@@ -338,6 +359,7 @@ export class ColophonSession {
   /** Suspends `key` while `transition` is pending (§8.7), and submits it like a veto. */
   suspendKey(key: string, transition: string): Promise<string> { return this.submitted('suspend', signal => this.worker.suspend(key, transition, signal)); }
   private async submitted(kind: Submission['kind'], body: (signal: AbortSignal) => Promise<{ digest: string; snapshot: SessionSnapshot }>, settled?: () => boolean): Promise<string> {
+    this.worker.requireOwnerController();
     await this.restore();
     let digest: string;
     try { const done = await body(this.life.signal); this.apply(done.snapshot); digest = done.digest; }
@@ -353,6 +375,7 @@ export class ColophonSession {
   receipts(object: string): { receipted: number; homes: number } { return this.worker.receipts(object); }
 
   private async owner(body: (signal: AbortSignal) => Promise<SessionSnapshot>): Promise<void> {
+    this.worker.requireOwnerController();
     await this.restore();
     const lease = this.context;
     try { const s = await body(this.life.signal); if (lease === this.context) this.apply(s); }

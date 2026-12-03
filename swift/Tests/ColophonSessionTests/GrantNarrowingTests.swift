@@ -14,7 +14,7 @@ struct GrantNarrowingTests {
     private let request = #"{"records":[{"access":"read","namespace":"listening.podcasts"},{"access":"write","kinds":["note.put"],"namespace":"notes"}],"services":[{"purposes":["a.b"]}]}"#
 
     @Test func aBudgetOnlyGrantKeepsEachNamespacesAccessAndTheRest() throws {
-        let terms = try object(SessionWorker.narrowed(requestTerms: request, options: GrantOptions(namespaces: nil, access: nil, expires: nil, writeBudget: 5)))
+        let terms = try object(SessionWorker.narrowed(requestTerms: request, options: RecordGrantOptions(namespaces: nil, access: nil, expires: nil, writeBudget: 5)))
         let records = try #require(terms["records"] as? [[String: Any]])
         #expect(records.map { $0["access"] as? String } == ["read", "write"])
         #expect(records[1]["kinds"] as? [String] == ["note.put"])
@@ -23,7 +23,7 @@ struct GrantNarrowingTests {
     }
 
     @Test func namespacesAndReadOnlyNarrow() throws {
-        let terms = try object(SessionWorker.narrowed(requestTerms: request, options: GrantOptions(namespaces: ["notes"], access: [.read], expires: "2027-01-01T00:00:00Z", writeBudget: nil)))
+        let terms = try object(SessionWorker.narrowed(requestTerms: request, options: RecordGrantOptions(namespaces: ["notes"], access: [.read], expires: "2027-01-01T00:00:00Z", writeBudget: nil)))
         let records = try #require(terms["records"] as? [[String: Any]])
         #expect(records.count == 1)
         #expect(records[0]["namespace"] as? String == "notes" && records[0]["access"] as? String == "read")

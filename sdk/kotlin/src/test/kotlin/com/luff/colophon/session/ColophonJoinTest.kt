@@ -39,7 +39,7 @@ class ColophonJoinTest {
     private fun invite(medium: MemoryMedium): Pair<Long, String> {
         val files = medium.snapshot()
         val entries = files.filterKeys { it.startsWith("authority/") }.toSortedMap().values.map { ByteString(it) }
-        val report = accountVerifyHistory(AuthorityObjects(entries, listOf(), listOf(), listOf()), System.currentTimeMillis())
+        val report = accountVerifyHistory(AuthorityObjects(entries, listOf(), listOf()), System.currentTimeMillis())
         assertEquals("ok", report.code)
         return report.branch.size.toLong() to report.branch.last()
     }

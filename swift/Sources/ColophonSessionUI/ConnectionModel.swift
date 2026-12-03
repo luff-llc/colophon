@@ -15,12 +15,10 @@ import Observation
             let scoped = url?.startAccessingSecurityScopedResource() == true
             defer { if scoped { url?.stopAccessingSecurityScopedResource() } }
             try await connect(purpose, location)
-            switch (purpose, location) {
-            case (.join, _):
+            switch purpose {
+            case .join:
                 nextStep = "Continue with the selected library. If it needs approval, compare this device’s pairing code on a device that already has access."
-            case (.connectAnotherDevice, .appGroup):
-                nextStep = "Open the other app on this device and choose the shared library. Approve its request only after comparing the pairing code."
-            default:
+            case .connectAnotherDevice:
                 nextStep = "On the other device, choose this library. Compare its pairing code here before approving access."
             }
             completed = true

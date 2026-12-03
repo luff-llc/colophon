@@ -33,7 +33,7 @@ import SwiftUI
     func rejoin(keys: any AsyncKeyProvider) async { phase = .waitingForApproval }
     func scanRequest(_ data: Data) async throws -> ScannedRequest { throw SessionError.notReady }
     func rejectPairing(_ pairing: AccountPairing) async throws {}
-    func approve(_ request: AccessRequest, pairing: AccountPairing, grant: GrantOptions?) async throws { requests.removeAll { $0.id == request.id }; revision += 1 }
+    func approve(_ request: AccessRequest, pairing: AccountPairing, grant: RecordGrantOptions?) async throws { requests.removeAll { $0.id == request.id }; revision += 1 }
     func revoke(memberID: String) async throws { revision += 1 }
     func veto(_ transition: String) async throws { notices = .empty }
     func acknowledgeActivation(seq: UInt64) async {
@@ -48,8 +48,7 @@ import SwiftUI
     func keepFollowUp(seq: UInt64) async throws {}
     static var host: LibraryHostActions {
         .init(containers: [
-            .init(id: "cloud", title: "iCloud Drive", kind: .iCloud, location: .iCloud(container: "preview", libraryName: "Library")),
-            .init(id: "suite", title: "Apps on This Device", kind: .appGroup, location: .appGroup(identifier: "preview", libraryName: "Library"))
+            .init(id: "cloud", title: "iCloud Drive", kind: .iCloud, location: .iCloud(container: "preview", libraryName: "Library"))
         ], connect: { _, _ in }, exportRecoveryKit: { "PREVIEW ONLY — not a recovery key" }, importRecoveryKit: { _ in })
     }
 }
@@ -59,7 +58,7 @@ private struct GatePreview: View {
     init(_ phase: SessionPhase) { _session = State(initialValue: PreviewLibrarySession(phase: phase)) }
     var body: some View {
         LibraryGate(session: session, presentation: .init(appName: "Shelf", promise: "Keep the books that stay with you."),
-                    host: PreviewLibrarySession.host, migrationProgress: 0.42) {
+                    host: PreviewLibrarySession.host) {
             Image(systemName: "books.vertical.fill").font(.largeTitle).foregroundStyle(.tint)
         } content: {
             NavigationStack { LibrarySettingsView(session: session, host: PreviewLibrarySession.host) }
@@ -74,7 +73,6 @@ private struct GatePreview: View {
 #Preview("Pairing") { GatePreview(.waitingForApproval) }
 #Preview("Access ended") { GatePreview(.denied) }
 #Preview("Unavailable") { GatePreview(.unavailable(reason: "The library folder is offline. Make it available on this device, then retry.")) }
-#Preview("Upgrading") { GatePreview(.migrating) }
 #Preview("Key failure") { GatePreview(.failed(error: .keysUnavailable(detail: "Unlock your device."))) }
 #Preview("Other failure") { GatePreview(.failed(error: .other(detail: "The library could not be opened."))) }
 #Preview("Ready · settings") { GatePreview(.ready) }

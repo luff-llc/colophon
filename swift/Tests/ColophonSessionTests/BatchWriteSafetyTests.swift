@@ -12,11 +12,11 @@ private final class HookedKeys: AsyncKeyProvider, @unchecked Sendable {
     private var signed = 0
     /// Runs `hook` with the count of signatures made since it was set, before each later one is made.
     func onSign(_ hook: (@Sendable (Int) async -> Void)?) { lock.withLock { self.hook = hook; signed = 0 } }
-    var form: KeyForm { base.form }
+    var form: SignForm { base.form }
     var supportsPRF: Bool { base.supportsPRF }
     func assert(challenge: String, prfSalt: Data?) async throws -> KeyAssertion? { try await base.assert(challenge: challenge, prfSalt: prfSalt) }
     func prf(salt: Data) async throws -> SecretBytes? { try await base.prf(salt: salt) }
-    func publicKeys() async throws -> PublicKeys { try await base.publicKeys() }
+    func publicKeys() async throws -> KeyPublicPoints { try await base.publicKeys() }
     func sign(body: Data) async throws -> Data {
         let (hook, count) = lock.withLock { () -> ((@Sendable (Int) async -> Void)?, Int) in signed += 1; return (hook, signed - 1) }
         await hook?(count)
@@ -145,7 +145,7 @@ private final class CountingMedium: RecordMedium, @unchecked Sendable {
         let second = Device(medium: first.medium)
         await second.session.restore()
         try await approveByScan(joining: second.session, approving: first.session,
-                                grant: GrantOptions(namespaces: nil, access: nil, expires: nil, writeBudget: 2))
+                                grant: RecordGrantOptions(namespaces: nil, access: nil, expires: nil, writeBudget: 2))
         await second.session.refresh()
         try #require(second.session.phase == .ready, "\(second.session.phase) \(second.session.lastError ?? "")")
         let stopped = await interruption {
@@ -173,7 +173,7 @@ private final class CountingMedium: RecordMedium, @unchecked Sendable {
         await second.session.restore()
         let expires = ISO8601DateFormatter().string(from: clock.now.addingTimeInterval(3600))
         try await approveByScan(joining: second.session, approving: first.session,
-                                grant: GrantOptions(namespaces: nil, access: nil, expires: expires, writeBudget: nil))
+                                grant: RecordGrantOptions(namespaces: nil, access: nil, expires: expires, writeBudget: nil))
         await second.session.refresh()
         try #require(second.session.phase == .ready, "\(second.session.phase) \(second.session.lastError ?? "")")
         keys.onSign { count in if count == 0 { clock.advance(by: 7200) } }

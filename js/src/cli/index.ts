@@ -1,0 +1,238 @@
+import { type ColophonSession, type HomeTransport } from '../session/index.js';
+import { SecretDirectory } from '../session/node.js';
+import { CliError, help, jsonObject, parseArgs, required, usage } from './args.js';
+import { importBooks } from './books.js';
+import { createMcpHandler, mcpLogger, mcpNamespaces } from './mcp.js';
+import { mcpHttpOptions, readMcpVerificationCode, serveMcpHttp, serveMcpStdio } from './mcp-io.js';
+import { mcpStatus, requestMcpCode, startMcpControl } from './mcp-control.js';
+import { McpPairings } from './mcp-pairings.js';
+import { mcpRelayOrigin, requireRelayRuntime, serveMcpRelay } from './mcp-relay.js';
+import { accountConfiguration, approve, describeMember, encodeRequest, errorInfo, resolveMember } from './members.js';
+import { inbox, read, say, write } from './records.js';
+import { importSaved } from './saved.js';
+import { configure, connect, load, open, sync, type Configuration } from './state.js';
+
+declare const process: {
+  on(event: 'SIGINT' | 'SIGTERM', listener: () => void): void;
+  off(event: 'SIGINT' | 'SIGTERM', listener: () => void): void;
+};
+
+interface RunOptions {
+  out?: (line: string) => void;
+  err?: (line: string) => void;
+  transport?: HomeTransport;
+  provisionToken?: string;
+}
+
+const stringify = (value: unknown): string => JSON.stringify(value, (_key, item: unknown) => typeof item === 'bigint' ? item.toString() : item);
+
+function plainLines(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(plainLines).join('\n');
+  if (value === null || typeof value !== 'object') return stringify(value);
+  return Object.entries(value).filter(([, item]) => item !== undefined).map(([key, item]) => `${key}=${stringify(item)}`).join(' ');
+}
+
+async function publish(session: ColophonSession, home: string, value: unknown): Promise<unknown> {
+  try { await sync(session, home); }
+  catch (error) {
+    const { code, message } = errorInfo(error);
+    throw new CliError(code, `Saved locally. ${message} Run status to retry the exchange.`, value);
+  }
+  return value;
+}
+
+async function status(session: ColophonSession, config: Configuration) {
+  let lastSync: { ok: boolean; code?: string; at?: number };
+  try {
+    await connect(session, config);
+    lastSync = { ok: true, at: session.state.lastSyncedMs };
+  } catch (error) { lastSync = { ok: false, code: errorInfo(error).code }; }
+  const member = session.members.find(m => m.id === session.memberId);
+  return {
+    account: session.libraryId ?? config.account ?? null, home: config.home, member: session.memberId ?? null,
+    identity: member ? describeMember(member) : { role: config.role, label: config.label, grant: null, expires: null },
+    homes: session.homes, phase: session.phase.kind, lastSync,
+  };
+}
+
+/** CLI entry, with injectable output and transport for the real-home journey. */
+export async function run(argv: readonly string[], options: RunOptions = {}): Promise<number> {
+  const out = options.out ?? console.log;
+  const err = options.err ?? console.error;
+  const endOptions = argv.indexOf('--');
+  let json = argv.slice(0, endOptions === -1 ? argv.length : endOptions).includes('--json');
+  let session: ColophonSession | undefined;
+  try {
+    const args = parseArgs(argv);
+    json = args.json;
+    const { command, flags, positionals } = args;
+    const print = (value: unknown, lines?: string): void => out(json ? stringify(value) : lines ?? plainLines(value));
+    if (command === 'help') { print(help); return 0; }
+    if (command === 'import' && !['books', 'saved'].includes(positionals[0]!)) usage('Expected import books or import saved followed by a JSON file.');
+    const relay = flags.has('relay') ? mcpRelayOrigin(required(flags, 'relay')) : undefined;
+    if (relay) {
+      if (['http', 'token-file', 'allow-origin'].some(flag => flags.has(flag))) usage('--relay cannot be combined with HTTP server options.');
+      requireRelayRuntime();
+    }
+    const http = command === 'mcp' ? mcpHttpOptions(flags) : undefined;
+    const served = command === 'mcp' ? mcpNamespaces(flags.get('namespaces')) : undefined;
+    if (relay && served?.includes('notes')) usage('Relay MCP serves reading.books and reading.saved.');
+
+    const initial = command === 'create' || command === 'request' ? accountConfiguration(command, flags) : undefined;
+    const directory = new SecretDirectory(args.directory);
+    switch (command) {
+      case 'mcp-pairings': print(new McpPairings(directory).list()); return 0;
+      case 'mcp-code': {
+        const code = await requestMcpCode(directory);
+        print({ code }, code);
+        return 0;
+      }
+      case 'mcp-status': print(mcpStatus(directory)); return 0;
+      case 'mcp-approve': {
+        const pairings = new McpPairings(directory);
+        if (!flags.has('wait')) {
+          if (!positionals[0] || flags.has('code')) usage('Expected mcp-approve <code> or mcp-approve --wait <seconds> [--code <code>].');
+          print(pairings.decide(positionals[0], 'approved'));
+          return 0;
+        }
+        const wait = required(flags, 'wait');
+        const seconds = Number(wait);
+        if (positionals.length || !/^\d+$/.test(wait) || !Number.isSafeInteger(seconds) || seconds < 1) {
+          usage('Expected --wait <positive whole seconds> and an optional --code <code>.');
+        }
+        print(await pairings.approveNext(seconds, async ({ name, client, code }) => {
+          err(`Pairing request from ${stringify(name)} (${stringify(client)}). Verification code ${code}.`);
+          const supplied = flags.get('code');
+          if (supplied !== undefined) return supplied;
+          err('Enter the verification code shown by the chat app.');
+          return readMcpVerificationCode();
+        }));
+        return 0;
+      }
+      case 'mcp-deny': print(new McpPairings(directory).decide(positionals[0]!, 'denied')); return 0;
+      case 'mcp-revoke': print(new McpPairings(directory).revoke(positionals[0]!)); return 0;
+    }
+    const config = initial ? configure(directory, initial) : load(directory);
+    if (!config) throw new CliError('notReady', 'Run create or request to set up this directory.');
+    if ((command === 'approve' || command === 'revoke') && config.role !== 'owner') {
+      throw new CliError('noOwnerController', 'This directory does not hold an owner controller.');
+    }
+    const opened = await open(directory, config, { ...options, readOnly: command === 'mcp' });
+    session = opened.session;
+    await session.restore();
+    session.stopSync();
+
+    if (command === 'create') {
+      await session.create();
+      session.stopSync();
+      if (opened.provisioningError() !== undefined) throw opened.provisioningError();
+      const account = session.libraryId;
+      if (!account || !session.hasUsableContent || session.state.setupPending) {
+        throw new CliError('notReady', session.lastError ?? 'Account setup has not completed.');
+      }
+      print(await publish(session, config.home, { account, home: config.home }));
+      return 0;
+    }
+    if (command === 'request') {
+      const request = encodeRequest(await session.requestJoin(config.account!, config.records));
+      print({ request }, request);
+      return 0;
+    }
+    if (command === 'status') {
+      const result = await status(session, config);
+      print(result);
+      return result.lastSync.ok ? 0 : 1;
+    }
+    if (command === 'mcp') {
+      const log = mcpLogger(err);
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      const control = startMcpControl(directory, relay ? 'relay' : http ? 'http' : 'stdio', line => log('warning', { message: line }));
+      let handler: Awaited<ReturnType<typeof createMcpHandler>> | undefined;
+      if (relay) {
+        process.on('SIGINT', stop);
+        process.on('SIGTERM', stop);
+      }
+      try {
+        handler = await createMcpHandler(session, config, served!, { warn: line => log('warning', { message: line }),
+          log, relay: !!relay, previous: control.previous, onStatus: status => control.home(status) });
+        if (relay) await serveMcpRelay(handler, directory, relay, { out: tunnel => print({ tunnel }, tunnel), err, control, signal: controller.signal });
+        else if (http) await (await serveMcpHttp(handler, http)).closed;
+        else await serveMcpStdio(handler, out);
+        return 0;
+      } finally {
+        if (relay) {
+          process.off('SIGINT', stop);
+          process.off('SIGTERM', stop);
+        }
+        handler?.close();
+        control.close();
+      }
+    }
+
+    await connect(session, config);
+    const [first, second, third] = positionals;
+    switch (command) {
+      case 'approve': {
+        const result = await approve(session, first!, flags, summary => { if (!json) err(plainLines(summary)); });
+        print(await publish(session, config.home, result), `Approved ${result.member}`);
+        break;
+      }
+      case 'members':
+        print(session.members.map(describeMember));
+        break;
+      case 'revoke': {
+        const member = resolveMember(session, first!);
+        await session.revoke(member);
+        print(await publish(session, config.home, { revoked: member }));
+        break;
+      }
+      case 'read':
+        out(await read(session, first!, second, third));
+        break;
+      case 'import': {
+        if (first === 'saved') {
+          const { summary, wrote } = await importSaved(session, second!, flags.has('dry-run'));
+          print(wrote ? await publish(session, config.home, summary) : summary);
+          return Object.keys(summary.skipped).length || Object.keys(summary.notes.skipped).length ? 1 : 0;
+        }
+        const { summary, wrote } = await importBooks(session, second!, flags.has('dry-run'));
+        print(wrote ? await publish(session, config.home, summary) : summary);
+        return summary.refusals.length ? 1 : 0;
+      }
+      case 'write':
+        print(await publish(session, config.home, await write(session, first!, second!, third!)));
+        break;
+      case 'say':
+        print(await publish(session, config.home, await say(session, first!, flags.get('to'))));
+        break;
+      case 'inbox': {
+        const seen = new Set<string>();
+        const result = await inbox(session, flags.get('since'), seen);
+        const display = (page: typeof result) => print(page, [
+          ...page.messages.map(message => `${stringify(message.at)} ${message.from}${message.to ? ' -> ' + message.to : ''} ${stringify(message.text)}`),
+          ...(page.cursor ? [`cursor ${page.cursor}`] : []),
+        ].join('\n'));
+        display(result);
+        while (flags.has('watch')) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          await sync(session, config.home);
+          const next = await inbox(session, undefined, seen);
+          if (next.messages.length) display(next);
+        }
+        break;
+      }
+      case 'sign': {
+        const call = await session.signCall(required(flags, 'audience'), required(flags, 'purpose'), jsonObject(flags.get('args') ?? '{}'));
+        print({ call }, call);
+        break;
+      }
+    }
+    return 0;
+  } catch (error) {
+    const result = errorInfo(error);
+    err(json ? stringify({ ok: false, ...result }) : `${result.code} ${stringify(result.message)}${result.saved === undefined ? '' : ` saved=${stringify(result.saved)}`}`);
+    return 1;
+  } finally { session?.shutdown(); }
+}

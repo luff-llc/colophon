@@ -39,32 +39,61 @@ public final class MemoryDeviceSecrets: DeviceSecretStore, @unchecked Sendable {
 /// (`CFDataCreateWithBytesNoCopy` over the owned memory, for the duration of `SecItemAdd`).
 public struct KeychainDeviceSecrets: DeviceSecretStore {
     public let service: String
-    public init(service: String = "org.luff.colophon.device-key") { self.service = service }
+    private let accessGroup: String?
+    private let items: any KeychainItemStore
+
+    public init(service: String = "org.luff.colophon.device-key", accessGroup: String? = nil) {
+        self.init(service: service, accessGroup: accessGroup, items: KeychainSecret())
+    }
+    init(service: String, accessGroup: String?, items: any KeychainItemStore) {
+        self.service = service; self.accessGroup = accessGroup; self.items = items
+    }
     public func key(for account: String) throws -> SecretBytes {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                    kSecAttrAccount as String: account, kSecAttrSynchronizable as String: false]
-        if let existing = try KeychainSecret.read(query) {
+        let item = KeychainItem(service: service, account: account, accessGroup: accessGroup)
+        if let existing = try items.read(item) {
             guard existing.count == 32 else { throw StorageError.unavailable("Keychain: the device key has the wrong length") }
             return existing
         }
         let fresh = try SecretBytes.random(count: 32)
-        let created = KeychainSecret.add(query, secret: fresh, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+        let created = items.add(item, secret: fresh, tag: nil)
         if created == errSecDuplicateItem { return try key(for: account) }
         guard created == errSecSuccess else { throw StorageError.unavailable("Keychain: \(created)") }
         return fresh
     }
     public func remove(account: String) throws {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw StorageError.unavailable("Keychain: \(status)") }
+        try items.remove(KeychainItem(service: service, account: account, accessGroup: accessGroup))
+    }
+    func removeAll() throws { try items.remove(KeychainItem(service: service, account: nil, accessGroup: accessGroup)) }
+}
+
+struct KeychainItem: Hashable, Sendable {
+    let service: String
+    let account: String?
+    let accessGroup: String?
+
+    var query: [String: Any] {
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                    kSecAttrSynchronizable as String: false]
+        if let account { query[kSecAttrAccount as String] = account }
+        if let accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+            query[kSecUseDataProtectionKeychain as String] = true
+        }
+        return query
     }
 }
 
-/// The narrowest Keychain calls for a secret value.
-enum KeychainSecret {
+protocol KeychainItemStore: Sendable {
+    func read(_ item: KeychainItem) throws -> SecretBytes?
+    func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus
+    func update(_ item: KeychainItem, data: Data, matchingTag: Data) -> OSStatus
+    func remove(_ item: KeychainItem) throws
+}
+
+struct KeychainSecret: KeychainItemStore {
     /// The item's data copied into `SecretBytes` straight from the returned `CFData`; nil when there is no item.
-    static func read(_ query: [String: Any]) throws -> SecretBytes? {
-        var lookup = query
+    func read(_ item: KeychainItem) throws -> SecretBytes? {
+        var lookup = item.query
         lookup[kSecReturnData as String] = true
         lookup[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -79,14 +108,24 @@ enum KeychainSecret {
         return SecretBytes(copying: UnsafeRawBufferPointer(start: bytes, count: length))
     }
     /// Adds an item whose data is `secret`, lent without a copy for the duration of the call.
-    static func add(_ query: [String: Any], secret: SecretBytes, accessible: CFString) -> OSStatus {
+    func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus {
         secret.withUnsafeBytes { buffer -> OSStatus in
             guard let base = buffer.baseAddress?.assumingMemoryBound(to: UInt8.self),
                   let data = CFDataCreateWithBytesNoCopy(kCFAllocatorDefault, base, buffer.count, kCFAllocatorNull) else { return errSecParam }
-            var add = query
+            var add = item.query
             add[kSecValueData as String] = data
-            add[kSecAttrAccessible as String] = accessible
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            if let tag { add[kSecAttrGeneric as String] = tag }
             return SecItemAdd(add as CFDictionary, nil)
         }
+    }
+    func update(_ item: KeychainItem, data: Data, matchingTag: Data) -> OSStatus {
+        var query = item.query
+        query[kSecAttrGeneric as String] = matchingTag
+        return SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    }
+    func remove(_ item: KeychainItem) throws {
+        let status = SecItemDelete(item.query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw StorageError.unavailable("Keychain: \(status)") }
     }
 }

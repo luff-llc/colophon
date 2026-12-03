@@ -38,7 +38,7 @@ use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::records::{
     admit, admit_opened, chain_heads, epoch_info, judge_core, operation_id, revocation_reach,
-    verified_headers, Admission, AuthorView, EpochKey, EpochKeys, HeaderFormat, HeldRecord,
+    verified_headers, Admission, AuthorView, EpochKey, EpochKeys, HeldRecord,
     Judgement, Kept, Level, NamespaceView, OperationHeader, RecordAuthority,
 };
 use crate::v05::terms::{Access, Terms, TermsKind};
@@ -316,7 +316,7 @@ pub fn prepare_renew_shares(
 #[derive(Clone, Debug)]
 pub enum Keep {
     /// Every header the host holds: each namespace's maximal `/5` heads (every fork head, at
-    /// most 16 per namespace) go in `heads`, and every legacy `/3` header's digest in `kept`.
+    /// most 16 per namespace) go in `heads`.
     /// More than 16 maximal heads in a namespace is refused: say what to keep with
     /// [`Keep::Explicit`].
     Everything,
@@ -447,7 +447,7 @@ pub fn prepare_revoke(
             let mut kept: Vec<String> = headers
                 .iter()
                 .filter(|h| {
-                    h.format == HeaderFormat::V3 || (h.live && !reached.contains(&h.digest))
+                    h.live && !reached.contains(&h.digest)
                 })
                 .map(|h| h.digest.clone())
                 .collect();

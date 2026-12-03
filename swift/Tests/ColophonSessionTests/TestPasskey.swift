@@ -15,7 +15,7 @@ final class TestPasskey: AsyncKeyProvider, @unchecked Sendable {
     var assertCount: Int { lock.withLock { assertions } }
     private(set) var prfRequests = 0
     init(rp: String = "id.example.com", credential: Data = Data([1, 2, 3])) { self.rp = rp; self.credential = credential }
-    var form: KeyForm { .webauthn }
+    var form: SignForm { .webauthn }
     var supportsPRF: Bool { true }
     static func prfOutput(_ salt: Data) -> SecretBytes { SecretBytes(copying: SHA256.hash(data: Data("test-prf".utf8) + salt)) }
     func assert(challenge: String, prfSalt: Data?) async throws -> KeyAssertion? {
@@ -30,7 +30,7 @@ final class TestPasskey: AsyncKeyProvider, @unchecked Sendable {
         return KeyAssertion(signature: signature, authenticatorData: authData, clientData: clientData, prf: prfSalt.map(Self.prfOutput))
     }
     func prf(salt: Data) async throws -> SecretBytes? { lock.withLock { prfRequests += 1 }; return Self.prfOutput(salt) }
-    func publicKeys() async throws -> PublicKeys { PublicKeys(signing: key.publicKey.x963Representation, agreement: Data()) }
+    func publicKeys() async throws -> KeyPublicPoints { KeyPublicPoints(signing: key.publicKey.x963Representation, agreement: Data()) }
     func sign(body: Data) async throws -> Data { throw KeyProviderError.unsupportedHere }
     func sharedSecret(peer: Data) async throws -> SecretBytes { throw KeyProviderError.unsupportedHere }
     func keyDescriptor() async throws -> KeyDescriptorView {

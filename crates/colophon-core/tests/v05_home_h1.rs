@@ -41,7 +41,7 @@ fn time(bytes: &[u8]) -> i64 {
 }
 fn key_for(id: &str) -> SigningKey {
     let keys: Value =
-        serde_json::from_slice(&fs::read(root().join("conformance/0.4/keys/keys.json")).unwrap())
+        serde_json::from_slice(&fs::read(root().join("crates/colophon-core/tests/v5_candidate/key-material.json")).unwrap())
             .unwrap();
     for k in keys["software"].as_array().unwrap() {
         if k["id"] == id {

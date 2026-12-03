@@ -90,19 +90,6 @@ pub fn occurrence_id(library: &str, namespace: &str, source: &Value) -> Result<S
     ]))?)[..32]
         .into())
 }
-/// Additive earlier-prefix comparison. Changed outcomes always become explicit alternatives;
-/// this function never emits an unconditional mutation or rewrites signed destination history.
-pub fn reconcile_prefix(
-    previous: &BTreeMap<String, Value>,
-    current: &BTreeMap<String, Value>,
-    imported_heads: &Value,
-) -> Vec<Value> {
-    previous.keys().chain(current.keys()).collect::<BTreeSet<_>>().into_iter()
-        .filter(|key| previous.get(*key) != current.get(*key))
-        .map(|key| json!({"key":key,"historical":true,"reason":"sourceOutcomeChanged","previous":previous.get(key),"candidate":current.get(key),"importedHeads":imported_heads}))
-        .collect()
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct ImportState {
     namespace: String,
@@ -120,9 +107,6 @@ pub(crate) struct ImportState {
     invalid: BTreeSet<String>,
 }
 impl ImportState {
-    pub(crate) fn can_insert_retained(&self) -> bool {
-        self.batches.is_empty() && self.alternatives.is_empty() && self.invalid.is_empty()
-    }
     pub(crate) fn bind_admitted_prefix(&mut self, prefix: String) {
         self.revision = prefix;
     }

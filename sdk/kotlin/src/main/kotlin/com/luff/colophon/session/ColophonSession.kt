@@ -217,7 +217,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      * Approves a member's request with the owner controller, spending `pairing`: confirmed on this device for exactly this
      * request's key (spec §9.1), by the six-digit code (`beginApproval`, `approvalCode`, then `pairing.confirm()` once the
      * person saw the same digits on both devices) or by `scanRequest`. Any other pairing is refused; a pairing is spent
-     * whatever the answer. `termsJson` overrides the requested terms.
+     * whatever the answer. The default omits services. `termsJson` supplies explicit grant terms.
      */
     suspend fun approve(request: AccessRequest, pairing: AccountPairing, termsJson: String? = null) = owner { worker.approve(request, pairing, termsJson) }
     /**
@@ -231,7 +231,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
 
     /**
      * Approves this device's own request with the owner controller (Colophon 0.5.7): the request this session made
-     * (`exportRequest()`), read as the scan path reads it, and approved as requested. For a device whose owner controller
+     * (`exportRequest()`), read as the scan path reads it, and approved with services omitted. For a device whose owner controller
      * is a key it holds (a passkey with a slot of its own) and that is not a member yet: a recovery, or a join approved
      * without another device ([ColophonJoin.approveOwnJoinWithPasskey]). With [expected], only when the stored request is
      * exactly those bytes. A session that is not waiting for approval, or a stored request that is not this device's (or

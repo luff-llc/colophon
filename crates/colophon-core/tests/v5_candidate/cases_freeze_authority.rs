@@ -397,45 +397,6 @@ fn f3(o: &mut Out) {
         &["8.4", "8.5"],
     );
 
-    // `upgrade/then-v5-layout` (built by `cases_a.rs`) sets layout 2 in an account already at
-    // layout 2: under F3 that transition is void. Its entries are unchanged; its expectation is
-    // replaced here. `upgrade/then-v5-layout-3` keeps the case's intent with a real raise.
-    let dir = "upgrade/then-v5-layout";
-    let case: Value = serde_json::from_slice(&o[&format!("{dir}/case.json")]).unwrap();
-    let mut voided = case.clone();
-    voided["description"] =
-        json!("A layout component that does not raise the layout voids the transition.");
-    voided["expected"]["colophon-0.5"] = json!("malformed");
-    voided["sections"] = json!(["5.1", "8.2", "8.5", "16.1"]);
-    write(o, &format!("{dir}/case.json"), &voided);
-    let mut raised = case;
-    raised["description"] = json!(
-        "After the upgrade, a /5 transition raising the layout to 3 under the control rule: the upgrade door, newerFormat."
-    );
-    raised["expected"]["colophon-0.5"] = json!("newerFormat");
-    raised["sections"] = json!(["5.1", "8.2", "16.1", "20"]);
-    let dir3 = "upgrade/then-v5-layout-3";
-    for seq in 1..=3 {
-        let rel = format!("records/authority/{seq:08}.json");
-        let data = o[&format!("{dir}/{rel}")].clone();
-        write_raw(o, &format!("{dir3}/{rel}"), data);
-    }
-    let rel4 = "records/authority/00000004.json";
-    let act: Value = serde_json::from_slice(&o[&format!("{dir}/{rel4}")]).unwrap();
-    let mut act_body = body_json(&act);
-    let t_env: Value =
-        serde_json::from_slice(&unb64(act_body["transition"].as_str().unwrap())).unwrap();
-    let mut t_body = body_json(&t_env);
-    t_body["change"]["layout"] = json!(3);
-    let signer = software(t_body["by"].as_str().unwrap()).unwrap();
-    act_body["transition"] = json!(emb(&envelope(&t_body, &signer)));
-    // As `cases_a.rs` writes the extension entry: canonical bytes, no trailing newline.
-    write_raw(
-        o,
-        &format!("{dir3}/{rel4}"),
-        canonical(&json!({"body": b64(&canonical(&act_body))})),
-    );
-    write(o, &format!("{dir3}/case.json"), &raised);
 }
 
 /// F2 (§8.5 "Current principal"; design §2).
@@ -477,8 +438,8 @@ fn f2(o: &mut Out) {
         o,
         "f2-end-sessions-current-unknown-field",
         &c,
-        bad("newerFormat", 3),
-        "A current member's own endSessions with an unknown field: the member rule holds, then the unknown field is newerFormat.",
+        bad("malformed", 3),
+        "A current member's own endSessions with an unknown field: the member rule holds, then the unknown field is malformed. A member cannot stop readers; a format is closed, and a new field needs a new format.",
         &["1", "8.5"],
     );
 

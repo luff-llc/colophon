@@ -91,6 +91,8 @@ class RelayHome(val base: String,
             put("COLOPHON_RELAY_HOME_SLOTS", "home=$account@$base")
             put("COLOPHON_HOME_KEY", jwk)
             put("COLOPHON_HOME_WASM", module.path)
+            // The test homes forward to each other over loopback, which a deployed home refuses.
+            put("COLOPHON_PEER_ALLOW_PRIVATE", "1")
             put("COLOPHON_RELAY_CLOCK_FILE", clock.path)
             put("COLOPHON_RELAY_TICK_MS", if (clockSource == null) "50" else "0")
         }

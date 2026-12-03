@@ -5,7 +5,6 @@ import com.luff.colophon.AccountIdentityKind
 import com.luff.colophon.ControllerRole
 import com.luff.colophon.KeyDescriptorView
 import com.luff.colophon.ListedPath
-import com.luff.colophon.PublicKeys
 import com.luff.colophon.SignForm
 import kotlinx.coroutines.runBlocking
 import org.junit.Test

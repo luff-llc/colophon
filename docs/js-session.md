@@ -1,17 +1,12 @@
 # The JavaScript session on Colophon 0.5
 
-`ColophonSession` (`@colophon/core/session`, source in `js/src/session/`) is the one object a web app holds over a
+`ColophonSession` (from `@colophon/core` or `@colophon/core/session`, source in `js/src/session/`) is the one object a web app holds over a
 Colophon 0.5 account. It gives a web app what [the Apple session](session.md) and [the Kotlin session](android.md) give
 native apps, with the same names where JavaScript allows, over the `web05` wasm-bindgen exports
 ([bindings-05.md](bindings-05.md)). It also runs under Bun and Node (tools, agents, tests).
 
 What the session decides: nothing about the account. Every verdict (phase, access, notices, deadlines, who may veto) is
 the engine's; the session only chooses what to show and what to call next.
-
-The 0.4 package (`@colophon/core`, `js/src/index.ts`, [js-api.md](js-api.md)) is unchanged and still built from the same
-wasm module. What still applies from it: the build (`js/scripts/build.sh`), and the shape of its WebCrypto and passkey
-providers, which the session's own `WebCryptoKeyProvider` and `PasskeyProvider` follow. Its `Library` object and
-`KeyProvider` are 0.4 only.
 
 ## The pieces
 
@@ -31,7 +26,7 @@ providers, which the session's own `WebCryptoKeyProvider` and `PasskeyProvider` 
 
 ```ts
 import { init, ColophonSession, IndexedDBMedium, IndexedDBPrivateStore, WebCryptoKeyStore, WebCryptoKeyProvider,
-         WebCryptoDeviceSecrets, PasskeyProvider, attachPageLifecycle } from '@colophon/core/session';
+         WebCryptoDeviceSecrets, PasskeyProvider, attachPageLifecycle } from '@colophon/core';
 
 await init(wasmUrl);                                             // once; a bundled app passes the module's URL
 const session = new ColophonSession({
@@ -49,8 +44,8 @@ session.subscribe(state => render(state));
 ```
 
 * `keys` is the content member: it signs records and opens the member's epoch shares (a silent ECDH). `ownerController`
-  is a controller of the account, asked only for owner operations: creation, approving a member, revoking, adding a
-  controller, veto, seed transfer.
+  is optional. Owner operations such as creation, approval, revocation, veto and seed transfer require it and reject
+  with `SessionError` code `noOwnerController` when it is absent.
 * **One home** is the supported configuration in 0.5; more than one is experimental (spec §13.1).
 * **Homes (spec §18).** `create()` refuses with `noHome` unless `homes` is non-empty or `createWithoutHome` is set
   (`createWithoutHome` is the supported path for a library that syncs only through a shared folder; see the host rules in
@@ -135,6 +130,32 @@ over; copies the JavaScript engine makes when it moves or grows an array; the co
 overwrites that one: the three secret records are wiped by the call that consumes them, and freed blocks by the
 zero-on-free allocator); and a page that is frozen or paged out. No secret is in an error, a `toString` or a
 `toJSON`.
+
+### Headless members
+
+Use the same local directories on every start. The records directory must already hold the account's authority
+history, for example from a shared folder. On first restore, send `await session.exportRequest()` to an owner for
+approval. The session becomes ready when the approved authority history reaches its records directory.
+
+```ts
+import { init, ColophonSession } from '@colophon/core/session';
+import { FileDeviceSecrets, FileKeyProvider, FileMedium, FilePrivateStore } from '@colophon/core/session/node';
+
+await init();
+const session = new ColophonSession({
+  memberLabel: 'Notes agent', namespaces: ['notes'],
+  medium: new FileMedium('./library'),
+  privateStore: new FilePrivateStore('./device/private'),
+  keys: await FileKeyProvider.openOrCreate('./device/keys'),
+  deviceSecrets: new FileDeviceSecrets('./device/secrets'),
+});
+await session.restore();
+```
+
+Keep the key and secret directories on a local POSIX filesystem under a trusted parent, outside the records
+directory. Their directories use mode `0700` and files use `0600`. Both P-256 private keys are stored as PKCS#8
+and imported into non-extractable WebCrypto handles on open. The on-disk keys and the per-account 32-byte
+device secrets rely on filesystem permissions for protection. The core seals saved session state with the device secret.
 
 ## Transport
 
@@ -260,7 +281,7 @@ transition.
 
 A session may ask for **services** (spec §10.1) beside or instead of namespaces: `services: [{ audience, purposes }]` in
 the configuration. Its member request then carries them (`records` too when `namespaces` is not empty; a rig that only
-signs calls passes `namespaces: []`). An approver sees them as `AccessRequest.services` and grants them by passing a
+signs calls passes `namespaces: []`). Approval without an explicit grant omits services. An approver sees them as `AccessRequest.services` and grants them by passing a
 `ServiceGrant` to `approve(request, pairing, grant)`: the services granted (each an audience the request names, with
 purposes it asks; absent: as requested), an `expires`, and `conditions`. A grant wider than the request is
 `SessionError('invalidCommand')` before anything is signed (`narrowedTerms` makes the terms, for a host that shows them).
@@ -305,7 +326,7 @@ refused:revoked` at the door, or refused by its own check once it has synced the
 * Cancellation is an `AbortSignal`. `lock()` and `shutdown()` are synchronous.
 * Blob calls are functions taking the session (`putBlob(session, data, …)`), and take bytes, not files or streams.
 * `RecordMedium.write` is asynchronous; `changes(listener)` returns the function that stops it.
-* Not built here: the session-level steps of the Swift move (`ColophonMigration`), a UI kit, `rejoin` with a recovery
+* Not built here: a UI kit, `rejoin` with a recovery
   kit screen, file watching for `FileMedium`.
 
 ## What was run, and what was not

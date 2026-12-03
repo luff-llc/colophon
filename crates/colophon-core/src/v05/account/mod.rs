@@ -127,10 +127,6 @@
 //! | `vault_public`, `webauthn_prf_input`, `parse_registration` | already in `v05::vault`, `v05::slots` and `keys` |
 //! | `KeyProvider::sign_with`, `sign_controller_with`, `HostAction::sign_with` | gone in 0.5: the core never calls into a key provider (§3.4, §17.1). The host reads [`PendingAction::steps`] (each step's exact body, signer and WebAuthn challenge) and passes the signatures to [`Account::finish`] |
 //! | `PendingBatch::record_paths`, `HostAction::record_paths` | [`Finished::record_paths`] (the paths of what a finish produced: `authority/<seq>.json`, `transitions/<digest>.json`, `vetoes/<digest>.json`, `ops/…`); before finish, [`SigningStep::path`] |
-//! | `migration.rs`: `import_legacy_batch`, `bind_legacy_import_state` | the upgrade tooling step (plan step 8), not the account: legacy import batches are `import` records written through [`Account::begin_write`] once the account is upgraded |
-//! | the 0.4 → 0.5 in-place `upgrade` entry (§16.1) and the Swift keyring upgrade (§16.2) | `moving.rs` (package E8): [`Account::begin_upgrade`] (an associated function: a plain 0.4 history is not an account yet) and the Swift succession steps [`Account::swift_succession`], [`Account::begin_swift_veto`], [`Account::begin_swift_freeze`] and [`Account::finish_move`], [`Account::accept_predecessor_entry`], [`Account::begin_swift_copy_write`] and [`Account::finish_swift_copy_write`], [`Account::begin_swift_migration`] |
-//! | §15 succession (`successor` transition, `handover`, the freezing `layout`, `migration` entry) and §16.2 Swift succession | the Swift form is `moving.rs` (above); the `/5` form (`begin_successor`, `begin_succession_*`) is still not built here. The account reads a succession's `successor` and `migration` through the verifier's state |
-//! | §15 exit and the clean copy (§15.3, the drain window) | the copying itself is the engine's and a home's ([`engine::exchange`](crate::v05::engine::exchange), §13–§14); the account's part is the `successor` and `migration` entries above |
 //! | (new) pending transitions | [`Account::pending`], [`Account::begin_transition`], [`Account::begin_veto`], [`Account::begin_suspend`], [`Account::record_due`] (the determined `activate`, `vetoed` and `final`), [`Account::begin_resolve`] and [`Account::fork_candidates`] |
 //! | (new) notices (§17.5) | [`Account::pending`], [`Account::notices`] |
 //! | (new) shares owed | [`Account::owed_shares`], [`Account::begin_renew`] |
@@ -141,7 +137,6 @@ mod derived;
 #[doc(hidden)]
 pub use derived::set_fold_snapshot_interval;
 pub(crate) use derived::wipe_value;
-mod moving;
 mod read;
 mod stored;
 mod unlock;
@@ -151,7 +146,6 @@ pub use action::{
     RevokeKeep, SignerChoice,
 };
 pub use create::{default_policy, CreateParams, CreateProgress, Creation};
-pub use moving::{CopyWrite, MoveStage, Moved, PendingMove, SwiftSuccession};
 pub use read::Standing;
 pub use read::{
     ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
@@ -202,7 +196,7 @@ impl Identity {
 }
 
 /// Objects an account is given: authority entries, pending transitions, vetoes and receipts,
-/// heads, the predecessor of a successor, and held records.
+/// heads and held records.
 #[derive(Clone, Debug, Default)]
 pub struct Incoming {
     /// Authority-side objects.
@@ -231,7 +225,7 @@ pub struct Status {
     pub stopped: Option<Stopped>,
 }
 
-/// Where a reader stopped (§1 "A stop", §20 "The upgrade door"). Derived only from the verified
+/// Where a reader stopped (§1 "A stop", §20). Derived only from the verified
 /// history: never from a home's answer or a refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stopped {
@@ -453,7 +447,7 @@ fn check_identity(me: &Identity) -> Result<()> {
 /// Bounds on an incoming set, before any copy is made.
 fn check_bounds(held: &Objects, records: &[HeldRecord], more: &Incoming) -> Result<()> {
     let count =
-        |o: &Objects| o.entries.len() + o.pending.len() + o.heads.len() + o.predecessor.len();
+        |o: &Objects| o.entries.len() + o.pending.len() + o.heads.len();
     let incoming = count(&more.objects) + more.records.len();
     require(
         incoming <= MAX_OBJECTS
@@ -468,7 +462,6 @@ fn check_bounds(held: &Objects, records: &[HeldRecord], more: &Incoming) -> Resu
         (&more.objects.entries, MAX_OBJECT_BYTES),
         (&more.objects.pending, MAX_OBJECT_BYTES),
         (&more.objects.heads, MAX_OBJECT_BYTES),
-        (&more.objects.predecessor, MAX_OBJECT_BYTES),
     ] {
         for b in list {
             require(b.len() <= cap, "an object exceeds its bound")?;
@@ -483,7 +476,7 @@ fn check_bounds(held: &Objects, records: &[HeldRecord], more: &Incoming) -> Resu
         require(r.path.len() <= 512, "a record path exceeds its bound")?;
         total = total.saturating_add(r.bytes.len());
     }
-    let held_total: usize = [&held.entries, &held.pending, &held.heads, &held.predecessor]
+    let held_total: usize = [&held.entries, &held.pending, &held.heads]
         .iter()
         .flat_map(|l| l.iter())
         .map(Vec::len)
@@ -505,7 +498,6 @@ fn union(into: &mut Objects, from: &Objects) -> bool {
         (&mut into.entries, &from.entries),
         (&mut into.pending, &from.pending),
         (&mut into.heads, &from.heads),
-        (&mut into.predecessor, &from.predecessor),
     ] {
         let mut seen: BTreeSet<Vec<u8>> = dst.iter().cloned().collect();
         for b in src {
@@ -803,13 +795,6 @@ impl Account {
                 None,
             )?;
         }
-        let persisted = if crate::v05::history::succession_status(d.auth.state())
-            .is_some_and(|s| s.verified.is_some())
-        {
-            persisted.with_succession_verified()
-        } else {
-            persisted
-        };
         let mut a = Self {
             me: me.clone(),
             now_ms,
@@ -1020,14 +1005,6 @@ impl Account {
         now_ms: i64,
     ) -> Changes {
         let mut changes = self.diff(&d, &objects);
-        // §15.1: a verifier that has seen the succession verified keeps it. The fact is stored
-        // with the persisted verifier state, never re-derived and never lost when heads age.
-        let mut persisted = persisted;
-        if crate::v05::history::succession_status(d.auth.state())
-            .is_some_and(|s| s.verified.is_some())
-        {
-            persisted = persisted.with_succession_verified();
-        }
         self.d = d;
         self.objects = objects;
         self.records = records;
@@ -1887,7 +1864,6 @@ impl Account {
             };
             let hashes = crate::engine::prefix_hashes(&s.order);
             let fold = crate::engine::Namespace {
-                revision: 0,
                 state,
                 order: s.order,
                 hashes,
@@ -1908,11 +1884,6 @@ impl Account {
                 ),
             );
         }
-    }
-    /// Whether this account has seen its succession verified (§15.1), kept in its persisted
-    /// verifier state.
-    pub fn succession_seen_verified(&self) -> bool {
-        self.persisted.succession_verified()
     }
     /// The record-layer view of the verified history, for the engine (crate-private: it holds
     /// no secret, but the engine must not take verified state from a caller, so it reads this).
@@ -2044,17 +2015,10 @@ impl Account {
             &next.effective,
             &self.objects,
         );
-        let mut persisted = self.persisted.clone();
-        if crate::v05::history::succession_status(next.auth.state())
-            .is_some_and(|s| s.verified.is_some())
-        {
-            persisted = persisted.with_succession_verified();
-        }
         self.d.verdict = next.verdict;
         self.d.auth = next.auth;
         self.d.effective = next.effective;
         self.d.verified_pending = next.verified_pending;
-        self.persisted = persisted;
         self.now_ms = now_ms;
         self.note_pending();
         let now = self.pending_digests();
@@ -2117,8 +2081,7 @@ impl Account {
         let foreign = before - incoming.objects.entries.len();
         let only_records = incoming.objects.entries.is_empty()
             && incoming.objects.pending.is_empty()
-            && incoming.objects.heads.is_empty()
-            && incoming.objects.predecessor.is_empty();
+            && incoming.objects.heads.is_empty();
         if only_records {
             // New records after nothing else: the derivation is extended, not rebuilt, and no
             // held record or object is copied.

@@ -199,7 +199,7 @@ private final class ErrorBox: @unchecked Sendable { private let lock = NSLock();
 private struct SoftwareKeysAdapter: AsyncKeyProvider {
     let account: Account
     init(_ account: Account) { self.account = account }
-    func publicKeys() async throws -> PublicKeys { PublicKeys(signing: account.signing.publicKey.x963Representation, agreement: account.agreement.publicKey.x963Representation) }
+    func publicKeys() async throws -> KeyPublicPoints { KeyPublicPoints(signing: account.signing.publicKey.x963Representation, agreement: account.agreement.publicKey.x963Representation) }
     func sign(body: Data) async throws -> Data { try account.signing.signature(for: body).rawRepresentation }
     func sharedSecret(peer: Data) async throws -> SecretBytes {
         SecretBytes(copying: try account.agreement.sharedSecretFromKeyAgreement(with: try P256.KeyAgreement.PublicKey(x963Representation: peer)))

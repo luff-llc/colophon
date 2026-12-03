@@ -7,19 +7,12 @@ public struct SecurityKeyProvider: AsyncKeyProvider {
     /// Core-parsed public descriptor to use in a controller or a PRF route.
     public var descriptor: KeyDescriptor { base.descriptor }
     /// WebAuthn assertions retain their original DER and signed bytes.
-    public var form: KeyForm { .webauthn }
+    public var form: SignForm { .webauthn }
     public var supportsPRF: Bool { base.ceremonies.supportsPRF(kind: .securityKey) }
 
     /// Uses a registered credential with injectable platform ceremonies.
     public init(descriptor: KeyDescriptor, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies()) {
         base = WebAuthnProvider(kind: .securityKey, descriptor: descriptor, ceremonies: ceremonies)
-    }
-
-    /// Registers an ES256 credential and returns the core-parsed descriptor, never a registration PRF output.
-    public static func register(relyingParty: String, userID: Data, userName: String, challenge: Data,
-                                authorityOrigins: [String] = [], ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies()) async throws -> KeyDescriptor {
-        try await WebAuthnProvider.register(kind: .securityKey, relyingParty: relyingParty, userID: userID,
-                                           userName: userName, challenge: challenge, authorityOrigins: authorityOrigins, ceremonies: ceremonies)
     }
 
     /// Restricts get to this credential; use the core's fresh challenge and salt when building a slot.
@@ -29,7 +22,7 @@ public struct SecurityKeyProvider: AsyncKeyProvider {
     /// Evaluates an existing slot's exact salt. Missing PRF fails explicitly without a fallback.
     public func prf(salt: Data) async throws -> SecretBytes? { try await base.prf(salt: salt) }
     /// Returns the signing point; WebAuthn has no agreement key, represented here by empty bytes.
-    public func publicKeys() async throws -> PublicKeys { PublicKeys(signing: descriptor.signing, agreement: Data()) }
+    public func publicKeys() async throws -> KeyPublicPoints { KeyPublicPoints(signing: descriptor.signing, agreement: Data()) }
     /// WebAuthn requires assert so its authenticatorData and clientData cannot be discarded.
     public func sign(body: Data) async throws -> Data { throw KeyProviderError.unsupportedHere }
     /// WebAuthn credentials do not expose ECDH.

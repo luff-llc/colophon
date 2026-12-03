@@ -8,21 +8,6 @@ struct WebAuthnProvider: Sendable {
     let descriptor: KeyDescriptor
     let ceremonies: any WebAuthnCeremonies
 
-    static func register(kind: CredentialKind, relyingParty: String, userID: Data, userName: String,
-                         challenge: Data, authorityOrigins: [String] = [], ceremonies: any WebAuthnCeremonies) async throws -> KeyDescriptor {
-        try checkPlatform(kind: kind, ceremonies: ceremonies)
-        let registration: Registration
-        do {
-            try Task.checkCancellation()
-            registration = try await ceremonies.register(kind: kind, rpID: relyingParty, userID: userID,
-                                                          userName: userName, challenge: challenge)
-            try Task.checkCancellation()
-        } catch { throw KeyProviderError.map(error) }
-        let descriptor = try KeyDescriptor(attestationObject: registration.attestationObject, relyingParty: relyingParty, authorityOrigins: authorityOrigins)
-        guard descriptor.credential == registration.credentialID else { throw KeyProviderError.credentialMissing }
-        return descriptor
-    }
-
     func assert(challenge: String, prfSalt: Data?) async throws -> KeyAssertion {
         try Self.checkPlatform(kind: kind, ceremonies: ceremonies)
         if let prfSalt {

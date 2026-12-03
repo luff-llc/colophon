@@ -8,7 +8,7 @@ public struct SessionKeyFailure: Error, Sendable, LocalizedError {
 /// Classifies provider failures at their origin, preserving storage/core errors separately.
 struct SessionKeys: AsyncKeyProvider {
     let base: any AsyncKeyProvider
-    var form: KeyForm { base.form }
+    var form: SignForm { base.form }
     var supportsPRF: Bool { base.supportsPRF }
     func assert(challenge: String, prfSalt: Data?) async throws -> KeyAssertion? {
         do { return try await base.assert(challenge: challenge, prfSalt: prfSalt) }
@@ -20,7 +20,7 @@ struct SessionKeys: AsyncKeyProvider {
         catch is CancellationError { throw CancellationError() }
         catch { throw SessionKeyFailure(detail: error.localizedDescription) }
     }
-    func publicKeys() async throws -> PublicKeys {
+    func publicKeys() async throws -> KeyPublicPoints {
         do { return try await base.publicKeys() }
         catch is CancellationError { throw CancellationError() }
         catch { throw SessionKeyFailure(detail: error.localizedDescription) }

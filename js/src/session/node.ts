@@ -2,11 +2,13 @@
  * File-backed storage for Node and Bun: tests, command-line tools and agents. Not for browsers (`indexeddb.ts`).
  */
 import * as fs from 'node:fs';
-import { dirname, join } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { dirname, join, resolve } from 'node:path';
+import { createHash, createPrivateKey, createPublicKey, randomUUID } from 'node:crypto';
 import { StorageError } from './errors.js';
+import { WebCryptoKeyProvider, type AsyncKeyProvider } from './keys.js';
 import { ChangeHints, planBatch, RecordPaths, type MediumEntry, type MediumWrite, type RecordMedium } from './medium.js';
-import type { PrivateStore } from './private.js';
+import type { DeviceSecretStore, PrivateStore } from './private.js';
+import { SecretBytes, withEntropy } from './secrets.js';
 
 declare const process: { pid: number; kill(pid: number, signal: number): boolean };
 
@@ -259,4 +261,169 @@ export class FilePrivateStore implements PrivateStore {
     syncDirectory(this.directory);
   }
   async remove(name: string): Promise<void> { fs.rmSync(this.path(name), { force: true }); }
+}
+
+function hasCode(error: unknown, code: string): boolean {
+  return error instanceof Error && 'code' in error && error.code === code;
+}
+
+/** Separate from the session's private cache: only this process's user may access these files. */
+/** @internal */
+export class SecretDirectory {
+  readonly path: string;
+  constructor(directory: string) {
+    this.path = resolve(directory);
+    try { fs.mkdirSync(this.path, { recursive: true, mode: 0o700 }); }
+    catch { throw StorageError.unavailable('Could not create the secret directory.'); }
+    this.check();
+  }
+
+  private check(): void {
+    try {
+      const stat = fs.lstatSync(this.path);
+      if (stat.isDirectory() && (stat.mode & 0o7777) === 0o700) return;
+    } catch { /* report a storage error without a platform-specific cause */ }
+    throw StorageError.unavailable('Expected a secret directory with mode 0700 and no symbolic link.');
+  }
+
+  private checkFile(stat: ReturnType<typeof fs.lstatSync>): void {
+    if (!stat.isFile() || (stat.mode & 0o7777) !== 0o600) {
+      throw StorageError.unavailable('Expected a regular secret file with mode 0600 and no symbolic link.');
+    }
+  }
+
+  read(name: string, maximum: number): Uint8Array<ArrayBuffer> | undefined {
+    this.check();
+    let fd: number;
+    try { fd = fs.openSync(join(this.path, name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); }
+    catch (error) {
+      if (hasCode(error, 'ENOENT')) return undefined;
+      throw StorageError.unavailable('Could not open the secret file without following symbolic links.');
+    }
+    try {
+      const stat = fs.fstatSync(fd);
+      this.checkFile(stat);
+      if (stat.size > maximum) throw StorageError.unavailable('The secret file has an invalid size.');
+      return fs.readFileSync(fd);
+    } catch (error) {
+      throw error instanceof StorageError ? error : StorageError.unavailable('Could not read the secret file.');
+    } finally { fs.closeSync(fd); }
+  }
+
+  insert(name: string, bytes: Uint8Array): void {
+    this.check();
+    const temporary = join(this.path, `.${name}.${randomUUID()}.tmp`);
+    try {
+      writeDurably(temporary, bytes);
+      this.checkFile(fs.lstatSync(temporary));
+      // A plain rename can replace the first process's key. Link a fully synced file only if the name is free.
+      try { fs.linkSync(temporary, join(this.path, name)); }
+      catch (error) { if (!hasCode(error, 'EEXIST')) throw error; }
+    } catch (error) {
+      throw error instanceof StorageError ? error : StorageError.unavailable('Could not store the secret file.');
+    }
+    finally {
+      fs.rmSync(temporary, { force: true });
+      syncDirectory(this.path);
+    }
+  }
+
+  remove(name: string): void {
+    this.check();
+    const path = join(this.path, name);
+    try { this.checkFile(fs.lstatSync(path)); fs.rmSync(path, { force: true }); }
+    catch (error) {
+      if (hasCode(error, 'ENOENT')) return;
+      throw error instanceof StorageError ? error : StorageError.unavailable('Could not remove the secret file.');
+    }
+    syncDirectory(this.path);
+  }
+}
+
+const signingAlgorithm = { name: 'ECDSA', namedCurve: 'P-256' } as const;
+const agreementAlgorithm = { name: 'ECDH', namedCurve: 'P-256' } as const;
+const memberFile = 'member-keys.bin';
+
+/** One member identity per directory. The live WebCrypto private handles are non-extractable. */
+export class FileKeyProvider implements AsyncKeyProvider {
+  #keys: WebCryptoKeyProvider;
+  private constructor(keys: WebCryptoKeyProvider) { this.#keys = keys; }
+
+  static async openOrCreate(directory: string): Promise<FileKeyProvider> {
+    const store = new SecretDirectory(directory);
+    let bytes = store.read(memberFile, 1024);
+    if (!bytes) {
+      const fresh = await FileKeyProvider.generate();
+      try { store.insert(memberFile, fresh); } finally { fresh.fill(0); }
+      bytes = store.read(memberFile, 1024);
+    }
+    if (!bytes) throw StorageError.unavailable('The stored member keys are missing.');
+    try {
+      // Version, big-endian signing length, signing PKCS#8, agreement PKCS#8.
+      if (bytes.length < 4 || bytes[0] !== 1) throw StorageError.unavailable('Invalid member key file.');
+      const agreementAt = 3 + new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint16(1);
+      if (agreementAt <= 3 || agreementAt >= bytes.length) throw StorageError.unavailable('Invalid member key file.');
+      const signing = await FileKeyProvider.importPair(bytes.subarray(3, agreementAt), signingAlgorithm, ['sign'], ['verify']);
+      const agreement = await FileKeyProvider.importPair(bytes.subarray(agreementAt), agreementAlgorithm, ['deriveBits'], []);
+      return new FileKeyProvider(await WebCryptoKeyProvider.from({ signing, agreement }));
+    } catch { throw StorageError.unavailable('Invalid member key file.'); }
+    finally { bytes.fill(0); }
+  }
+
+  private static async generate(): Promise<Uint8Array> {
+    let signing: Uint8Array | undefined;
+    let agreement: Uint8Array | undefined;
+    try {
+      const s = await crypto.subtle.generateKey(signingAlgorithm, true, ['sign', 'verify']);
+      signing = new Uint8Array(await crypto.subtle.exportKey('pkcs8', s.privateKey));
+      const a = await crypto.subtle.generateKey(agreementAlgorithm, true, ['deriveBits']);
+      agreement = new Uint8Array(await crypto.subtle.exportKey('pkcs8', a.privateKey));
+      const bytes = new Uint8Array(3 + signing.length + agreement.length);
+      bytes[0] = 1;
+      new DataView(bytes.buffer).setUint16(1, signing.length);
+      bytes.set(signing, 3);
+      bytes.set(agreement, 3 + signing.length);
+      return bytes;
+    } catch { throw StorageError.unavailable('Could not generate member keys.'); }
+    finally { signing?.fill(0); agreement?.fill(0); }
+  }
+
+  private static async importPair(pkcs8: Uint8Array<ArrayBuffer>, algorithm: EcKeyImportParams,
+                                  privateUsages: KeyUsage[], publicUsages: KeyUsage[]): Promise<CryptoKeyPair> {
+    const spki = createPublicKey(createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' })).export({ format: 'der', type: 'spki' });
+    return {
+      privateKey: await crypto.subtle.importKey('pkcs8', pkcs8, algorithm, false, privateUsages),
+      publicKey: await crypto.subtle.importKey('spki', spki, algorithm, true, publicUsages),
+    };
+  }
+
+  publicKeys(): ReturnType<AsyncKeyProvider['publicKeys']> { return this.#keys.publicKeys(); }
+  sign(body: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> { return this.#keys.sign(body, signal); }
+  sharedSecret(peer: Uint8Array, signal?: AbortSignal): Promise<SecretBytes> { return this.#keys.sharedSecret(peer, signal); }
+  toString(): string { return 'FileKeyProvider'; }
+}
+
+/** One 32-byte saved-state key per account, in a process-private directory. */
+export class FileDeviceSecrets implements DeviceSecretStore {
+  #store: SecretDirectory;
+  constructor(directory: string) { this.#store = new SecretDirectory(directory); }
+
+  private name(account: string): string {
+    // Hash the account name so arbitrary account strings cannot become paths.
+    return `device-secret-${sha256(new TextEncoder().encode(account))}`;
+  }
+
+  async key(account: string): Promise<SecretBytes> {
+    const name = this.name(account);
+    let bytes = this.#store.read(name, 32);
+    if (!bytes) {
+      withEntropy(32, fresh => this.#store.insert(name, fresh));
+      bytes = this.#store.read(name, 32);
+    }
+    if (bytes?.length === 32) return SecretBytes.adopt(bytes);
+    bytes?.fill(0);
+    throw StorageError.unavailable('The device secret is missing or has an invalid size.');
+  }
+
+  async remove(account: string): Promise<void> { this.#store.remove(this.name(account)); }
 }

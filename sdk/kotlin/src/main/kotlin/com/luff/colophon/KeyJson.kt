@@ -11,31 +11,31 @@ internal sealed class KeyJson {
         fun string(key: String): String? = when (val value = fields[key]) {
             null, Null -> null
             is Text -> value.value
-            else -> throw BindingException.InvalidData("Journal field $key is not a string")
+            else -> throw IllegalArgumentException("Journal field $key is not a string")
         }
         fun bool(key: String): Boolean? = when (val value = fields[key]) {
             null, Null -> null
             is Bool -> value.value
-            else -> throw BindingException.InvalidData("Journal field $key is not a boolean")
+            else -> throw IllegalArgumentException("Journal field $key is not a boolean")
         }
         fun stringList(key: String): List<String> = when (val value = fields[key]) {
             null, Null -> emptyList()
             is Array -> value.items.map {
-                (it as? Text)?.value ?: throw BindingException.InvalidData("Journal list $key must be strings")
+                (it as? Text)?.value ?: throw IllegalArgumentException("Journal list $key must be strings")
             }
-            else -> throw BindingException.InvalidData("Journal field $key is not an array")
+            else -> throw IllegalArgumentException("Journal field $key is not an array")
         }
         fun stringMap(key: String): Map<String, String> = when (val value = fields[key]) {
             null, Null -> emptyMap()
             is Obj -> value.fields.mapValues { (_, nested) ->
-                (nested as? Text)?.value ?: throw BindingException.InvalidData("Journal pending values must be strings")
+                (nested as? Text)?.value ?: throw IllegalArgumentException("Journal pending values must be strings")
             }
-            else -> throw BindingException.InvalidData("Journal field $key is not an object")
+            else -> throw IllegalArgumentException("Journal field $key is not an object")
         }
         fun array(key: String): List<KeyJson> = when (val value = fields[key]) {
             null, Null -> emptyList()
             is Array -> value.items
-            else -> throw BindingException.InvalidData("JSON field $key is not an array")
+            else -> throw IllegalArgumentException("JSON field $key is not an array")
         }
     }
 }
@@ -56,7 +56,7 @@ internal class KeyJsonParser(private val text: String) {
             't', 'f' -> parseBool()
             'n' -> parseNull()
             '-', in '0'..'9' -> parseNumber()
-            else -> throw BindingException.InvalidData("Malformed JSON value")
+            else -> throw IllegalArgumentException("Malformed JSON value")
         }
     }
 
@@ -72,7 +72,7 @@ internal class KeyJsonParser(private val text: String) {
             val key = parseString()
             skipWhitespace()
             expect(':')
-            if (fields.containsKey(key)) throw BindingException.InvalidData("Duplicate JSON member")
+            if (fields.containsKey(key)) throw IllegalArgumentException("Duplicate JSON member")
             fields[key] = parseValue()
             skipWhitespace()
             when (peek()) {
@@ -81,7 +81,7 @@ internal class KeyJsonParser(private val text: String) {
                     i++
                     return KeyJson.Obj(fields)
                 }
-                else -> throw BindingException.InvalidData("Malformed JSON object")
+                else -> throw IllegalArgumentException("Malformed JSON object")
             }
         }
     }
@@ -103,7 +103,7 @@ internal class KeyJsonParser(private val text: String) {
                     i++
                     return KeyJson.Array(items)
                 }
-                else -> throw BindingException.InvalidData("Malformed JSON array")
+                else -> throw IllegalArgumentException("Malformed JSON array")
             }
         }
     }
@@ -111,7 +111,7 @@ internal class KeyJsonParser(private val text: String) {
     private fun parseNumber(): KeyJson.Number {
         val start = i
         if (i < text.length && text[i] == '-') i++
-        if (i >= text.length || !text[i].isDigit()) throw BindingException.InvalidData("Malformed JSON number")
+        if (i >= text.length || !text[i].isDigit()) throw IllegalArgumentException("Malformed JSON number")
         if (text[i] == '0') {
             i++
         } else {
@@ -119,13 +119,13 @@ internal class KeyJsonParser(private val text: String) {
         }
         if (i < text.length && text[i] == '.') {
             i++
-            if (i >= text.length || !text[i].isDigit()) throw BindingException.InvalidData("Malformed JSON number")
+            if (i >= text.length || !text[i].isDigit()) throw IllegalArgumentException("Malformed JSON number")
             while (i < text.length && text[i].isDigit()) i++
         }
         if (i < text.length && (text[i] == 'e' || text[i] == 'E')) {
             i++
             if (i < text.length && (text[i] == '+' || text[i] == '-')) i++
-            if (i >= text.length || !text[i].isDigit()) throw BindingException.InvalidData("Malformed JSON number")
+            if (i >= text.length || !text[i].isDigit()) throw IllegalArgumentException("Malformed JSON number")
             while (i < text.length && text[i].isDigit()) i++
         }
         return KeyJson.Number(text.substring(start, i))
@@ -140,11 +140,11 @@ internal class KeyJsonParser(private val text: String) {
             i += 5
             KeyJson.Bool(false)
         }
-        else -> throw BindingException.InvalidData("Malformed JSON boolean")
+        else -> throw IllegalArgumentException("Malformed JSON boolean")
     }
 
     private fun parseNull(): KeyJson.Null {
-        if (!text.startsWith("null", i)) throw BindingException.InvalidData("Malformed JSON null")
+        if (!text.startsWith("null", i)) throw IllegalArgumentException("Malformed JSON null")
         i += 4
         return KeyJson.Null
     }
@@ -157,7 +157,7 @@ internal class KeyJsonParser(private val text: String) {
             when (val ch = text[i++]) {
                 '"' -> return out.toString()
                 '\\' -> {
-                    if (i >= text.length) throw BindingException.InvalidData("Truncated JSON string")
+                    if (i >= text.length) throw IllegalArgumentException("Truncated JSON string")
                     out.append(
                         when (val next = text[i++]) {
                             '"', '\\', '/' -> next
@@ -167,43 +167,43 @@ internal class KeyJsonParser(private val text: String) {
                             'r' -> '\r'
                             't' -> '\t'
                             'u' -> {
-                                if (i + 4 > text.length) throw BindingException.InvalidData("Truncated JSON string")
+                                if (i + 4 > text.length) throw IllegalArgumentException("Truncated JSON string")
                                 val hex = text.substring(i, i + 4)
                                 i += 4
-                                val code = hex.toIntOrNull(16) ?: throw BindingException.InvalidData("Bad JSON escape")
+                                val code = hex.toIntOrNull(16) ?: throw IllegalArgumentException("Bad JSON escape")
                                 code.toChar()
                             }
-                            else -> throw BindingException.InvalidData("Bad JSON escape")
+                            else -> throw IllegalArgumentException("Bad JSON escape")
                         },
                     )
                 }
                 else -> {
-                    if (ch < ' ') throw BindingException.InvalidData("JSON control character")
+                    if (ch < ' ') throw IllegalArgumentException("JSON control character")
                     out.append(ch)
                 }
             }
         }
-        throw BindingException.InvalidData("Unterminated JSON string")
+        throw IllegalArgumentException("Unterminated JSON string")
     }
 
     private fun expect(ch: Char) {
         skipWhitespace()
-        if (i >= text.length || text[i] != ch) throw BindingException.InvalidData("Expected $ch")
+        if (i >= text.length || text[i] != ch) throw IllegalArgumentException("Expected $ch")
         i++
     }
 
     private fun peek(): Char {
         skipWhitespace()
-        if (i >= text.length) throw BindingException.InvalidData("Truncated JSON")
+        if (i >= text.length) throw IllegalArgumentException("Truncated JSON")
         return text[i]
     }
 }
 
 internal fun keyObject(bytes: ByteArray): KeyJson.Obj {
     val parser = KeyJsonParser(bytes.toString(Charsets.UTF_8))
-    val result = parser.parseValue() as? KeyJson.Obj ?: throw BindingException.InvalidData("Expected JSON object")
+    val result = parser.parseValue() as? KeyJson.Obj ?: throw IllegalArgumentException("Expected JSON object")
     parser.skipWhitespace()
-    if (!parser.done()) throw BindingException.InvalidData("Trailing JSON")
+    if (!parser.done()) throw IllegalArgumentException("Trailing JSON")
     return result
 }
 

@@ -3,11 +3,14 @@
   "version": "0.6.0-dev",
   "description": "Colophon for JavaScript: the Rust core in WebAssembly with host-owned WebCrypto keys, the 0.5 session, the 0.6 hosts and the now-playing cell",
   "type": "module",
+  "bin": {
+    "colophon": "./dist/cli/bin.js"
+  },
   "license": "Apache-2.0",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "types": "./dist/session/index.d.ts",
+      "import": "./dist/session/index.js"
     },
     "./session": {
       "types": "./dist/session/index.d.ts",
@@ -21,6 +24,10 @@
       "types": "./dist/hosts/index.d.ts",
       "import": "./dist/hosts/index.js"
     },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "import": "./dist/server/index.js"
+    },
     "./listening": {
       "types": "./dist/listening/index.d.ts",
       "import": "./dist/listening/index.js"
@@ -31,7 +38,6 @@
   ],
   "scripts": {
     "build": "bash scripts/build.sh",
-    "test": "node scripts/key-security.mjs && node scripts/smoke.mjs",
     "test:session": "bash ../scripts/test-js.sh",
     "test:hosts": "bash scripts/test-hosts.sh"
   },

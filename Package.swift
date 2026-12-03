@@ -14,12 +14,9 @@ let package = Package(name: "ColophonSDK", platforms: [.macOS(.v14), .iOS(.v17),
   .library(name: "ColophonListeningKit", targets: ["ColophonListeningKit"]),
   .library(name: "ColophonSavedKit", targets: ["ColophonSavedKit"]),
   .library(name: "ColophonNotesKit", targets: ["ColophonNotesKit"]),
-  .library(name: "ColophonMigration", targets: ["ColophonMigration"]),
 ], targets: [
   .target(name: "ColophonKeys", dependencies: ["ColophonKit"], path: "swift/Sources/ColophonKeys"),
   .testTarget(name: "ColophonKeysTests", dependencies: ["ColophonKeys"], path: "swift/Tests/ColophonKeysTests"),
-  .target(name: "ColophonMigration", dependencies: ["ColophonSession"], path: "swift/Sources/ColophonMigration"),
-  .testTarget(name: "ColophonMigrationTests", dependencies: ["ColophonMigration", "ColophonSession"], path: "swift/Tests/ColophonMigrationTests"),
   .target(name: "ColophonKitStorage", path: "swift/Sources/ColophonKitStorage"),
   .target(name: "ColophonBooksKit", dependencies: ["ColophonSession"], path: "swift/Sources/ColophonBooksKit"),
   // The listening kit includes the `now-playing` cell over the 0.6 hosts (docs/now-playing.md).

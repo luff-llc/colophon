@@ -1,13 +1,11 @@
 package org.luff.colophon.keys
 
-import com.luff.colophon.KeyForm
 import com.luff.colophon.KeyJson
-import com.luff.colophon.WebauthnResult
+import com.luff.colophon.session.KeyAssertion
+import com.luff.colophon.session.SecretBytes
 import com.luff.colophon.keyObject
 import com.luff.colophon.keyQuote
-import com.luff.colophon.parseRegistration
 import java.security.MessageDigest
-import java.security.SecureRandom
 import java.util.Base64
 
 /** Suspends for platform UI. Implementations return Credential Manager's original JSON. */
@@ -19,23 +17,20 @@ interface CredentialClient {
 }
 
 /**
- * Async passkey controller for the native begin/finish APIs. It deliberately does not block
- * Credential Manager UI inside W5's synchronous ControllerProvider callback.
+ * Async passkey assertions through Credential Manager.
  */
 class PasskeyProvider private constructor(descriptor: ByteArray, private val credentials: CredentialClient) {
     private val key = descriptor.copyOf()
     private val fields = keyObject(key)
     private val rp = required(fields, "rp")
     private val credential = Base64.getDecoder().decode(required(fields, "credential"))
-    /** The authority signature form. */
-    val form: KeyForm get() = KeyForm.WEBAUTHN
     /** Descriptor parsed by the core; add this app's origin to the controller before publication. */
     fun descriptor(): ByteArray = key.copyOf()
     /** Public signing point, for selecting native signing steps. */
     fun signingPublicKey(): ByteArray = Base64.getDecoder().decode(required(fields, "signing"))
 
     /** Exact core challenge; every get allows only this one credential and requires UV. */
-    suspend fun assert(challenge: String, prfSalt: ByteArray? = null): WebauthnResult {
+    suspend fun assert(challenge: String, prfSalt: ByteArray? = null): KeyAssertion {
         require(prfSalt == null || prfSalt.size == 32) { "PRF salt must be 32 bytes" }
         val extension = prfSalt?.let { ",\"extensions\":{\"prf\":{\"eval\":{\"first\":\"${url(it)}\"}}}" }.orEmpty()
         val request = """{"challenge":${keyQuote(challenge)},"rpId":${keyQuote(rp)},"allowCredentials":[{"type":"public-key","id":"${url(credential)}"}],"userVerification":"required"$extension}"""
@@ -47,27 +42,11 @@ class PasskeyProvider private constructor(descriptor: ByteArray, private val cre
                 ?: keyFailure(KeyOutcome.UNSUPPORTED_HERE, "WebAuthn PRF missing results.first")
             decode(first).also { if (it.size != 32) keyFailure(KeyOutcome.UNSUPPORTED_HERE, "WebAuthn PRF result must be 32 bytes") }
         }
-        return WebauthnResult(decode(required(response, "signature")), decode(required(response, "authenticatorData")),
-            decode(required(response, "clientDataJSON")), output)
+        return KeyAssertion(decode(required(response, "signature")), decode(required(response, "authenticatorData")),
+            decode(required(response, "clientDataJSON")), output?.let { SecretBytes.adopt(it) })
     }
 
     companion object {
-        /**
-         * Register ES256 as a discoverable credential (`residentKey: "required"`, `requireResidentKey: true`, as
-         * Android's passkey guide asks). No registration-time PRF output is retained or used.
-         */
-        suspend fun register(rp: String, rpName: String, userID: ByteArray, userName: String, displayName: String,
-                             credentials: CredentialClient, challenge: ByteArray = ByteArray(32).also(SecureRandom()::nextBytes)): PasskeyProvider {
-            val request = """{"rp":{"id":${keyQuote(rp)},"name":${keyQuote(rpName)}},"user":{"id":"${url(userID)}","name":${keyQuote(userName)},"displayName":${keyQuote(displayName)}},"challenge":"${url(challenge)}","pubKeyCredParams":[{"type":"public-key","alg":-7}],"attestation":"none","authenticatorSelection":{"userVerification":"required","residentKey":"required","requireResidentKey":true},"extensions":{"prf":{}}}"""
-            val result = keyObject(keyCall { credentials.create(request) }.toByteArray())
-            val attestation = decode(required(obj(result, "response"), "attestationObject"))
-            val key = parseRegistration(attestation, rp)
-            if (!decode(required(result, "rawId")).contentEquals(Base64.getDecoder().decode(required(keyObject(key), "credential")))) {
-                keyFailure(KeyOutcome.CREDENTIAL_MISSING, "Registration credential does not match attestation")
-            }
-            return PasskeyProvider(key, credentials)
-        }
-
         /** Restore the core-validated descriptor persisted by the host, without registering again. */
         fun restore(descriptor: ByteArray, credentials: CredentialClient): PasskeyProvider {
             require(required(keyObject(descriptor), "form") == "webauthn") { "Expected WebAuthn descriptor" }
@@ -103,7 +82,7 @@ fun apkKeyHashOrigin(signingCertificate: ByteArray): String =
 internal fun url(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 private fun decode(value: String): ByteArray = Base64.getUrlDecoder().decode(value)
 private fun required(value: KeyJson.Obj, name: String): String = value.string(name)
-    ?: throw com.luff.colophon.BindingException.InvalidData("Missing $name")
+    ?: throw IllegalArgumentException("Missing $name")
 private fun obj(value: KeyJson.Obj, name: String): KeyJson.Obj = optionalObj(value, name)
-    ?: throw com.luff.colophon.BindingException.InvalidData("Missing $name")
+    ?: throw IllegalArgumentException("Missing $name")
 private fun optionalObj(value: KeyJson.Obj?, name: String): KeyJson.Obj? = value?.fields?.get(name) as? KeyJson.Obj

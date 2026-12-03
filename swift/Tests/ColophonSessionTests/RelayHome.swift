@@ -97,6 +97,7 @@ final class RelayHome: @unchecked Sendable {
         env["COLOPHON_RELAY_HOME_SLOTS"] = "home=\(account)@\(base)"
         env["COLOPHON_HOME_KEY"] = jwk
         env["COLOPHON_HOME_WASM"] = module.path
+        env["COLOPHON_PEER_ALLOW_PRIVATE"] = "1"
         env["COLOPHON_RELAY_CLOCK_FILE"] = clock.path
         env["COLOPHON_RELAY_TICK_MS"] = clockSource == nil ? "50" : "0"
         p.environment = env

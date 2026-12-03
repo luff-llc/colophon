@@ -14,7 +14,6 @@ import Observation
     public private(set) var namespaceRevisions: [String: UInt64] = [:]
     public private(set) var libraryID: String?
     public private(set) var memberID: String?
-    /// New in 0.5: `AccountMember` (the 0.4 `Member` record is the old export's).
     public private(set) var members: [AccountMember] = []
     public private(set) var requests: [AccessRequest] = []
     public private(set) var lastError: String?
@@ -68,8 +67,10 @@ import Observation
     @ObservationIgnored var refreshWillFinish: (@MainActor () async throws -> Void)?
     @ObservationIgnored private var retryCreate = false
 
-    public init(configuration: SessionConfiguration) {
-        worker = SessionWorker(configuration: configuration); homesConfigured = !configuration.homes.isEmpty
+    public convenience init(configuration: SessionConfiguration) { self.init(configuration: configuration, expectedAccount: nil) }
+
+    init(configuration: SessionConfiguration, expectedAccount: String?) {
+        worker = SessionWorker(configuration: configuration, expectedAccount: expectedAccount); homesConfigured = !configuration.homes.isEmpty
         if homesConfigured { syncState = .idle }
     }
     deinit { checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel(); syncTask?.cancel(); dueTask?.cancel() }
@@ -258,27 +259,25 @@ import Observation
     /// `pairing`: confirmed on this device for exactly this request's key (spec §9.1), by the six-digit code
     /// (`beginApproval`, `approvalCode`, then `pairing.confirm()` once the person saw the same digits on both
     /// devices) or by `scanRequest`. Any other pairing is refused; a pairing is spent whatever the answer.
-    /// In `grant`, a field left nil inherits the request; a field given must narrow it: an expiry later than a requested
+    /// This overload omits services. In `grant`, a field left nil inherits the request; a field given must narrow it: an expiry later than a requested
     /// one or a write budget larger than a requested one is `SessionError.invalidCommand`, and the pairing is not spent.
-    public func approve(_ request: AccessRequest, pairing: AccountPairing, grant: GrantOptions? = nil) async throws {
-        try await approve(request, pairing: pairing, terms: {
-            guard let grant else { return nil }
-            try SessionWorker.checkBounds(requestTerms: request.termsJSON, options: grant)
-            return SessionWorker.narrowed(requestTerms: request.termsJSON, options: grant)
-        })
+    public func approve(_ request: AccessRequest, pairing: AccountPairing, grant: RecordGrantOptions? = nil) async throws {
+        try await approve(request, pairing: pairing, services: ServiceGrant(services: []), grant: grant)
     }
     /// Approves a request that asks for services (spec §10.1), narrowed by `services` (the services granted, an expiry,
     /// conditions) and, for its records, by `grant`. A grant wider than the request is `SessionError.invalidCommand`, and
     /// the pairing is not spent.
-    public func approve(_ request: AccessRequest, pairing: AccountPairing, services: ServiceGrant, grant: GrantOptions? = nil) async throws {
+    public func approve(_ request: AccessRequest, pairing: AccountPairing, services: ServiceGrant, grant: RecordGrantOptions? = nil) async throws {
         try await approve(request, pairing: pairing, terms: {
-            // Both are judged against the request as signed: `grant` first (its expiry and write budget), then `services`.
-            if let grant { try SessionWorker.checkBounds(requestTerms: request.termsJSON, options: grant) }
-            let records = grant.map { SessionWorker.narrowed(requestTerms: request.termsJSON, options: $0) } ?? request.termsJSON
+            // Both are judged against the request as signed, read from the signed bytes and never from the caller's view of
+            // them: a substituted request then reaches the core, which refuses it and spends the pairing (§9.1).
+            let signed = try accountRequestInfo(raw: request.record).termsJson
+            if let grant { try SessionWorker.checkBounds(requestTerms: signed, options: grant) }
+            let records = grant.map { SessionWorker.narrowed(requestTerms: signed, options: $0) } ?? signed
             return try SessionWorker.narrowed(requestTerms: records, grant: services)
         })
     }
-    private func approve(_ request: AccessRequest, pairing: AccountPairing, terms: () throws -> String?) async throws {
+    private func approve(_ request: AccessRequest, pairing: AccountPairing, terms: () throws -> String) async throws {
         await restore()
         let lease = context
         do {
@@ -288,7 +287,7 @@ import Observation
     }
 
     /// Approves this device's own request with the owner controller (Colophon 0.5.7): the request this session made
-    /// (`exportRequest()`), read as the scan path reads it, and approved as requested. For a device whose owner controller
+    /// (`exportRequest()`), read as the scan path reads it, and approved with services omitted. For a device whose owner controller
     /// is a key it holds (a passkey with a slot of its own) and that is not a member yet: a recovery, or a join approved
     /// without another device (`ColophonJoin.approveOwnJoinWithPasskey`). With `expected`, only when the stored request is
     /// exactly those bytes. A session that is not waiting for approval, or a stored request that is not this device's (or

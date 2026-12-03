@@ -259,7 +259,7 @@ impl From<colophon_core::Error> for AccountError {
 }
 
 /// Every §19 refusal reason, for the shared-names test.
-pub const REFUSAL_REASONS: [&str; 20] = [
+pub const REFUSAL_REASONS: [&str; 19] = [
     "audience",
     "window",
     "replay",
@@ -276,7 +276,6 @@ pub const REFUSAL_REASONS: [&str; 20] = [
     "wrongEpoch",
     "clockJump",
     "budgetSpent",
-    "wrongFormat",
     "invalidPayload",
     "caveatedLive",
     "vaultLocked",

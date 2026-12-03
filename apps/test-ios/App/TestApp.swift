@@ -1,4 +1,3 @@
-import ColophonKeys
 import ColophonSession
 import SwiftUI
 
@@ -10,7 +9,6 @@ import SwiftUI
         WindowGroup {
             RootView()
                 .environment(model)
-                .webAuthnPresentation(model.presentation, identity: model.settings.slot ?? "")
                 .onOpenURL { url in Task { await model.open(url) } }
                 .onChange(of: scenePhase) { _, phase in
                     // Lock in the background (no secret held while away), unlock on return.
@@ -29,15 +27,17 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if model.settings.slot == nil {
-                NavigationStack { SetupView() }
+            if model.opening {
+                ProgressView("Opening")
+            } else if model.waiting != nil {
+                NavigationStack { WaitingView() }
             } else if let session = model.session {
                 switch session.phase {
                 case .waitingForApproval: NavigationStack { WaitingView() }
                 default: MainTabs()
                 }
             } else {
-                ProgressView("Opening")
+                NavigationStack { SetupView() }
             }
         }
         .overlay(alignment: .bottom) {

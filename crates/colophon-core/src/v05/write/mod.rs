@@ -16,9 +16,6 @@
 pub mod authority;
 pub mod calls;
 pub mod records;
-pub mod succession;
-pub mod swift_veto;
-pub mod upgrade;
 
 use crate::v05::encoding::{bounds, canonical, encode_base64};
 use crate::v05::{malformed, Failure, Result};
@@ -99,8 +96,6 @@ pub enum Kind {
         namespaces: Vec<String>,
         /// The keyring (§6.2).
         keyring: Value,
-        /// A successor genesis's `predecessor` (§15.1), when there is one.
-        predecessor: Option<Value>,
     },
     /// Introduces epochs (§11.1 epoch objects).
     Rekey {
@@ -191,15 +186,6 @@ pub enum Kind {
         /// Embedded head envelopes, one per witness, sorted by home.
         heads: Vec<Vec<u8>>,
     },
-    /// Records a veto of this account's own succession (§15.1). Unsigned.
-    SuccessionVetoed {
-        /// The embedded veto envelope.
-        veto: Vec<u8>,
-        /// The veto's receipts.
-        receipts: Vec<Vec<u8>>,
-        /// Receipts of the genesis.
-        genesis_receipts: Vec<Vec<u8>>,
-    },
 }
 
 fn embed(list: &[Vec<u8>]) -> Value {
@@ -226,17 +212,15 @@ impl Kind {
             Self::Activate { .. } => "activate",
             Self::Vetoed { .. } => "vetoed",
             Self::Final { .. } => "final",
-            Self::SuccessionVetoed { .. } => "successionVetoed",
         }
     }
-    /// True for `activate`, `vetoed`, `final` and `successionVetoed`: a body only, no signature.
+    /// True for `activate`, `vetoed` and `final`: a body only, no signature.
     pub fn is_recording(&self) -> bool {
         matches!(
             self,
             Self::Activate { .. }
                 | Self::Vetoed { .. }
                 | Self::Final { .. }
-                | Self::SuccessionVetoed { .. }
         )
     }
     fn fields(&self) -> Map<String, Value> {
@@ -249,14 +233,10 @@ impl Kind {
                 label,
                 namespaces,
                 keyring,
-                predecessor,
             } => {
                 put("label", json!(label));
                 put("namespaces", json!(namespaces));
                 put("keyring", keyring.clone());
-                if let Some(p) = predecessor {
-                    put("predecessor", p.clone());
-                }
             }
             Self::Rekey { epochs } => put("epochs", Value::Array(epochs.clone())),
             Self::Grant {
@@ -347,15 +327,6 @@ impl Kind {
                 );
                 put("heads", embed(heads));
             }
-            Self::SuccessionVetoed {
-                veto,
-                receipts,
-                genesis_receipts,
-            } => {
-                put("veto", json!(encode_base64(veto)));
-                put("receipts", embed(receipts));
-                put("genesisReceipts", embed(genesis_receipts));
-            }
         }
         m
     }
@@ -397,18 +368,6 @@ impl Kind {
                         .sum::<usize>()
             }
             Self::Final { heads, .. } => heads.iter().map(Vec::len).sum(),
-            Self::SuccessionVetoed {
-                veto,
-                receipts,
-                genesis_receipts,
-            } => {
-                veto.len()
-                    + receipts
-                        .iter()
-                        .chain(genesis_receipts)
-                        .map(Vec::len)
-                        .sum::<usize>()
-            }
             _ => 0,
         };
         if embedded.div_ceil(3) * 4 > bounds::AUTHORITY_BODY {
@@ -529,7 +488,7 @@ fn sorted_items(list: &[Signature], primary: Option<&str>) -> Result<Option<Valu
 }
 
 /// Assemble an authority-style envelope (§4.1): `body`, then the primary `signature` (and
-/// `assertion`), `cosignatures`, `additions` and `handover`, each list sorted by signer. A
+/// `assertion`), `cosignatures` and `additions`, each list sorted by signer. A
 /// recording entry has no primary and no lists. The result is canonical JSON, so it can be
 /// embedded as it is.
 pub fn envelope(
@@ -537,7 +496,6 @@ pub fn envelope(
     primary: Option<&Signature>,
     cosignatures: &[Signature],
     additions: &[Signature],
-    handover: &[Signature],
 ) -> Result<Vec<u8>> {
     let mut m = Map::new();
     m.insert("body".into(), json!(encode_base64(body)));
@@ -548,7 +506,7 @@ pub fn envelope(
             }
         }
         None => {
-            if !(cosignatures.is_empty() && additions.is_empty() && handover.is_empty()) {
+            if !(cosignatures.is_empty() && additions.is_empty()) {
                 return Err(malformed("an unsigned envelope carries only its body"));
             }
         }
@@ -559,9 +517,6 @@ pub fn envelope(
     }
     if let Some(v) = sorted_items(additions, None)? {
         m.insert("additions".into(), v);
-    }
-    if let Some(v) = sorted_items(handover, None)? {
-        m.insert("handover".into(), v);
     }
     canonical(&Value::Object(m))
 }
@@ -575,8 +530,6 @@ pub enum StepRole {
     Cosignature,
     /// A possession proof by a controller the entry adds (`additions`, §8.4).
     Possession,
-    /// A `handover` signature by a key of a Swift predecessor over a successor genesis (§15.1).
-    Handover,
 }
 
 /// One exact body and signer for a host signature. Cosignatures and possession proofs share

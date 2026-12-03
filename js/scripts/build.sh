@@ -9,6 +9,7 @@ if [[ "$actual" != "wasm-bindgen $expected" ]]; then
   exit 1
 fi
 cargo build --locked -p colophon-wasm --target wasm32-unknown-unknown --profile release-wasm
+rm -rf js/dist
 mkdir -p js/dist/wasm
 wasm-bindgen --target web --out-dir js/dist/wasm --out-name colophon_wasm "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release-wasm/colophon_wasm.wasm"
 cd js

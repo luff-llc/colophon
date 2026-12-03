@@ -1625,55 +1625,6 @@ fn the_builder_never_makes_a_header_the_verifier_would_not_admit_at_its_own_stat
     let _ = (parse_date("2026-11-11T08:00:00Z"), Reason::Fork);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Legacy `/3` headers (§11.5, §16.1): the fence and the signature, end to end.
-
-/// A `/3` header by `p` for the account of `w`, signed by `signer`.
-fn legacy_header(
-    w: &World,
-    p: &Person,
-    signer: &Person,
-    library: &str,
-    authority: u64,
-) -> HeldRecord {
-    let body = canonical(&json!({
-        "protocol": "colophon/operation/3", "library": library, "namespace": "notes",
-        "author": p.sign.id, "epoch": 1, "id": "a".repeat(32), "clock": 1, "authority": authority,
-        "created": "2026-11-11T08:10:00.000Z", "nonce": b64(&[1u8; 12]), "ciphertext": b64(&[2u8; 32]),
-    }))
-    .unwrap();
-    let _ = w;
-    HeldRecord {
-        path: format!(
-            "ops/{}/notes/000000000001-{}.json",
-            p.sign.id,
-            "a".repeat(32)
-        ),
-        bytes: canonical(&json!({"body": b64(&body), "signature": b64(&signer.sign.sign(&body))}))
-            .unwrap(),
-    }
-}
-
-#[test]
-fn a_legacy_header_in_a_native_account_is_fenced_out_by_format() {
-    // §20: a verifier MUST NOT accept a `/3` object where §11.5 fences it out. A native `/5`
-    // account was never upgraded, so no `/3` header is admitted, whoever signed it.
-    let mut w = World::new(T0 + 120 * SEC);
-    let wr = person(10);
-    w.grant(&wr, "device", terms("write"));
-    let library = w.auth().account().legacy_library_id().to_string();
-    let rec = legacy_header(&w, &wr, &wr, &library, 3);
-    let j = judge_records(&w.auth(), &w.keys, &[rec]);
-    assert_eq!(j.records[0].outcome, Outcome::Refused("wrongFormat"));
-    assert!(!j.records[0].reserved, "a fenced header reserves no slot");
-    // A `/3` header whose signature is by another key is not a record at all.
-    let rec = legacy_header(&w, &wr, &person(40), &library, 3);
-    let j = judge_records(&w.auth(), &w.keys, &[rec]);
-    assert_eq!(
-        j.records[0].outcome,
-        Outcome::Invalid("badSignature".into())
-    );
-}
 
 #[test]
 fn no_mangled_header_panics_the_reader_and_none_is_admitted_as_a_different_record() {

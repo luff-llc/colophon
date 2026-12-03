@@ -258,7 +258,6 @@ struct Observer {
 fn snapshot_objects(w: &World) -> Objects {
     let mut o = w.f.account.objects().clone();
     o.heads.clear();
-    o.predecessor.clear();
     o
 }
 

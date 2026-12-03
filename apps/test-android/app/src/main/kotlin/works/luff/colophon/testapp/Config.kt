@@ -11,14 +11,11 @@ object BuildDefaults {
     val homePrefix: String get() = BuildConfig.HOME_PREFIX
     val reachPrefix: String get() = BuildConfig.HOME_REACH
     val provisioner: String get() = BuildConfig.PROVISIONER
-    val relyingParty: String get() = BuildConfig.RELYING_PARTY
     val stagingPrefix: String get() = BuildConfig.STAGING_PREFIX
     val stagingProvisioner: String get() = BuildConfig.STAGING_PROVISIONER
 }
 
 enum class OwnerChoice(val wire: String) {
-    /** The person's passkey (Credential Manager, PRF): a real owner. */
-    PASSKEY("passkey"),
     /** A P-256 owner key in Android Keystore, no passkey: for emulators that cannot do PRF. Test only. */
     DEVICE_KEY("software"),
     /** This device joined an account: a member key only; it cannot approve, revoke or veto. */
@@ -26,15 +23,13 @@ enum class OwnerChoice(val wire: String) {
     companion object { fun of(wire: String?) = entries.firstOrNull { it.wire == wire } }
 }
 
-/** The person's settings, as JSON in app-private storage: URLs, the slot, the passkey's public descriptor. */
+/** The person's settings, as JSON in app-private storage: URLs and the slot. */
 data class Settings(
     val homePrefix: String = BuildDefaults.homePrefix,
     val reachPrefix: String = BuildDefaults.reachPrefix,
     val provisioner: String = BuildDefaults.provisioner,
     val slot: String? = null,
     val owner: OwnerChoice? = null,
-    /** The passkey's core-parsed descriptor (public). */
-    val passkeyDescriptor: String? = null,
     /** The token the local home service printed at start-up (it refuses requests without it). */
     val provisionerToken: String = "",
     /** Invites that failed to read or verify, in ms (the last hour counts; see `AppModel.ATTEMPT_LIMIT`). Approving a device is bounded by the session's own pairing limiter (§7.3). */
@@ -45,7 +40,7 @@ data class Settings(
 
     fun json(): String = JSONObject().apply {
         put("homePrefix", homePrefix); put("reachPrefix", reachPrefix); put("provisioner", provisioner)
-        slot?.let { put("slot", it) }; owner?.let { put("owner", it.wire) }; passkeyDescriptor?.let { put("passkey", it) }
+        slot?.let { put("slot", it) }; owner?.let { put("owner", it.wire) }
         put("provisionerToken", provisionerToken); put("failures", JSONArray(failures))
     }.toString()
 
@@ -54,7 +49,7 @@ data class Settings(
             val o = JSONObject(text)
             return Settings(o.optString("homePrefix", BuildDefaults.homePrefix), o.optString("reachPrefix", BuildDefaults.reachPrefix),
                 o.optString("provisioner", BuildDefaults.provisioner), o.optString("slot").ifEmpty { null },
-                OwnerChoice.of(o.optString("owner").ifEmpty { null }), o.optString("passkey").ifEmpty { null }, o.optString("provisionerToken"),
+                OwnerChoice.of(o.optString("owner").ifEmpty { null }), o.optString("provisionerToken"),
                 o.optJSONArray("failures")?.let { a -> (0 until a.length()).map { a.getLong(it) } } ?: listOf())
         }
         fun newSlot(): String = "t" + ByteArray(5).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }

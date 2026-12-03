@@ -1,18 +1,50 @@
 //! Device-local incremental projections and bounded replay checkpoints.
-pub use crate::library::storage::{
-    Engine, EngineOptions, EngineStats, HistoryPage, OpenMode, RecordSource, VerificationProgress,
-};
-use crate::{domain::State, model::OperationView, Result};
+use crate::{domain::State, model::{OperationView, Records}, Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
-/// Changed namespace revisions from one merge, unlock, or completed write.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeSummary {
-    /// Namespace name to its new local revision. Empty for an identical merge.
-    pub namespaces: BTreeMap<String, u64>,
+/// Host-owned immutable storage. Reads must return one coherent record or an error.
+/// A listing is supplied separately at open/refresh; the core never enumerates storage itself.
+pub trait RecordSource {
+    /// Fetch the exact stored envelope, including its original body bytes.
+    fn read(&self, path: &str) -> Result<Vec<u8>>;
+    /// Provider content-version token (etag, inode/mtime version, etc.). A changed token
+    /// invalidates cached verification even when bytes happen to be identical. None means
+    /// the provider has no version contract; hosts must audit immutable records explicitly.
+    fn content_version(&self, _path: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+    /// Lazy blob fetch. Override to distinguish missing hydration from inaccessible storage.
+    fn read_blob(&self, path: &str) -> Result<crate::blobs::BlobRead> {
+        self.read(path).map(crate::blobs::BlobRead::Available)
+    }
 }
+impl RecordSource for Records {
+    fn read_blob(&self, path: &str) -> Result<crate::blobs::BlobRead> {
+        Ok(self.get(path).cloned().map_or(
+            crate::blobs::BlobRead::Missing,
+            crate::blobs::BlobRead::Available,
+        ))
+    }
+    fn read(&self, path: &str) -> Result<Vec<u8>> {
+        self.get(path)
+            .cloned()
+            .ok_or_else(|| Error(format!("Missing record: {path}")))
+    }
+}
+impl<T: RecordSource + ?Sized> RecordSource for Arc<T> {
+    fn content_version(&self, path: &str) -> Result<Option<String>> {
+        (**self).content_version(path)
+    }
+    fn read_blob(&self, path: &str) -> Result<crate::blobs::BlobRead> {
+        (**self).read_blob(path)
+    }
+    fn read(&self, path: &str) -> Result<Vec<u8>> {
+        (**self).read(path)
+    }
+}
+
 /// Automatic checkpoint policy; zero cadence disables automatic snapshots.
 #[derive(Clone, Debug)]
 pub struct CheckpointPolicy {
@@ -37,7 +69,6 @@ pub(crate) struct Snapshot {
 }
 #[derive(Clone)]
 pub(crate) struct Namespace {
-    pub revision: u64,
     pub state: State,
     pub order: Vec<String>,
     pub hashes: Vec<[u8; 32]>,
@@ -48,7 +79,6 @@ pub(crate) struct Namespace {
 impl Namespace {
     pub fn new(ns: &str) -> Self {
         Self {
-            revision: 0,
             state: State::new(ns),
             order: Vec::new(),
             hashes: vec![[0; 32]],
@@ -79,76 +109,12 @@ impl Namespace {
             }
         }
     }
-    /// Insert an already verified live predecessor after unrelated durable work. The
-    /// caller proves episode ordering is unchanged; keep canonical prefix hashes for caches.
-    pub fn insert_retained(
-        &mut self,
-        digest: &str,
-        op: &OperationView,
-        kind: Option<crate::domain::AuthorContext>,
-        position: usize,
-    ) {
-        self.state.apply_with_context(op, kind.as_ref());
-        self.applied += 1;
-        self.clock = self.clock.max(op.clock);
-        self.order.insert(position, digest.into());
-        self.hashes = prefix_hashes(&self.order);
-        self.state
-            .bind_admitted_prefix(*self.hashes.last().expect("prefix"));
-        self.checkpoints
-            .retain(|snapshot| snapshot.position <= position);
-    }
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             position: self.order.len(),
             digest: self.hashes.last().copied().unwrap_or([0; 32]),
             state: self.state.clone(),
         }
-    }
-    pub fn reconcile(
-        &mut self,
-        ns: &str,
-        ops: &[(&str, &OperationView)],
-        policy: &CheckpointPolicy,
-        restored: Option<Snapshot>,
-        member_kind: impl Fn(&OperationView) -> Option<crate::domain::AuthorContext>,
-    ) -> bool {
-        let common = self
-            .order
-            .iter()
-            .zip(ops)
-            .take_while(|(old, (new, _))| old.as_str() == *new)
-            .count();
-        let changed = common != self.order.len() || common != ops.len();
-        let mut start = common;
-        if common < self.order.len() {
-            self.checkpoints
-                .retain(|s| s.position <= common && self.hashes.get(s.position) == Some(&s.digest));
-            let checkpoint = self.checkpoints.last();
-            start = checkpoint.map_or(0, |s| s.position);
-            self.state = checkpoint.map_or_else(|| State::new(ns), |s| s.state.clone());
-        }
-        if let Some(s) = restored {
-            start = s.position;
-            self.state = s.state;
-            self.order = ops[..start].iter().map(|(d, _)| (*d).to_owned()).collect();
-            self.hashes = prefix_hashes(&self.order);
-            self.checkpoints.clear();
-            if policy.retain > 0 {
-                self.checkpoints.push(self.snapshot());
-            }
-        }
-        self.order.truncate(start);
-        self.hashes.truncate(start + 1);
-        self.clock = if start == 0 {
-            0
-        } else {
-            ops[start - 1].1.clock
-        };
-        for (digest, op) in &ops[start..] {
-            self.append(digest, op, member_kind(op), policy);
-        }
-        changed
     }
     pub fn query(&self, name: &str, args: &serde_json::Value) -> Result<serde_json::Value> {
         self.state.query(name, args)

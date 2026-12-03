@@ -14,7 +14,7 @@ public struct SecureEnclaveOwnerKey: AsyncKeyProvider {
     /// Whether this device has a Secure Enclave; no software fallback is performed.
     public static var isAvailable: Bool { SecureEnclave.isAvailable }
     /// The owner signs raw ES256 bodies.
-    public var form: KeyForm { .raw }
+    public var form: SignForm { .raw }
 
     /// Creates independent P-256 keys protected by WhenUnlockedThisDeviceOnly access control.
     public init(requiresPresence: Bool) throws {
@@ -80,7 +80,7 @@ public struct SecureEnclaveOwnerKey: AsyncKeyProvider {
         } catch { throw KeyProviderError.map(error) }
     }
     /// Reads the separate public points without returning empty placeholders on failure.
-    public func publicKeys() async throws -> PublicKeys {
+    public func publicKeys() async throws -> KeyPublicPoints {
         do { return try await backend.publicKeys() } catch { throw KeyProviderError.map(error) }
     }
     /// Signs a raw body. Use presence(scope:) to share authentication across an action.
@@ -118,8 +118,8 @@ protocol OwnerKeyBackend: AsyncKeyProvider {
 private actor EnclaveOwnerBackend: OwnerKeyBackend {
     let references: References
     init(references: References) { self.references = references }
-    func publicKeys() throws -> PublicKeys {
-        PublicKeys(signing: try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: references.signing).publicKey.x963Representation,
+    func publicKeys() throws -> KeyPublicPoints {
+        KeyPublicPoints(signing: try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: references.signing).publicKey.x963Representation,
                    agreement: try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: references.agreement).publicKey.x963Representation)
     }
     func sign(body: Data) throws -> Data {
@@ -154,8 +154,8 @@ private actor OwnerKeySession: AsyncKeyProvider {
         guard accepted else { throw KeyProviderError.presenceFailed }
         try Task.checkCancellation()
     }
-    func publicKeys() -> PublicKeys {
-        PublicKeys(signing: signing.publicKey.x963Representation, agreement: agreement.publicKey.x963Representation)
+    func publicKeys() -> KeyPublicPoints {
+        KeyPublicPoints(signing: signing.publicKey.x963Representation, agreement: agreement.publicKey.x963Representation)
     }
     func sign(body: Data) throws -> Data {
         try Task.checkCancellation()

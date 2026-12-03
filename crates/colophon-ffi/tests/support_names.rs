@@ -222,7 +222,6 @@ pub fn scan(feature: &str, glue: Option<&Path>) -> BTreeSet<String> {
         for m in ["read", "read_blob"] {
             out.insert(format!("callback:HostSource.{m}"));
         }
-        out.insert("callback:SwiftTranslator.translate".to_string());
     } else if let Some(g) = glue {
         let text = std::fs::read_to_string(g).unwrap();
         let mut glue_names = BTreeSet::new();
@@ -232,12 +231,10 @@ pub fn scan(feature: &str, glue: Option<&Path>) -> BTreeSet<String> {
                 .into_iter()
                 .filter(|n| !n.starts_with("AccountFault.")),
         );
-        // The host callbacks are called through checked shims (`callRead`, `callReadBlob`,
-        // `callTranslate`): each must be declared in the glue source.
+        // The host callbacks are called through checked shims (`callRead`, `callReadBlob`): each must be declared in the glue source.
         for (decl, name) in [
             ("fn call_read(", "callback:HostSource.read"),
             ("fn call_read_blob(", "callback:HostSource.read_blob"),
-            ("fn call_translate(", "callback:SwiftTranslator.translate"),
         ] {
             if text.contains(decl) {
                 out.insert(name.to_string());

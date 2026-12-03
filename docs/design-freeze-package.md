@@ -79,10 +79,6 @@ reach different verdicts.
 | 14 | `vault` entry top-level fields (`vault_entry`) | **silent** | `newerFormat` | rule | refuses |
 | 15 | `suspend` top-level fields (`suspend`) | **silent** | `newerFormat` | rule and the `suspend` row | refuses |
 | 16 | `activate`, `vetoed`, `final` top-level fields; `final.activation` | **silent** | `malformed` (deliberately closed: unsigned) | — | refuses |
-| 17 | `successionVetoed` fields (`succession.rs:471`) | `malformed` | unchanged (unsigned) | — | refuses |
-| 18 | the veto inside `successionVetoed` (`succession.rs:484`, `:565`) | `malformed` | `newerFormat` (as a `/5` veto already is, `check_veto`) | signatures, eligibility | refuses |
-| 19 | genesis `predecessor` and `predecessor.head` (`succession::prepare`, `:191–192`) | `malformed` | `newerFormat`; an unknown `format` too | genesis signatures and `handover` | refuses |
-| 20 | `migration` subobjects (`succession::migration`, `:773–845`): `predecessor`, `final`, `drain`, namespace, omission, controller, member items; unknown member `kind` or `outcome` | `malformed` | `newerFormat` | the transition's rule and the verified succession | refuses |
 | 21 | grant component of a transition and `homes.appoint` items (`parse_transition_grant`, `members.rs:415`) | `malformed` (closed in revision 15) | `newerFormat`, except `shares`, which stays `malformed` (a known field that is forbidden there) | rule, consent, receipts | refuses at admission (`newerFormat`) |
 | 22 | call `signer` variant (`Call::parse`, `calls.rs:630`) | `malformed` | `malformed` as today, unless `key` is the signing point of a current principal of the account: then `newerFormat` after steps 1–5 (finding 16); `account`, `organisation` reserved and refused | as stated; reserves nothing | 403 |
 | 23 | `layout` value (`apply_delta`, `state.rs:1562`) | never read | F3 | — | F3 |
@@ -92,7 +88,6 @@ reach different verdicts.
 | 27 | request `member`, `service`, grant `shares` and epoch objects, `serves` values | `newerFormat` | unchanged (account-wide, F6) | — | refuses |
 | 28 | descriptor `form` and fields, controller fields and roles, policy fields and values, keyring fields, `countBy`, terms, links, request fields, veto fields, head fields, call fields | `newerFormat` | unchanged | — | as today |
 | 29 | authority, request, call and head envelopes; signature items; `assertion` (`envelope.rs`, `signature.rs:508`, `calls.rs:606,614`) | `malformed` | unchanged: closed | — | — |
-| 30 | `/3` header and its `live` stamp (`records.rs:1248,1257`); `/4` prefix (`upgrade.rs`); Swift format | `malformed` / Swift ignores | unchanged: frozen legacy | — | — |
 | 31 | QR payload (`pairing.rs`); equivocation evidence objects | `malformed` | unchanged: unauthenticated | — | — |
 | 32 | exchange JSON (§14 request and response bodies) | unspecified | a client ignores unknown response members; a home answers a request whose JSON has an unknown member with 422 `{"result":"newerFormat"}` | — | as stated |
 
@@ -190,8 +185,6 @@ Added (all under `conformance/0.5/`, built by `cases_freeze_a.rs`, `_b.rs`, `_c.
 | `rules/f1-keyring-entry-unknown-field`, `rules/f1-vault-entry-unknown-field`, `rules/f1-suspend-unknown-field` | `newerFormat` (today `ok`) |
 | `rules/f1-activate-unknown-field`, `rules/f1-final-unknown-field`, `rules/f1-final-activation-unknown-field` | `malformed` (today `ok`) |
 | `rules/f1-migration-unknown-field`, `rules/f1-migration-unknown-member-kind` | `newerFormat` |
-| `succession/f1-predecessor-unknown-field`, `succession/f1-predecessor-unknown-format` | genesis `newerFormat` |
-| `succession/f1-succession-veto-unknown-field` | `newerFormat` at the `successionVetoed` |
 | `calls/f1-signer-unknown-variant-bound` | `newerFormat` (`key` is a current member's point) |
 | `calls/f1-signer-unknown-variant-unbound` | `malformed` (an outsider's key) |
 | `calls/f1-signer-organisation` | `malformed` (reserved, refused) |
@@ -261,9 +254,7 @@ seed, and `begin_approve` is callable on its own.
 - **Exports.** UniFFI: `AccountEngine.begin_approve` gains a `pairing: Arc<AccountPairing>`
   argument in the `Confirmed` stage and spends it; `AccountPairing.scan_request(account, request)`
   returns a confirmed pairing; the old signature is removed (listed in `surface-names.txt`). Wasm
-  (the `web05` build of the same API): the same, the pairing passed as its handle. The legacy 0.3 and
-  0.4 surfaces (`colophon-ffi/src/lib.rs`, `storage_engine.rs`, `colophon-wasm/src/lib.rs`) are not
-  0.5 and keep their own approval; they are out of scope and say so.
+  (the `web05` build of the same API): the same, the pairing passed as its handle.
 - **Session layers.** Swift `ColophonSession`, Kotlin `ColophonSession`, JS `session`: the request
   list carries no `pairingCode`; approving opens a pairing (`join`/`existing_receive_commitment`, or
   the QR scan) whose confirmation is passed to `approve`. The joining side shows the §7.3 six-digit
@@ -315,7 +306,7 @@ unknown field get `newerFormat`, a stop by a key that is no longer current.
 | `rules/f2-end-sessions-expired-member` | `badSignature` (today `ok`) |
 | `rules/f2-end-sessions-provisional-member` | `badSignature` |
 | `rules/f2-end-sessions-expired-unknown-field` | `badSignature`, never `newerFormat` |
-| `rules/f2-end-sessions-current-unknown-field` | `newerFormat` |
+| `rules/f2-end-sessions-current-unknown-field` | `malformed` (a member cannot stop readers) |
 | `rules/f2-unknown-kind-single-approve` | `badSignature` (unchanged rule, now a vector) |
 | `rules/f2-unknown-kind-control-rule` | `newerFormat` |
 | `rules/f2-unknown-component-control-rule` | `newerFormat` at the `activate` |
@@ -421,7 +412,6 @@ other checks); `genesis` and the upgrade path set 2; `engine/checkpoint.rs` pers
 | `rules/f3-layout-3-no-consent` | `badSignature` |
 | `rules/f3-layout-not-integer` | `malformed` |
 | `rules/f3-layout-then-entry` | `newerFormat` at the layout; the later entry is not applied |
-| `upgrade/then-v5-layout-3` | 0.4 `newerFormat`; 0.5 `newerFormat` |
 
 **Existing vector that changes:** `upgrade/then-v5-layout` sets `layout: 2` in an account already
 at layout 2. Under F3 that is a void transition: 0.5 `ok` → `malformed`. It is regenerated as
@@ -475,9 +465,7 @@ changes those only after raising the layout.
 | Links in a call | §12.2 | 4 | supported max | 16 |
 | `origins`, `authorityOrigins`, `audiences` | §3.1, §6.1 | 32 | supported max | 4,096 |
 | `service.endpoints` | §9.1 | 8 | supported max | 64 |
-| Predecessor chain | §2.4, §15.1 | 16 | supported max | 64 |
 | `revoke` heads per namespace | §9.5 | 16 | supported max | 256 |
-| `migration.omitted` | §15.4 | 4,096 | supported max | 65,536 |
 | `colophon.accept`/`decline` proposals; `basis` items | §11.6, §11.7 | 64; 32 | payload schema of a core kind: unchanged (`invalidPayload`); grows by payload `v` | — |
 | Policy `callWindow`, `headMaxAge`, `linkMaxAge`, `recoveryDelay`, `rate` maxima | §6.3 | as §6.3 | supported max; below the minimum `malformed` | 2^53−1 |
 | Policy `witnessWindow` (new) | §6.3 | 60–3,600, absent = 300 | supported max 3,600 | 2^53−1 |
@@ -556,7 +544,6 @@ namespace counter of F5, `check_transition` and `check_receipt` (W), `delay_at` 
 | `rules/f4-witness-window-3601`, `-59` | `newerFormat`, `malformed` |
 | `rules/f4-witness-window-at-anchor` | a window change activating after T's anchor does not change T's receipts |
 | `records/f4-revoke-257-heads` | `malformed` |
-| `succession/f4-chain-65` | genesis `malformed` |
 | `rules/i-add-five-approve` | unchanged `malformed` (rule limit) |
 
 **Existing vectors that change:** `records/revoke-17-heads` (history `malformed` at seq 4 →
@@ -849,8 +836,7 @@ home, which holds the history, decides, as §12.3 already lets a member that doe
   instrument, and controllers make no links), which must be a current principal (§8.5) and not a home. A link of the invite shape from a home's member key is not an invite link
   (finding 11). The link's `session` is the member's session number.
 - **Grants:** `GET` of the authority chain and what verifying it needs, at the named homes:
-  `{base}/authority`, `records/authority/*`, the predecessor chain and its receipts (a successor
-  genesis's), and the public heads. **Not** `/pending` or `/pending/<digest>`, transitions, vetoes or
+  `{base}/authority`, `records/authority/*`, and the public heads. **Not** `/pending` or `/pending/<digest>`, transitions, vetoes or
   other receipts (finding 10), no records, live values, blobs or writes.
 - **Lifetime:** at most 3,600 s and within `linkMaxAge`; default 10 minutes (§18). Not single use
   (a history is many pages; each call has its own `requestId` in the replay store). Ended early by
@@ -858,7 +844,7 @@ home, which holds the history, decides, as §12.3 already lets a member that doe
 - **Leak:** the bearer reads the authority chain until the link ends: controller labels, key
   IDs and descriptors (relying party, credential IDs, origins), holder labels, members' labels,
   kinds, operators and terms (namespaces, access, audiences, purposes, conditions), namespace names,
-  policy, home endpoints and any predecessor chain. Every current member already reads all of it. It
+  policy and home endpoints. Every current member already reads all of it. It
   is not the pending feed (proposed removals and additions, vetoes, their signers), no record, key or
   write. **Configurable:** a *bound invite* (third scan: H shows the account, J shows its
   request, H shows a link bound to the request key with no private scalar) exposes nothing if
@@ -928,7 +914,6 @@ invite and join flows; the pairing fix above.
 | `calls/f8-not-yet-member` | `refused:notGranted` |
 | `calls/f8-invite-pending` | `refused:outOfScope` (`/pending`) |
 | `calls/f8-invite-pending-digest` | `refused:outOfScope` |
-| `calls/f8-invite-predecessor` | `ok` |
 | `calls/f8-invite-by-home` | `refused:notNarrower` (a home's link is not an invite link) |
 | `calls/f8-invite-by-expired-member` | `refused:expired` |
 | `pairing/invite.json` | canonical bytes of a one-home and a two-home invite, a no-home invite, and strict-parse refusals (extra member, `key` not matching `to`, `link` for another account) |
@@ -967,13 +952,6 @@ an unknown `refused:` is surfaced raw.
 - **L2, prepare-time check of a composite change** (`Account::begin_transition`, `action.rs:1075`):
   members are checked against the old state plus the change's own added controllers, so a doomed
   composite asks for no signature. Text: §17.1. Unit test.
-- **L3, withdrawn in the revision 17 fix round.** An independent check of the code showed anyone
-  can write a readable Swift envelope at seq 0 without a key, so making it fatal would let a hostile
-  home or folder fail a valid predecessor, against §2.2. §16.3 states today's behaviour: an envelope
-  at seq 0, readable or not, names no place in the chain and is ignored. No code change.
-- **The owed sentence** (home package): a successor's home holds the provisioned account's genesis
-  and takes predecessor entries only as the hash chain that genesis claims, from its head down, and
-  serves none of them before its first upload is verified. Text: §14.
 - **Stated limits** (§20 "Limits of 0.5", text only): before an account opts in, a 0.5 device that
   meets something newer may refuse it rather than ask to be updated, and nothing in an account's own
   data requires a move to a new account (§17); the deferred items as today's limits (namespaces fixed
@@ -983,8 +961,7 @@ an unknown `refused:` is surfaced raw.
   bounded by one body (about 15,400 digests) and no continuation; a blob at most 512 MiB (64 KiB
   chunks, 8,192 per manifest; a larger blob is a later manifest kind, which 0.5 folds skip); live
   slot retention is lossy and per replica; the clock jump, the 60 s skew and the 7-day bound are
-  constants; a home's key changes only by re-appointment; a namespace is never removed; two
-  successors of one predecessor can each verify; an account with no home has no witness of order.
+  constants; a home's key changes only by re-appointment; a namespace is never removed.
 
 ## 10. What a home does, in one place (0.5)
 
@@ -992,7 +969,7 @@ an unknown `refused:` is surfaced raw.
   cannot judge. An account uses newer authority content only after its homes read it; a host checks
   `layouts` before raising the layout (F3).
 - At and after a stop: §13.6's table (S).
-- The rules of PR 28: predecessor staging and `PUT` by a controller only; the non-primary exemption
+- The non-primary exemption
   from the 300 s rule; 503 with `Retry-After` when a head is due and cannot be signed; serving
   intervals never under-recorded; bounded, expiring unmatched receipts; settled objects off the cap.
 - Reserved refusals: may send them (R).
@@ -1072,8 +1049,6 @@ For the owner's principles file (private repository):
 | 14 live verdicts differ between 0.5 readers | High | a normative one-entry live registry (§5.2, spec §11.8) |
 | 15 namespace exhaustion by one key | Medium | declaring needs the control rule (§5, spec §8.2, §8.4) |
 | 16 unknown signer without account authentication | Medium | `malformed` unless `key` is a current principal's point; reserved names refused (spec §12.2) |
-| 17 invite closed or open | Medium | in §1's closed list |
-| 18 order of work | Low | streams with exact files, W0 stubs, waves (an internal plan, not kept here) |
 
 **What could not be made sound as asked:** a stopped home cannot keep serving under `members`,
 because every read there is a call and verifying it is a trust decision (item S); a device that knows
@@ -1124,7 +1099,7 @@ succession to a new account.** Checked item by item:
 | What a 0.5 account wrote | Why a later format takes it over in place |
 | --- | --- |
 | The account ID (SHA-256 of genesis) and the 32-character `libraryID` in epoch and blob AADs | Identifiers only; the later version keeps deriving them from the same genesis, as 0.5 already does for upgraded 0.4 accounts. |
-| The authority chain (`/5` entries, a `/4` prefix after an upgrade) | Immutable history the later version verifies under 0.5's rules up to the raise and its own after; §8.1's "no other mixture" binds 0.5 readers, which are stopped at the raise. |
+| The authority chain (`/5` entries) | Immutable history the later version verifies under 0.5's rules up to the raise and its own after; §8.1's "no other mixture" binds 0.5 readers, which are stopped at the raise. |
 | Namespaces fixed at genesis | Declaring more is a new rule after the raise (F5's design); existing namespaces and epochs are untouched. |
 | Record paths and `/5` header fields; `/3` headers | Immutable records the later version keeps reading at their paths under 0.5's rules (spec §20 says it must); new header versions or paths come after the raise. |
 | Live slot derivation (podcast `position`, slot = SHA-256 of the episode ID) | The later version keeps the rule for existing slots and adds rules after the raise; live values are replaceable, so nothing old is stranded. |

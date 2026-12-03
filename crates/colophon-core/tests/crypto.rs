@@ -2,7 +2,6 @@
 use colophon_core::{
     crypto::{Entropy, SoftwareKeys},
     hpke::{kem_shared_secret, key_schedule, SealedKey},
-    records::{canonical, SignedRecord},
 };
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())
@@ -51,15 +50,8 @@ fn rfc9180_a3_base() {
     assert_eq!(ciphertext, hex("5ad590bb8baa577f8619db35a36311226a896e7342a6d836d8b7bcd2f20b6c7f9076ac232e3ab2523f39513434"));
 }
 #[test]
-fn stored_bytes_and_hpke_context_are_authenticated() {
+fn hpke_context_is_authenticated() {
     let keys = SoftwareKeys::from_seed([1; 32]).unwrap();
-    let body = br#"{ "z":1, "a":"https://example.org/" }"#.to_vec();
-    let sig = keys.sign(&body);
-    let mut record = SignedRecord::finish_sign(body, sig, &keys.public().signing).unwrap();
-    record.body =
-        canonical(&serde_json::from_slice::<serde_json::Value>(&record.body).unwrap()).unwrap();
-    assert!(record.verify(&keys.public().signing).is_err());
-    assert_eq!(record.body, br#"{"a":"https://example.org/","z":1}"#);
     let mut entropy = Entropy::new([2; 32]);
     let sealed = SealedKey::seal(
         &keys.public().agreement,

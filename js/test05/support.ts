@@ -108,8 +108,8 @@ export class RelayHome {
     this.started = true;
   }
   /** The home's signed member request (§9.1) naming `account`, as a home service answers it. */
-  async memberRequest(account: string): Promise<Uint8Array> {
-    const spec = new glue.RequestSpec(account, this.point, this.agreement, 'Relay home', glue.AccountMemberKind.Server, '{"serves":["home"]}',
+  async memberRequest(account: string, terms = '{"serves":["home"]}'): Promise<Uint8Array> {
+    const spec = new glue.RequestSpec(account, this.point, this.agreement, 'Relay home', glue.AccountMemberKind.Server, terms,
       glue.account_format_date(BigInt((this.clock?.() ?? Date.now()) - 5000)), undefined, undefined, [`${this.base}/`]);
     const request = glue.AccountRequest.prepare(spec);
     const step = plain<SigningStep>(request.step());

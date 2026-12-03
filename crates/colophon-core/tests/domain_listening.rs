@@ -1,7 +1,4 @@
 #![allow(clippy::unwrap_used)]
-#[path = "support/listening_vector.rs"]
-mod listening_vector;
-mod support;
 use colophon_core::{
     domain::{DomainModule, Reducer},
     domains::listening::{import::*, ApplyContext, ListeningPodcasts, PodcastsState},
@@ -854,11 +851,6 @@ fn imported_baseline_yields_to_native_progress_and_no_old_capture_job() {
         plan.commands[0].payload.clone(),
     );
     assert_eq!(q(&s, "jobs", json!({"kind":"capture"}))["total"], 0);
-}
-
-#[test]
-fn deterministic_listening_vector() {
-    listening_vector::check();
 }
 
 #[test]

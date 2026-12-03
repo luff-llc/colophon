@@ -1,8 +1,7 @@
 # Domain port specifications
 
 Proposed, 2026-11-06. These documents extend, rather than describe implemented parity in,
-[Colophon 0.3](../../spec/colophon-0.3.md). Read the [migration plan](../app-migration.md)
-first. No Rust code or production library was changed or examined for this inventory.
+[Colophon 0.3](../../spec/colophon-0.3.md). No Rust code or production library was changed or examined for this inventory.
 
 The source baseline is Marginalia commit `3503057517a0e14e2f21325403fa1bc3a23e487c`.
 All Marginalia paths below are relative to that repository and were read with `git show
@@ -168,8 +167,7 @@ remaining proof gaps; these specifications are not a claim that those gates have
 
 ## Engine3 integration status
 
-The shared evidence/blob proposals above now have an implemented engine extension; see the
-[engine3 contract](../engine.md#engine3-authenticated-import-storage-and-blobs). Schema 4 supplies
+The earlier Engine3 implementation used schema 4 to supply
 authenticated kind/grant/root context, atomic encrypted import publications, bounded evidence and
 historical-alternative queries, deterministic occurrence reservations, additive prefix comparison,
 and lazy encrypted blob chunks with live reference counts. Historical conflict UI must join the

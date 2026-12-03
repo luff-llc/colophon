@@ -1,5 +1,5 @@
 //! Authority-style envelopes (§4.1): `body`, and optionally `signature`, `assertion`,
-//! `cosignatures`, `additions` and `handover`. Used for authority entries, transitions and
+//! `cosignatures` and `additions`. Used for authority entries, transitions and
 //! vetoes. Recording entries carry only `body`.
 use crate::v05::encoding::{canonical_body, decode_base64, strict_parse, Obj};
 use crate::v05::ids::is_key_id;
@@ -42,8 +42,6 @@ pub struct AuthEnvelope {
     pub cosignatures: Vec<SigItem>,
     /// Possession proofs, sorted by signer.
     pub additions: Vec<SigItem>,
-    /// Hand-over signatures (only on a successor genesis).
-    pub handover: Vec<SigItem>,
 }
 
 fn assertion(o: &mut Obj) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
@@ -106,7 +104,6 @@ impl AuthEnvelope {
         let primary_assertion = assertion(&mut o)?;
         let cosignatures = items(&mut o, "cosignatures")?;
         let additions = items(&mut o, "additions")?;
-        let handover = items(&mut o, "handover")?;
         o.finish_closed()?;
         let value = canonical_body(&body, body_bound)?;
         let by = value
@@ -131,7 +128,7 @@ impl AuthEnvelope {
         )?;
         if primary.is_none() {
             require(
-                cosignatures.is_empty() && additions.is_empty() && handover.is_empty(),
+                cosignatures.is_empty() && additions.is_empty(),
                 "an unsigned envelope carries only its body",
             )?;
         }
@@ -145,7 +142,6 @@ impl AuthEnvelope {
             primary,
             cosignatures,
             additions,
-            handover,
         })
     }
     /// The primary signer and cosigners, sorted (the transition's `signers`, §8.7).

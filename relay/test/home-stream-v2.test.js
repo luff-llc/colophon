@@ -505,11 +505,19 @@ testHome('ending the member\'s sessions closes its link-key stream and refuses t
 testHome('a home that stops closes every stream', async ({ request, open, advance, now }) => {
   const [a, b] = [await open('a'), await open('b')];
   advance();
-  // An entry the verifier finds of a newer format stops a 0.5 home (relay README "A stopped home").
+  // The fixture's Mac controller (the software identity from seed [10; 32]) meets the
+  // control rule on its own. An unknown authority kind signed by it stops the home.
+  const genesis = JSON.parse(Buffer.from(fixture.entries[0].body, 'base64'));
+  const controllerKey = {
+    kty: 'EC', crv: 'P-256',
+    x: 'dX4FG_Qjg0fvd-IeYtjeI4-aMYS01zNY9C6hea2m1_4',
+    y: '2o3QDQeaVoeNizgQed_bZG_v57WsvOdwoNaXZSGSYQA',
+    d: 'QRwd2MDQUO-f7gSk_UCRuR7tZBEJjJm0WGZSxCTRwMw',
+  };
   const entry = await signBody({
-    protocol: 'colophon/authority/5', kind: 'endSessions', seq: fixture.asOf.seq + 1,
-    previous: fixture.asOf.digest, issued: stamp(now()), by: fixture.a.id, member: fixture.a.id, future: true,
-  }, fixture.a.key);
+    protocol: 'colophon/authority/5', kind: 'futureControl', seq: fixture.asOf.seq + 1,
+    previous: fixture.asOf.digest, issued: stamp(now()), by: genesis.by,
+  }, controllerKey);
   const response = await request('/authority', 'POST', JSON.stringify({ from: fixture.asOf.seq + 1, entries: [entry], receipts: [] }));
   assert.equal(response.status, 422, await response.clone().text());
   assert.deepEqual(await response.json(), { result: 'newerFormat' });

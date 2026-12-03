@@ -18,8 +18,6 @@ pub const HEADS: &str = "heads";
 pub enum Kind {
     /// `authority/<seq, 8 digits>.json`.
     Authority(u64),
-    /// `predecessor/authority/<seq, 8 digits>.json` (§15.1).
-    Predecessor(u64),
     /// `transitions/<digest>.json` or `vetoes/<digest>.json`.
     Pending,
     /// `<dir>/<object digest>/<home member ID>.receipt.json` under `transitions`, `vetoes` or
@@ -88,7 +86,6 @@ pub fn classify(path: &str) -> Option<Kind> {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
         ["authority", f] => seq8(f).map(Kind::Authority),
-        ["predecessor", "authority", f] => seq8(f).map(Kind::Predecessor),
         ["transitions" | "vetoes", f] => {
             let d = f.strip_suffix(".json")?;
             is_lower_hex(d, 64).then_some(Kind::Pending)

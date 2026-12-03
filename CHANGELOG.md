@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+
+- Every format before 0.5, and every path that moved an older library into 0.5, is removed from the Rust crates, the SDKs and the JavaScript package. There is no migration or compatibility layer; one upgrade tool will follow. The JavaScript package root is the session API.
+- New `colophon` command-line client: create an account, ask to join one, approve, read and write records, exchange messages between members (`say`, `inbox`), sign calls for a service, and import books and saved articles. See `docs/cli.md`.
+- New `colophon mcp`: a member serves its granted library to a chat app over MCP, on standard input and output, local HTTP, or through a relay with device pairing.
+- Swift: the device is the member. `ColophonDevice` opens, creates, joins and leaves an account with one key per device shared by the apps of a team, so each app works without another app installed.
+- Swift approval reads its terms from the signed request, and a pairing is spent after a substituted request is refused.
+- JavaScript: file-backed member keys for Node and Bun, and `@colophon/core/server` to verify signed calls in a service.
+- Swift and Kotlin bindings regenerated for the reduced surface.
+- Malformed HTTP request targets and noncanonical home paths receive 400 before authorization and dispatch.
+- Relay uploads are checked against per-route limits and share a 10 MiB process-wide budget and per-address concurrency limits. Protected record and predecessor writes check call syntax before buffering. Authority and pending uploads are capped at 4 MiB and 10 MiB by default.
+- Home forwarding checks all DNS answers, pins the connection to a checked public address, refuses redirects, and splits authority uploads that receive 413.
+- Swift, Kotlin and JavaScript sessions reject a home appointment when its signed request asks for anything beyond `{"serves":["home"]}`.
+- The Swift approval sheet shows service purposes, record kinds and requested limits, and refuses undisplayed fields. Default session approval on Swift, Kotlin and JavaScript withholds services.
+- Grants and both renewal forms restrict shares to the named member and existing epochs in scope. The record reader takes initial seals from the epoch introduction.
+- A failed optional Swift predecessor final leaves the successor open with succession unverified.
+- The pending transition list displays only verified proposals.
+- Home appointments reject grants of record access, service access or import.
+- An unauthenticated next entry remains reportable and leaves the verified prefix available for account actions.
+- Unrelated legacy objects no longer select upgrade bootstrap for a verified native 0.5 history.
+- Unknown content in single-rule and member-rule entries fails as `malformed` without setting a reader stop.
+
 ## 0.5.7 — 2026-11-25
 
 No format change. The spec stays Colophon 0.5, revision 18; §13.3 now states which heads a reader keeps, and §4.3, §12.3 and §13.4 state the passkey read below (changes §A.15, rows 242 and 243). The heads fix is in the core alone. **A home must be redeployed** for the passkey read: a 0.5.6 home refuses every passkey-signed call with `refused:origin`.

@@ -1,8 +1,8 @@
-import ColophonKeys
 import ColophonSession
 import Foundation
 import Observation
 import Security
+import UIKit
 
 /// One line of the event log. Phases, sync outcomes, errors, key IDs and URLs only: never a secret.
 struct LogEntry: Identifiable, Sendable {
@@ -22,11 +22,12 @@ struct SyncOutcome: Sendable {
 
 @Observable @MainActor final class AppModel {
     static let service = "works.luff.colophon.testapp"
-    static let deviceKeyService = "works.luff.colophon.testapp.device-key"
     private static let logQueue = DispatchQueue(label: "works.luff.colophon.testapp.log")
 
     private(set) var settings = Paths.loadSettings()
     private(set) var session: ColophonSession?
+    private(set) var waiting: DeviceRequest?
+    private(set) var opening = true
     let observer = HomeObserver()
     private(set) var log: [LogEntry] = []
     private(set) var notes: [Note] = []
@@ -38,9 +39,14 @@ struct SyncOutcome: Sendable {
     var actionError: String?
     /// The last pairing payload this device showed (an invite or its request).
     private(set) var shownPayload: String?
-    let presentation = WebAuthnPresentationContext()
 
-    var isOwner: Bool { settings.owner == .passkey || settings.owner == .software }
+    var isOwner: Bool {
+        #if DEBUG || targetEnvironment(simulator)
+        settings.owner == .software
+        #else
+        false
+        #endif
+    }
     var hasAccount: Bool { settings.slot != nil && session != nil }
 
     init() {
@@ -53,14 +59,20 @@ struct SyncOutcome: Sendable {
             let token = ProcessInfo.processInfo.environment["COLOPHON_PROVISIONER_TOKEN"]
             Task {
                 await resetDevice()
+                opening = false
                 if let token { settings.provisionerToken = token; try? Paths.save(settings) }
                 if let link { await open(link) }
             }
             return
         }
-        if let link { Task { await open(link) } }
+        #else
+        let link: URL? = nil
         #endif
-        if settings.slot != nil { openSession(request: nil) }
+        Task {
+            await perform("Open account") { try await reopen() }
+            opening = false
+            if let link { await open(link) }
+        }
         record("app started; home prefix \(settings.homePrefix), reach \(settings.reachPrefix.isEmpty ? "-" : settings.reachPrefix)")
     }
 
@@ -131,50 +143,45 @@ struct SyncOutcome: Sendable {
 
     // MARK: Session
 
-    private var memberKeys: KeychainKeys {
+    private func deviceApp(_ settings: Settings) throws -> DeviceApp {
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "ColophonDeviceAccessGroup") as? String,
+              !group.isEmpty, !group.contains("$(") else {
+            throw Provisioner.Failure(text: "The device Keychain access group is missing from the build settings.")
+        }
         #if targetEnvironment(simulator)
-        KeychainKeys(service: Self.service, account: "member", backend: .software)
+        let keychain = DeviceKeychain(accessGroup: group, softwareKeys: true)
         #else
-        KeychainKeys(service: Self.service, account: "member", backend: .secureEnclave)
+        let keychain = DeviceKeychain(accessGroup: group)
+        #endif
+        return DeviceApp(deviceLabel: UIDevice.current.name, namespaces: [NotesFold.namespace],
+            deviceNamespaces: [NotesFold.namespace], libraryNamespaces: [NotesFold.namespace],
+            records: .folder(Paths.records), privateContainer: Paths.session, keychain: keychain,
+            homeTransport: MappedTransport(homePrefix: settings.homePrefix, reachPrefix: settings.reachPrefix, observer: observer))
+    }
+
+    private func ownerKeys() throws -> any AsyncKeyProvider {
+        #if DEBUG || targetEnvironment(simulator)
+        return KeychainKeys(service: Self.service, account: "owner", backend: .software)
+        #else
+        throw SessionError.ownerRequired
         #endif
     }
 
-    private func ownerKeys() -> any AsyncKeyProvider {
-        switch settings.owner {
-        case .passkey:
-            if let record = settings.passkey,
-               let descriptor = try? KeyDescriptor(attestationObject: record.attestationObject, relyingParty: record.relyingParty,
-                                                   authorityOrigins: record.authorityOrigins) {
-                return PasskeyProvider(descriptor: descriptor)
-            }
-            return NoOwner()
-        case .software:
-            #if DEBUG || targetEnvironment(simulator)
-            return KeychainKeys(service: Self.service, account: "owner", backend: .software)
-            #else
-            return NoOwner()
-            #endif
-        case .some(.none), nil:
-            return NoOwner()
-        }
+    private func reopen() async throws {
+        let app = try deviceApp(settings)
+        if isOwner { accept(try await ColophonDevice.open(app, owner: ownerKeys())) }
+        else { accept(try await ColophonDevice.open(app)) }
     }
 
-    /// Builds the one session for this install's account. `request` is set only when this device creates the account.
-    private func openSession(request: (@Sendable (String) async throws -> Data)?) {
-        guard let base = settings.homeBase, let endpoint = URL(string: base + "/") else { return }
-        let transport = MappedTransport(homePrefix: settings.homePrefix, reachPrefix: settings.reachPrefix, observer: observer)
-        let home = HomeConfiguration(endpoint: endpoint, label: "Test home", request: request, transport: transport)
-        try? FileManager.default.createDirectory(at: Paths.records, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(at: Paths.session, withIntermediateDirectories: true)
-        let configuration = SessionConfiguration(
-            memberLabel: "iPhone test app", memberKind: .app, namespaces: [NotesFold.namespace],
-            location: .folder(Paths.records), privateContainer: Paths.session,
-            keys: memberKeys, ownerController: ownerKeys(), homes: [home],
-            deviceSecrets: KeychainDeviceSecrets(service: Self.deviceKeyService))
-        let session = ColophonSession(configuration: configuration)
-        self.session = session
-        track()
-        Task { await session.restore(); logChanges() }
+    private func accept(_ result: DeviceOpening) {
+        switch result {
+        case .opened(let session):
+            self.session = session; waiting = nil; track(); logChanges()
+        case .waiting(let request):
+            session = nil; waiting = request
+        case .noAccount:
+            session = nil; waiting = nil
+        }
     }
 
     private func perform(_ label: String, _ body: () async throws -> Void) async {
@@ -192,7 +199,7 @@ struct SyncOutcome: Sendable {
     }
 
     func updateHome(prefix: String, reach: String, provisioner: String, token: String) {
-        guard settings.slot == nil else { return }
+        guard session == nil, waiting == nil else { return }
         settings.provisionerToken = token.trimmingCharacters(in: .whitespaces)
         settings.homePrefix = prefix.trimmingCharacters(in: .whitespaces)
         settings.reachPrefix = reach.trimmingCharacters(in: .whitespaces)
@@ -208,42 +215,19 @@ struct SyncOutcome: Sendable {
             var next = settings
             next.slot = Settings.newSlot()
             next.owner = owner
-            if owner == .passkey { next.passkey = try await registerPasskey() }
-            guard let base = next.homeBase else { return }
+            guard let base = next.homeBase, let endpoint = URL(string: base + "/") else { throw SessionError.invalidCommand }
             let service = next.provisioner, token = next.provisionerToken, slot = next.slot ?? ""
+            let app = try deviceApp(next)
+            let home = HomeConfiguration(endpoint: endpoint, label: "Test home", request: { account in
+                try await Provisioner.memberRequest(service: service, token: token, slot: slot, base: base, account: account)
+            }, transport: app.homeTransport)
+            record("creating an account at \(base) (owner: \(owner.rawValue))")
+            let session = try await ColophonDevice.create(app, home: home, owner: ownerKeys())
             settings = next
             try Paths.save(settings)
-            record("creating an account at \(base) (owner: \(owner.rawValue))")
-            openSession(request: { account in
-                try await Provisioner.memberRequest(service: service, token: token, slot: slot, base: base, account: account)
-            })
-            guard let session else { return }
-            if owner == .passkey {
-                try await presentation.perform { await session.create() }
-            } else {
-                await session.create()
-            }
-            if session.phase != .ready {
-                throw Provisioner.Failure(text: "the account was not created: phase \(session.phase), \(session.lastError ?? "no error given")")
-            }
+            accept(.opened(session))
             record("account \(session.libraryID ?? "-") created; this device's member \(session.memberID ?? "-")")
         }
-    }
-
-    /// Registers a passkey for the relying party (ASAuthorization). The attestation object is public and kept so the
-    /// descriptor can be rebuilt each launch.
-    private func registerPasskey() async throws -> PasskeyRecord {
-        let rp = BuildDefaults.current.relyingParty
-        let origins = ["https://\(rp)"]
-        let recorder = RecordingCeremonies()
-        let challenge = try SecretBytes.random(count: 32).withUnsafeBytes { Data($0) }
-        let userID = try PasskeyProvider.userID(account: nil)
-        _ = try await presentation.perform {
-            try await PasskeyProvider.register(relyingParty: rp, userID: userID, userName: "Colophon test", challenge: challenge,
-                                               authorityOrigins: origins, ceremonies: recorder)
-        }
-        guard let attestation = recorder.attestation else { throw KeyProviderError.credentialMissing }
-        return PasskeyRecord(attestationObject: attestation, relyingParty: rp, authorityOrigins: origins)
     }
 
     /// An invite that a link, a scan or a paste brought, waiting for the person to confirm it. Nothing is stored and no
@@ -273,8 +257,7 @@ struct SyncOutcome: Sendable {
     }
     func cancelJoin() { pendingInvite = nil; record("invite dismissed") }
 
-    /// The person confirmed: verify the invite's history in memory first, and only when it verifies and names the account
-    /// the invite claims, store it and the settings, open the session and show this device's request.
+    /// Verify the test invite in memory, then join using its account and home.
     func confirmJoin() async {
         guard let pending = pendingInvite else { return }
         await perform("Join account") {
@@ -284,7 +267,7 @@ struct SyncOutcome: Sendable {
             let now = Int64(Date().timeIntervalSince1970 * 1000)
             let verified = try await Task.detached { () throws -> String? in
                 let entries = files.sorted { $0.key < $1.key }.map { ByteString(bytes: $0.value) }
-                let report = try accountVerifyHistory(objects: AuthorityObjects(entries: entries, pending: [], heads: [], predecessor: []), nowMs: now)
+                let report = try accountVerifyHistory(objects: AuthorityObjects(entries: entries, pending: [], heads: []), nowMs: now)
                 return report.account
             }.value
             guard verified == invite.account else {
@@ -293,21 +276,22 @@ struct SyncOutcome: Sendable {
             }
             var next = settings
             next.homePrefix = invite.homePrefix; next.slot = invite.slot; next.owner = OwnerChoice.none
-            try await Task.detached {
-                try FileManager.default.createDirectory(at: Paths.records, withIntermediateDirectories: true)
-                try FolderMedium(folder: Paths.records).write(files.sorted { $0.key < $1.key }.map { MediumWrite(path: $0.key, bytes: $0.value) })
-            }.value
+            guard let base = next.homeBase, let home = URL(string: base + "/") else { throw SessionError.invalidCommand }
+            let app = try deviceApp(next)
+            do {
+                accept(try await ColophonDevice.join(app, account: invite.account, home: home, homeLabel: "Test home"))
+            } catch {
+                if try app.keychain.account()?.account == invite.account {
+                    settings = next
+                    try Paths.save(settings)
+                }
+                throw error
+            }
             settings = next
             try Paths.save(settings)
             pendingInvite = nil
-            record("joining account \(invite.account) at \(next.homeBase ?? "-") with \(files.count) verified history entries")
-            openSession(request: nil)
-            guard let session else { return }
-            await session.restore()
-            guard session.libraryID == invite.account else {
-                throw Provisioner.Failure(text: "the stored history is for account \(session.libraryID ?? "none"), not \(invite.account)")
-            }
-            _ = try await requestPayload()
+            record("joining account \(invite.account) at \(base)")
+            if waiting != nil { _ = try await requestPayload() }
         }
     }
 
@@ -340,8 +324,11 @@ struct SyncOutcome: Sendable {
     }
 
     func requestPayload() async throws -> String {
-        guard let session else { throw SessionError.notReady }
-        let text = try PairingPayload.encodeRequest(try await session.exportRequest())
+        let raw: Data
+        if let waiting { raw = waiting.request }
+        else if let session { raw = try await session.exportRequest() }
+        else { throw SessionError.notReady }
+        let text = try PairingPayload.encodeRequest(raw)
         show(text, what: "request (\(text.utf8.count) characters)")
         return text
     }
@@ -405,6 +392,9 @@ struct SyncOutcome: Sendable {
     // MARK: Sync
 
     func sync() async {
+        if session == nil {
+            await perform("Check for approval") { try await reopen() }
+        }
         guard let session else { return }
         let ok = await session.syncNow()
         let faults = session.homeFaults.map(Self.describe)
@@ -484,11 +474,12 @@ struct SyncOutcome: Sendable {
     func signOut() async {
         await perform("Sign out") {
             if let session { session.stopSync(); await session.lock() }
-            session = nil; notes = []; lastSync = nil; shownPayload = nil; seen = nil
+            try await ColophonDevice.leave(deviceApp(settings))
+            session = nil; waiting = nil; notes = []; lastSync = nil; shownPayload = nil; seen = nil
             observer.reset()
             try await Self.wipeAccount()
             var next = settings
-            next.slot = nil; next.owner = nil; next.passkey = nil
+            next.slot = nil; next.owner = nil
             settings = next
             try Paths.save(settings)
             record("signed out: local account state wiped")
@@ -499,7 +490,8 @@ struct SyncOutcome: Sendable {
     func resetDevice() async {
         await perform("Reset this device") {
             if let session { session.stopSync(); await session.lock() }
-            session = nil; notes = []; lastSync = nil; shownPayload = nil; seen = nil
+            try deviceApp(settings).keychain.forget()
+            session = nil; waiting = nil; notes = []; lastSync = nil; shownPayload = nil; seen = nil
             observer.reset()
             try await Self.wipeAccount()
             try await Task.detached {
@@ -514,12 +506,11 @@ struct SyncOutcome: Sendable {
     }
 
     private static func wipeAccount() async throws {
-        let services = [service, deviceKeyService]
+        let service = Self.service
         try await Task.detached {
-            for service in services {
-                let status = SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
-                guard status == errSecSuccess || status == errSecItemNotFound else { throw Provisioner.Failure(text: "Keychain delete: \(status)") }
-            }
+            let status = SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                        kSecAttrAccount as String: "owner"] as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw Provisioner.Failure(text: "Keychain delete: \(status)") }
             if FileManager.default.fileExists(atPath: Paths.account.path) { try FileManager.default.removeItem(at: Paths.account) }
         }.value
     }
@@ -532,7 +523,7 @@ struct SyncOutcome: Sendable {
         record("opened link \(url.host ?? "-")")
         switch url.host {
         // A link only fills a screen the person must confirm: it never joins or approves by itself.
-        case "join" where settings.slot == nil: await prepareJoin(p)
+        case "join" where session == nil && waiting == nil: await prepareJoin(p)
         #if DEBUG
         // Scripted runs only: the test harness stands in for the camera that reads the joining device's screen. A release
         // build takes no request by link: a request is approved only from a scan (spec §9.1).
@@ -540,35 +531,6 @@ struct SyncOutcome: Sendable {
         #endif
         default: actionError = "This link does not fit this device's state (\(url.host ?? "-"))."
         }
-    }
-}
-
-/// A device that joined an account holds no owner key: every owner step fails plainly.
-struct NoOwner: AsyncKeyProvider {
-    var form: KeyForm { .raw }
-    func assert(challenge: String, prfSalt: Data?) async throws -> KeyAssertion? { throw SessionError.ownerRequired }
-    func prf(salt: Data) async throws -> SecretBytes? { throw SessionError.ownerRequired }
-    func publicKeys() async throws -> PublicKeys { throw SessionError.ownerRequired }
-    func sign(body: Data) async throws -> Data { throw SessionError.ownerRequired }
-    func sharedSecret(peer: Data) async throws -> SecretBytes { throw SessionError.ownerRequired }
-    func keyDescriptor() async throws -> KeyDescriptorView { throw SessionError.ownerRequired }
-}
-
-/// The system ceremonies, keeping the registration's attestation object (public) so the descriptor can be rebuilt.
-final class RecordingCeremonies: WebAuthnCeremonies, @unchecked Sendable {
-    private let base = SystemWebAuthnCeremonies()
-    private let lock = NSLock()
-    private var stored: Data?
-    var attestation: Data? { lock.withLock { stored } }
-    var supportsSecurityKeys: Bool { base.supportsSecurityKeys }
-    func supportsPRF(kind: CredentialKind) -> Bool { base.supportsPRF(kind: kind) }
-    func register(kind: CredentialKind, rpID: String, userID: Data, userName: String, challenge: Data) async throws -> Registration {
-        let registration = try await base.register(kind: kind, rpID: rpID, userID: userID, userName: userName, challenge: challenge)
-        lock.withLock { stored = registration.attestationObject }
-        return registration
-    }
-    func assert(kind: CredentialKind, rpID: String, credential: Data, challenge: Data, prfSalt: Data?, requireVerification: Bool) async throws -> AssertionResult {
-        try await base.assert(kind: kind, rpID: rpID, credential: credential, challenge: challenge, prfSalt: prfSalt, requireVerification: requireVerification)
     }
 }
 

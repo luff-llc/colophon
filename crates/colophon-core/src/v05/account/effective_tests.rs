@@ -168,7 +168,7 @@ fn fixture() -> (
     let veto = decode(&value["veto"]);
     let mut keys = BTreeMap::new();
     let software: Value = serde_json::from_slice(
-        &std::fs::read(root.join("../../0.4/keys/keys.json")).expect("valid test fixture"),
+        include_bytes!("../../../tests/v5_candidate/key-material.json"),
     )
     .expect("valid test fixture");
     for value in software["software"].as_array().expect("valid test fixture") {

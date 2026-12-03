@@ -54,14 +54,6 @@ function bytes(name, v) {
 }
 export function callRead(src, path) { return bytes('JsSource.read', src.read(path)); }
 export function callReadBlob(src, path) { return bytes('JsSource.readBlob', src.readBlob(path)); }
-export function callTranslate(tr, op) {
-  const v = tr.translate(op);
-  if (v === null || v === undefined || typeof v !== 'object' || typeof v.then === 'function'
-      || typeof v.__wbg_ptr !== 'number' || v.__wbg_ptr === 0) {
-    throw new TypeError(`the host callback JsTranslator.translate must return a SwiftBatch that was not used before, not ${describe(v)}`);
-  }
-  return v;
-}
 export function messageOf(e) {
   if (e instanceof Error) return e.message;
   if (typeof e === 'string') return e;
@@ -75,39 +67,8 @@ extern "C" {
     fn call_read(src: &JsSource, path: &str) -> Result<Vec<u8>, JsValue>;
     #[wasm_bindgen(js_name = callReadBlob, catch)]
     fn call_read_blob(src: &JsSource, path: &str) -> Result<Vec<u8>, JsValue>;
-    #[wasm_bindgen(js_name = callTranslate, catch)]
-    fn call_translate(tr: &JsTranslator, op: SwiftOpInfo) -> Result<SwiftBatch, JsValue>;
     #[wasm_bindgen(js_name = messageOf)]
     fn message_of(e: &JsValue) -> String;
-}
-
-#[wasm_bindgen]
-extern "C" {
-    /// A JavaScript object that translates one Swift operation: `translate(op: SwiftOpInfo) ->
-    /// SwiftBatch` (a thrown error omits the record with its message). It is synchronous and
-    /// returns a fresh `SwiftBatch` (a `Promise`, `undefined` or one already passed to a call is
-    /// a `Host` error naming `JsTranslator.translate`).
-    pub type JsTranslator;
-}
-struct JsTr(JsTranslator);
-impl SwiftTranslator for JsTr {
-    fn translate(&self, op: SwiftOpInfo) -> Result<SwiftBatch, AccountError> {
-        call_translate(&self.0, op).map_err(thrown)
-    }
-}
-#[wasm_bindgen]
-impl SwiftCopyPlan {
-    /// Read the predecessor's files and plan the copy, translating each admitted Swift operation
-    /// with the host's translator (none: the original kind and payload verbatim).
-    pub fn read(
-        source: &SwiftSource,
-        files: Vec<Store>,
-        translator: Option<JsTranslator>,
-        destination: &SwiftCopyDestination,
-    ) -> Result<SwiftCopyPlan, AccountError> {
-        let t = translator.map(|t| Box::new(JsTr(t)) as Box<dyn SwiftTranslator>);
-        Self::read_inner(source, files, t, destination)
-    }
 }
 
 struct JsHost(JsSource);

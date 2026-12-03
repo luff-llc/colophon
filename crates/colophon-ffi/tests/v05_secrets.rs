@@ -132,13 +132,8 @@ extern "C" {
         results: RustBuffer,
         st: &mut RustCallStatus,
     );
-    fn uniffi_colophon_ffi_fn_method_swiftsource_finish_open_slot(
-        ptr: u64,
-        index: u64,
-        secrets: RustBuffer,
-        st: &mut RustCallStatus,
-    );
 }
+
 /// The raw handle a foreign host holds for an object (`Handle` is `repr(transparent)` over u64).
 fn handle<T: Send + Sync + 'static>(a: Arc<T>) -> u64
 where
@@ -258,37 +253,6 @@ fn world(host: &mut Host) -> (MemSource, String, String, String) {
         .unwrap();
     src.store(&w.stores);
     (src, created.account, d, m)
-}
-
-fn entries_of_keyring() -> (Vec<ByteString>, colophon_core::crypto::SoftwareKeys) {
-    let root =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/keyring");
-    let keys: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join("keys.json")).unwrap()).unwrap();
-    let mut files: Vec<_> = std::fs::read_dir(root.join("library/authority"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    files.sort();
-    let entries = files
-        .iter()
-        .map(|p| {
-            let mut b = std::fs::read(p).unwrap();
-            if b.last() == Some(&b'\n') {
-                b.pop();
-            }
-            ByteString { bytes: b }
-        })
-        .collect();
-    let scalar = colophon_core::v05::encoding::decode_base64(
-        keys["owner"]["agreementKey"].as_str().unwrap(),
-        64,
-    )
-    .unwrap();
-    (
-        entries,
-        colophon_core::crypto::SoftwareKeys::from_scalars(&scalar, &scalar).unwrap(),
-    )
 }
 
 #[test]
@@ -623,46 +587,6 @@ fn every_rust_api_path_leaves_no_copy_in_a_freed_block_and_the_scaffolding_copy_
         }
     }
 
-    // A Swift slot (the real conformance keyring, the owner's ECDH).
-    let (entries, owner) = entries_of_keyring();
-    let again = |e: &Vec<ByteString>| {
-        e.iter()
-            .map(|b| ByteString {
-                bytes: b.bytes.clone(),
-            })
-            .collect()
-    };
-    let s1 = SwiftSource::read(again(&entries)).unwrap();
-    let ins = s1.begin_open_slot(0).unwrap();
-    let ecdh = owner.agree(&ins[0].enc).unwrap();
-    let sec = vec![UnlockSecret {
-        kind: UnlockKind::Ecdh,
-        secret: ecdh.clone(),
-    }];
-    clean("rust-api SwiftSource.finish_open_slot", &ecdh, || {
-        s1.finish_open_slot(0, sec).unwrap();
-    });
-    let s2 = SwiftSource::read(again(&entries)).unwrap();
-    let ins = s2.begin_open_slot(0).unwrap();
-    let ecdh = owner.agree(&ins[0].enc).unwrap();
-    let buf = <Vec<UnlockSecret> as Lower<UniFfiTag>>::lower(vec![UnlockSecret {
-        kind: UnlockKind::Ecdh,
-        secret: ecdh.clone(),
-    }]);
-    let h = handle(s2.clone());
-    let (before, after) = scan(
-        "scaffolding SwiftSource.finish_open_slot (RustBuffer lift)",
-        &ecdh,
-        || {
-            let mut st = RustCallStatus::default();
-            unsafe {
-                uniffi_colophon_ffi_fn_method_swiftsource_finish_open_slot(h, 0, buf, &mut st)
-            };
-            ok(&st);
-        },
-    );
-    assert!(before >= 1);
-    assert_eq!(after, 0);
     // 0.4's pattern, a top-level `Vec<u8>` lifted and then wiped, leaves the same one copy
     // before the allocator and none after it.
     let raw = vec![0x5Au8; 32];
@@ -718,7 +642,6 @@ fn a_64_mib_argument_is_refused_on_its_raw_length_with_memory_near_its_own_size(
             entries: blob,
             pending: vec![],
             heads: vec![],
-            predecessor: vec![],
         },
         0,
     )

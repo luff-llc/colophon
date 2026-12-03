@@ -43,7 +43,6 @@ line or with the `COLOPHON_*` environment variables the build script passes thro
 | Reach over | `http://127.0.0.1:8790/v1/libraries/` | Where the home's requests go instead (the relay on this Mac). Empty: sent as named. Plain `http` only to loopback. |
 | Home service | `http://127.0.0.1:8791/provision` | Provisions a new account's slot. |
 | Home service token | (none) | The token `colophon-test-home` prints at start-up; it refuses requests without it. |
-| Relying party (build only) | `id.toolsperson.com` | The passkey's WebAuthn relying party. |
 
 "Use staging" fills `https://colophon.toolsperson.com/v1/libraries/` (`COLOPHON_STAGING_PREFIX`), empties "Reach
 over" and sets "Home service" to `https://colophon.toolsperson.com/v1/provision` (`COLOPHON_STAGING_PROVISIONER`), which
@@ -52,7 +51,7 @@ takes the same `{"slot","base","account"}` request as `apps/test-home` and gives
 
 ## Use it
 
-* **Create**: with a passkey, or (simulator and debug builds) a software owner key in the Keychain, labelled "test only".
+* **Create**: with a software owner key (simulator and debug builds) in the Keychain, labelled "test only".
 * **Add a device** (owner): Devices shows an invite (QR and text: the home, the account ID and the account's
   `authority/` history). On the new device, scan it, paste it or open its link: that only fills a confirmation screen
   with the home's host and the account ID in short form. Nothing is stored and nothing is sent until you tap "Ask to
@@ -61,7 +60,7 @@ takes the same `{"slot","base","account"}` request as `apps/test-home` and gives
   new device's screen, the session pairs that request's key (nothing is stored), and you Approve or Reject it. A pasted
   or linked request is not approved (debug builds take a request link only from the test harness, standing in for the
   camera). Five failed scans in an hour block further ones for the hour (the session's §7.3 limiter). The new device
-  learns its approval through the home ("Check for approval", or the automatic sync).
+  checks its approval and fetches its verified history through the home ("Check for approval").
 * **Notes**: `note.put` records in `notes`, shared by every device, with an optional photo (a required blob). Each row
   shows the member that wrote it. Pull to sync; the app also asks for a sync every 15 s on this screen.
 * **Status**: phase, account ID, this device's key ID, the home URL, the last head (seq and issued time, read from the
@@ -80,33 +79,15 @@ No secret is shown or logged: the log holds phases, outcomes, errors, key IDs an
 and the last invite or request shown to `Documents/log.txt` and `Documents/outbox.txt` in the app's container, for
 scripted runs.
 
-## Passkeys on a real iPhone
-
-ASAuthorization only offers a passkey for a relying party whose domain lists the app. The association file for
-`works.luff.colophon.testapp` is now live on `id.toolsperson.com`
-(`https://id.toolsperson.com/.well-known/apple-app-site-association`, served as `application/json`, no redirect), in
-this form:
-
-```json
-{"webcredentials": {"apps": ["<TEAMID>.works.luff.colophon.testapp"]}}
-```
-
-and the app must be signed with that team and carry the entitlement `com.apple.developer.associated-domains =
-["webcredentials:id.toolsperson.com"]`. Neither the entitlement nor a team is checked in: add both locally for a device
-build. In the Simulator without them, "Create with a passkey" fails with the platform's error, shown in full.
-
 ## What is not implemented or not proven
 
-* Passkey creation has not run: the association file is live, but the entitlement and a signing team are not in this
-  repository and no signed device build was made. The software owner key path is what the UI test runs.
 * The camera scanner (VisionKit) is not available in the Simulator; the scripted run feeds the scanned request through a
   debug-only link, so the camera path itself has not run.
 * A joined device is a member only: it cannot approve, revoke or veto (adding it as a second controller with the seed
   transfer is not built).
 * The invite is unauthenticated (a signed invite is 0.6). Approval uses the SDK's scan path (§9.1); the six-digit code
   ceremony is in the SDK but these apps have no channel between two phones to carry it, so they do not offer it.
-* The invite carries the account's history because a device with nothing cannot fetch it from a home that keeps it for
-  members. Even a new account's invite (about 10 KB) is too large for one QR code: the app says "too large for one
-  QR code" and offers Copy. In 0.5 an invite goes by link or paste; a short QR invite is planned for 0.6. The request
-  (about 760 characters) fits a QR code.
+* The test invite format carries history, so even a new account's invite (about 10 KB) can exceed one QR code.
+  The iOS app verifies the invite in memory and fetches history from the home after approval. Use a link or paste
+  for long invites. The request (about 760 characters) fits a QR code.
 * Delivery routes for notices are not registered (the relay offers none); the app polls.

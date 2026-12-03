@@ -7,7 +7,6 @@ public struct LibraryGate<Artwork: View, Content: View>: View {
     private let session: any LibrarySessionSource
     private let presentation: LibraryPresentation
     private let host: LibraryHostActions
-    private let migrationProgress: Double?
     private let backgroundLock: BackgroundLock
     private let artwork: () -> Artwork
     private let content: () -> Content
@@ -20,17 +19,17 @@ public struct LibraryGate<Artwork: View, Content: View>: View {
     /// `backgroundLock` is when the gate locks the session after the scene goes inactive or to the background: at once
     /// by default, after a delay, or `.never`. Returning to the foreground unlocks it (silent for a Secure Enclave key).
     public init(session: any LibrarySessionSource, presentation: LibraryPresentation,
-                host: LibraryHostActions = .init(), migrationProgress: Double? = nil, backgroundLock: BackgroundLock = .immediately,
+                host: LibraryHostActions = .init(), backgroundLock: BackgroundLock = .immediately,
                 @ViewBuilder artwork: @escaping () -> Artwork,
                 @ViewBuilder content: @escaping () -> Content) {
         self.session = session; self.presentation = presentation; self.host = host
-        self.migrationProgress = migrationProgress; self.backgroundLock = backgroundLock; self.artwork = artwork; self.content = content
+        self.backgroundLock = backgroundLock; self.artwork = artwork; self.content = content
     }
     private var capabilities: GateCapabilities { GateCapabilities(rejoin: host.rejoinKeys != nil, recovery: host.importRecoveryKit != nil) }
     public var body: some View {
         Group {
             switch GateModel.content(phase: session.phase, usable: session.hasUsableContent, presentation: presentation,
-                                     capabilities: capabilities, migrationProgress: migrationProgress) {
+                                     capabilities: capabilities) {
             case .content(let status, let controls):
                 VStack(spacing: 0) {
                     NoticesView(session: session, host: host)
@@ -97,7 +96,6 @@ struct GateScreenView<Artwork: View>: View {
             if let code = screen.pairingCode { PairingCodeView(code: code) }
             switch screen.progress {
             case .indeterminate(let label): ProgressView(label).accessibilityIdentifier(screen.identifier + ".progress")
-            case .fraction(let label, let value): ProgressView(label, value: value).accessibilityIdentifier(screen.identifier + ".progress")
             case nil: EmptyView()
             }
             ForEach(screen.controls) { control in GateControlButton(control: control, disabled: disabled, perform: perform) }
@@ -130,9 +128,9 @@ struct GateControlButton: View {
 
 extension LibraryGate where Artwork == Image {
     public init(session: any LibrarySessionSource, presentation: LibraryPresentation,
-                host: LibraryHostActions = .init(), migrationProgress: Double? = nil, backgroundLock: BackgroundLock = .immediately,
+                host: LibraryHostActions = .init(), backgroundLock: BackgroundLock = .immediately,
                 @ViewBuilder content: @escaping () -> Content) {
-        self.init(session: session, presentation: presentation, host: host, migrationProgress: migrationProgress, backgroundLock: backgroundLock,
+        self.init(session: session, presentation: presentation, host: host, backgroundLock: backgroundLock,
                   artwork: { Image(systemName: "books.vertical.fill") }, content: content)
     }
 }

@@ -9,62 +9,9 @@ import Testing
 
 struct ColophonKeysTests {
     @Test(arguments: [CredentialKind.passkey, .securityKey])
-    func registrationReturnsCoreDescriptor(kind: CredentialKind) async throws {
-        let ceremony = FakeCeremonies()
-        let descriptor = try await register(kind, ceremony)
-        #expect(descriptor.relyingParty == "keys.example")
-        #expect(descriptor.credential == Data([1]))
-        #expect(descriptor.signing == ceremony.signing.publicKey.x963Representation)
-        #expect(descriptor.json == (try parseRegistration(attestationObject: await ceremony.attestation(rp: "keys.example"), rp: "keys.example")))
-        #expect(await ceremony.registrations == 1)
-        #expect(await ceremony.assertions == 0)
-    }
-
-    @Test(arguments: [CredentialKind.passkey, .securityKey])
-    func assertionBuildsAndOpensPRFSlot(kind: CredentialKind) async throws {
-        let ceremonies = FakeCeremonies()
-        let descriptor = try await register(kind, ceremonies)
-        let provider = provider(kind, descriptor, ceremonies)
-        #expect(provider.form == .webauthn)
-        let owner = SoftwareKeys(), member = SoftwareKeys()
-        let library = try await Library.create(owner: member, label: "Keys", ownerLabel: "Owner",
-                                                namespaces: ["notes"], controller: owner)
-        let slot = try await library.buildPasskeySlot(descriptor: descriptor.json, provider: provider, label: "PRF")
-        #expect(await ceremonies.assertions == 1)
-        let last = try #require(await ceremonies.requests.last)
-        #expect(last.credential == descriptor.credential)
-        #expect(last.salt?.count == 32)
-        #expect(last.challenge.count == 32)
-        #expect(last.requireVerification)
-        let controller = try controllerJSON(descriptor)
-        let ownerID = SHA256.hash(data: try owner.signingPublicKey()).prefix(16).map { String(format: "%02x", $0) }.joined()
-        try await library.addPasskey(controller: controller, slot: slot, signers: [ownerID])
-        let reopened = try await Library.open(records: library.records, me: member)
-        try await reopened.unlockVault(using: [provider])
-        #expect(await ceremonies.assertions == 2)
-        #expect(await ceremonies.requests.last?.salt == last.salt)
-        // The original assertion bytes are forwarded, never rewritten by the provider.
-        let response = try #require(try await provider.assert(challenge: base64url(last.challenge), prfSalt: last.salt))
-        let expectedAuth = await ceremonies.authenticatorData(rp: "keys.example")
-        #expect(response.authenticatorData == expectedAuth)
-        #expect(response.prf?.count == 32)
-    }
-
-    @Test func coreRejectsAnInvalidAssertionBeforeBuildingSlot() async throws {
-        let ceremonies = FakeCeremonies(corruptSignature: true)
-        let descriptor = try await register(.passkey, ceremonies)
-        let library = try await Library.create(owner: SoftwareKeys(), label: "Keys", ownerLabel: "Owner",
-                                                namespaces: ["notes"], controller: SoftwareKeys())
-        await #expect(throws: (any Error).self) {
-            try await library.buildPasskeySlot(descriptor: descriptor.json,
-                provider: PasskeyProvider(descriptor: descriptor, ceremonies: ceremonies), label: "Bad")
-        }
-    }
-
-    @Test(arguments: [CredentialKind.passkey, .securityKey])
     func unsupportedPRFFailsBeforeUI(kind: CredentialKind) async throws {
         let ceremonies = FakeCeremonies(prfAvailable: false)
-        let descriptor = try await register(kind, ceremonies)
+        let descriptor = try descriptorFor(ceremonies)
         let provider = provider(kind, descriptor, ceremonies)
         await #expect(throws: KeyProviderError.unsupportedHere) {
             try await provider.assert(challenge: base64url(Data(repeating: 1, count: 32)), prfSalt: Data(repeating: 2, count: 32))
@@ -78,9 +25,7 @@ struct ColophonKeysTests {
 
     @Test func visionOSStyleSecurityKeyGate() async throws {
         let ceremonies = FakeCeremonies(securityKeysAvailable: false)
-        await #expect(throws: KeyProviderError.unsupportedHere) { try await register(.securityKey, ceremonies) }
-        #expect(await ceremonies.registrations == 0)
-        let descriptor = try await register(.passkey, ceremonies)
+        let descriptor = try descriptorFor(ceremonies)
         let provider = SecurityKeyProvider(descriptor: descriptor, ceremonies: ceremonies)
         await #expect(throws: KeyProviderError.unsupportedHere) {
             try await provider.assert(challenge: "AQ", prfSalt: nil)
@@ -91,14 +36,14 @@ struct ColophonKeysTests {
     @Test(arguments: [false, true])
     func missingOrWrongSizedPRFHasNoFallback(wrongSize: Bool) async throws {
         let ceremonies = FakeCeremonies(missingPRF: !wrongSize, wrongPRFSize: wrongSize)
-        let descriptor = try await register(.passkey, ceremonies)
+        let descriptor = try descriptorFor(ceremonies)
         let provider = PasskeyProvider(descriptor: descriptor, ceremonies: ceremonies)
         await #expect(throws: KeyProviderError.unsupportedHere) { try await provider.prf(salt: Data(repeating: 1, count: 32)) }
     }
 
     @Test func credentialMismatchFailsExplicitly() async throws {
         let ceremonies = FakeCeremonies(wrongCredential: true)
-        let descriptor = try await register(.passkey, ceremonies)
+        let descriptor = try descriptorFor(ceremonies)
         let provider = PasskeyProvider(descriptor: descriptor, ceremonies: ceremonies)
         await #expect(throws: KeyProviderError.credentialMissing) { try await provider.assert(challenge: "AQ", prfSalt: nil) }
     }
@@ -119,17 +64,6 @@ struct ColophonKeysTests {
         #expect(await backend.scopes == ["Create library", "Add passkey"])
     }
 
-    @Test func ownerSessionCreatesLibraryUnderOnePresenceCheck() async throws {
-        let backend = FakeOwnerBackend()
-        let owner = SecureEnclaveOwnerKey(backend: backend, requiresPresence: true)
-        let session = try await owner.presence(scope: "Create library")
-        let library = try await Library.create(owner: SoftwareKeys(), label: "Keys", ownerLabel: "Owner",
-                                                namespaces: ["notes"], controller: session)
-        #expect(try await library.records.isEmpty == false)
-        #expect(await backend.scopes == ["Create library"])
-        #expect(await backend.signatures > 1)
-    }
-
     @Test func ownerPersistenceIsDeviceOnlyAndExcludedFromBackups() {
         let attributes = SecureEnclaveOwnerKey.storageAttributes(tag: "test", data: Data([1]))
         #expect(attributes[kSecAttrAccessible] as? String == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
@@ -144,13 +78,6 @@ struct ColophonKeysTests {
         await #expect(throws: KeyProviderError.unsupportedHere) { try await context.perform { 1 } }
         context.disappear()
         await #expect(throws: CancellationError.self) { try await context.perform { 1 } }
-    }
-
-    @Test func malformedRegistrationRemainsACoreError() async throws {
-        #expect(throws: (any Error).self) { try KeyDescriptor(attestationObject: Data([0]), relyingParty: "keys.example") }
-        let ceremonies = FakeCeremonies()
-        let attestation = await ceremonies.attestation(rp: "keys.example")
-        #expect(throws: (any Error).self) { try KeyDescriptor(attestationObject: attestation, relyingParty: "foreign.example") }
     }
 
     @Test func portableErrorMapping() async throws {
@@ -177,7 +104,8 @@ struct ColophonKeysTests {
                                          userInfo: [NSUnderlyingErrorKey: association])
         #expect(KeyProviderError.map(wrappedAssociation) == .unsupportedHere)
         let ceremonies = FakeCeremonies(failure: .cancelled)
-        await #expect(throws: KeyProviderError.cancelled) { try await register(.passkey, ceremonies) }
+        let provider = PasskeyProvider(descriptor: try descriptorFor(ceremonies), ceremonies: ceremonies)
+        await #expect(throws: KeyProviderError.cancelled) { try await provider.assert(challenge: "AQ", prfSalt: nil) }
     }
 
     @Test func systemAvailabilityMatchesSDKGates() {
@@ -199,13 +127,11 @@ private func base64url(_ data: Data) -> String {
     data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
         .replacingOccurrences(of: "=", with: "")
 }
-private func register(_ kind: CredentialKind, _ ceremonies: FakeCeremonies) async throws -> KeyDescriptor {
-    switch kind {
-    case .passkey: try await PasskeyProvider.register(relyingParty: "keys.example", userID: Data([2]), userName: "Person",
-                                                     challenge: Data(repeating: 3, count: 32), ceremonies: ceremonies)
-    case .securityKey: try await SecurityKeyProvider.register(relyingParty: "keys.example", userID: Data([2]), userName: "Person",
-                                                             challenge: Data(repeating: 3, count: 32), ceremonies: ceremonies)
-    }
+private func descriptorFor(_ ceremonies: FakeCeremonies) throws -> KeyDescriptor {
+    let signing = ceremonies.signing.publicKey.x963Representation.base64EncodedString()
+    return try KeyDescriptor(stored: Data("""
+        {"form":"webauthn","signing":"\(signing)","rp":"keys.example","credential":"AQ=="}
+        """.utf8))
 }
 private func provider(_ kind: CredentialKind, _ descriptor: KeyDescriptor, _ ceremonies: FakeCeremonies) -> any AsyncKeyProvider {
     switch kind {
@@ -213,11 +139,6 @@ private func provider(_ kind: CredentialKind, _ descriptor: KeyDescriptor, _ cer
     case .securityKey: SecurityKeyProvider(descriptor: descriptor, ceremonies: ceremonies)
     }
 }
-private func controllerJSON(_ descriptor: KeyDescriptor) throws -> Data {
-    try JSONSerialization.data(withJSONObject: ["key": JSONSerialization.jsonObject(with: descriptor.json),
-        "label": "Passkey", "roles": ["control"], "verification": true], options: [.sortedKeys])
-}
-
 private actor FakeCeremonies: WebAuthnCeremonies {
     nonisolated let signing = P256.Signing.PrivateKey()
     nonisolated let supportsSecurityKeys: Bool
@@ -283,35 +204,12 @@ private actor FakeOwnerBackend: OwnerKeyBackend {
     var scopes: [String] = []
     var signatures = 0
     func presence(scope: String) -> any AsyncKeyProvider { scopes.append(scope); return self }
-    func publicKeys() throws -> PublicKeys { PublicKeys(signing: try keys.signingPublicKey(), agreement: try keys.agreementPublicKey()) }
+    func publicKeys() throws -> KeyPublicPoints { KeyPublicPoints(signing: try keys.signingPublicKey(), agreement: try keys.agreementPublicKey()) }
     func sign(body: Data) throws -> Data { signatures += 1; return try keys.sign(body: body) }
     func sharedSecret(peer: Data) async throws -> SecretBytes { try await keys.sharedSecret(peer: peer) }
 }
 
 extension ColophonKeysTests {
-    @Test(arguments: [CredentialKind.passkey, .securityKey])
-    func registrationCarriesAuthorityOriginsAndReportsTheProtocolDescriptor(kind: CredentialKind) async throws {
-        let ceremony = FakeCeremonies()
-        let origins = ["https://keys.example", "android:apk-key-hash:abc", "https://id.keys.example", "https://keys.example"]
-        let descriptor: KeyDescriptor
-        switch kind {
-        case .passkey:
-            descriptor = try await PasskeyProvider.register(relyingParty: "keys.example", userID: Data([2]), userName: "Person", challenge: Data(repeating: 1, count: 32),
-                authorityOrigins: origins, ceremonies: ceremony)
-        case .securityKey:
-            descriptor = try await SecurityKeyProvider.register(relyingParty: "keys.example", userID: Data([2]), userName: "Person", challenge: Data(repeating: 1, count: 32),
-                authorityOrigins: origins, ceremonies: ceremony)
-        }
-        // Distinct and strictly ascending by bytes (spec §3.1).
-        #expect(descriptor.authorityOrigins == ["android:apk-key-hash:abc", "https://id.keys.example", "https://keys.example"])
-        let view = try await provider(kind, descriptor, ceremony).keyDescriptor()
-        #expect(view.form == .webauthn && view.rp == "keys.example" && view.credential == Data([1]) && view.agreement == nil)
-        #expect(view.signing == ceremony.signing.publicKey.x963Representation && view.authorityOrigins == descriptor.authorityOrigins)
-        // The core accepts the descriptor as a controller key.
-        let spec = ControllerSpec(key: view, label: "Passkey", roles: [.approve], verification: true, holder: nil, audiences: [])
-        #expect(spec.key.signing.count == 65)
-    }
-
     @Test func theUserHandleIsTheAccountIDWhenItExistsAndRandomOtherwise() throws {
         let account = String(repeating: "ab", count: 32)
         #expect(try PasskeyProvider.userID(account: account) == Data(account.utf8))

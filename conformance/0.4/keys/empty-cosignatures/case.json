@@ -1,8 +1,0 @@
-{
-  "description": "empty cosignatures",
-  "expected": "malformed",
-  "probe": "authority",
-  "sections": [
-    "3.1"
-  ]
-}

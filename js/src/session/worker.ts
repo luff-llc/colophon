@@ -1,4 +1,4 @@
-import { HomeTransportError, raceAbort, SessionError, StorageError, throwIfAborted } from './errors.js';
+import { HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted } from './errors.js';
 import { ColophonEngine, listed, type Identity } from './engine.js';
 import { descriptorView, KeyCustody, keyDescriptorOf, keyIdOf, toPrfAnswers, toSignatures, type AsyncKeyProvider } from './keys.js';
 import type { MediumEntry, RecordMedium } from './medium.js';
@@ -192,7 +192,7 @@ export class SessionWorker {
     const medium = this.storage;
     const objects = (prefix: string): glue.ByteString[] => entries.filter(e => e.path.startsWith(prefix)).map(e => new glue.ByteString(medium.read(e.path)));
     const pending = [...objects('transitions/'), ...objects('vetoes/'), ...objects('receipts/')];
-    const report = plain<HistoryReport>(glue.account_verify_history(new glue.AuthorityObjects(objects('authority/'), pending, objects('heads/'), objects('predecessor/')), BigInt(this.nowMs)));
+    const report = plain<HistoryReport>(glue.account_verify_history(new glue.AuthorityObjects(objects('authority/'), pending, objects('heads/')), BigInt(this.nowMs)));
     // A history that stops at a final layout raise still names its account: the engine opens it, stopped (spec §1).
     if (report.kind === glue.StatusKind.NewerFormat && report.account === undefined) throw makeFault('NewerFormat', report.code, report.detail ?? '');
     if (report.account === undefined) throw makeFault('Malformed', report.code, report.detail ?? "the library's history does not verify");
@@ -335,7 +335,10 @@ export class SessionWorker {
     return this.snapshot(phase, { members, requests, notices, namespaceRevisions: revisions, homes, duties });
   }
 
-  private async ownerId(): Promise<string | undefined> { try { return await keyIdOf(this.configuration.ownerController); } catch { return undefined; } }
+  private async ownerId(): Promise<string | undefined> {
+    const controller = this.configuration.ownerController;
+    try { return controller && await keyIdOf(controller); } catch { return undefined; }
+  }
   private async localKeyIds(): Promise<string[]> {
     const ids: string[] = [];
     if (this.memberId !== undefined) ids.push(this.memberId);
@@ -486,12 +489,14 @@ export class SessionWorker {
   // Requests
 
   private requestPath(id: string): string { return `requests/${id}.json`; }
-  private async ownRequestBytes(signal?: AbortSignal): Promise<Uint8Array> {
-    const account = this.accountId;
-    if (account === undefined || this.memberId === undefined) throw new SessionError('notReady');
+  private async ownRequestBytes(account: string, signal?: AbortSignal, records?: { namespace: string; access: 'read' | 'write' }[]): Promise<Uint8Array> {
     const keys = await this.memberKeys.publicKeys();
+    const requested = terms(this.configuration.namespaces, this.access, undefined, undefined, this.configuration.services);
+    const termsJson = records === undefined ? requested : canonicalJson({
+      ...JSON.parse(requested), records: records.length ? [...records].sort((a, b) => a.namespace < b.namespace ? -1 : a.namespace > b.namespace ? 1 : 0) : undefined,
+    });
     const spec = new glue.RequestSpec(account, keys.signing, keys.agreement, this.configuration.memberLabel, this.configuration.memberKind ?? glue.AccountMemberKind.App,
-      terms(this.configuration.namespaces, this.access, undefined, undefined, this.configuration.services), glue.account_format_date(BigInt(this.nowMs - 1000)), undefined, undefined, []);
+      termsJson, glue.account_format_date(BigInt(this.nowMs - 1000)), undefined, undefined, []);
     const request = glue.AccountRequest.prepare(spec);
     try {
       const step = plain<SigningStep>(request.step());
@@ -503,9 +508,9 @@ export class SessionWorker {
     try { return this.storage.read(path); } catch (error) { if (error instanceof StorageError) return undefined; throw error; }
   }
   private async ensureOwnRequest(): Promise<void> {
-    const id = this.memberId;
-    if (id === undefined || this.held(this.requestPath(id))) return;
-    await this.storage.write([{ path: this.requestPath(id), bytes: await this.ownRequestBytes() }]);
+    const id = this.memberId; const account = this.accountId;
+    if (id === undefined || account === undefined || this.held(this.requestPath(id))) return;
+    await this.storage.write([{ path: this.requestPath(id), bytes: await this.ownRequestBytes(account) }]);
   }
   exportRequest(): Promise<Uint8Array> {
     return this.gated(async () => {
@@ -515,6 +520,93 @@ export class SessionWorker {
       if (id === undefined) throw new SessionError('notReady');
       await this.ensureOwnRequest();
       return this.storage.read(this.requestPath(id));
+    });
+  }
+
+  requestJoin(account: string, records: { namespace: string; access: 'read' | 'write' }[] | undefined, signal: AbortSignal): Promise<Uint8Array> {
+    return this.gated(async () => {
+      if (!/^[0-9a-f]{64}$/.test(account)) throw new SessionError('invalidCommand');
+      if (this.lockedFlag) throw new SessionError('notReady');
+      if (this.accountId !== undefined && this.accountId !== account) throw new SessionError('destinationChanged');
+      const path = `join-${account}.request`;
+      const held = await this.configuration.privateStore.read(path);
+      if (held) return held;
+      const raw = await this.ownRequestBytes(account, signal, records);
+      await this.configuration.privateStore.write(path, raw);
+      return raw;
+    });
+  }
+
+  /** The same signed history read and genesis pin as the native join flow. */
+  join(account: string, signal: AbortSignal): Promise<SessionSnapshot> {
+    return this.gated(async () => {
+      if (!/^[0-9a-f]{64}$/.test(account)) throw new SessionError('invalidCommand');
+      if (this.accountId !== undefined) {
+        if (this.accountId !== account) throw new SessionError('destinationChanged');
+        return this.build();
+      }
+      const request = await this.configuration.privateStore.read(`join-${account}.request`);
+      if (!request || this.lockedFlag || !['noLibrary', 'waitingForApproval'].includes(this.lastPhase.kind)) throw new SessionError('notReady');
+      const [home] = this.homes;
+      if (!home) throw new SessionError('noHome');
+      if (!home.isAllowed) throw new SessionError('insecureHome');
+      const endpoint = base(home.endpoint);
+      const waiting = AbortSignal.any([this.waiting(signal), AbortSignal.timeout(this.exchangeTimeMs)]);
+      const { signing } = await this.memberKeys.publicKeys();
+      const member = glue.account_key_id(signing);
+      const get = async (path: string, authorization?: string): Promise<HomeAnswer> => {
+        throwIfAborted(waiting);
+        return raceAbort(home.transport.send({ method: 'GET', url: endpoint + path, body: NOTHING,
+          headers: authorization ? [{ name: 'Authorization', value: authorization }] : [] }, waiting), waiting);
+      };
+      const read = async (path: string): Promise<HomeAnswer> => {
+        const prepared = withEntropy(32, id => glue.AccountHistoryRead.prepare(new glue.HistoryReadSpec(account, 1n, account, signing,
+          endpoint, path, id, glue.account_format_date(BigInt(this.nowMs)))));
+        try {
+          const step = plain<SigningStep>(prepared.step());
+          const signature = await raceAbort(this.memberKeys.sign(step.body, waiting), waiting);
+          const { authorization } = plain<{ authorization: string }>(prepared.finish(new glue.Signature(signature, undefined, undefined)));
+          return get(path, authorization);
+        } finally { prepared.free(); }
+      };
+      const check = (answer: HomeAnswer): Uint8Array => {
+        if (answer.status !== 200) {
+          throw makeFault('Refused', homeRefusal(answer)?.code ?? 'unavailable', `Home history returned HTTP ${answer.status}.`);
+        }
+        return answer.body;
+      };
+      const pending = (): SessionSnapshot => {
+        this.memberId = member;
+        return this.snapshot({ kind: 'waitingForApproval' });
+      };
+      retry: for (let attempt = 1; ; attempt++) {
+        const entries: Uint8Array[] = [];
+        let bytes = 0;
+        for (;;) {
+          const answer = await read(glue.account_history_page_path(BigInt(entries.length)));
+          if (answer.status === 403 && homeRefusal(answer)?.code === 'refused:revoked') return pending();
+          const page = plain<{ entries: { bytes: Uint8Array }[]; more: boolean }>(glue.account_history_page(check(answer)));
+          if (page.more && page.entries.length === 0) throw makeFault('Malformed', 'malformed', 'The history page made no progress.');
+          for (const entry of page.entries) { entries.push(entry.bytes); bytes += entry.bytes.length; }
+          if (entries.length > 2 ** 18 || bytes > 256 * 1024 * 1024) throw makeFault('Unavailable', 'unavailable', 'The history exceeds the download bounds.');
+          if (page.more) continue;
+          let result: { admitted: boolean; stores: Store[] };
+          try {
+            const head = check(await get('/head'));
+            result = plain(glue.account_verify_at_head(account, 1n, account, member, request, endpoint, head,
+              entries.map(entry => new glue.ByteString(entry)), BigInt(this.nowMs)));
+          } catch (error) {
+            if (attempt < 3 && isAccountFault(error) && ['unavailable', 'refused:rollback'].includes(error.code)) continue retry;
+            throw error;
+          }
+          if (result.admitted) {
+            throwIfAborted(waiting);
+            await this.persist(result.stores);
+            return this.reconcile(signal);
+          }
+          return pending();
+        }
+      }
     });
   }
   private pendingRequests(members: readonly AccountMember[]): AccessRequest[] {
@@ -663,6 +755,12 @@ export class SessionWorker {
 
   // Owner operations
 
+  requireOwnerController(): AsyncKeyProvider {
+    const controller = this.configuration.ownerController;
+    if (!controller) throw new SessionError('noOwnerController');
+    return controller;
+  }
+
   private openOwnerEngine(account: string, ownerId: string, deviceKey: import('./secrets.js').SecretBytes): ColophonEngine {
     return ColophonEngine.open({ medium: this.storage, listing: this.storage.listing(), identity: { kind: 'controller', id: ownerId }, account,
       namespaces: [], deviceKey, nowMs: this.nowMs });
@@ -670,11 +768,12 @@ export class SessionWorker {
 
   /** Opens a controller engine for the owner, unlocks it by the owner's slot, runs `body`, locks it. */
   private async withOwner<T>(signal: AbortSignal | undefined, body: (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = this.requireOwnerController();
     const account = this.accountId;
     if (account === undefined) throw new SessionError('notReady');
     const waiting = this.waiting(signal);
-    const custody = await this.ownerCustody();
-    const ownerId = await keyIdOf(this.configuration.ownerController);
+    const custody = await this.ownerCustody(controller);
+    const ownerId = await keyIdOf(controller);
     const key = await this.configuration.deviceSecrets.key(account);
     let owner: ColophonEngine;
     try { owner = this.tracked(this.openOwnerEngine(account, ownerId, key)); } finally { key.close(); }
@@ -686,8 +785,8 @@ export class SessionWorker {
       this.release(owner);
     }
   }
-  private async ownerCustody(): Promise<KeyCustody> {
-    return KeyCustody.of([this.configuration.ownerController, ...(this.configuration.recoveryKeys ? [this.configuration.recoveryKeys] : [])]);
+  private async ownerCustody(controller: AsyncKeyProvider): Promise<KeyCustody> {
+    return KeyCustody.of([controller, ...(this.configuration.recoveryKeys ? [this.configuration.recoveryKeys] : [])]);
   }
   /** Opens the controller's own slot with the owner's key (a PRF ceremony for a passkey, a silent ECDH for a device key). */
   private async unlockOwner(owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal): Promise<void> {
@@ -714,7 +813,8 @@ export class SessionWorker {
   approve(request: AccessRequest, pairing: glue.AccountPairing, termsJson?: string, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
       const signers = this.signers(owner, ownerId, glue.SignerNeed.Member);
-      await owner.execute(custody, e => withEntropy(32, entropy => e.begin_approve(request.record, termsJson ?? request.termsJson, signers, pairing, entropy)), this.persistOn(owner), waiting);
+      const granted = termsJson ?? narrowedTerms(request.termsJson);
+      await owner.execute(custody, e => withEntropy(32, entropy => e.begin_approve(request.record, granted, signers, pairing, entropy)), this.persistOn(owner), waiting);
       // The confirmed pairing gave its reservation back; keep the ledger (a lost write only leaves it counted).
       if (this.accountId !== undefined) await this.keepLedgerChange(this.accountId);
     });
@@ -785,13 +885,14 @@ export class SessionWorker {
   /** The new device's half: takes the seed and builds this controller's own slot so it unlocks alone from now on. */
   acceptSeedTransfer(key: glue.PairingTransferKey, pairing: glue.AccountPairing, sealed: SealedSeed, label: string, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.gated(async () => {
+      const controller = this.requireOwnerController();
       await this.loadJournal();
       let account = this.accountId ?? this.journal.account;
       if (account === undefined) { try { account = this.discoverAccount(this.storage.listing()); } catch { throw new SessionError('notReady'); } }
       this.accountId = account;
       const waiting = this.waiting(signal);
-      const custody = await this.ownerCustody();
-      const ownerId = await keyIdOf(this.configuration.ownerController);
+      const custody = await this.ownerCustody(controller);
+      const ownerId = await keyIdOf(controller);
       const deviceKey = await this.configuration.deviceSecrets.key(account);
       let owner: ColophonEngine;
       try { owner = this.tracked(this.openOwnerEngine(account, ownerId, deviceKey)); } finally { deviceKey.close(); }
@@ -815,6 +916,7 @@ export class SessionWorker {
    */
   create(signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.gated(async () => {
+      const controller = this.requireOwnerController();
       await this.loadJournal();
       if (this.lockedFlag) throw makeFault('Locked', 'locked', 'the session is locked');
       if (this.homes.length === 0 && !this.configuration.createWithoutHome) throw new SessionError('noHome');
@@ -828,8 +930,8 @@ export class SessionWorker {
       }
       if (this.engine || this.journal.account !== undefined || this.storage.listing().some(e => e.path.startsWith('authority/'))) throw new SessionError('destinationChanged');
       this.journal.left = false;
-      let custody = await this.ownerCustody();
-      const ownerKey = await keyDescriptorOf(this.configuration.ownerController);
+      let custody = await this.ownerCustody(controller);
+      const ownerKey = await keyDescriptorOf(controller);
       const ownerId = glue.account_key_id(ownerKey.signing);
       const controllers: { key: KeyDescriptor; label: string; roles: glue.ControllerRole[] }[] =
         [{ key: ownerKey, label: 'Owner', roles: [glue.ControllerRole.Approve, glue.ControllerRole.Control, glue.ControllerRole.Recover] }];
@@ -886,7 +988,11 @@ export class SessionWorker {
           if (!makeRequest) continue;
           const raw = await raceAbort(makeRequest(account), waiting);
           const info = plain<RequestInfo>(glue.account_request_info(raw));
-          appoint.push({ request: base64(raw), terms: JSON.parse(info.termsJson) as unknown });
+          const terms: unknown = JSON.parse(info.termsJson);
+          if (JSON.stringify(terms) !== '{"serves":["home"]}') {
+            throw new SessionError('invalidCommand', { message: 'A home appointment may grant only home service.' });
+          }
+          appoint.push({ request: base64(raw), terms });
         }
         if (appoint.length > 0) {
           const change = JSON.stringify({ homes: { appoint } });
@@ -899,7 +1005,7 @@ export class SessionWorker {
     this.memberId = await keyIdOf(this.memberKeys);
     this.accountId = account;
     if (!plain<AccountMember[]>(owner.run(e => e.members())).some(m => m.id === this.memberId)) {
-      const memberRaw = await this.ownRequestBytes(waiting);
+      const memberRaw = await this.ownRequestBytes(account, waiting);
       // This device made the request itself, with its own member key: there is no second device to pair with, so it reads
       // its own canonical request as the scan path does (§9.1). A fresh ledger: nothing failed.
       // The creation's engine keeps the time it opened at; bring it to the scan's time, which the pairing may not precede (§9.1).
@@ -957,6 +1063,9 @@ export class SessionWorker {
   /** Whether the member engine is open now: not locked, and not being opened or reopened. */
   hasOpenEngine(): boolean { return this.engine !== undefined && !this.lockedFlag && !this.engine.isLocked; }
   query(namespace: string, name: string, argumentsJson: string): string { return queryResult(this.requireEngine().run(e => e.query_json(namespace, name, argumentsJson))); }
+  writeDenial(namespace: string): AccountDenial | undefined {
+    return plain<AccountDenial | undefined>(this.requireEngine().run(e => e.write_denial(namespace)));
+  }
   /** The namespace's whole fold as the engine reports it (`view_json`), unchanged. */
   view(namespace: string): string { return this.requireEngine().run(e => e.view_json(namespace)); }
   ledger(): string { return this.requireEngine().run(e => e.ledger_json()); }
@@ -1368,7 +1477,7 @@ export function servicesCover(services: readonly ServiceTerms[], audience: strin
  * one; `conditions` are added to any the request carries. Everything else is kept as asked. A grant wider than the
  * request, or one that would leave no `records`, `services` or `serves`, is `invalidCommand`.
  */
-export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant): string {
+export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant = { services: [] }): string {
   let terms: Record<string, unknown>;
   try {
     const parsed: unknown = JSON.parse(requestTermsJson);

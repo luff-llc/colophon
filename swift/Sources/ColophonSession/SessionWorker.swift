@@ -142,7 +142,10 @@ actor SessionWorker {
     /// Every home this session may reach: the configuration's, then those appointed since it started.
     private var homeConfigurations: [HomeConfiguration] { configuration.homes + appointedHomes }
 
-    init(configuration: SessionConfiguration) {
+    private let expectedAccount: String?
+
+    init(configuration: SessionConfiguration, expectedAccount: String? = nil) {
+        self.expectedAccount = expectedAccount
         self.configuration = configuration; memberKeys = SessionKeys(base: configuration.keys)
         journalURL = configuration.privateContainer.appendingPathComponent("session.json")
         cache = CheckpointCache(privateContainer: configuration.privateContainer)
@@ -150,12 +153,12 @@ actor SessionWorker {
 
     // MARK: Gate
 
-    nonisolated func termsJSONNonisolated(namespaces: [String], access: [Access], expires: String?, budget: UInt64?) -> String {
+    nonisolated func termsJSONNonisolated(namespaces: [String], access: [AccessKind], expires: String?, budget: UInt64?) -> String {
         Self.terms(namespaces: namespaces, access: access, expires: expires, budget: budget)
     }
     /// A member's terms (§9.1, §10.1): `records` for `namespaces` (sorted; absent when there are none) and `services`
     /// when asked, keys sorted.
-    nonisolated static func terms(namespaces: [String], access: [Access], expires: String?, budget: UInt64?, services: [ServiceTerms] = []) -> String {
+    nonisolated static func terms(namespaces: [String], access: [AccessKind], expires: String?, budget: UInt64?, services: [ServiceTerms] = []) -> String {
         var terms: [String: Any] = [:]
         if !namespaces.isEmpty { terms["records"] = namespaces.sorted().map { ["namespace": $0, "access": access.contains(.write) ? "write" : "read"] } }
         if !services.isEmpty { terms["services"] = servicesValue(services) }
@@ -170,6 +173,14 @@ actor SessionWorker {
     nonisolated static func canonicalJSON(_ value: Any) -> String? {
         guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
         return String(decoding: data, as: UTF8.self)
+    }
+    nonisolated static func homeTerms(_ json: String) throws -> [String: [String]] {
+        let expected = ["serves": ["home"]]
+        guard let terms = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: [String]],
+              terms == expected else {
+            throw SessionError.invalidCommand("A home appointment may grant only home service.")
+        }
+        return expected
     }
     /// The `services` a member's terms ask for (spec §10.1); anything not of that shape is left out.
     nonisolated static func requestedServices(_ termsJSON: String) -> [ServiceTerms] {
@@ -194,7 +205,7 @@ actor SessionWorker {
     /// one, or a write budget larger than a requested one. `narrowed(requestTerms:options:)` replaces both as given, and
     /// the core does not compare them with the request (the approver sets them), so this is checked against the request
     /// as signed before anything is composed or signed.
-    nonisolated static func checkBounds(requestTerms: String, options: GrantOptions) throws {
+    nonisolated static func checkBounds(requestTerms: String, options: RecordGrantOptions) throws {
         guard let terms = (try? JSONSerialization.jsonObject(with: Data(requestTerms.utf8))) as? [String: Any] else { throw SessionError.invalidCommand }
         if let expires = options.expires, let asked = terms["expires"] as? String, expires > asked { throw SessionError.invalidCommand }
         if let budget = options.writeBudget, let asked = (terms["writes"] as? NSNumber)?.uint64Value, budget > asked { throw SessionError.invalidCommand }
@@ -229,14 +240,14 @@ actor SessionWorker {
     /// The request's own terms, narrowed by `options` (spec §9.1: a grant is covered by its request). A nil field keeps
     /// the request's; `namespaces` keeps only those record entries; `access` without `.write` lowers each entry to read;
     /// `expires` and `writeBudget` are added. Everything else in the request (kinds, services, conditions) is kept.
-    nonisolated static func narrowed(requestTerms: String, options: GrantOptions) -> String {
+    nonisolated static func narrowed(requestTerms: String, options: RecordGrantOptions) -> String {
         guard var terms = (try? JSONSerialization.jsonObject(with: Data(requestTerms.utf8))) as? [String: Any] else { return requestTerms }
         if var records = terms["records"] as? [[String: Any]] {
             if let keep = options.namespaces { records = records.filter { keep.contains(($0["namespace"] as? String) ?? "") } }
             if let access = options.access, !access.contains(.write) {
                 records = records.map { var entry = $0; entry["access"] = "read"; return entry }
             }
-            terms["records"] = records
+            if records.isEmpty { terms.removeValue(forKey: "records") } else { terms["records"] = records }
         }
         if let expires = options.expires { terms["expires"] = expires }
         if let budget = options.writeBudget { terms["writes"] = budget }
@@ -398,7 +409,7 @@ actor SessionWorker {
         }
         let pending = try objects("transitions/") + objects("vetoes/") + objects("receipts/")
         let report = try accountVerifyHistory(objects: AuthorityObjects(entries: try objects("authority/"), pending: pending,
-            heads: try objects("heads/"), predecessor: try objects("predecessor/")), nowMs: nowMs)
+            heads: try objects("heads/")), nowMs: nowMs)
         // A history that stops at a final layout raise still names its account: the engine opens it, stopped (spec §1).
         if report.kind == .newerFormat, report.account == nil { throw ColophonError.newerFormat(code: report.code, detail: report.detail ?? "") }
         guard let account = report.account else {
@@ -410,6 +421,7 @@ actor SessionWorker {
     private func openEngine(_ entries: [MediumEntry]) async throws {
         let account = try journal.account ?? discoverAccount(entries)
         if let known = journal.account, known != account { throw SessionError.destinationChanged }
+        if let expectedAccount, expectedAccount != account { throw SessionError.destinationChanged }
         let keyID = try await KeyCustody.keyID(of: memberKeys)
         memberID = keyID
         memberCustody = try await KeyCustody([memberKeys])
@@ -417,7 +429,7 @@ actor SessionWorker {
         let key = try configuration.deviceSecrets.key(for: account)
         let source = MediumSource(try storage())
         let opened = try await ColophonEngine.open(source: source, listing: listed(entries),
-            identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.libraryNamespaces,
+            identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.namespaces,
             saved: saved, deviceKey: key, nowMs: nowMs)
         engine = opened; accountID = account; engineSource = source
         // Without a baseline the next reconcile refreshes in full: never a reason to fail this one. A read the open
@@ -568,7 +580,7 @@ actor SessionWorker {
         case .controller:
             phase = .failed(error: .other(detail: "this identity is a controller, not a member"))
         case .member:
-            let readiness = try await memberReadiness(standing.member, nowMs: nowMs, namespaces: configuration.libraryNamespaces) { namespace in
+            let readiness = try await memberReadiness(standing.member, nowMs: nowMs, namespaces: configuration.namespaces) { namespace in
                 try await engine.run { try $0.access(namespace: namespace) }
             }
             phase = readiness.phase
@@ -960,11 +972,7 @@ actor SessionWorker {
         _ = try? withLedger(account) { _ in () }
     }
 
-    static func accountKind(_ kind: MemberKind) -> AccountMemberKind {
-        switch kind { case .device: .device; case .app: .app; case .agent: .agent; case .server: .server }
-    }
-
-    func termsJSON(namespaces: [String], access: [Access], expires: String?, budget: UInt64?) -> String {
+    func termsJSON(namespaces: [String], access: [AccessKind], expires: String?, budget: UInt64?) -> String {
         Self.terms(namespaces: namespaces, access: access, expires: expires, budget: budget)
     }
 
@@ -1011,12 +1019,11 @@ actor SessionWorker {
 
     /// Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). The core
     /// refuses any other pairing; it is spent whatever the answer.
-    func approve(_ request: AccessRequest, pairing: AccountPairing, terms: String?) async throws -> SessionSnapshot {
+    func approve(_ request: AccessRequest, pairing: AccountPairing, terms: String) async throws -> SessionSnapshot {
         try await gated {
             if engine == nil { _ = try await reconcile() }
             try await withOwner { owner, custody, ownerID in
                 let signers = try await signers(owner, ownerID: ownerID, need: .member)
-                let terms = terms ?? request.termsJSON
                 let written = try await owner.execute(custody: custody) { engine in try withEntropy(32) { try engine.beginApprove(request: request.record, termsJson: terms, signers: signers, pairing: pairing, entropy: $0) } }
                 try await persist(written, on: owner)
             }
@@ -1198,7 +1205,7 @@ actor SessionWorker {
                     let body = Self.requestBody(raw)
                     guard body.account == account, covers(body.endpoints, home) else { throw SessionError.invalidCommand }
                     let info = try accountRequestInfo(raw: raw)
-                    appoint.append(["request": raw.base64EncodedString(), "terms": try JSONSerialization.jsonObject(with: Data(info.termsJson.utf8))])
+                    appoint.append(["request": raw.base64EncodedString(), "terms": try Self.homeTerms(info.termsJson)])
                 }
                 // The controller: exactly the requested one, in the keyring or pending, or else added here.
                 var add: [Any] = []
@@ -1363,7 +1370,7 @@ actor SessionWorker {
                 guard let makeRequest = home.request else { continue }
                 let raw = try await makeRequest(account)
                 let info = try accountRequestInfo(raw: raw)
-                appoint.append(["request": raw.base64EncodedString(), "terms": (try JSONSerialization.jsonObject(with: Data(info.termsJson.utf8)))])
+                appoint.append(["request": raw.base64EncodedString(), "terms": try Self.homeTerms(info.termsJson)])
             }
             if !appoint.isEmpty {
                 let change: [String: Any] = ["homes": ["appoint": appoint]]
@@ -1382,7 +1389,7 @@ actor SessionWorker {
             _ = try await owner.run { try $0.advance(nowMs: at) }
             let own = try AccountPairing.scanRequest(account: account, request: memberRaw,
                                                      limiter: PairingFailureLimiter.fresh(), nowMs: at)
-            let terms = Self.terms(namespaces: configuration.namespaces, access: configuration.access, expires: nil, budget: nil, services: configuration.services)
+            let terms = Self.terms(namespaces: configuration.requestNamespaces, access: configuration.access, expires: nil, budget: nil, services: configuration.services)
             let signers = try await signers(owner, ownerID: ownerID, need: .member)
             let approve = try await owner.execute(custody: custody) { engine in try withEntropy(32) { try engine.beginApprove(request: memberRaw, termsJson: terms, signers: signers, pairing: own, entropy: $0) } }
             try await persist(approve, on: owner)

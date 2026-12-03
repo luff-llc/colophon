@@ -1897,7 +1897,6 @@ fn the_same_objects_in_any_order_give_the_same_account() {
             entries: shuffled(&s.objects.entries, seed),
             pending: shuffled(&s.objects.pending, seed + 1),
             heads: shuffled(&s.objects.heads, seed + 2),
-            predecessor: vec![],
         };
         let a = open_unlocked(&s, o, shuffled(&s.records, seed + 3), None);
         assert_eq!(fingerprint(&a, &s.host, &s.d), want, "open, seed {seed}");
@@ -1967,7 +1966,6 @@ fn a_resumed_account_and_a_replayed_one_agree() {
             .collect(),
         pending: s.objects.pending.clone(),
         heads: s.objects.heads.clone(),
-        predecessor: vec![],
     };
     // Sensitivity: the mid-story state alone is a different account state.
     let mid_only = open_unlocked(&s, Objects::default(), vec![], Some(&s.mid));
@@ -3253,7 +3251,6 @@ fn assert_order_independent(
             entries: shuffled(&objects.entries, seed),
             pending: shuffled(&objects.pending, seed + 1),
             heads: shuffled(&objects.heads, seed + 2),
-            predecessor: vec![],
         };
         assert_eq!(
             fp(&opened(o, shuffled(records, seed + 3))),
@@ -3832,4 +3829,74 @@ fn appointing_a_home_and_adding_a_controller_in_one_transition_is_final_at_once(
     assert_eq!(reopened.status().code, "ok");
     unlock_controller(&f.host, &mut reopened, &f.p);
     assert!(reopened.is_unlocked());
+}
+
+#[test]
+fn pending_lists_only_verified_transition_envelopes() {
+    let mut f = create(&["notes"]);
+    let action = f
+        .account
+        .begin_transition(
+            &Change::policy(json!({"callWindow": 600})),
+            &[f.p.clone()],
+            TransitionRule::Control,
+        )
+        .unwrap();
+    let done = run(&mut f.account, &f.host, action);
+    assert_eq!(f.account.pending().len(), 1);
+    let mut objects = f.account.objects().clone();
+    let mut envelope: Value = serde_json::from_slice(&done.pending[0]).unwrap();
+    envelope.as_object_mut().unwrap().remove("signature");
+    objects.pending = vec![canonical(&envelope).unwrap()];
+    let reopened = Account::open(
+        objects,
+        vec![],
+        None,
+        Identity::Controller(f.p.clone()),
+        f.account.now_ms(),
+    )
+    .unwrap();
+    assert!(reopened.pending().is_empty());
+}
+
+#[test]
+fn malformed_next_header_allows_revoke() {
+    let mut f = create(&["notes"]);
+    let member = f.host.identity(30);
+    admit(
+        &mut f,
+        &member,
+        "Reader",
+        "agent",
+        agent_terms("read"),
+        agent_terms("read"),
+    );
+    let seq = f.account.status().seq + 1;
+    let incomplete = canonical(&json!({"seq":seq})).unwrap();
+    let now = f.account.now_ms();
+    f.account
+        .merge(
+            Incoming {
+                objects: Objects {
+                    entries: vec![canonical(&json!({"body":b64(&incomplete)})).unwrap()],
+                    ..Default::default()
+                },
+                records: vec![],
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(f.account.status().code, "malformed");
+    let action = f
+        .account
+        .begin_revoke(
+            &member,
+            &RevokeKeep::Nothing,
+            &[f.d.clone()],
+            f.host.fresh(),
+        )
+        .unwrap();
+    run(&mut f.account, &f.host, action);
+    assert_eq!(f.account.status().seq, seq);
+    assert_eq!(f.account.status().code, "ok");
 }

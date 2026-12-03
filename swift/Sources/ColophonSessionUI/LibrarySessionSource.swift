@@ -21,7 +21,8 @@ import Foundation
     /// Approving spends a confirmed pairing for exactly the request's key (spec §9.1).
     func scanRequest(_ data: Data) async throws -> ScannedRequest
     func rejectPairing(_ pairing: AccountPairing) async throws
-    func approve(_ request: AccessRequest, pairing: AccountPairing, grant: GrantOptions?) async throws
+    func approve(_ request: AccessRequest, pairing: AccountPairing, grant: RecordGrantOptions?) async throws
+    func approve(_ request: AccessRequest, pairing: AccountPairing, services: ServiceGrant, grant: RecordGrantOptions?) async throws
     func revoke(memberID: String) async throws
     /// New in 0.5: one call to veto a pending change; the session stores it and submits it to every home.
     func veto(_ transition: String) async throws
@@ -41,5 +42,14 @@ import Foundation
 }
 
 extension ColophonSession: LibrarySessionSource {}
+
+extension LibrarySessionSource {
+    public func approve(_ request: AccessRequest, pairing: AccountPairing, services: ServiceGrant, grant: RecordGrantOptions?) async throws {
+        guard request.services.isEmpty, services == ServiceGrant(services: []) else {
+            throw LibraryUIError.unavailable("This session source cannot review service grants.")
+        }
+        try await approve(request, pairing: pairing, grant: grant)
+    }
+}
 
 extension LibrarySessionSource { public var hasUsableContent: Bool { [SessionPhase.ready, .refreshing, .waitingForDownload, .retry].contains(phase) } }

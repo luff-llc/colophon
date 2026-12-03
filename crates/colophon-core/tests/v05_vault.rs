@@ -18,7 +18,7 @@ use colophon_core::v05::pairing::{
 use colophon_core::v05::signature::verify_raw;
 use colophon_core::v05::slots::{
     answer_with_identity, part_info, plan_rotation, slot_info, validate_self_slot, validate_slots,
-    validate_vault_entry_slots, webauthn_prf_input, OpeningInput, OpeningSecret, Part,
+    validate_vault_entry_slots, OpeningInput, OpeningSecret, Part,
     PrfAssertion, PrfInput, PrfResult, Slot, SlotBuild, SlotPlan, SlotTarget,
 };
 use colophon_core::v05::vault::{
@@ -184,11 +184,6 @@ fn open_as(
 fn vault_identity_is_derived_under_the_vault_label() {
     for n in [70u8, 71, 202, 1] {
         let ours = vault_of(n);
-        // The 0.4 implementation keeps the label on purpose (§7.1).
-        let theirs = colophon_core::vault::derive([n; 32]).unwrap().public();
-        assert_eq!(ours.signing, theirs.signing);
-        assert_eq!(ours.agreement, theirs.agreement);
-        assert_eq!(ours.id(), theirs.id());
         ours.validate().unwrap();
     }
     assert_ne!(vault_of(70), vault_of(71));
@@ -284,21 +279,8 @@ fn secrets_are_redacted_and_cannot_be_read() {
 // §7.5 Software identities and kits.
 
 #[test]
-fn a_kit_has_the_one_0_4_derivation() {
+fn a_kit_has_its_own_derivation() {
     let kit = kit_identity(&[33; 32]).unwrap();
-    // One derivation: the 0.3 and 0.4 recovery pre-step, so a 0.4 kit keeps its keys.
-    let keys: Value = serde_json::from_slice(
-        &std::fs::read(repo().join("conformance/0.4/keys/keys.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        b64(&kit.public().signing),
-        keys["kit"]["public"]["signing"].as_str().unwrap()
-    );
-    assert_eq!(
-        b64(&kit.public().agreement),
-        keys["kit"]["public"]["agreement"].as_str().unwrap()
-    );
     let recovery = SoftwareKeys::recovery([33; 32]).unwrap().public();
     assert_eq!(kit.public().signing, recovery.signing);
     assert_eq!(kit.public().agreement, recovery.agreement);
@@ -357,83 +339,6 @@ fn the_candidate_genesis_sealed_slot_is_reproduced_and_opens() {
     locked(open(&slot, &vault, &controllers, &[], 0));
 }
 
-fn published_04_slots() -> (Vec<Value>, BTreeMap<String, Controller>) {
-    let body = genesis_body("conformance/0.4/keys/prf-slot-open/records/authority");
-    let controllers: Vec<Controller> = body["keyring"]["controllers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| Controller::parse(c.clone(), "controller").unwrap())
-        .collect();
-    let slots = body["keyring"]["slots"].as_array().unwrap().clone();
-    (
-        slots,
-        controllers.into_iter().map(|c| (c.id(), c)).collect(),
-    )
-}
-
-#[test]
-fn the_0_4_prf_and_combined_slots_open_and_are_reproduced_under_0_5() {
-    let (slots, controllers) = published_04_slots();
-    let vault = vault_of(70);
-    let device = soft(11);
-    let passkey = Authenticator::new(1);
-    // Opening the published slots: sealed (11), prf (output [7;32]), combined (sealed + prf).
-    for (i, expected_kind) in ["sealed", "prf", "combined"].into_iter().enumerate() {
-        let slot = Slot::from_value(&slots[i]).unwrap();
-        assert_eq!(slot.kind(), expected_kind);
-        slot.validate(&controllers).unwrap();
-        let seed = open(&slot, &vault, &controllers, &[&device], 7).unwrap();
-        assert_eq!(seed.public().unwrap(), vault);
-        if slot.kind() != "sealed" {
-            locked(open(&slot, &vault, &controllers, &[&device], 8));
-        }
-    }
-    // Reproducing the `prf` slot: salt [6;32], PRF output [7;32], entropy [8;32].
-    let pk = passkey.controller(&["approve", "control", "recover"], false);
-    let pk_id = controllers
-        .values()
-        .find(|c| c.key().webauthn().is_some())
-        .unwrap()
-        .id();
-    assert_eq!(pk.id(), pk_id);
-    let plan = SlotPlan {
-        controllers: vec![pk_id.clone()],
-        label: "Passkey".into(),
-    };
-    let input = PrfInput {
-        salt: [6; 32],
-        challenge: [0x5a; 32],
-    };
-    let build = SlotBuild::begin_with(&plan, &gen(70, &controllers), &[input], [8; 32]).unwrap();
-    let requests = build.prf_requests().to_vec();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].salt, [6; 32]);
-    assert_eq!(requests[0].rp, RP);
-    let result = PrfResult {
-        assertion: passkey.assert(&requests[0].challenge),
-        output: prf(7),
-    };
-    let slot = build.finish(&seed(70), &[result]).unwrap();
-    assert_eq!(slot.to_value().unwrap(), slots[1]);
-    // Reproducing the `combined` slot: sealed part to the device, PRF part; entropy [90;32].
-    let device_id = controllers
-        .values()
-        .find(|c| c.key().webauthn().is_none())
-        .unwrap()
-        .id();
-    let plan = SlotPlan {
-        controllers: vec![device_id, pk_id],
-        label: "Kit and passkey".into(),
-    };
-    let build = SlotBuild::begin_with(&plan, &gen(70, &controllers), &[input], [90; 32]).unwrap();
-    let result = PrfResult {
-        assertion: passkey.assert(&build.prf_requests()[0].challenge),
-        output: prf(7),
-    };
-    let slot = build.finish(&seed(70), &[result]).unwrap();
-    assert_eq!(slot.to_value().unwrap(), slots[2]);
-}
 
 #[test]
 fn the_info_strings_are_the_slot_labels() {
@@ -451,20 +356,6 @@ fn the_info_strings_are_the_slot_labels() {
     assert_eq!(
         part_info(v, 10, "prf", &b),
         format!("colophon/vault-part/4\n{v}\n10\nprf\n{b}").into_bytes()
-    );
-    // The 0.4 library builds the same bytes.
-    assert_eq!(
-        slot_info(v, "prf", std::slice::from_ref(&a)),
-        colophon_core::slots::slot_info(v, "prf", std::slice::from_ref(&a))
-    );
-    assert_eq!(
-        part_info(v, 3, "sealed", &a),
-        colophon_core::slots::part_info(v, 3, "sealed", &a)
-    );
-    // PRF input transformation of a CTAP host.
-    assert_eq!(
-        webauthn_prf_input(&[4; 32]),
-        colophon_core::slots::webauthn_prf_input(&[4; 32])
     );
 }
 
@@ -1360,10 +1251,11 @@ fn previous_vault_is_sealed_to_the_new_vault_under_its_label() {
         new_pub.id(),
         old_pub.id()
     );
-    let dh = colophon_core::vault::derive([71; 32])
-        .unwrap()
-        .agree(&sealed.enc)
+    let mut identity_seed = [0; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(b"colophon/vault/4"), &[71; 32])
+        .expand(b"identity", &mut identity_seed)
         .unwrap();
+    let dh = SoftwareKeys::from_seed(identity_seed).unwrap().agree(&sealed.enc).unwrap();
     let plain = SealedKey {
         enc: sealed.enc.clone(),
         ciphertext: sealed.ciphertext.clone(),

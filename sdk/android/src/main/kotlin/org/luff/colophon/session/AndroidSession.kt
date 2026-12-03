@@ -1,10 +1,10 @@
 package org.luff.colophon.session
 
+import com.luff.colophon.session.KeyPublicPoints
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.luff.colophon.KeyDescriptorView
-import com.luff.colophon.PublicKeys
 import com.luff.colophon.SignForm
 import com.luff.colophon.session.AsyncKeyProvider
 import com.luff.colophon.session.DeviceSecretStore
@@ -15,7 +15,6 @@ import com.luff.colophon.session.KeyCustodyException
 import com.luff.colophon.session.P256
 import com.luff.colophon.session.SecretBytes
 import com.luff.colophon.session.StorageException
-import com.luff.colophon.session.asAsync
 import com.luff.colophon.session.list
 import com.luff.colophon.session.string
 import org.luff.colophon.KeystoreKeys
@@ -51,7 +50,7 @@ object AndroidSession {
      * touches Keystore; the session calls it off the main thread.
      */
     fun memberKeys(context: Context, aliasPrefix: String, presence: KeystorePresence? = null): AsyncKeyProvider =
-        KeystoreKeys.openOrCreate(context, aliasPrefix, presence).asAsync()
+        KeystoreKeys.openOrCreate(context, aliasPrefix, presence)
 
     /** The device key store, wrapped by an Android Keystore AES key, in app-private storage. */
     fun deviceSecrets(context: Context, alias: String = "org.luff.colophon.device-key"): DeviceSecretStore =
@@ -143,7 +142,7 @@ class PasskeyController(private val passkey: PasskeyProvider, private val author
     private val signing = Base64.getDecoder().decode(descriptor.string("signing") ?: throw IllegalArgumentException("no signing point"))
     override val form: SignForm get() = SignForm.WEBAUTHN
     override val supportsPrf: Boolean get() = true
-    override suspend fun publicKeys(): PublicKeys = PublicKeys(signing.copyOf(), ByteArray(0))
+    override suspend fun publicKeys(): KeyPublicPoints = KeyPublicPoints(signing.copyOf(), ByteArray(0))
     override suspend fun keyDescriptor(): KeyDescriptorView = KeyDescriptorView(
         SignForm.WEBAUTHN, signing.copyOf(), null, descriptor.string("rp"),
         Base64.getDecoder().decode(descriptor.string("credential") ?: throw IllegalArgumentException("no credential")),
@@ -158,8 +157,7 @@ class PasskeyController(private val passkey: PasskeyProvider, private val author
     override suspend fun sign(body: ByteArray): ByteArray = throw KeyCustodyException.Unsupported()
     override suspend fun sharedSecret(peer: ByteArray): SecretBytes = throw KeyCustodyException.Unsupported()
     override suspend fun assert(challenge: String, prfSalt: ByteArray?): KeyAssertion {
-        val r = passkey.assert(challenge, prfSalt)
-        return KeyAssertion(r.signature, r.authenticatorData, r.clientData, r.prf?.let { SecretBytes.adopt(it) })
+        return passkey.assert(challenge, prfSalt)
     }
     override suspend fun prf(salt: ByteArray): SecretBytes? =
         assert(P256.base64url(ByteArray(32).also(SecureRandom()::nextBytes)), salt).prf

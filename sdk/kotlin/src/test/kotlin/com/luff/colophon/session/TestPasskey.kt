@@ -1,7 +1,6 @@
 package com.luff.colophon.session
 
 import com.luff.colophon.KeyDescriptorView
-import com.luff.colophon.PublicKeys
 import com.luff.colophon.SignForm
 import java.security.MessageDigest
 import java.security.interfaces.ECPublicKey
@@ -18,7 +17,7 @@ class TestPasskey(val rp: String = "id.example.com", val credential: ByteArray =
     val assertCount: Int get() = assertions.get()
     override val form: SignForm get() = SignForm.WEBAUTHN
     override val supportsPrf: Boolean get() = true
-    override suspend fun publicKeys() = PublicKeys(signing.copyOf(), ByteArray(0))
+    override suspend fun publicKeys() = KeyPublicPoints(signing.copyOf(), ByteArray(0))
     override suspend fun sign(body: ByteArray): ByteArray = throw KeyCustodyException.Unsupported()
     override suspend fun sharedSecret(peer: ByteArray): SecretBytes = throw KeyCustodyException.Unsupported()
     override suspend fun keyDescriptor() = KeyDescriptorView(SignForm.WEBAUTHN, signing.copyOf(), null, rp, credential.copyOf(), listOf(), listOf())

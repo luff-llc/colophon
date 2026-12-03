@@ -135,7 +135,7 @@ home holds no account secret: no controller or member key, no PRF output, no see
 | Other homes | config `resolve`: `{"https://other.example/v1/libraries/acct": "http://10.0.0.7:8787/v1/libraries/acct"}` (the endpoint an account names, to the URL to reach it) | the endpoint itself |
 | Request rate | `limits.requestsPerMinute` (per address) | `1200` |
 | Slot quota | `limits.slotBytes` (`COLOPHON_SLOT_BYTES` in the container): the most bytes of data one slot may hold. At a home slot only data counts (records under `ops/` and `history/`, live values under `state/`, blob chunks), and a data write over it answers 507 `{"result":"refused:overQuota"}`; the account's history, and everything the module stores, is never refused, and reads never are. A hosted home should set it | `0`: none |
-| History quota | `limits.historyBytes` (`COLOPHON_SLOT_HISTORY_BYTES`): the most bytes of a home slot's history and the module's other files (authority entries, transitions, vetoes, receipts, heads, predecessor entries). A history upload, pending objects, a forwarded head or a predecessor entry that would pass it answers 507 `{"result":"refused:historyQuota"}`, checked before anything commits; what the home appends itself, and every read, is never refused. Real account histories are far smaller: the default is a ceiling against abuse, not a plan limit | `67108864` (64 MiB); `0`: none |
+| History quota | `limits.historyBytes` (`COLOPHON_SLOT_HISTORY_BYTES`): the most bytes of a home slot's history and the module's other files (authority entries, transitions, vetoes, receipts, heads). A history upload, pending objects, a forwarded head that would pass it answers 507 `{"result":"refused:historyQuota"}`, checked before anything commits; what the home appends itself, and every read, is never refused. Real account histories are far smaller: the default is a ceiling against abuse, not a plan limit | `67108864` (64 MiB); `0`: none |
 | Forwarding bounds | `limits.peerAnswerBytes` (the most decoded bytes read of one peer's answer; a longer answer is cancelled and the object offered again later), `limits.forwardPeersPerSlot` and `limits.forwardPasses` (forwarding passes running at once for one slot, and for the whole home; a peer left out gets its pass at a later tick, peers take turns within a slot and each pass of the scheduler starts from the next slot, so early ones cannot take every pass) | `1048576`, `8`, `64` |
 | TLS | `COLOPHON_RELAY_TLS_CERT`, `COLOPHON_RELAY_TLS_KEY`, or `"tls":{…}` | off |
 | CORS origins | `COLOPHON_RELAY_CORS_ORIGINS="https://app.example,…"` or `cors.origins`: each exactly `scheme://host[:port]`, lower case, compared whole; `*`, `null`, a path or a default port refuse start-up | none: no CORS header |
@@ -302,7 +302,7 @@ before the slot is looked up.
 A suspended slot keeps everything it holds and serves every read: `GET {base}`, the head, the
 history and pending objects, records and blob chunks, the change feed and its long poll. Every
 data write answers 403 `{"result":"refused:subscriptionLapsed"}` and stores nothing: a record, live
-value or blob chunk `PUT` and a predecessor entry (each after its call is judged, so a request with
+value or blob chunk `PUT` (after its call is judged, so a request with
 no call is still challenged with 401), and a forwarded head `PUT {base}/records/heads/<id>.json`.
 The account's authority history is never held back: a history upload `POST {base}/authority`
 (member, keyring and home changes) and `POST {base}/pending` (transitions, vetoes and receipts) are
@@ -471,8 +471,6 @@ proposed 0.6 batch read to the 0.3 endpoints (`changes`, `records/...`).
 | `GET {base}/head` | 200 the latest head this home signed, after producing the due one (§13.3); 503 with `Retry-After: 1` when a head is due and cannot be signed yet (the clock has not passed the latest head's `issued`, or the history stops at a fork): the older head is never served in its place; 404 if none. Public. The same at `records/heads/<this home>.json`. |
 | `POST {base}/records/batch` | Ordered per-path results under a single `colophon.home.read` call. See [Batch record reads](#batch-record-reads). |
 | `GET {base}/authority?after=&limit=` | 200 `{"entries","receipts","more"}`, 1–64 from `after + 1`, under 13.4; `receipts` holds the receipts of a successor genesis. At a fork: the prefix, then every candidate held from the fork's seq, in seq then digest order |
-| `GET {base}/predecessor/authority/<8 digits>.json` | 200 a Swift predecessor's entry; 404. A history path (§13.4) |
-| `PUT {base}/predecessor/authority/<8 digits>.json` | a predecessor entry: 201 stored, 200 held already, 412 another entry at that seq, 422 `{"result"}`. Needs a `colophon.home.write` call by a controller (see "Predecessor entries") |
 | `POST {base}/authority` | `{"from","entries","receipts"}`: 200 `{"head","receipts"}`; 409 with the current head; 421 `{"endpoints"}` from a non-primary home; 422 `{"result"}`. No credential needed. |
 | `GET {base}/pending?after=&limit=` | 200 `{"objects":[{"seq","digest","kind","envelope"}],"more"}` under 13.4 |
 | `GET {base}/pending/{digest}` | 200 `{"envelope","receipts"}`; 404 |
@@ -505,8 +503,7 @@ rules apply from the appointment on. `receipts` in the request holds receipt env
 
 **What the home does by itself**, on its own clock, every tick: it appends the determined `activate`,
 `vetoed` and `final` entries when they are due (the exact bytes come from the Rust code that a
-host's own account uses), and for a successor home `successionVetoed` and its receipt of the
-successor genesis inside the succession window; signs a head when one is due (at least every
+host's own account uses); signs a head when one is due (at least every
 `headMaxAge / 2`, and for every new entry); keeps a serving lease (`alive.json`: it may serve until the lease's end and renews it
 before then, writing it durably at start-up before it listens; at start-up the module closes the
 serving interval at the last lease's end, never earlier, §13.1); and forwards what it stores to the account's other
@@ -532,7 +529,7 @@ for the slot (the status it read is reused for forwarding), and a peer whose las
 nothing to send (no new or backlogged object, no entry, its head already taken) gets no pass. The
 first pass at or after that time runs as before, so time-driven work is done no later than it was
 every tick. Where the module gives no bound (a held veto, a transition due but not recorded, a
-fork, a stop, a succession, a refused recording) every pass asks again, as before. The serving
+fork, a stop, a refused recording) every pass asks again, as before. The serving
 lease is still renewed on its own schedule.
 
 **Forks** (§8.6). A non-primary home stores a valid entry at a seq it holds when a primary head
@@ -548,21 +545,6 @@ stored however far its `issued` is behind the home's clock (the primary applied 
 the head may name a later entry of the same upload. A home's serving interval closes at the end
 of the last lease it recorded (uptime is never under-recorded; whatever is uncertain counts as
 serving), so an `activate` of a transition whose window fell wholly while it was down is stored.
-
-**Predecessor entries** (§14, §15.1). A successor's home serves its Swift predecessor's entries
-under `{base}/predecessor/` and `records/predecessor/`. It takes one by `PUT` only under a
-`colophon.home.write` call by a controller with `approve` or `control` (not suspended) or a `sign`
-controller listing `{base}`, never a member's (nothing in 0.5 says who may; this is the strictest
-rule that lets the moving device publish), and only when the account claims a Swift predecessor,
-the entry's `seq` is its path's and at most F's, and the history verifier with it does not stop.
-Before the first upload appoints the home, a Swift successor's genesis cannot be verified without
-its predecessor, so: the first upload is refused (`unavailable`) but the provisioned account's
-genesis is held (its digest is the account ID: nobody else can make it); the predecessor is then
-published with no call, from the head the genesis claims down, each entry taken only if it is the
-one the chain names (the claimed `head.digest`, then each staged entry's `previous`); and the
-first upload is sent again. One entry per seq, at most the claimed head's seq, 512 entries and
-8 MiB per slot; bytes that do not fit the chain are refused and nothing of them is kept, so
-flooding cannot take a place the genuine entry needs. Nothing staged is served.
 
 **Notice routes and the stream** are available on home slots. See “Notices” and “Stream” below. Nothing of a session frame or a stream ticket is ever stored.
 
@@ -603,9 +585,30 @@ The 0.3 guarantees hold as before: immutable files are staged, `fsync`ed and `li
 replacement needs `If-Match`, blob chunks must hash to their name, paths follow the grammar (a
 home slot's grammar is the 0.5 one; `requests/` is not a 0.5 path), symlinks are refused, bodies
 above their limit are 413 before anything is read, and a torn log or a changed file gives a new
-instance ID so old cursors answer 410. Bounds in a home slot: authority POST 16 MiB, pending POST
-12 MiB, 64 entries or 16 objects per request, the replay table 4,096 rows, 1,200 requests a minute
-per address.
+instance ID so old cursors answer 410. A home compares the raw path before the query with the
+routed path and answers 400 for percent escapes, backslashes, empty segments, dot segments or a
+different spelling.
+
+By default an authority POST takes up to 64 entries within 4 MiB (`limits.authorityBodyBytes`).
+A pending POST takes up to 16 objects within 10 MiB (`limits.pendingBodyBytes`). Batch reads
+accept up to 64 KiB and notice-route registration accepts up to 4 KiB. Stream ticket requests
+and WebSocket upgrades take no HTTP body.
+
+The relay reserves each upload's declared length until its handler finishes. The process
+defaults to 10 MiB of concurrent uploads (`limits.inFlightBodyBytes`) and four concurrent
+uploads per client address (`limits.bodyRequestsPerAddress`). A request larger than the
+whole budget receives 413. A request that would exceed the available capacity receives 503
+with `Retry-After`. Protected record PUTs require a call declaring a body
+digest before the relay buffers the upload. The module checks the digest against the received
+bytes under the slot lock. Each home slot defaults to 1,200 requests per minute per address and
+65,536 replay rows.
+
+Peer forwarding requires an HTTPS hostname on the default port. The relay checks every DNS
+answer, connects directly to a checked address and verifies TLS for the appointed name.
+Redirects and URLs containing credentials are refused. Authority uploads that receive 413
+are split into smaller, contiguous batches. Set `COLOPHON_PEER_ALLOW_PRIVATE=1` only where
+account owners are trusted to select internal destinations. This permits private addresses,
+IP literals, HTTP and non-default ports, including the loopback two-home harness.
 
 ## How it is built
 

@@ -37,7 +37,9 @@ export class BunRelayHost implements RelayHost {
     const child = Bun.spawn([process.execPath, join(repository, 'relay/server.js'), '--test-clock', '--config', config], {
       env: { ...process.env, COLOPHON_RELAY_PORT: String(spec.port), COLOPHON_RELAY_DATA: join(directory, 'data'),
         COLOPHON_RELAY_HOME_SLOTS: `home=${spec.account}@${spec.base}`, COLOPHON_HOME_KEY: JSON.stringify(spec.jwk),
-        COLOPHON_HOME_WASM: BunRelayHost.module(), COLOPHON_RELAY_CLOCK_FILE: clock, COLOPHON_RELAY_TICK_MS: String(spec.tickMs ?? 50) },
+        COLOPHON_HOME_WASM: BunRelayHost.module(), COLOPHON_RELAY_CLOCK_FILE: clock, COLOPHON_RELAY_TICK_MS: String(spec.tickMs ?? 50),
+        // The test homes peer over loopback HTTP, which a home refuses unless told otherwise.
+        COLOPHON_PEER_ALLOW_PRIVATE: '1' },
       stdout: 'pipe', stderr: 'ignore', stdin: 'pipe',
     });
     const ticks: (() => void)[] = [];

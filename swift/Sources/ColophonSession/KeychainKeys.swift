@@ -2,10 +2,10 @@ import Foundation
 import Security
 import ColophonKit
 
-/// Process-private Keychain identity. Never replaces an unreadable or invalid existing key.
+/// Device-local Keychain identity. Never replaces an unreadable or invalid existing key.
 ///
 /// Production keys are Secure Enclave keys: the item holds the enclave's two encrypted key handles (not scalars;
-/// useless off this device's enclave), and the decoded handles are kept for the actor's lifetime.
+/// useless off this device's enclave). Shared items are read again on each operation so removal is visible to other apps.
 ///
 /// The software backend exists only in debug builds and simulator builds (`#if DEBUG || targetEnvironment(simulator)`):
 /// a release build for a real device has no way to create or read one. Its item holds the two raw P-256 scalars in a
@@ -21,28 +21,27 @@ public actor KeychainKeys: AsyncKeyProvider {
         case software
         #endif
     }
-    private let service: String
-    private let account: String
+    private let item: KeychainItem
+    private let items: any KeychainItemStore
     private let backend: Backend
     private var enclave: SecureEnclaveKeys?
-    public init(service: String, account: String = "member", backend: Backend = .secureEnclave) {
-        self.service = service; self.account = account; self.backend = backend
+    public init(service: String, account: String = "member", accessGroup: String? = nil, backend: Backend = .secureEnclave) {
+        self.init(service: service, account: account, accessGroup: accessGroup, backend: backend, items: KeychainSecret())
+    }
+
+    init(service: String, account: String, accessGroup: String?, backend: Backend, items: any KeychainItemStore) {
+        item = KeychainItem(service: service, account: account, accessGroup: accessGroup)
+        self.backend = backend; self.items = items
     }
 
     // Layout: [version 1][backend: 0 enclave, 1 software][u16 length][signing][u16 length][agreement], lengths big-endian.
     private static let version: UInt8 = 1
 
-    private var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account,
-         kSecAttrSynchronizable as String: false]
-    }
-
-    /// Runs `body` with this identity's key, creating it on first use.
-    private func withKey<R>(_ body: (any AsyncKeyProvider) async throws -> R) async throws -> R {
-        if let enclave { return try await body(enclave) }
-        guard let stored = try KeychainSecret.read(query) else {
+    private func loadKey() throws -> any AsyncKeyProvider {
+        if let enclave { return enclave }
+        guard let stored = try items.read(item) else {
             try create()
-            return try await withKey(body)
+            return try loadKey()
         }
         let parts = try Self.parse(stored)
         switch parts.backend {
@@ -50,15 +49,16 @@ public actor KeychainKeys: AsyncKeyProvider {
             let keys = try stored.withUnsafeBytes { bytes in
                 try SecureEnclaveKeys(signingReference: Data(bytes[parts.signing]), agreementReference: Data(bytes[parts.agreement]))
             }
-            enclave = keys
-            return try await body(keys)
+            if item.accessGroup == nil { enclave = keys }
+            return keys
         case 1:
             #if DEBUG || targetEnvironment(simulator)
+            guard item.accessGroup == nil || backend == .software else { throw KeyError.secureEnclaveUnavailable }
             let keys = try stored.withUnsafeBytes { bytes in
                 try SoftwareKeys(signingPrivateKey: UnsafeRawBufferPointer(rebasing: bytes[parts.signing]),
                                  agreementPrivateKey: UnsafeRawBufferPointer(rebasing: bytes[parts.agreement]))
             }
-            return try await body(keys)
+            return keys
             #else
             throw KeyError.secureEnclaveUnavailable
             #endif
@@ -83,7 +83,7 @@ public actor KeychainKeys: AsyncKeyProvider {
             }
         #endif
         }
-        let created = KeychainSecret.add(query, secret: item, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+        let created = items.add(self.item, secret: item, tag: nil)
         guard created == errSecSuccess || created == errSecDuplicateItem else { throw StorageError.unavailable("Keychain: \(created)") }
     }
 
@@ -125,7 +125,7 @@ public actor KeychainKeys: AsyncKeyProvider {
     }
     #endif
 
-    public func publicKeys() async throws -> PublicKeys { try await withKey { try await $0.publicKeys() } }
-    public func sign(body: Data) async throws -> Data { try await withKey { try await $0.sign(body: body) } }
-    public func sharedSecret(peer: Data) async throws -> SecretBytes { try await withKey { try await $0.sharedSecret(peer: peer) } }
+    public func publicKeys() async throws -> KeyPublicPoints { try await loadKey().publicKeys() }
+    public func sign(body: Data) async throws -> Data { try await loadKey().sign(body: body) }
+    public func sharedSecret(peer: Data) async throws -> SecretBytes { try await loadKey().sharedSecret(peer: peer) }
 }

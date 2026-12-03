@@ -30,24 +30,18 @@ public enum LibraryWords {
         default: value
         }
     }
-    public static func kind(_ value: MemberKind) -> String {
-        switch value { case .app: "App"; case .device: "Device"; case .agent: "AI agent"; case .server: "Server" }
-    }
-    public static func access(_ value: [Access]) -> String {
+    public static func access(_ value: [AccessKind]) -> String {
         if value.contains(.read) && value.contains(.write) { return "Read and change" }
         if value.contains(.read) { return "Read only" }
         if value.contains(.write) { return "Write only" }
         return "No access"
     }
-    public static func access(_ value: [AccessKind]) -> String {
-        access(value.map { $0 == .read ? Access.read : Access.write })
-    }
     public static func kind(_ value: AccountMemberKind) -> String {
         switch value {
-        case .device: kind(MemberKind.device)
-        case .app: kind(MemberKind.app)
-        case .agent: kind(MemberKind.agent)
-        case .server: kind(MemberKind.server)
+        case .device: "Device"
+        case .app: "App"
+        case .agent: "AI agent"
+        case .server: "Server"
         case .unknown: "Unknown kind"
         }
     }

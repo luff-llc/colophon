@@ -4,10 +4,8 @@ import com.luff.colophon.AccountSigningStep
 import com.luff.colophon.EpochAgreement
 import com.luff.colophon.EpochAnswer
 import com.luff.colophon.KeyDescriptorView
-import com.luff.colophon.KeyProvider
 import com.luff.colophon.PrfAnswer
 import com.luff.colophon.PrfRequest
-import com.luff.colophon.PublicKeys
 import com.luff.colophon.SignForm
 import com.luff.colophon.Signature
 import com.luff.colophon.StepRole
@@ -80,6 +78,9 @@ class KeyAssertion(val signature: ByteArray, val authenticatorData: ByteArray, v
     override fun toString(): String = "KeyAssertion(redacted)"
 }
 
+/** Public P-256 points returned by a key provider. */
+class KeyPublicPoints(val signing: ByteArray, val agreement: ByteArray)
+
 /**
  * A key the host holds. Suspends for authentication, a platform key store or a KMS. Raw signatures are `r || s`;
  * WebAuthn assertions keep DER and the original signed bytes. Public points are X9.63 uncompressed; ECDH returns
@@ -90,7 +91,7 @@ interface AsyncKeyProvider {
     val form: SignForm get() = SignForm.RAW
     /** Whether a WebAuthn get can also evaluate a PRF salt on this provider. */
     val supportsPrf: Boolean get() = false
-    suspend fun publicKeys(): PublicKeys
+    suspend fun publicKeys(): KeyPublicPoints
     suspend fun sign(body: ByteArray): ByteArray
     /** Raw 32-byte ECDH with this provider's agreement key. */
     suspend fun sharedSecret(peer: ByteArray): SecretBytes
@@ -183,22 +184,14 @@ object P256 {
  */
 class SoftwareKeys private constructor(private val signing: KeyPair, private val agreement: KeyPair) : AsyncKeyProvider {
     constructor() : this(P256.generate(), P256.generate())
-    private val publics = PublicKeys(P256.point(signing.public as ECPublicKey), P256.point(agreement.public as ECPublicKey))
-    override suspend fun publicKeys(): PublicKeys = PublicKeys(publics.signing.copyOf(), publics.agreement.copyOf())
+    private val publics = KeyPublicPoints(P256.point(signing.public as ECPublicKey), P256.point(agreement.public as ECPublicKey))
+    override suspend fun publicKeys(): KeyPublicPoints = KeyPublicPoints(publics.signing.copyOf(), publics.agreement.copyOf())
     override suspend fun sign(body: ByteArray): ByteArray = P256.sign(signing.private, body)
     override suspend fun sharedSecret(peer: ByteArray): SecretBytes = SecretBytes.adopt(P256.agree(agreement.private, peer))
     /** The key ID without suspending (the first 32 hex of SHA-256 of the signing point). */
     val id: String get() = accountKeyId(publics.signing)
     override fun toString(): String = "SoftwareKeys($id)"
 }
-
-/** A 0.4 [KeyProvider] (for example the Android Keystore keys of `org.luff.colophon.KeystoreKeys`) as an [AsyncKeyProvider]. */
-class SyncKeyProviderAdapter(private val keys: KeyProvider) : AsyncKeyProvider {
-    override suspend fun publicKeys(): PublicKeys = PublicKeys(keys.signingPublicKey(), keys.agreementPublicKey())
-    override suspend fun sign(body: ByteArray): ByteArray = keys.sign(body)
-    override suspend fun sharedSecret(peer: ByteArray): SecretBytes = SecretBytes.adopt(keys.agree(peer))
-}
-fun KeyProvider.asAsync(): AsyncKeyProvider = SyncKeyProviderAdapter(this)
 
 sealed class KeyCustodyException(message: String) : Exception(message) {
     /** The engine asked for a key this host does not hold (its ID is public). */

@@ -32,11 +32,11 @@ describe('a relay that is closing', () => {
     const s = await running.relay.slot('test');
     s.closing = true; // as shutdown marks it once requests are no longer admitted
     s.active = 1; // a request admitted before, still in flight
-    assert.equal(await s.putImmutable('ops/a/1.json', Buffer.from('x')), 201);
+    assert.equal(await s.putImmutable('ops/a/notes/1.json', Buffer.from('x')), 201);
     s.releasing = true;
-    await assert.rejects(s.putImmutable('ops/a/2.json', Buffer.from('y')), /closing/);
+    await assert.rejects(s.putImmutable('ops/a/notes/2.json', Buffer.from('y')), /closing/);
     s.releasing = false; s.active = 0;
-    await assert.rejects(s.putImmutable('ops/a/3.json', Buffer.from('z')), /closing/, 'nothing admitted: refused');
+    await assert.rejects(s.putImmutable('ops/a/notes/3.json', Buffer.from('z')), /closing/, 'nothing admitted: refused');
     s.closing = false;
   }));
 });

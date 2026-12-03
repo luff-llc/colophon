@@ -27,7 +27,7 @@ impl Rng {
     }
 }
 
-/// Test-only adapter: the old raw `verify_webauthn(…, OriginRule, Strictness)` call shape,
+/// Test-only adapter: exercise the origin rules via `verify_webauthn`,
 /// mapped onto the public, rule-bound `webauthn_check`. `General` is the call mode with the
 /// asserted origin as the only call origin, so it tests the general rule alone.
 pub mod webauthn {
@@ -41,11 +41,6 @@ pub mod webauthn {
         General,
         Call(&'a [String]),
     }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Strictness {
-        Current,
-        SwiftPredecessor,
-    }
     #[allow(clippy::too_many_arguments)]
     pub fn verify_webauthn(
         signing: &[u8],
@@ -55,7 +50,6 @@ pub mod webauthn {
         a: AssertionBytes<'_>,
         uv: bool,
         rule: OriginRule<'_>,
-        strict: Strictness,
     ) -> Result<WebAuthnOk, SigFailure> {
         let d = KeyDescriptor::new_webauthn(signing.to_vec(), key.clone())
             .map_err(|_| SigFailure::Point)?;
@@ -67,18 +61,17 @@ pub mod webauthn {
                     .map(|o| vec![o.to_string()])
             })
             .unwrap_or_default();
-        let mode = match (strict, rule) {
-            (Strictness::SwiftPredecessor, _) => CheckMode::SwiftPredecessor { uv_required: uv },
-            (_, OriginRule::Authority) => CheckMode::Authority {
+        let mode = match rule {
+            OriginRule::Authority => CheckMode::Authority {
                 rule: AuthorityRule::Single,
                 verification: uv,
                 sign_controller: false,
             },
-            (_, OriginRule::General) => CheckMode::Call {
+            OriginRule::General => CheckMode::Call {
                 origins: &asserted,
                 uv_required: uv,
             },
-            (_, OriginRule::Call(o)) => CheckMode::Call {
+            OriginRule::Call(o) => CheckMode::Call {
                 origins: o,
                 uv_required: uv,
             },

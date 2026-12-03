@@ -1,7 +1,7 @@
 import Foundation
 
 /// The build's defaults (Info.plist, filled from build settings in `Config/TestApp.xcconfig`) and the person's settings,
-/// kept as JSON in Application Support. Nothing here is secret: URLs, a slot name, the passkey's public registration.
+/// kept as JSON in Application Support. Nothing here is secret: URLs, and a slot name.
 struct BuildDefaults {
     /// The prefix a new account's home URL starts with; the slot is appended (`https://home.test/v1/libraries/`).
     let homePrefix: String
@@ -9,8 +9,6 @@ struct BuildDefaults {
     let reachPrefix: String
     /// The home service that provisions a slot for a new account and answers with the home's member request.
     let provisioner: String
-    /// The WebAuthn relying party of the person's passkey (`id.toolsperson.com`).
-    let relyingParty: String
     /// The staging home (`https://colophon.toolsperson.com/v1/libraries/`), reached directly, and its home service if any.
     let stagingPrefix: String
     let stagingProvisioner: String
@@ -24,26 +22,16 @@ struct BuildDefaults {
         return BuildDefaults(homePrefix: value("ColophonHomePrefix", "https://home.test/v1/libraries/"),
                              reachPrefix: value("ColophonHomeReach", ""),
                              provisioner: value("ColophonProvisioner", ""),
-                             relyingParty: value("ColophonRelyingParty", "id.toolsperson.com"),
                              stagingPrefix: value("ColophonStagingPrefix", "https://colophon.toolsperson.com/v1/libraries/"),
                              stagingProvisioner: value("ColophonStagingProvisioner", "https://colophon.toolsperson.com/v1/provision"))
     }()
 }
 
 enum OwnerChoice: String, Codable, Sendable {
-    /// The person's passkey (ASAuthorization, PRF): a real owner.
-    case passkey
     /// A software P-256 owner key in the Keychain. Debug and simulator builds only; for tests.
     case software
     /// This device joined an account: it holds a member key only and cannot approve, revoke or veto.
     case none
-}
-
-struct PasskeyRecord: Codable, Sendable, Equatable {
-    /// The registration's attestation object (public: the credential's public key and ID).
-    var attestationObject: Data
-    var relyingParty: String
-    var authorityOrigins: [String]
 }
 
 struct Settings: Codable, Sendable, Equatable {
@@ -55,7 +43,6 @@ struct Settings: Codable, Sendable, Equatable {
     /// The account's slot at the home; set when this device creates or joins an account.
     var slot: String?
     var owner: OwnerChoice?
-    var passkey: PasskeyRecord?
     /// Invites that failed to read or verify (the last hour counts; see `AppModel.attemptLimit`). Approving a device is
     /// bounded by the session's own pairing limiter (§7.3).
     var failures: [Date] = []
@@ -64,7 +51,7 @@ struct Settings: Codable, Sendable, Equatable {
         homePrefix = defaults.homePrefix; reachPrefix = defaults.reachPrefix; provisioner = defaults.provisioner
     }
 
-    private enum CodingKeys: String, CodingKey { case homePrefix, reachPrefix, provisioner, provisionerToken, slot, owner, passkey, failures }
+    private enum CodingKeys: String, CodingKey { case homePrefix, reachPrefix, provisioner, provisionerToken, slot, owner, failures }
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = BuildDefaults.current
@@ -74,7 +61,6 @@ struct Settings: Codable, Sendable, Equatable {
         provisionerToken = try c.decodeIfPresent(String.self, forKey: .provisionerToken) ?? ""
         slot = try c.decodeIfPresent(String.self, forKey: .slot)
         owner = try c.decodeIfPresent(OwnerChoice.self, forKey: .owner)
-        passkey = try c.decodeIfPresent(PasskeyRecord.self, forKey: .passkey)
         failures = try c.decodeIfPresent([Date].self, forKey: .failures) ?? []
     }
 

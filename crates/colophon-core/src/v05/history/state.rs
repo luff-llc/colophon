@@ -5,13 +5,11 @@ use super::Entry;
 use crate::v05::descriptor::{Controller, Policy, Role};
 use crate::v05::encoding::{bounds, Obj};
 use crate::v05::ids::{key_id, AccountId};
-use crate::v05::members::{
-    AuthorityHeader, Grant, GrantContext, MemberKind, Renew, Request, Revoke,
-};
+use crate::v05::members::{AuthorityHeader, Grant, GrantContext, Renew, Request, Revoke};
 use crate::v05::signature::{
     verify_authority_signature_with, AuthorityRule, Checked, PreparedKeys, RawEnvelope,
 };
-use crate::v05::terms::{Terms, TermsKind};
+use crate::v05::terms::Terms;
 use crate::v05::{bad_signature, malformed, Failure, Result};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -163,19 +161,6 @@ pub struct State {
     retiring: Option<Retiring>,
     excused: BTreeSet<String>,
     pub(crate) points: BTreeSet<Vec<u8>>,
-    /// Upgrade sequence, fencing legacy records.
-    #[serde(default)]
-    pub upgrade_seq: Option<u64>,
-    #[serde(default)]
-    pub(super) succession: Option<super::succession::Succession>,
-    #[serde(default)]
-    pub(super) successor: Option<String>,
-    /// The seq of the activation that set `successor` (F, §15.1).
-    #[serde(default)]
-    pub(super) successor_seq: Option<u64>,
-    #[serde(default)]
-    /// Owner asserted migration manifest, when recorded.
-    pub migration: Option<Value>,
     /// `(seq, digest)` of the entry each `resolve` activation on this branch kept.
     #[serde(default)]
     pub(super) resolved: Vec<(u64, String)>,
@@ -183,12 +168,7 @@ pub struct State {
     /// before a fork can be judged (§8.4 `resolve`).
     #[serde(default)]
     pub(super) rule_at: Vec<(u64, bool)>,
-    /// The account's layout (§8.2 "Layout"): 2 for a `/5` account from genesis and for an
-    /// upgraded account from its `upgrade`. A `layout` component that does not raise it voids
-    /// its transition. One that raises it above 2 is the upgrade door (§20): it changes no rule
-    /// this reader applies, so the value stays 2, and its activation is kept in `raises`.
-    #[serde(default = "layout_5")]
-    pub(crate) layout: u64,
+    /// Finalization of a format raise stops this reader.
     /// Seqs of the activations on this branch that raise the layout above 2 (§20). The reader
     /// is stopped once one of them is final ([`State::stopped_at`]); while provisional, a
     /// `vetoed` or a resolved fork can still displace it.
@@ -198,16 +178,12 @@ pub struct State {
 
 /// The layout a 0.5 reader understands (§8.2, §20).
 pub(crate) const LAYOUT_5: u64 = 2;
-fn layout_5() -> u64 {
-    LAYOUT_5
-}
 
 impl State {
     pub(super) fn check_checkpoint_shape(&self) -> Result<()> {
         let len = self.digests.len();
         crate::v05::require(
             len > 0
-                && self.layout == LAYOUT_5
                 && self.issued.len() == len
                 && self.keyring_at.len() == len
                 && self.delay_at.len() == len
@@ -249,21 +225,6 @@ impl State {
         &self.resolved
     }
 
-    /// The account.
-    /// Verified predecessor final reference, if established.
-    pub fn verified_succession(&self) -> Option<(u64, &str)> {
-        self.succession
-            .as_ref()?
-            .verified
-            .as_ref()
-            .map(|(n, d)| (*n, d.as_str()))
-    }
-    /// Malformed evidence after the predecessor final entry.
-    pub fn predecessor_evidence(&self) -> &[u64] {
-        self.succession
-            .as_ref()
-            .map_or(&[], |p| p.evidence_after_final.as_slice())
-    }
     /// Account identifier.
     pub fn account(&self) -> &AccountId {
         &self.account
@@ -313,18 +274,6 @@ impl State {
     /// The provisional activation that added controller `id`, if any.
     pub fn controller_provisional(&self, id: &str) -> Option<u64> {
         self.meta.get(id).and_then(|m| m.provisional)
-    }
-    /// Whether the activation of the `successor` transition (F) is final: nothing more is
-    /// admitted (§15.2). A state saved without F's seq counts as final.
-    /// Whether a `successor` activation (F, §15.1) is on the branch.
-    pub(crate) fn names_successor(&self) -> bool {
-        self.successor.is_some()
-    }
-    pub(super) fn successor_final(&self) -> bool {
-        self.successor.is_some()
-            && self
-                .successor_seq
-                .is_none_or(|f| self.activations.iter().any(|a| a.seq == f && a.final_))
     }
     pub(super) fn seq(&self) -> u64 {
         self.digests.len() as u64
@@ -627,17 +576,12 @@ fn all_units(k: &Keyring, ids: &[String]) -> BTreeSet<String> {
 pub(crate) fn genesis(
     e: &Entry,
     now_ms: i64,
-    predecessor: &[Vec<u8>],
     prepared: &PreparedKeys,
 ) -> Step<State> {
     if e.seq != 1 || e.kind != "genesis" {
         return Err(malformed("seq 1 must be a genesis").into());
     }
-    if e.issued > now_ms.saturating_add(60 * SEC) {
-        return Err(Outcome::Held("issued more than 60 s ahead".into()));
-    }
     let v = &e.env.value;
-    let succession = super::succession::prepare(e, predecessor, now_ms)?;
     // Step 1 reads the keyring's controllers to bind the signer.
     let keyring = Keyring::parse(v.get("keyring").cloned().unwrap_or(Value::Null), 1)?;
     let by = keyring
@@ -702,28 +646,13 @@ pub(crate) fn genesis(
     {
         return Err(bad_signature("genesis: control rule not met").into());
     }
-    // A carried key is exempt only when the succession is authorized (§8.4 Possession): for Swift
-    // the genesis's `handover` meets the rule that may write F at `head`; for `/5` the succession
-    // is verified, F final. A genesis that needs the exemption while a `/5` succession is still
-    // undecided is held; once decided it is `ok` or `badSignature`, never `ok` then refused.
-    let mut held = false;
-    for id in keyring.controllers.keys() {
-        if id == &e.by || e.env.additions.iter().any(|a| &a.signer == id) {
-            continue;
-        }
-        let carried = succession
-            .as_ref()
-            .is_some_and(|p| p.carried(id, &keyring.controllers[id]));
-        match succession.as_ref() {
-            Some(p) if carried && p.authorized => {}
-            Some(p) if carried && p.undecided => held = true,
-            _ => return Err(bad_signature("genesis: possession proof missing").into()),
-        }
+    if keyring.controllers.keys().any(|id| {
+        id != &e.by && !e.env.additions.iter().any(|a| &a.signer == id)
+    }) {
+        return Err(bad_signature("genesis: possession proof missing").into());
     }
-    if held {
-        return Err(Outcome::Held(
-            "genesis: possession proof missing and the succession is not decided yet".into(),
-        ));
+    if e.issued > now_ms.saturating_add(60 * SEC) {
+        return Err(Outcome::Held("issued more than 60 s ahead".into()));
     }
     // Step 4: unknown content.
     let mut unknown = super::prescan("genesis", v);
@@ -827,13 +756,7 @@ pub(crate) fn genesis(
         retiring: None,
         excused: BTreeSet::new(),
         points,
-        upgrade_seq: None,
-        succession,
-        successor: None,
-        successor_seq: None,
-        migration: None,
         resolved: Vec::new(),
-        layout: LAYOUT_5,
         raises: Vec::new(),
     })
 }
@@ -1132,21 +1055,10 @@ fn classify(s: &State, change: &Map<String, Value>) -> Result<Classified> {
                 c.recovery_ok = false;
                 c.recovery_ok_if_full = false;
             }
-            "layout" | "migration" | "successor" => {
-                // `layout` is an integer (§8.2); another type is `malformed`.
-                if name == "layout" {
-                    comp.as_u64()
-                        .filter(|n| *n <= crate::v05::encoding::bounds::MAX_INTEGER)
-                        .ok_or_else(|| malformed("layout must be an integer"))?;
-                }
-                // `successor` is `{account}` (§8.7); another member is unknown content.
-                if name == "successor" {
-                    for f in comp.as_object().into_iter().flat_map(|m| m.keys()) {
-                        if f != "account" {
-                            c.unknown.push(format!("change.successor.{f}"));
-                        }
-                    }
-                }
+            "layout" => {
+                comp.as_u64()
+                    .filter(|n| *n <= crate::v05::encoding::bounds::MAX_INTEGER)
+                    .ok_or_else(|| malformed("layout must be an integer"))?;
                 c.consent = true;
                 c.removal_only = false;
                 c.adds_anything = true;
@@ -1778,20 +1690,6 @@ pub(super) fn apply_delta(s: &State, t: &TCheck, act_seq: u64) -> Result<State> 
             }
         }
     }
-    if let Some(m) = t.change.get("migration") {
-        super::succession::migration(&mut n, m, t.issued_ms)?;
-        changed = true;
-    }
-    if let Some(a) = t.change.get("successor") {
-        let id = a
-            .get("account")
-            .and_then(Value::as_str)
-            .ok_or_else(|| malformed("successor account"))?;
-        AccountId::parse(id)?;
-        n.successor = Some(id.into());
-        n.successor_seq = Some(act_seq);
-        changed = true;
-    }
     // §8.2 "Layout": a component that does not raise the layout voids the transition; one that
     // raises it above 2 is the upgrade door: recorded once every other check has passed (at the
     // end of this function), and a stop once its activation is final.
@@ -1800,7 +1698,7 @@ pub(super) fn apply_delta(s: &State, t: &TCheck, act_seq: u64) -> Result<State> 
             let to = v
                 .as_u64()
                 .ok_or_else(|| malformed("layout must be an integer"))?;
-            if to <= s.layout {
+            if to <= LAYOUT_5 {
                 return Err(malformed(
                     "void: the layout component does not raise the layout",
                 ));
@@ -2144,49 +2042,44 @@ fn recorded_issued(prev: i64, at: i64) -> i64 {
     prev.max(at)
 }
 
-/// What a predecessor admits after a provisional `successor` activation F (§15.1), by kind:
-/// - a `final` of F;
-/// - a `final` of an earlier activation that is not removal-only, which Order may need first;
-/// - a `final` of a later removal-only home revocation (see below);
-/// - an `activate` of a removal-only home revocation, checked in `apply` once applied;
-///
-/// Nothing else is admitted. A `vetoed` that displaces F is a candidate at F's seq, not a later entry.
-/// A `final` of an earlier removal-only activation is `malformed` evidence.
-fn admit_after_provisional_f(s: &State, e: &Entry) -> Result<()> {
-    match e.kind.as_str() {
-        "activate" => Ok(()),
-        "final" => {
-            let f = s.successor_seq.unwrap_or(0);
-            let seq = e
-                .env
-                .value
-                .get("activation")
-                .and_then(|a| a.get("seq"))
-                .and_then(Value::as_u64);
-            let digest = e
-                .env
-                .value
-                .get("activation")
-                .and_then(|a| a.get("digest"))
-                .and_then(Value::as_str);
-            let target = s
-                .activations
-                .iter()
-                .find(|a| Some(a.seq) == seq && Some(a.digest.as_str()) == digest);
-            let admitted = target.is_some_and(|a| {
-                a.seq == f
-                    || (a.seq < f && !a.removal_only)
-                    || (a.seq > f && a.removal_only && !a.revokes.is_empty())
-            });
-            crate::v05::require(
-                admitted,
-                "after a provisional successor activation only the entries that settle it are admitted",
-            )
-        }
-        _ => Err(malformed(
-            "after a provisional successor activation only the entries that settle it are admitted",
-        )),
+
+/// Whether a rejected body has an authenticated current signer. Used only to
+/// distinguish diagnostics from write barriers after the ordinary entry checks fail.
+pub(super) fn authenticated_body(s: &State, e: &Entry) -> bool {
+    let Some(primary) = &e.env.primary else {
+        return false;
+    };
+    if let Ok(Principal::Member(m)) = s.current_principal(&e.by, Claim::Member, e.issued) {
+        return e.kind == "endSessions"
+            && primary.assertion.is_none()
+            && e.env.cosignatures.is_empty()
+            && s.prepared
+                .verify_raw(&m.request.signing, &e.env.body, &primary.signature)
+                .is_ok();
     }
+    std::iter::once(primary)
+        .chain(&e.env.cosignatures)
+        .all(|sig| {
+            let claim = Claim::Controller {
+                roles: &[],
+                suspended_ok: false,
+            };
+            let Ok(Principal::Controller(c)) = s.current_principal(&sig.signer, claim, e.issued)
+            else {
+                return false;
+            };
+            matches!(
+                verify_authority_signature_with(
+                    c,
+                    &e.env.body,
+                    &sig.signature,
+                    sig.assertion_bytes(),
+                    AuthorityRule::Single,
+                    Some(&s.prepared)
+                ),
+                Ok(Checked::Verified)
+            )
+        })
 }
 
 /// Apply entry `e` to state `s` (§8.7's table).
@@ -2206,15 +2099,6 @@ pub(crate) fn apply(
         ))
         .into());
     }
-    // After a `successor` activation F the account admits only the entries that settle it
-    // (§8.7, §15.1): a `final`, or, as a conflicting candidate at F's seq, a `vetoed` that
-    // displaces F while it is provisional. Once F is final the account is closed.
-    if s.successor.is_some() {
-        if s.successor_final() {
-            return Err(malformed("entry after terminal successor").into());
-        }
-        admit_after_provisional_f(s, e)?;
-    }
     // §8.5 step 1: header.
     if e.seq != s.seq() + 1 || e.previous.as_deref() != s.digests.last().map(String::as_str) {
         return Err(malformed("seq or previous doesn't follow").into());
@@ -2222,36 +2106,28 @@ pub(crate) fn apply(
     if e.issued < s.last_issued() {
         return Err(malformed("issued earlier than the preceding entry's").into());
     }
-    if e.issued > now_ms.saturating_add(60 * SEC) {
+    let result: Step<State> = match e.kind.as_str() {
+        "activate" => activate(s, e, now_ms),
+        "vetoed" => vetoed(s, e),
+        "final" => final_entry(s, e, &all),
+        "suspend" => suspend(s, e),
+        "vault" => vault_entry(s, e),
+        "genesis" => return Err(malformed("a second genesis").into()),
+        "grant" | "renew" | "revoke" | "endSessions" | "rekey"
+            if s.keyring.policy.member_rule() == crate::v05::descriptor::MemberRule::Single
+                || (e.kind == "endSessions" && !s.keyring.controllers.contains_key(&e.by)) =>
+        {
+            immediate(s, e).map_err(limited_rule_error)
+        }
+        _ => immediate(s, e),
+    };
+    if e.issued > now_ms.saturating_add(60 * SEC)
+        && matches!(&result, Ok(_) | Err(Outcome::Fail(Failure::NewerFormat(_))))
+    {
         return Err(Outcome::Held("issued more than 60 s ahead".into()));
     }
-    let mut n = match e.kind.as_str() {
-        "activate" => {
-            let n = activate(s, e, now_ms)?;
-            // After a provisional F only a removal-only home revocation's activation (§15.1).
-            if s.successor.is_some()
-                && !n
-                    .activations
-                    .last()
-                    .is_some_and(|a| a.removal_only && !a.revokes.is_empty())
-            {
-                return Err(malformed(
-                    "after a provisional successor activation only a home revocation activates",
-                )
-                .into());
-            }
-            n
-        }
-        "vetoed" => vetoed(s, e)?,
-        "final" => final_entry(s, e, &all)?,
-        "suspend" => suspend(s, e)?,
-        "vault" => vault_entry(s, e)?,
-        "genesis" => return Err(malformed("a second genesis").into()),
-        "successionVetoed" => super::succession::vetoed(s, e)?,
-        _ => immediate(s, e)?,
-    };
+    let mut n = result?;
     finalize_empty_witnesses(&mut n);
-    super::succession::observe_window(&mut n, e);
     // Suspensions end with an entry past their due time + 7 days, or when the entry makes
     // their transition invalid at a hypothetical activate.
     let issued = e.issued;
@@ -2900,6 +2776,13 @@ fn charge_rate(n: &mut State, e: &Entry, account: bool) -> Result<()> {
     Ok(())
 }
 
+fn limited_rule_error(error: Outcome) -> Outcome {
+    match error {
+        Outcome::Fail(Failure::NewerFormat(reason)) => malformed(reason).into(),
+        other => other,
+    }
+}
+
 /// Immediate entries (§8.4) and unknown kinds.
 fn immediate(s: &State, e: &Entry) -> Step<State> {
     let v = &e.env.value;
@@ -3082,44 +2965,17 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
                 return Err(malformed("renewing a home is a transition").into());
             }
             let r = Renew::parse(fields, e.issued, current, m.and_then(|m| m.expires_ms))?;
-            if r.expires_ms.is_none() {
-                // The shares-only form (§9.4): each share is for an epoch of the member's scope
-                // that exists, that it lacks, once, and sealed to the member.
-                let m = m.ok_or_else(|| malformed("renew of an unknown member"))?;
-                let scope: BTreeSet<&str> = m
-                    .terms
-                    .records()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|r| r.namespace.as_str())
-                    .collect();
-                let mut seen = BTreeSet::new();
-                for sh in &r.shares {
+            let m = m.ok_or_else(|| malformed("renew of an unknown member"))?;
+            let mut seen = BTreeSet::new();
+            for share in &r.shares {
+                share.check_share(&r.member, &m.terms, Some(&s.epochs))?;
+                if r.expires_ms.is_none() {
+                    let key = (share.namespace.clone(), share.epoch);
                     crate::v05::require(
-                        scope.contains(sh.namespace.as_str()),
-                        "renew: a share outside the member's scope",
-                    )
-                    .map_err(Outcome::from)?;
-                    crate::v05::require(
-                        s.epochs.get(&sh.namespace).is_some_and(|l| sh.epoch <= *l),
-                        "renew: a share for an epoch that does not exist",
-                    )
-                    .map_err(Outcome::from)?;
-                    crate::v05::require(
-                        !m.sealed.contains(&(sh.namespace.clone(), sh.epoch)),
+                        !m.sealed.contains(&key),
                         "renew: a share for an epoch the member already has",
-                    )
-                    .map_err(Outcome::from)?;
-                    crate::v05::require(
-                        seen.insert((sh.namespace.clone(), sh.epoch)),
-                        "renew: one share per epoch",
-                    )
-                    .map_err(Outcome::from)?;
-                    crate::v05::require(
-                        sh.recipients.contains(&r.member),
-                        "renew: a share not sealed to the member",
-                    )
-                    .map_err(Outcome::from)?;
+                    )?;
+                    crate::v05::require(seen.insert(key), "renew: one share per epoch")?;
                 }
             }
             charge_rate(&mut n, e, true)?;
@@ -3548,7 +3404,7 @@ fn keyring_entry(
 // ---------------------------------------------------------------------------------------------
 // Conflicts (§8.6).
 
-const RECORDING: [&str; 4] = ["activate", "vetoed", "final", "successionVetoed"];
+const RECORDING: [&str; 3] = ["activate", "vetoed", "final"];
 
 fn due_and_object(s: &State, e: &Entry) -> (i64, String) {
     let v = &e.env.value;
@@ -3573,20 +3429,6 @@ fn due_and_object(s: &State, e: &Entry) -> (i64, String) {
                 Err(_) => (i64::MAX, String::new()),
             }
         }
-        "successionVetoed" => s
-            .succession
-            .as_ref()
-            .and_then(|p| {
-                p.window.as_ref().map(|w| {
-                    (
-                        w.start
-                            .saturating_add(300_000)
-                            .saturating_add((w.delay as i64).saturating_mul(1000)),
-                        p.genesis_digest.clone(),
-                    )
-                })
-            })
-            .unwrap_or((i64::MAX, String::new())),
         "final" => {
             let seq = v
                 .get("activation")
@@ -3926,187 +3768,6 @@ pub(super) fn receipted_veto(
         Outcome::Held(why) => malformed(why),
     })?;
     Ok(())
-}
-
-/// Translate only after the complete incorporated prefix and upgrade authenticate.
-pub(super) fn from_upgrade(
-    prior: &crate::authority::Authority,
-    keyring: Keyring,
-    records: &crate::model::Records,
-    seq: u64,
-) -> Result<State> {
-    let mut digests = Vec::new();
-    let mut issued = Vec::new();
-    for raw in records.values() {
-        let env =
-            crate::keys::AuthorityEnvelope::from_json(raw).map_err(|e| malformed(e.to_string()))?;
-        let v = env.body_value().map_err(|e| malformed(e.to_string()))?;
-        digests.push(crate::v05::encoding::digest(&env.body));
-        issued.push(
-            crate::v05::encoding::parse_date(
-                v["issued"].as_str().ok_or_else(|| malformed("issued"))?,
-            )
-            .ok_or_else(|| malformed("issued"))?,
-        );
-    }
-    let first = records
-        .values()
-        .next()
-        .ok_or_else(|| malformed("missing genesis"))?;
-    let first =
-        crate::keys::AuthorityEnvelope::from_json(first).map_err(|e| malformed(e.to_string()))?;
-    let account = AccountId::of_genesis(&first.body);
-    let mut members = Vec::new();
-    for old in prior.members.values() {
-        let g = old
-            .member
-            .grant
-            .as_ref()
-            .ok_or_else(|| malformed("missing legacy grant"))?;
-        let access = if g.access.contains(&crate::model::Access::Write) {
-            "write"
-        } else {
-            "read"
-        };
-        let mut terms = serde_json::json!({"records":g.namespaces.iter().map(|n| serde_json::json!({"namespace":n,"access":access})).collect::<Vec<_>>()});
-        for (field, value) in [
-            ("expires", serde_json::to_value(&g.expires)),
-            ("writes", serde_json::to_value(g.write_budget)),
-            ("import", serde_json::to_value(g.import)),
-        ] {
-            let value = value.map_err(|e| malformed(e.to_string()))?;
-            if !value.is_null() {
-                terms[field] = value;
-            }
-        }
-        let terms = Terms::parse(terms, TermsKind::Member)?;
-        let kind = match old.member.kind {
-            crate::model::MemberKind::Device => MemberKind::Device,
-            crate::model::MemberKind::App => MemberKind::App,
-            crate::model::MemberKind::Agent => MemberKind::Agent,
-            crate::model::MemberKind::Server => MemberKind::Server,
-        };
-        members.push(MemberRecord {
-            request: Request {
-                body: Vec::new(),
-                account: account.clone(),
-                signing: old.public.signing.clone(),
-                agreement: old.public.agreement.clone(),
-                label: old.member.label.clone(),
-                kind,
-                terms: terms.clone(),
-                created_ms: issued
-                    .get(old.member.since.saturating_sub(1) as usize)
-                    .copied()
-                    .unwrap_or(0),
-                custody: None,
-                operator: None,
-                endpoints: None,
-                unknown: Default::default(),
-            },
-            expires_ms: terms.expires_ms(),
-            terms,
-            granted_seq: old.member.since,
-            revoked_seq: old.member.revoked_at,
-            renewals: Vec::new(),
-            end_sessions: Vec::new(),
-            provisional: None,
-            sealed: Default::default(),
-            home: HomeStatus::NotHome,
-        });
-    }
-    let mut ever: BTreeMap<String, Vec<(u64, Option<Controller>)>> = BTreeMap::new();
-    let mut points = BTreeSet::new();
-    let mut historical_sets = Vec::new();
-    let mut present = BTreeSet::new();
-    // Retain every historical key so the one-principal rule survives the upgrade.
-    for entry in &prior.entries {
-        if let crate::authority::Action::Genesis { keyring: k, .. }
-        | crate::authority::Action::Keyring { keyring: k, .. } = &entry.action
-        {
-            let next: BTreeSet<String> = k.controllers.iter().map(|c| c.id()).collect();
-            for id in present.difference(&next) {
-                ever.entry(id.clone()).or_default().push((entry.seq, None));
-            }
-            present = next;
-            for c in &k.controllers {
-                let raw = serde_json::to_value(c).map_err(|e| malformed(e.to_string()))?;
-                let c = Controller::parse(raw, "legacy controller")?;
-                ever.entry(c.id())
-                    .or_default()
-                    .push((entry.seq, Some(c.clone())));
-                points.insert(c.key().signing().to_vec());
-                points.insert(c.id().into_bytes());
-                if let Some(a) = c.key().agreement() {
-                    points.insert(a.to_vec());
-                    points.insert(key_id(a).into_bytes());
-                }
-            }
-            for p in [&k.vault.signing, &k.vault.agreement] {
-                points.insert(p.clone());
-                points.insert(key_id(p).into_bytes());
-            }
-        }
-        historical_sets.push(present.clone());
-    }
-    historical_sets.push(present);
-    for m in &members {
-        for p in [&m.request.signing, &m.request.agreement] {
-            points.insert(p.clone());
-            points.insert(key_id(p).into_bytes());
-        }
-    }
-    let ids: BTreeSet<String> = keyring.controllers.keys().cloned().collect();
-    let meta = ids
-        .iter()
-        .map(|id| {
-            (
-                id.clone(),
-                CtrlMeta {
-                    added_seq: 1,
-                    planter: None,
-                    provisional: None,
-                },
-            )
-        })
-        .collect();
-    let len = digests.len();
-    Ok(State {
-        prepared: PreparedKeys::default(),
-        account,
-        digests,
-        issued,
-        keyring_at: historical_sets,
-        delay_at: vec![keyring.policy.recovery_delay(); len],
-        rule_at: vec![(keyring.threshold, keyring.holders); len],
-        policies: vec![(seq, keyring.policy.clone())],
-        keyring,
-        meta,
-        ever,
-        namespaces: prior.namespaces.clone(),
-        epochs: prior
-            .epochs
-            .iter()
-            .filter_map(|(n, es)| es.keys().max().map(|e| (n.clone(), *e)))
-            .collect(),
-        members,
-        recorded: Default::default(),
-        activations: Vec::new(),
-        v: Default::default(),
-        suspensions: Vec::new(),
-        rate: Vec::new(),
-        retiring: None,
-        excused: Default::default(),
-        points,
-        upgrade_seq: Some(seq),
-        succession: None,
-        successor: None,
-        successor_seq: None,
-        migration: None,
-        resolved: Vec::new(),
-        layout: LAYOUT_5,
-        raises: Vec::new(),
-    })
 }
 
 #[cfg(test)]

@@ -10,8 +10,8 @@ enum OwnRequest {
     static func make(_ configuration: SessionConfiguration, keys: any AsyncKeyProvider, account: String, nowMs: Int64) async throws -> Data {
         let publicKeys = try await keys.publicKeys()
         let spec = RequestSpec(account: account, signing: publicKeys.signing, agreement: publicKeys.agreement, label: configuration.memberLabel,
-            kind: SessionWorker.accountKind(configuration.memberKind),
-            termsJson: SessionWorker.terms(namespaces: configuration.namespaces, access: configuration.access, expires: nil, budget: nil, services: configuration.services),
+            kind: configuration.memberKind,
+            termsJson: SessionWorker.terms(namespaces: configuration.requestNamespaces, access: configuration.access, expires: nil, budget: nil, services: configuration.services),
             created: try accountFormatDate(ms: nowMs - 1000), custody: nil, operator: nil, endpoints: [])
         let request = try AccountRequest.prepare(spec: spec)
         let signature = try await keys.sign(body: try request.step().body)

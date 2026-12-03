@@ -89,14 +89,11 @@ impl PendingBatch {
                 StepRole::Primary => primary = Some(s),
                 StepRole::Cosignature => cosigs.push(s),
                 StepRole::Possession => adds.push(s),
-                StepRole::Handover => {
-                    return Err(malformed("a handover step belongs to a successor genesis"))
-                }
             }
         }
         match &self.plan {
             Plan::Entry { seq, body } => {
-                let env = envelope(body, primary.as_ref(), &cosigs, &adds, &[])?;
+                let env = envelope(body, primary.as_ref(), &cosigs, &adds)?;
                 verify_appended(&self.objects, &env, *seq, body, self.now_ms)?;
                 Ok(Records {
                     entries: vec![(*seq, env)],
@@ -104,7 +101,7 @@ impl PendingBatch {
                 })
             }
             Plan::Genesis { body } => {
-                let env = envelope(body, primary.as_ref(), &cosigs, &adds, &[])?;
+                let env = envelope(body, primary.as_ref(), &cosigs, &adds)?;
                 verify_appended(&self.objects, &env, 1, body, self.now_ms)?;
                 Ok(Records {
                     entries: vec![(1, env)],
@@ -112,7 +109,7 @@ impl PendingBatch {
                 })
             }
             Plan::Transition { body } => {
-                let env = envelope(body, primary.as_ref(), &cosigs, &adds, &[])?;
+                let env = envelope(body, primary.as_ref(), &cosigs, &adds)?;
                 require(
                     env.len() <= bounds::TRANSITION_ENVELOPE,
                     "transition envelope exceeds 622,592 bytes",
@@ -130,7 +127,7 @@ impl PendingBatch {
                 transition,
                 transition_receipts,
             } => {
-                let env = envelope(body, primary.as_ref(), &cosigs, &[], &[])?;
+                let env = envelope(body, primary.as_ref(), &cosigs, &[])?;
                 require(
                     env.len() <= bounds::VETO_ENVELOPE,
                     "veto envelope exceeds 131,072 bytes",
@@ -206,25 +203,7 @@ pub(crate) fn step(
     )
 }
 
-/// A step with an explicit UV demand, for entries signed outside the `/5` rules (the 0.4
-/// control rule of an `upgrade`, §16.1; a Swift predecessor's handover).
-pub(crate) fn step_with_uv(
-    path: &str,
-    body: &[u8],
-    c: &Controller,
-    role: StepRole,
-    uv: bool,
-) -> SigningStep {
-    SigningStep::new(
-        path.to_string(),
-        body.to_vec(),
-        c.id(),
-        role,
-        c.key().clone(),
-        uv || c.verification(),
-    )
-}
-
+/// The storage path of an authority entry.
 pub(crate) fn authority_path(seq: u64) -> String {
     format!("authority/{seq:08}.json")
 }
@@ -432,7 +411,6 @@ pub fn prepare_genesis(p: &GenesisParams, now_ms: i64) -> Result<PendingBatch> {
         label: p.label.clone(),
         namespaces: p.namespaces.clone(),
         keyring: p.keyring.clone(),
-        predecessor: None,
     }
     .body(&Header {
         seq: 1,
@@ -1037,7 +1015,7 @@ fn transition_components_allowed(
             .any(|f| kfield(f).is_some());
         if policy_blocked
             || threshold_blocked
-            || ["grant", "layout", "migration", "successor", "resolve"]
+            || ["grant", "layout", "resolve"]
                 .iter()
                 .any(|c| has(c))
         {
@@ -1072,7 +1050,7 @@ fn transition_components_allowed(
         };
         let mut consent = ids("remove").iter().any(|i| recover_unit(i))
             || ctrls("add").iter().any(|c| c.has(&Role::Recover))
-            || ["layout", "migration", "successor", "resolve", "homes"]
+            || ["layout", "resolve", "homes"]
                 .iter()
                 .any(|c| has(c))
             || kfield("countBy").is_some_and(|v| v != &k.raw["countBy"])
@@ -1173,7 +1151,6 @@ pub fn prepare_resolve(
         entries: branch.into_iter().map(|(_, b)| b).collect(),
         pending: objects.pending.clone(),
         heads: objects.heads.clone(),
-        predecessor: objects.predecessor.clone(),
     };
     let state = head_state(&scoped, now_ms)?;
     transition_batch(
@@ -1410,8 +1387,6 @@ impl<'a> VerifiedObjects<'a> {
     ///
     /// `None` when no bound is given here, so the caller asks again at its next clock reading:
     /// whenever the verifier stopped (a held or failed entry, a fork) or decided a conflict; a
-    /// predecessor's objects, a succession or a `successor` (whose windows are not bounded
-    /// here); a held veto of a transition not recorded, or of a provisional activation (a
     /// `vetoed` is not timed here); and a transition already due, within its 7 days, and not
     /// recorded and still activatable; and a bound not after the clock. `Some(i64::MAX)` when
     /// nothing held waits on the clock.
@@ -1421,9 +1396,6 @@ impl<'a> VerifiedObjects<'a> {
         let state = self.head.as_ref().ok()?;
         if self.fork
             || self.conflicts
-            || !self.objects.predecessor.is_empty()
-            || crate::v05::history::succession_status(state).is_some()
-            || state.names_successor()
         {
             return None;
         }
@@ -1600,7 +1572,6 @@ fn prepare_activate_resolve(
         entries: branch,
         pending: objects.pending.clone(),
         heads: objects.heads.clone(),
-        predecessor: objects.predecessor.clone(),
     };
     let state = head_state(&scoped, now_ms)?;
     let receipts = choose_transition_receipts(&state, &objects.pending, &t_bytes)?;
@@ -1893,7 +1864,6 @@ fn chain_to(objects: &Objects, tip: &str) -> Result<Objects> {
         entries,
         pending: objects.pending.clone(),
         heads: objects.heads.clone(),
-        predecessor: objects.predecessor.clone(),
     })
 }
 
@@ -2032,7 +2002,7 @@ fn judge_heads(
     let recording = |e: &AuthEnvelope| {
         matches!(
             e.value.get("kind").and_then(Value::as_str),
-            Some("activate" | "vetoed" | "final" | "successionVetoed")
+            Some("activate" | "vetoed" | "final")
         )
     };
     if recording(&xa) || recording(&xb) {
@@ -2108,7 +2078,7 @@ fn judge_entries(account: &str, a: &[u8], b: &[u8], ctx: &EvidenceContext<'_>) -
     let recording = |e: &AuthEnvelope| {
         matches!(
             e.value.get("kind").and_then(Value::as_str),
-            Some("activate" | "vetoed" | "final" | "successionVetoed")
+            Some("activate" | "vetoed" | "final")
         )
     };
     require(

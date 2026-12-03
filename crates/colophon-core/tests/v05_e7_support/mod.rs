@@ -127,10 +127,10 @@ pub fn published_scalars() -> BTreeMap<String, Vec<u8>> {
             );
         }
     }
-    let v = read_json(&repo().join("conformance/0.4/keys/keys.json"));
+    let v = read_json(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/v5_candidate/key-material.json"));
     for a in v["authenticators"].as_array().unwrap() {
         put(
-            a["descriptor"]["signing"].as_str().unwrap(),
+            a["signing"].as_str().unwrap(),
             a["signingScalar"].as_str().unwrap(),
         );
     }

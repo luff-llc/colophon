@@ -11,6 +11,15 @@ import Observation
     /// The six digits to compare, when the devices paired by the code; `nil` when the request was scanned.
     public let code: String?
     public var namespaces: Set<String>
+    let review: ApprovalReview?
+    let reviewError: String?
+    var selectedPurposes: [String: Set<String>] = [:]
+    private var services: [ServiceTerms] {
+        (review?.services ?? []).compactMap { service in
+            let kept = service.purposes.filter { selectedPurposes[service.audience]?.contains($0) == true }
+            return kept.isEmpty ? nil : ServiceTerms(audience: service.audience, purposes: kept)
+        }
+    }
     public var readOnly: Bool
     public var codeMatches = false
     public var limitsExpiry = false
@@ -23,6 +32,13 @@ import Observation
     private let revision: UInt64
     public init(request: AccessRequest, pairing: AccountPairing, code: String?, session: any LibrarySessionSource, now: Date = .now) {
         self.request = request; self.pairing = pairing; self.code = code
+        do {
+            review = try ApprovalReview(request.termsJSON)
+            reviewError = nil
+        } catch {
+            review = nil
+            reviewError = error.localizedDescription
+        }
         namespaces = Set(request.namespaces)
         readOnly = !request.access.contains(.write)
         expires = now.addingTimeInterval(7 * 86400)
@@ -32,10 +48,11 @@ import Observation
     public convenience init(scanned: ScannedRequest, session: any LibrarySessionSource, now: Date = .now) {
         self.init(request: scanned.request, pairing: scanned.pairing, code: nil, session: session, now: now)
     }
-    public func grant(now: Date = .now) throws -> GrantOptions {
+    public func grant(now: Date = .now) throws -> RecordGrantOptions {
+        if let reviewError { throw LibraryUIError.unavailable(reviewError) }
         guard code == nil || codeMatches else { throw LibraryUIError.unavailable("Compare the code on both devices before approving.") }
-        guard !namespaces.isEmpty, namespaces.isSubset(of: Set(request.namespaces)) else {
-            throw LibraryUIError.unavailable("Choose at least one of the requested areas.")
+        guard (!namespaces.isEmpty || !services.isEmpty), namespaces.isSubset(of: Set(request.namespaces)) else {
+            throw LibraryUIError.unavailable("Choose at least one requested area or service purpose.")
         }
         let access = request.access.filter { !readOnly || $0 == .read }
         guard !access.isEmpty else { throw LibraryUIError.unavailable("The selected access was not requested.") }
@@ -45,12 +62,13 @@ import Observation
             guard let value = UInt64(budget), value > 0 else { throw LibraryUIError.unavailable("Enter a whole number of changes greater than zero.") }
             writeBudget = value
         }
-        return GrantOptions(namespaces: request.namespaces.filter(namespaces.contains), access: access,
+        return RecordGrantOptions(namespaces: request.namespaces.filter(namespaces.contains), access: access,
                             expires: limitsExpiry ? expires.ISO8601Format() : nil, writeBudget: writeBudget)
     }
     public func approve(session: any LibrarySessionSource, now: Date = .now) async -> Bool {
         await action.run {
             let options = try grant(now: now)
+            let serviceGrant = ServiceGrant(services: services)
             await session.refresh()
             try Task.checkCancellation()
             guard session.context == context else { throw SessionError.destinationChanged }
@@ -58,7 +76,7 @@ import Observation
             guard session.phase == .ready else { throw SessionError.notReady }
             // The person said both screens show the same digits: only now is the pairing confirmed.
             if code != nil, try pairing.stage() != .confirmed { try pairing.confirm() }
-            try await session.approve(request, pairing: pairing, grant: options)
+            try await session.approve(request, pairing: pairing, services: serviceGrant, grant: options)
         }
     }
     /// The codes differ: the pairing ends here (a failure the limiter counts) and nothing is approved. The joining

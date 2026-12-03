@@ -4,7 +4,7 @@ import Foundation
 @_exported import ColophonKitStorage
 
 public enum SessionPhase: Equatable, Sendable {
-    case opening, noLibrary, creating, migrating
+    case opening, noLibrary, creating
     case waitingForDownload
     /// This device asked to join and is not approved yet. It shows no code of its own: the six-digit code
     /// appears only while it pairs with the approving device (`ColophonSession.beginJoinPairing()`).
@@ -56,7 +56,9 @@ public enum HomesAppointment: Sendable, Equatable {
 }
 
 public enum SessionError: Error, Equatable, Sendable {
-    case notReady, staleRevision, destinationChanged, invalidCommand, publicationUncertain, migrationCollision
+    case notReady, staleRevision, destinationChanged, publicationUncertain
+    case invalidCommand(String)
+    public static var invalidCommand: Self { .invalidCommand("This command or extension envelope is invalid.") }
     /// New in 0.5: the account was created without a home and the host did not opt out (spec §18).
     case noHome
     /// New in 0.5: a step needs the owner controller (the person's passkey or owner key) and this
@@ -96,12 +98,6 @@ public enum WriteReceipt: Equatable, Sendable {
     case saved(operationID: String)
     /// Not durable yet (an ingress envelope that must be retried). Retry publishes the same envelope.
     case queued
-}
-
-public enum EnrollmentPolicy: Sendable {
-    case pairing
-    /// Approve device-local App Group app members through this controller's current authority.
-    case deviceOnlyAppGroup(controller: any AsyncKeyProvider)
 }
 
 /// A home the account names, as this host reaches it.
@@ -147,9 +143,11 @@ public enum HistoryAccess: String, Sendable {
 
 public struct SessionConfiguration: Sendable {
     public let memberLabel: String
-    public let memberKind: MemberKind
+    public let memberKind: AccountMemberKind
     public let namespaces: [String]
-    public let access: [Access]
+    /// Namespaces requested by the member, which may cover more than this app opens.
+    public let requestNamespaces: [String]
+    public let access: [AccessKind]
     /// Services this member asks for (spec §10.1 `services`): each an audience and the purposes it may call there. Its
     /// request's terms then carry them, beside `records` when `namespaces` is not empty (a member that only signs calls,
     /// such as a test rig, asks for no namespace). `ColophonSession.signCall` signs only for what is asked here.
@@ -157,11 +155,10 @@ public struct SessionConfiguration: Sendable {
     public let libraryNamespaces: [String]
     public let location: StorageLocation
     public let privateContainer: URL
-    /// Per-app content member; never reused as a controller or vault.
+    /// Device member key, shared by the publisher’s apps. Never reused as a controller or vault.
     public let keys: any AsyncKeyProvider
     /// Owner controller provider, separate from the content member. Hosts own persistence and presence policy.
     public let ownerController: any AsyncKeyProvider
-    public let enrollment: EnrollmentPolicy
     /// Optional host-persisted recovery-kit controller (`recover` only, with its own sealed slot).
     public let recoveryKeys: (any AsyncKeyProvider)?
     /// The homes to appoint at creation and to exchange with. Spec §18: a host creates every account with
@@ -184,10 +181,10 @@ public struct SessionConfiguration: Sendable {
     /// `policy.headQuorum` for a new account (spec §12.3): how many homes' fresh heads a call needs. Nil: the default.
     public let headQuorum: Int?
     /// Whether the owner key alone is enough to sign the controller's own steps (no other control key).
-    public init(memberLabel: String, memberKind: MemberKind = .app, namespaces: [String], access: [Access] = [.read, .write],
+    public init(memberLabel: String, memberKind: AccountMemberKind = .device, namespaces: [String], requestNamespaces: [String]? = nil, access: [AccessKind] = [.read, .write],
                 services: [ServiceTerms] = [], libraryNamespaces: [String]? = nil, location: StorageLocation, privateContainer: URL,
                 keys: any AsyncKeyProvider, ownerController: any AsyncKeyProvider, recoveryKeys: (any AsyncKeyProvider)? = nil,
-                enrollment: EnrollmentPolicy = .pairing, homes: [HomeConfiguration] = [], createWithoutHome: Bool = false, additionalControllers: [AdditionalController] = [],
+                homes: [HomeConfiguration] = [], createWithoutHome: Bool = false, additionalControllers: [AdditionalController] = [],
                 deviceSecrets: any DeviceSecretStore = KeychainDeviceSecrets(), recoveryDelay: Int? = nil,
                 history: HistoryAccess? = nil, headQuorum: Int? = nil,
                 now: @escaping @Sendable () -> Date = { Date() }) {
@@ -196,8 +193,23 @@ public struct SessionConfiguration: Sendable {
         self.additionalControllers = additionalControllers
         self.memberLabel = memberLabel; self.memberKind = memberKind; self.namespaces = namespaces
         self.access = access; self.services = services; self.libraryNamespaces = libraryNamespaces ?? namespaces
-        self.enrollment = enrollment; self.deviceSecrets = deviceSecrets; self.recoveryDelay = recoveryDelay; self.now = now
+        self.requestNamespaces = requestNamespaces ?? namespaces; self.deviceSecrets = deviceSecrets; self.recoveryDelay = recoveryDelay; self.now = now
         self.location = location; self.privateContainer = privateContainer; self.keys = keys; self.recoveryKeys = recoveryKeys
+    }
+}
+
+/// Restrictions on requested record access. A nil field keeps the request’s value.
+public struct RecordGrantOptions: Equatable, Sendable {
+    public let namespaces: [String]?
+    public let access: [AccessKind]?
+    public let expires: String?
+    public let writeBudget: UInt64?
+
+    public init(namespaces: [String]?, access: [AccessKind]?, expires: String?, writeBudget: UInt64?) {
+        self.namespaces = namespaces
+        self.access = access
+        self.expires = expires
+        self.writeBudget = writeBudget
     }
 }
 
@@ -209,7 +221,7 @@ public struct ServiceTerms: Equatable, Hashable, Sendable {
 }
 
 /// What an approver grants of a request that asks for `services`, narrowing it (spec §10.1, §10.3), beside
-/// `GrantOptions`: `services` keeps entries for audiences the request names with purposes it asks (nil: as requested);
+/// `RecordGrantOptions`: `services` keeps entries for audiences the request names with purposes it asks (nil: as requested);
 /// `expires` (a §2.2 date) and `conditionsJSON` (a JSON array of §10.4 predicates) are added. A grant wider than the
 /// request is `SessionError.invalidCommand`, and nothing is signed.
 public struct ServiceGrant: Equatable, Sendable {
@@ -259,7 +271,7 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
     /// The namespaces the request asks for, read from its terms.
     public var namespaces: [String] { records.map(\.0) }
     /// The access it asks for: read, plus write when any record entry asks for it.
-    public var access: [Access] { records.contains { $0.1 == "write" } ? [.read, .write] : [.read] }
+    public var access: [AccessKind] { records.contains { $0.1 == "write" } ? [.read, .write] : [.read] }
     /// The services it asks for (spec §10.1), read from its terms.
     public var services: [ServiceTerms] { SessionWorker.requestedServices(termsJSON) }
     private var records: [(String, String)] {
@@ -301,12 +313,11 @@ public struct SessionNotices: Equatable, Sendable {
 extension SessionError: LocalizedError {
     public var errorDescription: String? {
         switch self {
-        case .migrationCollision: "A native object already uses this imported identity. Review and remap the source occurrence before continuing the upgrade."
         case .publicationUncertain: "Publication needs review. Refresh and inspect the ledger before retrying this action."
         case .notReady: "The library is not ready. Restore access and retry."
         case .staleRevision: "The library changed while this action was open. Review the current values and try again."
         case .destinationChanged: "The selected library or member changed. Start this action again."
-        case .invalidCommand: "This command or extension envelope is invalid."
+        case .invalidCommand(let reason): reason
         case .noHome: "This account has no home. Without one there is no witness of time or order for your changes; add a home before relying on it."
         case .ownerRequired: "This step needs the account owner's key."
         case .insecureHome: "A home must be reached over HTTPS. This one is not, so it was not used."

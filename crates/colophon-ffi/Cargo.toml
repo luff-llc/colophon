@@ -23,7 +23,6 @@ zero-on-free = []
 [dependencies]
 zeroize.workspace = true
 colophon-core = { path = "../colophon-core", version = "=0.6.0-dev" }
-serde.workspace = true
 serde_json.workspace = true
 uniffi = { version = "=0.32.2", default-features = false }
 
@@ -36,5 +35,4 @@ required-features = ["bindgen"]
 workspace = true
 
 [dev-dependencies]
-aes-gcm.workspace = true
 base64.workspace = true

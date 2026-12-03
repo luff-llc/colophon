@@ -1,9 +1,7 @@
 # Colophon 0.5 bindings (packages B1 and B2)
 
 The UniFFI (`colophon-ffi`) and wasm-bindgen (`colophon-wasm`) exports of the 0.5 Rust core. This is the
-contract the Swift, Kotlin/Android and JavaScript SDK layers are written against. The 0.4 exports are
-untouched and keep working (an in-place upgrade reads a 0.4 library first, and the SDKs move over one at a
-time).
+contract the Swift, Kotlin/Android and JavaScript SDK layers are written against.
 
 **One source, two crates.** The surface is written once, in `crates/colophon-ffi/src/v05/api/`.
 `colophon-ffi` compiles it with the `native05` feature (UniFFI attributes); `colophon-wasm` includes the same
@@ -16,21 +14,18 @@ computes its own list from the sources and fails if it differs. The two features
 
 Everything that crosses is **typed**: records, C-like enums, bytes, strings, integers, booleans, options and
 lists. Every binary field is bytes (`Data` / `ByteArray` / `Uint8Array`), never base64. JSON appears only
-where the protocol or a domain leaves the value open, as in 0.4: terms, the policy document, the `change` of
+where the protocol or a domain leaves the value open: terms, the policy document, the `change` of
 a transition, built slots, record payloads, import batches, blob manifests, and `view`,
 `query`, `history`, `operation_at`, `ledger`, `proposals` and `tools` results. Those fields and calls are
-named `*_json`. Async is the SDK layer's concern (as in 0.4): every call is synchronous.
+named `*_json`. Async is the SDK layer's concern: every call is synchronous.
 
 An action is one method per action (`begin_approve`, `begin_revoke`, ...), each with typed arguments. (The
 spec asked for an enum with one variant per action; wasm-bindgen cannot export data-carrying enums, and one
-method per action carries exactly the same typed fields on both platforms, as 0.4's `begin_*` did.)
+method per action carries exactly the same typed fields on both platforms.)
 
-**Naming.** Methods and fields are `snake_case` in Rust and on the web (as 0.4's wasm exports); the Swift and
+**Naming.** Methods and fields are `snake_case` in Rust and on the web; the Swift and
 Kotlin generators camel-case them. Enum variants are UpperCamel (`Cold`; Swift `.cold`, Kotlin `COLD`, web
-numeric `OpenMode.Cold`). Record names that 0.4's UniFFI namespace already has carry an `Account` prefix: `AccountSigningStep`,
-`AccountMember`, `AccountMemberKind`, `AccountGrant`, `AccountDenial` and (new in B2) `AccountIdentity` and
-`AccountIdentityKind`. The generic names `Status`, `Report`, `Signature`, `Policy`, `Home`, `Header` and
-`Conflict` share one namespace with 0.4's; an SDK that imports both qualifies them.
+numeric `OpenMode.Cold`).
 On the web, a record is a class with a constructor taking every field in order and a getter and a setter per
 field; `u64` and `i64` are `bigint`; `optional<T>` is `undefined`.
 
@@ -41,22 +36,18 @@ field; `u64` and `i64` are `bigint`; `optional<T>` is `undefined`.
 | `AccountEngine` | The session: reads the host's record source; unlock; refresh; reads; every action; live state; blobs; imports; saved state; the exchange. The only object a session needs. |
 | `AccountAction` | A prepared action held in Rust. One-shot. |
 | `AccountCreation` | Creation before any store exists: PRF, genesis, first `rekey`; the result is the account ID and the stores; `open_engine(source, listing, namespaces, batch, key, now_ms)` then opens the session over the stored result, unlocked as the creation left it (the owner is asked once at first run). |
-| `SwiftSuccessorCreation` | The genesis of the account that succeeds a Swift library: the carried controllers, the rebuilt slots (one passkey assertion each), the `handover`; the result is the account ID and the stores. Every other step of the Swift move needs an account made this way. |
 | `AccountRequest` | A device's membership request before it is a member (public values only). |
 | `AccountHistoryRead` | A `colophon.history.read` call by a member that holds no history yet (joining at an invite's head, 0.5.2): `asOf` the head it was given, one `GET` at a home path that serves the history; `finish` returns the envelope, its URL and the `Authorization` value. |
 | `AccountPairing`, `PairingFailureLimiter`, `PairingTransferKey` | The pairing ceremony (§7.3). A confirmed `AccountPairing` is also what approving a member spends (§9.1): see "Approving a member" below. |
-| `AccountMove` | A prepared move step: the 0.4 upgrade, a Swift veto, F, a copier's shares, the migration. |
-| `SwiftSource`, `SwiftCopyPlan`, `SwiftCopyDestination`, `SwiftCopyResult`, `AccountCopyWrite` | The Swift record copy: the predecessor library with its vault and keys, the plan with the host's translator, the import writes, the finished copy. |
 | `AccountBlobWriter`, `AccountLiveWrite` | A streaming blob upload; a prepared live write. |
 | free `account_*` | The standalone verifiers and helpers. |
 | `HostSource` | The host callback: `read(path)`, `read_blob(path)`. |
-| `SwiftTranslator` | The host callback of the copy: `translate(SwiftOpInfo) -> SwiftBatch`. |
 | `AccountError` | The error of every call. |
 
 ### Prepare, sign, finish
 
 `begin_*(..., entropy)` returns an `AccountAction`. A write refused for access reasons returns an action whose
-`denial()` is set (a value, as in 0.4). `AccountAction.steps()` is `list<AccountSigningStep>`: copies of the
+`denial()` is set (a value). `AccountAction.steps()` is `list<AccountSigningStep>`: copies of the
 exact bodies and who signs them; `prf_requests()` is `list<PrfRequest>` (answer them with
 `AccountEngine.provide_prf(action, list<PrfAnswer>)`, after which `steps()` is non-empty). The host signs
 each `body` with the key named by `signer` and calls `AccountEngine.finish(action, list<Signature>)`: the core
@@ -167,10 +158,8 @@ live_verdicts missing_covered budget_scope_unavailable rejudged save(nonce_seed)
 `begin_blob open_blob_chunk blob_chunk read_blob blob_availability required_blob_fetches`. Live: `begin_live_write
 finish_live_write`. Exchange: `exchange_homes exchange_set_bearer exchange_next(home) exchange_begin_call exchange_provide_call
 exchange_answer(home, ticket, HttpAnswer) exchange_want_blob receipted_by`. Session: `record_due set_read_scope lock is_locked
-transfer_seed accept_seed_transfer accept_predecessor_entry exchange_abort source_faults version_paths
-begin_link begin_call` (a link or call's envelope is `Written.artifact`). Move: `swift_succession
-swift_predecessor begin_swift_veto begin_swift_freeze begin_swift_copier_shares begin_swift_migration
-finish_move swift_copy_destination begin_swift_copy_write finish_swift_copy_write finish_swift_copy`.
+transfer_seed accept_seed_transfer exchange_abort source_faults version_paths
+begin_link begin_call` (a link or call's envelope is `Written.artifact`).
 
 The exchange: `exchange_next` returns an `ExchangeStep`: `Request` (with `request: HttpRequest`: ticket, home,
 method, url, headers, body), `NeedCall` (with `need: CallNeed`: ticket, home, audience, purpose, method, url,
@@ -192,7 +181,7 @@ follows. A signer behind a home's fresh head is judged at what it holds; one tha
 still read with its own key at a home it is behind (an approval it has not fetched), and the home decides.
 
 Standalone: `account_verify_history`, `account_webauthn_check(KeyDescriptorView, body, der_signature,
-authenticator_data, client_data, WebauthnMode)`, `account_verify_swift_predecessor`, `account_key_id`,
+authenticator_data, client_data, WebauthnMode)`, `account_key_id`,
 `account_webauthn_prf_input`, `account_vault_public`, `account_format_date`, `account_request_info`,
 `account_default_policy`.
 
@@ -224,7 +213,7 @@ checkpoint reports the same. A raise that is still provisional, or that a `vetoe
 
 A stopped engine keeps reading what it holds, as of the stop: `members`, `controllers`, `view_json`, `query_json`,
 blobs, `slots` and the unlock calls. It builds nothing new, and refuses before any signature is asked for: every
-`begin_*` that writes authority or records, `transfer_seed`, `accept_seed_transfer` and the move steps return
+`begin_*` that writes authority or records, `transfer_seed`, `accept_seed_transfer` return
 `NewerFormat`; `begin_link`, `begin_call`, `exchange_next` and `exchange_begin_call` return `Unavailable` (§12.3 step
 4). `record_due` records the activate that makes a raise final (before that a 0.5 reader records it as any
 activation, §13.6) and nothing after it. The sessions show this as their stopped phase.
@@ -236,7 +225,7 @@ when the stop was learnt. Authority objects are still taken: the verifier applie
 only show the stop again.
 
 **The stop is checked at every step, not only at begin.** An action prepared before the stop is refused at its next step
-(`provide_prf`, `finish`, `finish_live_write`, `finish_move`) with the result its begin would give now, and its prepared
+(`provide_prf`, `finish`, `finish_live_write`) with the result its begin would give now, and its prepared
 state is dropped: nothing is signed into an envelope, returned or stored. The one exception is the recording, by
 `record_due`, of the entry that makes a raise final, which happens while the account is not yet stopped. An exchange
 ticket from before the stop is discarded: `exchange_answer` returns `Unavailable` and merges nothing, and
@@ -265,41 +254,6 @@ webauthn). A step carries it as `descriptor`; `account_webauthn_check` takes it;
 protocol JSON. `SignForm.Unknown` is a key of a form a newer writer made (it is shown, never created or
 checked). The `Controller` record carries its `key: KeyDescriptorView`, so a second device can show a
 passkey's `rp` and build the descriptor `account_webauthn_check` takes.
-
-### The Swift move: store paths
-
-Every step of a move hands the host exactly what it must store, with the path, and a host that stores
-exactly that reopens cold at the same stage. Paths are in the account's own store (the host's record store):
-
-| Step | Returned in | Stored at |
-| --- | --- | --- |
-| Successor genesis | `SwiftSuccessorCreation.take_result().stores` | `authority/00000001.json`, and the predecessor entries at `predecessor/authority/<seq>.json` |
-| Veto | `AccountMove.finish` `stores` (and `veto`, `veto_path`) | `vetoes/<sha256 of the body>.json` |
-| F | `finish_move` `stores` (and `frozen_entry`, `frozen_seq`) | `predecessor/authority/<seq>.json` in the account's store; **and** `frozen_entry` is the exact Swift bytes the Swift side appends to the library's own `authority/<seq>.json` through the Swift code |
-| A copier's shares | `finish_move` `stores` | `authority/<seq>.json` |
-| The migration | `finish_move` `stores` | `transitions/<digest>.json` (it activates after its delay: `record_due` returns the activation's stores) |
-| An import write of the copy | `finish_swift_copy_write` `stores` | the record's `ops/...` path |
-
-`<seq>` is eight digits. Homes' receipts, heads and the `successionVetoed` entry are the home's and arrive
-through the exchange. A reopen over these objects reports the same `swift_succession().stage`: after F it is
-`Frozen`, never `Due`, and a second, different F is refused (by `begin_swift_freeze` in stage `Frozen`, and by
-`finish_move` when another F was held between prepare and finish).
-
-**Every move step refuses a stale or repeated step**, as ordinary actions do. A copier-shares or migration
-step finishes only while the head is still the head it was prepared on: a second one prepared at the same
-head is `Refused` with reason `fork` at `finish_move`, with nothing returned, stored or changed. At prepare:
-a second `begin_swift_copier_shares` once the member owes nothing, a second `begin_swift_migration` while a
-`migration` transition is pending (a twin prepared earlier does not finish either), and a second
-`begin_swift_veto` while a veto of this succession is held, are refused. The successor genesis runs every
-check that does not need the built slots before it asks for a passkey assertion (the signers and the
-handover keys are controllers, no key twice, the dates, `earlier_attempts`): a genesis that cannot succeed
-fails at `begin`.
-
-**`earlier_attempts` and a live attempt.** An earlier freezing entry's successor blocks a new genesis
-unless it can no longer verify: it is **vetoed**, or its F was written before it was due (**premature**:
-the window never opened, or F is dated before the due time).
-An attempt that is merely not yet verified, waiting for a home's head, is live and blocks (`still live`);
-one that has verified makes the predecessor final. The rule sits in `write::succession::check_earlier_attempts`.
 
 ## 3. Errors
 
@@ -331,7 +285,7 @@ protocol results.
 
 ## 3a. Threads and callbacks
 
-**The rule.** A host callback (`HostSource.read`, `HostSource.read_blob`, `SwiftTranslator.translate`) is
+**The rule.** A host callback (`HostSource.read`, `HostSource.read_blob`) is
 synchronous. It must not call into the engine (or any object) that is calling it, and it must not block on
 anything that does. A callback may do its own I/O, and it may be slow.
 
@@ -339,30 +293,25 @@ What is enforced and what is not:
 
 * A callback that calls the object that is calling it, **on the same thread**, fails at once with
   `Reentered`; nothing is changed.
-* A call from **another thread** waits for the engine (as 0.4's does), and keeps waiting for as long as
+* A call from **another thread** waits for the engine, and keeps waiting for as long as
   the holder makes progress: a long `load` or `refresh` made of many short callbacks never fails a waiter.
   It fails with `Reentered` (its detail says why) only when **one single host callback of the holder has
   itself run for more than 30 seconds** while it waited: the clock is the current callback's, not the
   waiter's total wait. A slow disk read that takes 31 s is such a callback; a thousand reads of 0.1 s are
   not. The limit is `set_callback_wait_ms` in Rust test builds; there is no host setting. A failed wait
-  changes nothing and **never consumes a prepared action or move step** (`finish`, `finish_move` and
-  `finish_swift_copy_write` take the action only once they hold the engine, in the same step that checks
-  `lock`), so a `Reentered` or `Locked` finish is retryable with the same signatures. On `wasm32` there is
+  changes nothing and **never consumes a prepared action** (`finish` takes the action after acquiring the engine
+  and checking `lock`), so a `Reentered` or `Locked` finish is retryable with the same signatures. On `wasm32` there is
   no second thread and no clock (`std::time::Instant` does not exist there), so the timed wait is compiled
   out: a waiter blocks on the lock.
 * What cannot be detected: a callback that waits on something else that waits on the engine (a lock, a
   queue, a main-thread hop). The 30-second bound applies to every call that waits on the engine, but the
   callback's own wait is the host's. On the web there are no threads: a callback that returns a `Promise`
   is refused (below), and an `await` inside a callback cannot be written.
-* `SwiftSource` holds its lock while `SwiftCopyPlan.read` runs the translator; the same rule applies to the
-  translator, and the 30-second bound does **not** apply to the source's lock (the translator is the host's
-  own code on the same call).
 
 A callback that throws is `Host` with its message. On the web a callback must return a `Uint8Array`
 **synchronously**: a `Promise` (an IndexedDB host that did not read ahead), `undefined`, `null`, an `Array`, a
-string or a number is a `Host` error whose detail names the callback (`JsSource.read`, `JsSource.readBlob`,
-`JsTranslator.translate`); nothing is coerced, and an empty `Uint8Array` still means "not held" for
-`readBlob`. A translator must return a fresh `SwiftBatch`, not one already passed to a call.
+string or a number is a `Host` error whose detail names the callback (`JsSource.read`, `JsSource.readBlob`); nothing is coerced, and an empty `Uint8Array` still means "not held" for
+`readBlob`.
 
 ## 3b. Lifecycle
 
@@ -371,12 +320,10 @@ Which objects hold secrets or locks, and when each is released:
 | Object | Holds | Released when |
 | --- | --- | --- |
 | `AccountEngine` | The vault seed and epoch keys once unlocked, the device key, the opened plaintext; one lock. | `lock()` overwrites the keys and the opened plaintext; the object itself is freed when dropped. **Call `lock()` before dropping** whenever the session ends with secrets open: dropping erases the core's keys too (best effort), but only `lock` also clears the opened plaintext at a moment you choose. |
-| `AccountAction`, `AccountMove`, `AccountCopyWrite`, `AccountLiveWrite` | A prepared action's retained state (entropy-derived seeds and bodies). | The call that finishes or consumes it, or its drop. A prepared action does not finish after `lock`: `Locked`, and the action is not consumed. Prepare again on a new engine. |
-| `AccountCreation`, `SwiftSuccessorCreation` | The new vault seed until `take_result` (`AccountCreation`: until `open_engine`, which hands it to the engine, or drop; or a failed step, which ends it). The creation parameters erase the seeds they held when they drop. | `take_result`, a failed step, or drop. |
-| `SwiftSource` | The opened Swift vault and namespace keys. | Drop. There is no wipe call: drop it as soon as the copy is finished. |
+| `AccountAction`, `AccountLiveWrite` | A prepared action's retained state (entropy-derived seeds and bodies). | The call that finishes or consumes it, or its drop. A prepared action does not finish after `lock`: `Locked`, and the action is not consumed. Prepare again on a new engine. |
+| `AccountCreation` | The new vault seed until `take_result` (until `open_engine`, which hands it to the engine, or drop; or a failed step, which ends it). The creation parameters erase the seeds they held when they drop. | `take_result`, a failed step, or drop. |
 | `AccountBlobWriter` | An epoch key. | `finish`, or drop. |
 | `PairingTransferKey`, `AccountPairing` | The transfer key's private scalar; the pairing's session secrets. | Consumed by the call that uses them, or drop. |
-| `SwiftCopyPlan`, `SwiftCopyResult`, `SwiftCopyDestination` | Public and decrypted records of the copy. | `finish_swift_copy` consumes the plan; drop. |
 
 * **Kotlin/Android:** every object has `close()` (and `AutoCloseable`): use `use { }`. Without it a Cleaner
   frees the object at no fixed time, and the secrets stay until then.
@@ -385,8 +332,7 @@ Which objects hold secrets or locks, and when each is released:
   at no fixed time (not at all on some runtimes). Call `.free()` on every object you are done with, and
   `lock()` before it for an engine. After `.free()` the object is dead: using it throws a plain `Error`.
 * **Web records are consumed when passed to a call.** A record or a list of records passed **by value** to
-  an export (a `SavedState`, a `ListedPath[]`, a `CreateParams`, a `Signature[]`, an `AuthorityObjects`, a
-  `SwiftBatch` returned from a translator) is moved into Rust: the JS object is dead after the call and
+  an export (a `SavedState`, a `ListedPath[]`, a `CreateParams`, a `Signature[]`, or an `AuthorityObjects`) is moved into Rust: the JS object is dead after the call and
   using it again throws. Build a new one per call. Every getter of a record field that is a list or bytes
   returns a **copy** (a `Vec<Store>` getter deep-copies): read it once into a variable. The three secret
   records (`PrfAnswer`, `UnlockSecret`, `EpochAnswer`) are wiped by the call that consumes them; the
@@ -408,8 +354,7 @@ The binding overwrites **every copy its own code makes**, on every path includin
   overwritten when it drops, so `begin_rotate_vault`'s new vault seed and every `begin_*` seed are wiped
   also when the call is refused;
 * the epoch shares given to `finish_unlock_epochs` are wiped on every path, including a failure before they
-  are converted (`Reentered`, a poisoned lock), and `finish_unlock_slot`, `provide_prf` and
-  `SwiftSource.finish_open_slot` convert first;
+  are converted (`Reentered`, a poisoned lock), and `finish_unlock_slot` and `provide_prf` convert first;
 * the creation parameters (`CreateParams`, in the core) overwrite the vault seed and the two entropy seeds
   when they drop.
 
@@ -421,13 +366,13 @@ block it frees with zeros** (`src/v05/zero_alloc.rs`, about 120 lines over the s
 dependency; feature `zero-on-free`, on by default; `realloc` is allocate, copy, zero the old block, free, so
 a grown buffer leaves nothing behind). `v05_secrets.rs` calls the real exported scaffolding symbols
 (`uniffi_colophon_ffi_fn_method_accountengine_finish_unlock_slot`, `...finish_unlock_epochs`,
-`...accountcreation_begin`, `...accountcreation_provide_prf`, `...swiftsource_finish_open_slot`) and scans
+`...accountcreation_begin`, `...accountcreation_provide_prf`) and scans
 every freed block for the secret in raw, base64, base64url and hex form, at two moments: before the wipe and
 after it. Measured (debug, this repository):
 
 | What | Freed blocks holding the secret, before the wipe | After the allocator's wipe |
 | --- | --- | --- |
-| Every Rust-API path (unlock slot, epochs, PRF, Swift slot, `begin_*` entropy, creation, refused calls) | 0 | 0 |
+| Every Rust-API path (unlock slot, epochs, PRF, `begin_*` entropy, creation, refused calls) | 0 | 0 |
 | The same call through the real scaffolding symbol | 1 each (the transfer buffer) | 0 |
 | A full creation to `take_result` | 2 (the core's by-value move of `Creation` out of its box) | 0 |
 | A control: a `Vec` holding the secret dropped, and one grown by `realloc` | 1 and 2 | 0 |
@@ -439,7 +384,7 @@ overwritten); copies the host language makes in its own heap (`Data`, `ByteArray
 string); memory the operating system pages out, or a core dump, while a block is live; a process killed
 before the free; and the folded domain state of each namespace (freed, not overwritten, until the block is
 freed and the allocator wipes it). With the feature off (see "Cost") the transfer-buffer copy stays in freed
-memory as it does in 0.4.
+memory.
 
 **Who installs it.** The allocator is the `#[global_allocator]` of the **library crate**, so it applies to
 the cdylib and staticlib the Swift and Kotlin hosts load, and also to the rlib: a Rust binary that depends
@@ -524,16 +469,14 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 
 | Enum | Variants | Meaning |
 | --- | --- | --- |
-| `StepRole` | `Primary`, `Cosignature`, `Possession`, `Handover` | What a signature is for in a batch. |
+| `StepRole` | `Primary`, `Cosignature`, `Possession` | What a signature is for in a batch. |
 | `SignForm` | `Raw`, `Webauthn`, `Unknown` | The signature form a signer uses. `Unknown` is a form a newer writer made: shown, never created or checked. |
 | `ControllerRole` | `Approve`, `Control`, `Recover`, `Sign`, `Unknown` | A controller's role (§6.1); `Unknown` a role a newer writer made. |
 | `ActionKind` | `Approve`, `Renew`, `RenewShares`, `Revoke`, `EndSessions`, `EndMySessions`, `Rekey`, `Keyring`, `AddController`, `AddSlot`, `RotateVault`, `RemoveController`, `Transition`, `Veto`, `Suspend`, `Resolve`, `Write`, `Propose`, `Resolution`, `Import`, `Link`, `Call` | What kind of action a prepared action is (`AccountAction.kind`). |
-| `MoveKind` | `Upgrade`, `SwiftVeto`, `SwiftFreeze`, `SwiftMigration`, `RenewShares`, `Finished` | What step of a move a prepared `AccountMove` is; `Finished` once finished or consumed. |
 | `SlotKind` | `Sealed`, `Prf`, `Combined`, `Unknown` | How a vault slot opens (`SlotInfo.kind`, `SwiftSlotInfo.kind`). |
 | `HomeStatus` | `Home`, `RevocationPending`, `Unknown` | Whether a home is serving, or its removal has not activated finally. |
 | `AccountDenialReason` | `NotGranted`, `Revoked`, `Expired`, `BudgetSpent`, `NotReadable`, `Unavailable`, `Unknown` | Why access was refused (§19 access reasons). |
 | `SignatureCheck` | `Point`, `RawLength`, `Scalar`, `Der`, `Verify`, `ClientData`, `ClientDataBound`, `UnknownForm`, `Type`, `Challenge`, `Origin`, `CrossOrigin`, `RelyingParty`, `UserPresence`, `UserVerification`, `Form`, `CallOrigin` | The WebAuthn check of §4.3 that failed: `BadSignature.check`. |
-| `CountBy` | `Keys`, `Holders` | How a threshold counts signers (`UpgradeParams.count_by`). |
 | `AccountIdentityKind` | `Controller`, `Member` | The kind of a session's identity. |
 | `StatusKind` | `Ok`, `Held`, `Refused`, `Malformed`, `BadSignature`, `NewerFormat`, `Unavailable` | The §1 result of a verification without the refusal's reason (`Status.kind`, `HistoryReport.kind`; the reason after `refused:` is `reason`). |
 | `VerdictKind` | `Admitted`, `Held`, `Refused`, `NewerFormat`, `Malformed`, `BadSignature`, `Unavailable` | What the engine judged a record to be (§11.5), without the reason (`RecordVerdict.kind`). |
@@ -552,11 +495,10 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `RuleKind` | `Control`, `Recovery` | The rule a transition is counted under. |
 | `AddMode` | `Immediate`, `Transition` | How a controller is added. |
 | `SignerNeed` | `Member`, `Rekey`, `Control`, `Recovery`, `KeyringAdd`, `Veto` | Which rule a set of signers is chosen for. |
-| `CheckKind` | `Authority`, `Call`, `SwiftPredecessor` | Which check `account_webauthn_check` applies. |
-| `AuthorityRuleKind` | `Control`, `Recovery`, `KeyringEntry`, `Transition`, `Veto`, `Handover`, `Single`, `Suspend`, `Possession` | The authority rule a signature is checked for. |
+| `CheckKind` | `Authority`, `Call` | Which check `account_webauthn_check` applies. |
+| `AuthorityRuleKind` | `Control`, `Recovery`, `KeyringEntry`, `Transition`, `Veto`, `Single`, `Suspend`, `Possession` | The authority rule a signature is checked for. |
 | `WriteLevel` | `Write`, `Propose` | Whether a write may be levelled as a write or a proposal. |
 | `AccessKind` | `Read`, `Write` | The access a grant gives. |
-| `MoveStage` | `WindowNotOpen`, `Waiting`, `Due`, `Frozen`, `Verified`, `Vetoed`, `Migrated` | Where a Swift succession stands. |
 
 | Record | Fields (name: type) | Meaning |
 | --- | --- | --- |
@@ -566,10 +508,6 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `AccountIdentity` | `kind: AccountIdentityKind`, `id: String` | Who a session is: a controller or a member with its 32-hex key ID. |
 | `ControllerSpec` | `key: KeyDescriptorView`, `label: String`, `roles: list<ControllerRole>`, `verification: bool`, `holder: optional<String>`, `audiences: list<String>` | A controller to add, typed (§6.1). `verification` only for a `webauthn` key; `audiences` only for a `sign` controller. |
 | `RecordVerdict` | `kind: VerdictKind`, `reason: optional<String>` | The verdict on a record the engine holds or would hold; `reason` is the text after `held:` or `refused:`. |
-| `OriginsFor` | `controller: String`, `origins: list<String>` | The `authorityOrigins` (1 to 32 ascending) of one carried WebAuthn controller. |
-| `AgreementFor` | `controller: String`, `agreement: bytes` | The agreement point of one carried raw controller the predecessor does not show. |
-| `SwiftSuccessorParams` | `label: String`, `namespaces: list<String>`, `include_stewards: bool`, `authority_origins: list<OriginsFor>`, `agreements: list<AgreementFor>`, `threshold: optional<u64>`, `recover_threshold: optional<u64>`, `add_threshold: optional<u64>`, `count_by_holders: bool`, `policy_json: String`, `signers: list<String>`, `handover: list<String>`, `issued_ms: i64`, `earlier_attempts: list<AuthorityObjects>` | What the host chooses for the successor genesis of a Swift library (§15.1, §16.2). `signers` sign the genesis (the first is `by`); `handover` are predecessor controllers whose `handover` signature the host can obtain; `earlier_attempts` is, for each freezing entry already in the predecessor, the objects of the successor it named (§15.1 "Competing attempts"). |
-| `SwiftCeremony` | `request: u64`, `old_slot: u64`, `controller: String`, `rp: String`, `credential: bytes`, `old_salt: bytes`, `new_salt: bytes`, `challenge: bytes`, `user_verification: bool` | One passkey ceremony that rebuilds one slot (§7.2): ONE assertion over `challenge` evaluating `new_salt` first and `old_salt` second, with user verification. Its first output answers `prf_requests[request]`; its second opens the Swift slot `old_slot` (`SwiftSource.finish_open_slot`). |
 | `KeyDescriptorView` | `form: SignForm`, `signing: bytes`, `agreement: optional<bytes>`, `rp: optional<String>`, `credential: optional<bytes>`, `origins: list<String>`, `authority_origins: list<String>` | A key as the protocol writes it (§3.1), the one form the surface uses everywhere. `raw` keys have `agreement`; `webauthn` keys have `rp`, `credential` and `origins`. |
 | `AccountSigningStep` | `path: String`, `body: bytes`, `signer: String`, `role: StepRole`, `form: SignForm`, `descriptor: optional<KeyDescriptorView>`, `signing_key: bytes`, `challenge: optional<String>`, `uv: bool` | The exact body and signer of one signature the host makes. |
 | `Signature` | `signature: bytes`, `authenticator_data: optional<bytes>`, `client_data: optional<bytes>` | A signature the host made over a step's body: raw `r||s`, or DER with the assertion. |
@@ -580,7 +518,7 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `EpochAgreement` | `namespace: String`, `epoch: u64`, `recipient: String`, `recipient_point: bytes`, `peer: bytes` | One ECDH a member's host performs to open a share. |
 | `EpochAnswer` (secret input, wiped) | `namespace: String`, `epoch: u64`, `shared: bytes` | The host's raw ECDH result for one share: a secret, consumed and wiped. |
 | `SlotController` | `id: String`, `label: String` | A controller a slot names. |
-| `SlotInfo` | `index: u64`, `kind: SlotKind`, `kind_raw: optional<String>`, `label: String`, `controllers: list<SlotController>` | One slot of the current vault, as a chooser shows it. |
+| `SlotInfo` | `index: u64`, `kind: SlotKind`, `label: String`, `controllers: list<SlotController>` | One slot of the current vault, as a chooser shows it. |
 | `SlotPlan` | `controllers: list<String>`, `label: String` | What a slot is built for: its controllers and label. |
 | `Status` | `seq: u64`, `code: String`, `kind: StatusKind`, `reason: optional<String>`, `stop_seq: optional<u64>`, `detail: optional<String>`, `rollback: bool`, `stopped: optional<AccountStop>` | The verdict on the verified history. `stopped` is set when this reader is stopped for the account (§1 "A stop"): a verified state, not a fault (see "A stopped account" in §2). |
 | `AccountStop` | `seq: u64`, `layout: optional<u64>` | Where a reader stopped: the seq of the activation whose final raise stopped it (or of the entry it judged `newerFormat`), and the layout the raise names (none for an entry of a newer format that is not a raise). Only from the verified history, never from a home's answer. |
@@ -590,7 +528,7 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `Changes` | `authority_from_seq: u64`, `authority_to_seq: u64`, `entries: list<EntryChange>`, `members_added: list<String>`, `members_revoked: list<String>`, `controllers_added: list<String>`, `controllers_removed: list<String>`, `vault_changed: bool`, `policy_changed: bool`, `reorganized: bool`, `namespaces: list<NamespaceRevision>`, `pending_added: list<String>`, `pending_gone: list<String>`, `pending_now: list<String>`, `heads_accepted: list<String>`, `heads_refused: list<RefusedHead>`, `foreign: u64`, `status: optional<Status>` | What a call changed in the account. |
 | `Written` | `stores: list<Store>`, `changes: Changes`, `artifact: optional<bytes>` | What a finished action produced: store these bytes at these paths, in order. `artifact` is the envelope of a link or a call (§12), which is not stored: for the host to use. |
 | `Controller` | `id: String`, `label: String`, `roles: list<ControllerRole>`, `roles_raw: list<String>`, `key: KeyDescriptorView`, `form: SignForm`, `verification: bool`, `holder: optional<String>`, `has_slot: bool`, `provisional: bool`, `suspended: bool`, `added_seq: u64`, `added_by: list<String>` | A controller of the verified keyring; `added_by` the controllers that signed the entry that added it (empty for the genesis or a recording entry), for the removal follow-up (§17.5). |
-| `AccountGrant` | `namespaces: list<String>`, `access: list<AccessKind>`, `expires: optional<String>`, `write_budget: optional<u64>`, `import: bool` | What a grant allows (the 0.4 shape). |
+| `AccountGrant` | `namespaces: list<String>`, `access: list<AccessKind>`, `expires: optional<String>`, `write_budget: optional<u64>`, `import: bool` | What a grant allows. |
 | `AccountMember` | `id: String`, `label: String`, `kind: AccountMemberKind`, `kind_raw: optional<String>`, `grant: optional<AccountGrant>`, `since: u64`, `revoked_at: optional<u64>`, `writes: u64`, `expires_ms: optional<i64>`, `provisional: bool`, `home: bool`, `session: u64`, `granted_by: list<String>` | A member with its standing; `granted_by` the controllers that signed its grant (empty for a recording entry), for the removal follow-up (§17.5). |
 | `Standing` | `kind: StandingKind`, `controller: optional<Controller>`, `member: optional<AccountMember>`, `unknown_id: optional<String>` | What this session is. Exactly one of `controller`, `member`, `unknown_id` is set, by `kind`. |
 | `Home` | `id: String`, `label: String`, `status: HomeStatus`, `status_raw: optional<String>`, `endpoints: list<String>`, `primary: bool` | A home the account names. |
@@ -630,114 +568,22 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `Created` | `account: String`, `stores: list<Store>` | A created account: its ID and everything to store. |
 | `RequestSpec` | `account: String`, `signing: bytes`, `agreement: bytes`, `label: String`, `kind: AccountMemberKind`, `terms_json: String`, `created: String`, `custody: optional<String>`, `operator: optional<String>`, `endpoints: list<String>` | A member's request (§9.1). |
 | `RequestInfo` | `raw: bytes`, `member: String`, `label: String`, `kind: AccountMemberKind`, `kind_raw: optional<String>`, `terms_json: String` | A verified request as an approver sees it. |
-| `AuthorityObjects` | `entries: list<ByteString>`, `pending: list<ByteString>`, `heads: list<ByteString>`, `predecessor: list<ByteString>` | The authority objects of an account, for the history verifier. |
+| `AuthorityObjects` | `entries: list<ByteString>`, `pending: list<ByteString>`, `heads: list<ByteString>` | The authority objects of an account, for the history verifier. |
 | `Conflict` | `seq: u64`, `standing: String`, `losing: list<String>` | A conflict the verifier decided (§8.6). |
 | `HistoryReport` | `code: String`, `kind: StatusKind`, `reason: optional<String>`, `seq: u64`, `detail: optional<String>`, `rollback: bool`, `account: optional<String>`, `branch: list<String>`, `conflicts: list<Conflict>`, `held_until_ms: optional<i64>` | The history verifier's verdict, with no host identity. |
-| `WebauthnMode` | `kind: CheckKind`, `rule: AuthorityRuleKind`, `verification: bool`, `sign_controller: bool`, `origins: list<String>`, `uv_required: bool` | How `account_webauthn_check` judges a signature. `kind` selects the fields used: `rule`, `verification`, `sign_controller` for Authority; `origins`, `uv_required` for Call; `uv_required` for SwiftPredecessor. |
+| `WebauthnMode` | `kind: CheckKind`, `rule: AuthorityRuleKind`, `verification: bool`, `sign_controller: bool`, `origins: list<String>`, `uv_required: bool` | How `account_webauthn_check` judges a signature. `kind` selects the fields used: `rule`, `verification`, `sign_controller` for Authority; `origins`, `uv_required` for Call. |
 | `WebauthnOk` | `uv: bool`, `origin: String`, `counter: u32` | A verified WebAuthn assertion. |
-| `SwiftEntry` | `seq: optional<u64>`, `digest: String`, `issued_ms: i64`, `layout: optional<u64>` | An entry of a verified Swift predecessor. |
-| `SwiftPredecessor` | `account: String`, `entries: list<SwiftEntry>` | A verified Swift predecessor history. |
-| `UpgradeParams` | `policy_json: String`, `add_threshold: u64`, `count_by: CountBy`, `issued_ms: i64`, `signers: list<String>` | The 0.5 settings an in-place upgrade adds (§16.1). |
-| `LegacyHistory` | `records: list<Store>` | The 0.4 account's authority records, by path. |
 | `PairingReveal` | `e: bytes`, `nb: bytes` | The pairing reveal a joiner sends: its ephemeral point and nonce. |
-| `SuccessionTiming` | `window_start_ms: i64`, `window_end_ms: i64`, `recovery_delay_s: u64`, `veto_deadline_ms: i64`, `due_ms: i64`, `quorum: u64`, `homes: list<String>`, `vetoers: list<String>`, `keys_needed: u64` | The succession window and the times derived from it. |
-| `SwiftSuccession` | `stage: MoveStage`, `format: String`, `predecessor: String`, `head_seq: u64`, `head_digest: String`, `genesis_digest: String`, `handover_count: u64`, `authorized: bool`, `vetoed: bool`, `verified_seq: optional<u64>`, `verified_digest: optional<String>`, `timing: optional<SuccessionTiming>` | The Swift succession an account claims (§15.1). |
-| `MoveResult` | `stores: list<Store>`, `veto: optional<bytes>`, `veto_path: optional<String>`, `frozen_entry: optional<bytes>`, `frozen_seq: optional<u64>`, `succession_verified: bool`, `changes: optional<Changes>` | What a finished step of a move produced: `stores` to store as given (paths in "The Swift move: store paths"); a veto's `veto` and `veto_path`; for F the exact Swift entry (`frozen_entry`) the host appends to the predecessor. |
 | `SealedSeed` | `enc: bytes`, `ciphertext: bytes` | A sealed seed (an HPKE box): public, only the paired device can open it. |
 | `SourceFault` | `path: String`, `what: String` | A fault of the record source the host must show: it changed bytes it must never change. |
 | `CallOrigin` | `rp: String`, `origins: list<String>` | The origins a call-ceremony `rp` may use. |
 | `CallTarget` | `audiences: list<String>`, `call_origins: list<CallOrigin>`, `controller_purposes: list<String>`, `home_endpoints: list<String>` | What the verifier of a call is configured with (§12.3). |
-| `SwiftSlotInfo` | `index: u64`, `kind: SlotKind`, `kind_raw: optional<String>`, `label: String`, `controller: optional<String>`, `problem: optional<String>` | One slot of a Swift keyring. `controller` is the one it names, `problem` why it cannot be read. |
-| `SwiftEpoch` | `namespace: String`, `epoch: u64`, `seq: u64` | An epoch of a Swift namespace and the seq of the entry that introduced it. |
-| `SwiftMemberInfo` | `id: String`, `label: String`, `role: optional<String>`, `revoked: bool`, `budget: bool` | A Swift predecessor member as the fold has it at the head. |
-| `SwiftOpInfo` | `source_library: String`, `author_id: String`, `author_label: String`, `operation_id: String`, `signed_body_digest: String`, `kind: String`, `version: u64`, `payload_json: String`, `admitted_order: u64` | A Swift operation as the source reader judged it, for the host's translator. |
-| `SwiftChild` | `key: String`, `kind: String`, `payload_json: String`, `baseline: bool` | An output of a translated record: a destination module operation and its clean payload. `baseline` is a trusted importer receipt, never inferred from a payload. |
-| `SwiftIdentity` | `source_key: String`, `category: String`, `destination_id: String` | A source occurrence key reserved as `(category, destination id)`. |
-| `SwiftBatch` | `children: list<SwiftChild>`, `alternatives_json: list<String>`, `identities: list<SwiftIdentity>`, `blobs_json: list<String>`, `outcome: String`, `evidence_json: String` | What the host's translator says about one admitted Swift operation: everything an import batch can carry. The core adds the batch key and the evidence binding it to its source; a translator can change the representation, never add a record or drop one silently. |
-| `SwiftOmission` | `namespace: String`, `source_digest: String`, `reason: String` | A source record the plan omitted, with the reason. |
-| `NamespaceCount` | `namespace: String`, `count: u64` | How many source records a namespace holds. |
-| `CopyItem` | `namespace: String`, `source_digest: String`, `key: String`, `payload_json: String` | An import write of a copy plan, to be signed by the copying member. |
-| `MigratedNamespace` | `namespace: String`, `source: u64`, `copied: list<String>`, `omitted: u64` | One namespace of a migration (§15.4). |
-| `Omitted` | `source_digest: String`, `reason: String` | A source record not copied. |
-| `CopyOutcome` | `namespaces: list<MigratedNamespace>`, `omitted: list<Omitted>`, `blobs_not_copied: list<String>` | What a finished copy holds. |
-| `MigratedMemberInput` | `id: String`, `label: String`, `kind: AccountMemberKind`, `dropped: optional<String>` | A predecessor member's fate in a migration: `dropped` empty means it rejoins. |
 
 ### Faults
 
 The exchange's `ExchangeFault.kind`: `More` carries `feed`: `authority`, `pending`, `remote`, `records`,
-`live` or `predecessor` (a page the pass did not finish: the rest is for the next pass). `SourceFault`
+`live` (a page the pass did not finish: the rest is for the next pass). `SourceFault`
 (`AccountEngine.source_faults`) names a path the record source changed bytes at that it must never change.
-
-## 7. The Swift move through the exports
-
-```text
-SwiftSource.read(entries) -> slots() -> begin_open_slot / finish_open_slot (host ECDH or PRF)
-  -> open_namespace_keys()                         (keys stay inside)
-SwiftSuccessorCreation.begin(source, SwiftSuccessorParams, now_ms, entropy 64)      the successor genesis
-  -> prf_requests() / ceremonies()  one passkey assertion per slot rebuilt: provide_prf(answers), and
-     source.finish_open_slot(old_slot, [second output]) opens the Swift slot with the same assertion
-  -> steps() (genesis, possession proofs, handover) -> host signs -> provide_signatures -> take_result() -> stores
-AccountEngine.open(over the stored objects) -> swift_succession()
-  -> begin_swift_veto (during the wait) -> AccountMove.finish -> MoveResult.veto, veto_path, stores
-  -> begin_swift_freeze(signers, issued_ms, earlier_attempts) (when due) -> AccountMove.steps() -> host signs
-     -> AccountEngine.finish_move() -> MoveResult.stores (F at predecessor/authority/<seq>.json), frozen_entry
-  -> the host appends frozen_entry to the Swift library; another device takes it in with accept_predecessor_entry(entry)
-AccountEngine.swift_copy_destination(library) -> SwiftCopyPlan.read(source, files, translator, destination)
-  loop: plan.next_batch(n) -> begin_swift_copy_write(plan, item, entropy) -> sign -> finish_swift_copy_write -> stores
-  -> finish_swift_copy(plan) -> SwiftCopyResult
-  -> begin_swift_copier_shares (stores: the shares entry; the copier opens them from the host's own store)
-  -> begin_swift_migration(copy, members, drain..., signers) -> finish_move (stores: the transition)
-```
-
-The successor genesis carries every predecessor controller with its roles and rebuilds one slot per controller
-that had one. A passkey's slot needs **one** assertion: first PRF input the new salt, second input the old
-salt (a host that passes one input cannot do it); the answer to the new request and the opened Swift slot
-come from that one assertion. A controller whose new request has no old PRF route (`unpaired()`) is asked a
-plain assertion for the new salt only. The genesis, its possession proofs and the `handover` are checked by
-the history verifier over the predecessor before `provide_signatures` returns. `v05_swift_move.rs` runs the
-whole journey, the veto branch and the unvetoed branch, with a cold reopen from the host's store at each
-stage; the home's receipts, heads and `successionVetoed` entry are simulated there with core code and marked.
-
-The translator mirrors `swift_copy::Batch`: `SwiftBatch` has `children` (`SwiftChild`: key, kind,
-`payload_json`, `baseline`), `alternatives_json`, `identities` (`SwiftIdentity`), `blobs_json`, `outcome` and
-`evidence_json`; the core adds the batch key and the evidence binding it to its source and validates every
-result against the destination's cumulative projection. A translator that errors omits the record with its
-message.
-
-## 8. The 0.4 calls and their 0.5 exports
-
-The 0.4 exports stay (an in-place upgrade reads a 0.4 library with them first). Each, with its 0.5 answer:
-
-| 0.4 export | 0.5 |
-| --- | --- |
-| `BindingError` | `AccountError` |
-| `KeyProvider` (`signing_public_key`, `agreement_public_key`, `sign`, `agree`) and `ControllerProvider` | none: the core never calls a key provider; the host reads `AccountSigningStep` and signs |
-| `HostAction::signing_steps`, `finish`, `record_paths`, `sign_with` | `AccountAction.steps`, `AccountEngine.finish` (returns `Written.stores`); `sign_with`: none |
-| `HostAction::advance_create`, `begin_create`, `begin_create_with` | `AccountCreation` |
-| `NativeLibrary::open`, `NativeEngine::open`, `open_inventory` | `AccountEngine.open` (the listing carries versions) |
-| `set_read_scope`, `id`, `revision`, `revisions`, `me`, `members`, `ledger`, `query`, `view`, `access` | `set_read_scope`, `id`, `revision`, `revisions`, `me`, `members`, `ledger_json`, `query_json`, `view_json`, `access` |
-| `records`, `records_at` | none: the host owns the store; `stores` of every action and report say what to persist |
-| `merge`, `merge_observed`, `commit`, `update_versions`, `set_source` | `apply_paths`, `refresh`, `finish`, `AccountEngine.open(listing)` |
-| `begin_unlock`, `finish_unlock`, `finish_unlock_many`, `ready_with` | `begin_unlock_epochs`, `finish_unlock_epochs` |
-| `begin_unlock_slots`, `finish_unlock_slot`, `keyring`, `select_controller`, `eligible_signers`, `prepare_authority`, `finish_authority`, `sign_controller_with` | `slots`, `begin_unlock_slot`, `finish_unlock_slot`; the caller names signers; `suggest_signers` |
-| `build_sealed_slot`, `begin_prf_slot`, `finish_prf_slot`, `begin_combined_slot`, `finish_combined_slot`, `PrfAction`, `CombinedSlotAction`, `CombinedSlotPart` | `begin_add_slot` with `prf_requests` and `provide_prf` |
-| `begin_approve`, `begin_revoke`, `begin_rekey`, `begin_write`, `begin_call` | the same names, typed |
-| `begin_layout` | none: a 0.5 account is at layout 2 from genesis |
-| `begin_add_controller`, `begin_recovery_add`, `begin_add_passkey` | `begin_add_controller`, `AccountPairing`, `transfer_seed`, `accept_seed_transfer` |
-| `begin_remove_controller`, `begin_keyring` | `begin_remove_controller`, `begin_rotate_vault`, `begin_keyring`, `begin_transition` |
-| `begin_import_grant`, `begin_import`, `import_output_id`, `import_occurrence_id`, `import_identity_category`, `reconcile_import_prefix` | `begin_grant_transition` with a `grant` whose terms carry `import` (§9.3: an import grant is a transition); `begin_import` |
-| `live_generation`, `written_operation`, `written_operation_json`, `operation_at` | `record_verdict`, `operation_at_json`, `live_heads`, `begin_live_write` |
-| `tools` | `tools_json` |
-| `begin_request`, `request_info`, `AccessRequest`, `PublicKeys` | `AccountRequest`, `account_request_info` |
-| `NativeEngine::checkpoint`, `NativeCheckpointKey`, `NativeCheckpointPreparation`, `NativeCheckpointOpening` | `save` and `open(saved)`; sealed under the device key (no member-signed ticket) |
-| `work`, `EngineWork`, `verify_batch` | `stats`, `open_info`, `verify_batch` |
-| `begin_blob`, `open_blob_chunk`, `read_blob_chunk`, `NativeBlobWriter`, `BlobChunkWrite`, `BlobSource`, `BlobWriteOutcome`, `BlobReadOutcome` | `begin_blob`, `AccountBlobWriter`, `open_blob_chunk`, `blob_chunk`, `read_blob` (errors are typed: `Unavailable`, `Denied`) |
-| `EngineRecordSource` | `HostSource` |
-| `parse_registration` | unchanged 0.4 export, still right for 0.5 |
-| `vault_public`, `webauthn_prf_input` | `account_vault_public`, `account_webauthn_prf_input` |
-| `import_legacy_batch`, `bind_legacy_import_state`, `LegacyImport*` | none: upgrade tooling, not the account |
-| `UnlockResult`, `AgreementStep`, `SlotOption`, `SlotInput`, `SlotSecret`, `SigningStep`, `SignatureResult`, `WebauthnResult`, `KeyForm`, `Records`, `ChangeSummary`, `Member`, `Grant`, `Denial` and the other 0.4 records | `UnlockInput`, `UnlockSecret`, `SlotInfo`, `AccountSigningStep`, `Signature`, `SignForm`, `Store`, `Changes`, `AccountMember`, `AccountGrant`, `AccountDenial` |
-| (0.5 only) | the §15 `/5` succession (`begin_successor`) is not built in the core |
 
 ## 9. What was run, and what was not
 
@@ -747,18 +593,9 @@ Native (UniFFI crate), all through the exports:
   appoints a home and records its activation (`record_due`); approves a member; adds a laptop; the pairing
   ceremony then `transfer_seed` and `accept_seed_transfer`; the member writes and reads; two engines synced
   through an in-memory home built from the exchange values; read scope, `lock`, `exchange_abort`,
-  `version_paths`, saved-state resume; the 0.4 in-place upgrade; a prepared action cannot be altered,
+  `version_paths`, saved-state resume; a prepared action cannot be altered,
   replayed or finished elsewhere; a hostile source (garbage, a throwing callback, a re-entering callback, a
   second thread); a record changed under the engine is `Integrity`.
-* `v05_swift_move` (3): **the Swift move through the exports only** (the repository's conformance keyring):
-  the successor genesis with the one-assertion passkey ceremony, `swift_succession`, the veto branch
-  (`finish_move` refuses a veto by name; the veto and its path come back; stage `Vetoed`; F refused), the
-  unvetoed branch (two F's prepared, one finished, the second refused; F's store; `accept_predecessor_entry`
-  on another device; the copier opens its shares from the host's own store; the copy with a test translator;
-  `finish_swift_copy`; the migration; the migration pending across a restart; `Migrated`), and a **cold
-  reopen from the host's store at every stage** (`Waiting`, `Due`, `Frozen`, `Verified`, `Vetoed`,
-  `Migrated`). The home (its receipts, heads, `successionVetoed`) is simulated with core code and marked.
-* `v05_swift` (1): the keyring opened through `SwiftSource`, planned with a typed translator.
 * `v05_rules` (4): a callback that waits on a thread that calls the engine is refused, not deadlocked;
   `Locked` and the unconsumed prepared action; `Integrity` stays; the typed identity, kinds, verdicts,
   status and controllers.
@@ -767,29 +604,27 @@ Native (UniFFI crate), all through the exports:
 * `v05_alloc_bench` (ignored; run with `--ignored --release`): the cost of the allocator.
 * name tests in both crates, the converter unit tests.
 
-Swift and Kotlin: `tests/smoke/`, both pass on generated sources, now including the successor genesis
-(with a real WebAuthn assertion made by the host language's crypto).
-
 **The web build ran** (after B2's fix round): `colophon-wasm` built for `wasm32-unknown-unknown` in release,
-glue generated with wasm-bindgen 0.2.130 (see `tests/smoke/README.md` for the tool and the exact commands),
-and `smoke.mjs` passes under **Node 24 and Bun 1.4**. It shows, through the glue: an engine over a JS source;
+glue generated with wasm-bindgen 0.2.130, and the binding smoke tests passed under **Node 24 and Bun 1.4**.
+They exercised an engine over a JS source;
 an action through `begin_*` and `finish`; an `AccountFault` that is a real `Error` with `kind`, `code`,
 `detail` and `reason`; a throwing source arriving as `Host`; a `Promise`, `undefined` or `Array` returned by
 `read` arriving as a typed `Host` error naming `JsSource.read`; the allocator zeroing a freed secret on the
-wasm heap (with the allocator-off build as the positive control). **Numbers on the web:** `u64` and `i64`
+wasm heap (with the allocator-off build as the positive control). Run the current JavaScript suites with
+`bash scripts/test-js.sh`. **Numbers on the web:** `u64` and `i64`
 (seq, clocks, times in ms, sizes, counters, entropy-independent ids) are `bigint` and cross exactly,
 including above 2^53 and `u64::MAX`; `u32` (an HTTP status) is a `number`; a `Number` passed for a
 `bigint` is a plain `TypeError`, and a negative `bigint` passed for a `u64` wraps (wasm-bindgen's own
 conversion). **In a browser:** the JavaScript session's tests run the exports in headless Chrome, bundled by Bun, with the
 `read` and `readBlob` shims over an IndexedDB-backed source ([js-session.md](js-session.md)). **Still not run on the web:**
-the `translate` shim, Safari and Firefox, and the `FinalizationRegistry`'s timing.
+Safari and Firefox, and the `FinalizationRegistry`'s timing.
 Also not run: XCFramework builds, Kotlin on a JDK other than 17. (The AAR is built for `arm64-v8a` and `x86_64` and the Kotlin session runs from it on an API 36 arm64 emulator: [android.md](android.md).)
 
 **Known gaps** (named so an SDK does not assume them). Two are for the next round and each needs one
 thing:
 
 * **A creation leaves the session locked**, so a passkey user is asked twice at first run (the creation's own
-  assertion, then the unlock by a slot) and again for the successor genesis. It needs an engine constructor
+  assertion, then the unlock by a slot). It needs an engine constructor
   over a created `Account` (`Engine::from_account`, in `v05/engine/`, which another builder owns). Adding it
   later changes no existing signature.
 * **The web build is run under Node, Bun and Chrome** (see above); Safari and Firefox are still to do.
@@ -798,22 +633,16 @@ And these, shippable: `BlobAvailability` for `Complete` reports `present: 0, tot
 counts); `suggest_signers` has no `SignerNeed` for a pending transition's recovery-set consent;
 `EntryChange.kind` is still a string; `u64` counters inside `*_json` results lose precision above 2^53
 under `JSON.parse`, and on the web a negative `bigint` passed for a `u64` wraps (wasm-bindgen's own conversion); the web secret records' getters copy `output`, `secret` and `shared` back out to JS
-(the records are consumed and wiped by the call, a copy the host reads is the host's); an earlier
-succession attempt is judged live unless it is vetoed or premature (its window never opened, or its F is
-dated before the due time); a handover that does not meet
-the rule that may write F, and the control rule, are still checked after the passkey ceremony because
-they need the built keyring (every other check runs before it).
+(the records are consumed and wiped by the call, a copy the host reads is the host's).
 
 **Open sets.** A C-like enum cannot carry data on both platforms, so each enum that mirrors an open
 protocol set has an `Unknown` variant and the raw text beside it in the record that holds it:
 `AccountMember.kind_raw` and `RequestInfo.kind_raw` (`AccountMemberKind.Unknown`), `Controller.roles_raw`
-(`ControllerRole.Unknown` in `roles`), `SlotInfo.kind_raw` and `SwiftSlotInfo.kind_raw`,
-`Home.status_raw`, `AccountDenial.reason_raw`. A newer account does not crash an older SDK; an `Unknown`
+(`ControllerRole.Unknown` in `roles`), `Home.status_raw`, `AccountDenial.reason_raw`. A newer account does not crash an older SDK; an `Unknown`
 is never accepted as input. `ListedPath.version`, `RequestSpec.custody` and `RequestSpec.operator` are
 optionals. `AccountDenial.reason` and `AccountError.Denied.reason` are `AccountDenialReason`;
 `AccountError.BadSignature.check` is the failed WebAuthn check (`SignatureCheck`) beside the code.
-`Controller.key` is the key descriptor. `account_map_swift_role(role)` is the core's role-to-kind map
-for the migration.
+`Controller.key` is the key descriptor.
 
 ## 10. The 0.6 home stream and sessions (stage 1)
 

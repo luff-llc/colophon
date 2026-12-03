@@ -2,7 +2,6 @@ import Foundation
 
 public enum StorageLocation: Sendable {
     case privateContainer(URL)
-    case appGroup(identifier: String, libraryName: String)
     case iCloud(container: String, libraryName: String)
     case folder(URL)
     case memory(MemoryMedium)
@@ -17,12 +16,6 @@ public enum StorageLocation: Sendable {
         case .medium(let medium): return medium
         case .privateContainer(let home): return FolderMedium(folder: home.appendingPathComponent("Library"))
         case .folder(let url): return FolderMedium(folder: url)
-        case .appGroup(let identifier, let name):
-            try validateName(name)
-            guard let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier) else {
-                throw StorageError.unavailable("App Group container is inaccessible")
-            }
-            return FolderMedium(folder: root.appendingPathComponent(name))
         case .iCloud(let container, let name):
             try validateName(name)
             guard let root = FileManager.default.url(forUbiquityContainerIdentifier: container) else {

@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # Builds what the JavaScript SDK's tests need and runs them (js/): the web05 wasm exports and their wasm-bindgen glue,
 # the test-only session conformance module and its glue (js/.conformance/, never part of the package), the relay's
-# home module, the TypeScript build (strict; the 0.4 package, the 0.5 session and the 0.6 hosts), then every test: the
-# 0.4 package's own, the 0.5 session's unit tests and its journeys against the real relay under Bun (bun test), the 0.6
-# hosts' tests (js/test06: stream and cell host unit tests, the session conformance replay, and the handoff and session
-# journeys against the real relay over WebSockets), and the 0.5 journeys, IndexedDB, WebCrypto key handles and a
-# WebAuthn passkey with PRF in a real browser engine (headless Chrome, driven by js/test05/run-browser.ts). Without
-# Bun, Chrome, openssl or the modules it fails; nothing passes by
-# skipping. Extra arguments go to `bun test` (for example `-t quorum`).
+# home module, the strict TypeScript build, then the 0.5 session's unit tests and its journeys against the real relay
+# under Bun (bun test), the 0.6 hosts' tests (js/test06: stream and cell host unit tests, session conformance replay,
+# and handoff and session journeys against the real relay over WebSockets), and the 0.5 journeys, IndexedDB, WebCrypto
+# key handles and a WebAuthn passkey with PRF in headless Chrome (driven by js/test05/run-browser.ts). Without Bun,
+# Chrome, openssl or the modules it fails; nothing passes by skipping. Extra arguments go to `bun test` (for example
+# `-t quorum`).
 #
 # It leaves no relay and no browser behind: each run stops what it started (and an exit hook kills the relays if the
 # run dies), and this script then looks for any relay or browser started during the run, kills it and fails.
@@ -44,7 +43,6 @@ strays() { pgrep -f "colophon-js-relay-|colophon-js-browser-" 2>/dev/null | sort
 before="$(strays)"
 leftover() { comm -13 <(printf '%s\n' "$before") <(strays) | sed '/^$/d'; }
 status=0
-npm --prefix js test || status=$?
 (cd js && bun test test05 "$@") || status=$?
 (cd js && bun test test06 "$@") || status=$?
 (cd js && bun test05/run-browser.ts) || status=$?

@@ -162,8 +162,7 @@ pub fn verify_raw(signing: &[u8], body: &[u8], signature: &[u8]) -> Result<(), S
 /// below 0x80; `len = rlen + slen + 4`; `r` and `s` 1–33 bytes, first byte at most 0x7F, a
 /// leading 0x00 only before a byte of 0x80 or more; both in [1, n − 1].
 ///
-/// This is also exactly what the released Swift verifier accepted (§16.3), so predecessor
-/// entries use it unchanged.
+/// The signature must pass the DER grammar before it can verify.
 pub fn parse_der(bytes: &[u8]) -> Result<Signature, SigFailure> {
     use SigFailure::Der;
     if bytes.len() < 8 || bytes[0] != 0x30 || bytes[1] >= 0x80 {
@@ -215,27 +214,13 @@ fn der_integer(bytes: &[u8], at: &mut usize) -> Result<[u8; 32], SigFailure> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum OriginRule<'a> {
     /// Authority signatures (§4.3 "Authority origins"): authority entries, transitions,
-    /// vetoes, `additions` and `handover` items. Prefer [`verify_authority_signature`], which
+    /// vetoes and `additions` items. Prefer [`verify_authority_signature`], which
     /// also applies each rule's UV requirement.
     Authority,
     /// The general rule only (`origins`, `https://<rp>` and its subdomains).
     General,
     /// The general rule, then exactly one of these call-ceremony origins (§4.3 "Call origins").
     Call(&'a [String]),
-}
-
-/// How strictly to read an assertion.
-///
-/// Revision 4 of the spec gives predecessor (§16.3) entries **the same** DER grammar as 0.5
-/// (§4.3 step 5) and the same `clientData` rules (duplicates refused). The only difference is
-/// that a Swift controller has no `origins` or `authorityOrigins`, so its origin is checked by
-/// the general rule alone, whatever rule an authority entry would otherwise use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Strictness {
-    /// A 0.5 object.
-    Current,
-    /// An entry of a `colophon/swift-keyring/2` predecessor (§16.3).
-    SwiftPredecessor,
 }
 
 /// The parts of an assertion.
@@ -332,7 +317,6 @@ pub(crate) fn verify_webauthn(
     assertion: AssertionBytes<'_>,
     uv_required: bool,
     rule: OriginRule<'_>,
-    strictness: Strictness,
 ) -> Result<WebAuthnOk, SigFailure> {
     verify_webauthn_with(
         signing,
@@ -342,7 +326,6 @@ pub(crate) fn verify_webauthn(
         assertion,
         uv_required,
         rule,
-        strictness,
         None,
     )
 }
@@ -355,18 +338,14 @@ fn verify_webauthn_with(
     assertion: AssertionBytes<'_>,
     uv_required: bool,
     rule: OriginRule<'_>,
-    strictness: Strictness,
     prepared: Option<&PreparedKeys>,
 ) -> Result<WebAuthnOk, SigFailure> {
     let client = check_client(body, assertion.client_data)?;
-    let origin_ok = match strictness {
-        Strictness::SwiftPredecessor => general_origin_allowed(&client.origin, key.rp(), &[]),
-        Strictness::Current => match rule {
-            OriginRule::Authority => key.authority_origin_allowed(&client.origin),
-            OriginRule::General | OriginRule::Call(_) => {
-                general_origin_allowed(&client.origin, key.rp(), key.origins())
-            }
-        },
+    let origin_ok = match rule {
+        OriginRule::Authority => key.authority_origin_allowed(&client.origin),
+        OriginRule::General | OriginRule::Call(_) => {
+            general_origin_allowed(&client.origin, key.rp(), key.origins())
+        }
     };
     if !origin_ok {
         return Err(SigFailure::Origin);
@@ -506,11 +485,6 @@ pub enum CheckMode<'a> {
         /// UV required (the controller's `verification`).
         uv_required: bool,
     },
-    /// An entry of a Swift predecessor (§16.3): the general rule with no `origins`.
-    SwiftPredecessor {
-        /// UV required by §16.3's rule or the controller.
-        uv_required: bool,
-    },
 }
 
 /// The standalone WebAuthn check (§17.2, contract R2): `Ok` with the UV bit, or the failed check.
@@ -525,7 +499,7 @@ pub fn webauthn_check(
         return Err(SigFailure::UnknownForm);
     }
     let key = descriptor.webauthn().ok_or(SigFailure::Form)?;
-    let (rule, uv, strictness) = match mode {
+    let (rule, uv) = match mode {
         CheckMode::Authority {
             rule,
             verification,
@@ -537,17 +511,11 @@ pub fn webauthn_check(
                 OriginRule::Authority
             },
             verification || rule.requires_uv(),
-            Strictness::Current,
         ),
         CheckMode::Call {
             origins,
             uv_required,
-        } => (OriginRule::Call(origins), uv_required, Strictness::Current),
-        CheckMode::SwiftPredecessor { uv_required } => (
-            OriginRule::General,
-            uv_required,
-            Strictness::SwiftPredecessor,
-        ),
+        } => (OriginRule::Call(origins), uv_required),
     };
     verify_webauthn(
         descriptor.signing(),
@@ -557,7 +525,6 @@ pub fn webauthn_check(
         assertion,
         uv,
         rule,
-        strictness,
     )
 }
 
@@ -575,8 +542,6 @@ pub enum AuthorityRule {
     Transition,
     /// A signer of a veto (authority origin, UV).
     Veto,
-    /// A `handover` item (authority origin of the genesis descriptor, UV).
-    Handover,
     /// The single rule (one `approve` signer): UV only with `verification`.
     Single,
     /// A `suspend` entry's signer: UV only with `verification`.
@@ -595,7 +560,6 @@ impl AuthorityRule {
                 | Self::KeyringEntry
                 | Self::Transition
                 | Self::Veto
-                | Self::Handover
         )
     }
 }
@@ -661,7 +625,6 @@ pub(crate) fn verify_authority_signature_with(
                 a,
                 uv,
                 origin_rule,
-                Strictness::Current,
                 prepared,
             )
             .map(|_| Checked::Verified)
@@ -998,7 +961,6 @@ mod tests {
                 assertion,
                 true,
                 OriginRule::Authority,
-                Strictness::Current,
                 Some(&cache)
             )
             .is_ok());
@@ -1037,7 +999,6 @@ mod tests {
                         assertion,
                         true,
                         OriginRule::Authority,
-                        Strictness::Current,
                         Some(&cache)
                     ),
                     verify_webauthn(
@@ -1048,7 +1009,6 @@ mod tests {
                         assertion,
                         true,
                         OriginRule::Authority,
-                        Strictness::Current
                     )
                 );
             }

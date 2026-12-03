@@ -29,39 +29,26 @@ mod cases_freeze_calls;
 mod cases_freeze_home;
 #[path = "v5_candidate/cases_freeze_records.rs"]
 mod cases_freeze_records;
-#[path = "v5_candidate/cases_freeze_swift.rs"]
-mod cases_freeze_swift;
 #[path = "v5_candidate/cases_records.rs"]
 mod cases_records;
-#[path = "v5_candidate/cases_swift_slots.rs"]
-mod cases_swift_slots;
 #[path = "v5_candidate/cases_v8.rs"]
 mod cases_v8;
-#[path = "v5_candidate/swift.rs"]
-mod swift;
 
 use kit::*;
 use serde_json::Value;
 use std::path::Path;
-
-fn build() -> (Out, usize) {
+fn build() -> Out {
     let mut out = Out::new();
-    let (_p1, summary) = cases_a::part1(&mut out);
+    cases_a::part1(&mut out);
     cases_v8::part3(&mut out);
     cases_records::part(&mut out);
-    cases_swift_slots::part(&mut out);
     cases_freeze_authority::part(&mut out);
-    cases_freeze_swift::part(&mut out);
     cases_freeze_records::part(&mut out);
     cases_freeze_calls::part(&mut out);
     cases_freeze_home::part(&mut out);
     let honest = self_check(&out);
-    eprintln!(
-        "{} files built; {} 0.4 bodies re-canonicalized; {honest} call/link signatures verified",
-        out.len(),
-        summary.recanonicalized
-    );
-    (out, summary.recanonicalized)
+    eprintln!("{} files built; {honest} call/link signatures verified", out.len());
+    out
 }
 
 /// Every envelope in the output is canonical JSON, and every honest call and link signature verifies.
@@ -147,8 +134,6 @@ fn strays(out: &Out, dir: &Path) -> Vec<String> {
     found.retain(|rel| {
         rel != "README.md"
             && !rel.starts_with("probes/swift-der/")
-            // The draft-1 fixtures share the directory; another test owns them.
-            && !rel.starts_with("legacy-draft-1/")
             && !out.contains_key(rel)
     });
     found.sort();
@@ -172,7 +157,7 @@ fn differences(out: &Out, dir: &Path) -> Vec<String> {
 #[test]
 #[ignore = "opt-in: regenerates every candidate vector and compares it with the files on disk"]
 fn v5_generator_check() {
-    let (out, _) = build();
+    let out = build();
     let bad = differences(&out, &candidate());
     assert!(
         bad.is_empty(),
@@ -199,7 +184,7 @@ fn v5_generator_write() {
         eprintln!("set COLOPHON_WRITE_V5_VECTORS=1 to write the vectors");
         return;
     }
-    let (out, _) = build();
+    let out = build();
     let dir = candidate();
     let stray = strays(&out, &dir);
     assert!(

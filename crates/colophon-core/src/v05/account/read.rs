@@ -1,7 +1,7 @@
 //! Reading an account: views and queries through the unchanged domain modules, members,
 //! controllers, homes, policy, the ledger, and what is pending and what the person must be
 //! shown (§17.5).
-use super::derived::{entry_digest, grant_of, model_kind, readable};
+use super::derived::{grant_of, model_kind, readable};
 use super::{Account, Identity};
 use crate::domain::{self, Spec};
 use crate::model::{Denial, LedgerEntry, Member, NamespaceView, Outcome, Rejection};
@@ -234,9 +234,21 @@ pub use crate::model::LedgerEntry as LedgerLine;
 
 /// The pending transitions held, not yet recorded on the branch, at `state`.
 pub(super) fn pending_transitions(objects: &Objects, state: &State) -> Vec<PendingTransition> {
+    if objects.pending.is_empty() {
+        return Vec::new();
+    }
+    let (_, verified) = super::derived::effective_objects(objects, state);
+    verified_pending_transitions(objects, state, &verified)
+}
+
+pub(super) fn verified_pending_transitions(
+    objects: &Objects,
+    state: &State,
+    verified: &BTreeSet<Vec<u8>>,
+) -> Vec<PendingTransition> {
     let mut vetoes: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut found: Vec<(AuthEnvelope, Vec<u8>)> = Vec::new();
-    for b in &objects.pending {
+    for b in verified {
         let Ok(env) = AuthEnvelope::parse(
             b,
             bounds::TRANSITION_ENVELOPE,
@@ -364,11 +376,6 @@ pub(super) fn entry_kinds(objects: &Objects, branch: &[String]) -> BTreeMap<Stri
             bounds::AUTHORITY_BODY.saturating_mul(2),
             false,
         ) else {
-            if let Some(d) = entry_digest(b) {
-                if on.contains(&d) {
-                    out.insert(d, "upgrade-prefix".to_string());
-                }
-            }
             continue;
         };
         if on.contains(&env.digest) {
@@ -734,7 +741,7 @@ impl Account {
                 .get(*id)
                 .is_some_and(|c| c.has(&Role::Control) || c.has(&Role::Recover))
         });
-        pending_transitions(&self.d.effective, st)
+        verified_pending_transitions(&self.d.effective, st, &self.d.verified_pending)
             .into_iter()
             .map(|mut t| {
                 t.first_seen_seq = self.first_seen.get(&t.digest).copied();

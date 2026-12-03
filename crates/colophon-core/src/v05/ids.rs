@@ -1,4 +1,4 @@
-//! Account IDs, key IDs and the 0.4 legacy library ID relation (§3.1, §5.1).
+//! Account and key IDs (§3.1, §5.1).
 use super::encoding::{digest, is_lower_hex};
 use super::{malformed, Result};
 use sha2::{Digest, Sha256};
@@ -16,14 +16,8 @@ impl AccountId {
     pub fn of_genesis(genesis_body: &[u8]) -> Self {
         Self(digest(genesis_body))
     }
-    /// Parse a 64-hex ID. A 32-hex legacy library ID, or anything else, is `malformed`
-    /// wherever a 0.5 format names an account (§5.1).
+    /// Parse a 64-hex ID.
     pub fn parse(s: &str) -> Result<Self> {
-        if is_lower_hex(s, 32) {
-            return Err(malformed(
-                "legacy 32-hex library ID where a 0.5 account ID is required",
-            ));
-        }
         if !is_lower_hex(s, 64) {
             return Err(malformed("account ID is not 64 lowercase hex"));
         }
@@ -43,16 +37,6 @@ impl AccountId {
     /// The text form.
     pub fn text(&self) -> String {
         format!("{ACCOUNT_PREFIX}{}", self.0)
-    }
-    /// The legacy 0.4 library ID of an account upgraded in place: its first 32 characters.
-    /// For a native 0.5 account this prefix has no meaning outside `/3` epoch labels (§11.1).
-    pub fn legacy_library_id(&self) -> &str {
-        &self.0[..32]
-    }
-    /// True when `legacy` (32 hex) is this account's legacy library ID. This is the only way a
-    /// legacy ID is resolved: by obtaining the history and checking the prefix (§5.1).
-    pub fn has_legacy_id(&self, legacy: &str) -> bool {
-        is_lower_hex(legacy, 32) && self.legacy_library_id() == legacy
     }
 }
 impl std::fmt::Display for AccountId {
@@ -122,12 +106,11 @@ impl Reference {
 mod tests {
     use super::*;
     #[test]
-    fn account_ids_and_legacy_prefix() {
+    fn account_ids() {
         let a = AccountId::of_genesis(b"{}");
         assert_eq!(a.as_str().len(), 64);
         assert_eq!(AccountId::parse(a.as_str()).unwrap(), a);
         assert_eq!(AccountId::parse_text(&a.text()).unwrap(), a);
-        assert!(a.has_legacy_id(&a.as_str()[..32]));
         assert!(AccountId::parse(&a.as_str()[..32]).is_err());
         assert!(AccountId::parse(&a.as_str().to_uppercase()).is_err());
         assert!(AccountId::parse_text(a.as_str()).is_err());

@@ -837,7 +837,7 @@ import ColophonSession
 
     /// A member approved with `grant` (narrowed terms) on an account of its own, which declares `listening.podcasts` and
     /// `notes`. Its own account, so that the shared pair's authority head does not move under the other tests.
-    func member(grant: GrantOptions) async throws -> (owner: Device, member: Device) {
+    func member(grant: RecordGrantOptions) async throws -> (owner: Device, member: Device) {
         let owner = Device(namespaces: [listening, "notes"])
         await owner.session.create()
         try #require(owner.session.phase == .ready)
@@ -852,7 +852,7 @@ import ColophonSession
 
     @Test func aMemberThatMayOnlyReadFollowsButPlaysLocally() async throws {
         let w = try await world()
-        let (owner, reader) = try await member(grant: .narrowing(access: [.read]))
+        let (owner, reader) = try await member(grant: RecordGrantOptions(namespaces: nil, access: [.read], expires: nil, writeBudget: nil))
         defer { owner.close(); reader.close() }
         let r = try await player(w, reader, "R", label: "Reader")
         #expect(r.session.state.availability == .unavailable(.readOnly))
@@ -863,7 +863,7 @@ import ColophonSession
 
     @Test func aMemberWithoutTheNamespaceIsNotEntitledAndPlaysLocally() async throws {
         let w = try await world()
-        let (owner, outsider) = try await member(grant: .narrowing(namespaces: ["notes"]))
+        let (owner, outsider) = try await member(grant: RecordGrantOptions(namespaces: ["notes"], access: nil, expires: nil, writeBudget: nil))
         defer { owner.close(); outsider.close() }
         let o = try await player(w, outsider, "O", label: "Outsider")
         #expect(o.session.state.availability == .unavailable(.notEntitled))

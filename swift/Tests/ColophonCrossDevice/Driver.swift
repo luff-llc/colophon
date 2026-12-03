@@ -31,7 +31,7 @@ private let driverClock = DriverClock()
 private struct RemoteOwner: AsyncKeyProvider {
     let signing: Data
     let agreement: Data
-    func publicKeys() async throws -> PublicKeys { PublicKeys(signing: signing, agreement: agreement) }
+    func publicKeys() async throws -> KeyPublicPoints { KeyPublicPoints(signing: signing, agreement: agreement) }
     func sign(body: Data) async throws -> Data { bytes(try event(["event": "sign", "body": body.base64EncodedString()])["signature"] as! String) }
     func sharedSecret(peer: Data) async throws -> SecretBytes { throw DriverError.invalid("remote ECDH not offered") }
 }

@@ -339,7 +339,7 @@ fn classify_listing(
 fn is_authority_side(k: &Kind) -> bool {
     matches!(
         k,
-        Kind::Authority(_) | Kind::Predecessor(_) | Kind::Pending | Kind::Receipt | Kind::Head
+        Kind::Authority(_) | Kind::Pending | Kind::Receipt | Kind::Head
     )
 }
 
@@ -360,7 +360,6 @@ fn hold_object(
     );
     match kind {
         Kind::Authority(_) => objects.entries.push(bytes),
-        Kind::Predecessor(_) => objects.predecessor.push(bytes),
         Kind::Pending | Kind::Receipt => objects.pending.push(bytes),
         Kind::Head => objects.heads.push(bytes),
         _ => {}
@@ -424,7 +423,7 @@ impl<S: RecordSource> Engine<S> {
     /// Open an engine over a coherent host `listing` of the source's paths.
     ///
     /// It reads the authority-side objects first (entries, transitions, vetoes, receipts,
-    /// heads, the predecessor), opens the account over them, and checks the account is
+    /// heads), opens the account over them, and checks the account is
     /// `options.account`. It reads **no record** yet: records are read after the host has
     /// unlocked ([`Engine::finish_unlock_slot`], [`Engine::finish_unlock_epochs`], or
     /// [`Engine::load`]), so a session never judges its history once before unlock and again
@@ -616,7 +615,6 @@ impl<S: RecordSource> Engine<S> {
             };
             sorted(&a.entries) == sorted(&b.entries)
                 && sorted(&a.pending) == sorted(&b.pending)
-                && sorted(&a.predecessor) == sorted(&b.predecessor)
         };
         require(
             created.id() == e.account.id()
@@ -867,7 +865,6 @@ impl<S: RecordSource> Engine<S> {
             };
             match kind {
                 Kind::Authority(_)
-                | Kind::Predecessor(_)
                 | Kind::Pending
                 | Kind::Receipt
                 | Kind::Head => {
@@ -947,7 +944,6 @@ impl<S: RecordSource> Engine<S> {
             let empty = incoming.objects.entries.is_empty()
                 && incoming.objects.pending.is_empty()
                 && incoming.objects.heads.is_empty()
-                && incoming.objects.predecessor.is_empty()
                 && incoming.records.is_empty();
             if !empty {
                 let c = self.merge_read(incoming, now)?;
@@ -1520,161 +1516,6 @@ impl<S: RecordSource> Engine<S> {
         Ok(c)
     }
 
-    /// Take a predecessor entry the host holds (F, or any) into the account (§15.1), and hold
-    /// it as read.
-    pub fn accept_predecessor_entry(&mut self, entry: Vec<u8>, now_ms: i64) -> Result<Changes> {
-        self.check_usable()?;
-        let c = self
-            .account
-            .accept_predecessor_entry(entry.clone(), now_ms)?;
-        self.hold_predecessor(&entry);
-        self.refresh_stats();
-        Ok(c)
-    }
-    fn hold_predecessor(&mut self, entry: &[u8]) {
-        let seq = serde_json::from_slice::<Value>(entry).ok().and_then(|v| {
-            let b = crate::v05::encoding::decode_base64(
-                v.get("body")?.as_str()?,
-                crate::v05::encoding::bounds::AUTHORITY_BODY,
-            )
-            .ok()?;
-            serde_json::from_slice::<Value>(&b)
-                .ok()?
-                .get("seq")?
-                .as_u64()
-        });
-        if let Some(seq) = seq {
-            let path = format!("predecessor/authority/{seq:08}.json");
-            self.ix.have.insert(
-                path.clone(),
-                Have {
-                    sha: sha(entry),
-                    version: None,
-                },
-            );
-            self.ix.listing.insert(path);
-        }
-    }
-
-    /// §16.1: prepare the in-place upgrade of a 0.4 account (no engine state is involved).
-    pub fn begin_upgrade(
-        history: &crate::model::Records,
-        params: &crate::v05::write::upgrade::UpgradeParams,
-        now_ms: i64,
-    ) -> Result<crate::v05::write::upgrade::PendingUpgrade> {
-        Account::begin_upgrade(history, params, now_ms)
-    }
-    /// See [`Account::swift_succession`].
-    pub fn swift_succession(&self) -> Result<crate::v05::account::SwiftSuccession> {
-        self.check_usable()?;
-        self.account.swift_succession()
-    }
-    /// See [`Account::begin_swift_veto`].
-    pub fn begin_swift_veto(
-        &self,
-        params: &crate::v05::write::swift_veto::SwiftVetoParams,
-    ) -> Result<crate::v05::write::swift_veto::PendingSwiftVeto> {
-        self.check_usable()?;
-        self.account.begin_swift_veto(params)
-    }
-    /// See [`Account::begin_swift_freeze`].
-    pub fn begin_swift_freeze(
-        &self,
-        earlier_attempts: Vec<Objects>,
-        signers: Vec<String>,
-        issued_ms: i64,
-    ) -> Result<crate::v05::account::PendingMove> {
-        self.check_usable()?;
-        self.account
-            .begin_swift_freeze(earlier_attempts, signers, issued_ms)
-    }
-    /// See [`Account::begin_swift_copy_write`].
-    pub fn begin_swift_copy_write(
-        &self,
-        plan: &crate::v05::swift_copy::CopyPlan,
-        item: &crate::v05::swift_copy::CopyItem,
-        seed: [u8; 32],
-    ) -> Result<crate::v05::account::CopyWrite> {
-        self.check_ready()?;
-        self.account.begin_swift_copy_write(plan, item, seed)
-    }
-    /// Finish an import write of a copy plan (see [`Account::finish_swift_copy_write`]); what it
-    /// wrote is returned for the host to store and held as read.
-    pub fn finish_swift_copy_write(
-        &mut self,
-        plan: &mut crate::v05::swift_copy::CopyPlan,
-        write: crate::v05::account::CopyWrite,
-        signatures: Vec<SignatureResult>,
-    ) -> Result<Written> {
-        self.check_ready()?;
-        let f = self
-            .account
-            .finish_swift_copy_write(plan, write, signatures)?;
-        Ok(self.written_of(f))
-    }
-    /// See [`Account::swift_copy_destination`].
-    pub fn swift_copy_destination(
-        &self,
-        library: &str,
-    ) -> Result<crate::v05::swift_copy::Destination> {
-        self.check_ready()?;
-        self.account.swift_copy_destination(library)
-    }
-    /// See [`Account::finish_swift_copy`].
-    pub fn finish_swift_copy(
-        &self,
-        plan: crate::v05::swift_copy::CopyPlan,
-    ) -> Result<crate::v05::swift_copy::CopyResult> {
-        self.check_ready()?;
-        self.account.finish_swift_copy(plan)
-    }
-    /// See [`Account::begin_swift_copier_shares`].
-    pub fn begin_swift_copier_shares(
-        &self,
-        member: &str,
-        signers: &[String],
-        seed: [u8; 32],
-    ) -> Result<crate::v05::account::PendingMove> {
-        self.check_ready()?;
-        self.account
-            .begin_swift_copier_shares(member, signers, seed)
-    }
-    /// See [`Account::begin_swift_migration`].
-    #[allow(clippy::too_many_arguments)]
-    pub fn begin_swift_migration(
-        &self,
-        copy: &crate::v05::swift_copy::CopyResult,
-        members: Vec<crate::v05::write::succession::MigratedMember>,
-        drain_from_ms: i64,
-        drain_until_ms: i64,
-        issued_ms: i64,
-        signers: Vec<String>,
-    ) -> Result<crate::v05::account::PendingMove> {
-        self.check_ready()?;
-        self.account.begin_swift_migration(
-            copy,
-            members,
-            drain_from_ms,
-            drain_until_ms,
-            issued_ms,
-            signers,
-        )
-    }
-    /// Finish a step of the move (see [`Account::finish_move`]). F is held as read.
-    pub fn finish_move(
-        &mut self,
-        pending: crate::v05::account::PendingMove,
-        signatures: Vec<SignatureResult>,
-    ) -> Result<crate::v05::account::Moved> {
-        self.check_usable()?;
-        let m = self.account.finish_move(pending, signatures)?;
-        if let crate::v05::account::Moved::Frozen(f) = &m {
-            let entry = f.entry.clone();
-            self.hold_predecessor(&entry);
-        }
-        self.refresh_stats();
-        Ok(m)
-    }
 
     /// The current live heads (0.3 §5.1): verified, current, folded.
     pub fn live_heads(&self) -> &[crate::v05::live::LiveHead] {

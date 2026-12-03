@@ -5,7 +5,6 @@
 //! 1. Create an account with a passkey-like controller and a device key, unlock, approve a
 //!    member, write and read, run the pairing ceremony for a second device, and sync two engines
 //!    through an in-memory home.
-//! 2. Upgrade a 0.4 library in place, read its old records, write a new one.
 //!
 //! Both use only the exports: the home is appointed and its activation recorded through the
 //! engine, and the second device receives the seed by pairing and seed transfer.
@@ -1495,7 +1494,6 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
             entries: vec![],
             pending: vec![],
             heads: vec![],
-            predecessor: vec![],
         },
         T0,
     )
@@ -1689,137 +1687,6 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
     let id = e2.id();
     assert!(id.is_ok(), "a call from another thread waits: {id:?}");
     let _ = t.join().unwrap();
-}
-
-#[test]
-fn journey_two_upgrade_a_04_library_in_place_then_read_old_records_and_write_a_new_one() {
-    #[path = "../../colophon-core/tests/support/mod.rs"]
-    mod old;
-    let (mut lib, owner, controller) = old::create();
-    old::write(
-        &mut lib,
-        &owner,
-        "notes",
-        "createNotebook",
-        json!({"id": "old", "title": "Old notebook"}),
-        1,
-    );
-    old::write(
-        &mut lib,
-        &owner,
-        "notes",
-        "addNote",
-        json!({"id": "o1", "notebook": "old", "text": "from 0.4"}),
-        2,
-    );
-    let all: std::collections::BTreeMap<String, Vec<u8>> =
-        lib.records().clone().into_iter().collect();
-    let history = LegacyHistory {
-        records: all
-            .iter()
-            .filter(|(p, _)| p.starts_with("authority/"))
-            .map(|(p, b)| Store {
-                path: p.clone(),
-                bytes: b.clone(),
-            })
-            .collect(),
-    };
-    let controller_id = colophon_core::v05::ids::key_id(&controller.public().signing);
-    let policy = json!({"callWindow": 300, "headMaxAge": 300, "headQuorum": 1, "history": "members",
-        "linkMaxAge": 86400, "memberRule": "single", "recoveryDelay": 259200,
-        "rate": {"account": {"bytes": 16777216, "entries": 256}, "signer": {"bytes": 4194304, "entries": 64}}});
-    let params = UpgradeParams {
-        policy_json: policy.to_string(),
-        add_threshold: 1,
-        count_by: CountBy::Keys,
-        issued_ms: 1_794_000_000_000,
-        signers: vec![controller_id],
-    };
-    let now = 1_794_100_000_000i64;
-    let upgrade = AccountMove::begin_upgrade(history, params, now).unwrap();
-    assert_eq!(upgrade.kind().unwrap(), MoveKind::Upgrade);
-    let steps = upgrade.steps().unwrap();
-    assert_eq!(steps.len(), 1);
-    let sig = Signature {
-        signature: controller.sign(&steps[0].body),
-        authenticator_data: None,
-        client_data: None,
-    };
-    let done = upgrade.finish(vec![sig]).unwrap();
-    assert!(upgrade.finish(vec![]).is_err(), "one-shot");
-    // The host stores the new entry beside the old ones and the old records, untouched.
-    let src = MemSource::new();
-    for (p, b) in &all {
-        src.put(p, b.clone());
-    }
-    src.store(&done.stores);
-    assert_eq!(done.stores.len(), 1);
-    let member = colophon_core::v05::ids::key_id(&owner.public().signing);
-    let stores: Vec<Store> = src
-        .files
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(p, b)| Store {
-            path: p.clone(),
-            bytes: b.clone(),
-        })
-        .collect();
-    let (o, _) = objects_of(&stores);
-    let report = account_verify_history(authority_objects(&o), now).unwrap();
-    assert_eq!(report.code, "ok");
-    let account = report.account.unwrap();
-    let engine = AccountEngine::open(
-        Box::new(src.clone()),
-        src.listing(),
-        ident(&format!("member:{member}")),
-        account,
-        vec![],
-        0,
-        SavedState {
-            verifier: vec![],
-            checkpoint: vec![],
-            parts: vec![],
-        },
-        DEVICE_KEY.to_vec(),
-        now,
-    )
-    .unwrap();
-    // The member's keys are the 0.4 keys: its shares open, and the old records read.
-    let answers = engine
-        .begin_unlock_epochs()
-        .unwrap()
-        .iter()
-        .map(|x| EpochAnswer {
-            namespace: x.namespace.clone(),
-            epoch: x.epoch,
-            shared: owner.agree(&x.peer).unwrap(),
-        })
-        .collect();
-    engine.finish_unlock_epochs(answers).unwrap();
-    assert_eq!(
-        notes(&engine).len(),
-        2,
-        "the 0.4 records read through the 0.5 engine"
-    );
-    let action = engine
-        .begin_write(
-            "notes".into(),
-            "addNote".into(),
-            json!({"id": "n2", "notebook": "old", "text": "from 0.5"}).to_string(),
-            vec![7; 32],
-        )
-        .unwrap();
-    assert!(action.denial().unwrap().is_none());
-    let step = &action.steps().unwrap()[0];
-    let sig = Signature {
-        signature: owner.sign(&step.body),
-        authenticator_data: None,
-        client_data: None,
-    };
-    let written = engine.finish(action, vec![sig]).unwrap();
-    src.store(&written.stores);
-    assert_eq!(notes(&engine).len(), 3);
 }
 
 #[test]
