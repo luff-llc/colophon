@@ -335,7 +335,10 @@ export class SessionWorker {
     return this.snapshot(phase, { members, requests, notices, namespaceRevisions: revisions, homes, duties });
   }
 
-  private async ownerId(): Promise<string | undefined> { try { return await keyIdOf(this.configuration.ownerController); } catch { return undefined; } }
+  private async ownerId(): Promise<string | undefined> {
+    const controller = this.configuration.ownerController;
+    try { return controller && await keyIdOf(controller); } catch { return undefined; }
+  }
   private async localKeyIds(): Promise<string[]> {
     const ids: string[] = [];
     if (this.memberId !== undefined) ids.push(this.memberId);
@@ -663,6 +666,12 @@ export class SessionWorker {
 
   // Owner operations
 
+  requireOwnerController(): AsyncKeyProvider {
+    const controller = this.configuration.ownerController;
+    if (!controller) throw new SessionError('noOwnerController');
+    return controller;
+  }
+
   private openOwnerEngine(account: string, ownerId: string, deviceKey: import('./secrets.js').SecretBytes): ColophonEngine {
     return ColophonEngine.open({ medium: this.storage, listing: this.storage.listing(), identity: { kind: 'controller', id: ownerId }, account,
       namespaces: [], deviceKey, nowMs: this.nowMs });
@@ -670,11 +679,12 @@ export class SessionWorker {
 
   /** Opens a controller engine for the owner, unlocks it by the owner's slot, runs `body`, locks it. */
   private async withOwner<T>(signal: AbortSignal | undefined, body: (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = this.requireOwnerController();
     const account = this.accountId;
     if (account === undefined) throw new SessionError('notReady');
     const waiting = this.waiting(signal);
-    const custody = await this.ownerCustody();
-    const ownerId = await keyIdOf(this.configuration.ownerController);
+    const custody = await this.ownerCustody(controller);
+    const ownerId = await keyIdOf(controller);
     const key = await this.configuration.deviceSecrets.key(account);
     let owner: ColophonEngine;
     try { owner = this.tracked(this.openOwnerEngine(account, ownerId, key)); } finally { key.close(); }
@@ -686,8 +696,8 @@ export class SessionWorker {
       this.release(owner);
     }
   }
-  private async ownerCustody(): Promise<KeyCustody> {
-    return KeyCustody.of([this.configuration.ownerController, ...(this.configuration.recoveryKeys ? [this.configuration.recoveryKeys] : [])]);
+  private async ownerCustody(controller: AsyncKeyProvider): Promise<KeyCustody> {
+    return KeyCustody.of([controller, ...(this.configuration.recoveryKeys ? [this.configuration.recoveryKeys] : [])]);
   }
   /** Opens the controller's own slot with the owner's key (a PRF ceremony for a passkey, a silent ECDH for a device key). */
   private async unlockOwner(owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal): Promise<void> {
@@ -785,13 +795,14 @@ export class SessionWorker {
   /** The new device's half: takes the seed and builds this controller's own slot so it unlocks alone from now on. */
   acceptSeedTransfer(key: glue.PairingTransferKey, pairing: glue.AccountPairing, sealed: SealedSeed, label: string, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.gated(async () => {
+      const controller = this.requireOwnerController();
       await this.loadJournal();
       let account = this.accountId ?? this.journal.account;
       if (account === undefined) { try { account = this.discoverAccount(this.storage.listing()); } catch { throw new SessionError('notReady'); } }
       this.accountId = account;
       const waiting = this.waiting(signal);
-      const custody = await this.ownerCustody();
-      const ownerId = await keyIdOf(this.configuration.ownerController);
+      const custody = await this.ownerCustody(controller);
+      const ownerId = await keyIdOf(controller);
       const deviceKey = await this.configuration.deviceSecrets.key(account);
       let owner: ColophonEngine;
       try { owner = this.tracked(this.openOwnerEngine(account, ownerId, deviceKey)); } finally { deviceKey.close(); }
@@ -815,6 +826,7 @@ export class SessionWorker {
    */
   create(signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.gated(async () => {
+      const controller = this.requireOwnerController();
       await this.loadJournal();
       if (this.lockedFlag) throw makeFault('Locked', 'locked', 'the session is locked');
       if (this.homes.length === 0 && !this.configuration.createWithoutHome) throw new SessionError('noHome');
@@ -828,8 +840,8 @@ export class SessionWorker {
       }
       if (this.engine || this.journal.account !== undefined || this.storage.listing().some(e => e.path.startsWith('authority/'))) throw new SessionError('destinationChanged');
       this.journal.left = false;
-      let custody = await this.ownerCustody();
-      const ownerKey = await keyDescriptorOf(this.configuration.ownerController);
+      let custody = await this.ownerCustody(controller);
+      const ownerKey = await keyDescriptorOf(controller);
       const ownerId = glue.account_key_id(ownerKey.signing);
       const controllers: { key: KeyDescriptor; label: string; roles: glue.ControllerRole[] }[] =
         [{ key: ownerKey, label: 'Owner', roles: [glue.ControllerRole.Approve, glue.ControllerRole.Control, glue.ControllerRole.Recover] }];
