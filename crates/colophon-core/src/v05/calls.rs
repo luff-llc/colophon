@@ -948,6 +948,10 @@ impl Call {
             request_id: self.request_id.clone(),
         }
     }
+    /// The delegation terms and expiry of each link, from the member outward.
+    pub fn link_terms(&self) -> impl Iterator<Item = (&Terms, i64)> {
+        self.links.iter().map(|link| (&link.terms, link.expires_ms))
+    }
 }
 
 /// `|a − b| ≤ window`, in checked arithmetic over any `i64` inputs.

@@ -17,6 +17,7 @@ declare module 'node:fs' {
   export function realpathSync(path: string): string;
 }
 declare module 'node:path' {
+  export function basename(path: string): string;
   export function join(...parts: string[]): string;
   export function dirname(path: string): string;
   export const sep: string;
