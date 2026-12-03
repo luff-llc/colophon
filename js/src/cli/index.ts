@@ -8,6 +8,7 @@ import { mcpStatus, requestMcpCode, startMcpControl } from './mcp-control.js';
 import { McpPairings } from './mcp-pairings.js';
 import { mcpRelayOrigin, requireRelayRuntime, serveMcpRelay } from './mcp-relay.js';
 import { accountConfiguration, approve, describeMember, encodeRequest, errorInfo, resolveMember } from './members.js';
+import { addNamespace, listNamespaces, readKinds } from './namespaces.js';
 import { inbox, read, say, write } from './records.js';
 import { importSaved } from './saved.js';
 import { configure, connect, load, open, sync, type Configuration } from './state.js';
@@ -115,7 +116,7 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
     }
     const config = initial ? configure(directory, initial) : load(directory);
     if (!config) throw new CliError('notReady', 'Run create or request to set up this directory.');
-    if ((command === 'approve' || command === 'revoke') && config.role !== 'owner') {
+    if ((command === 'approve' || command === 'revoke' || command === 'namespace') && config.role !== 'owner') {
       throw new CliError('noOwnerController', 'This directory does not hold an owner controller.');
     }
     const opened = await open(directory, config, { ...options, readOnly: command === 'mcp' });
@@ -137,6 +138,13 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
     if (command === 'request') {
       const request = encodeRequest(await session.requestJoin(config.account!, config.records));
       print({ request }, request);
+      return 0;
+    }
+    if (command === 'namespace') {
+      if (positionals[0] !== 'add') usage('Expected namespace add <name> --kinds <file.json>.');
+      const kinds = readKinds(required(flags, 'kinds'));
+      const added = await addNamespace(directory, config, session, positionals[1]!, kinds, options, replaced => { session = replaced; });
+      print(await publish(added.session, added.config.home, added.result));
       return 0;
     }
     if (command === 'status') {
@@ -181,6 +189,9 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
       }
       case 'members':
         print(session.members.map(describeMember));
+        break;
+      case 'namespaces':
+        print(await listNamespaces(session));
         break;
       case 'revoke': {
         const member = resolveMember(session, first!);

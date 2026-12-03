@@ -279,6 +279,21 @@ export class ColophonSession {
   /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
   async scanRequest(data: Uint8Array): Promise<ScannedRequest> { this.worker.requireOwnerController(); await this.restore(); return this.worker.scanRequest(data); }
   revoke(memberId: string): Promise<void> { return this.owner(signal => this.worker.revoke(memberId, signal)); }
+  /**
+   * Declares namespaces after creation with the owner controller: each `{namespace, kinds}` carries the namespace's kind
+   * documents (name, version, fields, required, maxBytes and a merge rule: `replace`, `fields` or `append`). The entry
+   * is signed history, so every member and home holds the same documents. No member gains access by it.
+   */
+  addNamespaces(declarations: { namespace: string; kinds: unknown[] }[]): Promise<void> {
+    return this.owner(signal => this.worker.addNamespaces(JSON.stringify(declarations), signal));
+  }
+  /** Admits this device's member key with the owner controller it also holds, for this session's namespaces. */
+  admitThisDevice(): Promise<void> { return this.owner(signal => this.worker.admitOwnDevice(signal)); }
+  /** Every declared namespace: `{namespace, epoch, kinds}` from the verified history. */
+  async declaredNamespaces(): Promise<{ namespace: string; epoch: number; kinds: unknown[] }[]> {
+    await this.restore();
+    return JSON.parse(this.worker.declaredNamespaces()) as { namespace: string; epoch: number; kinds: unknown[] }[];
+  }
   /** Leaves locally; does not revoke the member or delete the person's records. */
   async leave(): Promise<void> {
     await this.restore(); await this.worker.leave(); this.stopSync(); this.invalidateContext(); this.set({ phase: { kind: 'noLibrary' } });
