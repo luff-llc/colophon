@@ -260,7 +260,7 @@ transition.
 
 A session may ask for **services** (spec §10.1) beside or instead of namespaces: `services: [{ audience, purposes }]` in
 the configuration. Its member request then carries them (`records` too when `namespaces` is not empty; a rig that only
-signs calls passes `namespaces: []`). An approver sees them as `AccessRequest.services` and grants them by passing a
+signs calls passes `namespaces: []`). Approval without an explicit grant omits services. An approver sees them as `AccessRequest.services` and grants them by passing a
 `ServiceGrant` to `approve(request, pairing, grant)`: the services granted (each an audience the request names, with
 purposes it asks; absent: as requested), an `expires`, and `conditions`. A grant wider than the request is
 `SessionError('invalidCommand')` before anything is signed (`narrowedTerms` makes the terms, for a host that shows them).

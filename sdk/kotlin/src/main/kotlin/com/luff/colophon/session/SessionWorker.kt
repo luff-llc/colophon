@@ -704,7 +704,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (engine == null) reconcile()
         withOwner { owner, custody, ownerId ->
             val signers = signers(owner, ownerId, SignerNeed.MEMBER)
-            val t = terms ?: request.termsJson
+            val t = terms ?: narrowed(request.termsJson)
             owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginApprove(request.record, t, signers, pairing, it) } }
         }
         // The confirmed pairing gave its reservation back; keep the ledger (a lost write only leaves it counted).
@@ -848,7 +848,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 val (named, endpoints) = requestBody(raw)
                 if (named != account || !covers(endpoints, home)) throw SessionError.InvalidCommand()
                 val info = accountRequestInfo(raw)
-                appoint.add(mapOf("request" to Base64.getEncoder().encodeToString(raw), "terms" to Json.parse(info.termsJson)))
+                appoint.add(mapOf("request" to Base64.getEncoder().encodeToString(raw), "terms" to homeTerms(info.termsJson)))
             }
             // The controller: exactly the requested one, in the keyring or pending, or else added here.
             val add = ArrayList<Any?>()
@@ -971,7 +971,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 val makeRequest = home.request ?: continue
                 val raw = makeRequest(account)
                 val info = accountRequestInfo(raw)
-                appoint.add(mapOf("request" to Base64.getEncoder().encodeToString(raw), "terms" to Json.parse(info.termsJson)))
+                appoint.add(mapOf("request" to Base64.getEncoder().encodeToString(raw), "terms" to homeTerms(info.termsJson)))
             }
             if (appoint.isNotEmpty()) {
                 val change = Json.write(mapOf("homes" to mapOf("appoint" to appoint)))
@@ -1340,6 +1340,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         private fun servicesValue(services: List<ServiceTerms>): List<Map<String, Any?>> =
             services.sortedBy { it.audience }.map { mapOf("audience" to it.audience, "purposes" to it.purposes.sorted()) }
         /** The `services` a member's terms ask for (spec §10.1); anything not of that shape is left out. */
+        private fun homeTerms(json: String): Map<String, List<String>> {
+            val expected = mapOf("serves" to listOf("home"))
+            if (Json.obj(json) != expected) throw SessionError.InvalidCommand("A home appointment may grant only home service.")
+            return expected
+        }
+
         fun requestedServices(termsJson: String): List<ServiceTerms> =
             Json.obj(termsJson)?.list("services")?.mapNotNull { e ->
                 @Suppress("UNCHECKED_CAST") val m = e as? Map<String, Any?> ?: return@mapNotNull null
@@ -1362,7 +1368,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
          * carries. Everything else is kept. A grant wider than the request, or one that leaves no `records`, `services` or
          * `serves`, is `InvalidCommand`.
          */
-        fun narrowed(requestTerms: String, grant: ServiceGrant): String {
+        fun narrowed(requestTerms: String, grant: ServiceGrant = ServiceGrant(services = emptyList())): String {
             val terms = LinkedHashMap(Json.obj(requestTerms) ?: throw SessionError.InvalidCommand())
             grant.services?.let { granted ->
                 val asked = requestedServices(requestTerms)

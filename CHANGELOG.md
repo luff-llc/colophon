@@ -14,6 +14,9 @@
 - Malformed HTTP request targets and noncanonical home paths receive 400 before authorization and dispatch.
 - Relay uploads are checked against per-route limits and share a 10 MiB process-wide budget and per-address concurrency limits. Protected record and predecessor writes check call syntax before buffering. Authority and pending uploads are capped at 4 MiB and 10 MiB by default.
 - Home forwarding checks all DNS answers, pins the connection to a checked public address, refuses redirects, and splits authority uploads that receive 413.
+- Swift, Kotlin and JavaScript sessions reject a home appointment when its signed request asks for anything beyond `{"serves":["home"]}`.
+
+- The Swift approval sheet shows service purposes, record kinds and requested limits, and refuses undisplayed fields. Default session approval on Swift, Kotlin and JavaScript withholds services.
 
 ## 0.5.7 — 2026-11-25
 

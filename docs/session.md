@@ -156,7 +156,7 @@ that holds its own verified revocation is `denied`, as before.
 * **Appointing homes later, with a new controller** (`appointHomes(_:adding:)`): an account created with `createWithoutHome`
   (its one controller the device's owner key) gets its homes, and optionally a second controller such as a passkey, in **one**
   transition (spec §8.7): `try await session.appointHomes([home], adding: (key: passkey, label: "Passkey", roles: [.control, .recover]))`.
-  For each home not yet current it calls `HomeConfiguration.request(account)` and appoints that request with its terms; the
+  For each home not yet current it calls `HomeConfiguration.request(account)` and requires exactly `{"serves":["home"]}` as its terms, as at account creation, before signing the appointment; the
   owner signs under the control rule, and the added key signs its own possession proof (one assertion for a passkey). With no
   home in the state before it the transition is due at `issued` and recorded at once, final (§13.1); the added controller then
   builds its own slot (a PRF slot for a passkey), so it unlocks alone, and the running session starts its exchange and sync
@@ -237,7 +237,9 @@ growth about 35 MiB), and the blob executor stops on `dispatchPrecondition` if i
 
 A session may ask for **services** (spec §10.1) beside or instead of namespaces: `services: [ServiceTerms(audience:
 purposes:)]` in `SessionConfiguration`. Its member request then carries them (`records` too when `namespaces` is not
-empty; a rig that only signs calls passes `namespaces: []`). An approver sees them as `AccessRequest.services` and grants
+empty; a rig that only signs calls passes `namespaces: []`). The stock Swift approval sheet lists each audience and purpose from `AccessRequest.services`. Each purpose starts off.
+The sheet shows access and kinds for each namespace, requested expiry, write limits and conditions, and refuses requests with fields it cannot display.
+The default session approval omits services. A custom approver can grant
 them with `approve(_:pairing:services:grant:)` and a `ServiceGrant`: the services granted (each an audience the request
 names, with purposes it asks; nil: as requested), `expires`, and `conditionsJSON` (a JSON array of §10.4 predicates).
 A grant wider than the request is `SessionError.invalidCommand`, and the pairing is not spent. The `GrantOptions`

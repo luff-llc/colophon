@@ -211,7 +211,7 @@ export class ColophonSession {
    * Approves a member's request with the owner controller, spending `pairing`: confirmed on this device for exactly this
    * request's key (spec §9.1), by the six-digit code (`beginApproval`, `approvalCode`, then `pairing.confirm()` once the
    * person saw the same digits on both devices) or by `scanRequest`. Any other pairing is refused; a pairing is spent
-   * whatever the answer. `terms` overrides the requested terms: their JSON as given, or a `ServiceGrant` that narrows the
+   * whatever the answer. The default omits services. Explicit `terms` overrides the requested terms: their JSON as given, or a `ServiceGrant` that narrows the
    * request (its services, an expiry, conditions; `narrowedTerms`), refused as `invalidCommand` if it would widen it.
    */
   approve(request: AccessRequest, pairing: glue.AccountPairing, terms?: string | ServiceGrant): Promise<void> {

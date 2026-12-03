@@ -56,7 +56,9 @@ public enum HomesAppointment: Sendable, Equatable {
 }
 
 public enum SessionError: Error, Equatable, Sendable {
-    case notReady, staleRevision, destinationChanged, invalidCommand, publicationUncertain, migrationCollision
+    case notReady, staleRevision, destinationChanged, publicationUncertain, migrationCollision
+    case invalidCommand(String)
+    public static var invalidCommand: Self { .invalidCommand("This command or extension envelope is invalid.") }
     /// New in 0.5: the account was created without a home and the host did not opt out (spec §18).
     case noHome
     /// New in 0.5: a step needs the owner controller (the person's passkey or owner key) and this
@@ -306,7 +308,7 @@ extension SessionError: LocalizedError {
         case .notReady: "The library is not ready. Restore access and retry."
         case .staleRevision: "The library changed while this action was open. Review the current values and try again."
         case .destinationChanged: "The selected library or member changed. Start this action again."
-        case .invalidCommand: "This command or extension envelope is invalid."
+        case .invalidCommand(let reason): reason
         case .noHome: "This account has no home. Without one there is no witness of time or order for your changes; add a home before relying on it."
         case .ownerRequired: "This step needs the account owner's key."
         case .insecureHome: "A home must be reached over HTTPS. This one is not, so it was not used."

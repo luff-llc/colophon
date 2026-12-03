@@ -182,9 +182,22 @@ class FixRoundTest {
         } finally { d.close() }
     }
 
-    private suspend fun homeRequest(keys: SoftwareKeys, account: String, endpoint: String): ByteArray {
+    @Test fun appointmentRefusesHomeRequestingRecords() = runBlocking<Unit> {
+        val endpoint = "https://home.example/"
+        val keys = SoftwareKeys()
+        val home = HomeConfiguration(endpoint, request = { account ->
+            homeRequest(keys, account, endpoint, """{"serves":["home"],"records":[{"namespace":"notes","access":"read"}]}""")
+        })
+        val device = Device(homes = listOf(home), createWithoutHome = false)
+        try {
+            val error = assertFailsWith<SessionError.InvalidCommand> { device.session.worker.create() }
+            assertTrue(error.message.orEmpty().contains("only home service"))
+        } finally { device.close() }
+    }
+
+    private suspend fun homeRequest(keys: SoftwareKeys, account: String, endpoint: String, terms: String = """{"serves":["home"]}"""): ByteArray {
         val p: PublicKeys = keys.publicKeys()
-        val spec = RequestSpec(account, p.signing, p.agreement, "Home", AccountMemberKind.SERVER, "{\"serves\":[\"home\"]}",
+        val spec = RequestSpec(account, p.signing, p.agreement, "Home", AccountMemberKind.SERVER, terms,
             accountFormatDate(System.currentTimeMillis() - 5_000), null, null, listOf(endpoint))
         return AccountRequest.prepare(spec).use { r -> r.finish(Signature(keys.sign(r.step().body), null, null)).raw }
     }
