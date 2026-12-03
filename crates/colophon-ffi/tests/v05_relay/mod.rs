@@ -104,6 +104,7 @@ impl Relay {
             .env("COLOPHON_RELAY_HOME_SLOTS", format!("home={account}@{base}"))
             .env("COLOPHON_HOME_KEY", key.jwk())
             .env("COLOPHON_HOME_WASM", wasm)
+            .env("COLOPHON_PEER_ALLOW_PRIVATE", "1")
             .env("COLOPHON_RELAY_CLOCK_FILE", &clock)
             // No scheduler timer: the test runs each pass (`tick`).
             .env("COLOPHON_RELAY_TICK_MS", "0")
