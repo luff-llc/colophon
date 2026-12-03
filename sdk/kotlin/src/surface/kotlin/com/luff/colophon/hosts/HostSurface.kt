@@ -66,7 +66,6 @@ class HostSurface(
         "com.luff.colophon.session.SessionConfiguration#getRecoveryKeys" to "the application's recovery key provider",
         "com.luff.colophon.session.SessionConfiguration#getOwnerController" to "the application's owner controller",
         "com.luff.colophon.session.AdditionalController#getProvider" to "the application's controller key provider",
-        "com.luff.colophon.session.KeysKt#asAsync" to "0.5 API: adapts the application's own synchronous provider",
     )
     /** Kotlin mangles a member taking an inline value class (`open-tHZpf6s`); its source name is before the `-`. */
     private fun isAllowed(c: Class<*>, member: String, extra: Map<String, String>): Boolean =
