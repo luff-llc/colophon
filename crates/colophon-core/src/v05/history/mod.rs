@@ -151,6 +151,9 @@ const CHECKPOINT_VERSION: u32 = 7;
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
     version: u32,
+    // Recheck membership and share rules on the first open of a pre-0.5.8 checkpoint.
+    #[serde(default)]
+    strict_membership: bool,
     now_ms: i64,
     state: Option<State>,
     objects: Objects,
@@ -277,6 +280,7 @@ impl Persisted {
             stop_floor: previous.stop_floor,
             checkpoint: Some(Checkpoint {
                 version: CHECKPOINT_VERSION,
+                strict_membership: true,
                 now_ms,
                 state: verdict.state,
                 objects: all,
@@ -474,6 +478,8 @@ pub struct Verdict {
     pub stop: Option<Stop>,
     /// The persisted high-water mark is not on this branch, or beyond it (§13.3).
     pub rollback: bool,
+    /// Only unauthenticated candidates failed at the next sequence.
+    pub(crate) unverified_suffix: bool,
     /// Conflicts decided by §8.6, as `(seq, standing digest, losing digests)`.
     pub conflicts: Vec<(u64, String, Vec<String>)>,
     /// The earliest clock time at which a candidate that was held at an already decided seq
@@ -493,6 +499,26 @@ pub struct Verdict {
     pub stopped: Option<u64>,
 }
 impl Verdict {
+    /// Input for a local action builder. The complete set stays held for reporting and replay.
+    pub(crate) fn writable_objects<'a>(
+        &self,
+        objects: &'a Objects,
+    ) -> std::borrow::Cow<'a, Objects> {
+        if !self.unverified_suffix {
+            return std::borrow::Cow::Borrowed(objects);
+        }
+        let mut prefix = objects.clone();
+        let seq = self.branch.len() as u64 + 1;
+        prefix.entries.retain(|bytes| {
+            if state::raw_seq(bytes) != Some(seq) {
+                return true;
+            }
+            // Candidates on another branch may still be needed to judge an earlier conflict.
+            parse_entry(bytes).is_ok_and(|entry| entry.previous.as_ref() != self.branch.last())
+        });
+        std::borrow::Cow::Owned(prefix)
+    }
+
     /// True when the reader is stopped for the account ([`Verdict::stopped`], §1 "A stop").
     pub fn is_stopped(&self) -> bool {
         self.stopped.is_some()
@@ -609,12 +635,24 @@ pub fn verify_history(objects: &Objects, persisted: &Persisted, now_ms: i64) -> 
         state: None,
         stop: None,
         rollback: false,
+        unverified_suffix: false,
         conflicts: Vec::new(),
         held_until: None,
         stopped: None,
     };
     let mut st: Option<State> = None;
-    if let Some(result) = upgrade::bootstrap(objects, now_ms) {
+    let prepared = crate::v05::signature::PreparedKeys::default();
+    if let Some(result) = upgrade::bootstrap(objects, now_ms, || {
+        by_seq
+            .get(&1)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.as_ref().ok())
+            .any(|e| {
+                e.previous.is_none()
+                    && state::genesis(e, now_ms, &objects.predecessor, &prepared).is_ok()
+            })
+    }) {
         match result {
             Ok(saved) => {
                 verdict.branch = saved.history().to_vec();
@@ -634,7 +672,8 @@ pub fn verify_history(objects: &Objects, persisted: &Persisted, now_ms: i64) -> 
         if let Some(saved) = &cp.state {
             let retained: std::collections::BTreeSet<&Vec<u8>> =
                 cp.objects.entries.iter().collect();
-            let safe = !cp.conflicts
+            let safe = cp.strict_membership
+                && !cp.conflicts
                 && cp.held_until.is_none_or(|t| now_ms < t)
                 && now_ms >= cp.now_ms
                 && incoming
@@ -652,7 +691,6 @@ pub fn verify_history(objects: &Objects, persisted: &Persisted, now_ms: i64) -> 
             }
         }
     }
-    let prepared = crate::v05::signature::PreparedKeys::default();
     if let Some(s) = &mut st {
         s.prepared = prepared.clone();
     }
@@ -681,6 +719,7 @@ pub fn verify_history(objects: &Objects, persisted: &Persisted, now_ms: i64) -> 
     // whatever entry follows it (§1 "A stop", §20). The branch and the state run through the
     // entry that made the raise final; the stop names the raise.
     if let Some(r) = st.as_ref().and_then(State::stopped_at) {
+        verdict.unverified_suffix = false;
         verdict.stop = Some(Stop::Failed {
             seq: r,
             failure: Failure::NewerFormat(format!(
@@ -736,6 +775,7 @@ impl Folder<'_> {
                 .unwrap_or_default();
             if candidates.is_empty() {
                 if let Some((_, f)) = self.parse_failures.get(&seq) {
+                    verdict.unverified_suffix = st.is_some();
                     verdict.stop = Some(Stop::Failed {
                         seq,
                         failure: f.clone(),
@@ -749,6 +789,7 @@ impl Folder<'_> {
             // verifies is the result that of the first.
             let mut valid: Vec<(&Entry, State)> = Vec::new();
             let mut first_failure: Option<(Stop, &Entry)> = None;
+            let mut unverified = None;
             let mut held_at: Option<i64> = None;
             let mut groups: Vec<Vec<&Entry>> = Vec::new();
             for e in &candidates {
@@ -777,8 +818,18 @@ impl Folder<'_> {
                             chosen_ok = Some((*e, next));
                             break;
                         }
+                        Err(state::Outcome::Fail(f))
+                            if !matches!(f, Failure::NewerFormat(_))
+                                && st
+                                    .as_ref()
+                                    .is_some_and(|s| !state::authenticated_body(s, e)) =>
+                        {
+                            unverified.get_or_insert(Stop::Failed { seq, failure: f });
+                        }
                         Err(o) => {
-                            if first_result.is_none() {
+                            if first_result.is_none()
+                                || matches!(&o, state::Outcome::Fail(Failure::NewerFormat(_)))
+                            {
                                 first_result = Some((*e, o));
                             }
                         }
@@ -790,7 +841,7 @@ impl Folder<'_> {
                 }
                 match first_result {
                     Some((e, state::Outcome::Fail(f))) => {
-                        if first_failure.is_none() {
+                        if first_failure.is_none() || matches!(&f, Failure::NewerFormat(_)) {
                             first_failure = Some((Stop::Failed { seq, failure: f }, e));
                         }
                     }
@@ -798,7 +849,7 @@ impl Folder<'_> {
                         let t = state::release_time(st.as_ref(), e);
                         held_at = Some(held_at.map_or(t, |h| h.min(t)));
                         if first_failure.is_none()
-                            || matches!(first_failure, Some((Stop::Failed { .. }, _)))
+                            || matches!(&first_failure, Some((Stop::Failed { failure, .. }, _)) if !matches!(failure, Failure::NewerFormat(_)))
                         {
                             first_failure = Some((Stop::Held { seq, why }, e));
                         }
@@ -813,7 +864,8 @@ impl Folder<'_> {
             }
             let chosen = match valid.len() {
                 0 => {
-                    verdict.stop = first_failure.map(|(s, _)| s);
+                    verdict.unverified_suffix = first_failure.is_none() && unverified.is_some();
+                    verdict.stop = first_failure.map(|(s, _)| s).or(unverified);
                     break;
                 }
                 1 => valid.pop(),
@@ -891,6 +943,7 @@ impl Folder<'_> {
                 state: None,
                 stop: None,
                 rollback: false,
+                unverified_suffix: false,
                 conflicts: Vec::new(),
                 held_until: None,
                 stopped: None,

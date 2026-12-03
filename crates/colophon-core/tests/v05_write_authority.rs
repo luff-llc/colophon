@@ -4127,3 +4127,39 @@ fn join_refuses_a_head_signed_by_a_home_that_was_removed() {
     );
     assert!(mismatched.is_err());
 }
+
+#[test]
+fn home_appointment_refuses_data_and_service_access() {
+    let f = fixture();
+    let mut chain = Chain::new(T0 + 3600 * SEC);
+    chain.genesis(
+        &f.host,
+        "Identity",
+        &["notes"],
+        fixture_keyring(&f),
+        std::slice::from_ref(&f.a.id),
+    );
+    for extra in [
+        agent_terms(),
+        json!({"records":[{"namespace":"notes","access":"read"}]}),
+    ] {
+        let mut terms = extra;
+        terms["serves"] = json!(["home"]);
+        let req = request(
+            &chain.account(),
+            &key(40),
+            &key(41),
+            "Home",
+            "server",
+            terms.clone(),
+        );
+        let change = json!({"homes":{"appoint":[{"request":b64(&req),"terms":terms}]}});
+        let p = transition_params(&chain, T0 + SEC, &[&f.a], change);
+        let batch = prepare_transition(&chain.objects, chain.now, &p).unwrap();
+        let signatures = f.host.sign(batch.steps());
+        assert!(matches!(
+            batch.finish(signatures),
+            Err(Failure::Malformed(_))
+        ));
+    }
+}

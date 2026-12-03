@@ -633,9 +633,6 @@ pub(crate) fn genesis(
     if e.seq != 1 || e.kind != "genesis" {
         return Err(malformed("seq 1 must be a genesis").into());
     }
-    if e.issued > now_ms.saturating_add(60 * SEC) {
-        return Err(Outcome::Held("issued more than 60 s ahead".into()));
-    }
     let v = &e.env.value;
     let succession = super::succession::prepare(e, predecessor, now_ms)?;
     // Step 1 reads the keyring's controllers to bind the signer.
@@ -724,6 +721,9 @@ pub(crate) fn genesis(
         return Err(Outcome::Held(
             "genesis: possession proof missing and the succession is not decided yet".into(),
         ));
+    }
+    if e.issued > now_ms.saturating_add(60 * SEC) {
+        return Err(Outcome::Held("issued more than 60 s ahead".into()));
     }
     // Step 4: unknown content.
     let mut unknown = super::prescan("genesis", v);
@@ -2189,6 +2189,45 @@ fn admit_after_provisional_f(s: &State, e: &Entry) -> Result<()> {
     }
 }
 
+/// Whether a rejected body has an authenticated current signer. Used only to
+/// distinguish diagnostics from write barriers after the ordinary entry checks fail.
+pub(super) fn authenticated_body(s: &State, e: &Entry) -> bool {
+    let Some(primary) = &e.env.primary else {
+        return false;
+    };
+    if let Ok(Principal::Member(m)) = s.current_principal(&e.by, Claim::Member, e.issued) {
+        return e.kind == "endSessions"
+            && primary.assertion.is_none()
+            && e.env.cosignatures.is_empty()
+            && s.prepared
+                .verify_raw(&m.request.signing, &e.env.body, &primary.signature)
+                .is_ok();
+    }
+    std::iter::once(primary)
+        .chain(&e.env.cosignatures)
+        .all(|sig| {
+            let claim = Claim::Controller {
+                roles: &[],
+                suspended_ok: false,
+            };
+            let Ok(Principal::Controller(c)) = s.current_principal(&sig.signer, claim, e.issued)
+            else {
+                return false;
+            };
+            matches!(
+                verify_authority_signature_with(
+                    c,
+                    &e.env.body,
+                    &sig.signature,
+                    sig.assertion_bytes(),
+                    AuthorityRule::Single,
+                    Some(&s.prepared)
+                ),
+                Ok(Checked::Verified)
+            )
+        })
+}
+
 /// Apply entry `e` to state `s` (§8.7's table).
 pub(crate) fn apply(
     s: &State,
@@ -2222,34 +2261,44 @@ pub(crate) fn apply(
     if e.issued < s.last_issued() {
         return Err(malformed("issued earlier than the preceding entry's").into());
     }
-    if e.issued > now_ms.saturating_add(60 * SEC) {
+    let result: Step<State> = match e.kind.as_str() {
+        "activate" => {
+            activate(s, e, now_ms).and_then(|n| {
+                // After a provisional F only a removal-only home revocation's activation (§15.1).
+                if s.successor.is_some()
+                    && !n
+                        .activations
+                        .last()
+                        .is_some_and(|a| a.removal_only && !a.revokes.is_empty())
+                {
+                    return Err(malformed(
+                        "after a provisional successor activation only a home revocation activates",
+                    )
+                    .into());
+                }
+                Ok(n)
+            })
+        }
+        "vetoed" => vetoed(s, e),
+        "final" => final_entry(s, e, &all),
+        "suspend" => suspend(s, e),
+        "vault" => vault_entry(s, e),
+        "genesis" => return Err(malformed("a second genesis").into()),
+        "successionVetoed" => super::succession::vetoed(s, e).map_err(Outcome::from),
+        "grant" | "renew" | "revoke" | "endSessions" | "rekey"
+            if s.keyring.policy.member_rule() == crate::v05::descriptor::MemberRule::Single
+                || (e.kind == "endSessions" && !s.keyring.controllers.contains_key(&e.by)) =>
+        {
+            immediate(s, e).map_err(limited_rule_error)
+        }
+        _ => immediate(s, e),
+    };
+    if e.issued > now_ms.saturating_add(60 * SEC)
+        && matches!(&result, Ok(_) | Err(Outcome::Fail(Failure::NewerFormat(_))))
+    {
         return Err(Outcome::Held("issued more than 60 s ahead".into()));
     }
-    let mut n = match e.kind.as_str() {
-        "activate" => {
-            let n = activate(s, e, now_ms)?;
-            // After a provisional F only a removal-only home revocation's activation (§15.1).
-            if s.successor.is_some()
-                && !n
-                    .activations
-                    .last()
-                    .is_some_and(|a| a.removal_only && !a.revokes.is_empty())
-            {
-                return Err(malformed(
-                    "after a provisional successor activation only a home revocation activates",
-                )
-                .into());
-            }
-            n
-        }
-        "vetoed" => vetoed(s, e)?,
-        "final" => final_entry(s, e, &all)?,
-        "suspend" => suspend(s, e)?,
-        "vault" => vault_entry(s, e)?,
-        "genesis" => return Err(malformed("a second genesis").into()),
-        "successionVetoed" => super::succession::vetoed(s, e)?,
-        _ => immediate(s, e)?,
-    };
+    let mut n = result?;
     finalize_empty_witnesses(&mut n);
     super::succession::observe_window(&mut n, e);
     // Suspensions end with an entry past their due time + 7 days, or when the entry makes
@@ -2898,6 +2947,13 @@ fn charge_rate(n: &mut State, e: &Entry, account: bool) -> Result<()> {
     let cutoff = e.issued.saturating_sub(DAY);
     n.rate.retain(|r| r.issued > cutoff);
     Ok(())
+}
+
+fn limited_rule_error(error: Outcome) -> Outcome {
+    match error {
+        Outcome::Fail(Failure::NewerFormat(reason)) => malformed(reason).into(),
+        other => other,
+    }
 }
 
 /// Immediate entries (§8.4) and unknown kinds.

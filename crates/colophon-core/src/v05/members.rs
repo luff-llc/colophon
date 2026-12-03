@@ -416,6 +416,10 @@ pub(crate) fn parse_transition_grant(
     check_granted(&request, &terms, namespaces, known_keys, issued_ms)?;
     if home {
         require(terms.serves_home(), "an appointed home must serve home")?;
+        require(
+            terms.records().is_none() && terms.services().is_none() && !terms.import(),
+            "an appointed home cannot receive records, services or import",
+        )?;
     }
     Ok((request, terms, unknown))
 }

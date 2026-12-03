@@ -15,7 +15,7 @@ use crate::v05::descriptor::{Controller, MemberRule, Role};
 use crate::v05::encoding::bounds;
 use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::keyring::Keyring;
-use crate::v05::history::Stop;
+use crate::v05::history::{Objects, Stop};
 use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::pairing::ConfirmedPairing;
@@ -409,6 +409,10 @@ impl Account {
         }
     }
 
+    fn writable_objects(&self) -> std::borrow::Cow<'_, Objects> {
+        self.d.verdict.writable_objects(&self.d.effective)
+    }
+
     /// Writes need a clean history and no rollback (§13.3).
     fn require_writable(&self) -> Result<()> {
         self.refuse_if_stopped()?;
@@ -527,7 +531,7 @@ impl Account {
         self.require_writable()?;
         self.spend_pairing(request, pairing)?;
         let batch = prepare_grant(
-            &self.d.effective,
+            &self.writable_objects(),
             self.now_ms,
             signers,
             self.now_ms,
@@ -558,7 +562,7 @@ impl Account {
         self.require_writable()?;
         crate::v05::write::check_issued(expires_ms)?;
         let batch = prepare_renew(
-            &self.d.effective,
+            &self.writable_objects(),
             self.now_ms,
             signers,
             self.now_ms,
@@ -582,7 +586,7 @@ impl Account {
     ) -> Result<PendingAction> {
         self.require_writable()?;
         let batch = crate::v05::write::records::prepare_renew_shares(
-            &self.d.effective,
+            &self.writable_objects(),
             self.now_ms,
             signers,
             self.now_ms,
@@ -620,7 +624,7 @@ impl Account {
             },
         };
         let prepared = prepare_revoke(
-            &self.d.effective,
+            &self.writable_objects(),
             &self.records,
             self.now_ms,
             signers,
@@ -655,7 +659,7 @@ impl Account {
     pub fn begin_end_sessions(&self, member: &str, signers: &[String]) -> Result<PendingAction> {
         self.require_writable()?;
         let batch = prepare_signed(
-            &self.d.effective,
+            &self.writable_objects(),
             self.now_ms,
             Kind::EndSessions {
                 member: member.to_string(),
@@ -670,8 +674,12 @@ impl Account {
     pub fn begin_end_my_sessions(&self) -> Result<PendingAction> {
         self.require_writable()?;
         let me = self.me_member()?;
-        let batch =
-            prepare_end_sessions_by_member(&self.d.effective, self.now_ms, &me, self.now_ms)?;
+        let batch = prepare_end_sessions_by_member(
+            &self.writable_objects(),
+            self.now_ms,
+            &me,
+            self.now_ms,
+        )?;
         Ok(self.batch_action("endSessions", batch))
     }
 
@@ -685,7 +693,7 @@ impl Account {
     ) -> Result<PendingAction> {
         self.require_writable()?;
         let (batch, keys) = prepare_rekey(
-            &self.d.effective,
+            &self.writable_objects(),
             self.now_ms,
             signers,
             self.now_ms,
@@ -756,7 +764,7 @@ impl Account {
             Ok(())
         })?;
         let batch = prepare_signed(
-            &self.d.effective,
+            &self.writable_objects(),
             self.now_ms,
             Kind::Keyring { keyring: new },
             self.now_ms,
@@ -1042,7 +1050,7 @@ impl Account {
                     Ok(())
                 })?;
                 let batch = prepare_signed(
-                    &self.d.effective,
+                    &self.writable_objects(),
                     self.now_ms,
                     Kind::Keyring { keyring: new },
                     self.now_ms,
@@ -1058,7 +1066,7 @@ impl Account {
                 let old = self.current_seed()?;
                 let previous = old.seal_previous(&new_seed, &mut Entropy::new(seal))?;
                 let batch = prepare_signed(
-                    &self.d.effective,
+                    &self.writable_objects(),
                     self.now_ms,
                     Kind::Vault {
                         vault: new_seed.public()?.to_value(),
@@ -1100,7 +1108,7 @@ impl Account {
                     }),
                 );
                 let batch = prepare_transition(
-                    &self.d.effective,
+                    &self.writable_objects(),
                     self.now_ms,
                     &TransitionParams {
                         anchor: None,
@@ -1175,7 +1183,7 @@ impl Account {
         self.check_grant_component(change)?;
         self.check_members_against_change_keys(change)?;
         let batch = prepare_transition(
-            &self.d.effective,
+            &self.writable_objects(),
             self.now_ms,
             &TransitionParams {
                 anchor: None,
@@ -1331,7 +1339,7 @@ impl Account {
             None,
         )?;
         let batch = prepare_veto(
-            &self.d.effective,
+            &self.writable_objects(),
             self.now_ms,
             &VetoParams {
                 transition: bytes,
@@ -1375,7 +1383,7 @@ impl Account {
             "the transition does not remove or demote that key",
         )?;
         let batch = prepare_suspend(
-            &self.d.effective,
+            &self.writable_objects(),
             self.now_ms,
             key,
             transition,
@@ -1429,7 +1437,7 @@ impl Account {
             return Err(Failure::Refused(Reason::Rollback));
         }
         let batch = prepare_resolve(
-            &self.d.effective,
+            &self.writable_objects(),
             self.now_ms,
             anchor,
             kept,
@@ -1544,10 +1552,14 @@ impl Account {
             }
             v
         } else {
-            super::read::pending_transitions(&self.d.effective, st)
-                .into_iter()
-                .map(|t| (t.due_ms.unwrap_or(i64::MAX), t.digest))
-                .collect()
+            super::read::verified_pending_transitions(
+                &self.d.effective,
+                st,
+                &self.d.verified_pending,
+            )
+            .into_iter()
+            .map(|t| (t.due_ms.unwrap_or(i64::MAX), t.digest))
+            .collect()
         };
         order.sort();
         order.dedup();
@@ -1568,7 +1580,8 @@ impl Account {
         // `prepare_vetoed`, `prepare_activate` and `prepare_final` (which verify them again
         // each), at one verification instead of one per held transition and activation.
         let once = std::cell::OnceCell::new();
-        let verified = || once.get_or_init(|| VerifiedObjects::new(&self.d.effective, self.now_ms));
+        let objects = self.writable_objects();
+        let verified = || once.get_or_init(|| VerifiedObjects::new(&objects, self.now_ms));
         for (_, digest) in &order {
             if !forked {
                 for (td, vd) in vetoes.iter().filter(|(td, _)| td == digest) {
@@ -1727,7 +1740,7 @@ impl Account {
         self.require_writable()?;
         let me = self.me_member()?;
         let prepared = prepare_resolution(
-            &self.d.effective,
+            &self.writable_objects(),
             &self.records,
             &self.d.keys,
             self.now_ms,
@@ -2151,7 +2164,7 @@ impl Account {
         // yet cleared) but must not stand somewhere worse.
         match &d.verdict.stop {
             None | Some(Stop::Held { .. }) => {}
-            same if *same == self.d.verdict.stop => {}
+            same if *same == self.d.verdict.stop || d.verdict.unverified_suffix => {}
             // Recording the entry that makes a layout raise final (§1 "A stop", §13.6: before
             // the raise is final a 0.5 reader records it as any activation): the account is
             // then stopped, a verified state, and builds nothing more.
@@ -2175,7 +2188,7 @@ impl Account {
             )?;
         }
         // A finished transition or veto must verify against the current history.
-        if d.verdict.stop.is_none() {
+        if d.verdict.stop.is_none() || d.verdict.unverified_suffix {
             for b in &finished.pending {
                 require(
                     d.verified_pending.contains(b),

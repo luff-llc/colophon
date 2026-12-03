@@ -173,3 +173,46 @@ fn m3_unrelated_genesis_entries_do_not_change_the_verdict() {
     assert_eq!(v.code(), "ok");
     assert!(v.state.unwrap().verified_succession().is_some());
 }
+
+#[test]
+fn native_history_ignores_unrelated_legacy_genesis() {
+    let (_, mut objects, now) = vector("t-vetoed-beats-activate");
+    let expected = verify_history(&objects, &Persisted::default(), now);
+    assert!(expected.state.is_some());
+    objects
+        .entries
+        .push(fs::read(cand().join("upgrade/accept/records/authority/00000001.json")).unwrap());
+    let actual = verify_history(&objects, &Persisted::default(), now);
+    assert_eq!(actual.branch, expected.branch);
+    assert_eq!(actual.code(), expected.code());
+}
+
+#[test]
+fn unauthenticated_next_entry_leaves_verified_prefix_writable() {
+    use colophon_core::v05::records::RecordAuthority;
+    let (_, mut objects, now) = vector("t-vetoed-beats-activate");
+    objects.entries.truncate(1);
+    let genesis = body(&objects.entries[0]);
+    let mut next = genesis.clone();
+    next["seq"] = json!(2);
+    next["previous"] = json!(body_digest(&objects.entries[0]));
+    next["kind"] = json!("renew");
+    next["issued"] = json!("2099-01-01T00:00:00Z");
+    objects.entries.push(unsigned_env(&next));
+    let v = verify_history(&objects, &Persisted::default(), now);
+    assert_eq!(v.code(), "badSignature");
+    assert_eq!(v.branch.len(), 1);
+    RecordAuthority::from_objects(&objects, now)
+        .unwrap()
+        .require_clean()
+        .unwrap();
+}
+
+#[test]
+fn member_content_errors_do_not_stop_history() {
+    let (_, objects, now) = vector("f2-end-sessions-current-unknown-field");
+    let verdict = verify_history(&objects, &Persisted::default(), now);
+    assert_eq!(verdict.code(), "malformed");
+    assert_eq!(verdict.branch.len(), 2);
+    assert_eq!(verdict.stopped, None);
+}

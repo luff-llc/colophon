@@ -158,3 +158,25 @@ fn malformed_evidence_after_verified_swift_final_does_not_undo_succession() {
     assert!(s.verified_succession().is_some());
     assert_eq!(s.predecessor_evidence(), [4]);
 }
+
+#[test]
+fn invalid_optional_swift_final_leaves_successor_open() {
+    let now = parse_date("2026-11-14T10:15:00Z").unwrap();
+    let mut objects = load(&root().join("succession/swift-keyring"), true);
+    let final_entry = objects.predecessor.pop().unwrap();
+    let expected = verify_history(&objects, &Persisted::default(), now);
+    assert!(expected
+        .state
+        .as_ref()
+        .unwrap()
+        .verified_succession()
+        .is_none());
+    let mut invalid: serde_json::Value = serde_json::from_slice(&final_entry).unwrap();
+    invalid.as_object_mut().unwrap().remove("signature");
+    objects
+        .predecessor
+        .push(serde_json::to_vec(&invalid).unwrap());
+    let actual = verify_history(&objects, &Persisted::default(), now);
+    assert_eq!(actual.branch, expected.branch);
+    assert!(actual.state.unwrap().verified_succession().is_none());
+}

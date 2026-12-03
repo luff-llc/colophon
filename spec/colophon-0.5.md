@@ -166,7 +166,8 @@ verified as their own version required.
   NOT be empty. A field of the wrong type is `malformed`.
 - **Content a 0.5 reader does not know** is handled case by case, as below and nowhere more
   generously. Where `newerFormat` applies, it is reported only after everything that authenticates
-  and authorizes the object has passed (§1).
+  and authorizes the object has passed (§1). For entries judged under the single or member rule,
+  unknown content listed as `newerFormat` below is `malformed` instead.
 
   | Unknown content | Result |
   | --- | --- |
@@ -764,7 +765,7 @@ and its bound, is in [colophon-0.5-guide.md](colophon-0.5-guide.md) §1.
 | Recording entries | §8.7, §15.1 |
 | `upgrade` (`/4`) | 0.4 control rule (§16.1) |
 
-**Pending transitions.** Everything else, including unknown change members and anything in
+**Pending transitions.** List a pending transition with signer identities only after verifying it against the current state. Everything else, including unknown change members and anything in
 doubt. Each needs the control rule unless stated:
 
 | Change | Also |
@@ -826,15 +827,16 @@ For seq > 1 the verifier MUST, in this order (the pipeline of §1):
    `previous`, `issued` (format and monotonic). `by` names a controller of the prior keyring (or,
    for `endSessions`, a current member; for `activate`, `vetoed` and `final`, the `by` of the
    embedded transition, veto or activation; for `successionVetoed`, an eligible predecessor key,
-   §15.1). An `issued` more than 60 s ahead of the verifier's clock: *held*.
+   §15.1).
 2. Verify every attached signature (§4) against the prior keyring, member table or added
-   controllers.
+   controllers. An entry more than 60 s ahead of the clock may be held only after its authority verifies.
+   Report an unverified next candidate, but allow local actions on the otherwise clean verified prefix.
 3. Decide the rule (§8.4; unknown kinds use the control rule), and for `suspend` and recording
    entries the checks of §8.7's state table. Every signer must be a **current principal** (below)
    for the rule it signs under, checked here, before any unknown content is looked at. A later
    kind signed under another rule (by a member, a home or recovery keys alone) is reached only
    through the upgrade door (§20): one opt-in per later format version, not one per kind.
-4. Only now look for unknown content anywhere in the body (`newerFormat`).
+4. Only now look for unknown content anywhere in the body (§2.3). Under the single or member rule, unknown content fails the entry as `malformed` without applying it or setting a format stop.
 5. Apply the typed schema, bounds and the rules of §6, §7.2 (every slot's shape, kind fields and sizes), §8.2, §8.3, §9, §13, §15 and §16, and the
    rate limit (§13.1).
 
@@ -1242,7 +1244,7 @@ control rule, and be for a `device` or `app`. Readers compare a parent operation
 naming this account, both member points and the member ID new to the account (a point, or a
 32-hex key ID, that is or was any principal's is refused), every granted namespace declared, and
 with `import` a `device` or `app` member, `write` in every `records` entry and an `expires` later
-than the transition's `issued` (an appointed home also serves `home` and is not an `agent`). It
+than the transition's `issued` (an appointed home has `serves: ["home"]`, has no `records`, `services` or `import`, and is not an `agent`). It
 carries no `shares`: a `shares` member, or any other field, in the component makes the
 activation `malformed`. Otherwise too the delta is void and the `activate` is `malformed` (§8.5),
 and a home refuses the transition at admission. Once the activation is final, the member gets
@@ -1461,8 +1463,7 @@ After the header's signature, account binding, format and path:
 
 After opening: a kind outside `kinds`, or a `conditions` predicate that is false (§10.4), is
 refused `outOfScope` and still reserves its slot; one that is unknown is `newerFormat`. (A new
-operator in any grant already makes the account's history `newerFormat` for an older reader at
-§8.5 step 4, so three-valued conditions matter for link terms.) Missing epoch key: held `unavailable`. 0.3 §5's rules
+operator in a grant fails at §8.5 step 4: `malformed` under the single rule, `newerFormat` under the control rule. Three-valued conditions therefore matter for link terms.) Missing epoch key: held `unavailable`. 0.3 §5's rules
 for `invalidPayload`, `duplicateID` and unknown payload versions apply. **In an upgraded
 account** a `/3` header is admitted under 0.3 §5 and 0.4 only if it cites authority before the
 `upgrade` and its `library` is the legacy ID; a `/5` header cites the `upgrade` seq or later;
@@ -2225,7 +2226,7 @@ succession keeps it. Any entry after the final entry is `malformed` evidence. A 
 confers nothing: no member, grant or key comes from it.
 
 **What a verifier of a successor checks.** It holds only that successor's objects. For a Swift
-predecessor it verifies the predecessor entries through F, reads F as the entry after `head` (a
+predecessor it verifies strictly through `head`. If verification of the next sequence fails, F is absent. Otherwise it reads F as the entry after `head` (a
 `layout` above 2 whose `successor` names this account, issued after the due time) and checks the
 rest of "Verified" above against the successor's own objects. It does not see other attempts: it
 does not look for a freezing entry before `head`, and it cannot tell whether an earlier freezing
@@ -2317,6 +2318,7 @@ A 0.4 library becomes a 0.5 account by appending, under the 0.4 control rule:
  "kind":"upgrade","account":"<64 hex>","keyring":{…0.5 keyring…}}
 ```
 
+- A reader holding a valid native `/5` genesis follows its history even when unrelated `/4` objects are present.
 - A 0.4 reader reports `newerFormat` at it (0.4-keys §6.3) and changes nothing. It is not a
   stop for an app that already holds state: a 0.4 app keeps its in-memory view and can keep
   writing `/3` records citing earlier authority, which 0.5 readers admit (§11.5). Nothing is lost.
