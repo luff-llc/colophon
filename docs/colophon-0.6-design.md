@@ -81,6 +81,72 @@ once by a controller. Only the place the key lives differs.
 The adapter in the last row can read what its grant covers, so whoever runs it is trusted with
 that much. Run it on hardware the owner controls.
 
+### The device is the member; apps are not (3 December 2026)
+
+Until now every app asked to join as its own member (`kind: app`) with a key in its own
+Keychain, and Tawny, Sepia and Fawn found the account through a file Taupe wrote into an App
+Group. That made every app depend on Taupe and put one row per app in the member list. It is
+replaced by this:
+
+**One member per device, of kind `device`.** Its key and a short note of which account it
+belongs to live where every app from the same publisher on that device can reach them, and
+nowhere else. An app has no identity in the account. Approving a device once admits it;
+removing it removes every app on it.
+
+| Platform | Where the device key lives | Reach |
+| --- | --- | --- |
+| iOS, iPadOS, visionOS, macOS (signed) | One Keychain access group, `<team>.works.luff.device`, named in each app's `keychain-access-groups` entitlement. Items are this-device-only and never synchronised. The signing and agreement keys are Secure Enclave keys; the Keychain item holds their handles. Simulator and debug builds hold software keys in the same group | Any app signed by the team. No App Group, no other app installed |
+| Android | Not possible in the same form: a Keystore key belongs to one app, and `sharedUserId` is deprecated and cannot be added to an app that has shipped. Each app keeps its own hardware key and is its own member, labelled with the device, admitted by the person's passkey inside that app (one system prompt, no other app). The member list groups those members under one device by a device identifier the apps share through a signature-protected provider; removing the device revokes the group | Per app |
+| CLI, server, agent | Unchanged: a file in a private directory | One process |
+
+The access group holds three things: the device key, the per-account key that seals saved state,
+and the **account note** (account identifier, home address, home label). Nothing else is shared.
+Each app keeps its own copy of the records and its own session files in its own container.
+
+**How an app opens, with nothing else installed.** One call, `ColophonDevice.open`:
+
+1. Read the account note. If there is one and this app has local state, restore.
+2. If there is a note but no local state (an app installed later), fetch the history from the
+   home with a read signed by the device key. The device is already a member, so the app opens
+   with no approval and no sign-in.
+3. If there is no note, the app offers two things. **Create**: a new account with the passkey
+   controller and the recovery controller, this device as its first member, then write the note.
+   **Join**: the person gives an account identifier and a home (typed, pasted or scanned); the
+   device key signs a request; the app waits until a controller approves it (the passkey in this
+   app, another device, or the CLI), then writes the note.
+
+**Scope.** The device has one grant. A device asks for every namespace the publisher's apps use
+(`deviceNamespaces`), so an app installed later is already covered. Each app opens only the
+namespaces it names; that is tidiness, not a boundary, because apps that share a key can each do
+whatever the key can. The boundary is the device grant, and a controller can narrow it at
+approval. If an app needs a namespace the grant lacks, the device asks again with wider terms.
+
+**One writer per namespace on a device.** A member has one author chain per namespace, and a
+forked chain is refused. Two apps on one device, each with its own copy of the records, must
+therefore not both write the same namespace. Today no two apps do (podcasts, saved, books and
+notes each have one app). If that changes, those apps share one record store; it is not solved
+by giving apps keys again.
+
+**The member list** shows one row per device: its name ("Mike's iPhone"), kind Device, what it
+may use. Which apps are installed on it is not account state and is not shown.
+
+**Deleted, not kept beside the new path:** the App Group account pointer, history copy and join
+folder (`group.org.luff.library/Colophon/…`); the `SuiteJoin` package and its web twin's
+app-to-app parts; Taupe's suite approval sheet and pointer publishing; "Your library lives in
+Taupe" and the `taupe://` hand-off in Tawny and Sepia; per-app member keys
+(`KeychainKeys(service: <bundle id>)`); `EnrollmentPolicy.deviceOnlyAppGroup`; `kind: app` as
+the default for an app session.
+
+Open for the owner (work proceeds on the first option of each):
+
+1. Device grant: every namespace the publisher's apps use, narrowed by the approver if wanted;
+   or only what the first app needs, widened by a second approval when another app arrives.
+2. Android: per-app members grouped under a device, as above; or one app holds the device key
+   and signs for the others through a bound service, which brings back "another app must be
+   installed".
+3. Whether the member list should say which apps use a device. It would need each app to write
+   a small record; nothing needs it today.
+
 ## Rules for formats
 
 - A format version is closed. An unknown field under a known version is `malformed`. A new field
