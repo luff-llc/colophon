@@ -212,12 +212,19 @@ pub(super) fn prepare(e: &Entry, predecessor: &[Vec<u8>], now: i64) -> Result<Op
     }
     match format.as_str() {
         "colophon/swift-keyring/2" => {
-            let prefix: Vec<Vec<u8>> = predecessor
+            let mut prefix: Vec<Vec<u8>> = predecessor
                 .iter()
                 .filter(|b| super::state::raw_seq(b).is_some_and(|n| n <= seq.saturating_add(1)))
                 .cloned()
                 .collect();
-            let history = swift::verify(&prefix)?;
+            let history = swift::verify(&prefix).or_else(|failure| {
+                let len = prefix.len();
+                prefix.retain(|b| super::state::raw_seq(b).is_some_and(|n| n <= seq));
+                if prefix.len() == len {
+                    return Err(failure);
+                }
+                swift::verify(&prefix)
+            })?;
             p.evidence_after_final = predecessor
                 .iter()
                 .filter_map(|b| super::state::raw_seq(b))
