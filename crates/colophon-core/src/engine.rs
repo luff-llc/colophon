@@ -2,7 +2,7 @@
 use crate::{domain::State, model::{OperationView, Records}, Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 /// Host-owned immutable storage. Reads must return one coherent record or an error.
 /// A listing is supplied separately at open/refresh; the core never enumerates storage itself.
@@ -69,7 +69,6 @@ pub(crate) struct Snapshot {
 }
 #[derive(Clone)]
 pub(crate) struct Namespace {
-    pub revision: u64,
     pub state: State,
     pub order: Vec<String>,
     pub hashes: Vec<[u8; 32]>,
@@ -80,7 +79,6 @@ pub(crate) struct Namespace {
 impl Namespace {
     pub fn new(ns: &str) -> Self {
         Self {
-            revision: 0,
             state: State::new(ns),
             order: Vec::new(),
             hashes: vec![[0; 32]],

@@ -202,10 +202,6 @@ pub const NAMESPACES: [&str; 4] = [
     "reading.books",
 ];
 
-// Authenticated local-cache generation for the complete built-in reducer registry.
-// Increment on any projection schema or reducer semantic change, even if serde can decode it.
-pub(crate) const REDUCER_SCHEMA: u32 = 8;
-
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum ProjectionState {
     Books(Box<BooksState>),
@@ -277,15 +273,6 @@ pub struct AuthorContext {
     /// Immutable approved grant; present for every admitted member.
     pub grant: Option<crate::model::Grant>,
 }
-impl AuthorContext {
-    pub(crate) fn from_member(member: &crate::model::Member, library: &str) -> Self {
-        Self {
-            library: library.into(),
-            kind: member.kind,
-            grant: member.grant.clone(),
-        }
-    }
-}
 /// Role fence used before signing, in tool filtering and during authenticated replay.
 pub fn role_allows(namespace: &str, kind: &str, member: crate::model::MemberKind) -> bool {
     if matches!(
@@ -326,17 +313,6 @@ pub(crate) struct State {
     playback_order: std::collections::BTreeMap<String, (u64, String, String)>,
 }
 impl State {
-    pub(crate) fn playback_slice(&self, id: &str) -> Self {
-        let mut result = Self::new("listening.podcasts");
-        if let ProjectionState::Podcasts(state) = &self.projection {
-            result.projection = ProjectionState::Podcasts(Box::new(state.playback_slice(id)));
-        }
-        if let Some(order) = self.playback_order.get(id) {
-            result.playback_order.insert(id.into(), order.clone());
-        }
-        result
-    }
-
     pub fn new(namespace: &str) -> Self {
         Self {
             projection: ProjectionState::new(namespace),
@@ -377,22 +353,11 @@ impl State {
                 .bind_admitted_prefix(state, &crate::records::hex(&digest));
         }
     }
-
-    pub(crate) fn live_is_after(&self, op: &AdmittedOperation) -> bool {
-        self.playback_order
-            .get(op.payload["id"].as_str().unwrap_or(""))
-            .is_none_or(|order| (op.clock, &op.author, &op.id) > (order.0, &order.1, &order.2))
-    }
     pub fn query(&self, name: &str, args: &Value) -> crate::Result<Value> {
         if let Some(value) = self.sidecar.query(name, args, &self.projection)? {
             return Ok(value);
         }
         self.projection.query(name, args)
-    }
-    pub(crate) fn validate_import(&self, payload: &Value) -> crate::Result<()> {
-        self.sidecar
-            .validate_batch(payload, &self.projection)
-            .map(|_| ())
     }
 }
 

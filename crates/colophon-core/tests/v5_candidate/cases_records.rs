@@ -176,7 +176,6 @@ impl Ra {
                 label: "Records",
                 namespaces: vec![NS],
                 opt,
-                ..Gen::default()
             },
         );
         let acct = account_id(&chain);

@@ -1,7 +1,7 @@
 //! Reading an account: views and queries through the unchanged domain modules, members,
 //! controllers, homes, policy, the ledger, and what is pending and what the person must be
 //! shown (§17.5).
-use super::derived::{entry_digest, grant_of, model_kind, readable};
+use super::derived::{grant_of, model_kind, readable};
 use super::{Account, Identity};
 use crate::domain::{self, Spec};
 use crate::model::{Denial, LedgerEntry, Member, NamespaceView, Outcome, Rejection};

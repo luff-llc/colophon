@@ -1864,7 +1864,6 @@ impl Account {
             };
             let hashes = crate::engine::prefix_hashes(&s.order);
             let fold = crate::engine::Namespace {
-                revision: 0,
                 state,
                 order: s.order,
                 hashes,

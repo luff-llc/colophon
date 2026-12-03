@@ -11,7 +11,6 @@ use super::Identity;
 use crate::domain::AuthorContext;
 use crate::engine::{CheckpointPolicy, Namespace};
 use crate::model::{Grant, MemberKind as ModelKind, OperationView};
-use crate::v05::encoding::digest;
 use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::{verify_history, MemberRecord, Objects, Persisted, Verdict};
 use crate::v05::members::MemberKind;

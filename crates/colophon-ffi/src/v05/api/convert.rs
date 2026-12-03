@@ -764,14 +764,6 @@ pub(crate) fn authority_objects(
         heads: take(o.heads, "a head")?,
     })
 }
-pub(crate) fn earlier_attempts(
-    v: Vec<AuthorityObjects>,
-) -> Result<Vec<colophon_core::v05::history::Objects>, AccountError> {
-    if v.len() > MAX_NAMES {
-        return Err(AccountError::bound("too many earlier attempts"));
-    }
-    v.into_iter().map(authority_objects).collect()
-}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

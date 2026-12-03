@@ -1190,14 +1190,6 @@ pub(crate) fn json_doc(text: &str, cap: usize, what: &str) -> R<serde_json::Valu
     }
     serde_json::from_str(text).map_err(|_| AccountError::bad(format!("{what} is not JSON")))
 }
-/// A value the core itself produced and the host passes back (a `CopyItem`'s payload): no
-/// host-argument bound applies, only a length ceiling against a corrupted call.
-pub(crate) fn core_json(text: &str, what: &str) -> R<serde_json::Value> {
-    if text.len() > (16 << 20) {
-        return Err(AccountError::bound(&format!("{what} is over 16 MiB")));
-    }
-    serde_json::from_str(text).map_err(|_| AccountError::bad(format!("{what} is not JSON")))
-}
 /// A domain document (a record payload, an import batch, a translated child): at most 1 MiB.
 pub(crate) fn json(text: &str, what: &str) -> R<serde_json::Value> {
     json_doc(text, MAX_JSON, what)

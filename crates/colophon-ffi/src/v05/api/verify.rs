@@ -26,15 +26,6 @@ macro_rules! free_fn {
     };
 }
 
-fn blobs(v: Vec<ByteString>, what: &str) -> R<Vec<Vec<u8>>> {
-    list_len(&v, what)?;
-    v.into_iter()
-        .map(|b| {
-            bytes_ok(&b.bytes, MAX_BYTES, what)?;
-            Ok(b.bytes)
-        })
-        .collect()
-}
 fn check_of(f: SigFailure) -> SignatureCheck {
     match f {
         SigFailure::Point => SignatureCheck::Point,

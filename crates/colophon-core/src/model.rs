@@ -1,5 +1,5 @@
 //! Public wire and view types shared by native and WebAssembly hosts.
-use crate::{ensure, Error, Result};
+use crate::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;

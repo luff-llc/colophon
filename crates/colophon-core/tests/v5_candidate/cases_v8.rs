@@ -463,8 +463,7 @@ fn kr_with_ctrls(kr: &Value, controllers: Vec<Value>) -> Value {
 }
 
 pub fn part3(o: &mut Out) {
-    let (a, b, k1, k2, mk) = (A.clone(), B.clone(), K1.clone(), K2.clone(), MK.clone());
-    let nk = NK.clone();
+    let (a, b, k1, k2) = (A.clone(), B.clone(), K1.clone(), K2.clone());
     let h1k = derived("r4/home1/signing");
     let h1a = derived("r4/home1/agreement");
     let h2k = derived("r4/home2/signing");
@@ -2251,7 +2250,6 @@ pub fn part3(o: &mut Out) {
                 adds: sg![ph, b, k1, k2],
                 ..Opt::default()
             },
-            ..Gen::default()
         },
     );
     nsc.add(

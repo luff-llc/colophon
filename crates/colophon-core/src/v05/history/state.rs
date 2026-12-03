@@ -5,13 +5,11 @@ use super::Entry;
 use crate::v05::descriptor::{Controller, Policy, Role};
 use crate::v05::encoding::{bounds, Obj};
 use crate::v05::ids::{key_id, AccountId};
-use crate::v05::members::{
-    AuthorityHeader, Grant, GrantContext, MemberKind, Renew, Request, Revoke,
-};
+use crate::v05::members::{AuthorityHeader, Grant, GrantContext, Renew, Request, Revoke};
 use crate::v05::signature::{
     verify_authority_signature_with, AuthorityRule, Checked, PreparedKeys, RawEnvelope,
 };
-use crate::v05::terms::{Terms, TermsKind};
+use crate::v05::terms::Terms;
 use crate::v05::{bad_signature, malformed, Failure, Result};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};

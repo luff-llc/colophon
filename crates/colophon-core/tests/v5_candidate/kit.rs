@@ -14,7 +14,7 @@ use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::LazyLock;
 
 pub type Out = BTreeMap<String, Vec<u8>>;
@@ -535,17 +535,6 @@ pub fn secs(date: &str) -> i64 {
         - base_epoch()
 }
 
-pub fn read_json(p: &Path) -> Value {
-    serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
-}
-pub fn sorted_dir(p: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(p)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    v.sort();
-    v
-}
 
 // ---------------------------------------------------------------------------------------
 // Published keys and the shared keys.
@@ -597,8 +586,6 @@ published_key!(A, 0);
 published_key!(B, 1);
 published_key!(K1, 2);
 published_key!(K2, 3);
-published_key!(NK, 4);
-published_key!(MK, 5);
 
 pub static AGENT_K: LazyLock<Key> = LazyLock::new(|| derived("r2/agent/signing"));
 pub static AGENT_A: LazyLock<Key> = LazyLock::new(|| derived("r2/agent/agreement"));
@@ -770,7 +757,7 @@ impl Default for Gen<'_> {
 /// `genesis`: the first signer is primary and the rest cosign.
 pub fn genesis(chain: &mut Chain, kr: &Value, signers: Sl, g: Gen) -> Value {
     let (primary, cos) = signers.split_first().unwrap();
-    let mut fields = json!({"label": g.label, "namespaces": g.namespaces, "keyring": kr});
+    let fields = json!({"label": g.label, "namespaces": g.namespaces, "keyring": kr});
     let o = Opt { cos, ..g.opt };
     chain.add("genesis", *primary, T0, *primary, o, fields)
 }
