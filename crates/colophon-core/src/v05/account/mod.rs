@@ -495,6 +495,201 @@ fn check_bounds(held: &Objects, records: &[HeldRecord], more: &Incoming) -> Resu
     )
 }
 
+/// Filter input that cannot be authenticated before charging the held-set bounds.
+/// Derive authority from this batch too: a grant, its first record, a transition
+/// and its receipts may all arrive in the same listing.
+fn screen_intake(
+    incoming: &mut Incoming,
+    held: &Objects,
+    held_records: &[HeldRecord],
+    current: Option<&crate::v05::history::State>,
+    persisted: &Persisted,
+    now: i64,
+) -> Result<()> {
+    use crate::v05::encoding::bounds;
+    use crate::v05::history::envelope::AuthEnvelope;
+
+    let parse = |b: &[u8]| {
+        AuthEnvelope::parse(
+            b,
+            bounds::TRANSITION_ENVELOPE,
+            bounds::TRANSITION_ENVELOPE,
+            true,
+        )
+    };
+    let mut receipts = Vec::new();
+    let mut pending = Vec::new();
+    for bytes in std::mem::take(&mut incoming.objects.pending) {
+        let Ok(env) = parse(&bytes) else { continue };
+        match env.value["protocol"].as_str() {
+            Some("colophon/receipt/5") => {
+                if let Some(object) = env.value["object"].as_str().filter(|s| {
+                    bytes.len() <= bounds::RECEIPT_ENVELOPE
+                        && crate::v05::encoding::is_lower_hex(s, 64)
+                }) {
+                    receipts.push((object.to_owned(), bytes));
+                }
+            }
+            Some("colophon/transition/5" | "colophon/veto/5") => pending.push(bytes),
+            _ => {}
+        }
+    }
+    incoming.objects.pending = pending;
+    if receipts.is_empty() && incoming.records.is_empty() {
+        return Ok(());
+    }
+    let mut records = std::mem::take(&mut incoming.records);
+    let verdict;
+    let state = match current {
+        Some(state)
+            if incoming.objects.entries.is_empty()
+                && incoming.objects.predecessor.is_empty()
+                && incoming.objects.heads.is_empty() =>
+        {
+            state
+        }
+        _ => {
+            check_bounds(held, &[], incoming)?;
+            let mut objects = held.clone();
+            union(&mut objects, &incoming.objects);
+            verdict = crate::v05::history::verify_history(&objects, persisted, now);
+            verdict
+                .state
+                .as_ref()
+                .ok_or_else(|| crate::v05::malformed("the held objects hold no genesis"))?
+        }
+    };
+    if !receipts.is_empty() {
+        retain_receipts(&mut incoming.objects, held, state, receipts);
+    }
+    if records.is_empty() {
+        return Ok(());
+    }
+    // Succession receipts may have advanced the authority used to admit records.
+    let final_verdict;
+    let state = if crate::v05::history::succession_status(state).is_some()
+        && !incoming.objects.pending.is_empty()
+    {
+        let mut all = held.clone();
+        union(&mut all, &incoming.objects);
+        final_verdict = crate::v05::history::verify_history(&all, persisted, now);
+        final_verdict.state.as_ref().unwrap_or(state)
+    } else {
+        state
+    };
+    let members: BTreeSet<_> = state
+        .members()
+        .iter()
+        .map(|m| m.request.member_id())
+        .collect();
+    records.retain(|r| {
+        r.path
+            .split('/')
+            .nth(1)
+            .is_some_and(|author| members.contains(author))
+    });
+    incoming.records = records;
+    if !incoming.records.is_empty() && check_bounds(held, held_records, incoming).is_err() {
+        // Diagnostic garbage at known-author paths is normally judged alongside
+        // good records. Discard it first whenever counting it would reject input.
+        let mut objects = held.clone();
+        union(&mut objects, &incoming.objects);
+        let verdict = crate::v05::history::verify_history(&objects, persisted, now);
+        let auth = crate::v05::records::RecordAuthority::from_verdict(&objects, verdict)?;
+        incoming.records.retain(|r| {
+            r.bytes.len() <= MAX_RECORD_BYTES
+                && r.path.len() <= 512
+                && crate::v05::records::is_record_candidate(&auth, r)
+        });
+    }
+    Ok(())
+}
+
+fn retain_receipts(
+    incoming: &mut Objects,
+    held: &Objects,
+    state: &crate::v05::history::State,
+    receipts: Vec<(String, Vec<u8>)>,
+) {
+    use crate::v05::encoding::bounds;
+    use crate::v05::history::{
+        check_receipt, envelope::AuthEnvelope, succession, succession_status,
+    };
+    let parse = |b: &[u8]| {
+        AuthEnvelope::parse(
+            b,
+            bounds::TRANSITION_ENVELOPE,
+            bounds::TRANSITION_ENVELOPE,
+            true,
+        )
+    };
+    let mut targets = BTreeMap::new();
+    for bytes in held.pending.iter().chain(&incoming.pending) {
+        let Ok(env) = parse(bytes) else { continue };
+        if matches!(
+            env.value["protocol"].as_str(),
+            Some("colophon/transition/5" | "colophon/veto/5")
+        ) {
+            if let Some(issued) = env.value["issued"]
+                .as_str()
+                .and_then(crate::v05::encoding::parse_date)
+            {
+                targets.insert(env.digest, issued);
+            }
+        }
+    }
+    let successor = succession_status(state);
+    let mut matched = Vec::new();
+    for (object, bytes) in receipts {
+        if targets
+            .get(&object)
+            .is_some_and(|issued| check_receipt(state, &bytes, &object, *issued).is_ok())
+        {
+            matched.push((object, bytes));
+        } else if successor.as_ref().is_some_and(|s| {
+            s.genesis_digest == object
+                && s.timing.as_ref().is_some_and(|w| {
+                    succession::receipt_is_valid(
+                        state,
+                        &bytes,
+                        &object,
+                        w.window_start_ms,
+                        i64::MAX,
+                    )
+                })
+        }) {
+            incoming.pending.push(bytes);
+        }
+    }
+    if !matched.is_empty() {
+        // A byte string labelled transition or veto is insufficient. Ordinary
+        // veto verification may itself need transition receipts on this page.
+        let candidates = Objects {
+            pending: held
+                .pending
+                .iter()
+                .chain(&incoming.pending)
+                .chain(matched.iter().map(|(_, b)| b))
+                .cloned()
+                .collect(),
+            ..Default::default()
+        };
+        let (_, verified) = derived::effective_objects(&candidates, state);
+        let digests: BTreeSet<_> = candidates
+            .pending
+            .iter()
+            .filter(|b| verified.contains(*b) || succession::veto_is_valid(state, b))
+            .filter_map(|b| parse(b).ok().map(|e| e.digest))
+            .collect();
+        incoming.pending.extend(
+            matched
+                .into_iter()
+                .filter(|(object, _)| digests.contains(object))
+                .map(|(_, b)| b),
+        );
+    }
+}
+
 /// Hold `from` with `into`, as a set, in one canonical order (by bytes). The verifier takes the
 /// first of several envelopes over one body (§8.6: equality is body bytes), so the order the
 /// objects are held in decides which it takes; a canonical order makes that a function of the
@@ -614,14 +809,22 @@ fn prune_heads(objects: &mut Objects, state: &crate::v05::history::State, now_ms
     true
 }
 
-/// Of several held byte strings at one path, drop those that are no record at all (they do not
-/// parse, or their signature, account or path is wrong) when another held string at that path is
-/// one. A keyless party's garbage twin of a real record then changes nothing, whichever arrived
-/// first; with nothing better at the path it stays, as evidence. Returns `None` when nothing is
-/// dropped. A function of the held set and the verdicts, so of the set alone.
+/// Remove records whose author is no longer in the verified history. For known
+/// authors, retain a bounded sample of invalid bytes for diagnostics, and only
+/// at paths with no good record. The input is sorted, so the sample is stable.
 fn without_junk(records: &[HeldRecord], d: &Derived) -> Option<Vec<HeldRecord>> {
     use crate::v05::records::Outcome as Verdict;
-    let junk = |i: usize| matches!(d.judgement.records[i].outcome, Verdict::Invalid(_));
+    let unknown = |i: usize| {
+        matches!(
+            d.judgement.records[i].outcome,
+            Verdict::Refused("notGranted")
+        ) && d.judgement.records[i]
+            .author
+            .as_ref()
+            .is_none_or(|author| d.auth.member(author).is_none())
+    };
+    let junk =
+        |i: usize| matches!(d.judgement.records[i].outcome, Verdict::Invalid(_)) || unknown(i);
     if d.judgement.records.len() != records.len() || !(0..records.len()).any(junk) {
         return None;
     }
@@ -631,10 +834,28 @@ fn without_junk(records: &[HeldRecord], d: &Derived) -> Option<Vec<HeldRecord>> 
             good.insert(r.path.as_str());
         }
     }
+    const MAX_EVIDENCE_RECORDS: usize = 64;
+    const MAX_EVIDENCE_BYTES: usize = 1 << 20;
+    let mut evidence_count = 0;
+    let mut evidence_bytes = 0;
     let keep: Vec<HeldRecord> = records
         .iter()
         .enumerate()
-        .filter(|(i, r)| !junk(*i) || !good.contains(r.path.as_str()))
+        .filter(|(i, r)| {
+            if !junk(*i) {
+                return true;
+            }
+            if unknown(*i)
+                || good.contains(r.path.as_str())
+                || evidence_count >= MAX_EVIDENCE_RECORDS
+                || r.bytes.len() > MAX_EVIDENCE_BYTES - evidence_bytes
+            {
+                return false;
+            }
+            evidence_count += 1;
+            evidence_bytes += r.bytes.len();
+            true
+        })
         .map(|(_, r)| r.clone())
         .collect();
     (keep.len() != records.len()).then_some(keep)
@@ -694,14 +915,9 @@ impl Account {
         check_identity(&me)?;
         crate::v05::write::check_issued(now_ms)?;
         let given = Incoming { objects, records };
-        check_bounds(&Objects::default(), &[], &given)?;
-        if let Some((bytes, _)) = stored {
-            require(
-                bytes.len() <= MAX_TOTAL_BYTES,
-                "the stored state exceeds its bound",
-            )?;
-        }
-        let verified = stored.and_then(|(b, k)| stored::unprotect(b, k, &me));
+        let verified = stored
+            .filter(|(b, _)| b.len() <= MAX_TOTAL_BYTES)
+            .and_then(|(b, k)| stored::unprotect(b, k, &me));
         if let Some((kept, account)) = verified {
             let persisted = match kept {
                 stored::Stored::Readable(p) => *p,
@@ -709,34 +925,39 @@ impl Account {
                 // carry over the head marks (local memory no replay can recompute).
                 stored::Stored::Unreadable(old) => Persisted::rebuild(&given.objects, &old, now_ms),
             };
-            let tried = Self::open_with(&given, persisted, &me, now_ms)
+            let tried = Self::open_with(given.clone(), persisted, &me, now_ms)
                 .ok()
                 .filter(|a| a.d.auth.account().as_str() == account);
             if let Some(a) = tried {
                 return Ok(a);
             }
         }
-        Self::open_with(&given, Persisted::default(), &me, now_ms)
+        Self::open_with(given, Persisted::default(), &me, now_ms)
     }
 
     fn open_with(
-        given: &Incoming,
-        persisted: Persisted,
+        mut given: Incoming,
+        mut persisted: Persisted,
         me: &Identity,
         now_ms: i64,
     ) -> Result<Self> {
-        let mut all = Objects::default();
-        if let Some(p) = persisted.objects() {
-            check_bounds(
-                &Objects::default(),
-                &[],
-                &Incoming {
-                    objects: p.clone(),
-                    records: Vec::new(),
-                },
-            )?;
-            union(&mut all, p);
+        if let Some(saved) = persisted.objects() {
+            union(&mut given.objects, saved);
         }
+        let pending_before = given.objects.pending.len();
+        screen_intake(
+            &mut given,
+            &Objects::default(),
+            &[],
+            None,
+            &persisted,
+            now_ms,
+        )?;
+        if given.objects.pending.len() != pending_before {
+            persisted = persisted.without_checkpoint();
+        }
+        check_bounds(&Objects::default(), &[], &given)?;
+        let mut all = Objects::default();
         union(&mut all, &given.objects);
         let mut held = Vec::new();
         union_records(&mut held, &given.records);
@@ -1744,6 +1965,9 @@ impl Account {
     /// [`crate::v05::records`]): not garbage, not another account's, not a bad signature. One
     /// signature check, nothing is held.
     pub fn would_hold(&self, path: &str, bytes: &[u8]) -> bool {
+        if !self.knows_record_author(path) {
+            return false;
+        }
         crate::v05::records::is_record_candidate(
             &self.d.auth,
             &HeldRecord {
@@ -1752,6 +1976,12 @@ impl Account {
             },
         )
     }
+    pub(crate) fn knows_record_author(&self, path: &str) -> bool {
+        path.split('/')
+            .nth(1)
+            .is_some_and(|author| self.d.auth.member(author).is_some())
+    }
+
     /// The verdict on exactly these bytes at `path`, when the account holds them: `None` when it
     /// does not hold this byte string there.
     pub fn verdict_of(&self, path: &str, bytes: &[u8]) -> Option<String> {
@@ -2053,10 +2283,30 @@ impl Account {
     }
     fn merge_inner(&mut self, incoming: Incoming, now_ms: i64, held: bool) -> Result<Changes> {
         crate::v05::write::check_issued(now_ms)?;
-        check_bounds(&self.objects, &self.records, &incoming)?;
+
         let now = now_ms.max(self.now_ms);
         // Another account's genesis is not part of this account's object set.
         let mut incoming = incoming;
+        screen_intake(
+            &mut incoming,
+            &self.objects,
+            &self.records,
+            (now == self.now_ms).then(|| self.d.auth.state()),
+            &self.persisted,
+            now,
+        )?;
+        let mut cleaned = None;
+        if check_bounds(&self.objects, &self.records, &incoming).is_err() {
+            let keep: Vec<_> = self
+                .records
+                .iter()
+                .zip(&self.d.judgement.records)
+                .filter(|(_, j)| !matches!(j.outcome, crate::v05::records::Outcome::Invalid(_)))
+                .map(|(r, _)| r.clone())
+                .collect();
+            check_bounds(&self.objects, &keep, &incoming)?;
+            cleaned = Some(keep);
+        }
         // What is out of the read scope is not held.
         incoming
             .records
@@ -2088,7 +2338,7 @@ impl Account {
             && incoming.objects.pending.is_empty()
             && incoming.objects.heads.is_empty()
             && incoming.objects.predecessor.is_empty();
-        if only_records {
+        if only_records && cleaned.is_none() {
             // New records after nothing else: the derivation is extended, not rebuilt, and no
             // held record or object is copied.
             if let Some(before) = self.extend_records(&incoming.records, now) {
@@ -2098,7 +2348,7 @@ impl Account {
             }
         }
         let mut objects = self.objects.clone();
-        let mut records = self.records.clone();
+        let mut records = cleaned.unwrap_or_else(|| self.records.clone());
         union(&mut objects, &incoming.objects);
         union_records(&mut records, &incoming.records);
         // Redundant heads are dropped over the state held before this merge (0.5.7): a head
@@ -2115,7 +2365,7 @@ impl Account {
         // The authority in this merge stops the reader: the records that came with it arrived after
         // the stop was learnt, so they are not admitted either.
         if !held && !was_stopped && d.verdict.stopped.is_some() && !incoming.records.is_empty() {
-            records = self.records.clone();
+            records.retain(|r| self.verdict_of(&r.path, &r.bytes).is_some());
             d = self.candidate(&objects, &records, &base, now)?;
         }
         if let Some(keep) = without_junk(&records, &d) {

@@ -56,6 +56,8 @@ pub const MAX_JUNK: usize = 4_096;
 /// Entries, objects or receipts per authority and pending page (§14).
 pub const PAGE: usize = 64;
 
+const MAX_CURSOR_BYTES: usize = 256;
+
 /// HTTP method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
@@ -379,6 +381,7 @@ struct Home {
     pass_entries: usize,
     pass_seen: BTreeSet<(String, String)>,
     seen_cursors: BTreeSet<String>,
+    skipped_author_at: Option<(u64, String)>,
     /// This pass's pending-feed bounds, and the objects waiting for their merge.
     pend_pages: u32,
     pend_entries: usize,
@@ -425,6 +428,7 @@ impl Default for Home {
             pass_entries: 0,
             pass_seen: BTreeSet::new(),
             seen_cursors: BTreeSet::new(),
+            skipped_author_at: None,
             pend_pages: 0,
             pend_entries: 0,
             sent_receipts: BTreeSet::new(),
@@ -467,7 +471,11 @@ impl State {
                     k.clone(),
                     SavedHome {
                         pending_after: h.pending_after,
-                        changes_cursor: h.changes_cursor.clone(),
+                        changes_cursor: if h.skipped_author_at.is_some() {
+                            None
+                        } else {
+                            h.changes_cursor.clone()
+                        },
                         remote: h.remote.clone(),
                         acked: h.acked,
                         home_live: h.home_live.clone(),
@@ -480,10 +488,20 @@ impl State {
         for (k, h) in saved.into_iter().take(16) {
             let e = self.homes.entry(k).or_default();
             e.pending_after = h.pending_after;
-            e.changes_cursor = h.changes_cursor;
-            e.remote = h.remote.into_iter().take(super::MAX_LISTING).collect();
+            e.changes_cursor = h.changes_cursor.filter(|c| c.len() <= MAX_CURSOR_BYTES);
+            e.remote = h
+                .remote
+                .into_iter()
+                .filter(|(p, _)| paths::classify(p).is_some())
+                .take(super::MAX_LISTING)
+                .collect();
             e.acked = h.acked.min(verified_seq);
-            e.home_live = h.home_live.into_iter().take(super::MAX_LISTING).collect();
+            e.home_live = h
+                .home_live
+                .into_iter()
+                .filter(|(p, _)| matches!(paths::classify(p), Some(paths::Kind::Live { .. })))
+                .take(super::MAX_LISTING)
+                .collect();
         }
     }
 }
@@ -887,7 +905,13 @@ impl<S: RecordSource> Engine<S> {
                 self.plan_push_pending(home)?;
             }
             Phase::Changes => {
-                let cursor = self.home_mut(home).changes_cursor.clone();
+                let head = self.account.head();
+                let h = self.home_mut(home);
+                if h.skipped_author_at.as_ref().is_some_and(|at| at != &head) {
+                    h.changes_cursor = None;
+                    h.skipped_author_at = None;
+                }
+                let cursor = h.changes_cursor.clone();
                 let p = self.changes_path(cursor.as_deref());
                 self.enqueue(home, Tag::Changes, Method::Get, p, vec![], vec![]);
             }
@@ -1211,7 +1235,7 @@ impl<S: RecordSource> Engine<S> {
             return Ok(());
         }
         let path = format!("predecessor/authority/{seq:08}.json");
-        if !self.ix.have.contains_key(&path) {
+        if paths::classify(&path).is_some() && !self.ix.have.contains_key(&path) {
             self.ix.have.insert(
                 path.clone(),
                 Have {
@@ -1697,7 +1721,10 @@ impl<S: RecordSource> Engine<S> {
                 if let Some(code) = refusal_result(&response.body) {
                     report.faults.push(Fault::Refused {
                         home: home.into(),
-                        what: item.as_ref().map(|i| format!("{} {}", i.1.as_str(), i.2)).unwrap_or_default(),
+                        what: item
+                            .as_ref()
+                            .map(|i| format!("{} {}", i.1.as_str(), i.2))
+                            .unwrap_or_default(),
                         code,
                     });
                     return Ok(report);
@@ -1928,7 +1955,8 @@ impl<S: RecordSource> Engine<S> {
             ..Default::default()
         };
         self.merge_objects(o, report, home)?;
-        let ahead = report.changes.heads.refused[refused_before.min(report.changes.heads.refused.len())..]
+        let ahead = report.changes.heads.refused
+            [refused_before.min(report.changes.heads.refused.len())..]
             .iter()
             .any(|(_, c)| c == "unavailable");
         if ahead {
@@ -2020,7 +2048,7 @@ impl<S: RecordSource> Engine<S> {
         self.merge_objects(
             Objects {
                 entries: entries.clone(),
-                pending: receipts.clone(),
+                pending: receipts.iter().filter(|r| is_receipt(r)).cloned().collect(),
                 ..Default::default()
             },
             report,
@@ -2041,7 +2069,7 @@ impl<S: RecordSource> Engine<S> {
             };
             if let Some(i) = branch.iter().position(|d| *d == env.digest) {
                 let path = format!("authority/{:08}.json", i + 1);
-                if !self.ix.have.contains_key(&path) {
+                if paths::classify(&path).is_some() && !self.ix.have.contains_key(&path) {
                     self.ix.have.insert(
                         path.clone(),
                         Have {
@@ -2109,7 +2137,7 @@ impl<S: RecordSource> Engine<S> {
                 if let Ok(v) = body_json(r) {
                     let mut o = Objects::default();
                     if let Ok(rs) = envelopes(&v["receipts"], PAGE * 8) {
-                        o.pending = rs;
+                        o.pending = rs.into_iter().filter(|r| is_receipt(r)).collect();
                     }
                     if !v["head"].is_null() {
                         if let Ok(h) = canonical(&v["head"]) {
@@ -2138,9 +2166,10 @@ impl<S: RecordSource> Engine<S> {
                         )?;
                     }
                 }
-                report.faults.push(Fault::Conflict {
+                // The conflict response covers a batch and identifies no store path.
+                report.faults.push(Fault::Status {
                     home: home.into(),
-                    path: "authority".into(),
+                    status: 409,
                 });
                 self.halt(home);
             }
@@ -2202,7 +2231,10 @@ impl<S: RecordSource> Engine<S> {
                 true,
             )
             .ok()?;
-            (env.digest == object)
+            (matches!(
+                env.value["protocol"].as_str(),
+                Some("colophon/transition/5" | "colophon/veto/5")
+            ) && env.digest == object)
                 .then(|| {
                     env.value
                         .get("issued")
@@ -2228,8 +2260,7 @@ impl<S: RecordSource> Engine<S> {
         {
             return None;
         }
-        let object = v.get("object").and_then(Value::as_str)?.to_string();
-        let by = v.get("by").and_then(Value::as_str)?.to_string();
+        let (object, by) = receipt_components(v)?;
         let received =
             crate::v05::encoding::parse_date(v.get("received").and_then(Value::as_str)?)?;
         let key = self
@@ -2241,11 +2272,14 @@ impl<S: RecordSource> Engine<S> {
             .find(|m| m.request.member_id() == by)
             .map(|m| m.request.signing.clone())?;
         raw.verify(&key).ok()?;
-        Some((object, by, received))
+        Some((object.to_owned(), by.to_owned(), received))
     }
 
     fn note_receipts(&mut self, receipts: &[Vec<u8>]) {
         for e in receipts {
+            if self.account.objects().pending.binary_search(e).is_err() {
+                continue;
+            }
             if let Some((object, by)) = self.receipt_of(e) {
                 self.exchange
                     .receipted
@@ -2277,7 +2311,7 @@ impl<S: RecordSource> Engine<S> {
             "colophon/transition/5" => crate::v05::history::check_pending_transition(state, b)
                 .is_ok()
                 .then_some(false),
-            "colophon/receipt/5" => self.receipt_fields(b).map(|_| false),
+            "colophon/receipt/5" => is_receipt(b).then_some(false),
             "colophon/veto/5" => {
                 if crate::v05::history::succession::veto_is_valid(state, b) {
                     Some(false)
@@ -2370,6 +2404,16 @@ impl<S: RecordSource> Engine<S> {
             .filter(|b| self.veto_verifies(b))
             .collect();
         if !late.is_empty() {
+            // A receipt in this page may refer to a veto that only now verifies.
+            let mut late = late;
+            late.extend(
+                first
+                    .iter()
+                    .filter(|b| {
+                        is_receipt(b) && self.account.objects().pending.binary_search(b).is_err()
+                    })
+                    .cloned(),
+            );
             self.merge_objects(
                 Objects {
                     pending: late.clone(),
@@ -2380,10 +2424,11 @@ impl<S: RecordSource> Engine<S> {
             )?;
             taken.extend(late);
         }
+        taken.retain(|b| self.account.objects().pending.binary_search(b).is_ok());
         self.note_receipts(&taken);
         for b in &taken {
             if let Some(path) = verified_pending_path(b) {
-                if !self.ix.have.contains_key(&path) {
+                if paths::classify(&path).is_some() && !self.ix.have.contains_key(&path) {
                     self.ix.have.insert(
                         path.clone(),
                         Have {
@@ -2514,7 +2559,7 @@ impl<S: RecordSource> Engine<S> {
                     if let Ok(rs) = envelopes(&v["receipts"], PAGE * 8) {
                         self.merge_objects(
                             Objects {
-                                pending: rs.clone(),
+                                pending: rs.iter().filter(|r| is_receipt(r)).cloned().collect(),
                                 ..Default::default()
                             },
                             report,
@@ -2576,6 +2621,17 @@ impl<S: RecordSource> Engine<S> {
                 return Ok(());
             }
         };
+        if v["cursor"]
+            .as_str()
+            .is_some_and(|c| c.len() > MAX_CURSOR_BYTES)
+        {
+            report.faults.push(Fault::Malformed {
+                home: home.into(),
+                why: "change cursor exceeds 256 bytes".into(),
+            });
+            self.halt(home);
+            return Ok(());
+        }
         let Some(entries) = v["entries"].as_array().filter(|e| e.len() <= 1_000) else {
             report.faults.push(Fault::Malformed {
                 home: home.into(),
@@ -2758,6 +2814,23 @@ impl<S: RecordSource> Engine<S> {
         }
         // Judge before it is held: what is no record is dropped, its digest remembered so it
         // is not fetched again, and it never enters the account.
+        if !self.account.knows_record_author(path)
+            && crate::v05::records::is_record_candidate(
+                self.account.record_authority(),
+                &HeldRecord {
+                    path: path.to_owned(),
+                    bytes: r.body.clone(),
+                },
+            )
+        {
+            // Keep one head marker per home and no unverified record bytes. Re-list
+            // when the authority advances so that a later grant can unlock the record.
+            let head = self.account.head();
+            let h = self.home_mut(home);
+            h.skipped_author_at = Some(head);
+            h.remote.remove(path);
+            return Ok(());
+        }
         if !self.account.would_hold(path, &r.body) {
             let h = self.home_mut(home);
             if h.junk.len() < MAX_JUNK {
@@ -3026,10 +3099,33 @@ impl<S: RecordSource> Engine<S> {
     }
 }
 
+// Authority and submission responses contain receipt-only lists. The account
+// verifies these against the authority that came in the same response.
+fn is_receipt(bytes: &[u8]) -> bool {
+    use crate::v05::encoding::bounds;
+    crate::v05::signature::RawEnvelope::parse_bounded(
+        bytes,
+        bounds::RECEIPT_BODY,
+        bounds::RECEIPT_ENVELOPE,
+        true,
+    )
+    .is_ok_and(|e| {
+        e.value["protocol"] == "colophon/receipt/5" && receipt_components(&e.value).is_some()
+    })
+}
+
+fn receipt_components(value: &Value) -> Option<(&str, &str)> {
+    use crate::v05::encoding::is_lower_hex;
+    let object = value.get("object")?.as_str()?;
+    let by = value.get("by")?.as_str()?;
+    (is_lower_hex(object, 64) && is_lower_hex(by, 32)).then_some((object, by))
+}
+
 /// The path of a pending object, or `None` for what the engine does not store.
-fn verified_pending_path(env: &[u8]) -> Option<String> {
-    let raw = crate::v05::signature::RawEnvelope::parse(
+pub(super) fn verified_pending_path(env: &[u8]) -> Option<String> {
+    let raw = crate::v05::history::envelope::AuthEnvelope::parse(
         env,
+        crate::v05::encoding::bounds::TRANSITION_ENVELOPE,
         crate::v05::encoding::bounds::TRANSITION_ENVELOPE,
         true,
     )
@@ -3043,12 +3139,12 @@ fn verified_pending_path(env: &[u8]) -> Option<String> {
             true,
             &crate::v05::encoding::digest(&raw.body),
         )),
-        "colophon/receipt/5" => Some(paths::receipt_path(
-            raw.value.get("object")?.as_str()?,
-            raw.value.get("by")?.as_str()?,
-        )),
+        "colophon/receipt/5" => {
+            receipt_components(&raw.value).map(|(object, by)| paths::receipt_path(object, by))
+        }
         _ => None,
     }
+    .filter(|path| paths::classify(path).is_some())
 }
 
 /// The `refused:<reason>` result of a home's answer body, when it is one the §1 grammar allows (a
@@ -3063,8 +3159,51 @@ fn refusal_result(body: &[u8]) -> Option<String> {
     let reason = r.strip_prefix("refused:")?;
     let mut chars = reason.chars();
     let first = chars.next()?;
-    (reason.len() <= 48
-        && first.is_ascii_lowercase()
-        && chars.all(|c| c.is_ascii_alphanumeric()))
-    .then(|| r.to_string())
+    (reason.len() <= 48 && first.is_ascii_lowercase() && chars.all(|c| c.is_ascii_alphanumeric()))
+        .then(|| r.to_string())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod intake_tests {
+    use super::*;
+
+    #[test]
+    fn changes_cursor_bound_counts_bytes_on_resume() {
+        for (len, accepted) in [(128, true), (129, false)] {
+            let cursor = "é".repeat(len);
+            let saved = SavedHome {
+                changes_cursor: Some(cursor.clone()),
+                ..Default::default()
+            };
+            let mut state = State::default();
+            state.import(BTreeMap::from([("home".into(), saved)]), 0);
+            assert_eq!(
+                state.export()["home"].changes_cursor,
+                accepted.then_some(cursor)
+            );
+        }
+    }
+
+    #[test]
+    fn receipt_components_must_name_a_store_path() {
+        use crate::v05::encoding::encode_base64;
+        let object = "a".repeat(64);
+        let by = "b".repeat(32);
+        for (digest, signer, valid) in [
+            (object.as_str(), by.as_str(), true),
+            ("../../x", by.as_str(), false),
+            (object.as_str(), "../home", false),
+        ] {
+            let body = canonical(
+                &json!({"protocol": "colophon/receipt/5", "object": digest, "by": signer}),
+            )
+            .unwrap();
+            let env = canonical(
+                &json!({"body": encode_base64(&body), "signature": encode_base64(&[0; 64])}),
+            )
+            .unwrap();
+            assert_eq!(verified_pending_path(&env).is_some(), valid);
+        }
+    }
 }

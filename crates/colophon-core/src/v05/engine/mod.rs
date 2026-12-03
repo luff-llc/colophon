@@ -341,6 +341,18 @@ fn is_authority_side(k: &Kind) -> bool {
     )
 }
 
+/// Avoid reading a whole folder of orphan receipts into an opening account.
+fn listed_receipt_target(ix: &Index, receipt: &str, account: &str) -> bool {
+    let Some(object) = receipt.split('/').nth(1) else {
+        return false;
+    };
+    object == account
+        || [false, true].into_iter().any(|veto| {
+            let target = paths::pending_path(veto, object);
+            ix.listing.contains(&target) || ix.have.contains_key(&target)
+        })
+}
+
 fn hold_object(
     ix: &mut Index,
     objects: &mut Objects,
@@ -349,6 +361,11 @@ fn hold_object(
     bytes: Vec<u8>,
     version: Option<String>,
 ) {
+    if matches!(kind, Kind::Pending | Kind::Receipt)
+        && exchange::verified_pending_path(&bytes).as_deref() != Some(path)
+    {
+        return;
+    }
     ix.have.insert(
         path.to_string(),
         Have {
@@ -363,6 +380,16 @@ fn hold_object(
         Kind::Head => objects.heads.push(bytes),
         _ => {}
     }
+}
+
+/// A folder listing describes what the provider has. Only pending objects the
+/// account accepted belong in the held index and its checkpoint.
+fn reconcile_pending(ix: &mut Index, account: &Account) {
+    let kept: BTreeSet<_> = account.objects().pending.iter().map(|b| sha(b)).collect();
+    ix.have.retain(|p, h| {
+        !(p.starts_with("receipts/") || p.starts_with("transitions/") || p.starts_with("vetoes/"))
+            || kept.contains(&h.sha)
+    });
 }
 
 /// The account engine over a record source `S`.
@@ -455,6 +482,13 @@ impl<S: RecordSource> Engine<S> {
         let kinds = classify_listing(&options, &mut ix, &mut stats.ignored_paths, listing)?;
         let mut objects = Objects::default();
         for (p, k) in kinds.iter().filter(|(_, k)| is_authority_side(k)) {
+            // A resumed verifier can supply a target absent from this listing.
+            if saved.is_none()
+                && *k == Kind::Receipt
+                && !listed_receipt_target(&ix, p, &options.account)
+            {
+                continue;
+            }
             let Ok(bytes) = read_source(&source, &mut stats, p, MAX_OBJECT) else {
                 // Unreadable now; `refresh` tries again.
                 continue;
@@ -498,6 +532,7 @@ impl<S: RecordSource> Engine<S> {
             account.id().as_str() == options.account,
             "the source holds another account",
         )?;
+        reconcile_pending(&mut ix, &account);
         if !options.namespaces.is_empty() {
             account.set_read_scope(options.namespaces.clone())?;
         }
@@ -539,9 +574,18 @@ impl<S: RecordSource> Engine<S> {
                 }
             }
             account.import_folds(folds);
-            restored = b.index.into_iter().map(|i| (i.path.clone(), i)).collect();
+            restored = b
+                .index
+                .into_iter()
+                .filter(|i| paths::classify(&i.path).is_some())
+                .map(|i| (i.path.clone(), i))
+                .collect();
             restored_revisions = Some(b.revisions);
-            live_witness = b.live_witness;
+            live_witness = b
+                .live_witness
+                .into_iter()
+                .filter(|(p, _)| matches!(paths::classify(p), Some(Kind::Live { .. })))
+                .collect();
             saved_exchange = b.exchange;
         }
         if !bad_parts.is_empty() {
@@ -900,59 +944,93 @@ impl<S: RecordSource> Engine<S> {
         records.sort();
         let now = self.account.now_ms();
         let mut total = Changes::default();
-        let mut first = Some(objects);
-        let mut chunks = records.chunks(self.options.batch.max(1));
-        loop {
-            let mut incoming = Incoming {
-                objects: first.take().unwrap_or_default(),
-                records: Vec::new(),
-            };
-            let chunk = chunks.next();
-            if let Some(chunk) = chunk {
-                for (_, p) in chunk {
-                    let Ok(bytes) = read_source(&self.source, &mut self.stats, p, MAX_RECORD)
-                    else {
-                        continue;
-                    };
-                    let version = self.version_of(p);
-                    let digest = sha(&bytes);
-                    if self.ix.have.get(p).is_some_and(|h| h.sha != digest) {
-                        // Different bytes where a record was verified are equivocation
-                        // (0.3 §7.1). Bytes that were never a record (garbage planted in
-                        // front of the real one) verified nothing, and are replaced.
-                        let was_record = self
-                            .account
-                            .record_verdict(p)
-                            .is_some_and(|c| !is_not_a_record(&c));
-                        if was_record {
-                            return Err(self.poison(Failure::Refused(Reason::Fork)));
-                        }
-                    }
-                    self.ix.have.insert(
-                        p.clone(),
-                        Have {
-                            sha: digest,
-                            version,
-                        },
-                    );
+        let has_pending = !objects.pending.is_empty();
+        let authority_changed = !objects.entries.is_empty()
+            || !objects.predecessor.is_empty()
+            || !objects.heads.is_empty()
+            || has_pending;
+        let stopped_before = self.account.stop_seq();
+        if authority_changed {
+            let old_head = self.account.head();
+            absorb(
+                &mut total,
+                self.merge_read(
+                    Incoming {
+                        objects,
+                        records: Vec::new(),
+                    },
+                    now,
+                )?,
+            );
+            if self.account.head() != old_head {
+                self.ix
+                    .have
+                    .retain(|p, _| !p.starts_with("ops/") || self.account.holds_path(p));
+            }
+            if has_pending {
+                reconcile_pending(&mut self.ix, &self.account);
+            }
+        }
+        if stopped_before.is_none() && self.account.stop_seq().is_some() && !self.loading {
+            records.clear();
+        }
+        for chunk in records.chunks(self.options.batch.max(1)) {
+            let mut incoming = Incoming::default();
+            let mut read = Vec::new();
+            for (_, p) in chunk {
+                if !self.account.knows_record_author(p) {
+                    self.ix.have.remove(p);
                     self.ix.unread.remove(p);
-                    incoming.records.push(HeldRecord {
-                        path: p.clone(),
-                        bytes,
-                    });
+                    continue;
+                }
+                let Ok(bytes) = read_source(&self.source, &mut self.stats, p, MAX_RECORD) else {
+                    continue;
+                };
+                let version = self.version_of(p);
+                let digest = sha(&bytes);
+                if self.ix.have.get(p).is_some_and(|h| h.sha != digest) {
+                    // Different bytes where a record was verified are equivocation
+                    // (0.3 §7.1). Bytes that were never a record (garbage planted in
+                    // front of the real one) verified nothing, and are replaced.
+                    let was_record = self
+                        .account
+                        .record_verdict(p)
+                        .is_some_and(|c| !is_not_a_record(&c));
+                    if was_record {
+                        return Err(self.poison(Failure::Refused(Reason::Fork)));
+                    }
+                }
+                read.push((
+                    p,
+                    Have {
+                        sha: digest,
+                        version,
+                    },
+                ));
+                incoming.records.push(HeldRecord {
+                    path: p.clone(),
+                    bytes,
+                });
+            }
+            if incoming.records.is_empty() {
+                continue;
+            }
+            let c = self.merge_read(incoming, now)?;
+            absorb(&mut total, c);
+            let mut check_evidence = false;
+            for (p, have) in read {
+                self.ix.unread.remove(p);
+                if let Some(code) = self.account.record_verdict(p) {
+                    self.ix.have.insert(p.clone(), have);
+                    check_evidence |= is_not_a_record(&code);
+                } else {
+                    check_evidence = true;
                 }
             }
-            let empty = incoming.objects.entries.is_empty()
-                && incoming.objects.pending.is_empty()
-                && incoming.objects.heads.is_empty()
-                && incoming.objects.predecessor.is_empty()
-                && incoming.records.is_empty();
-            if !empty {
-                let c = self.merge_read(incoming, now)?;
-                absorb(&mut total, c);
-            }
-            if chunk.is_none() {
-                break;
+            if check_evidence {
+                self.ix
+                    .have
+                    .retain(|p, _| !p.starts_with("ops/") || self.account.holds_path(p));
             }
         }
         if !live.is_empty() {
@@ -1367,7 +1445,10 @@ impl<S: RecordSource> Engine<S> {
                 },
                 now,
             )?;
-            for (p, b) in retained {
+            for (p, b) in retained
+                .into_iter()
+                .filter(|(p, _)| paths::classify(p).is_some())
+            {
                 self.ix.have.insert(
                     p.clone(),
                     Have {
@@ -1384,7 +1465,11 @@ impl<S: RecordSource> Engine<S> {
         bytes.extend(f.pending.iter().cloned());
         bytes.extend(f.records.iter().map(|r| r.bytes.clone()));
         let stores: Vec<(String, Vec<u8>)> = if paths.len() == bytes.len() {
-            paths.into_iter().zip(bytes).collect()
+            paths
+                .into_iter()
+                .zip(bytes)
+                .filter(|(p, _)| paths::classify(p).is_some())
+                .collect()
         } else {
             Vec::new()
         };
@@ -1417,7 +1502,11 @@ impl<S: RecordSource> Engine<S> {
         bytes.extend(f.pending.iter().cloned());
         bytes.extend(f.records.iter().map(|r| r.bytes.clone()));
         let stores: Vec<(String, Vec<u8>)> = if paths.len() == bytes.len() {
-            paths.into_iter().zip(bytes).collect()
+            paths
+                .into_iter()
+                .zip(bytes)
+                .filter(|(p, _)| paths::classify(p).is_some())
+                .collect()
         } else {
             Vec::new()
         };
@@ -1543,6 +1632,9 @@ impl<S: RecordSource> Engine<S> {
         });
         if let Some(seq) = seq {
             let path = format!("predecessor/authority/{seq:08}.json");
+            if paths::classify(&path).is_none() {
+                return;
+            }
             self.ix.have.insert(
                 path.clone(),
                 Have {
