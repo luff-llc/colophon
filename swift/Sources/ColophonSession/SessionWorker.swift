@@ -440,6 +440,17 @@ actor SessionWorker {
         }
     }
 
+    func canApproveSharedJoin(using id: String) async throws -> Bool {
+        try await gated {
+            guard let engine else { throw SessionError.notReady }
+            return try await engine.run { engine in
+                let controllers = try engine.controllers()
+                let slots = try engine.slots()
+                return Self.usableOwnerSlots(controllers: controllers, slots: slots).contains(Set([id]))
+            }
+        }
+    }
+
     private func importDeviceAuthority(into medium: any RecordMedium) throws {
         guard let expectedAccount, let deviceKeychain, let note = try deviceKeychain.account(),
               note.account == expectedAccount, note.home == nil, let copy = note.history,

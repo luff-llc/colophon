@@ -15,8 +15,9 @@ public struct MediumWrite: Equatable, Sendable {
 }
 
 public enum StorageError: Error, Equatable, Sendable {
-    /// The medium cannot answer now (iCloud download pending, a container that is inaccessible, a read
-    /// that failed). Never read as "empty".
+    /// The carrier is fetching this item. Retry without treating the item as absent.
+    case downloading(String)
+    /// The medium cannot answer now. Never read as "empty".
     case unavailable(String)
     case invalidPath(String)
     /// Immutable bytes already exist at the path and differ.
@@ -26,6 +27,7 @@ public enum StorageError: Error, Equatable, Sendable {
 extension StorageError: LocalizedError {
     public var errorDescription: String? {
         switch self {
+        case .downloading(let name): "iCloud download pending: \(name)"
         case .unavailable(let reason): reason
         case .invalidPath(let path): "Invalid record path: \(path)"
         case .conflict(let path): "Immutable record conflict: \(path)"

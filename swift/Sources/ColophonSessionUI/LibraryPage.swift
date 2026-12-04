@@ -24,7 +24,7 @@ public struct LibraryPage: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(LibraryFlowWords.Page.row)
-                    Text(presentation.words.rowStatus(protection: flow.protection, home: flow.home, offline: flow.isOffline))
+                    Text(presentation.words.rowStatus(protection: flow.protection, home: flow.home, offline: flow.isOffline, shared: flow.usesSharedRecords))
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -55,7 +55,7 @@ struct LibraryDetailView: View {
                         .font(.title).foregroundStyle(flow.protection == .thisDeviceOnly ? AnyShapeStyle(.orange) : AnyShapeStyle(.tint))
                         .frame(width: 44).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(words.rowStatus(protection: flow.protection, home: flow.home, offline: flow.isOffline)).font(.headline)
+                        Text(words.rowStatus(protection: flow.protection, home: flow.home, offline: flow.isOffline, shared: flow.usesSharedRecords)).font(.headline)
                         Text(words.pageLine(protection: flow.protection))
                             .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
@@ -429,7 +429,7 @@ struct LibraryHomeView: View {
                     Text(verbatim: home.address.host() ?? home.address.absoluteString)
                         .font(.footnote.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                 } else {
-                    Text(words.homeNone).foregroundStyle(.secondary)
+                    Text(LibraryFlowWords.homeNone).foregroundStyle(.secondary)
                 }
             } footer: {
                 Text(LibraryFlowWords.homeLine)

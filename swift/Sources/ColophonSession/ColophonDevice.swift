@@ -9,6 +9,7 @@ public struct DeviceApp: Sendable {
     public var privateContainer: URL
     public var keychain: DeviceKeychain
     public var now: @Sendable () -> Date
+    var usesSharedRecords = false
     public var homeTransport: (any HomeTransport)?
 
     public init(deviceLabel: String, namespaces: [String], deviceNamespaces: [String], libraryNamespaces: [String],
@@ -96,6 +97,7 @@ public struct DeviceRequest: Sendable {
             guard session.phase == .ready, let account = session.libraryID else { throw SessionError.notReady }
             var note = DeviceAccount(account: account, home: home?.endpoint, homeLabel: home?.label ?? "")
             note.memberID = session.memberID
+            if app.usesSharedRecords { note.usesSharedRecords = true }
             if home == nil {
                 note.history = try await session.worker.saveDeviceAuthority(to: app.keychain)
             }

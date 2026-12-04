@@ -112,8 +112,24 @@ import Observation
                                    changesKeys: true, isLastOwner: false))
             keys = keys.map { key in var key = key; key.isLastOwner = false; return key }
             protection = .passkey
-            home = LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true)
         }
+    }
+
+    public var usesSharedRecords: Bool { false }
+
+    public func moveToHome() async {
+        calls.append("moveToHome")
+        home = LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true)
+    }
+
+    public func confirmNoHomeJoin() async {
+        calls.append("confirmNoHomeJoin")
+        letIn(0)
+    }
+
+    public func cancelNoHomeJoin() {
+        calls.append("cancelNoHomeJoin")
+        state = .foundSharedLibrary
     }
 
     public func signInWithPasskey() async {

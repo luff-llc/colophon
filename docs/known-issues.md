@@ -7,13 +7,10 @@ in 0.5.x or in a host.
 
 ## Sessions
 
-- **The §6.4 warnings come after creation** (§21.1 item 7). An app checks the creation parameters
-  itself and warns before it calls `create()`.
-  This covers an account that syncs only through a shared folder and is created without a home
-  (§18, `createWithoutHome`): the no-home warning comes after creation as `notices.noHome`, and
-  the no-theft-safety warning for a separate recovery unit and no home (`recoveryKeys`, which
-  `create()` accepts with `createWithoutHome`) is not given by the sessions at all, so the app
-  gives both.
+- **The reference session exposes key warnings after creation** (§21.1 item 7).
+  Check the applicable creation warnings before calling `create()`. The device
+  flow asks for confirmation before opening a no-home iCloud copy on a second
+  device. A separate recovery unit without a home still needs the theft warning.
 - **A revoke keeps only what this device holds.** Keeping everything a revoked member wrote
   names that member's heads in each namespace the revoking device holds. An app syncs only its
   `libraryNamespaces`, so a revoke made from an app with a narrower library, on its own storage,
@@ -59,7 +56,7 @@ in 0.5.x or in a host.
   scheduling (BGTask, WorkManager); 64 KiB chunks are the resume unit.
 - App extensions (Safari, share) cannot write blobs: the ingress envelope is 32 KiB and has no
   blob path.
-- iCloud placeholder chunks surface as inaccessible, not hydrated automatically.
+- The Apple folder medium requests download of iCloud placeholders and reports a pending download. Real iCloud delivery has yet to be tested on two devices.
 
 ## Platforms and performance
 
