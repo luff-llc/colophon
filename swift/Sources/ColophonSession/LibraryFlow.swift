@@ -205,6 +205,8 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     func passkeyNudgeShown()
 
     /// Makes a passkey, adds it as a key of the library, and gives the library a home.
+    /// Registration creates the credential. A second, challenge-bound assertion proves possession
+    /// and supplies the PRF output for its unlock slot.
     func addPasskey() async
     /// Asks for a passkey of an existing library and lets this device in with it.
     func signInWithPasskey() async

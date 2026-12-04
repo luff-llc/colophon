@@ -7,7 +7,10 @@ public struct PasskeyGet: Sendable {
     public let signature: Data
     public let authenticatorData: Data
     public let clientData: Data
-    public init(credential: Data, signature: Data, authenticatorData: Data, clientData: Data) {
+    /// An unverified account lookup hint. The signed history must establish the credential’s authority.
+    public let userHandle: Data?
+    public init(credential: Data, signature: Data, authenticatorData: Data, clientData: Data, userHandle: Data? = nil) {
+        self.userHandle = userHandle
         self.credential = credential; self.signature = signature; self.authenticatorData = authenticatorData; self.clientData = clientData
     }
 }

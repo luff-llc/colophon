@@ -268,12 +268,24 @@ public struct ColophonJoin: Sendable {
     /// Nothing is stored. A home that refuses the passkey (`403 refused:revoked`: not a current controller of this
     /// account) or a history that is not accepted throws `JoinError`; a passkey failure is thrown as the authenticator gave it.
     public func readHistoryWithPasskey(_ passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil) async throws -> PasskeyHistory {
+        let first = try await Self.discover(passkey)
+        return try await readHistoryWithPasskey(passkey, first: first, ownerKeyID: ownerKeyID)
+    }
+
+    // The first assertion can also supply the account lookup hint before the join knows its destination.
+    static func discover(_ passkey: any PasskeyAuthenticator) async throws -> (body: Data, get: PasskeyGet) {
         // Identify: one get over a body this device chose, never sent anywhere.
         var body = Data(count: 32)
         let status = body.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
         guard status == errSecSuccess else { throw JoinError.rejected(code: "unavailable", detail: "no randomness") }
-        let first = try await passkey.get(challenge: Self.base64url(Data(SHA256.hash(data: body))), credential: nil)
-        var candidates = try points(body, rp: passkey.rp, first, keyID: ownerKeyID)
+        let assertion = try await passkey.get(challenge: base64url(Data(SHA256.hash(data: body))), credential: nil)
+        return (body, assertion)
+    }
+
+    func readHistoryWithPasskey(_ passkey: any PasskeyAuthenticator, first discovery: (body: Data, get: PasskeyGet),
+                                ownerKeyID: String? = nil) async throws -> PasskeyHistory {
+        let first = discovery.get
+        var candidates = try points(discovery.body, rp: passkey.rp, first, keyID: ownerKeyID)
         var attempt = 0
         while true {
             attempt += 1
@@ -319,9 +331,13 @@ public struct ColophonJoin: Sendable {
     /// stored or signed.
     @MainActor public func approveOwnJoinWithPasskey(_ passkey: any PasskeyAuthenticator, ownerKeyID: String? = nil,
                                                      open: @MainActor (OwnerPasskey) async throws -> ColophonSession) async throws -> ColophonSession {
-        let request = try await request()
-        let member = try await memberID()
         let history = try await readHistoryWithPasskey(passkey, ownerKeyID: ownerKeyID)
+        return try await approveOwnJoinWithPasskey(history: history, open: open).session
+    }
+
+    @MainActor func approveOwnJoinWithPasskey(history: PasskeyHistory,
+                                             open: @MainActor (OwnerPasskey) async throws -> ColophonSession)
+        async throws -> (session: ColophonSession, history: AdmittedHistory) {
         let roles = history.signerController.roles
         guard roles.contains(.approve) || roles.contains(.control) else {
             throw JoinError.rejected(code: "refused:outOfScope", detail: "the passkey holds neither approve nor control")
@@ -329,6 +345,8 @@ public struct ColophonJoin: Sendable {
         guard history.signerController.ownSlot else {
             throw JoinError.rejected(code: "refused:outOfScope", detail: "the passkey holds no slot of its own")
         }
+        let request = try await request()
+        let member = try await memberID()
         try await Self.store(history.files, request: request, member: member, medium: try configuration.location.resolve())
         let session = try await open(history.signer)
         let owner = try await KeyCustody.keyID(of: session.worker.configuration.ownerController)
@@ -349,7 +367,7 @@ public struct ColophonJoin: Sendable {
         // Returned once the home holds the grant: this member's own key then reads the history there.
         for _ in 0..<Self.attempts {
             await session.syncNow()
-            if case .admitted = try await fetchHistory() { return session }
+            if case .admitted(let accepted) = try await fetchHistory() { return (session, accepted) }
         }
         throw JoinError.rejected(code: "unavailable",
                                  detail: "the grant is stored on this device but the home does not hold it yet; the session publishes it at its next sync")

@@ -15,6 +15,8 @@ import Observation
     public private(set) var libraryID: String?
     public private(set) var memberID: String?
     public private(set) var members: [AccountMember] = []
+    private(set) var libraryKeys: [Controller] = []
+    private(set) var libraryOwnerSlots: [Set<String>] = []
     public private(set) var requests: [AccessRequest] = []
     public private(set) var lastError: String?
     public private(set) var context = UUID()
@@ -374,6 +376,13 @@ import Observation
         let lease = context
         do { let snapshot = try await worker.revoke(memberID); if lease == context { apply(snapshot) } }
         catch { if lease == context { handleCommandError(error) }; throw error }
+    }
+    func removeLibraryKey(_ id: String) async throws {
+        await restore()
+        let lease = context
+        let snapshot = try await worker.removeLibraryKey(id)
+        guard lease == context else { throw SessionError.destinationChanged }
+        apply(snapshot)
     }
     /// Leaves locally; does not revoke the member or delete the person's records.
     public func leave() async throws {
@@ -871,6 +880,7 @@ import Observation
         phase = snapshot.phase; revision = snapshot.revision; namespaceRevisions = snapshot.namespaceRevisions
         if snapshot.phase.isStopped { syncState = .disabled }
         libraryID = snapshot.libraryID ?? libraryID; memberID = snapshot.memberID ?? memberID
+        libraryKeys = snapshot.controllers; libraryOwnerSlots = snapshot.ownerSlots
         members = snapshot.members; requests = snapshot.requests; notices = snapshot.notices; homes = snapshot.homes
         var duties = snapshot.duties; duties.submissions = submissions.values.sorted { $0.object < $1.object }; self.duties = duties
         usable = !lost
@@ -879,7 +889,7 @@ import Observation
         lastError = nil
     }
     private func invalidateContext() {
-        context = UUID(); usable = false; members = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
+        context = UUID(); usable = false; members = []; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
         for invalidate in caches.values { invalidate([], true) }
     }
     private func handleCommandError(_ error: any Error) {

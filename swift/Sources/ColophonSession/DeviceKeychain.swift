@@ -9,6 +9,7 @@ public struct DeviceAccount: Codable, Sendable, Equatable {
     var memberID: String?
     var apps: [String] = []
     var history: DeviceAuthorityCopy?
+    var ownerPasskey: Data?
 
     public init(account: String, home: URL?, homeLabel: String) {
         self.account = account; self.home = home; self.homeLabel = homeLabel
@@ -134,6 +135,14 @@ public struct DeviceKeychain: Sendable {
         }
         var new = old
         new.accounts.remove(at: index)
+        new.current = nil
+        try writeNote(new, replacing: old)
+    }
+
+    /// Clears this library’s selection while keeping its note and keys for records saved aside.
+    func deselect(_ account: String) throws {
+        guard let old = try readNote(), old.current == account else { throw SessionError.destinationChanged }
+        var new = old
         new.current = nil
         try writeNote(new, replacing: old)
     }

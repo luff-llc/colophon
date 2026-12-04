@@ -128,15 +128,22 @@ public struct SystemWebAuthnCeremonies: WebAuthnCeremonies {
   /// Gets any passkey of `rpID` the platform lists (no allowed credentials, no PRF) and passes signed bytes through
   /// unchanged.
   public func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool) async throws -> AssertionResult {
+    try await assertDiscoverable(rpID: rpID, challenge: challenge, requireVerification: requireVerification,
+                                 preferImmediatelyAvailableCredentials: false)
+  }
+
+  public func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool,
+                                 preferImmediatelyAvailableCredentials: Bool) async throws -> AssertionResult {
     let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: rpID)
     let request = provider.createCredentialAssertionRequest(challenge: challenge)
+    request.allowedCredentials = []
     request.userVerificationPreference = requireVerification ? .required : .preferred
-    let authorization = try await Self.authorize(request)
+    let authorization = try await Self.authorize(request, immediatelyAvailable: preferImmediatelyAvailableCredentials)
     guard let credential = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialAssertion else {
       throw KeyProviderError.credentialMissing
     }
     return AssertionResult(credentialID: credential.credentialID, signature: credential.signature,
-      authenticatorData: credential.rawAuthenticatorData, clientData: credential.rawClientDataJSON, prfOutput: nil)
+      authenticatorData: credential.rawAuthenticatorData, clientData: credential.rawClientDataJSON, prfOutput: nil, userHandle: credential.userID)
   }
 
   /// Takes the PRF output into `SecretBytes` straight from the platform's `SymmetricKey` (one copy, inside its own
@@ -149,12 +156,12 @@ public struct SystemWebAuthnCeremonies: WebAuthnCeremonies {
     return secret.count == 0 ? nil : secret
   }
 
-  @MainActor private static func authorize(_ request: ASAuthorizationRequest) async throws -> ASAuthorization {
+  @MainActor private static func authorize(_ request: ASAuthorizationRequest, immediatelyAvailable: Bool = false) async throws -> ASAuthorization {
     guard let presentation = WebAuthnPresentationContext.current else {
       throw KeyProviderError.unsupportedHere
     }
     let window = try presentation.capturedWindow()
-    let coordinator = Coordinator(presentationWindow: window)
+    let coordinator = Coordinator(presentationWindow: window, immediatelyAvailable: immediatelyAvailable)
     let controller = ASAuthorizationController(authorizationRequests: [request])
     coordinator.controller = controller
     controller.delegate = coordinator
@@ -174,7 +181,11 @@ public struct SystemWebAuthnCeremonies: WebAuthnCeremonies {
         if Task.isCancelled { coordinator.cancel(); return }
         pendingPresentation = presentation.enqueuePresentation({ [weak coordinator] in
           guard coordinator?.continuation != nil else { return }
-          controller.performRequests()
+          if immediatelyAvailable {
+            controller.performRequests(options: .preferImmediatelyAvailableCredentials)
+          } else {
+            controller.performRequests()
+          }
         }, onFailure: { [weak coordinator] error in coordinator?.fail(error) })
       }
     } onCancel: {
@@ -193,7 +204,10 @@ public struct SystemWebAuthnCeremonies: WebAuthnCeremonies {
   var keepAlive: Coordinator?
   private let presentationWindow: ASPresentationAnchor
 
-  init(presentationWindow: ASPresentationAnchor) {
+  private let immediatelyAvailable: Bool
+
+  init(presentationWindow: ASPresentationAnchor, immediatelyAvailable: Bool) {
+    self.immediatelyAvailable = immediatelyAvailable
     self.presentationWindow = presentationWindow
     super.init()
   }
@@ -210,7 +224,11 @@ public struct SystemWebAuthnCeremonies: WebAuthnCeremonies {
   }
 
   func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
-    finish(.failure(KeyProviderError.map(error)))
+    if immediatelyAvailable, (error as? ASAuthorizationError)?.code == .notHandled {
+      finish(.failure(KeyProviderError.credentialMissing))
+    } else {
+      finish(.failure(KeyProviderError.map(error)))
+    }
   }
 
   func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {

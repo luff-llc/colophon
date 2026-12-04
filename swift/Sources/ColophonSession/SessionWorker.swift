@@ -35,6 +35,8 @@ struct SessionSnapshot: Sendable {
     var libraryID: String?
     var memberID: String?
     var members: [AccountMember] = []
+    var controllers: [Controller] = []
+    var ownerSlots: [Set<String>] = []
     var requests: [AccessRequest] = []
     var notices: SessionNotices = .empty
     var homes: [Home] = []
@@ -598,10 +600,10 @@ actor SessionWorker {
     // MARK: Snapshot
 
     private func snapshot(phase: SessionPhase, members: [AccountMember] = [], requests: [AccessRequest] = [],
-                          notices: SessionNotices = .empty, revisions: [String: UInt64] = [:], homes: [Home] = [], duties: HostDuties = .none) -> SessionSnapshot {
+                          controllers: [Controller] = [], ownerSlots: [Set<String>] = [], notices: SessionNotices = .empty, revisions: [String: UInt64] = [:], homes: [Home] = [], duties: HostDuties = .none) -> SessionSnapshot {
         advanceRevision(phase: phase, revisions: revisions)
         return SessionSnapshot(phase: phase, revision: revision, namespaceRevisions: revisions, libraryID: accountID, memberID: memberID,
-                               members: members, requests: requests, notices: notices, homes: homes, duties: duties)
+                               members: members, controllers: controllers, ownerSlots: ownerSlots, requests: requests, notices: notices, homes: homes, duties: duties)
     }
 
     /// The revision counter moves whenever the published phase or namespace revisions change.
@@ -625,9 +627,13 @@ actor SessionWorker {
         }
         let (phase, revisions) = try await readiness(engine, standing: standing)
         if homes.isEmpty, let accountID { try publishDeviceAuthority(account: accountID) }
+        let (controllers, ownerSlots) = try await engine.run { engine in
+            let controllers = try engine.controllers()
+            return (controllers, Self.usableOwnerSlots(controllers: controllers, slots: try engine.slots()))
+        }
         let notices = try await currentNotices()
         let duties = try await hostDuties(notices: notices, homes: homes)
-        return snapshot(phase: phase, members: members, requests: pending, notices: notices, revisions: phase == .ready ? revisions : [:],
+        return snapshot(phase: phase, members: members, requests: pending, controllers: controllers, ownerSlots: ownerSlots, notices: notices, revisions: phase == .ready ? revisions : [:],
                         homes: homes, duties: duties)
     }
 
@@ -1101,6 +1107,35 @@ actor SessionWorker {
                 let signers = try await signers(owner, ownerID: ownerID, need: .control)
                 let written = try await owner.execute(custody: custody) {
                     engine in try withEntropy(32) { try engine.beginRevoke(member: member, keep: RevokeKeep(mode: .everything, kept: [], heads: []), signers: signers, entropy: $0) }
+                }
+                try await persist(written, on: owner)
+            }
+            return try await reconcile()
+        }
+    }
+    private nonisolated static func usableOwnerSlots(controllers: [Controller], slots: [SlotInfo]) -> [Set<String>] {
+        let active = controllers.filter { !$0.suspended && !$0.provisional }
+        let activeIDs = Set(active.map(\.id))
+        let owners = Set(active.filter { $0.roles.contains(.control) }.map(\.id))
+        return slots.map { Set($0.controllers.map(\.id)) }
+            .filter { $0.isSubset(of: activeIDs) && !$0.isDisjoint(with: owners) }
+    }
+
+    func removeLibraryKey(_ id: String) async throws -> SessionSnapshot {
+        try await gated {
+            if engine == nil { _ = try await reconcile() }
+            guard let engine else { throw SessionError.notReady }
+            let ownerSlots = try await engine.run {
+                Self.usableOwnerSlots(controllers: try $0.controllers(), slots: try $0.slots())
+            }
+            guard ownerSlots.contains(where: { !$0.contains(id) }) else { throw SessionError.invalidCommand }
+            try await withOwner { owner, custody, ownerID in
+                let signers = try await signers(owner, ownerID: ownerID, need: .control)
+                let written = try await owner.execute(custody: custody) { engine in
+                    try withEntropy(64) {
+                        try engine.beginRemoveController(remove: [id], keep: [], signers: signers,
+                                                         rule: .control, rotate: true, entropy: $0)
+                    }
                 }
                 try await persist(written, on: owner)
             }

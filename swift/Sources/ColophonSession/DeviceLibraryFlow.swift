@@ -1,3 +1,4 @@
+import ColophonKeys
 import Foundation
 import Observation
 
@@ -10,10 +11,13 @@ public struct LibraryFlowSettings: Sendable {
     public let nudgeItemCount: Int
     public let nudgeAge: TimeInterval
     public let now: @Sendable () -> Date
+    /// Returns the app’s currently visible item count for the passkey nudge, if available.
+    public let itemCount: (@MainActor @Sendable (ColophonSession) -> Int)?
 
     public init(appName: String, defaultHomeBase: URL, defaultHomeLabel: String, relyingParty: String,
                 otherApps: [String] = [], nudgeItemCount: Int = 20, nudgeAge: TimeInterval = 7 * 86_400,
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                now: @escaping @Sendable () -> Date = { Date() },
+                itemCount: (@MainActor @Sendable (ColophonSession) -> Int)? = nil) {
         self.appName = appName
         self.defaultHomeBase = defaultHomeBase
         self.defaultHomeLabel = defaultHomeLabel
@@ -22,6 +26,7 @@ public struct LibraryFlowSettings: Sendable {
         self.nudgeItemCount = nudgeItemCount
         self.nudgeAge = nudgeAge
         self.now = now
+        self.itemCount = itemCount
     }
 }
 
@@ -30,7 +35,7 @@ public struct LibraryFlowSettings: Sendable {
     public private(set) var session: ColophonSession?
     public private(set) var isWorking = false
     public private(set) var notice: LibraryNotice?
-    public private(set) var protection: LibraryProtection = .thisDeviceOnly
+    public var protection: LibraryProtection { protection(for: session?.libraryKeys ?? []) }
     public var isOffline: Bool {
         guard let session else { return false }
         if case .offline = session.settledSyncState { return true }
@@ -40,20 +45,73 @@ public struct LibraryFlowSettings: Sendable {
         }
     }
 
-    public var passkeyNudgeDue: Bool { false }
-    public var keys: [LibraryKey] { [] }
-    public var devices: [LibraryDevice] { [] }
-    public var access: [LibraryAccess] { [] }
+    public var passkeyNudgeDue: Bool {
+        guard let session, session.hasUsableContent, protection == .thisDeviceOnly, nudge.count < 3 else { return false }
+        let now = settings.now()
+        if let last = nudge.last {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .gmt
+            return calendar.date(byAdding: .month, value: 1, to: last).map { now >= $0 } ?? false
+        }
+        return settings.itemCount.map { $0(session) >= settings.nudgeItemCount } == true
+            || created.map { now.timeIntervalSince($0) >= settings.nudgeAge } == true
+    }
+
+    public var keys: [LibraryKey] {
+        let controllers = (session?.libraryKeys ?? []).filter { !$0.provisional }
+        let ownerSlots = session?.libraryOwnerSlots ?? []
+        return controllers.map { controller in
+            let kind: LibraryKey.Kind = switch controller.form {
+            case .webauthn: controller.key.rp == settings.relyingParty ? .passkey : .securityKey
+            default: controller.id == deviceOwnerID ? .thisDevice : .otherDevice
+            }
+            return LibraryKey(id: controller.id, kind: kind, name: controller.label, made: nil, lastUsed: nil,
+                              changesKeys: controller.roles.contains(.control) && !controller.suspended,
+                              isLastOwner: !ownerSlots.contains { !$0.contains(controller.id) })
+        }
+    }
+
+    public var devices: [LibraryDevice] {
+        currentMembers.filter { $0.kind == .device }.map {
+            LibraryDevice(id: $0.id, name: $0.label, isThisDevice: $0.id == session?.memberID, added: nil, lastSeen: nil)
+        }
+    }
+
+    public var access: [LibraryAccess] {
+        currentMembers.filter { $0.kind == .app || $0.kind == .agent }.map {
+            let namespaces = $0.grant?.namespaces ?? []
+            return LibraryAccess(id: $0.id, name: $0.label, reads: namespaces,
+                                 changes: $0.grant?.access.contains(.write) == true ? namespaces : [],
+                                 ends: $0.expiresMs.map { Date(timeIntervalSince1970: Double($0) / 1000) })
+        }
+    }
+    private var currentMembers: [AccountMember] {
+        let now = settings.now().timeIntervalSince1970 * 1000
+        return (session?.members ?? []).filter { member in
+            member.revokedAt == nil && !member.provisional && (member.expiresMs.map { Double($0) >= now } ?? true)
+        }
+    }
     public private(set) var home: LibraryHome?
 
     private let app: DeviceApp
     private let settings: LibraryFlowSettings
+    private let ceremonies: any WebAuthnCeremonies
+    private var deviceOwnerID: String?
+    private var created: Date?
+    private struct Nudge: Codable {
+        var count = 0
+        var last: Date?
+    }
+    private var nudge = Nudge()
+    private var pendingApproval: (asking: DeviceAsking, scanned: ScannedRequest, context: UUID)?
 
-    public init(app: DeviceApp, settings: LibraryFlowSettings) {
+    public init(app: DeviceApp, settings: LibraryFlowSettings,
+                ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies()) {
         var app = app
         app.now = settings.now
         self.app = app
         self.settings = settings
+        self.ceremonies = ceremonies
     }
 
     public func start() async {
@@ -85,14 +143,15 @@ public struct LibraryFlowSettings: Sendable {
                 try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now())
             }
             state = .starting
-            try await launch()
+            try await launch(tryQuietPasskey: !settingAside)
         } catch {
-            state = settingAside && state != .starting ? previous : .unreachable
+            if Self.notice(for: error) == .passkeyCancelled { state = previous }
+            else { state = settingAside && state != .starting ? previous : .unreachable }
             notice = LibraryNotice(kind: Self.notice(for: error))
         }
     }
 
-    private func launch() async throws {
+    private func launch(tryQuietPasskey: Bool) async throws {
         let records = try await LibraryRecords.inspect(app.records, now: settings.now())
         let hasKey = try app.keychain.hasMemberKey()
         let note = try hasKey ? app.keychain.account() : nil
@@ -113,13 +172,20 @@ public struct LibraryFlowSettings: Sendable {
         guard hasCurrentKey, let note else {
             // A stale note with no identity is neither admission nor a reason to lose local records.
             if !hasKey || note != nil { try app.keychain.discardStaleAccount(note) }
+            if tryQuietPasskey, try await openWithPasskey(immediatelyAvailable: true) { return }
             let created = try await ColophonDevice.create(app, home: nil, owner: app.keychain.ownerKeys)
-            try openCreated(created)
+            try await openCreated(created)
             return
         }
 
         let hasOwner = try app.keychain.hasOwnerKey()
-        let owner: any AsyncKeyProvider = hasOwner ? app.keychain.ownerKeys : NoOwnerHere()
+        deviceOwnerID = hasOwner ? try await KeyCustody.keyID(of: app.keychain.ownerKeys) : nil
+        let owner: any AsyncKeyProvider
+        if let descriptor = note.ownerPasskey {
+            owner = PasskeyProvider(descriptor: try KeyDescriptor(stored: descriptor), ceremonies: ceremonies)
+        } else {
+            owner = hasOwner ? app.keychain.ownerKeys : NoOwnerHere()
+        }
         switch try await ColophonDevice.open(app, owner: owner) {
         case .noAccount:
             throw SessionError.destinationChanged
@@ -141,11 +207,6 @@ public struct LibraryFlowSettings: Sendable {
                 }
                 throw SessionError.notReady
             }
-            let controllers = try await candidate.worker.libraryControllers()
-            if controllers.contains(where: {
-                $0.form == .webauthn && $0.key.rp == settings.relyingParty && $0.hasSlot
-                    && $0.roles.contains(.recover) && !$0.suspended && !$0.provisional
-            }) { protection = .passkey }
             if let address = note.home {
                 let expected = settings.defaultHomeBase.appendingPathComponent(note.account)
                 let isDefault = normalizedAddress(address) == normalizedAddress(expected)
@@ -155,10 +216,11 @@ public struct LibraryFlowSettings: Sendable {
             let arrival: LibraryArrival
             if !records.hasRecords, !previousApps.contains(settings.appName) {
                 let knownApps = previousApps.filter { $0 != settings.appName }
-                arrival = .sharedWithOtherApps(otherApps: knownApps.isEmpty ? settings.otherApps : knownApps, protection: protection)
+                arrival = .sharedWithOtherApps(otherApps: knownApps.isEmpty ? settings.otherApps : knownApps, protection: protection(for: candidate.libraryKeys))
             } else {
                 arrival = .returning
             }
+            loadNudge(for: note.account)
             session = candidate
             state = .open(arrival)
             if isOffline || candidate.settledSyncState == .unauthorized { notice = LibraryNotice(kind: .notSyncing) }
@@ -172,10 +234,12 @@ public struct LibraryFlowSettings: Sendable {
         return address
     }
 
-    private func openCreated(_ candidate: ColophonSession) throws {
+    private func openCreated(_ candidate: ColophonSession) async throws {
         do {
             guard let account = candidate.libraryID else { throw SessionError.notReady }
+            deviceOwnerID = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
             _ = try registerApp(in: account)
+            loadNudge(for: account)
             session = candidate
             state = .open(.created)
         } catch {
@@ -194,12 +258,16 @@ public struct LibraryFlowSettings: Sendable {
     }
 
     private func foundRecords(_ records: LibraryRecords) {
-        state = .foundRecords(FoundLibrary(canUsePasskey: false, unsentItems: records.unsentItems,
+        state = .foundRecords(FoundLibrary(canUsePasskey: records.account != nil && !records.localOnly, unsentItems: records.unsentItems,
                                            unsentItemsKnown: records.unsentItemsKnown))
     }
 
     private static func notice(for error: any Error) -> LibraryNotice.Kind {
         switch error {
+        case KeyProviderError.cancelled, is CancellationError:
+            return .passkeyCancelled
+        case KeyProviderError.credentialMissing, KeyProviderError.unsupportedHere:
+            return .passkeyNotHere
         case HomeTransportError.offline, JoinError.rejected(code: "unavailable", detail: _):
             return .notSyncing
         case JoinError.refused(status: 429, code: _), JoinError.refused(status: 503, code: _):
@@ -209,20 +277,231 @@ public struct LibraryFlowSettings: Sendable {
         }
     }
 
-    public func passkeyNudgeShown() {}
+    private func protection(for controllers: [Controller]) -> LibraryProtection {
+        let recovery = controllers.filter { $0.form == .webauthn && $0.hasSlot && $0.roles.contains(.recover)
+            && !$0.provisional && !$0.suspended }
+        if recovery.contains(where: { $0.key.rp == settings.relyingParty }) { return .passkey }
+        return recovery.isEmpty || controllers.contains {
+            $0.form != .webauthn && $0.roles.contains(.control) && !$0.suspended && !$0.provisional
+        } ? .thisDeviceOnly : .securityKeysOnly
+    }
+
+    private func nudgeFile(for account: String) -> URL {
+        app.privateContainer.appendingPathComponent("Passkey nudges").appendingPathComponent(account + ".json")
+    }
+
+    private func loadNudge(for account: String) {
+        created = LibraryRecords.creationDate(in: app.records)
+        let data = try? AtomicFile.read(nudgeFile(for: account), maximumBytes: 1024)
+        nudge = data.flatMap { try? JSONDecoder().decode(Nudge.self, from: $0) } ?? Nudge()
+    }
+
+    public func passkeyNudgeShown() {
+        guard passkeyNudgeDue, let account = session?.libraryID else { return }
+        let shown = Nudge(count: nudge.count + 1, last: settings.now())
+        do {
+            try AtomicFile.write(JSONEncoder().encode(shown), to: nudgeFile(for: account))
+            nudge = shown
+        } catch { notice = LibraryNotice(kind: .couldNotFinish) }
+    }
     public func addPasskey() async { unavailableAction() }
-    public func signInWithPasskey() async { unavailableAction() }
+    public func signInWithPasskey() async {
+        guard !isWorking, session == nil else { return }
+        let previous = state
+        isWorking = true
+        notice = nil
+        state = .signingIn
+        defer { isWorking = false }
+        do {
+            _ = try await openWithPasskey(immediatelyAvailable: false)
+        } catch {
+            state = previous
+            notice = LibraryNotice(kind: Self.notice(for: error))
+        }
+    }
+
+    @discardableResult
+    private func openWithPasskey(immediatelyAvailable: Bool) async throws -> Bool {
+        let passkeys = DiscoverablePasskeys(rp: settings.relyingParty, ceremonies: ceremonies,
+                                           preferImmediatelyAvailableCredentials: immediatelyAvailable)
+        let discovery: (body: Data, get: PasskeyGet)
+        do { discovery = try await ColophonJoin.discover(passkeys) }
+        catch KeyProviderError.credentialMissing where immediatelyAvailable { return false }
+        catch KeyProviderError.unsupportedHere where immediatelyAvailable { return false }
+        guard let handle = discovery.get.userHandle, handle.count == 64,
+              handle.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              let account = String(data: handle, encoding: .utf8) else {
+            throw KeyProviderError.credentialMissing
+        }
+
+        state = .signingIn
+        let records = try await LibraryRecords.inspect(app.records, now: settings.now())
+        guard try app.keychain.account() == nil, !records.hasRecords || records.account == account else {
+            throw SessionError.destinationChanged
+        }
+        let address = settings.defaultHomeBase.appendingPathComponent(account)
+        let configuration = HomeConfiguration(endpoint: address, label: settings.defaultHomeLabel, transport: app.homeTransport)
+        guard configuration.isAllowed else { throw SessionError.insecureHome }
+
+        // A cancelled or refused ceremony must leave the app’s previous records and note alone.
+        var staging = app
+        staging.records = .memory(MemoryMedium())
+        staging.privateContainer = app.privateContainer.appendingPathComponent("Passkey sign-in " + UUID().uuidString)
+        let join = ColophonJoin.recovery(configuration: staging.configuration(home: configuration), account: account, home: address)
+        let history = try await join.readHistoryWithPasskey(passkeys, first: discovery)
+        guard history.signerController.roles.contains(.control), history.signerController.ownSlot else {
+            throw SessionError.ownerRequired
+        }
+
+        let descriptor = try KeyDescriptor(passkey: history.signer)
+        let owner = PasskeyProvider(descriptor: descriptor, ceremonies: ceremonies)
+        let member = try await join.memberID()
+        let admissionSession = ColophonSession(configuration: staging.configuration(home: configuration, owner: owner),
+                                               expectedAccount: account)
+        defer { try? FileManager.default.removeItem(at: staging.privateContainer) }
+        let accepted: AdmittedHistory
+        do {
+            switch try await join.fetchDeviceHistory() {
+            case .notAdmitted:
+                accepted = try await join.approveOwnJoinWithPasskey(history: history) { _ in admissionSession }.history
+            case .admitted(let existing):
+                // A previous attempt may already have published the grant before saving the device note.
+                try await ColophonJoin.store(existing.files, request: existing.request, member: member,
+                                             medium: staging.records.resolve())
+                await admissionSession.restore()
+                guard admissionSession.members.contains(where: {
+                    $0.id == member && $0.grantedBy.contains(history.signerController.id)
+                }) else { throw SessionError.ownerRequired }
+                accepted = existing
+            }
+        } catch {
+            await admissionSession.lock()
+            throw error
+        }
+        await admissionSession.lock()
+        try Task.checkCancellation()
+
+        let latest = try await LibraryRecords.inspect(app.records, now: settings.now())
+        guard try app.keychain.account() == nil, !latest.hasRecords || latest.account == account else {
+            throw SessionError.destinationChanged
+        }
+        try await ColophonJoin.store(accepted.files, request: accepted.request, member: member, medium: app.records.resolve())
+        var note = DeviceAccount(account: account, home: address, homeLabel: settings.defaultHomeLabel)
+        note.apps = [settings.appName]
+        note.memberID = member
+        note.ownerPasskey = try descriptor.stored
+        try app.keychain.setAccountForOpening(note)
+        let opening = try await ColophonDevice.open(app, owner: owner)
+        guard case .opened(let candidate) = opening else { throw SessionError.notReady }
+        guard candidate.libraryID == account, candidate.memberID == member, candidate.hasUsableContent else {
+            candidate.stopSync()
+            throw SessionError.notReady
+        }
+        loadNudge(for: account)
+        session = candidate
+        home = LibraryHome(name: settings.defaultHomeLabel, address: address, isDefault: true)
+        state = .open(.welcomedBack(itemsOnTheirWay: nil))
+        return true
+    }
     public func addSecurityKey(named name: String) async { unavailableAction() }
-    public func removeKey(_ id: String) async { unavailableAction() }
+    public func removeKey(_ id: String) async {
+        await manage { session in
+            guard keys.contains(where: { $0.id == id && !$0.isLastOwner }) else { throw SessionError.invalidCommand }
+            try await session.removeLibraryKey(id)
+            if session.hasConfiguredHomes { await session.syncNow() }
+        }
+    }
     public func askAnotherDevice() async { unavailableAction() }
     public func checkAgain() async { unavailableAction() }
     public func stopWaiting() async { unavailableAction() }
-    public func read(code: String) async -> DeviceAsking? { unavailableAction(); return nil }
-    public func allow(_ asking: DeviceAsking) async { unavailableAction() }
-    public func refuse(_ asking: DeviceAsking) async { unavailableAction() }
-    public func removeDevice(_ id: String) async { unavailableAction() }
-    public func removeAccess(_ id: String) async { unavailableAction() }
-    public func leave() async { unavailableAction() }
+
+    public func read(code: String) async -> DeviceAsking? {
+        guard !isWorking, let session else { return nil }
+        isWorking = true
+        defer { isWorking = false }
+        if let pendingApproval { try? await session.abandonApproval(pendingApproval.scanned.pairing) }
+        pendingApproval = nil
+        let context = session.context
+        guard code.utf8.count <= 1 << 16,
+              let scanned = try? await session.scanRequest(Data(code.utf8)), session.context == context else { return nil }
+        let request = scanned.request
+        guard request.kind == .device, request.id != session.memberID else {
+            try? await session.abandonApproval(scanned.pairing)
+            return nil
+        }
+        let asking = DeviceAsking(id: request.id, name: request.label, reads: request.namespaces,
+                                  changes: request.writeNamespaces)
+        pendingApproval = (asking, scanned, context)
+        return asking
+    }
+
+    public func allow(_ asking: DeviceAsking) async {
+        await manage { session in
+            guard let approval = pendingApproval, approval.asking == asking, approval.context == session.context else {
+                throw SessionError.destinationChanged
+            }
+            pendingApproval = nil
+            try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing)
+            if session.hasConfiguredHomes { await session.syncNow() }
+        }
+    }
+
+    public func refuse(_ asking: DeviceAsking) async {
+        await manage { session in
+            guard let approval = pendingApproval, approval.asking == asking, approval.context == session.context else {
+                throw SessionError.destinationChanged
+            }
+            pendingApproval = nil
+            try await session.abandonApproval(approval.scanned.pairing)
+        }
+    }
+
+    public func removeDevice(_ id: String) async {
+        await manage { session in
+            guard devices.contains(where: { $0.id == id && !$0.isThisDevice }) else { throw SessionError.invalidCommand }
+            try await session.revoke(memberID: id)
+            if session.hasConfiguredHomes { await session.syncNow() }
+        }
+    }
+
+    public func removeAccess(_ id: String) async {
+        await manage { session in
+            guard access.contains(where: { $0.id == id }) else { throw SessionError.invalidCommand }
+            try await session.revoke(memberID: id)
+            if session.hasConfiguredHomes { await session.syncNow() }
+        }
+    }
+
+    public func leave() async {
+        await manage { session in
+            guard let account = session.libraryID, try app.keychain.account()?.account == account else {
+                throw SessionError.destinationChanged
+            }
+            await session.lock()
+            let keychain = app.keychain
+            do {
+                try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
+                    try keychain.deselect(account)
+                }
+            } catch {
+                await session.unlock()
+                throw error
+            }
+            self.session = nil
+            pendingApproval = nil
+            home = nil
+            state = .starting
+        }
+    }
+
+    private func manage(_ action: (ColophonSession) async throws -> Void) async {
+        guard !isWorking, let session else { return }
+        isWorking = true
+        notice = nil
+        defer { isWorking = false }
+        do { try await action(session) }
+        catch { notice = LibraryNotice(kind: Self.notice(for: error)) }
+    }
 
     private func unavailableAction() {
         if !isWorking { notice = LibraryNotice(kind: .couldNotFinish) }
