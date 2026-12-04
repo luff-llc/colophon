@@ -157,7 +157,7 @@ public struct SystemWebAuthnCeremonies: WebAuthnCeremonies {
   }
 
   @MainActor private static func authorize(_ request: ASAuthorizationRequest, immediatelyAvailable: Bool = false) async throws -> ASAuthorization {
-    guard let presentation = WebAuthnPresentationContext.current else {
+    guard let presentation = WebAuthnPresentationContext.current ?? WebAuthnPresentationContext.ambient?.ambientScope() else {
       throw KeyProviderError.unsupportedHere
     }
     let window = try presentation.capturedWindow()

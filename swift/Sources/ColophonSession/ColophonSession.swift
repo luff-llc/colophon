@@ -656,7 +656,7 @@ import Observation
     private func runSync() async -> Bool {
         let lease = context, generation = lockGeneration
         await restore()
-        guard canPublish(lease, generation) else { return false }
+        guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: cannot publish, suspended \(suspended) phase \(phase)"); return false }
         // With no library there is nothing to exchange. A pass here would refresh to `noLibrary` and erase what a failed
         // `create()` just published (its `failed` phase and error), which an app would see as a missing error.
         guard libraryID != nil else { return false }
@@ -668,7 +668,10 @@ import Observation
         }
         do {
             let result = try await worker.exchange()
-            guard canPublish(lease, generation) else { return false }
+            guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return false }
+            if result.unauthorized || result.failed || result.homeUnavailable {
+                DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(result.homeUnavailable) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
+            }
             homeFaults = result.faults; homeIssues = result.issues
             lastSynced = .now
             if result.stopped { syncState = .disabled; await refresh(); return true }
@@ -688,16 +691,19 @@ import Observation
         } catch is CancellationError {
             return false
         } catch let error as HomeTransportError {
+            DeviceLibraryFlow.trace(error)
             guard canPublish(lease, generation) else { return false }
             if case .offline(let reason) = error { syncState = .offline(reason: reason) } else { syncState = .error(reason: error.localizedDescription) }
             await refreshOwed()
             return false
         } catch let error as ColophonError {
+            DeviceLibraryFlow.trace(error)
             guard canPublish(lease, generation) else { return false }
             syncState = .error(reason: error.localizedDescription)
             if error.isNewerFormat { fail(error) } else { await refreshOwed() }
             return false
         } catch {
+            DeviceLibraryFlow.trace(error)
             guard canPublish(lease, generation) else { return false }
             syncState = .error(reason: error.localizedDescription)
             await refreshOwed()

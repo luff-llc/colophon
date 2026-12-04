@@ -9,4 +9,12 @@ import SwiftUI
       .onDisappear { context.disappear() }
       .onChange(of: identity) { _, _ in context.invalidate() }
   }
+
+  /// Mounts the window of an app's one library gate and makes it the ambient window for key actions
+  /// (`WebAuthnPresentationContext.ambient`).
+  func webAuthnAmbientPresentation(_ context: WebAuthnPresentationContext) -> some View {
+    background(WebAuthnPresentationAnchor(presentation: context))
+      .onAppear { context.appear(); WebAuthnPresentationContext.ambient = context }
+      .onDisappear { context.disappear() }
+  }
 }

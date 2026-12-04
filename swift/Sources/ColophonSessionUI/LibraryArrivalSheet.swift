@@ -51,13 +51,17 @@ struct LibraryArrivalSheet: View {
                 LibraryPrimaryButton(title: LibraryFlowWords.Arrival.primaryHasPasskey, identifier: "library.arrival.continue", action: finish)
             }
             // "Not now · How this works" on one line when it fits.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    notNow
-                    Text(verbatim: "·").foregroundStyle(.tertiary).accessibilityHidden(true)
-                    howItWorks
+            if offersPasskey {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        notNow
+                        Text(verbatim: "·").foregroundStyle(.tertiary).accessibilityHidden(true)
+                        howItWorks
+                    }
+                    VStack(spacing: 0) { notNow; howItWorks }
                 }
-                VStack(spacing: 0) { notNow; howItWorks }
+            } else {
+                howItWorks
             }
         }
     }

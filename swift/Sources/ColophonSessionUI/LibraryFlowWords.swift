@@ -65,7 +65,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     public var nudgeTitle: String { "Your library lives on \(thisDevice) only" }
     public var nudgeLine: String {
-        "Nothing has been sent anywhere. If \(thisDevice) is lost or replaced, the library goes with it. A passkey keeps it safe and takes one tap."
+        "Nothing has been sent anywhere. If \(thisDevice) is lost or replaced, the library goes with it. A passkey keeps it safe and takes a moment."
     }
     public static let nudgePrimary = "Add Passkey"
     public static let nudgeDismiss = "Hide"
@@ -144,6 +144,14 @@ public struct LibraryFlowWords: Sendable, Equatable {
         let message = "They stay on \(thisDevice), apart from your library. Nothing is deleted."
         guard let unsent else { return ("Set aside \(items) that may not have been sent?", message) }
         return ("Set aside \(count(unsent))?", message)
+    }
+    public var signInConfirmation: (title: String, message: String, button: String) { signInConfirmation(unsent: nil) }
+    /// Signing in opens the other library in place of the one on this device; nothing is merged.
+    public func signInConfirmation(unsent: Int?) -> (title: String, message: String, button: String) {
+        let kept = unsent.map { count($0) } ?? "What is on \(thisDevice) now"
+        let verb = unsent == 1 ? "is" : unsent == nil ? "is" : "are"
+        return ("Open your other library?",
+                "\(kept) \(verb) kept aside on \(thisDevice), not moved into it.", "Open It")
     }
     public var leaveConfirmation: (title: String, message: String, button: String) {
         leaveConfirmation(unsent: nil)

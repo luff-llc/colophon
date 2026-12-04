@@ -1,3 +1,4 @@
+import ColophonKeys
 import ColophonSession
 import SwiftUI
 
@@ -13,6 +14,8 @@ public struct LibraryFlowGate<Welcome: View, Content: View>: View {
     private let welcome: () -> Welcome
     private let content: () -> Content
     @State private var started = false
+    /// The window passkey sheets are asked from.
+    @State private var passkeyWindow = WebAuthnPresentationContext()
     /// The set-aside waiting for confirmation, with its count when known.
     @State private var confirmingSetAside: PendingSetAside?
     @State private var confirmingLeave = false
@@ -62,8 +65,12 @@ public struct LibraryFlowGate<Welcome: View, Content: View>: View {
         .task {
             guard !started else { return }
             started = true
+            // The quiet passkey attempt needs this view's window; without it a returning person would be given a new
+            // library instead of their own.
+            for _ in 0..<100 where !passkeyWindow.isReady { try? await Task.sleep(for: .milliseconds(20)) }
             await flow.start()
         }
+        .webAuthnAmbientPresentation(passkeyWindow)
         .task(id: scenePhase) { await sceneChanged() }
         .confirmationDialog(confirmingSetAside.map { words.setAsideConfirmation(unsent: $0.unsent).title } ?? "",
                             isPresented: Binding(get: { confirmingSetAside != nil }, set: { if !$0 { confirmingSetAside = nil } }),
@@ -129,25 +136,26 @@ struct LibraryOpenContent<Welcome: View, Content: View>: View {
     private var locked: Bool { flow.session?.phase == .locked }
 
     var body: some View {
-        content()
-            .accessibilityHidden(locked)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 8) {
-                    if case .welcomedBack(let count) = moment {
-                        LibraryWelcomeBackBanner(words: words, itemsOnTheirWay: count) { flow.acknowledgeArrival() }
-                            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-                    }
-                    if flow.isOffline, flow.notice?.kind != .notSyncing {
-                        LibraryStatusPill(text: LibraryFlowWords.notSyncing, symbol: "icloud.slash")
-                    }
-                    if case .stopped = flow.session?.phase {
-                        LibraryStatusPill(text: words.stopped, symbol: "arrow.down.app")
-                    }
-                    if let session = flow.session { NoticesView(session: session) }
+        VStack(spacing: 0) {
+            // Above the content, not over it: an app's own navigation bar starts below these.
+            VStack(spacing: 8) {
+                if case .welcomedBack(let count) = moment {
+                    LibraryWelcomeBackBanner(words: words, itemsOnTheirWay: count) { flow.acknowledgeArrival() }
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 }
-                .padding(.horizontal, 12)
-                .animation(reduceMotion ? nil : .spring(duration: 0.35), value: moment)
+                if flow.isOffline, flow.notice?.kind != .notSyncing {
+                    LibraryStatusPill(text: LibraryFlowWords.notSyncing, symbol: "icloud.slash")
+                }
+                if case .stopped = flow.session?.phase {
+                    LibraryStatusPill(text: words.stopped, symbol: "arrow.down.app")
+                }
+                if let session = flow.session { NoticesView(session: session) }
             }
+            .padding(.horizontal, 12)
+            .animation(reduceMotion ? nil : .spring(duration: 0.35), value: moment)
+            content()
+                .accessibilityHidden(locked)
+        }
             .overlay {
                 if locked {
                     ZStack(alignment: .bottom) {

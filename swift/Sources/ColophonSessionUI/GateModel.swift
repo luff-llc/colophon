@@ -68,18 +68,12 @@ public enum GateModel {
 
     // MARK: Notices
 
-    /// Every notice, in the order a person should read them: the account has no home, it rests on one device, a change
+    /// Every notice, in the order a person should read them. A library on one device with no home is an ordinary
+    /// state (the passkey nudge and the Library page speak to it), so it raises no card; nor does a home that
+    /// cannot send notices, which the Home page says. A change
     /// is waiting (with its one-tap veto), a change is dead, changes took effect.
     public static func notices(_ notices: SessionNotices, duties: HostDuties = .none, now: Date = Date()) -> [NoticeCard] {
         var cards: [NoticeCard] = []
-        if notices.noHome { cards.append(NoticeCard(id: "library.notice.noHome", title: "No home", lines: [NoticeWords.noHome], controls: [])) }
-        if duties.soleDevice {
-            cards.append(NoticeCard(id: "library.notice.oneDevice", title: "One device", lines: [NoticeWords.oneDevice], controls: []))
-        }
-        for route in duties.routes where !route.registered {
-            cards.append(NoticeCard(id: "library.notice.routes.\(route.home.prefix(8))", title: "Notices from \(route.label)",
-                                    lines: [route.detail], controls: []))
-        }
         let dead = Set(duties.deadTransitions.map(\.digest))
         for pending in notices.pending where !dead.contains(pending.digest) {
             var lines = ["Signed by " + pending.signers.map { "\($0.label) (\(String($0.id.prefix(8))))" }.joined(separator: ", ")]

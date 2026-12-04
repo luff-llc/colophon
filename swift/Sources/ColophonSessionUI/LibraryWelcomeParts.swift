@@ -7,12 +7,31 @@ public struct LibrarySignInControl: View {
     let flow: any LibraryFlow
     let presentation: LibraryFlowPresentation
     @State private var noPasskey = false
+    @State private var confirming = false
 
     public init(flow: any LibraryFlow, presentation: LibraryFlowPresentation) {
         self.flow = flow; self.presentation = presentation
     }
 
+    /// Offered where there is nothing to lose by it: no library yet, or one that lives on this device alone.
+    private var offered: Bool { flow.session == nil || (flow.home == nil && flow.protection == .thisDeviceOnly) }
+
+    private func signIn() {
+        Task {
+            noPasskey = false
+            await flow.signInWithPasskey()
+            if flow.notice?.kind == .passkeyNotHere {
+                flow.dismissNotice()
+                noPasskey = true
+            }
+        }
+    }
+
     public var body: some View {
+        if offered { control }
+    }
+
+    private var control: some View {
         VStack(spacing: 6) {
             if noPasskey {
                 Text(presentation.words.noPasskeyHere)
@@ -30,14 +49,8 @@ public struct LibrarySignInControl: View {
                 .accessibilityIdentifier("library.signIn.askAnother")
             } else {
                 Button {
-                    Task {
-                        noPasskey = false
-                        await flow.signInWithPasskey()
-                        if flow.notice?.kind == .passkeyNotHere {
-                            flow.dismissNotice()
-                            noPasskey = true
-                        }
-                    }
+                    // What is already on this device is not carried into the other library: say so first.
+                    if flow.session != nil, flow.unsentItemsIfLeft ?? 1 > 0 { confirming = true } else { signIn() }
                 } label: {
                     if flow.state == .signingIn {
                         ProgressView().frame(minHeight: 44)
@@ -56,6 +69,11 @@ public struct LibrarySignInControl: View {
         }
         .disabled(flow.isWorking)
         .tint(presentation.accent)
+        .confirmationDialog(presentation.words.signInConfirmation.title, isPresented: $confirming, titleVisibility: .visible) {
+            Button(presentation.words.signInConfirmation.button) { signIn() }
+                .accessibilityIdentifier("library.signIn.confirm")
+            Button(LibraryFlowWords.Controls.cancel, role: .cancel) {}
+        } message: { Text(presentation.words.signInConfirmation(unsent: flow.unsentItemsIfLeft).message) }
     }
 }
 

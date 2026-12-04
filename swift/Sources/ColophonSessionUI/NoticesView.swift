@@ -3,9 +3,7 @@ import SwiftUI
 
 /// The words the specification asks a host to say (spec §17.5, §18; guide §5).
 public enum NoticeWords {
-    public static let noHome = "This library has no home. Nothing keeps a record of when things happened in it. Someone who once held one of your keys can later show a new device a different history, from before you removed that key, and nothing can tell the two apart. Add a home."
     public static let waiting = "Waiting protects who holds the keys to your library. It doesn’t protect anything a stolen key could already read."
-    public static let oneDevice = "If this device is stolen, nothing can veto what the thief does with it. Add a second key."
     public static func dead(receipted: Int, quorum: Int) -> String {
         "Only \(receipted) of the \(quorum) homes this library needs receipted this change within 5 minutes, so it will not take effect. Sign it again to retry."
     }

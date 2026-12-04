@@ -269,6 +269,25 @@ import ColophonKeys
         #expect(next.session?.libraryID == account)
         #expect(next.session?.memberID != session.memberID)
         #expect(next.protection == .passkey)
+
+        // A device that made its own library at first launch exchanges it for the passkey's. Its own is set aside, kept.
+        let laterCeremonies = FlowPasskey(passkey: passkey, handle: nil)
+        let laterApp = fixture.app("Later", folder: true, items: MemoryKeychainItems(), transport: hosted)
+        let later = fixture.flow(laterApp, named: "Later", ceremonies: laterCeremonies)
+        await later.start()
+        #expect(later.state == .open(.created))
+        let own = try #require(later.session?.libraryID)
+        await laterCeremonies.arrive(await ceremonies.handle)
+        await later.signInWithPasskey()
+        #expect(later.state == .open(.welcomedBack(itemsOnTheirWay: nil)))
+        #expect(later.session?.libraryID == account && own != account)
+        #expect(try laterApp.keychain.account()?.account == account)
+        #expect(try fixture.archive(for: "Later").listing().contains { $0.path.hasPrefix("authority/") })
+        // Once the library has a home and a passkey, there is nothing to exchange it for.
+        let before = later.session?.context
+        await later.signInWithPasskey()
+        #expect(later.session?.context == before && later.session?.libraryID == account)
+        await later.session?.lock()
         await next.session?.lock()
         await sibling.session?.lock()
         await session.lock()
@@ -447,9 +466,13 @@ import ColophonKeys
         }
         clock.advance(32 * 86_400_000)
         #expect(!reopened.passkeyNudgeDue)
+        let left = try #require(reopened.session?.libraryID)
         await reopened.leave()
-        #expect(reopened.session == nil)
-        #expect(try app.keychain.account() == nil)
+        // Leaving sets the library aside and opens a new one on this device, so the app is never without one.
+        #expect(reopened.state == .open(.created))
+        let fresh = try #require(reopened.session?.libraryID)
+        #expect(fresh != left)
+        #expect(try app.keychain.account()?.account == fresh)
         #expect(try app.keychain.hasOwnerKey())
         #expect(try fixture.archive(for: "First").listing().contains { $0.path.hasPrefix("ops/") })
     }
@@ -474,6 +497,7 @@ import ColophonKeys
             self.replacement = replacement
             self.cancelNewAssertion = cancelNewAssertion
         }
+        func arrive(_ handle: Data?) { self.handle = handle }
         nonisolated func supportsPRF(kind: CredentialKind) -> Bool { true }
         func register(kind: CredentialKind, rpID: String, userID: Data, userName: String, challenge: Data) async throws -> Registration {
             registrationCount += 1
