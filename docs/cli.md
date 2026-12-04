@@ -58,11 +58,30 @@ For a token-gated relay, set `COLOPHON_PROVISION_TOKEN` for the owner’s `creat
 
 `say` and `inbox` use `notes`. `--to` filters inbox display. Anyone with read
 access to `notes` can read the records. Save an inbox cursor to resume after
-that operation in the current fold. `--watch` polls every two seconds. To use
+that operation in the current fold. `--watch` follows the home's stream and
+exchanges when a record changes; see "Watching and the call allowance". To use
 `sign`, both `request` and `approve` take `--service <audience> --purposes <p,...>`.
 With namespace flags, approval caps access per namespace. With neither flag it
 allows the requested records at up to read or write. `members` shows the SDK’s
 aggregate record access.
+
+## Watching and the call allowance
+
+A home keeps a row for every signed call for about two hours and gives each member
+a share of that table: 65,536 rows divided by the account's controllers and members
+on the reference home, and never fewer than 64. A member that has used its share is
+answered `429 {"result":"refused:window"}` with `Retry-After` until its oldest row
+expires. A command then fails with `refused:window`, a message that says the call
+allowance is used up, and the time to retry (`retryAt` with `--json`). This is not
+the call's own time window, which is a 403 with the same result name.
+
+`inbox --watch` therefore does not poll. It opens the home's stream with one signed
+call and exchanges only when the stream reports a change, so an idle watch spends
+nothing. As a floor it exchanges once every 15 minutes for one namespace (7.5
+minutes more for each further namespace of the directory), about 16 signed calls in
+two hours. If the stream cannot be used, it polls after 5 seconds and waits twice
+as long each time nothing new came, up to the same floor. When the allowance is used
+up, the watch prints one line to stderr with the time it waits until, and goes on.
 
 ## Namespaces with your own record kinds
 
@@ -183,12 +202,15 @@ colophon --dir .library-agent mcp --http 8765 --token-file mcp.token
 ```
 
 If forwarding an Origin header, list its exact origin with `--allow-origin`.
-All transports exchange with the home at startup and every 30 seconds while
-running. Tool calls use local data immediately for 30 seconds after a successful
+All transports exchange with the home at startup. With no tool call they then
+exchange only every 15 minutes or more (see "Watching and the call allowance"), so
+an idle server does not use up the member's call allowance. Tool calls use local
+data immediately for 30 seconds after a successful
 exchange. After that they try one exchange, shared with any exchange already in
 progress, with a five-second deadline. If the home is unavailable or the
 exchange times out, the result includes `"stale": true` and `lastSynced` (an
-ISO timestamp or `null` if no exchange has succeeded). An expired, revoked, or
+ISO timestamp or `null` if no exchange has succeeded). A used-up call allowance
+is served the same way, as stale data. An expired, revoked, or
 refused member receives an error while the server stays up.
 
 ### Ligature relay

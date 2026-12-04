@@ -4,11 +4,12 @@ import { booksNamespace, booksQuery, bookStatuses, type BookRow, type BooksFold 
 import { describeMember, errorInfo } from './members.js';
 import { inbox, read } from './records.js';
 import { savedNamespace, savedQuery, type SavedRow } from './saved.js';
-import { connect, type Configuration } from './state.js';
+import { connect, idleIntervalMs, type Configuration } from './state.js';
 
 type Fields = Record<string, unknown>;
 type RpcId = string | number | null;
 const versions = ['2025-06-18', '2025-03-26', '2024-11-05'];
+/** How stale the library may be when a tool is called before an exchange is run first. */
 const syncIntervalMs = 30_000;
 const string = { type: 'string' };
 const limit = { type: 'integer', minimum: 1, maximum: 100, default: 25 };
@@ -210,11 +211,13 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
         }
       } catch (error) {
         let { code } = errorInfo(error);
+        // A used-up call allowance says nothing about this member's access: what is held is still served.
+        const allowance = error instanceof CliError && error.retryAt !== undefined;
         if (code === 'syncFailed') {
           if (session.state.syncState.kind === 'unauthorized') code = 'refused:unauthorized';
           else if (session.state.syncState.kind === 'offline') code = 'unavailable';
         }
-        if (refused(code)) refusal = code;
+        if (refused(code) && !allowance) refusal = code;
         if (!expired && !closed) record(code);
         else if (refused(code) && !closed) reportStatus();
       } finally {
@@ -260,7 +263,9 @@ export async function createMcpHandler(session: ColophonSession, config: Configu
       options.warn?.(`Warning: this member has write access to ${namespace}. MCP tools are read-only.`);
     }
   }
-  const background = setInterval(() => { if (!flight) void exchange(); }, syncIntervalMs);
+  // With nobody asking, the home is left alone: every exchange spends signed calls from this member's allowance. A tool
+  // call runs its own exchange when what is held is older than `syncIntervalMs`.
+  const background = setInterval(() => { if (!flight) void exchange(); }, idleIntervalMs(config.records.length));
   (background as { unref?: () => void }).unref?.();
 
   function refreshCache() {

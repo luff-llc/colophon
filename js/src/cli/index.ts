@@ -1,3 +1,4 @@
+import type { SocketFactory } from '../hosts/index.js';
 import { type ColophonSession, type HomeTransport } from '../session/index.js';
 import { SecretDirectory } from '../session/node.js';
 import { CliError, help, jsonObject, parseArgs, required, usage } from './args.js';
@@ -12,6 +13,7 @@ import { addNamespace, listNamespaces, readKinds } from './namespaces.js';
 import { inbox, read, say, write } from './records.js';
 import { importSaved } from './saved.js';
 import { configure, connect, load, open, sync, type Configuration } from './state.js';
+import { watch } from './watch.js';
 
 declare const process: {
   on(event: 'SIGINT' | 'SIGTERM', listener: () => void): void;
@@ -23,6 +25,10 @@ interface RunOptions {
   err?: (line: string) => void;
   transport?: HomeTransport;
   provisionToken?: string;
+  /** Ends `inbox --watch`, which then returns 0. */
+  signal?: AbortSignal;
+  /** For `inbox --watch`: the stream's WebSocket, and its timers in milliseconds (tests). */
+  watch?: { socket?: SocketFactory; pollMs?: number; idleMs?: number };
 }
 
 const stringify = (value: unknown): string => JSON.stringify(value, (_key, item: unknown) => typeof item === 'bigint' ? item.toString() : item);
@@ -38,17 +44,20 @@ async function publish(session: ColophonSession, home: string, value: unknown): 
   try { await sync(session, home); }
   catch (error) {
     const { code, message } = errorInfo(error);
-    throw new CliError(code, `Saved locally. ${message} Run status to retry the exchange.`, value);
+    throw new CliError(code, `Saved locally. ${message} Run status to retry the exchange.`, value, error instanceof CliError ? error.retryAt : undefined);
   }
   return value;
 }
 
 async function status(session: ColophonSession, config: Configuration) {
-  let lastSync: { ok: boolean; code?: string; at?: number };
+  let lastSync: { ok: boolean; code?: string; at?: number; retryAt?: string };
   try {
     await connect(session, config);
     lastSync = { ok: true, at: session.state.lastSyncedMs };
-  } catch (error) { lastSync = { ok: false, code: errorInfo(error).code }; }
+  } catch (error) {
+    const { code, retryAt } = errorInfo(error);
+    lastSync = { ok: false, code, ...(retryAt === undefined ? {} : { retryAt }) };
+  }
   const member = session.members.find(m => m.id === session.memberId);
   return {
     account: session.libraryId ?? config.account ?? null, home: config.home, member: session.memberId ?? null,
@@ -179,7 +188,13 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
       }
     }
 
-    await connect(session, config);
+    // A watch waits for the home's call allowance; every other command reports when to retry.
+    let refused: CliError | undefined;
+    try { await connect(session, config); }
+    catch (error) {
+      if (!(command === 'inbox' && flags.has('watch') && error instanceof CliError && error.retryAt !== undefined)) throw error;
+      refused = error;
+    }
     const [first, second, third] = positionals;
     switch (command) {
       case 'approve': {
@@ -226,11 +241,20 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
           ...(page.cursor ? [`cursor ${page.cursor}`] : []),
         ].join('\n'));
         display(result);
-        while (flags.has('watch')) {
-          await new Promise(resolve => setTimeout(resolve, 2000));
-          await sync(session, config.home);
-          const next = await inbox(session, undefined, seen);
-          if (next.messages.length) display(next);
+        if (flags.has('watch')) {
+          const watching = session;
+          await watch(watching, config, {
+            ...options.watch, signal: options.signal, refused,
+            pass: async () => {
+              const next = await inbox(watching, undefined, seen);
+              if (next.messages.length) display(next);
+              return next.messages.length > 0;
+            },
+            waiting: error => {
+              const info = { ...errorInfo(error), message: `${error.message} Waiting.` };
+              err(json ? stringify({ ok: false, waiting: true, ...info }) : `${info.code} ${stringify(info.message)}`);
+            },
+          });
         }
         break;
       }
