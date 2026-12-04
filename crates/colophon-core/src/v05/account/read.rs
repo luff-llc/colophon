@@ -3,7 +3,7 @@
 //! shown (§17.5).
 use super::derived::{grant_of, model_kind, readable};
 use super::{Account, Identity};
-use crate::domain::{self, Spec};
+use crate::domain::{self, AgentPolicy, Effect, Spec};
 use crate::model::{Denial, LedgerEntry, Member, NamespaceView, Outcome, Rejection};
 use crate::v05::descriptor::Role;
 use crate::v05::encoding::{bounds, decode_base64};
@@ -880,7 +880,7 @@ impl Account {
     // Namespaces.
 
     /// Why `namespace` may not be read or written now, as 0.4's `authorize` says it.
-    fn authorize(&self, namespace: &str, need: Access) -> Option<Denial> {
+    pub(super) fn authorize(&self, namespace: &str, need: Access) -> Option<Denial> {
         let deny = |r: &str, d: &str| Some(Denial::new(r, d));
         if !self.d.auth.namespaces().iter().any(|n| n == namespace) {
             return deny("notGranted", "The account declares no such namespace");
@@ -1038,38 +1038,79 @@ impl Account {
         )
     }
 
-    /// The tools this session's terms allow, from the domain modules' specs (0.4's `tools`).
+    /// The tools this session's terms allow, from the domain modules' specs (0.4's `tools`),
+    /// each with its [`Effect`]: queries read; an operation writes under `write` access and
+    /// proposes under `propose` access or a kind the domain keeps [`AgentPolicy::ProposeOnly`]
+    /// for agents. A kind the grant's `kinds` excludes, or one the domain withholds from this
+    /// member's role, is not listed.
     pub fn tools(&self) -> Vec<Spec> {
         let mut tools = Vec::new();
-        let kind = match self.me() {
-            Standing::Member(m) => Some(m.member.kind),
-            _ => None,
-        };
         for ns in domain::NAMESPACES {
             let Some(module) = domain::module(ns) else {
                 continue;
             };
+            let queries = super::tool_call::query_specs(module.as_ref());
+            let query_names: BTreeSet<String> = queries.iter().map(|s| s.name.clone()).collect();
             if self.authorize(ns, Access::Read).is_none() {
-                for mut spec in module
-                    .queries()
-                    .into_iter()
-                    .chain(crate::imports::query_specs())
-                {
+                for mut spec in queries {
                     spec.name = format!("{ns}__{}", spec.name);
+                    spec.effect = Some(Effect::Read);
                     tools.push(spec);
                 }
             }
-            if self.authorize(ns, Access::Write).is_none() {
-                for mut spec in module.operations() {
-                    if kind.is_some_and(|k| !domain::role_allows(ns, &spec.name, k)) {
-                        continue;
-                    }
-                    spec.name = format!("{ns}__{}", spec.name);
-                    tools.push(spec);
+            for mut spec in super::tool_call::operation_specs(module.as_ref()) {
+                // A name a query also uses is the query's (the dispatcher resolves it so).
+                if query_names.contains(&spec.name) {
+                    continue;
                 }
+                let Some(effect) = self.operation_effect(ns, &spec.name) else {
+                    continue;
+                };
+                spec.name = format!("{ns}__{}", spec.name);
+                spec.effect = Some(effect);
+                tools.push(spec);
             }
         }
         tools
+    }
+
+    /// What signing `kind` in `namespace` would be for this session on the tool surface, or
+    /// `None` when the tool is not offered: the grant's access and `kinds`, the role fence,
+    /// then the domain's agent policy.
+    pub(super) fn operation_effect(&self, namespace: &str, kind: &str) -> Option<Effect> {
+        let access = if self.authorize(namespace, Access::Write).is_none() {
+            Access::Write
+        } else if self.authorize(namespace, Access::Propose).is_none() {
+            Access::Propose
+        } else {
+            return None;
+        };
+        let Identity::Member(id) = &self.me else {
+            return None;
+        };
+        let member = self.d.auth.member(id)?;
+        let entry = member
+            .terms
+            .records()?
+            .iter()
+            .find(|e| e.namespace == namespace)?;
+        if entry
+            .kinds
+            .as_ref()
+            .is_some_and(|k| !k.iter().any(|x| x == kind))
+        {
+            return None;
+        }
+        let role = model_kind(&member.request.kind);
+        if !domain::role_allows(namespace, kind, role) {
+            return None;
+        }
+        match domain::agent_policy(namespace, kind, role) {
+            AgentPolicy::Withheld => None,
+            AgentPolicy::ProposeOnly => Some(Effect::Propose),
+            AgentPolicy::Allowed if access == Access::Write => Some(Effect::Write),
+            AgentPolicy::Allowed => Some(Effect::Propose),
+        }
     }
 
     /// Proposals and their standing in `namespace` (§11.6).
