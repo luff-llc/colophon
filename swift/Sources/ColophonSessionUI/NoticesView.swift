@@ -22,9 +22,8 @@ public enum NoticeWords {
 /// cannot tell the person about changes.
 public struct NoticesView: View {
     let session: any LibrarySessionSource
-    let host: LibraryHostActions
     @State private var action = LibraryActionModel()
-    public init(session: any LibrarySessionSource, host: LibraryHostActions = .init()) { self.session = session; self.host = host }
+    public init(session: any LibrarySessionSource) { self.session = session }
     public var body: some View {
         let cards = GateModel.notices(session.notices, duties: session.duties)
         VStack(alignment: .leading, spacing: 12) {
@@ -34,7 +33,7 @@ public struct NoticesView: View {
                     ForEach(Array(card.lines.enumerated()), id: \.offset) { _, line in Text(line).font(.footnote) }
                     ForEach(card.controls) { control in
                         GateControlButton(control: control, disabled: action.isWorking) { gateAction in
-                            Task { await GateModel.perform(gateAction, session: session, host: host, model: action) { _ in } }
+                            Task { await GateModel.perform(gateAction, session: session, model: action) }
                         }
                     }
                 }
@@ -43,5 +42,36 @@ public struct NoticesView: View {
             }
             LibraryErrorView(message: action.error)
         }.padding(cards.isEmpty ? 0 : 12)
+    }
+}
+
+/// One control, rendered from its value: its title is its label, its identifier is its accessibility identifier.
+struct GateControlButton: View {
+    let control: GateControl
+    let disabled: Bool
+    let perform: (GateAction) -> Void
+    var body: some View {
+        switch control.weight {
+        case .prominent:
+            Button(control.title) { perform(control.action) }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                .disabled(disabled).accessibilityIdentifier(control.identifier)
+        case .destructive:
+            Button(control.title, role: .destructive) { perform(control.action) }.disabled(disabled).accessibilityIdentifier(control.identifier)
+        case .cancel:
+            Button(control.title, role: .cancel) { perform(control.action) }.disabled(disabled).accessibilityIdentifier(control.identifier)
+        case .normal:
+            Button(control.title) { perform(control.action) }.disabled(disabled).accessibilityIdentifier(control.identifier)
+        }
+    }
+}
+
+struct LibraryErrorView: View {
+    let message: String?
+    var body: some View {
+        if let message {
+            Label(message, systemImage: "exclamationmark.triangle")
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("library.actionError")
+        }
     }
 }

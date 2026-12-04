@@ -22,9 +22,8 @@ public enum GateSceneStep: Equatable, Sendable {
     case nothing
 }
 
-/// What a control does. The view's buttons call `GateModel.perform` with it; nothing else is wired in the view.
+/// What a notice's control does. The view's buttons call `GateModel.perform` with it; nothing else is wired in the view.
 public enum GateAction: Hashable, Sendable {
-    case create, join, rejoin, useRecoveryKit, retry, checkAgain, cancelPairing, unlock, supportReport
     case veto(String)
     case acknowledgeActivation(UInt64)
     case resign(String)
@@ -45,24 +44,6 @@ public struct GateControl: Equatable, Identifiable, Sendable {
     }
 }
 
-/// A full-screen state of the gate (everything but ready content).
-public struct GateScreen: Equatable, Sendable {
-    public enum Progress: Equatable, Sendable { case indeterminate(String) }
-    public let title: String
-    public let message: String
-    public let identifier: String
-    public var progress: Progress?
-    public var pairingCode: String?
-    public var footnote: String?
-    public var controls: [GateControl]
-}
-
-/// What the gate shows: the content (with a status line while it refreshes or retries), or a screen.
-public enum GateContent: Equatable, Sendable {
-    case content(status: String?, controls: [GateControl])
-    case screen(GateScreen)
-}
-
 /// A notice above the content (spec §17.5, §18; guide §5): one value per thing the person must see.
 public struct NoticeCard: Equatable, Identifiable, Sendable {
     public let id: String
@@ -71,15 +52,8 @@ public struct NoticeCard: Equatable, Identifiable, Sendable {
     public let controls: [GateControl]
 }
 
-/// What the host can offer, from `LibraryHostActions`.
-public struct GateCapabilities: Equatable, Sendable {
-    public var rejoin: Bool
-    public var recovery: Bool
-    public init(rejoin: Bool, recovery: Bool) { self.rejoin = rejoin; self.recovery = recovery }
-}
-
-/// The gate as pure functions of the session's published state: every title, message and control a person can see or
-/// use. `LibraryGate` and `NoticesView` render exactly these values; the tests check them exhaustively.
+/// The scene lock and the security notices of an open session, as pure functions of its published state. `LibraryFlowGate`
+/// and `NoticesView` render exactly these values; the tests check them.
 public enum GateModel {
     // MARK: Scene
 
@@ -89,62 +63,6 @@ public enum GateModel {
         case .inactive, .background:
             guard case .after(let delay) = policy, phase != .locked else { return .nothing }
             return .lock(after: delay)
-        }
-    }
-
-    // MARK: Screens
-
-    public static func content(phase: SessionPhase, usable: Bool, presentation: LibraryPresentation, capabilities: GateCapabilities) -> GateContent {
-        let retry = GateControl(.retry, "Retry", "library.retry")
-        let rejoin = capabilities.rejoin ? [GateControl(.rejoin, "Rejoin Library", "library.rejoin")] : []
-        let recovery = capabilities.recovery ? [GateControl(.useRecoveryKit, "Use Recovery Kit", "library.recoverFromPairing")] : []
-        let support = GateControl(.supportReport, "Support Report", "library.bugReport")
-        if usable {
-            switch phase {
-            case .ready: return .content(status: nil, controls: [])
-            case .retry: return .content(status: "Refresh failed", controls: [retry])
-            case .stopped: return .content(status: StoppedWords.status, controls: [])
-            case .waitingForDownload: return .content(status: "Updating Your Library…", controls: [retry])
-            default: return .content(status: "Updating Your Library…", controls: [])
-            }
-        }
-        func screen(_ title: String, _ message: String, _ id: String, progress: GateScreen.Progress? = nil, code: String? = nil,
-                    footnote: String? = nil, _ controls: [GateControl]) -> GateContent {
-            .screen(GateScreen(title: title, message: message, identifier: id, progress: progress, pairingCode: code, footnote: footnote,
-                               controls: controls + [support]))
-        }
-        switch phase {
-        case .ready, .refreshing:
-            return screen("Updating Your Library", "", "library.refreshing", progress: .indeterminate("Updating Your Library"), [])
-        case .noLibrary:
-            return screen(presentation.welcomeTitle, presentation.promise, "library.noLibrary", footnote: presentation.dataNote,
-                          [GateControl(.create, presentation.createTitle, "library.createLocal", .prominent),
-                           GateControl(.join, presentation.joinTitle, "library.join")] + rejoin)
-        case .locked:
-            return screen("Locked", "Your library is hidden while this app is in the background.", "library.locked",
-                          [GateControl(.unlock, "Unlock", "library.unlock", .prominent)])
-        case .opening: return screen("Opening Your Library", "", "library.opening", progress: .indeterminate("Opening Your Library"), [])
-        case .waitingForDownload:
-            return screen("Waiting for Your Library", "", "library.waitingForDownload", progress: .indeterminate("Waiting for Your Library"), [])
-        case .creating: return screen("Creating Your Library", "", "library.creating", progress: .indeterminate("Creating Your Library"), [])
-        case .retry: return screen("Couldn’t Open Your Library", "Retry to try again.", "library.retryPhase", [retry] + recovery)
-        case .stopped:
-            return screen(StoppedWords.title, StoppedWords.message, "library.stopped", [])
-        case .updateRequired:
-            return screen("Update Required", "This library uses a newer storage layout. Update this app to open it. Your folder, identity and records are unchanged.",
-                          "library.updateRequired", [retry])
-        case .waitingForApproval:
-            return screen("Waiting for Approval",
-                          "On a device with access, open Library settings and scan this device's request, or pair with the six-digit code. Approve \(presentation.appName) only when both devices show the same code.",
-                          "library.waitingForApproval",
-                          [GateControl(.checkAgain, "Check Again", "library.retryPairing")] + recovery
-                            + [GateControl(.cancelPairing, "Cancel Pairing", "library.cancelPairing", .cancel)])
-        case .denied:
-            return screen("Access Has Ended",
-                          "This identity may have been revoked, expired, or not granted the access this app needs. Your past contributions stay attributed to you.",
-                          "library.denied", rejoin + recovery + [retry])
-        case .unavailable(let reason): return screen("Library Unavailable", reason, "library.unavailable", [retry] + recovery)
-        case .failed(let error): return screen("Couldn’t Open Your Library", error.message, "library.failed", [retry] + recovery)
         }
     }
 
@@ -206,16 +124,8 @@ public enum GateModel {
     // MARK: Acting
 
     /// What every control does. The only place a gate control reaches the session or the host.
-    @MainActor public static func perform(_ action: GateAction, session: any LibrarySessionSource, host: LibraryHostActions,
-                                          model: LibraryActionModel, present: (GateAction) -> Void) async {
+    @MainActor public static func perform(_ action: GateAction, session: any LibrarySessionSource, model: LibraryActionModel) async {
         switch action {
-        case .create: await model.run { await session.create() }
-        case .join, .useRecoveryKit, .supportReport: present(action)
-        case .rejoin: _ = await model.rejoin(session: session, host: host)
-        case .retry: await model.run { await session.retry() }
-        case .checkAgain: await model.run { await session.refresh() }
-        case .cancelPairing: await model.run { try await session.leave() }
-        case .unlock: await model.run { await session.unlock() }
         case .veto(let digest): await model.run { try await session.veto(digest) }
         case .acknowledgeActivation(let seq): await model.run { await session.acknowledgeActivation(seq: seq) }
         case .resign(let digest): await model.run { try await session.resign(digest) }
@@ -223,12 +133,4 @@ public enum GateModel {
         case .keepFollowUp(let seq): await model.run { try await session.keepFollowUp(seq: seq) }
         }
     }
-}
-
-/// The words for a stopped account (`SessionPhase.stopped`): a verified state of the account, shown as what it is. No
-/// error, no retry: this app must be updated to continue, and what this device holds stays readable.
-public enum StoppedWords {
-    public static let title = "Update to Continue"
-    public static let message = "This account was moved to a newer format. Update the app to continue. What this device already holds stays readable here; nothing is changed or lost."
-    public static let status = "This account was moved to a newer format; update the app to continue. You can still read what this device holds."
 }
