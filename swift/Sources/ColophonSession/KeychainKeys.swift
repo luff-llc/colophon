@@ -73,9 +73,7 @@ public actor KeychainKeys: AsyncKeyProvider {
         case .secureEnclave:
             let keys = try SecureEnclaveKeys()
             guard let signing = keys.signingReference, let agreement = keys.agreementReference else { throw KeyError.secureEnclaveUnavailable }
-            item = try Self.encode(backend: 0, signing.count, agreement.count) { s, a in
-                signing.withUnsafeBytes { s.copyMemory(from: $0) }; agreement.withUnsafeBytes { a.copyMemory(from: $0) }
-            }
+            item = try Self.encodeReferences(backend: 0, signing: signing, agreement: agreement)
         #if DEBUG || targetEnvironment(simulator)
         case .software:
             item = try Self.encode(backend: 1, 32, 32) { s, a in
@@ -85,6 +83,24 @@ public actor KeychainKeys: AsyncKeyProvider {
         }
         let created = items.add(self.item, secret: item, tag: nil)
         guard created == errSecSuccess || created == errSecDuplicateItem else { throw StorageError.unavailable("Keychain: \(created)") }
+    }
+
+    nonisolated func adoptedItem(signing: Data, agreement: Data) throws -> SecretBytes {
+        #if DEBUG || targetEnvironment(simulator)
+        if backend == .software, signing.count == 32, agreement.count == 32 {
+            _ = try SoftwareKeys(signingPrivateKey: signing, agreementPrivateKey: agreement)
+            return try Self.encodeReferences(backend: 1, signing: signing, agreement: agreement)
+        }
+        #endif
+        _ = try SecureEnclaveKeys(signingReference: signing, agreementReference: agreement)
+        return try Self.encodeReferences(backend: 0, signing: signing, agreement: agreement)
+    }
+
+    private static func encodeReferences(backend: UInt8, signing: Data, agreement: Data) throws -> SecretBytes {
+        try encode(backend: backend, signing.count, agreement.count) { signingBuffer, agreementBuffer in
+            signing.withUnsafeBytes { signingBuffer.copyMemory(from: $0) }
+            agreement.withUnsafeBytes { agreementBuffer.copyMemory(from: $0) }
+        }
     }
 
     private static func encode(backend: UInt8, _ signingCount: Int, _ agreementCount: Int,
