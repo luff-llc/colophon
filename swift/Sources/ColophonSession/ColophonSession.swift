@@ -30,6 +30,9 @@ import Observation
     @ObservationIgnored private var submissions: [String: Submission] = [:]
     /// Home exchange state. `.disabled` without a configured home.
     public private(set) var syncState: HomeSyncState = .disabled
+    @ObservationIgnored private var stateBeforeExchange: HomeSyncState = .disabled
+    /// A retry can start before the caller awaiting the previous pass resumes.
+    var settledSyncState: HomeSyncState { syncState == .syncing ? stateBeforeExchange : syncState }
     public private(set) var lastSynced: Date?
     /// Faults of the latest exchange: what a home did that the engine did not follow.
     public private(set) var homeFaults: [HomeFault] = []
@@ -650,7 +653,10 @@ import Observation
         guard libraryID != nil else { return false }
         // A stopped account runs no exchange (spec §1 "A stop"): not a failure, and nothing to retry.
         if phase.isStopped { syncState = .disabled; return true }
-        if syncState != .syncing { syncState = .syncing }
+        if syncState != .syncing {
+            stateBeforeExchange = syncState
+            syncState = .syncing
+        }
         do {
             let result = try await worker.exchange()
             guard canPublish(lease, generation) else { return false }

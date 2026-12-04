@@ -164,12 +164,14 @@ import Testing
         let app = fixture.app("First")
         try await fixture.createHostedLibrary(in: app)
         var offlineApp = app
-        offlineApp.homeTransport = OfflineHome()
+        let transport = OfflineHome()
+        offlineApp.homeTransport = transport
         let flow = fixture.flow(offlineApp, named: "First")
         await flow.start()
         #expect(flow.state == .open(.returning))
         #expect(flow.isOffline)
         #expect(flow.notice?.kind == .notSyncing)
+        #expect(await transport.requests > 0)
         await flow.session?.lock()
     }
 

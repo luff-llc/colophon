@@ -50,12 +50,24 @@ public struct DeviceKeychain: Sendable {
         try items.read(KeychainItem(service: Self.service, account: "owner", accessGroup: accessGroup)) != nil
     }
 
-    public func account() throws -> DeviceAccount? { try readNote()?.account }
+    public func account() throws -> DeviceAccount? { try readNote()?.currentAccount }
 
     private struct Note: Codable {
         var revision: UUID
-        var account: DeviceAccount
+        var accounts: [DeviceAccount]
+        var current: String?
         var tag: Data { Data(revision.uuidString.utf8) }
+        var currentIndex: Int? { accounts.firstIndex { $0.account == current } }
+        var currentAccount: DeviceAccount? { currentIndex.map { accounts[$0] } }
+
+        mutating func select(_ account: DeviceAccount) {
+            if let index = accounts.firstIndex(where: { $0.account == account.account }) {
+                accounts[index] = account
+            } else {
+                accounts.append(account)
+            }
+            current = account.account
+        }
     }
 
     private func readNote() throws -> Note? {
@@ -63,26 +75,42 @@ public struct DeviceKeychain: Sendable {
         return try JSONDecoder().decode(Note.self, from: value.withUnsafeBytes { Data($0) })
     }
 
+    /// Stores a library note and marks it current, retaining the notes of other libraries.
     public func setAccount(_ account: DeviceAccount) throws {
         let old = try readNote()
-        guard old == nil || old?.account.account == account.account else { throw SessionError.destinationChanged }
-        try writeNote(account, replacing: old)
+        try storeAccount(account, replacing: old)
+    }
+
+    /// Create and join must never switch away from a library opened by another app in the meantime.
+    func setAccountForOpening(_ account: DeviceAccount) throws {
+        let old = try readNote()
+        if let current = old?.current, current != account.account { throw SessionError.destinationChanged }
+        try storeAccount(account, replacing: old)
+    }
+
+    private func storeAccount(_ account: DeviceAccount, replacing old: Note?) throws {
+        var new = old ?? Note(revision: UUID(), accounts: [], current: nil)
+        new.select(account)
+        try writeNote(new, replacing: old)
     }
 
     func updateAccount(_ id: String, _ update: (inout DeviceAccount) throws -> Void) throws {
         for _ in 0..<8 {
-            guard let old = try readNote(), old.account.account == id else { throw SessionError.destinationChanged }
-            var account = old.account
-            try update(&account)
-            guard account != old.account else { return }
-            do { try writeNote(account, replacing: old); return }
+            guard let old = try readNote(), old.current == id, let index = old.currentIndex else {
+                throw SessionError.destinationChanged
+            }
+            var new = old
+            try update(&new.accounts[index])
+            guard new.accounts[index] != old.accounts[index] else { return }
+            do { try writeNote(new, replacing: old); return }
             catch SessionError.staleRevision { continue }
         }
         throw SessionError.staleRevision
     }
 
-    private func writeNote(_ account: DeviceAccount, replacing old: Note?) throws {
-        let new = Note(revision: UUID(), account: account)
+    private func writeNote(_ noteValue: Note, replacing old: Note?) throws {
+        var new = noteValue
+        new.revision = UUID()
         let bytes = try JSONEncoder().encode(new)
         let status: OSStatus
         if let old {
@@ -98,14 +126,16 @@ public struct DeviceKeychain: Sendable {
     public func clearAccount() throws { try items.remove(note) }
 
     func discardStaleAccount(_ expected: DeviceAccount?) throws {
-        guard let old = try readNote() else { return }
+        guard let old = try readNote(), let index = old.currentIndex else { return }
         if let expected {
-            guard old.account == expected else { throw SessionError.destinationChanged }
+            guard old.accounts[index] == expected else { throw SessionError.destinationChanged }
         } else {
             guard try !hasMemberKey() else { throw SessionError.destinationChanged }
         }
-        let status = items.remove(note, matchingTag: old.tag)
-        guard status == errSecSuccess else { throw SessionError.destinationChanged }
+        var new = old
+        new.accounts.remove(at: index)
+        new.current = nil
+        try writeNote(new, replacing: old)
     }
 
     public func forget() throws {

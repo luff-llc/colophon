@@ -33,7 +33,7 @@ public struct LibraryFlowSettings: Sendable {
     public private(set) var protection: LibraryProtection = .thisDeviceOnly
     public var isOffline: Bool {
         guard let session else { return false }
-        if case .offline = session.syncState { return true }
+        if case .offline = session.settledSyncState { return true }
         return session.homeIssues.contains { issue in
             if case .homeUnavailable = issue.problem { return true }
             return false
@@ -161,7 +161,7 @@ public struct LibraryFlowSettings: Sendable {
             }
             session = candidate
             state = .open(arrival)
-            if isOffline || candidate.syncState == .unauthorized { notice = LibraryNotice(kind: .notSyncing) }
+            if isOffline || candidate.settledSyncState == .unauthorized { notice = LibraryNotice(kind: .notSyncing) }
             keepSession = true
         }
     }

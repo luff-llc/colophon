@@ -99,7 +99,7 @@ public struct DeviceRequest: Sendable {
             if home == nil {
                 note.history = try await session.worker.saveDeviceAuthority(to: app.keychain)
             }
-            try app.keychain.setAccount(note)
+            try app.keychain.setAccountForOpening(note)
             return session
         } catch {
             session.stopSync()
@@ -119,7 +119,7 @@ public struct DeviceRequest: Sendable {
         _ = try await join.request()
         var note = DeviceAccount(account: account, home: home, homeLabel: homeLabel)
         note.memberID = try await join.memberID()
-        try app.keychain.setAccount(note)
+        try app.keychain.setAccountForOpening(note)
         return try await open(app)
     }
 
