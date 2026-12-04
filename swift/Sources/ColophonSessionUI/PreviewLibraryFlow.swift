@@ -27,6 +27,8 @@ import Observation
     public private(set) var protection: LibraryProtection
     public var isOffline = false
     public var passkeyNudgeDue = false
+    public var canAskAnotherDevice = true
+    public var unsentItemsIfLeft: Int?
     public private(set) var keys: [LibraryKey]
     public private(set) var devices: [LibraryDevice]
     public private(set) var access: [LibraryAccess]
@@ -129,6 +131,21 @@ import Observation
         await work {
             keys.append(LibraryKey(id: "security-\(keys.count)", kind: .securityKey, name: name, made: Date(), lastUsed: Date(),
                                    changesKeys: true, isLastOwner: false))
+        }
+    }
+
+    public func replaceKey(_ id: String) async {
+        calls.append("replaceKey")
+        await work {
+            guard let index = keys.firstIndex(where: { $0.id == id }),
+                  keys[index].kind == .passkey || keys[index].kind == .securityKey else {
+                show(.notAvailableYet)
+                return
+            }
+            if cancelsNextPasskey { cancelsNextPasskey = false; show(.passkeyCancelled); return }
+            keys[index].id = UUID().uuidString
+            keys[index].made = Date()
+            keys[index].lastUsed = Date()
         }
     }
 

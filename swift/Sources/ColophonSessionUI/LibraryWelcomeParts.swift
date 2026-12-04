@@ -18,6 +18,8 @@ public struct LibrarySignInControl: View {
                 Text(presentation.words.noPasskeyHere)
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .accessibilityIdentifier("library.signIn.noPasskey")
+            }
+            if noPasskey, flow.canAskAnotherDevice {
                 Button(LibraryFlowWords.SignIn.askAnother) {
                     noPasskey = false
                     Task { await flow.askAnotherDevice() }
@@ -29,6 +31,7 @@ public struct LibrarySignInControl: View {
             } else {
                 Button {
                     Task {
+                        noPasskey = false
                         await flow.signInWithPasskey()
                         if flow.notice?.kind == .passkeyNotHere {
                             flow.dismissNotice()

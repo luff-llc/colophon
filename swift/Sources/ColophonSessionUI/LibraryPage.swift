@@ -111,7 +111,7 @@ struct LibraryDetailView: View {
             Button(words.leaveConfirmation.button, role: .destructive) { Task { await flow.leave() } }
                 .accessibilityIdentifier("library.page.leave.confirm")
             Button(LibraryFlowWords.Controls.cancel, role: .cancel) {}
-        } message: { Text(words.leaveConfirmation.message) }
+        } message: { Text(words.leaveConfirmation(unsent: flow.unsentItemsIfLeft).message) }
     }
 }
 
@@ -195,11 +195,16 @@ struct LibraryKeyDetailView: View {
 
     var body: some View {
         let words = presentation.words
+        let key = flow.keys.first(where: { $0.id == self.key.id }) ?? self.key
         Form {
             Section {
                 LibraryItemRow(symbol: LibraryKeysView.symbol(key.kind), title: key.name, lines: [words.keyLine(key)])
             }
             Section {
+                if key.kind == .passkey || key.kind == .securityKey {
+                    Button(LibraryFlowWords.replaceKey) { Task { await flow.replaceKey(key.id) } }
+                        .accessibilityIdentifier("library.key.replace")
+                }
                 if key.isLastOwner {
                     Label(LibraryFlowWords.lastKey, systemImage: "lock.fill")
                         .foregroundStyle(.secondary)
@@ -209,10 +214,16 @@ struct LibraryKeyDetailView: View {
                         .accessibilityIdentifier("library.key.remove")
                 }
             }
+            if let notice = flow.notice {
+                Section { Text(words.notice(notice.kind)).foregroundStyle(.secondary) }
+            }
         }
         .formStyle(.grouped)
         .navigationTitle(key.name)
         .disabled(flow.isWorking)
+        .onChange(of: flow.keys.contains { $0.id == key.id }) { _, present in
+            if !present, !flow.keys.isEmpty { dismiss() }
+        }
         .confirmationDialog(words.removeKeyConfirmation(key.name).title, isPresented: $confirming, titleVisibility: .visible) {
             Button(LibraryFlowWords.removeKey, role: .destructive) {
                 Task { await flow.removeKey(key.id); if !flow.keys.contains(where: { $0.id == key.id }) { dismiss() } }
@@ -244,7 +255,7 @@ struct LibraryAddAnotherPasskeySheet: View {
                     Task {
                         before = flow.keys.count; tried = true
                         await flow.addPasskey()
-                        if flow.keys.count > before { dismiss() }
+                        if flow.notice == nil || (flow.keys.count > before && flow.notice?.kind == .notSyncing) { dismiss() }
                     }
                 }
                 LibraryQuietButton(title: LibraryFlowWords.Controls.cancel, identifier: "library.anotherPasskey.cancel",
@@ -295,7 +306,7 @@ struct LibrarySecurityKeySheet: View {
                         tried = true
                         Task {
                             await flow.addSecurityKey(named: name.trimmingCharacters(in: .whitespacesAndNewlines))
-                            if flow.keys.count > before { dismiss() }
+                            if flow.notice == nil || (flow.keys.count > before && flow.notice?.kind == .notSyncing) { dismiss() }
                         }
                     }
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || flow.isWorking)

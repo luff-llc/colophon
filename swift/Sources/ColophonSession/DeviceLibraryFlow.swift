@@ -1,3 +1,4 @@
+import ColophonKit
 import ColophonKeys
 import Foundation
 import Observation
@@ -7,26 +8,35 @@ public struct LibraryFlowSettings: Sendable {
     public let defaultHomeBase: URL
     public let defaultHomeLabel: String
     public let relyingParty: String
+    /// The relying party for external keys, distinct from the discoverable passkey relying party.
+    /// If omitted, uses the default home's host when distinct.
+    public let securityKeyRelyingParty: String?
     public let otherApps: [String]
     public let nudgeItemCount: Int
     public let nudgeAge: TimeInterval
     public let now: @Sendable () -> Date
     /// Returns the app’s currently visible item count for the passkey nudge, if available.
     public let itemCount: (@MainActor @Sendable (ColophonSession) -> Int)?
+    /// Returns the default home's signed request for this library before registering a passkey.
+    public let homeRequest: (@Sendable (_ account: String, _ home: URL) async throws -> Data)?
 
     public init(appName: String, defaultHomeBase: URL, defaultHomeLabel: String, relyingParty: String,
                 otherApps: [String] = [], nudgeItemCount: Int = 20, nudgeAge: TimeInterval = 7 * 86_400,
                 now: @escaping @Sendable () -> Date = { Date() },
-                itemCount: (@MainActor @Sendable (ColophonSession) -> Int)? = nil) {
+                itemCount: (@MainActor @Sendable (ColophonSession) -> Int)? = nil,
+                securityKeyRelyingParty: String? = nil,
+                homeRequest: (@Sendable (_ account: String, _ home: URL) async throws -> Data)? = nil) {
         self.appName = appName
         self.defaultHomeBase = defaultHomeBase
         self.defaultHomeLabel = defaultHomeLabel
         self.relyingParty = relyingParty
+        self.securityKeyRelyingParty = securityKeyRelyingParty
         self.otherApps = otherApps
         self.nudgeItemCount = nudgeItemCount
         self.nudgeAge = nudgeAge
         self.now = now
         self.itemCount = itemCount
+        self.homeRequest = homeRequest
     }
 }
 
@@ -35,6 +45,13 @@ public struct LibraryFlowSettings: Sendable {
     public private(set) var session: ColophonSession?
     public private(set) var isWorking = false
     public private(set) var notice: LibraryNotice?
+    public var canAskAnotherDevice: Bool { false }
+    public var unsentItemsIfLeft: Int? {
+        guard let session, session.hasUsableContent,
+              let entries = try? app.records.resolve().listing() else { return nil }
+        let count = LibraryRecords.itemCount(entries)
+        return session.homes.isEmpty || count == 0 ? count : nil
+    }
     public var protection: LibraryProtection { protection(for: session?.libraryKeys ?? []) }
     public var isOffline: Bool {
         guard let session else { return false }
@@ -304,7 +321,79 @@ public struct LibraryFlowSettings: Sendable {
             nudge = shown
         } catch { notice = LibraryNotice(kind: .couldNotFinish) }
     }
-    public func addPasskey() async { unavailableAction() }
+    public func addPasskey() async {
+        await manage { session in
+            guard let account = session.libraryID else { throw SessionError.notReady }
+            let address = settings.defaultHomeBase.appendingPathComponent(account)
+            guard home?.isDefault != false, let request = settings.homeRequest else {
+                notice = LibraryNotice(kind: .notAvailableYet)
+                return
+            }
+            let context = session.context
+            let endpoint = HomeConfiguration(endpoint: address)
+            guard endpoint.isAllowed else { throw SessionError.insecureHome }
+            let bytes = try await request(account, address)
+            let body = SessionWorker.requestBody(bytes)
+            guard body.account == account, body.endpoints.contains(where: { SessionWorker.base($0) == SessionWorker.base(address.absoluteString) })
+            else { throw SessionError.invalidCommand }
+            let info = try accountRequestInfo(raw: bytes)
+            guard info.kind == .server else { throw SessionError.invalidCommand }
+            _ = try SessionWorker.homeTerms(info.termsJson)
+            guard session.context == context, session.hasUsableContent else { throw SessionError.destinationChanged }
+            let configuration = HomeConfiguration(endpoint: address, label: settings.defaultHomeLabel, request: { requestedAccount in
+                guard requestedAccount == account else { throw SessionError.destinationChanged }
+                return bytes
+            }, transport: app.homeTransport)
+
+            let label = passkeyName()
+            if home != nil {
+                try await addHostedKey(.passkey, relyingParty: settings.relyingParty, named: label, to: session, homes: [configuration])
+                return
+            }
+            let descriptor = try await registerKey(.passkey, relyingParty: settings.relyingParty, account: account, name: label)
+            let key = PasskeyProvider(descriptor: descriptor, ceremonies: ceremonies)
+            guard session.context == context, session.hasUsableContent,
+                  let note = try app.keychain.account(), note.account == account, note.home == nil
+            else { throw SessionError.destinationChanged }
+            let outcome = try await session.appointHomes([configuration], adding: (key, label, Self.ownerRoles))
+            guard outcome == .done else { throw SessionError.notReady }
+
+            let synced = await session.syncNow()
+            try app.keychain.updateAccount(account) { note in
+                guard note.home == nil || note.home == address else { throw SessionError.destinationChanged }
+                note.home = address
+                note.homeLabel = settings.defaultHomeLabel
+            }
+            home = LibraryHome(name: settings.defaultHomeLabel, address: address, isDefault: true)
+            if !synced { notice = LibraryNotice(kind: .notSyncing) }
+        }
+    }
+
+    private static let ownerRoles: [ControllerRole] = [.approve, .control, .recover]
+
+    private func passkeyName() -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.calendar = Calendar(identifier: .gregorian)
+        format.timeZone = .gmt
+        format.dateFormat = "MMMM yyyy"
+        return "LUFF library " + format.string(from: settings.now())
+    }
+
+    private func registerKey(_ kind: CredentialKind, relyingParty: String, account: String,
+                             name: String) async throws -> KeyDescriptor {
+        guard ceremonies.supportsPRF(kind: kind) else { throw KeyProviderError.unsupportedHere }
+        let challenge = try withEntropy(32) { $0.withUnsafeBytes { Data($0) } }
+        let registration: Registration
+        do {
+            try Task.checkCancellation()
+            registration = try await ceremonies.register(kind: kind, rpID: relyingParty,
+                                                        userID: PasskeyProvider.userID(account: account),
+                                                        userName: name, challenge: challenge)
+            try Task.checkCancellation()
+        } catch { throw KeyProviderError.map(error) }
+        return try KeyDescriptor(registration: registration, relyingParty: relyingParty)
+    }
     public func signInWithPasskey() async {
         guard !isWorking, session == nil else { return }
         let previous = state
@@ -403,7 +492,155 @@ public struct LibraryFlowSettings: Sendable {
         state = .open(.welcomedBack(itemsOnTheirWay: nil))
         return true
     }
-    public func addSecurityKey(named name: String) async { unavailableAction() }
+    public func addSecurityKey(named name: String) async {
+        await manage { session in
+            guard home != nil else {
+                notice = LibraryNotice(kind: .needsHomeFirst)
+                return
+            }
+            guard let rp = securityKeyRP, ceremonies.supportsSecurityKeys, ceremonies.supportsPRF(kind: .securityKey) else {
+                notice = LibraryNotice(kind: .notAvailableYet)
+                return
+            }
+            try await addHostedKey(.securityKey, relyingParty: rp, named: name, to: session)
+        }
+    }
+
+    private var securityKeyRP: String? {
+        guard let rp = settings.securityKeyRelyingParty ?? settings.defaultHomeBase.host(),
+              !rp.isEmpty, rp.caseInsensitiveCompare(settings.relyingParty) != .orderedSame else { return nil }
+        return rp
+    }
+
+    private func addHostedKey(_ kind: CredentialKind, relyingParty: String, named name: String,
+                              to session: ColophonSession, homes: [HomeConfiguration] = [], replacing: String? = nil) async throws {
+        guard let account = session.libraryID, let note = try app.keychain.account(),
+              note.account == account, note.home != nil else { throw SessionError.destinationChanged }
+        let context = session.context
+        let pending: PendingLibraryKey
+        let descriptor: KeyDescriptor
+        var existing = note.pendingLibraryKey
+        if let completed = existing, let removed = completed.replacing,
+           !session.libraryKeys.contains(where: { $0.id == removed }) {
+            try clearPendingKey(completed, account: account)
+            existing = nil
+        }
+        if let existing {
+            descriptor = try KeyDescriptor(stored: existing.descriptor)
+            guard descriptor.relyingParty == relyingParty, existing.replacing == replacing else {
+                notice = LibraryNotice(kind: .keyPending)
+                return
+            }
+            pending = existing
+        } else {
+            guard (1...200).contains(name.utf8.count) else { throw SessionError.invalidCommand }
+            do {
+                descriptor = try await registerKey(kind, relyingParty: relyingParty, account: account, name: name)
+            } catch KeyProviderError.unsupportedHere where kind == .securityKey {
+                notice = LibraryNotice(kind: .notAvailableYet)
+                return
+            }
+            let id = try accountKeyId(signing: descriptor.signing)
+            guard !session.libraryKeys.contains(where: { $0.id == id }), replacing != id,
+                  session.context == context, session.hasUsableContent else { throw SessionError.invalidCommand }
+            pending = PendingLibraryKey(descriptor: try descriptor.stored, label: name, replacing: replacing)
+            try app.keychain.updateAccount(account) { note in
+                guard note.pendingLibraryKey == nil else { throw SessionError.destinationChanged }
+                note.pendingLibraryKey = pending
+            }
+        }
+        let key = webAuthnProvider(descriptor)
+        let outcome: HomesAppointment
+        do {
+            outcome = try await session.appointHomes(homes, adding: (key, pending.label, Self.ownerRoles))
+        } catch {
+            // A cancelled proof on a fresh registration precedes any signed change.
+            let unsupportedSecurityKey = kind == .securityKey && (error as? KeyProviderError) == .unsupportedHere
+            if existing == nil, Self.notice(for: error) == .passkeyCancelled || unsupportedSecurityKey {
+                try clearPendingKey(pending, account: account)
+            }
+            if unsupportedSecurityKey {
+                notice = LibraryNotice(kind: .notAvailableYet)
+                return
+            }
+            throw error
+        }
+        guard outcome == .done else {
+            notice = LibraryNotice(kind: .keyPending)
+            return
+        }
+        if let replacing {
+            try await finishReplacement(replacing, with: key, descriptor: descriptor, in: session, account: account)
+        }
+        if !(await session.syncNow()) { notice = LibraryNotice(kind: .notSyncing) }
+        if let replacing, session.libraryKeys.contains(where: { $0.id == replacing }) {
+            if notice == nil { notice = LibraryNotice(kind: .keyPending) }
+        } else {
+            try clearPendingKey(pending, account: account)
+        }
+    }
+
+    private func webAuthnProvider(_ descriptor: KeyDescriptor) -> any AsyncKeyProvider {
+        if descriptor.relyingParty == settings.relyingParty {
+            return PasskeyProvider(descriptor: descriptor, ceremonies: ceremonies)
+        }
+        return SecurityKeyProvider(descriptor: descriptor, ceremonies: ceremonies)
+    }
+
+    private func clearPendingKey(_ pending: PendingLibraryKey, account: String) throws {
+        try app.keychain.updateAccount(account) { note in
+            if note.pendingLibraryKey == pending { note.pendingLibraryKey = nil }
+        }
+    }
+
+    public func replaceKey(_ id: String) async {
+        await manage { session in
+            guard let old = keys.first(where: { $0.id == id }) else { throw SessionError.invalidCommand }
+            guard old.kind == .passkey || old.kind == .securityKey else {
+                notice = LibraryNotice(kind: .notAvailableYet)
+                return
+            }
+            guard home != nil else {
+                notice = LibraryNotice(kind: .needsHomeFirst)
+                return
+            }
+            switch old.kind {
+            case .passkey:
+                try await addHostedKey(.passkey, relyingParty: settings.relyingParty, named: passkeyName(), to: session, replacing: id)
+            case .securityKey:
+                guard ceremonies.supportsSecurityKeys, let rp = session.libraryKeys.first(where: { $0.id == id })?.key.rp else {
+                    notice = LibraryNotice(kind: .notAvailableYet)
+                    return
+                }
+                try await addHostedKey(.securityKey, relyingParty: rp, named: old.name, to: session, replacing: id)
+            default: break
+            }
+        }
+    }
+
+    private func finishReplacement(_ id: String, with key: any AsyncKeyProvider, descriptor: KeyDescriptor,
+                                   in session: ColophonSession, account: String) async throws {
+        let replacementID = try accountKeyId(signing: descriptor.signing)
+        guard session.libraryOwnerSlots.contains(Set([replacementID])) else { throw SessionError.notReady }
+        guard session.libraryKeys.contains(where: { $0.id == id }) else { return }
+
+        // Rotating the vault needs the credentials for every retained WebAuthn slot.
+        let keys = try session.libraryKeys.compactMap { controller -> (any AsyncKeyProvider)? in
+            guard controller.id != id, controller.id != replacementID,
+                  controller.form == .webauthn, controller.hasSlot else { return nil }
+            return webAuthnProvider(try KeyDescriptor(view: controller.key))
+        }
+        if let stored = try app.keychain.account()?.ownerPasskey,
+           try accountKeyId(signing: KeyDescriptor(stored: stored).signing) == id {
+            let replacement = try descriptor.stored
+            try app.keychain.updateAccount(account) { note in
+                guard note.ownerPasskey == stored else { throw SessionError.destinationChanged }
+                note.ownerPasskey = replacement
+            }
+            await session.worker.useLibraryOwner(key)
+        }
+        try await session.removeLibraryKey(id, replacement: replacementID, keeping: [key] + keys)
+    }
     public func removeKey(_ id: String) async {
         await manage { session in
             guard keys.contains(where: { $0.id == id && !$0.isLastOwner }) else { throw SessionError.invalidCommand }

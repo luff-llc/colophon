@@ -148,6 +148,14 @@ actor SessionWorker {
     private let deviceKeychain: DeviceKeychain?
     private var importedDeviceAuthority: DeviceAuthorityCopy?
     private var publishedDeviceAuthority: [MediumEntry]?
+    private var replacementOwner: (any AsyncKeyProvider)?
+    private var ownerController: any AsyncKeyProvider { replacementOwner ?? configuration.ownerController }
+
+    func useLibraryOwner(_ key: any AsyncKeyProvider) async {
+        await enter()
+        defer { exit() }
+        replacementOwner = key
+    }
 
     init(configuration: SessionConfiguration, expectedAccount: String? = nil, deviceKeychain: DeviceKeychain? = nil) {
         self.expectedAccount = expectedAccount
@@ -701,7 +709,7 @@ actor SessionWorker {
     private func localKeyIDs() async -> [String] {
         var ids: [String] = []
         if let memberID { ids.append(memberID) }
-        if let owner = try? await KeyCustody.keyID(of: configuration.ownerController) { ids.append(owner) }
+        if let owner = try? await KeyCustody.keyID(of: ownerController) { ids.append(owner) }
         if let kit = configuration.recoveryKeys, let id = try? await KeyCustody.keyID(of: kit) { ids.append(id) }
         return ids
     }
@@ -714,7 +722,7 @@ actor SessionWorker {
         // to it. The one-tap veto is the owner controller's: this device may offer it when the owner key is a
         // controller with `control` or `recover` and the deadline the engine computed has not passed.
         let controllers = try await engine.run { try $0.controllers() }
-        let ownerID = try? await KeyCustody.keyID(of: configuration.ownerController)
+        let ownerID = try? await KeyCustody.keyID(of: ownerController)
         let ownerMayVeto = controllers.first { $0.id == ownerID }.map { $0.roles.contains(.control) || $0.roles.contains(.recover) } ?? false
         let now = nowMs
         let pending = raw.pending.map { p in
@@ -1052,7 +1060,7 @@ actor SessionWorker {
     private func withOwner<T: Sendable>(_ body: (ColophonEngine, KeyCustody, String) async throws -> T) async throws -> T {
         guard let account = accountID else { throw SessionError.notReady }
         let custody = try await ownerCustody()
-        let ownerID = try await KeyCustody.keyID(of: configuration.ownerController)
+        let ownerID = try await KeyCustody.keyID(of: ownerController)
         let entries = try storage().listing()
         let key = try configuration.deviceSecrets.key(for: account)
         let owner = try await ColophonEngine.open(label: "org.luff.colophon.owner", source: MediumSource(try storage()), listing: listed(entries),
@@ -1067,7 +1075,7 @@ actor SessionWorker {
         } catch { await owner.lock(); throw error }
     }
     private func ownerCustody() async throws -> KeyCustody {
-        var list: [any AsyncKeyProvider] = [configuration.ownerController]
+        var list: [any AsyncKeyProvider] = [ownerController]
         if let kit = configuration.recoveryKeys { list.append(kit) }
         return try await KeyCustody(list)
     }
@@ -1121,7 +1129,7 @@ actor SessionWorker {
             .filter { $0.isSubset(of: activeIDs) && !$0.isDisjoint(with: owners) }
     }
 
-    func removeLibraryKey(_ id: String) async throws -> SessionSnapshot {
+    func removeLibraryKey(_ id: String, replacement: String?, keeping keys: [any AsyncKeyProvider]) async throws -> SessionSnapshot {
         try await gated {
             if engine == nil { _ = try await reconcile() }
             guard let engine else { throw SessionError.notReady }
@@ -1129,9 +1137,17 @@ actor SessionWorker {
                 Self.usableOwnerSlots(controllers: try $0.controllers(), slots: try $0.slots())
             }
             guard ownerSlots.contains(where: { !$0.contains(id) }) else { throw SessionError.invalidCommand }
+            if let replacement, !ownerSlots.contains(Set([replacement])) { throw SessionError.invalidCommand }
+            let pending = try await engine.run { try $0.pending() }
+            if pending.contains(where: {
+                let keyring = pendingChange($0.digest)?["keyring"] as? [String: Any]
+                return (keyring?["remove"] as? [String])?.contains(id) == true
+            }) { return try await reconcile() }
+            let retained = try await KeyCustody(keys)
             try await withOwner { owner, custody, ownerID in
                 let signers = try await signers(owner, ownerID: ownerID, need: .control)
-                let written = try await owner.execute(custody: custody) { engine in
+                let rotationCustody = KeyCustody(providers: custody.providers.merging(retained.providers) { held, _ in held })
+                let written = try await owner.execute(custody: rotationCustody) { engine in
                     try withEntropy(64) {
                         try engine.beginRemoveController(remove: [id], keep: [], signers: signers,
                                                          rule: .control, rotate: true, entropy: $0)

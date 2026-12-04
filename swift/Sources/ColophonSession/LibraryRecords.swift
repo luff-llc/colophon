@@ -13,12 +13,16 @@ struct LibraryRecords: Sendable {
         let entries = try medium.listing()
         let files = try DeviceAuthorityCopy.files(in: medium, entries: entries)
         let report = try DeviceAuthorityCopy.verify(files, now: now)
-        let items = entries.count { $0.path.hasPrefix("ops/") || $0.path.hasPrefix("state/") }
+        let items = itemCount(entries)
         let localOnly = report?.account != nil && files.keys.allSatisfy {
             !$0.hasPrefix("heads/") && !$0.hasPrefix("receipts/")
         } && files.filter { $0.key.hasPrefix("authority/") }.values.allSatisfy(noHomeAppointment)
         return Self(account: report?.account, hasRecords: !entries.isEmpty, unsentItems: localOnly ? items : 0,
                     unsentItemsKnown: localOnly || (report?.account != nil && items == 0), localOnly: localOnly)
+    }
+
+    static func itemCount(_ entries: [MediumEntry]) -> Int {
+        entries.count { $0.path.hasPrefix("ops/") || $0.path.hasPrefix("state/") }
     }
 
     static func creationDate(in location: StorageLocation) -> Date? {

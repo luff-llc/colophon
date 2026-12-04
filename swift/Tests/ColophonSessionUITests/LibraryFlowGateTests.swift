@@ -103,7 +103,7 @@ import ColophonSession
         let flow = PreviewLibraryFlow(journey: .newDeviceWithPasskey(itemsOnTheirWay: 743))
         await flow.start()
         #expect(screen(flow) == .content(.welcomedBack(itemsOnTheirWay: 743)))
-        #expect(words.welcomeBack(itemsOnTheirWay: 743).line == "This iPhone now opens your library. No new account. 743 books are on their way.")
+        #expect(words.welcomeBack(itemsOnTheirWay: 743).line == "This iPhone now opens your library. 743 books are on their way.")
         flow.acknowledgeArrival()
         #expect(screen(flow) == .content(nil))
     }
@@ -166,7 +166,7 @@ import ColophonSession
     }
 
     /// No user-facing string of the new screens uses a word the design keeps out: neither a string literal in their
-    /// source nor a sentence the words make at run time. "Account" appears only as "No new account"; "Sign in" only on
+    /// source nor a sentence the words make at run time. "Sign in" appears only on
     /// the quiet welcome control.
     @Test func forbiddenWordsAppearNowhere() throws {
         let forbidden = ["account", "accounts", "member", "members", "controller", "controllers", "grant", "grants", "namespace", "namespaces",
@@ -174,9 +174,8 @@ import ColophonSession
                          "log in", "credential", "credentials", "threshold", "enroll", "seed", "end-to-end", "decentralised", "self-custody",
                          "2FA", "sign up"]
         func offending(_ text: String) -> [String] {
-            let cleared = text.replacingOccurrences(of: "No new account", with: "")
             return forbidden.filter { word in
-                cleared.range(of: "\\b\(NSRegularExpression.escapedPattern(for: word))\\b", options: [.regularExpression, .caseInsensitive]) != nil
+                text.range(of: "\\b\(NSRegularExpression.escapedPattern(for: word))\\b", options: [.regularExpression, .caseInsensitive]) != nil
             }
         }
         // Every string literal in the new screens' source.
@@ -218,9 +217,10 @@ import ColophonSession
         sentences += words.accessLines(access) + [words.letIn(asking).title] + words.letIn(asking).lines
         sentences += words.howItWorks.flatMap { [$0.title, $0.line] }
         sentences += [words.setAsideConfirmation(unsent: 2).title, words.setAsideConfirmation(unsent: 2).message,
-                      words.leaveConfirmation.title, words.leaveConfirmation.message,
+                      words.leaveConfirmation.title, words.leaveConfirmation.message, words.leaveConfirmation(unsent: 2).message,
                       words.removeKeyConfirmation("Passkey").message, words.removeAccessConfirmation("Agent").message]
-        for kind: LibraryNotice.Kind in [.notSyncing, .passkeyNotHere, .passkeyCancelled, .homeBusy(retryAt: nil), .couldNotFinish] {
+        for kind: LibraryNotice.Kind in [.notSyncing, .passkeyNotHere, .passkeyCancelled, .homeBusy(retryAt: nil), .couldNotFinish,
+                                         .needsHomeFirst, .notAvailableYet, .keyPending] {
             sentences.append(words.notice(kind))
         }
         for sentence in sentences { #expect(offending(sentence).isEmpty, "\(sentence)") }

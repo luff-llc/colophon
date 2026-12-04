@@ -3,7 +3,7 @@ import Foundation
 
 /// Every sentence the shared library screens show, for one app on one device. The screens take their words from here, so
 /// the tests can read all of them. Words used: library, key, passkey, security key, this iPhone, device, home, access,
-/// remove; "sign in" only on the quiet welcome control. "Account" appears once, in the negative ("No new account").
+/// remove; "sign in" only on the quiet welcome control.
 public struct LibraryFlowWords: Sendable, Equatable {
     public var appName: String
     public var collection: String
@@ -42,7 +42,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case 1: first = "\(otherApps[0]) made your library on \(thisDevice), and \(appName) just opened it."
         default: first = "\(Self.andList(otherApps)) already use your library on \(thisDevice), and \(appName) just opened it."
         }
-        return [first + " No new account, here or in any LUFF app.",
+        return [first,
                 "The difference: the library is yours, not ours. Later, apps from other makers can ask to use it, and you decide."]
     }
 
@@ -58,7 +58,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
 
     public func welcomeBack(itemsOnTheirWay: Int?) -> (title: String, line: String) {
-        var line = "\(capitalThisDevice) now opens your library. No new account."
+        var line = "\(capitalThisDevice) now opens your library."
         if let n = itemsOnTheirWay, n > 0 { line += " \(count(n)) \(n == 1 ? "is" : "are") on their way." }
         return ("Welcome back", line)
     }
@@ -82,9 +82,14 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     // MARK: Full screens (states other than open)
 
-    public func foundRecords(_ found: FoundLibrary) -> (title: String, lines: [String]) {
-        var lines = ["Open \(appName) on that device to let \(thisDevice) in."]
-        if found.canUsePasskey { lines = ["Use your passkey to open it here, or let \(thisDevice) in from that device."] }
+    public func foundRecords(_ found: FoundLibrary, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
+        var lines: [String] = []
+        if found.canUsePasskey {
+            lines.append(canAskAnotherDevice ? "Use your passkey to open it here, or let \(thisDevice) in from that device."
+                         : "Use your passkey to open it here.")
+        } else if canAskAnotherDevice {
+            lines.append("Open \(appName) on that device to let \(thisDevice) in.")
+        }
         if !found.unsentItemsKnown {
             lines.append("Some \(items) written here may not have been sent. Setting them aside keeps them on \(thisDevice).")
         } else if found.unsentItems > 0 {
@@ -101,12 +106,12 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         return ("\(appName) has \(items) from another library", lines)
     }
-    public func removed(_ removed: RemovedDevice) -> (title: String, lines: [String]) {
+    public func removed(_ removed: RemovedDevice, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
         var title = "\(capitalThisDevice) was removed from the library"
         if let since = removed.since { title += " on \(Self.day(since))" }
-        let lines = removed.canStillRead
-            ? ["What is already here stays on \(thisDevice). You can ask a device that has your library to let \(thisDevice) back in."]
-            : ["You can ask a device that has your library to let \(thisDevice) back in."]
+        var lines: [String] = []
+        if removed.canStillRead { lines.append("What is already here stays on \(thisDevice).") }
+        if canAskAnotherDevice { lines.append("You can ask a device that has your library to let \(thisDevice) back in.") }
         return (title, lines)
     }
     public var unreachable: (title: String, lines: [String]) {
@@ -141,7 +146,17 @@ public struct LibraryFlowWords: Sendable, Equatable {
         return ("Set aside \(count(unsent))?", message)
     }
     public var leaveConfirmation: (title: String, message: String, button: String) {
-        ("Leave the library on \(thisDevice)?", "Anything not sent yet is kept aside on \(thisDevice).", "Leave Library")
+        leaveConfirmation(unsent: nil)
+    }
+    public func leaveConfirmation(unsent: Int?) -> (title: String, message: String, button: String) {
+        let message: String
+        if let unsent {
+            message = unsent == 0 ? "There are no unsent \(items) to set aside."
+                : "\(count(unsent)) will be kept aside on \(thisDevice)."
+        } else {
+            message = "Anything not sent yet is kept aside on \(thisDevice)."
+        }
+        return ("Leave the library on \(thisDevice)?", message, "Leave Library")
     }
 
     // MARK: Notices
@@ -152,6 +167,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .passkeyNotHere: return noPasskeyHere
         case .passkeyCancelled: return "No passkey was used. Nothing changed."
         case .couldNotFinish: return "That didn’t finish. Nothing changed."
+        case .needsHomeFirst: return "Your library needs a home before you can add a security key."
+        case .notAvailableYet: return "This key isn’t available on this device yet."
+        case .keyPending: return "Your home is still checking the key change. Try again to finish."
         case .homeBusy(let at):
             guard let at, at > now else { return "Your home is busy. \(appName) will try again in a moment." }
             return "Your home is busy. \(appName) will try again \(Self.when(at, now: now))."
@@ -194,6 +212,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public static let securityKey = "Security Key"
     public static let lastKey = "This is your only key. Add another first."
     public static let removeKey = "Remove Key"
+    public static let replaceKey = "Replace Key"
     public func removeKeyConfirmation(_ name: String) -> (title: String, message: String) {
         ("Remove “\(name)”?", "It will no longer open your library.")
     }
@@ -271,7 +290,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     // MARK: How this works
 
     public var howItWorks: [(title: String, line: String)] {
-        [("One library for every app.", "Like a suite that already knows you: open another LUFF app and your things are there. No new account."),
+        [("One library for every app.", "Open another LUFF app and your things are there."),
          ("It’s yours.", "It starts on \(thisDevice) and stays there until you add a passkey. After that a locked copy is kept at LUFF, or wherever you choose."),
          ("Keys open it.", "\(capitalThisDevice) is a key. A passkey is a key that travels with you. With more than one, losing one is not a problem."),
          ("Others can ask.", "Apps from other makers can ask to use part of your library. You see exactly what, and you can remove them at any time.")]

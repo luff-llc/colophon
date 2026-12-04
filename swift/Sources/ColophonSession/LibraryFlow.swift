@@ -106,6 +106,7 @@ public struct RemovedDevice: Sendable, Equatable {
 public struct LibraryNotice: Sendable, Equatable, Identifiable {
     public enum Kind: Sendable, Equatable {
         case notSyncing, passkeyNotHere, passkeyCancelled, homeBusy(retryAt: Date?), couldNotFinish
+        case needsHomeFirst, notAvailableYet, keyPending
     }
     public var id: UUID
     public var kind: Kind
@@ -189,6 +190,10 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     var isOffline: Bool { get }
     /// The one-key nudge is due (enough items or days, not asked too often).
     var passkeyNudgeDue: Bool { get }
+    /// Whether a device can ask to be let in with a code.
+    var canAskAnotherDevice: Bool { get }
+    /// Items that have never reached a home, when the flow can establish the count.
+    var unsentItemsIfLeft: Int? { get }
 
     var keys: [LibraryKey] { get }
     var devices: [LibraryDevice] { get }
@@ -212,6 +217,8 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     func signInWithPasskey() async
     /// Adds a hardware security key as a key of the library.
     func addSecurityKey(named name: String) async
+    /// Adds and proves a key of the same kind before removing the old key.
+    func replaceKey(_ id: String) async
     /// Removes a key. Refused, with a notice, for the last usable owner key.
     func removeKey(_ id: String) async
 

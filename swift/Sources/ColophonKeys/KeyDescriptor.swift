@@ -27,7 +27,11 @@ public struct KeyDescriptor: Sendable, Equatable {
     /// The passkey of a controller a joining device read from the history it accepted
     /// (`AdmittedHistory.ownerDescriptor(keyID:)`).
     public init(passkey: OwnerPasskey) throws {
-        let view = passkey.view
+        try self.init(view: passkey.view)
+    }
+
+    /// Uses a WebAuthn descriptor from verified library history.
+    package init(view: KeyDescriptorView) throws {
         guard let rp = view.rp, let credential = view.credential else { throw KeyProviderError.unsupportedHere }
         signing = view.signing
         relyingParty = rp

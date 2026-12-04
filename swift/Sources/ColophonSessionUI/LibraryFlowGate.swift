@@ -28,7 +28,9 @@ public struct LibraryFlowGate<Welcome: View, Content: View>: View {
     }
 
     private var words: LibraryFlowWords { presentation.words }
-    private var screen: LibraryFlowScreen { LibraryFlowScreen.decide(flow.state, words: words) }
+    private var screen: LibraryFlowScreen {
+        LibraryFlowScreen.decide(flow.state, words: words, canAskAnotherDevice: flow.canAskAnotherDevice)
+    }
 
     public var body: some View {
         let screen = self.screen
@@ -76,7 +78,7 @@ public struct LibraryFlowGate<Welcome: View, Content: View>: View {
             Button(words.leaveConfirmation.button, role: .destructive) { Task { await flow.leave() } }
                 .accessibilityIdentifier("library.leave.confirm")
             Button(LibraryFlowWords.Controls.cancel, role: .cancel) {}
-        } message: { Text(words.leaveConfirmation.message) }
+        } message: { Text(words.leaveConfirmation(unsent: flow.unsentItemsIfLeft).message) }
     }
 
     private func perform(_ action: LibraryFlowAction) {
@@ -211,7 +213,7 @@ struct LibraryNoticeBanner: View {
             Image(systemName: symbol).foregroundStyle(.secondary).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
                 Text(words.notice(notice.kind)).font(.subheadline).fixedSize(horizontal: false, vertical: true)
-                if notice.kind == .passkeyNotHere {
+                if notice.kind == .passkeyNotHere, flow.canAskAnotherDevice {
                     Button(LibraryFlowWords.SignIn.askAnother) {
                         flow.dismissNotice()
                         Task { await flow.askAnotherDevice() }
@@ -243,7 +245,7 @@ struct LibraryNoticeBanner: View {
         case .passkeyNotHere: "person.badge.key"
         case .passkeyCancelled: "info.circle"
         case .homeBusy: "clock"
-        case .couldNotFinish: "info.circle"
+        case .couldNotFinish, .needsHomeFirst, .notAvailableYet, .keyPending: "info.circle"
         }
     }
 }

@@ -377,10 +377,10 @@ import Observation
         do { let snapshot = try await worker.revoke(memberID); if lease == context { apply(snapshot) } }
         catch { if lease == context { handleCommandError(error) }; throw error }
     }
-    func removeLibraryKey(_ id: String) async throws {
+    func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = []) async throws {
         await restore()
         let lease = context
-        let snapshot = try await worker.removeLibraryKey(id)
+        let snapshot = try await worker.removeLibraryKey(id, replacement: replacement, keeping: keys)
         guard lease == context else { throw SessionError.destinationChanged }
         apply(snapshot)
     }

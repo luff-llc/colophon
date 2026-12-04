@@ -3,17 +3,25 @@ import Security
 
 public struct DeviceAccount: Codable, Sendable, Equatable {
     public let account: String
-    public let home: URL?
-    public let homeLabel: String
+    public internal(set) var home: URL?
+    public internal(set) var homeLabel: String
 
     var memberID: String?
     var apps: [String] = []
     var history: DeviceAuthorityCopy?
     var ownerPasskey: Data?
+    var pendingLibraryKey: PendingLibraryKey?
 
     public init(account: String, home: URL?, homeLabel: String) {
         self.account = account; self.home = home; self.homeLabel = homeLabel
     }
+}
+
+/// The public descriptor of a registered credential whose hosted addition may still be pending.
+struct PendingLibraryKey: Codable, Sendable, Equatable {
+    var descriptor: Data
+    var label: String
+    var replacing: String?
 }
 
 public struct DeviceKeychain: Sendable {

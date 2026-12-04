@@ -54,7 +54,7 @@ public enum LibraryFlowScreen: Equatable, Sendable {
     case message(LibraryFlowMessage)
     case waiting(WaitingForDevice)
 
-    public static func decide(_ state: LibraryState, words: LibraryFlowWords) -> LibraryFlowScreen {
+    public static func decide(_ state: LibraryState, words: LibraryFlowWords, canAskAnotherDevice: Bool = true) -> LibraryFlowScreen {
         typealias C = LibraryFlowWords.Controls
         switch state {
         case .starting, .signingIn: return .welcome
@@ -64,25 +64,27 @@ public enum LibraryFlowScreen: Equatable, Sendable {
         case .open(.welcomedBack(let count)): return .content(.welcomedBack(itemsOnTheirWay: count))
         case .waiting(let waiting): return .waiting(waiting)
         case .foundRecords(let found):
-            let text = words.foundRecords(found)
+            let text = words.foundRecords(found, canAskAnotherDevice: canAskAnotherDevice)
             let setAside = LibraryFlowControl(.setAside(unsent: found.unsentItemsKnown ? found.unsentItems : nil), C.setAside, "library.found.setAside")
             if found.canUsePasskey {
                 return .message(LibraryFlowMessage(identifier: "library.found", symbol: "books.vertical", title: text.title, lines: text.lines,
                     primary: LibraryFlowControl(.usePasskey, C.usePasskey, "library.found.passkey"), secondary: setAside,
-                    alternative: LibraryFlowControl(.askAnotherDevice, C.showCodeInstead, "library.found.code")))
+                    alternative: canAskAnotherDevice ? LibraryFlowControl(.askAnotherDevice, C.showCodeInstead, "library.found.code") : nil))
             }
             return .message(LibraryFlowMessage(identifier: "library.found", symbol: "books.vertical", title: text.title, lines: text.lines,
-                primary: LibraryFlowControl(.askAnotherDevice, C.showCode, "library.found.code"), secondary: setAside, alternative: nil))
+                primary: canAskAnotherDevice ? LibraryFlowControl(.askAnotherDevice, C.showCode, "library.found.code") : setAside,
+                secondary: canAskAnotherDevice ? setAside : nil, alternative: nil))
         case .otherLibrary(let other):
             let text = words.otherLibrary(other)
             return .message(LibraryFlowMessage(identifier: "library.other", symbol: "tray.2", title: text.title, lines: text.lines,
                 primary: LibraryFlowControl(.setAside(unsent: other.unsentItemsKnown ? other.unsentItems : nil), C.keepAside, "library.other.keepAside"),
                 secondary: nil, alternative: nil))
         case .removed(let removed):
-            let text = words.removed(removed)
+            let text = words.removed(removed, canAskAnotherDevice: canAskAnotherDevice)
+            let leave = LibraryFlowControl(.leave, C.leave, "library.removed.leave")
             return .message(LibraryFlowMessage(identifier: "library.removed", symbol: "rectangle.portrait.slash", title: text.title, lines: text.lines,
-                primary: LibraryFlowControl(.askAnotherDevice, C.askToRejoin, "library.removed.rejoin"),
-                secondary: LibraryFlowControl(.leave, C.leave, "library.removed.leave"), alternative: nil))
+                primary: canAskAnotherDevice ? LibraryFlowControl(.askAnotherDevice, C.askToRejoin, "library.removed.rejoin") : leave,
+                secondary: canAskAnotherDevice ? leave : nil, alternative: nil))
         case .unreachable:
             let text = words.unreachable
             return .message(LibraryFlowMessage(identifier: "library.unreachable", symbol: "wifi.slash", title: text.title, lines: text.lines,

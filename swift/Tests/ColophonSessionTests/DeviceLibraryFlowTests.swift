@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Testing
 import ColophonKeys
 @testable import ColophonSession
@@ -222,6 +223,141 @@ import ColophonKeys
         await flow.session?.lock()
     }
 
+    @Test func addsAPasskeyToASilentLibraryAndSignsInOnAFreshDevice() async throws {
+        let fixture = try Fixture()
+        let hosted = FlowHome()
+        let app = fixture.app("First", transport: hosted)
+        let passkey = TestPasskey(rp: "example.org")
+        let ceremonies = FlowPasskey(passkey: passkey, handle: nil, admission: hosted)
+        let flow = fixture.flow(app, named: "First", ceremonies: ceremonies, homeRequest: { account, address in
+            try await hosted.request(account: account, address: address)
+        })
+        await flow.start()
+        let session = try #require(flow.session)
+        let account = try #require(session.libraryID)
+        let owner = try #require(flow.keys.first)
+        #expect(flow.state == .open(.created))
+
+        await flow.addPasskey()
+
+        let address = fixture.homeBase.appendingPathComponent(account)
+        #expect(flow.protection == .passkey)
+        #expect(flow.home?.address == address)
+        #expect(try app.keychain.account()?.home == address)
+        #expect(flow.keys.contains { $0.id == owner.id && $0.changesKeys })
+        #expect(await ceremonies.handle == Data(account.utf8))
+        #expect(await ceremonies.registrationName?.hasPrefix("LUFF library ") == true)
+        #expect(await ceremonies.registrationCount == 1)
+        #expect(passkey.assertCount == 1)
+        let credentialID = try await KeyCustody.keyID(of: passkey)
+        let controller = try #require(session.libraryKeys.first { $0.id == credentialID })
+        #expect(Set(controller.roles) == Set([.approve, .control, .recover]))
+        #expect(controller.hasSlot)
+        try #require(await session.syncNow())
+
+        let sibling = fixture.flow(fixture.app("Sibling", transport: hosted), named: "Sibling")
+        await sibling.start()
+        #expect(sibling.session?.libraryID == account)
+        #expect(sibling.home?.address == address)
+        #expect(sibling.session?.memberID == session.memberID)
+
+        let nextCeremonies = FlowPasskey(passkey: passkey, handle: await ceremonies.handle)
+        let nextApp = fixture.app("New", items: MemoryKeychainItems(), transport: hosted)
+        let next = fixture.flow(nextApp, named: "New", ceremonies: nextCeremonies)
+        await next.signInWithPasskey()
+        #expect(next.state == .open(.welcomedBack(itemsOnTheirWay: nil)))
+        #expect(next.session?.libraryID == account)
+        #expect(next.session?.memberID != session.memberID)
+        #expect(next.protection == .passkey)
+        await next.session?.lock()
+        await sibling.session?.lock()
+        await session.lock()
+    }
+
+    @Test func cancellingThePossessionSheetLeavesTheLibraryAndDeviceNoteUnchanged() async throws {
+        let fixture = try Fixture()
+        let hosted = FlowHome()
+        let app = fixture.app("First", transport: hosted)
+        let ceremonies = FlowPasskey(passkey: TestPasskey(rp: "example.org"), handle: nil,
+                                    admission: hosted, cancelNewAssertion: true)
+        let flow = fixture.flow(app, named: "First", ceremonies: ceremonies, homeRequest: { account, address in
+            try await hosted.request(account: account, address: address)
+        })
+        await flow.start()
+        let session = try #require(flow.session)
+        let before = try app.keychain.account()
+        let head = try await session.acceptedAuthorityHead()
+        let keys = flow.keys
+
+        await flow.addPasskey()
+
+        #expect(await ceremonies.registrationCount == 1)
+        #expect(await ceremonies.newAssertionCount == 1)
+        #expect(flow.notice?.kind == .passkeyCancelled)
+        #expect(flow.home == nil && flow.protection == .thisDeviceOnly)
+        #expect(flow.keys == keys)
+        #expect(try app.keychain.account() == before)
+        #expect(try await session.acceptedAuthorityHead().digest == head.digest)
+        await session.lock()
+    }
+
+    @Test func missingHomeRequestLeavesTheLibraryUnchangedWithoutASheet() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First")
+        let ceremonies = FlowPasskey(passkey: TestPasskey(rp: "example.org"), handle: nil)
+        let flow = fixture.flow(app, named: "First", ceremonies: ceremonies)
+        await flow.start()
+        let session = try #require(flow.session)
+        let before = try app.keychain.account()
+        let head = try await session.acceptedAuthorityHead()
+
+        await flow.addPasskey()
+
+        #expect(await ceremonies.registrationCount == 0)
+        #expect(await ceremonies.newAssertionCount == 0)
+        #expect(flow.notice?.kind == .notAvailableYet)
+        #expect(flow.home == nil && flow.protection == .thisDeviceOnly)
+        #expect(try app.keychain.account() == before)
+        #expect(try await session.acceptedAuthorityHead().digest == head.digest)
+        await session.lock()
+    }
+
+    @Test func failedReplacementLeavesTheLastOwnerKeyProtectedFromRemoval() async throws {
+        let fixture = try Fixture()
+        let home = fixture.home
+        let app = fixture.app("First", transport: home)
+        let original = TestPasskey(rp: "example.org")
+        let replacement = TestPasskey(rp: original.rp, credential: Data([4, 5, 6]))
+        let configuration = HomeConfiguration(endpoint: try #require(URL(string: home.base)), request: { account in
+            home.setAccount(account)
+            return try home.memberRequest(account: account, createdMs: home.now())
+        }, transport: home)
+        let initial = try await ColophonDevice.create(app, home: configuration, owner: original)
+        let account = try #require(initial.libraryID)
+        let originalDescriptor = try KeyDescriptor(registration: FlowPasskey.registration(for: original),
+                                                   relyingParty: original.rp)
+        try app.keychain.updateAccount(account) { $0.ownerPasskey = try originalDescriptor.stored }
+        await initial.lock()
+        let ceremonies = FlowPasskey(passkey: original, handle: Data(account.utf8),
+                                    replacement: replacement, cancelNewAssertion: true)
+        let flow = fixture.flow(app, named: "First", ceremonies: ceremonies)
+        await flow.start()
+        let owner = try #require(flow.keys.first)
+        try #require(owner.kind == .passkey && owner.isLastOwner)
+        let before = try app.keychain.account()
+
+        await flow.replaceKey(owner.id)
+
+        #expect(await ceremonies.registrationCount == 1)
+        #expect(await ceremonies.newAssertionCount == 1)
+        #expect(flow.notice?.kind == .passkeyCancelled)
+        #expect(try app.keychain.account() == before)
+        await flow.removeKey(owner.id)
+        #expect(flow.notice?.kind == .couldNotFinish)
+        #expect(flow.keys == [owner])
+        await flow.session?.lock()
+    }
+
     @Test(arguments: [false, true]) func signInRefusesAHistoryOutsideThePasskeyOrHandle(differentHandle: Bool) async throws {
         let fixture = try Fixture()
         let owner = TestPasskey(rp: "example.org")
@@ -295,6 +431,7 @@ import ColophonKeys
 
         let link = try #require(URL(string: "https://example.org"))
         _ = try await session.perform(try .saveLink(url: link, title: "Local record"), observed: session.observedRevision)
+        #expect(first.unsentItemsIfLeft == 1)
         clock.advance(7 * 86_400_000)
         #expect(first.passkeyNudgeDue)
         first.passkeyNudgeShown()
@@ -319,14 +456,54 @@ import ColophonKeys
 
     private actor FlowPasskey: WebAuthnCeremonies {
         let passkey: TestPasskey
-        let handle: Data?
+        let replacement: TestPasskey?
+        let admission: FlowHome?
+        let cancelNewAssertion: Bool
+        private(set) var handle: Data?
         private(set) var quietRequests: [Bool] = []
+        private(set) var registrationCount = 0
+        private(set) var registrationName: String?
+        private(set) var newAssertionCount = 0
         nonisolated var supportsSecurityKeys: Bool { false }
 
-        init(passkey: TestPasskey, handle: Data?) { self.passkey = passkey; self.handle = handle }
+        init(passkey: TestPasskey, handle: Data?, admission: FlowHome? = nil,
+             replacement: TestPasskey? = nil, cancelNewAssertion: Bool = false) {
+            self.passkey = passkey
+            self.handle = handle
+            self.admission = admission
+            self.replacement = replacement
+            self.cancelNewAssertion = cancelNewAssertion
+        }
         nonisolated func supportsPRF(kind: CredentialKind) -> Bool { true }
-        func register(kind: CredentialKind, rpID: String, userID: Data, userName: String, challenge: Data) throws -> Registration {
-            throw KeyProviderError.unsupportedHere
+        func register(kind: CredentialKind, rpID: String, userID: Data, userName: String, challenge: Data) async throws -> Registration {
+            registrationCount += 1
+            let key = replacement ?? passkey
+            try #require(kind == .passkey && rpID == key.rp && challenge.count == 32)
+            if let admission { try #require(await admission.isReady) }
+            handle = userID
+            registrationName = userName
+            return Self.registration(for: key)
+        }
+
+        static func registration(for key: TestPasskey) -> Registration {
+            let point = key.key.publicKey.x963Representation
+            var auth = Data(SHA256.hash(data: Data(key.rp.utf8)))
+            auth += Data([0x45]) + Data(repeating: 0, count: 20)
+            auth += Data([0, UInt8(key.credential.count)]) + key.credential
+            auth += Data([0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32]) + point[1..<33]
+            auth += Data([0x22, 0x58, 32]) + point[33..<65]
+            var attestation = Data([0xa3, 0x68])
+            attestation += Data("authData".utf8)
+            attestation += Data([0x58, UInt8(auth.count)])
+            attestation += auth
+            attestation += Data([0x63])
+            attestation += Data("fmt".utf8)
+            attestation += Data([0x64])
+            attestation += Data("none".utf8)
+            attestation += Data([0x67])
+            attestation += Data("attStmt".utf8)
+            attestation += Data([0xa0])
+            return Registration(credentialID: key.credential, attestationObject: attestation)
         }
         func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool,
                                 preferImmediatelyAvailableCredentials: Bool) async throws -> AssertionResult {
@@ -339,15 +516,40 @@ import ColophonKeys
         }
         func assert(kind: CredentialKind, rpID: String, credential: Data, challenge: Data, prfSalt: Data?,
                     requireVerification: Bool) async throws -> AssertionResult {
-            guard rpID == passkey.rp, credential == passkey.credential, requireVerification else {
+            let new = replacement ?? passkey
+            let selected = credential == new.credential ? new : passkey
+            guard rpID == selected.rp, credential == selected.credential, requireVerification else {
                 throw KeyProviderError.credentialMissing
+            }
+            if registrationCount > 0, selected === new {
+                newAssertionCount += 1
+                try #require(prfSalt?.count == 32)
+                if cancelNewAssertion { throw KeyProviderError.cancelled }
             }
             let text = challenge.base64EncodedString().replacingOccurrences(of: "+", with: "-")
                 .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-            let assertion = try passkey.assert(from: "https://\(rpID)", challenge: text, prfSalt: prfSalt)
+            let assertion = try selected.assert(from: "https://\(rpID)", challenge: text, prfSalt: prfSalt)
             return AssertionResult(credentialID: credential, signature: assertion.signature,
                                    authenticatorData: try #require(assertion.authenticatorData),
                                    clientData: try #require(assertion.clientData), prfOutput: assertion.prf, userHandle: handle)
+        }
+    }
+
+    private actor FlowHome: HomeTransport {
+        private var home: SimHome?
+        var isReady: Bool { home != nil }
+
+        func request(account: String, address: URL) throws -> Data {
+            let home = SimHome(base: address.absoluteString)
+            home.setAccount(account)
+            let request = try home.memberRequest(account: account, createdMs: home.now())
+            self.home = home
+            return request
+        }
+
+        func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            guard let home else { throw HomeTransportError.offline("") }
+            return try await home.send(request)
         }
     }
 
@@ -398,9 +600,11 @@ import ColophonKeys
         }
 
         @MainActor func flow(_ app: DeviceApp, named name: String,
-                             ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies()) -> DeviceLibraryFlow {
+                             ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies(),
+                             homeRequest: (@Sendable (String, URL) async throws -> Data)? = nil) -> DeviceLibraryFlow {
             DeviceLibraryFlow(app: app, settings: LibraryFlowSettings(appName: name, defaultHomeBase: homeBase,
-                                                                     defaultHomeLabel: "Home", relyingParty: "example.org"),
+                                                                     defaultHomeLabel: "Home", relyingParty: "example.org",
+                                                                     homeRequest: homeRequest),
                               ceremonies: ceremonies)
         }
 
