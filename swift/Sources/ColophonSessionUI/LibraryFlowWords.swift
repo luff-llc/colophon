@@ -174,6 +174,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .notSyncing: return "Not syncing. Changes stay on \(thisDevice) until your home answers."
         case .passkeyNotHere: return noPasskeyHere
         case .passkeyCancelled: return "No passkey was used. Nothing changed."
+        case .passkeyNotForLibrary: return "That passkey can’t open a library. Try another one."
+        case .passkeyForAnotherLibrary: return "That passkey opens a different library. Choose another, or set this one aside."
         case .couldNotFinish: return "That didn’t finish. Nothing changed."
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."
         case .notAvailableYet: return "This key isn’t available on this device yet."

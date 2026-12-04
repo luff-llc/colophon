@@ -134,9 +134,16 @@ public struct SystemWebAuthnCeremonies: WebAuthnCeremonies {
 
   public func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool,
                                  preferImmediatelyAvailableCredentials: Bool) async throws -> AssertionResult {
+    try await assertDiscoverable(rpID: rpID, challenge: challenge, requireVerification: requireVerification,
+                                 preferImmediatelyAvailableCredentials: preferImmediatelyAvailableCredentials,
+                                 allowedCredentials: [])
+  }
+
+  public func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool,
+                                 preferImmediatelyAvailableCredentials: Bool, allowedCredentials: [Data]) async throws -> AssertionResult {
     let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: rpID)
     let request = provider.createCredentialAssertionRequest(challenge: challenge)
-    request.allowedCredentials = []
+    request.allowedCredentials = allowedCredentials.map { ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: $0) }
     request.userVerificationPreference = requireVerification ? .required : .preferred
     let authorization = try await Self.authorize(request, immediatelyAvailable: preferImmediatelyAvailableCredentials)
     guard let credential = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialAssertion else {
