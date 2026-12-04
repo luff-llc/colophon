@@ -348,7 +348,7 @@ public struct LibraryFlowSettings: Sendable {
         case PasskeySignInRefusal.anotherLibrary:
             return .passkeyForAnotherLibrary
         case StorageError.downloading: return .downloading
-        case StorageError.conflict, JoinError.rejected(code: "refused:fork", detail: _): return .historyConflict
+        case LibraryRecords.SharedHistoryError.fork: return .historyConflict
         case HomeTransportError.offline, JoinError.rejected(code: "unavailable", detail: _):
             return .notSyncing
         case JoinError.refused(status: 429, code: _), JoinError.refused(status: 503, code: _):
@@ -625,7 +625,8 @@ public struct LibraryFlowSettings: Sendable {
         let account = pending.account
         let old = session
         guard try app.keychain.account()?.account == old?.libraryID,
-              try await LibraryRecords.sharedHistory(pending.location, for: account, now: settings.now()) == pending.files
+              try await LibraryRecords.sharedHistory(pending.location, for: account, now: settings.now(),
+                                                     matching: pending.files) != nil
         else { throw SessionError.destinationChanged }
 
         // The passkey opens its own slot and approves exactly this device's request. Keep these writes private
@@ -667,7 +668,8 @@ public struct LibraryFlowSettings: Sendable {
         await admission.lock()
         try Task.checkCancellation()
         guard session === old, try app.keychain.account()?.account == old?.libraryID,
-              try await LibraryRecords.sharedHistory(pending.location, for: account, now: settings.now()) == pending.files
+              try await LibraryRecords.sharedHistory(pending.location, for: account, now: settings.now(),
+                                                     matching: pending.files) != nil
         else { throw SessionError.destinationChanged }
         var joined = privateApp
         joined.records = pending.location

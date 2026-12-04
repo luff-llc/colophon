@@ -25,20 +25,38 @@ struct LibraryRecords: Sendable {
                     unsentItemsKnown: localOnly || (report?.account != nil && items == 0), localOnly: localOnly)
     }
 
+    enum SharedHistoryError: Error {
+        case fork
+    }
+
     /// Before trusting an iCloud copy, bind it to the ID from the passkey. A partial, conflicted, or
     /// malformed history must never look like an absent library.
-    @concurrent static func sharedHistory(_ location: StorageLocation, for account: String, now: Date) async throws -> [String: Data]? {
+    @concurrent static func sharedHistory(_ location: StorageLocation, for account: String, now: Date,
+                                          matching expected: [String: Data]? = nil) async throws -> [String: Data]? {
         let medium = try location.resolve()
         let paths = try await downloading { try medium.listing(prefix: "authority/") }
         guard !paths.isEmpty else { return nil }
         let files = try await downloading { try DeviceAuthorityCopy.files(in: medium, entries: medium.listing()) }
         guard let report = try DeviceAuthorityCopy.verify(files, now: now),
               !report.rollback else { throw SessionError.notReady }
+        guard report.account == account else {
+            // An invalid copy is not an absent library and must not trigger a home lookup.
+            guard report.kind == .ok else { throw SessionError.destinationChanged }
+            return nil
+        }
+        if report.code == "refused:fork" { throw SharedHistoryError.fork }
         guard report.kind == .ok else { throw JoinError.rejected(code: report.code, detail: report.detail ?? "") }
-        guard report.account == account else { return nil }
         guard files.keys.allSatisfy({ !$0.hasPrefix("heads/") && !$0.hasPrefix("receipts/") }),
               files.filter({ $0.key.hasPrefix("authority/") }).values.allSatisfy(noHomeAppointment)
         else { throw SessionError.destinationChanged }
+        if let expected, expected != files {
+            if let previous = try DeviceAuthorityCopy.verify(expected, now: now),
+               previous.account == account, previous.kind == .ok, !previous.rollback,
+               zip(previous.branch, report.branch).contains(where: { $0.0 != $0.1 }) {
+                throw SharedHistoryError.fork
+            }
+            throw SessionError.destinationChanged
+        }
         return files
     }
 
