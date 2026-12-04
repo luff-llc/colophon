@@ -372,3 +372,133 @@ fn the_waiting_note_is_the_original_without_parts_about_settled_transitions() {
     assert!(notes > 0, "some readings have something waiting");
     assert!(dropped > 0, "some readings had parts about settled transitions");
 }
+
+#[test]
+fn handle_table_is_bounded_and_does_not_reuse_ids() {
+    // A private table avoids consuming handles belonging to concurrently running tests.
+    let mut table = super::HandleTable::default();
+    let state = call(json!({"op": "init", "home": "ab".repeat(16), "account": "cd".repeat(32)}))
+        ["state"]
+        .clone();
+    for _ in 0..super::MAX_HANDLES {
+        let loaded = load(&json!({"state": state})).unwrap();
+        table.insert(loaded, state.clone()).unwrap();
+    }
+    // Looking up the oldest handle makes it most recent, even for a cached response.
+    table.get_mut(1).unwrap();
+    let id = table
+        .insert(load(&json!({"state": state})).unwrap(), state.clone())
+        .unwrap();
+    assert_eq!(table.slots.len(), super::MAX_HANDLES);
+    assert!(table.get_mut(2).is_err(), "least-recently-used handle was evicted");
+    assert!(table.get_mut(1).is_ok(), "recently used handle survived");
+    assert!(id > super::MAX_HANDLES as u64);
+    table.slots.remove(&id);
+    let next = table.insert(load(&json!({"state": state})).unwrap(), state.clone()).unwrap();
+    assert!(next > id, "unloaded and evicted IDs are never reused");
+    assert_eq!(table.slots.len(), super::MAX_HANDLES);
+    // Churn beyond another full table: every insertion stays bounded and advances the ID.
+    let mut previous = next;
+    for _ in 0..super::MAX_HANDLES {
+        let next = table
+            .insert(load(&json!({"state": state})).unwrap(), state.clone())
+            .unwrap();
+        assert!(next > previous);
+        assert_eq!(table.slots.len(), super::MAX_HANDLES);
+        previous = next;
+    }
+    assert!(table.get_mut(1).is_err(), "an idle handle eventually ages out");
+}
+
+#[test]
+fn settled_handle_calls_do_not_replay_history_and_clock_reversal_does() {
+    let mut w = World::new();
+    w.round(0, at(0), true, &mut |_, _| {});
+    let handle = call(json!({"op": "slot_load", "state": w.home.state}))["handle"].clone();
+    let now = at(0) + 2 * HOUR;
+    call(json!({"op": "record_due", "handle": handle, "now": now}));
+    work::reset();
+    for delta in 1..5 {
+        let req = json!({"op": "record_due", "handle": handle, "now": now + delta});
+        let r = call(req);
+        assert!(r.get("state").is_none());
+        assert_eq!(r["result"], "ok");
+        assert_eq!(r["note"], Value::Null);
+    }
+    assert_eq!(work::get().verifications, 0);
+    call(json!({"op": "status", "handle": handle, "now": now - HOUR}));
+    assert!(work::get().verifications > 0);
+    call(json!({"op": "slot_unload", "handle": handle}));
+}
+
+/// Emit a real settled-history fixture for relay/test/home-bench.test.js. Kept ignored so the
+/// expensive setup is separate from normal correctness tests and all measured WASM calls.
+#[test]
+#[ignore]
+fn export_handle_benchmark_fixture() {
+    let path = std::env::var("COLOPHON_HOME_BENCH_STATE").expect("COLOPHON_HOME_BENCH_STATE");
+    let mut w = World::new();
+    for k in 0..50 { w.round(k * 3, at(k), true, &mut |_, _| {}); }
+    w.round(150, at(50), false, &mut |_, _| {});
+    let now = at(50) + 60_000;
+    std::fs::write(path, json!({"state": w.home.state, "now": now, "transitions": 50, "pending": 1}).to_string()).unwrap();
+}
+
+#[test]
+fn pending_handle_reuses_only_before_the_exact_due_boundary() {
+    let mut w = World::new();
+    w.round(0, at(0), true, &mut |_, _| {});
+    w.round(3, at(3), false, &mut |_, _| {});
+    let now = at(3) + 60_000;
+    let loaded = load(&json!({"state": w.home.state})).unwrap();
+    let until = loaded.view(now).unwrap().no_record_before.unwrap();
+    assert!(now < until && until < i64::MAX);
+    let handle = call(json!({"op": "slot_load", "state": w.home.state}))["handle"].clone();
+    call(json!({"op": "record_due", "handle": handle, "now": now}));
+    work::reset();
+    let before = call(json!({"op": "record_due", "handle": handle, "now": until - 1}));
+    assert!(before.get("state").is_none());
+    assert_eq!(work::get().verifications, 0);
+    for now in [until - 1, until] {
+        let mut expected = call(json!({"op": "record_due", "state": w.home.state, "now": now}));
+        let got = call(json!({"op": "record_due", "handle": handle, "now": now}));
+        if expected["state"] == w.home.state { expected.as_object_mut().unwrap().remove("state"); }
+        assert_eq!(got, expected);
+    }
+    call(json!({"op": "slot_unload", "handle": handle}));
+}
+
+#[test]
+fn pending_interval_cache_expires_after_the_inclusive_visibility_deadline() {
+    let mut w = World::new();
+    w.round(0, at(0), true, &mut |_, _| {});
+    w.round(3, at(3), false, &mut |_, _| {});
+    let now = at(3) + 60_000;
+    let loaded = load(&json!({"state": w.home.state})).unwrap();
+    let end = *loaded.pending_expiries.as_ref().unwrap().iter().find(|end| **end >= now).unwrap();
+    let handle = call(json!({"op": "slot_load", "state": w.home.state}))["handle"].clone();
+    call(json!({"op": "pending_page", "handle": handle, "now": now, "after": 0, "limit": 64}));
+    work::reset();
+    let at_end = call(json!({"op": "pending_page", "handle": handle, "now": end, "after": 0, "limit": 64}));
+    assert_eq!(work::get().verifications, 0);
+    assert!(!at_end["objects"].as_array().unwrap().is_empty());
+    for now in [end, end + 1] {
+        let expected = call(json!({"op": "pending_page", "state": w.home.state, "now": now, "after": 0, "limit": 64}));
+        let got = call(json!({"op": "pending_page", "handle": handle, "now": now, "after": 0, "limit": 64}));
+        assert_eq!(got, expected);
+    }
+    call(json!({"op": "slot_unload", "handle": handle}));
+}
+
+#[test]
+fn a_newly_complete_view_never_reuses_an_earlier_clock_held_response() {
+    let w = World::new();
+    let handle = call(json!({"op": "slot_load", "state": w.home.state}))["handle"].clone();
+    let early = call(json!({"op": "status", "handle": handle, "now": T0 - HOUR}));
+    assert!(early["error"].is_string());
+    let now = T0 + HOUR;
+    let expected = call(json!({"op": "status", "state": w.home.state, "now": now}));
+    assert!(expected["error"].is_null());
+    assert_eq!(call(json!({"op": "status", "handle": handle, "now": now})), expected);
+    call(json!({"op": "slot_unload", "handle": handle}));
+}

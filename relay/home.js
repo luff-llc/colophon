@@ -32,13 +32,16 @@ const ENTRIES_RESEND_MS = 2000;
 export class HomeModule {
   constructor(module) { this.module = module; this.instance = null; }
 
+  /** Establish the instance before associating a slot handle with its lifetime. */
+  currentInstance() { return this.instance ??= new WebAssembly.Instance(this.module, {}); }
+
   static async load(file) {
     return new HomeModule(await WebAssembly.compile(await fsp.readFile(file)));
   }
 
   /** One request, one response, both JSON. A response with `ok: false` throws a ModuleError. */
   call(request) {
-    this.instance ??= new WebAssembly.Instance(this.module, {});
+    this.currentInstance();
     const { colophon_alloc: alloc, colophon_free: free, colophon_home: home, memory } = this.instance.exports;
     const input = Buffer.from(JSON.stringify(request));
     try {
@@ -134,9 +137,21 @@ export class HomeSlot {
    */
   constructor(o) {
     Object.assign(this, o);
-    this.lock = chain();
+    const lock = chain();
+    this.needsReconcile = false;
+    this.lock = (fn) => lock(async () => {
+      await this.reconcile();
+      return fn();
+    });
     this.replayLock = chain();
     this.state = null;
+    // The relay signals release on the owning Slot before deleting its directory.
+    let released = this.slot.released;
+    Object.defineProperty(this.slot, 'released', {
+      configurable: true, enumerable: true,
+      get: () => released,
+      set: (value) => { released = value; if (value) this.close(); },
+    });
     this.rows = new Map(); // replay key -> { digest, at, signer }
     this.bySigner = new Map(); // principal -> Set of keys
     this.logLines = 0;
@@ -144,6 +159,60 @@ export class HomeSlot {
     this.rate = new RateLimit(o.limits.requestsPerMinute);
     this.said = new Map();
   }
+
+  /** Calls carry a module-local handle. A replacement WASM instance requires a reload.
+   * Until the returned checkpoint commits, concurrent readers use the committed snapshot. */
+  call(request, retryEvicted = true) {
+    this.requireReconciled();
+    if (this.closed || this.slot?.released) throw new Error('home slot is closed');
+    // Lightweight host adapters may implement only the stateless call contract.
+    if (typeof this.wasm.currentInstance !== 'function') return this.wasm.call({ ...request, state: this.state });
+    if (this.commitError) throw this.commitError;
+    if (this.pendingState && this.pendingState !== this.state) {
+      return this.wasm.call({ ...request, state: this.state });
+    }
+    const instance = this.wasm.currentInstance();
+    if (this.handleInstance !== instance || this.slotHandle == null || this.handleState !== this.state) {
+      this.dropHandle();
+      const loaded = this.wasm.call({ op: 'slot_load', state: this.state });
+      // A large load can trigger HomeModule's memory reset. Retry in its new instance.
+      if (this.wasm.instance !== instance) return this.call(request, retryEvicted);
+      this.slotHandle = loaded.handle;
+      this.handleInstance = instance;
+      this.handleState = this.state;
+    }
+    try {
+      const result = this.wasm.call({ ...request, handle: this.slotHandle });
+      if (result.state && result.state !== this.state) this.pendingState = result.state;
+      return result;
+    } catch (error) {
+      // Discard even on a transport/decoding error: the host did not receive a checkpoint
+      // it could commit. A trap has already discarded the whole instance's handle table.
+      this.dropHandle();
+      if (retryEvicted && error instanceof ModuleError && error.message === 'home module: unknown slot handle') {
+        return this.call(request, false);
+      }
+      throw error;
+    }
+  }
+
+  dropHandle() {
+    const handle = this.slotHandle;
+    const instance = this.handleInstance;
+    this.slotHandle = null;
+    this.handleInstance = null;
+    this.handleState = null;
+    this.pendingState = null;
+    if (handle != null && this.wasm.instance === instance) {
+      try { this.wasm.call({ op: 'slot_unload', handle }); }
+      catch (error) {
+        if (!(error instanceof ModuleError && error.message === 'home module: unknown slot handle')) throw error;
+      }
+    }
+  }
+
+  /** Release the module's memory even when the host retains the HomeSlot object. */
+  close() { try { this.dropHandle(); } finally { this.closed = true; } }
 
   file(name) { return path.join(this.slot.root, name); }
 
@@ -156,6 +225,14 @@ export class HomeSlot {
   }
 
   async open() {
+    this.closed = false;
+    this.commitError = null;
+    this.dropHandle();
+    try { await this.openState(); }
+    catch (error) { this.dropHandle(); throw error; }
+  }
+
+  async openState() {
     // Validate before Slot.open: even its log repair and tmp cleanup must not touch a slot
     // whose checkpoint is lost or damaged. Retained files are never a fresh home.
     let fresh = false;
@@ -172,12 +249,13 @@ export class HomeSlot {
         this.state = this.wasm.call({ op: 'init', home: this.key.memberId, account: this.account }).state;
         fresh = true;
       }
-      const st = this.status();
+      const st = this.wasm.call({ op: 'status', state: this.state, now: this.clock() });
       if (st.error) throw new Error(st.error);
       if (st.home !== this.key.memberId) throw new Error('state belongs to another home key');
       if (st.account !== this.account) throw new Error(`state belongs to account ${st.account}, not ${this.account}`);
       files = this.wasm.call({ op: 'objects', state: this.state, now: this.clock() }).files;
     } catch (error) {
+      this.dropHandle();
       throw new Error(`Home slot ${this.slot.name}: cannot open ${this.file('home-state.json')}: ${error.message}; restore the state file from a backup`);
     }
     await this.slot.open();
@@ -185,6 +263,7 @@ export class HomeSlot {
     // Reconcile storage with the state before serving: a crash between a commit and its files
     // (a missing entry, a head file older than the committed head) heals here, not later.
     await this.materialize(files);
+    this.needsReconcile = false;
     await this.openReplay();
     this.forward = await this.readJson('forward.json', { peers: {} });
     // Serving intervals (§13.1). The module decides from the last lease recorded (the home may
@@ -194,9 +273,11 @@ export class HomeSlot {
     const alive = await this.readJson('alive.json', null);
     const until = alive && typeof alive.until === 'number' ? alive.until : null;
     const now = this.clock();
-    const r = this.wasm.call({ op: 'resume', state: this.state, now, alive: until });
-    await this.renewLease(now);
-    if (r.changed) await this.commit(r.state);
+    const r = this.call({ op: 'resume', now, alive: until });
+    try {
+      await this.renewLease(now);
+      if (r.changed) await this.commit(r.state);
+    } catch (error) { this.dropHandle(); throw error; }
   }
 
   /** A missing checkpoint is safe only when nothing that could outlive it remains. Check the
@@ -254,15 +335,64 @@ export class HomeSlot {
 
   async commit(state) {
     if (!state || state === this.state) return;
-    await this.writeJson('home-state.json', state);
+    try {
+      await this.writeJson('home-state.json', state);
+    } catch (error) {
+      // Refuse concurrent reads while checking whether the rename reached disk.
+      this.commitError = error;
+      this.dropHandle();
+      // A failed rename leaves the old checkpoint; a failure after rename (directory fsync)
+      // has an uncertain durable outcome. Fail closed in that case until the slot reopens.
+      try {
+        const disk = JSON.parse(await fsp.readFile(this.file('home-state.json'), 'utf8'));
+        if (disk === this.state) this.commitError = null;
+      } catch { this.commitError = error; }
+      throw error;
+    }
     this.state = state;
+    if (this.pendingState === state) {
+      this.handleState = state;
+      this.pendingState = null;
+    } else this.dropHandle();
+  }
+
+  unavailable() {
+    return new this.deps.HttpError(503, 'The home requires storage reconciliation',
+      { 'retry-after': '1' }, { result: 'unavailable' });
+  }
+
+  requireReconciled() {
+    if (this.needsReconcile) throw this.unavailable();
+  }
+
+  /** Called under the slot lock. Reads stay closed until every committed file is restored. */
+  async reconcile() {
+    if (!this.needsReconcile) return;
+    try {
+      const { files } = this.wasm.call({ op: 'objects', state: this.state, now: this.clock() });
+      await this.materialize(files);
+      this.needsReconcile = false;
+    } catch {
+      throw this.unavailable();
+    }
+  }
+
+  /** A committed checkpoint can outlive a failed file write. Invalidate its handle and keep
+   * every reader closed until objects has been fully materialized under the slot lock. */
+  async materialize(files) {
+    try { await this.materializeFiles(files); }
+    catch (error) {
+      this.needsReconcile = true;
+      this.dropHandle();
+      throw error;
+    }
   }
 
   /** Store the files the module listed. A path the module marks `replace` (a head; an entry
    * whose seq another candidate now stands at, §8.6) is replaced; any other path is written once
    * (§14: the home keeps the envelope it stored), and a different file already there is
    * corruption, not something to overwrite. */
-  async materialize(files) {
+  async materializeFiles(files) {
     for (const { path: p, bytes, replace } of files ?? []) {
       const body = unb64(bytes);
       const have = this.slot.current.get(p);
@@ -282,7 +412,7 @@ export class HomeSlot {
       const signature = b64(await this.key.sign(unb64(item.body)));
       let r;
       try {
-        r = this.wasm.call({ op: 'finish_receipt', state: this.state, object: item.object, body: item.body, signature, now: this.clock() });
+        r = this.call({ op: 'finish_receipt', object: item.object, body: item.body, signature, now: this.clock() });
       } catch (error) {
         if (error instanceof ModuleError) continue;
         throw error;
@@ -300,12 +430,12 @@ export class HomeSlot {
    * the history stops at a fork). */
   async ensureHead() {
     const now = this.clock();
-    const r = this.wasm.call({ op: 'head_request', state: this.state, now });
+    const r = this.call({ op: 'head_request', now });
     await this.commit(r.state);
     this.note('head', r.sign || !r.due ? '' : `home ${this.key.memberId}: a head is due and cannot be signed now: ${r.why}`);
     if (!r.sign) return r.due ? 'due' : 'fresh';
     const signature = b64(await this.key.sign(unb64(r.sign.body)));
-    const f = this.wasm.call({ op: 'finish_head', state: this.state, now, seq: r.sign.seq, digest: r.sign.digest, issued: r.sign.issued, signature });
+    const f = this.call({ op: 'finish_head', now, seq: r.sign.seq, digest: r.sign.digest, issued: r.sign.issued, signature });
     await this.commit(f.state);
     await this.materialize(f.store);
     return 'signed';
@@ -323,7 +453,7 @@ export class HomeSlot {
     // answer, so it is not asked again (it verifies the whole history each time).
     if (!(this.lastDue && this.lastDue.state === this.state && this.lastDue.now === now)) {
       this.trace('record_due start');
-      const r = this.wasm.call({ op: 'record_due', state: this.state, now });
+      const r = this.call({ op: 'record_due', now });
       const said = r.result === 'ok' && !r.note ? '' : `recording entries for slot ${this.slot.name}: ${r.result} ${r.note ?? ''}`;
       this.note('record', said);
       await this.commit(r.state);
@@ -364,12 +494,13 @@ export class HomeSlot {
   }
 
   async headEnvelope() {
+    this.requireReconciled();
     const p = `heads/${this.key.memberId}.json`;
     if (!this.slot.current.has(p)) return null;
     return JSON.parse((await this.slot.readFile(p)).toString('utf8'));
   }
 
-  status() { return this.wasm.call({ op: 'status', state: this.state, now: this.clock() }); }
+  status() { return this.call({ op: 'status', now: this.clock() }); }
 
   // -------------------------------------------------------------------------------------------
   // The replay table (§12.4). The module decides; this keeps the rows durable: an append-only
@@ -468,8 +599,8 @@ export class HomeSlot {
           signerRows = [...(this.bySigner.get(k.signer) ?? [])].map((key) => ({ key, at: this.rows.get(key).at }));
         }
       }
-      const r = this.wasm.call({
-        op: 'access', state: this.state, now: this.clock(), method: req.method, section, rest,
+      const r = this.call({
+        op: 'access', now: this.clock(), method: req.method, section, rest,
         call, existing, signerRows, replayRows: this.limits.replayRows, base: this.base,
         path: this.relativePath(req), bodySha256: sha(body ?? Buffer.alloc(0)),
       });
@@ -504,6 +635,7 @@ export class HomeSlot {
 
   async handle(req, res, url, section, rest) {
     const { HttpError, send, readBody, clampInt } = this.deps;
+    if (this.needsReconcile) await this.lock(async () => {});
     await this.keepLease();
     if (!this.rate.take(this.deps.clientAddress(req), this.clock())) {
       throw new HttpError(429, 'Too many requests', { 'retry-after': '60' });
@@ -529,7 +661,7 @@ export class HomeSlot {
         const limit = clampInt(url.searchParams.get('limit'), 64, 1, 64);
         let page;
         // Under the lock: a reader never sees a committed entry before its file is stored.
-        try { page = await this.lock(async () => this.wasm.call({ op: 'authority_page', state: this.state, now: this.clock(), after, limit })); }
+        try { page = await this.lock(async () => this.call({ op: 'authority_page', now: this.clock(), after, limit })); }
         catch (error) { if (error instanceof ModuleError) throw new HttpError(503, 'The home cannot serve its history now'); throw error; }
         send(res, 200, { entries: page.entries.map((e) => JSON.parse(unb64(e))), receipts: (page.receipts ?? []).map((r) => JSON.parse(unb64(r))), more: page.more });
         return true;
@@ -555,7 +687,7 @@ export class HomeSlot {
         const after = clampInt(url.searchParams.get('after'), 0, 0, Number.MAX_SAFE_INTEGER);
         const limit = clampInt(url.searchParams.get('limit'), 64, 1, 64);
         let page;
-        try { page = await this.lock(async () => this.wasm.call({ op: 'pending_page', state: this.state, now: this.clock(), after, limit })); }
+        try { page = await this.lock(async () => this.call({ op: 'pending_page', now: this.clock(), after, limit })); }
         catch (error) { if (error instanceof ModuleError) throw new HttpError(503, 'The home cannot list its pending objects now'); throw error; }
         send(res, 200, {
           objects: page.objects.map((o) => ({ seq: o.seq, digest: o.digest, kind: o.kind, envelope: JSON.parse(unb64(o.envelope)) })),
@@ -564,7 +696,7 @@ export class HomeSlot {
         return true;
       }
       // Under the lock, like every history read: never an object before its file is stored.
-      const r = await this.lock(async () => this.wasm.call({ op: 'pending_object', state: this.state, now: this.clock(), digest: rest }));
+      const r = await this.lock(async () => this.call({ op: 'pending_object', now: this.clock(), digest: rest }));
       if (!r.found) throw new HttpError(404, 'Not found');
       send(res, 200, { envelope: JSON.parse(unb64(r.envelope)), receipts: r.receipts.map((x) => JSON.parse(unb64(x))) });
       return true;
@@ -573,7 +705,7 @@ export class HomeSlot {
       const file = `predecessor/${rest}`;
       if (method === 'PUT') {
         await this.lock(async () => {
-          const r = this.wasm.call({ op: 'put_predecessor', state: this.state, now: this.clock(), path: rest, bytes: b64(body) });
+          const r = this.call({ op: 'put_predecessor', now: this.clock(), path: rest, bytes: b64(body) });
           await this.commit(r.state);
           await this.materialize(r.store);
           if (r.outcome !== 'ok') {
@@ -611,7 +743,7 @@ export class HomeSlot {
     const { readBody } = this.deps;
     const body = await readBody(req, 8192);
     await this.lock(async () => {
-      const r = this.wasm.call({ op: 'admit_one', state: this.state, now: this.clock(), bytes: b64(body), path: recordPath });
+      const r = this.call({ op: 'admit_one', now: this.clock(), bytes: b64(body), path: recordPath });
       await this.commit(r.state);
       await this.materialize(r.store);
       if (r.outcome !== 'ok') { await this.answerOutcome(res, r); return; }
@@ -623,7 +755,7 @@ export class HomeSlot {
   async putRecord(req, res, recordPath, body) {
     const { HttpError, send } = this.deps;
     await this.lock(async () => {
-      const check = this.wasm.call({ op: 'check_record', state: this.state, now: this.clock(), path: recordPath, bytes: b64(body) });
+      const check = this.call({ op: 'check_record', now: this.clock(), path: recordPath, bytes: b64(body) });
       if (!check.allowed) { send(res, 422, { result: check.code }); return; }
       const conditional = req.headers['if-none-match'];
       let status;
@@ -648,7 +780,7 @@ export class HomeSlot {
 
   async postAuthority(res, body) {
     const { send } = this.deps;
-    const r = this.wasm.call({ op: 'post_authority', state: this.state, now: this.clock(), body: b64(body) });
+    const r = this.call({ op: 'post_authority', now: this.clock(), body: b64(body) });
     await this.commit(r.state); // even a refusal changes state (§13.1)
     await this.materialize(r.store);
     const receipts = await this.signReceipts(r.sign);
@@ -660,7 +792,7 @@ export class HomeSlot {
 
   async postPending(res, body) {
     const { send } = this.deps;
-    const r = this.wasm.call({ op: 'post_pending', state: this.state, now: this.clock(), body: b64(body) });
+    const r = this.call({ op: 'post_pending', now: this.clock(), body: b64(body) });
     await this.commit(r.state);
     await this.materialize(r.store);
     const receipts = await this.signReceipts(r.sign);
@@ -740,7 +872,7 @@ export class HomeSlot {
     const a = this.wasm.call({ op: 'peer_answer', status: r.status, body: b64(body) });
     if (a.receipts?.length) {
       await this.lock(async () => {
-        const back = this.wasm.call({ op: 'post_pending', state: this.state, now: this.clock(), body: b64(Buffer.from(JSON.stringify({ objects: a.receipts.slice(0, 16) }))) });
+        const back = this.call({ op: 'post_pending', now: this.clock(), body: b64(Buffer.from(JSON.stringify({ objects: a.receipts.slice(0, 16) }))) });
         await this.commit(back.state);
         await this.materialize(back.store);
       });
@@ -760,7 +892,7 @@ export class HomeSlot {
   /** What to forward for the object this home still lists at exactly `seq` (the module says:
    * the object and its receipts), or null when it lists nothing there. */
   async listed(seq) {
-    const r = await this.lock(async () => this.wasm.call({ op: 'forward_objects', state: this.state, now: this.clock(), seq }));
+    const r = await this.lock(async () => this.call({ op: 'forward_objects', now: this.clock(), seq }));
     return r.objects.length ? r.objects.map((o) => JSON.parse(unb64(o))) : null;
   }
 
@@ -774,7 +906,7 @@ export class HomeSlot {
     const save = () => this.saveForward();
     const deadline = Date.now() + PASS_MS;
     // (1) New objects, at most a page per pass.
-    const page = await this.lock(async () => this.wasm.call({ op: 'pending_page', state: this.state, now: this.clock(), after: row.after, limit: NEW_PER_PASS }));
+    const page = await this.lock(async () => this.call({ op: 'pending_page', now: this.clock(), after: row.after, limit: NEW_PER_PASS }));
     const urgent = (o) => (o.kind === 'transition' || o.kind === 'veto' ? 0 : 1);
     const fresh = [...page.objects].sort((x, y) => urgent(x) - urgent(y) || x.seq - y.seq);
     // The cursor moves past the page only together with the page's misses, so no saved state
@@ -813,7 +945,7 @@ export class HomeSlot {
    * it again at once); an immediate entry a non-primary peer refused (421) for want of this
    * home's head is offered again right after the head. */
   async forwardEntries(base, row, peerId) {
-    const fwd = await this.lock(async () => this.wasm.call({ op: 'forward_entries', state: this.state, now: this.clock(), peer: peerId }));
+    const fwd = await this.lock(async () => this.call({ op: 'forward_entries', now: this.clock(), peer: peerId }));
     const sendEntries = async (force) => {
       if (!fwd.entries.length) return 0;
       const mark = `${fwd.from}:${fwd.entries.length}:${sha(fwd.entries[fwd.entries.length - 1])}`;

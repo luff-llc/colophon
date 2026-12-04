@@ -305,3 +305,119 @@ fn the_slot_state_does_not_grow_with_heads() {
     eprintln!("slot state bytes after 1, 40 and 1,000 heads: {sizes:?}");
     assert!(sizes[2] <= sizes[0] + 256, "{sizes:?}");
 }
+
+/// Drive both ABIs through the same checkpoint and compare every decision and durable byte.
+struct Twin {
+    state: Value,
+    handle: Value,
+}
+impl Twin {
+    fn new(state: Value) -> Self {
+        let handle = call(json!({"op": "slot_load", "state": state}))["handle"].clone();
+        Self { state, handle }
+    }
+    fn op(&mut self, mut req: Value) -> Value {
+        req["state"] = self.state.clone();
+        let mut expected: Value = serde_json::from_slice(&handle(req.to_string().as_bytes())).unwrap();
+        req.as_object_mut().unwrap().remove("state");
+        req["handle"] = self.handle.clone();
+        let got: Value = serde_json::from_slice(&handle(req.to_string().as_bytes())).unwrap();
+        if let Some(state) = expected.get("state") {
+            if state == &self.state && got.get("state").is_none() {
+                expected.as_object_mut().unwrap().remove("state");
+            } else { self.state = state.clone(); }
+        }
+        assert_eq!(got, expected, "request: {req}");
+        got
+    }
+    fn head(&mut self, keys: &HomeKeys, now: i64) {
+        let r = self.op(json!({"op": "head_request", "now": now}));
+        if let Some(s) = r["sign"].as_object() {
+            let sig = keys.sign(&STANDARD.decode(s["body"].as_str().unwrap()).unwrap()).signature;
+            self.op(json!({"op": "finish_head", "now": now, "seq": s["seq"], "digest": s["digest"],
+                "issued": s["issued"], "signature": b(&sig)}));
+        }
+    }
+}
+impl Drop for Twin {
+    fn drop(&mut self) { call(json!({"op": "slot_unload", "handle": self.handle})); }
+}
+
+#[test]
+fn handles_match_stateless_through_mutations_reads_and_clock_changes() {
+    let mut s = setup("public");
+    let d = s.f.d.clone();
+    let (_, env) = transition(&mut s, 600, &[d]);
+    let state = call(json!({"op": "init", "home": s.home.keys.id, "account": s.f.account.id().as_str()}))["state"].clone();
+    let mut twin = Twin::new(state);
+    let entries: Vec<Value> = entries_json(&s.f).into_iter().map(|(_, e)| e).collect();
+    twin.op(json!({"op": "status", "now": NOW}));
+    twin.op(json!({"op": "post_authority", "now": NOW,
+        "body": b(json!({"from": 1, "entries": entries, "receipts": []}).to_string().as_bytes())}));
+    twin.head(&s.home.keys, NOW);
+    let r = twin.op(json!({"op": "post_pending", "now": NOW + 1_000,
+        "body": b(json!({"objects": [env]}).to_string().as_bytes())}));
+    for sign in r["sign"].as_array().unwrap() {
+        let sig = s.home.keys.sign(&STANDARD.decode(sign["body"].as_str().unwrap()).unwrap()).signature;
+        twin.op(json!({"op": "finish_receipt", "now": NOW + 1_000, "object": sign["object"],
+            "body": sign["body"], "signature": b(&sig)}));
+    }
+    let later = NOW + HOUR + 400_000;
+    for now in [NOW + 60_000, NOW + 60_001, later, later + 1_000, later + 160_000, later + 160_001, NOW, later + 2 * HOUR] {
+        twin.op(json!({"op": "record_due", "now": now}));
+        twin.op(json!({"op": "record_due", "now": now})); // cached response
+        twin.head(&s.home.keys, now);
+        for req in [
+            json!({"op": "status", "now": now}),
+            json!({"op": "authority_page", "now": now, "after": 0, "limit": 64}),
+            json!({"op": "pending_page", "now": now, "after": 0, "limit": 64}),
+            json!({"op": "access", "now": now, "method": "GET", "section": "authority", "rest": ""}),
+            json!({"op": "check_record", "now": now, "path": "blobs/invalid", "bytes": b(b"x")}),
+        ] { twin.op(req); }
+    }
+}
+
+#[test]
+fn invalid_unloaded_and_ambiguous_handles_are_errors() {
+    let s = setup("public");
+    let state = json!(s.home.state);
+    let handle = call(json!({"op": "slot_load", "state": state}))["handle"].clone();
+    for req in [
+        json!({"op": "status", "handle": 0, "now": NOW}),
+        json!({"op": "status", "handle": "bad", "now": NOW}),
+        json!({"op": "status", "handle": handle, "state": state, "now": NOW}),
+    ] {
+        let response: Value = serde_json::from_slice(&colophon_home_wasm::handle(req.to_string().as_bytes())).unwrap();
+        assert_eq!(response["ok"], false);
+    }
+    call(json!({"op": "slot_unload", "handle": handle}));
+    let response: Value = serde_json::from_slice(&colophon_home_wasm::handle(json!({"op": "status", "handle": handle, "now": NOW}).to_string().as_bytes())).unwrap();
+    assert_eq!(response["ok"], false);
+    assert_eq!(response["error"], "unknown slot handle");
+}
+
+#[test]
+fn native_threads_can_use_independent_handles_concurrently() {
+    let state = call(json!({"op": "init", "home": "ab".repeat(16), "account": "cd".repeat(32)}))["state"].clone();
+    let workers: Vec<_> = (0..8).map(|_| {
+        let state = state.clone();
+        std::thread::spawn(move || {
+            let handle = call(json!({"op": "slot_load", "state": state}))["handle"].clone();
+            for now in 0..8 {
+                assert_eq!(call(json!({"op": "status", "handle": handle, "now": now}))["appointed"], false);
+            }
+            call(json!({"op": "slot_unload", "handle": handle}));
+        })
+    }).collect();
+    for worker in workers { worker.join().unwrap(); }
+}
+
+#[test]
+fn check_record_keeps_blob_behavior_when_clock_holds_the_history() {
+    let s = setup("public");
+    let mut twin = Twin::new(json!(s.home.state));
+    let bytes = b"immutable blob";
+    let r = twin.op(json!({"op": "check_record", "now": T0 - HOUR,
+        "path": format!("blobs/{}", colophon_core::v05::encoding::digest(bytes)), "bytes": b(bytes)}));
+    assert_eq!(r["allowed"], true, "a clock-held history is not a permanent format stop");
+}
