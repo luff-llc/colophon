@@ -1,0 +1,221 @@
+import Foundation
+
+// The contract between the library flow (what the SDK finds on a device and does about it) and
+// the shared screens that show it. The SDK decides the state; `ColophonSessionUI` renders it.
+// A person is never shown an SDK error: every state names what they can do next, and an action
+// that could not finish leaves a `LibraryNotice`, a sentence with at most one next step.
+//
+// Words a person sees: library, key, passkey, security key, this iPhone, device, home, access.
+// Words they never see: account, member, controller, grant, namespace, invite, pair.
+
+/// What an app shows about the person's library right now.
+public enum LibraryState: Sendable, Equatable {
+    /// Reading what is on the device. Shown as the app's own launch, never as a spinner with text.
+    case starting
+    /// The library is open; `LibraryFlow.session` is set. `arrival` says how the person got here,
+    /// once: the screens use it for the one sheet or line that moment earns, then call
+    /// `acknowledgeArrival()`.
+    case open(LibraryArrival)
+    /// A system passkey sheet is up, or the exchange after it is running.
+    case signingIn
+    /// This app holds records of a library, but the device has no key for it (a phone restored
+    /// from a backup, or an update from an older build).
+    case foundRecords(FoundLibrary)
+    /// The device is in one library and this app's records belong to another.
+    case otherLibrary(OtherLibrary)
+    /// This device asked to be let in and waits for a device that already has the library.
+    case waiting(WaitingForDevice)
+    /// The home says this device was removed from the library.
+    case removed(RemovedDevice)
+    /// The home did not answer and there is nothing on the device to open.
+    case unreachable
+}
+
+/// How the person arrived at an open library. Each value is reported once.
+public enum LibraryArrival: Sendable, Equatable {
+    /// Nothing to say: an ordinary launch.
+    case returning
+    /// First launch of the first app on this device: the library was made silently, on the
+    /// device only. Nothing is shown.
+    case created
+    /// First launch of this app on a device whose other apps already opened the library.
+    /// `otherApps` are the names a person would say ("Tawny"). The moment to explain that the
+    /// apps share one library and to offer the passkey.
+    case sharedWithOtherApps(otherApps: [String], protection: LibraryProtection)
+    /// Just let in on this device by a passkey, a security key, or another device.
+    case welcomedBack(itemsOnTheirWay: Int?)
+}
+
+/// How well the library survives the loss of this device.
+public enum LibraryProtection: Sendable, Equatable {
+    /// Only this device can open it and change its keys.
+    case thisDeviceOnly
+    /// A passkey (and possibly more keys) can open it elsewhere.
+    case passkey
+    /// Only security keys can change the library's keys.
+    case securityKeysOnly
+}
+
+public struct FoundLibrary: Sendable, Equatable {
+    /// A passkey for this library can be asked for on this device.
+    public var canUsePasskey: Bool
+    /// Items written on this device that never reached a home. Shown before anything is set aside.
+    public var unsentItems: Int
+    public init(canUsePasskey: Bool, unsentItems: Int) { self.canUsePasskey = canUsePasskey; self.unsentItems = unsentItems }
+}
+
+public struct OtherLibrary: Sendable, Equatable {
+    public var unsentItems: Int
+    public init(unsentItems: Int) { self.unsentItems = unsentItems }
+}
+
+public struct WaitingForDevice: Sendable, Equatable {
+    /// What the other device scans: one code that carries the request. Text for a QR code.
+    public var code: String
+    /// A link that opens the request on a device that has the library.
+    public var link: URL?
+    /// Devices that can let this one in, by the names a person gave them ("Mike's iPad").
+    public var approvers: [String]
+    /// A passkey can be used instead of another device.
+    public var canUsePasskey: Bool
+    public init(code: String, link: URL?, approvers: [String], canUsePasskey: Bool) {
+        self.code = code; self.link = link; self.approvers = approvers; self.canUsePasskey = canUsePasskey
+    }
+}
+
+public struct RemovedDevice: Sendable, Equatable {
+    public var since: Date?
+    /// What is on the device can still be read.
+    public var canStillRead: Bool
+    public init(since: Date?, canStillRead: Bool) { self.since = since; self.canStillRead = canStillRead }
+}
+
+/// A sentence for the person when something could not finish. Never an SDK error's text.
+public struct LibraryNotice: Sendable, Equatable, Identifiable {
+    public enum Kind: Sendable, Equatable {
+        case notSyncing, passkeyNotHere, passkeyCancelled, homeBusy(retryAt: Date?), couldNotFinish
+    }
+    public var id: UUID
+    public var kind: Kind
+    public init(id: UUID = UUID(), kind: Kind) { self.id = id; self.kind = kind }
+}
+
+/// One key that can open the library, as a person would name it.
+public struct LibraryKey: Sendable, Equatable, Identifiable {
+    public enum Kind: Sendable, Equatable { case thisDevice, otherDevice, passkey, securityKey, printed }
+    public var id: String
+    public var kind: Kind
+    /// "This iPhone", "Passkey (iCloud Keychain)", "Blue YubiKey".
+    public var name: String
+    public var made: Date?
+    public var lastUsed: Date?
+    /// It may change the library's keys (an owner key), not only open the library.
+    public var changesKeys: Bool
+    /// Removing it would leave no usable key that can change keys, so it cannot be removed.
+    public var isLastOwner: Bool
+    public init(id: String, kind: Kind, name: String, made: Date?, lastUsed: Date?, changesKeys: Bool, isLastOwner: Bool) {
+        self.id = id; self.kind = kind; self.name = name; self.made = made; self.lastUsed = lastUsed
+        self.changesKeys = changesKeys; self.isLastOwner = isLastOwner
+    }
+}
+
+public struct LibraryDevice: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var isThisDevice: Bool
+    public var added: Date?
+    public var lastSeen: Date?
+    public init(id: String, name: String, isThisDevice: Bool, added: Date?, lastSeen: Date?) {
+        self.id = id; self.name = name; self.isThisDevice = isThisDevice; self.added = added; self.lastSeen = lastSeen
+    }
+}
+
+/// An app or agent that was given access, with what it may do in plain words.
+public struct LibraryAccess: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    /// The parts of the library it reads, and the parts it also changes, as a person names them.
+    public var reads: [String]
+    public var changes: [String]
+    public var ends: Date?
+    public init(id: String, name: String, reads: [String], changes: [String], ends: Date?) {
+        self.id = id; self.name = name; self.reads = reads; self.changes = changes; self.ends = ends
+    }
+}
+
+public struct LibraryHome: Sendable, Equatable {
+    /// "LUFF", or the host of a home the person runs.
+    public var name: String
+    public var address: URL
+    public var isDefault: Bool
+    public init(name: String, address: URL, isDefault: Bool) { self.name = name; self.address = address; self.isDefault = isDefault }
+}
+
+/// A request another device showed, read and checked, for the person to allow or refuse.
+public struct DeviceAsking: Sendable, Equatable, Identifiable {
+    public var id: String
+    /// What the asking device calls itself. Shown as its own claim.
+    public var name: String
+    public var reads: [String]
+    public var changes: [String]
+    public init(id: String, name: String, reads: [String], changes: [String]) {
+        self.id = id; self.name = name; self.reads = reads; self.changes = changes
+    }
+}
+
+/// The flow an app holds for the life of its process. Implemented in `ColophonSession`
+/// (`DeviceLibraryFlow`); the screens in `ColophonSessionUI` take `any LibraryFlow`.
+/// Every method returns when the state has settled; none throws to the screen.
+@MainActor public protocol LibraryFlow: AnyObject, Observable {
+    var state: LibraryState { get }
+    /// Set while `state` is `.open`.
+    var session: ColophonSession? { get }
+    var isWorking: Bool { get }
+    var notice: LibraryNotice? { get }
+    var protection: LibraryProtection { get }
+    /// The library is open but the home is not answering.
+    var isOffline: Bool { get }
+    /// The one-key nudge is due (enough items or days, not asked too often).
+    var passkeyNudgeDue: Bool { get }
+
+    var keys: [LibraryKey] { get }
+    var devices: [LibraryDevice] { get }
+    var access: [LibraryAccess] { get }
+    /// Nil while the library lives on this device only.
+    var home: LibraryHome? { get }
+
+    /// Reads the device and settles `state`. On a device with nothing, makes the library
+    /// silently and ends in `.open(.created)`. If a passkey for a library is immediately
+    /// available, the system sheet appears by itself.
+    func start() async
+    func acknowledgeArrival()
+    func dismissNotice()
+    func passkeyNudgeShown()
+
+    /// Makes a passkey, adds it as a key of the library, and gives the library a home.
+    func addPasskey() async
+    /// Asks for a passkey of an existing library and lets this device in with it.
+    func signInWithPasskey() async
+    /// Adds a hardware security key as a key of the library.
+    func addSecurityKey(named name: String) async
+    /// Removes a key. Refused, with a notice, for the last usable owner key.
+    func removeKey(_ id: String) async
+
+    /// Asks a device that has the library to let this one in: ends in `.waiting`.
+    func askAnotherDevice() async
+    func checkAgain() async
+    func stopWaiting() async
+
+    /// Reads a code or link another device shows. Nil when it is not a request for this library.
+    func read(code: String) async -> DeviceAsking?
+    func allow(_ asking: DeviceAsking) async
+    func refuse(_ asking: DeviceAsking) async
+    func removeDevice(_ id: String) async
+    func removeAccess(_ id: String) async
+
+    /// Moves this app's records of another or keyless library aside (never deletes them) and
+    /// opens the device's library, making one if the device has none.
+    func setAsideAndContinue() async
+    /// Leaves the library on this device. Records that never reached a home are kept aside.
+    func leave() async
+}
