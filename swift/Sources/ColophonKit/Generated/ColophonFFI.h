@@ -1766,6 +1766,11 @@ RustBuffer uniffi_colophon_ffi_fn_func_account_webauthn_check(RustBuffer descrip
 RustBuffer uniffi_colophon_ffi_fn_func_account_webauthn_prf_input(RustBuffer salt, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_PARSE_REGISTRATION
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_PARSE_REGISTRATION
+RustBuffer uniffi_colophon_ffi_fn_func_parse_registration(RustBuffer attestation_object, RustBuffer rp, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_WEBSOCKET_DEFAULT_CONFIG
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_WEBSOCKET_DEFAULT_CONFIG
 RustBuffer uniffi_colophon_ffi_fn_func_websocket_default_config(RustCallStatus *_Nonnull out_status
@@ -2172,6 +2177,12 @@ uint16_t uniffi_colophon_ffi_checksum_func_account_webauthn_check(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_WEBAUTHN_PRF_INPUT
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_WEBAUTHN_PRF_INPUT
 uint16_t uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_PARSE_REGISTRATION
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_PARSE_REGISTRATION
+uint16_t uniffi_colophon_ffi_checksum_func_parse_registration(void
     
 );
 #endif
