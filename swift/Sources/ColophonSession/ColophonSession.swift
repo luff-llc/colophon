@@ -69,8 +69,8 @@ import Observation
 
     public convenience init(configuration: SessionConfiguration) { self.init(configuration: configuration, expectedAccount: nil) }
 
-    init(configuration: SessionConfiguration, expectedAccount: String?) {
-        worker = SessionWorker(configuration: configuration, expectedAccount: expectedAccount); homesConfigured = !configuration.homes.isEmpty
+    init(configuration: SessionConfiguration, expectedAccount: String?, deviceKeychain: DeviceKeychain? = nil) {
+        worker = SessionWorker(configuration: configuration, expectedAccount: expectedAccount, deviceKeychain: deviceKeychain); homesConfigured = !configuration.homes.isEmpty
         if homesConfigured { syncState = .idle }
     }
     deinit { checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel(); syncTask?.cancel(); dueTask?.cancel() }

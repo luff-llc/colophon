@@ -3,7 +3,7 @@ import Security
 import Testing
 @testable import ColophonSession
 
-private final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
+final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [KeychainItem: (secret: SecretBytes, tag: Data?)] = [:]
 
@@ -17,10 +17,18 @@ private final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable 
         }
     }
 
-    func update(_ item: KeychainItem, data: Data, matchingTag: Data) -> OSStatus {
+    func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus {
         lock.withLock {
             guard entries[item]?.tag == matchingTag else { return errSecItemNotFound }
-            entries[item] = (SecretBytes(copying: data), matchingTag)
+            entries[item] = (SecretBytes(copying: data), newTag)
+            return errSecSuccess
+        }
+    }
+
+    func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus {
+        lock.withLock {
+            guard entries[item]?.tag == matchingTag else { return errSecItemNotFound }
+            entries[item] = nil
             return errSecSuccess
         }
     }

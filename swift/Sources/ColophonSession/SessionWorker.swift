@@ -143,9 +143,13 @@ actor SessionWorker {
     private var homeConfigurations: [HomeConfiguration] { configuration.homes + appointedHomes }
 
     private let expectedAccount: String?
+    private let deviceKeychain: DeviceKeychain?
+    private var importedDeviceAuthority: DeviceAuthorityCopy?
+    private var publishedDeviceAuthority: [MediumEntry]?
 
-    init(configuration: SessionConfiguration, expectedAccount: String? = nil) {
+    init(configuration: SessionConfiguration, expectedAccount: String? = nil, deviceKeychain: DeviceKeychain? = nil) {
         self.expectedAccount = expectedAccount
+        self.deviceKeychain = deviceKeychain
         self.configuration = configuration; memberKeys = SessionKeys(base: configuration.keys)
         journalURL = configuration.privateContainer.appendingPathComponent("session.json")
         cache = CheckpointCache(privateContainer: configuration.privateContainer)
@@ -384,7 +388,12 @@ actor SessionWorker {
         if journal.left { return snapshot(phase: .noLibrary) }
         if locked { return snapshot(phase: .locked) }
         let medium = try storage()
-        let entries = try given ?? medium.listing()
+        let entries: [MediumEntry]
+        if let given { entries = given }
+        else {
+            try importDeviceAuthority(into: medium)
+            entries = try medium.listing()
+        }
         guard entries.contains(where: { $0.path.hasPrefix("authority/") }) else {
             if journal.account != nil { throw StorageError.unavailable("Selected library is unavailable") }
             return snapshot(phase: .noLibrary)
@@ -404,18 +413,70 @@ actor SessionWorker {
 
     private func discoverAccount(_ entries: [MediumEntry]) throws -> String {
         let medium = try storage()
-        func objects(_ prefix: String) throws -> [ByteString] {
-            try entries.filter { $0.path.hasPrefix(prefix) }.map { ByteString(bytes: try medium.read($0.path)) }
-        }
-        let pending = try objects("transitions/") + objects("vetoes/") + objects("receipts/")
-        let report = try accountVerifyHistory(objects: AuthorityObjects(entries: try objects("authority/"), pending: pending,
-            heads: try objects("heads/")), nowMs: nowMs)
+        let files = try DeviceAuthorityCopy.files(in: medium, entries: entries)
+        guard let report = try DeviceAuthorityCopy.verify(files, now: now) else { throw SessionError.destinationChanged }
         // A history that stops at a final layout raise still names its account: the engine opens it, stopped (spec §1).
         if report.kind == .newerFormat, report.account == nil { throw ColophonError.newerFormat(code: report.code, detail: report.detail ?? "") }
         guard let account = report.account else {
             throw ColophonError.malformed(code: report.code, detail: report.detail ?? "the library's history does not verify")
         }
         return account
+    }
+
+    func libraryControllers() async throws -> [Controller] {
+        try await gated {
+            guard let engine else { throw SessionError.notReady }
+            return try await engine.run { try $0.controllers() }
+        }
+    }
+
+    private func importDeviceAuthority(into medium: any RecordMedium) throws {
+        guard let expectedAccount, let deviceKeychain, let note = try deviceKeychain.account(),
+              note.account == expectedAccount, note.home == nil, let copy = note.history,
+              copy != importedDeviceAuthority else { return }
+        let shared = try copy.load(from: deviceKeychain)
+        guard try DeviceAuthorityCopy.verify(shared, now: now)?.account == expectedAccount else {
+            throw SessionError.destinationChanged
+        }
+        let held = Set(try medium.listing().map(\.path))
+        var writes: [MediumWrite] = []
+        for (path, bytes) in shared {
+            if held.contains(path) {
+                guard try medium.read(path) == bytes else { throw StorageError.conflict(path) }
+            } else {
+                writes.append(MediumWrite(path: path, bytes: bytes))
+            }
+        }
+        if !writes.isEmpty { try medium.write(writes.sorted { $0.path < $1.path }) }
+        importedDeviceAuthority = copy
+    }
+
+    func saveDeviceAuthority(to keychain: DeviceKeychain) async throws -> DeviceAuthorityCopy {
+        try await gated {
+            let medium = try storage()
+            return try DeviceAuthorityCopy.save(DeviceAuthorityCopy.files(in: medium, entries: medium.listing()), to: keychain)
+        }
+    }
+
+    private func publishDeviceAuthority(account: String) throws {
+        guard let deviceKeychain, let note = try deviceKeychain.account(), note.account == account, note.home == nil,
+              let previous = note.history else { return }
+        let medium = try storage()
+        let entries = try medium.listing().filter { DeviceAuthorityCopy.contains($0.path) }
+        if entries.allSatisfy({ $0.version != nil }), entries == publishedDeviceAuthority { return }
+        let files = try DeviceAuthorityCopy.files(in: medium, entries: entries)
+        let old = try previous.load(from: deviceKeychain)
+        // A sibling may have advanced the history. Never replace its history with a stale or competing copy.
+        guard old.allSatisfy({ files[$0.key] == $0.value }) else { throw SessionError.destinationChanged }
+        if files != old {
+            let copy = try DeviceAuthorityCopy.save(files, to: deviceKeychain)
+            try deviceKeychain.updateAccount(account) { note in
+                guard note.home == nil else { return }
+                guard note.history == previous else { throw SessionError.destinationChanged }
+                note.history = copy
+            }
+        }
+        publishedDeviceAuthority = entries
     }
 
     private func openEngine(_ entries: [MediumEntry]) async throws {
@@ -563,6 +624,7 @@ actor SessionWorker {
             return snapshot(phase: .waitingForApproval, members: members, requests: pending, homes: homes)
         }
         let (phase, revisions) = try await readiness(engine, standing: standing)
+        if homes.isEmpty, let accountID { try publishDeviceAuthority(account: accountID) }
         let notices = try await currentNotices()
         let duties = try await hostDuties(notices: notices, homes: homes)
         return snapshot(phase: phase, members: members, requests: pending, notices: notices, revisions: phase == .ready ? revisions : [:],

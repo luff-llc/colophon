@@ -1,0 +1,63 @@
+import CryptoKit
+import Foundation
+
+/// A committed snapshot of the authority objects needed to open a library without a home.
+struct DeviceAuthorityCopy: Codable, Sendable, Equatable {
+    let digest: String
+    let size: Int
+
+    // Keychain is small-item storage. Bound the whole snapshot as well as each value.
+    private static let chunkSize = 2_048
+    private static let maximumSize = 256 * 1_024
+
+    static func contains(_ path: String) -> Bool {
+        path.hasPrefix("authority/") || path.hasPrefix("transitions/") || path.hasPrefix("vetoes/")
+            || path.hasPrefix("receipts/") || path.hasPrefix("heads/")
+    }
+
+    static func files(in medium: any RecordMedium, entries: [MediumEntry]) throws -> [String: Data] {
+        try Dictionary(uniqueKeysWithValues: entries.filter { contains($0.path) }.map { ($0.path, try medium.read($0.path)) })
+    }
+
+    static func verify(_ files: [String: Data], now: Date) throws -> HistoryReport? {
+        func objects(_ prefix: String) -> [ByteString] {
+            files.sorted { $0.key < $1.key }.filter { $0.key.hasPrefix(prefix) }.map { ByteString(bytes: $0.value) }
+        }
+        let entries = objects("authority/")
+        guard !entries.isEmpty else { return nil }
+        let pending = objects("transitions/") + objects("vetoes/") + objects("receipts/")
+        return try accountVerifyHistory(objects: AuthorityObjects(entries: entries, pending: pending, heads: objects("heads/")),
+                                        nowMs: Int64((now.timeIntervalSince1970 * 1000).rounded()))
+    }
+
+    static func save(_ files: [String: Data], to keychain: DeviceKeychain) throws -> Self {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let bytes = try encoder.encode(files)
+        guard bytes.count <= maximumSize else { throw StorageError.limitExceeded }
+        let digest = hash(bytes)
+        for (index, start) in stride(from: 0, to: bytes.count, by: chunkSize).enumerated() {
+            let end = min(start + chunkSize, bytes.count)
+            try keychain.writeHistoryChunk(digest, index, bytes: bytes.subdata(in: start..<end))
+        }
+        return Self(digest: digest, size: bytes.count)
+    }
+
+    func load(from keychain: DeviceKeychain) throws -> [String: Data] {
+        guard (1...Self.maximumSize).contains(size), digest.utf8.count == 64 else { throw StorageError.limitExceeded }
+        var bytes = Data(capacity: size)
+        for (index, start) in stride(from: 0, to: size, by: Self.chunkSize).enumerated() {
+            let chunk = try keychain.readHistoryChunk(digest, index)
+            guard chunk.count == min(size - start, Self.chunkSize) else { throw StorageError.limitExceeded }
+            bytes.append(chunk)
+        }
+        guard Self.hash(bytes) == digest else { throw SessionError.destinationChanged }
+        let files = try PropertyListDecoder().decode([String: Data].self, from: bytes)
+        guard files.keys.allSatisfy(Self.contains) else { throw SessionError.destinationChanged }
+        return files
+    }
+
+    private static func hash(_ bytes: Data) -> String {
+        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+}

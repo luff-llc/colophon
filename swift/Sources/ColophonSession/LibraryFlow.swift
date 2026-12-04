@@ -61,12 +61,24 @@ public struct FoundLibrary: Sendable, Equatable {
     public var canUsePasskey: Bool
     /// Items written on this device that never reached a home. Shown before anything is set aside.
     public var unsentItems: Int
+    /// False when the stored records do not establish which items reached a home.
+    public var unsentItemsKnown = true
     public init(canUsePasskey: Bool, unsentItems: Int) { self.canUsePasskey = canUsePasskey; self.unsentItems = unsentItems }
+    public init(canUsePasskey: Bool, unsentItems: Int, unsentItemsKnown: Bool) {
+        self.init(canUsePasskey: canUsePasskey, unsentItems: unsentItems)
+        self.unsentItemsKnown = unsentItemsKnown
+    }
 }
 
 public struct OtherLibrary: Sendable, Equatable {
     public var unsentItems: Int
+    /// False when the stored records do not establish which items reached a home.
+    public var unsentItemsKnown = true
     public init(unsentItems: Int) { self.unsentItems = unsentItems }
+    public init(unsentItems: Int, unsentItemsKnown: Bool) {
+        self.init(unsentItems: unsentItems)
+        self.unsentItemsKnown = unsentItemsKnown
+    }
 }
 
 public struct WaitingForDevice: Sendable, Equatable {
