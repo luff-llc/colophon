@@ -1131,6 +1131,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountcreation_open_engine(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountcreation_open_engine_scoped(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountcreation_prf_requests(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountcreation_provide_prf(
@@ -1218,6 +1220,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_budget_scope_unavailable(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_controllers(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_domain_capability_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_domain_manifest_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer(
     ): Int
@@ -1366,6 +1372,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_record_due(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_set_read_scope(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_set_read_scope_explicit(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_source_faults(
     ): Int
@@ -1662,6 +1670,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_constructor_accountcreation_begin(
     ): Int
     external fun uniffi_colophon_ffi_checksum_constructor_accountengine_open(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_constructor_accountengine_open_scoped(
     ): Int
     external fun uniffi_colophon_ffi_checksum_constructor_accounthistoryread_prepare(
     ): Int
@@ -2009,6 +2019,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountcreation_open_engine(`ptr`: Long,`source`: Long,`listing`: RustBuffer.ByValue,`namespaces`: RustBuffer.ByValue,`batch`: Long,`key`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountcreation_open_engine_scoped(`ptr`: Long,`source`: Long,`listing`: RustBuffer.ByValue,`scope`: RustBuffer.ByValue,`namespaces`: RustBuffer.ByValue,`batch`: Long,`key`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountcreation_prf_requests(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountcreation_provide_prf(`ptr`: Long,`results`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2034,6 +2046,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_free_accountengine(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_colophon_ffi_fn_constructor_accountengine_open(`source`: Long,`listing`: RustBuffer.ByValue,`identity`: RustBuffer.ByValue,`account`: RustBuffer.ByValue,`namespaces`: RustBuffer.ByValue,`batch`: Long,`saved`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_constructor_accountengine_open_scoped(`source`: Long,`listing`: RustBuffer.ByValue,`identity`: RustBuffer.ByValue,`account`: RustBuffer.ByValue,`scope`: RustBuffer.ByValue,`namespaces`: RustBuffer.ByValue,`batch`: Long,`saved`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_access(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2106,6 +2120,10 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_budget_scope_unavailable(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_controllers(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_domain_capability_json(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_domain_manifest_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_answer(`ptr`: Long,`home`: RustBuffer.ByValue,`ticket`: Long,`answer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2254,6 +2272,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_record_due(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_set_read_scope(`ptr`: Long,`namespaces`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_set_read_scope_explicit(`ptr`: Long,`scope`: RustBuffer.ByValue,`namespaces`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_source_faults(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -3274,6 +3294,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountcreation_open_engine() and 0xFFFF) != 42819) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountcreation_open_engine_scoped() and 0xFFFF) != 61390) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountcreation_prf_requests() and 0xFFFF) != 11644) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3404,6 +3427,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_controllers() and 0xFFFF) != 46747) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_domain_capability_json() and 0xFFFF) != 38551) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_domain_manifest_json() and 0xFFFF) != 48390) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer() and 0xFFFF) != 46719) {
@@ -3626,6 +3655,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_set_read_scope() and 0xFFFF) != 55049) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_set_read_scope_explicit() and 0xFFFF) != 31812) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_source_faults() and 0xFFFF) != 57256) {
@@ -4070,6 +4102,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_constructor_accountengine_open() and 0xFFFF) != 59431) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_constructor_accountengine_open_scoped() and 0xFFFF) != 20801) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_constructor_accounthistoryread_prepare() and 0xFFFF) != 18393) {
@@ -5584,6 +5619,11 @@ public interface AccountCreationInterface {
     fun `openEngine`(`source`: HostSource, `listing`: List<ListedPath>, `namespaces`: List<kotlin.String>, `batch`: kotlin.ULong, `key`: kotlin.ByteArray, `nowMs`: kotlin.Long): AccountEngine
     
     /**
+     * Open the finished creation with an explicit read scope.
+     */
+    fun `openEngineScoped`(`source`: HostSource, `listing`: List<ListedPath>, `scope`: AccountReadScopeKind, `namespaces`: List<kotlin.String>, `batch`: kotlin.ULong, `key`: kotlin.ByteArray, `nowMs`: kotlin.Long): AccountEngine
+    
+    /**
      * The PRF assertions to make first; empty when none.
      */
     fun `prfRequests`(): List<PrfRequest>
@@ -5741,6 +5781,30 @@ open class AccountCreation: Disposable, AutoCloseable, AccountCreationInterface
         
         FfiConverterTypeHostSource.lower(`source`),
         FfiConverterSequenceTypeListedPath.lower(`listing`),
+        FfiConverterSequenceString.lower(`namespaces`),
+        FfiConverterULong.lower(`batch`),
+        FfiConverterByteArray.lower(`key`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Open the finished creation with an explicit read scope.
+     */
+    @Throws(AccountException::class)override fun `openEngineScoped`(`source`: HostSource, `listing`: List<ListedPath>, `scope`: AccountReadScopeKind, `namespaces`: List<kotlin.String>, `batch`: kotlin.ULong, `key`: kotlin.ByteArray, `nowMs`: kotlin.Long): AccountEngine {
+            return FfiConverterTypeAccountEngine.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountcreation_open_engine_scoped(
+        it,
+        
+        FfiConverterTypeHostSource.lower(`source`),
+        FfiConverterSequenceTypeListedPath.lower(`listing`),
+        FfiConverterTypeAccountReadScopeKind.lower(`scope`),
         FfiConverterSequenceString.lower(`namespaces`),
         FfiConverterULong.lower(`batch`),
         FfiConverterByteArray.lower(`key`),
@@ -6215,6 +6279,16 @@ public interface AccountEngineInterface {
     fun `controllers`(): List<Controller>
     
     /**
+     * How much of a readable namespace this engine can project (a JSON outcome).
+     */
+    fun `domainCapabilityJson`(`namespace`: kotlin.String): kotlin.String
+    
+    /**
+     * Versioned schema manifest of the domain modules installed for this engine.
+     */
+    fun `domainManifestJson`(): kotlin.String
+    
+    /**
      * Answer the request with `ticket`. Everything the home sent is verified before anything
      * changes; the report holds what to store, what changed and the faults of the home.
      */
@@ -6612,6 +6686,11 @@ public interface AccountEngineInterface {
      * Restrict the namespaces this engine reads (empty: all); those newly in scope are read now.
      */
     fun `setReadScope`(`namespaces`: List<kotlin.String>): Changes
+    
+    /**
+     * Switch to an explicit read scope. The engine reads newly selected content from its source.
+     */
+    fun `setReadScopeExplicit`(`scope`: AccountReadScopeKind, `namespaces`: List<kotlin.String>): Changes
     
     /**
      * Faults of the record source the host must show (it changed bytes it must never change).
@@ -7508,6 +7587,41 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_controllers(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * How much of a readable namespace this engine can project (a JSON outcome).
+     */
+    @Throws(AccountException::class)override fun `domainCapabilityJson`(`namespace`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_domain_capability_json(
+        it,
+        
+        FfiConverterString.lower(`namespace`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Versioned schema manifest of the domain modules installed for this engine.
+     */
+    @Throws(AccountException::class)override fun `domainManifestJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_domain_manifest_json(
         it,
         _status)
 }
@@ -8901,6 +9015,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Switch to an explicit read scope. The engine reads newly selected content from its source.
+     */
+    @Throws(AccountException::class)override fun `setReadScopeExplicit`(`scope`: AccountReadScopeKind, `namespaces`: List<kotlin.String>): Changes {
+            return FfiConverterTypeChanges.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_set_read_scope_explicit(
+        it,
+        
+        FfiConverterTypeAccountReadScopeKind.lower(`scope`),
+        FfiConverterSequenceString.lower(`namespaces`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Faults of the record source the host must show (it changed bytes it must never change).
      */
     @Throws(AccountException::class)override fun `sourceFaults`(): List<SourceFault> {
@@ -9098,6 +9231,31 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterSequenceTypeListedPath.lower(`listing`),
         FfiConverterTypeAccountIdentity.lower(`identity`),
         FfiConverterString.lower(`account`),
+        FfiConverterSequenceString.lower(`namespaces`),
+        FfiConverterULong.lower(`batch`),
+        FfiConverterTypeSavedState.lower(`saved`),
+        FfiConverterByteArray.lower(`key`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    )
+    }
+    
+
+        
+    /**
+     * Open with an explicit read scope. All and AuthorityOnly take an empty namespace list.
+     */
+    @Throws(AccountException::class) fun `openScoped`(`source`: HostSource, `listing`: List<ListedPath>, `identity`: AccountIdentity, `account`: kotlin.String, `scope`: AccountReadScopeKind, `namespaces`: List<kotlin.String>, `batch`: kotlin.ULong, `saved`: SavedState, `key`: kotlin.ByteArray, `nowMs`: kotlin.Long): AccountEngine {
+            return FfiConverterTypeAccountEngine.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_constructor_accountengine_open_scoped(
+    
+        
+        FfiConverterTypeHostSource.lower(`source`),
+        FfiConverterSequenceTypeListedPath.lower(`listing`),
+        FfiConverterTypeAccountIdentity.lower(`identity`),
+        FfiConverterString.lower(`account`),
+        FfiConverterTypeAccountReadScopeKind.lower(`scope`),
         FfiConverterSequenceString.lower(`namespaces`),
         FfiConverterULong.lower(`batch`),
         FfiConverterTypeSavedState.lower(`saved`),
@@ -30214,6 +30372,44 @@ public object FfiConverterTypeAccountMemberKind: FfiConverterRustBuffer<AccountM
     override fun allocationSize(value: AccountMemberKind) = 4UL
 
     override fun write(value: AccountMemberKind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * Namespace content to read alongside the account's authority history.
+ */
+
+enum class AccountReadScopeKind {
+    
+    ALL,
+    AUTHORITY_ONLY,
+    NAMESPACES;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAccountReadScopeKind: FfiConverterRustBuffer<AccountReadScopeKind> {
+    override fun read(buf: ByteBuffer) = try {
+        AccountReadScopeKind.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: AccountReadScopeKind) = 4UL
+
+    override fun write(value: AccountReadScopeKind, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }

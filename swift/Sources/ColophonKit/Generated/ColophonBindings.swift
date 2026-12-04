@@ -1118,6 +1118,11 @@ public protocol AccountCreationProtocol: AnyObject, Sendable {
     func openEngine(source: HostSource, listing: [ListedPath], namespaces: [String], batch: UInt64, key: Data, nowMs: Int64) throws  -> AccountEngine
     
     /**
+     * Open the finished creation with an explicit read scope.
+     */
+    func openEngineScoped(source: HostSource, listing: [ListedPath], scope: AccountReadScopeKind, namespaces: [String], batch: UInt64, key: Data, nowMs: Int64) throws  -> AccountEngine
+    
+    /**
      * The PRF assertions to make first; empty when none.
      */
     func prfRequests() throws  -> [PrfRequest]
@@ -1239,6 +1244,25 @@ open func openEngine(source: HostSource, listing: [ListedPath], namespaces: [Str
             self.uniffiCloneHandle(),
         FfiConverterCallbackInterfaceHostSource_lower(source),
         FfiConverterSequenceTypeListedPath.lower(listing),
+        FfiConverterSequenceString.lower(namespaces),
+        FfiConverterUInt64.lower(batch),
+        FfiConverterData.lower(key),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Open the finished creation with an explicit read scope.
+     */
+open func openEngineScoped(source: HostSource, listing: [ListedPath], scope: AccountReadScopeKind, namespaces: [String], batch: UInt64, key: Data, nowMs: Int64)throws  -> AccountEngine  {
+    return try  FfiConverterTypeAccountEngine_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountcreation_open_engine_scoped(
+            self.uniffiCloneHandle(),
+        FfiConverterCallbackInterfaceHostSource_lower(source),
+        FfiConverterSequenceTypeListedPath.lower(listing),
+        FfiConverterTypeAccountReadScopeKind_lower(scope),
         FfiConverterSequenceString.lower(namespaces),
         FfiConverterUInt64.lower(batch),
         FfiConverterData.lower(key),
@@ -1576,6 +1600,16 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * The controllers of the verified keyring.
      */
     func controllers() throws  -> [Controller]
+    
+    /**
+     * How much of a readable namespace this engine can project (a JSON outcome).
+     */
+    func domainCapabilityJson(namespace: String) throws  -> String
+    
+    /**
+     * Versioned schema manifest of the domain modules installed for this engine.
+     */
+    func domainManifestJson() throws  -> String
     
     /**
      * Answer the request with `ticket`. Everything the home sent is verified before anything
@@ -1977,6 +2011,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func setReadScope(namespaces: [String]) throws  -> Changes
     
     /**
+     * Switch to an explicit read scope. The engine reads newly selected content from its source.
+     */
+    func setReadScopeExplicit(scope: AccountReadScopeKind, namespaces: [String]) throws  -> Changes
+    
+    /**
      * Faults of the record source the host must show (it changed bytes it must never change).
      */
     func sourceFaults() throws  -> [SourceFault]
@@ -2100,6 +2139,27 @@ public static func `open`(source: HostSource, listing: [ListedPath], identity: A
         FfiConverterSequenceTypeListedPath.lower(listing),
         FfiConverterTypeAccountIdentity_lower(identity),
         FfiConverterString.lower(account),
+        FfiConverterSequenceString.lower(namespaces),
+        FfiConverterUInt64.lower(batch),
+        FfiConverterTypeSavedState_lower(saved),
+        FfiConverterData.lower(key),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Open with an explicit read scope. All and AuthorityOnly take an empty namespace list.
+     */
+public static func openScoped(source: HostSource, listing: [ListedPath], identity: AccountIdentity, account: String, scope: AccountReadScopeKind, namespaces: [String], batch: UInt64, saved: SavedState, key: Data, nowMs: Int64)throws  -> AccountEngine  {
+    return try  FfiConverterTypeAccountEngine_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_constructor_accountengine_open_scoped(
+        FfiConverterCallbackInterfaceHostSource_lower(source),
+        FfiConverterSequenceTypeListedPath.lower(listing),
+        FfiConverterTypeAccountIdentity_lower(identity),
+        FfiConverterString.lower(account),
+        FfiConverterTypeAccountReadScopeKind_lower(scope),
         FfiConverterSequenceString.lower(namespaces),
         FfiConverterUInt64.lower(batch),
         FfiConverterTypeSavedState_lower(saved),
@@ -2669,6 +2729,31 @@ open func controllers()throws  -> [Controller]  {
     return try  FfiConverterSequenceTypeController.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_controllers(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * How much of a readable namespace this engine can project (a JSON outcome).
+     */
+open func domainCapabilityJson(namespace: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_domain_capability_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(namespace),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Versioned schema manifest of the domain modules installed for this engine.
+     */
+open func domainManifestJson()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_domain_manifest_json(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -3682,6 +3767,20 @@ open func setReadScope(namespaces: [String])throws  -> Changes  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_set_read_scope(
             self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(namespaces),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Switch to an explicit read scope. The engine reads newly selected content from its source.
+     */
+open func setReadScopeExplicit(scope: AccountReadScopeKind, namespaces: [String])throws  -> Changes  {
+    return try  FfiConverterTypeChanges_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_set_read_scope_explicit(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAccountReadScopeKind_lower(scope),
         FfiConverterSequenceString.lower(namespaces),uniffiCallStatus
     )
 })
@@ -22442,6 +22541,82 @@ public func FfiConverterTypeAccountMemberKind_lower(_ value: AccountMemberKind) 
 
 
 /**
+ * Namespace content to read alongside the account's authority history.
+ */
+
+public enum AccountReadScopeKind: Equatable, Hashable {
+    
+    case all
+    case authorityOnly
+    case namespaces
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AccountReadScopeKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAccountReadScopeKind: FfiConverterRustBuffer {
+    typealias SwiftType = AccountReadScopeKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AccountReadScopeKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .all
+        
+        case 2: return .authorityOnly
+        
+        case 3: return .namespaces
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AccountReadScopeKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .all:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .authorityOnly:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .namespaces:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccountReadScopeKind_lift(_ buf: RustBuffer) throws -> AccountReadScopeKind {
+    return try FfiConverterTypeAccountReadScopeKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccountReadScopeKind_lower(_ value: AccountReadScopeKind) -> RustBuffer {
+    return FfiConverterTypeAccountReadScopeKind.lower(value)
+}
+
+
+
+/**
  * What kind of action a prepared action is.
  */
 
@@ -32330,6 +32505,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountcreation_open_engine() != 42819) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountcreation_open_engine_scoped() != 61390) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountcreation_prf_requests() != 11644) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -32460,6 +32638,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_controllers() != 46747) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_domain_capability_json() != 38551) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_domain_manifest_json() != 48390) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer() != 46719) {
@@ -32682,6 +32866,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_set_read_scope() != 55049) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_set_read_scope_explicit() != 31812) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_source_faults() != 57256) {
@@ -33126,6 +33313,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_constructor_accountengine_open() != 59431) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_constructor_accountengine_open_scoped() != 20801) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_constructor_accounthistoryread_prepare() != 18393) {
