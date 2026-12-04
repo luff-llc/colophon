@@ -628,6 +628,17 @@ import Observation
 
     // MARK: Exchange with the homes
 
+    /// Runs after an attempted exchange has settled, including any refresh it owed.
+    @ObservationIgnored package var onPass: (@MainActor () -> Void)?
+
+    /// Shortens the successful-pass interval while a home has no live stream.
+    package var livePollCeiling: Duration? = nil {
+        didSet {
+            // A loss of the stream can happen during a wait of several hours. Wake that wait when tightening it.
+            if let ceiling = livePollCeiling, ceiling < (oldValue ?? duties.pollInterval) { requestSync() }
+        }
+    }
+
     /// Attaches transports to this live session for homes the account names.
     public func configureHomes(_ homes: [HomeConfiguration]) async {
         guard !homes.isEmpty else { return }
@@ -662,6 +673,9 @@ import Observation
         guard libraryID != nil else { return false }
         // A stopped account runs no exchange (spec §1 "A stop"): not a failure, and nothing to retry.
         if phase.isStopped { syncState = .disabled; return true }
+        defer {
+            if canPublish(lease, generation) { onPass?() }
+        }
         if syncState != .syncing {
             stateBeforeExchange = syncState
             syncState = .syncing
@@ -772,14 +786,14 @@ import Observation
                 if self.phase.isStopped { await self.syncSignal.wait(); continue }
                 failures = ok ? 0 : failures + 1
                 let signal = self.syncSignal
-                // Success: poll again after `duties.pollInterval` (recoveryDelay / 6, as §17.5 asks at least; 15 s while a
-                // change is pending) or when a local change arrives. Failure: capped, jittered exponential backoff.
-                let interval = self.duties.pollInterval.components
-                let poll = Double(interval.seconds) + Double(interval.attoseconds) / 1e18
-                let wait = ok ? poll : min(60.0, pow(2.0, Double(max(0, failures - 1)))) * Double.random(in: 0.5...1.0)
+                // Success: observe the duties interval and the stream fallback ceiling. Failure: capped, jittered backoff.
+                let poll = self.duties.pollInterval
+                let wait = ok
+                    ? min(poll, self.livePollCeiling ?? poll)
+                    : .seconds(min(60.0, pow(2.0, Double(max(0, failures - 1)))) * Double.random(in: 0.5...1.0))
                 await withTaskGroup(of: Void.self) { group in
                     group.addTask { await signal.wait() }
-                    group.addTask { try? await Task.sleep(for: .seconds(wait)) }
+                    group.addTask { try? await Task.sleep(for: wait) }
                     await group.next(); group.cancelAll()
                 }
             }
