@@ -1,4 +1,3 @@
-import ColophonKit
 import Foundation
 
 public struct DeviceApp: Sendable {
@@ -124,37 +123,33 @@ public struct DeviceRequest: Sendable {
         return try await open(app)
     }
 
-    /// Admits the shared device to an existing library using an owner already installed in the device Keychain.
-    /// For a local library, `app.records` must hold its history and records. The approval closure writes to that
-    /// same store. For a hosted library, the closure must sync the approval to the existing home.
+    /// Admits the shared member and owner to an existing library. See `ExistingLibrary` for the admission contract.
     public static func adopt(_ app: DeviceApp, account: String, home: URL?, homeLabel: String,
-                             approve: (Data) async throws -> Void) async throws -> ColophonSession {
-        guard try app.keychain.account() == nil, try app.keychain.hasOwnerKey() else {
-            throw SessionError.destinationChanged
-        }
+                             admit: @MainActor (_ request: Data, _ deviceOwner: any AsyncKeyProvider) async throws -> Void) async throws -> ColophonSession {
+        guard try app.keychain.account() == nil else { throw SessionError.destinationChanged }
         let destination = home.map { HomeConfiguration(endpoint: $0, label: homeLabel, transport: app.homeTransport) }
         guard destination?.isAllowed != false else { throw SessionError.insecureHome }
         let configuration = app.configuration(home: destination, owner: app.keychain.ownerKeys)
         let medium = try app.records.resolve()
-        let authority = try medium.listing(prefix: "authority/").sorted { $0.path < $1.path }
-        if home == nil || !authority.isEmpty {
+        let hasAuthority = try !medium.listing(prefix: "authority/").isEmpty
+        if home == nil || hasAuthority {
             let records = try await LibraryRecords.inspect(app.records, now: app.now())
             guard records.account == account, home != nil || records.localOnly else { throw SessionError.destinationChanged }
         }
 
+        let owner = app.keychain.ownerKeys
+        let ownerID = try await KeyCustody.keyID(of: owner)
         let member = try await KeyCustody.keyID(of: configuration.keys)
         if let home {
             let join = ColophonJoin.recovery(configuration: configuration, account: account, home: home)
             let request = try await join.request()
-            var admission = try await join.fetchHistory()
-            if case .notAdmitted = admission {
-                try Task.checkCancellation()
-                try await approve(request)
-                for attempt in 0..<ColophonJoin.attempts {
-                    if attempt > 0 { try await Task.sleep(for: .milliseconds(200)) }
-                    admission = try await join.fetchHistory()
-                    if case .admitted = admission { break }
-                }
+            try Task.checkCancellation()
+            try await admit(request, owner)
+            var admission: JoinHistory = .notAdmitted
+            for attempt in 0..<ColophonJoin.attempts {
+                if attempt > 0 { try await Task.sleep(for: .milliseconds(200)) }
+                admission = try await join.fetchHistory()
+                if case .admitted = admission { break }
             }
             guard case .admitted(let history) = admission else { throw SessionError.notReady }
             try await ColophonJoin.store(history.files, request: history.request, member: member, medium: medium)
@@ -162,11 +157,8 @@ public struct DeviceRequest: Sendable {
             let request = try await OwnRequest.ensure(configuration, medium: medium, keys: configuration.keys, account: account,
                                                       memberID: member, nowMs: Int64((app.now().timeIntervalSince1970 * 1000).rounded()))
             guard OwnRequest.account(request) == account else { throw SessionError.destinationChanged }
-            let entries = try authority.map { ByteString(bytes: try medium.read($0.path)) }
-            if ColophonJoin.grantedRequest(in: entries, member: member) != request {
-                try Task.checkCancellation()
-                try await approve(request)
-            }
+            try Task.checkCancellation()
+            try await admit(request, owner)
         }
 
         let session = ColophonSession(configuration: configuration, expectedAccount: account, deviceKeychain: app.keychain)
@@ -174,7 +166,7 @@ public struct DeviceRequest: Sendable {
         defer { if !keepSession { session.stopSync() } }
         await session.restore()
         if home != nil { await session.syncNow() }
-        guard session.libraryID == account, session.memberID == member, session.hasUsableContent,
+        guard session.libraryID == account, session.memberID == member, session.hasUsableContent, hasControl(ownerID, in: session),
               session.members.contains(where: { $0.id == member && $0.kind == .device && $0.revokedAt == nil && !$0.provisional }),
               home != nil || session.homes.isEmpty else { throw SessionError.notReady }
         var note = DeviceAccount(account: account, home: home, homeLabel: homeLabel)
@@ -184,6 +176,12 @@ public struct DeviceRequest: Sendable {
         try app.keychain.setAccountForAdoption(note)
         keepSession = true
         return session
+    }
+
+    static func hasControl(_ ownerID: String, in session: ColophonSession) -> Bool {
+        session.libraryKeys.contains {
+            $0.id == ownerID && $0.roles.contains(.control) && $0.hasSlot && !$0.provisional && !$0.suspended
+        }
     }
 
     public static func leave(_ app: DeviceApp) async throws {

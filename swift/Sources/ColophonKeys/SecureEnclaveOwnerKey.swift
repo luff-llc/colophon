@@ -16,12 +16,6 @@ public struct SecureEnclaveOwnerKey: AsyncKeyProvider {
     /// The owner signs raw ES256 bodies.
     public var form: SignForm { .raw }
 
-    /// Opaque, device-bound handles for storing this owner in the shared device Keychain.
-    /// The handles retain the access controls of the original keys.
-    public var keyReferences: (signing: Data, agreement: Data)? {
-        references.map { ($0.signing, $0.agreement) }
-    }
-
     /// Creates independent P-256 keys protected by WhenUnlockedThisDeviceOnly access control.
     public init(requiresPresence: Bool) throws {
         guard Self.isAvailable else { throw KeyProviderError.hardwareUnavailable }

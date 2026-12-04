@@ -461,7 +461,13 @@ import Observation
     // MARK: Adding a device, pending changes
 
     /// Adds a controller key (a second device's owner key, a passkey, a security key). The owner confirms.
+    /// Use `immediate: false` for control or recovery roles. Repeat the call after a hosted transition
+    /// becomes final to finish provisioning the controller's slot.
     public func addController(_ key: any AsyncKeyProvider, label: String, roles: [ControllerRole] = [.approve], immediate: Bool = true) async throws {
+        if !immediate, roles.contains(.control) || roles.contains(.recover) {
+            _ = try await appointHomes([], adding: (key, label, roles))
+            return
+        }
         await restore()
         let descriptor = try await key.keyDescriptor()
         let spec = ControllerSpec(key: descriptor, label: label, roles: roles, verification: descriptor.form == .webauthn, holder: nil, audiences: [])

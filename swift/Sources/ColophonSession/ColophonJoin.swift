@@ -170,7 +170,7 @@ public struct ColophonJoin: Sendable {
         }
     }
 
-    static func grantedRequest(in entries: [ByteString], member: String) -> Data? {
+    private static func grantedRequest(in entries: [ByteString], member: String) -> Data? {
         func body(_ bytes: Data) -> [String: Any]? {
             guard let envelope = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
                   let text = envelope["body"] as? String, let bytes = Data(base64Encoded: text) else { return nil }

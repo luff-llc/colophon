@@ -50,31 +50,13 @@ public struct DeviceKeychain: Sendable {
     }
 
     private var note: KeychainItem { KeychainItem(service: Self.service, account: "account", accessGroup: accessGroup) }
-    private var ownerItem: KeychainItem { KeychainItem(service: Self.service, account: "owner", accessGroup: accessGroup) }
 
     func hasMemberKey() throws -> Bool {
         try items.read(KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup)) != nil
     }
 
     func hasOwnerKey() throws -> Bool {
-        try items.read(ownerItem) != nil
-    }
-
-    /// Installs an existing owner without replacing any identity already in the shared group.
-    public func adoptOwner(signingReference: Data, agreementReference: Data) throws {
-        guard try !hasOwnerKey() else { throw SessionError.destinationChanged }
-        let secret = try ownerKeys.adoptedItem(signing: signingReference, agreement: agreementReference)
-        let status = items.add(ownerItem, secret: secret, tag: nil)
-        if status == errSecDuplicateItem { throw SessionError.destinationChanged }
-        guard status == errSecSuccess else { throw StorageError.unavailable("Keychain owner write failed") }
-    }
-
-    /// An interrupted adoption can resume with the same pair of handles.
-    func requireAdoptedOwner(signing: Data, agreement: Data) throws {
-        let expected = try ownerKeys.adoptedItem(signing: signing, agreement: agreement)
-        guard let stored = try items.read(ownerItem),
-              expected.withUnsafeBytes({ expected in stored.withUnsafeBytes { $0.elementsEqual(expected) } })
-        else { throw SessionError.destinationChanged }
+        try items.read(KeychainItem(service: Self.service, account: "owner", accessGroup: accessGroup)) != nil
     }
 
     public func account() throws -> DeviceAccount? { try readNote()?.currentAccount }
