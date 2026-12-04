@@ -90,7 +90,7 @@ public enum GateModel {
             if let submission = duties.submissions.first(where: { $0.object == pending.digest }) { lines.append(submission.words) }
             lines.append(NoticeWords.waiting)
             let controls = pending.vetoable ? [GateControl(.veto(pending.digest), "Veto", "library.notice.veto.\(pending.digest.prefix(8))", .destructive)] : []
-            cards.append(NoticeCard(id: "library.notice.pending.\(pending.digest.prefix(8))", title: "A change to your account is waiting",
+            cards.append(NoticeCard(id: "library.notice.pending.\(pending.digest.prefix(8))", title: "A change to your library’s keys is waiting",
                                     lines: lines, controls: controls))
         }
         for transition in duties.deadTransitions {

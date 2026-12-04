@@ -124,7 +124,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public enum Controls {
         public static let usePasskey = "Use Passkey"
         public static let showCode = "Show Code"
-        public static let showCodeInstead = "Let a Device In Instead"
+        public static let showCodeInstead = "Ask Another Device Instead"
         public static let setAside = "Set Aside and Start Fresh"
         public static let keepAside = "Keep Them Aside and Continue"
         public static let askToRejoin = "Ask to Rejoin"
