@@ -1,0 +1,295 @@
+import ColophonSession
+import Foundation
+
+/// Every sentence the shared library screens show, for one app on one device. The screens take their words from here, so
+/// the tests can read all of them. Words used: library, key, passkey, security key, this iPhone, device, home, access,
+/// remove; "sign in" only on the quiet welcome control. "Account" appears once, in the negative ("No new account").
+public struct LibraryFlowWords: Sendable, Equatable {
+    public var appName: String
+    public var collection: String
+    public var items: String
+    public var device: String
+    public init(appName: String, collection: String, items: String, device: String) {
+        self.appName = appName; self.collection = collection; self.items = items; self.device = device
+    }
+
+    /// "this iPhone", "This iPhone".
+    public var thisDevice: String { "this \(device)" }
+    public var capitalThisDevice: String { "This \(device)" }
+
+    /// "3 books", "1 book" (a plain English plural: the app gives the plural, the singular drops a final "s").
+    public func count(_ n: Int) -> String {
+        if n == 1, items.hasSuffix("s") { return "1 \(items.dropLast())" }
+        return "\(n) \(items)"
+    }
+
+    static func list(_ names: [String]) -> String { names.formatted(.list(type: .or)) }
+    static func andList(_ names: [String]) -> String { names.formatted(.list(type: .and)) }
+
+    // MARK: Moments in the app (M2, M3, M5)
+
+    public enum Arrival {
+        public static let title = "You’re already in"
+        public static let primary = "Add Passkey"
+        public static let primaryHasPasskey = "Continue"
+        public static let notNow = "Not now"
+        public static let howItWorks = "How this works"
+    }
+    public func arrivalLines(otherApps: [String]) -> [String] {
+        let first: String
+        switch otherApps.count {
+        case 0: first = "Another LUFF app made your library on \(thisDevice), and \(appName) just opened it."
+        case 1: first = "\(otherApps[0]) made your library on \(thisDevice), and \(appName) just opened it."
+        default: first = "\(Self.andList(otherApps)) already use your library on \(thisDevice), and \(appName) just opened it."
+        }
+        return [first + " No new account, here or in any LUFF app.",
+                "The difference: the library is yours, not ours. Later, apps from other makers can ask to use it, and you decide."]
+    }
+
+    public enum AddPasskey {
+        public static let title = "Take your library with you"
+        public static let line = "A passkey lets your other devices open your library. From now on a locked copy is kept at LUFF so they can reach it."
+        public static let primary = "Continue"
+        public static let cancel = "Not now"
+        public static let doneTitle = "Done"
+        public static let doneLine = "Your library opens on any device that has your passkey."
+        public static let doneButton = "Done"
+        public static let working = "Waiting for your passkey"
+    }
+
+    public func welcomeBack(itemsOnTheirWay: Int?) -> (title: String, line: String) {
+        var line = "\(capitalThisDevice) now opens your library. No new account."
+        if let n = itemsOnTheirWay, n > 0 { line += " \(count(n)) \(n == 1 ? "is" : "are") on their way." }
+        return ("Welcome back", line)
+    }
+
+    public var nudgeTitle: String { "Your library lives on \(thisDevice) only" }
+    public var nudgeLine: String {
+        "Nothing has been sent anywhere. If \(thisDevice) is lost or replaced, the library goes with it. A passkey keeps it safe and takes one tap."
+    }
+    public static let nudgePrimary = "Add Passkey"
+    public static let nudgeDismiss = "Hide"
+
+    // MARK: The quiet welcome control
+
+    public enum SignIn {
+        public static let prompt = "Already have a library?"
+        public static let action = "Sign in"
+        public static let working = "Looking for your passkey"
+        public static let askAnother = "Use Another Device"
+    }
+    public var noPasskeyHere: String { "No passkey for a library is on \(thisDevice)." }
+
+    // MARK: Full screens (states other than open)
+
+    public func foundRecords(_ found: FoundLibrary) -> (title: String, lines: [String]) {
+        var lines = ["Open \(appName) on that device to let \(thisDevice) in."]
+        if found.canUsePasskey { lines = ["Use your passkey to open it here, or let \(thisDevice) in from that device."] }
+        if !found.unsentItemsKnown {
+            lines.append("Some \(items) written here may not have been sent. Setting them aside keeps them on \(thisDevice).")
+        } else if found.unsentItems > 0 {
+            lines.append("\(count(found.unsentItems)) written here \(found.unsentItems == 1 ? "has" : "have") not been sent yet. Setting them aside keeps them on \(thisDevice).")
+        }
+        return ("This is your library from another device", lines)
+    }
+    public func otherLibrary(_ other: OtherLibrary) -> (title: String, lines: [String]) {
+        var lines = ["\(capitalThisDevice) opens a different library. What \(appName) has here stays on \(thisDevice), kept aside, and is not deleted."]
+        if !other.unsentItemsKnown {
+            lines.insert("Some \(items) here may never have been sent.", at: 0)
+        } else if other.unsentItems > 0 {
+            lines.insert("\(count(other.unsentItems)) here \(other.unsentItems == 1 ? "was" : "were") never sent.", at: 0)
+        }
+        return ("\(appName) has \(items) from another library", lines)
+    }
+    public func removed(_ removed: RemovedDevice) -> (title: String, lines: [String]) {
+        var title = "\(capitalThisDevice) was removed from the library"
+        if let since = removed.since { title += " on \(Self.day(since))" }
+        let lines = removed.canStillRead
+            ? ["What is already here stays on \(thisDevice). You can ask a device that has your library to let \(thisDevice) back in."]
+            : ["You can ask a device that has your library to let \(thisDevice) back in."]
+        return (title, lines)
+    }
+    public var unreachable: (title: String, lines: [String]) {
+        ("Can’t reach your library yet", ["Check that \(thisDevice) is online. Nothing here is lost."])
+    }
+    public func waiting(_ waiting: WaitingForDevice) -> (title: String, lines: [String]) {
+        let on = waiting.approvers.isEmpty ? "a device that has your library" : Self.list(waiting.approvers)
+        return ("Bring your library here", ["Open \(appName) on \(on), choose Let a Device In in Library, and point it at this code."])
+    }
+    public func waitingFor(_ approvers: [String]) -> String {
+        approvers.isEmpty ? "Waiting for your other device" : "Waiting for \(Self.list(approvers))"
+    }
+    public var codeLabel: String { "Code for \(thisDevice)’s request" }
+
+    public enum Controls {
+        public static let usePasskey = "Use Passkey"
+        public static let showCode = "Show Code"
+        public static let showCodeInstead = "Let a Device In Instead"
+        public static let setAside = "Set Aside and Start Fresh"
+        public static let keepAside = "Keep Them Aside and Continue"
+        public static let askToRejoin = "Ask to Rejoin"
+        public static let leave = "Leave"
+        public static let tryAgain = "Try Again"
+        public static let shareLink = "Share Link"
+        public static let cancel = "Cancel"
+        public static let unlock = "Open Library"
+    }
+    /// `unsent` nil: the count is not known.
+    public func setAsideConfirmation(unsent: Int?) -> (title: String, message: String) {
+        let message = "They stay on \(thisDevice), apart from your library. Nothing is deleted."
+        guard let unsent else { return ("Set aside \(items) that may not have been sent?", message) }
+        return ("Set aside \(count(unsent))?", message)
+    }
+    public var leaveConfirmation: (title: String, message: String, button: String) {
+        ("Leave the library on \(thisDevice)?", "Anything not sent yet is kept aside on \(thisDevice).", "Leave Library")
+    }
+
+    // MARK: Notices
+
+    public func notice(_ kind: LibraryNotice.Kind, now: Date = Date()) -> String {
+        switch kind {
+        case .notSyncing: return "Not syncing. Changes stay on \(thisDevice) until your home answers."
+        case .passkeyNotHere: return noPasskeyHere
+        case .passkeyCancelled: return "No passkey was used. Nothing changed."
+        case .couldNotFinish: return "That didn’t finish. Nothing changed."
+        case .homeBusy(let at):
+            guard let at, at > now else { return "Your home is busy. \(appName) will try again in a moment." }
+            return "Your home is busy. \(appName) will try again \(Self.when(at, now: now))."
+        }
+    }
+    public static let noticeDismiss = "Dismiss"
+    public static let notSyncing = "Not syncing"
+    public var stopped: String { "Update \(appName) to keep syncing. You can still read what is here." }
+
+    // MARK: Settings: Library
+
+    public enum Page {
+        public static let row = "Library"
+        public static let keys = "Keys"
+        public static let devices = "Devices"
+        public static let access = "Apps & agents"
+        public static let letIn = "Let a Device In"
+        public static let advanced = "Advanced"
+        public static let home = "Home"
+        public static let howItWorks = "How this works"
+        public static let leave = "Leave This Library"
+    }
+    public func rowStatus(protection: LibraryProtection, home: LibraryHome?, offline: Bool) -> String {
+        if offline { return Self.notSyncing }
+        guard let home, protection != .thisDeviceOnly else { return "On \(thisDevice) only" }
+        return "Kept at \(home.name)"
+    }
+
+    public func pageLine(protection: LibraryProtection) -> String {
+        switch protection {
+        case .thisDeviceOnly: nudgeLine
+        case .passkey: "Any device with one of your keys can open it."
+        case .securityKeysOnly: "Only your security keys can change its keys."
+        }
+    }
+
+    public static let keysFooter = "Any one of these opens your library. More keys means losing one is not a problem."
+    public static let addKey = "Add a Key"
+    public static let anotherPasskey = "Passkey"
+    public static let securityKey = "Security Key"
+    public static let lastKey = "This is your only key. Add another first."
+    public static let removeKey = "Remove Key"
+    public func removeKeyConfirmation(_ name: String) -> (title: String, message: String) {
+        ("Remove “\(name)”?", "It will no longer open your library.")
+    }
+    public enum SecurityKeyName {
+        public static let title = "Name your security key"
+        public static let line = "A name you would say out loud, so you know which one it is."
+        public static let field = "Name"
+        public static let suggestion = "Security Key"
+        public static let primary = "Continue"
+        public static let working = "Insert or tap your security key"
+    }
+
+    public func keyLine(_ key: LibraryKey, now: Date = Date()) -> String {
+        var parts: [String] = []
+        if let made = key.made { parts.append("made \(Self.day(made, now: now))") }
+        if let used = key.lastUsed { parts.append("used \(Self.day(used, now: now))") }
+        return Self.sentenceCase(parts.joined(separator: " · "))
+    }
+    public func deviceLine(_ device: LibraryDevice, now: Date = Date()) -> String {
+        var parts: [String] = []
+        if device.isThisDevice { parts.append(capitalThisDevice) }
+        if let added = device.added { parts.append("added \(Self.day(added, now: now))") }
+        if !device.isThisDevice, let seen = device.lastSeen { parts.append("seen \(Self.day(seen, now: now))") }
+        return Self.sentenceCase(parts.joined(separator: " · "))
+    }
+    public static let removeDevice = "Remove"
+    public func removeDeviceConfirmation(_ name: String) -> (title: String, message: String) {
+        ("Remove “\(name)”?",
+         "It will stop syncing straight away and cannot open your library again. What it already downloaded stays on it until it is erased.")
+    }
+
+    public func accessLines(_ access: LibraryAccess, now: Date = Date()) -> [String] {
+        var lines: [String] = []
+        if !access.reads.isEmpty { lines.append("Reads " + Self.andList(access.reads)) }
+        if !access.changes.isEmpty { lines.append("Changes " + Self.andList(access.changes)) }
+        if access.reads.isEmpty && access.changes.isEmpty { lines.append("Nothing in your library") }
+        if let ends = access.ends { lines.append(ends > now ? "Access ends \(Self.day(ends, now: now))" : "Access ended \(Self.day(ends, now: now))") }
+        return lines
+    }
+    public static let noAccess = "No other apps or agents can use your library."
+    public static let removeAccess = "Remove"
+    public func removeAccessConfirmation(_ name: String) -> (title: String, message: String) {
+        ("Remove access for “\(name)”?", "It can no longer read or change your library. What it already read stays with it.")
+    }
+
+    // MARK: Let a device in
+
+    public enum LetIn {
+        public static let title = "Let a Device In"
+        public static let scanLine = "Point this camera at the code on the other device."
+        public static let pasteLine = "Copy the code or a picture of it on the other device, then paste it here."
+        public static let paste = "Paste Code"
+        public static let notForThisLibrary = "That code is not a request for your library."
+        public static let nothingToPaste = "There is no code to paste yet."
+        public static let cameraUnavailable = "Camera unavailable"
+        public static let cameraLine = "Letting a device in needs this device’s camera. You can paste the code instead."
+        public static let allow = "Allow"
+        public static let refuse = "Don’t Allow"
+        public static let cancel = "Cancel"
+    }
+    public func letIn(_ asking: DeviceAsking) -> (title: String, lines: [String]) {
+        var lines = ["It calls itself “\(asking.name)”."]
+        if !asking.reads.isEmpty { lines.append("It will read \(Self.andList(asking.reads)).") }
+        if !asking.changes.isEmpty { lines.append("It will change \(Self.andList(asking.changes)).") }
+        if asking.reads.isEmpty && asking.changes.isEmpty { lines.append("It asks for nothing in your library.") }
+        return ("Let “\(asking.name)” in?", lines)
+    }
+    public func letInDone(_ name: String) -> String { "\(name) can now open your library." }
+
+    // MARK: Advanced: home
+
+    public static let homeLine = "Where your library is kept."
+    public var homeNone: String { "None yet. Your library is on \(thisDevice) only, until you add a passkey." }
+
+    // MARK: How this works
+
+    public var howItWorks: [(title: String, line: String)] {
+        [("One library for every app.", "Like a suite that already knows you: open another LUFF app and your things are there. No new account."),
+         ("It’s yours.", "It starts on \(thisDevice) and stays there until you add a passkey. After that a locked copy is kept at LUFF, or wherever you choose."),
+         ("Keys open it.", "\(capitalThisDevice) is a key. A passkey is a key that travels with you. With more than one, losing one is not a problem."),
+         ("Others can ask.", "Apps from other makers can ask to use part of your library. You see exactly what, and you can remove them at any time.")]
+    }
+    public static let howItWorksFooter = "The way this works is open, so anyone can build apps for your library."
+
+    // MARK: Dates
+
+    static func sentenceCase(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
+
+    static func day(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        if calendar.isDate(date, inSameDayAs: now) { return "today" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "yesterday" }
+        if calendar.isDate(date, equalTo: now, toGranularity: .year) { return date.formatted(.dateTime.day().month()) }
+        return date.formatted(.dateTime.day().month().year())
+    }
+    static func when(_ date: Date, now: Date) -> String {
+        if Calendar.current.isDate(date, inSameDayAs: now) { return "at " + date.formatted(date: .omitted, time: .shortened) }
+        return "on " + date.formatted(.dateTime.day().month().hour().minute())
+    }
+}
