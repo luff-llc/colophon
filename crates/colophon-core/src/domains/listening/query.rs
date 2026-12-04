@@ -462,8 +462,7 @@ pub(super) fn query(s: &PodcastsState, name: &str, args: &Value) -> crate::Resul
         "queue" => "getQueue",
         _ => name,
     };
-    let specs = specs::queries();
-    let spec = specs
+    let spec = query_specs()
         .iter()
         .find(|spec| spec.name == lookup)
         .ok_or_else(|| crate::Error("Unknown query".into()))?;

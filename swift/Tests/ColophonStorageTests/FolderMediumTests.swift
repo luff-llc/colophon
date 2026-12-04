@@ -65,6 +65,39 @@ struct FolderMediumTests {
         #expect(throws: StorageError.self) { _ = try medium.read("authority/00000002.json") }
     }
 
+    @Test func anEvictedBlobPlaceholderDoesNotBlockListingButStillBlocksReadBlob() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        let digest = String(repeating: "a", count: 64)
+        try medium.write([MediumWrite(path: "authority/00000001.json", bytes: Data([1]))])
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("blobs"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("blobs/.\(digest).icloud"))
+        let listed = try medium.listing()
+        #expect(listed.contains { $0.path == "authority/00000001.json" })
+        let blobEntry = try #require(listed.first { $0.path == "blobs/\(digest)" })
+        #expect(blobEntry.version == nil)
+        #expect(throws: StorageError.unavailable("iCloud download pending: .\(digest).icloud")) {
+            _ = try medium.readBlob("blobs/\(digest)")
+        }
+    }
+
+    @Test func withReadSessionReadsMultipleDirectoriesAndRejectsMissingPaths() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        let paths = (0..<20).map { String(format: "ops/a/listening.podcasts/%012d-id.json", $0) }
+        try medium.write(paths.enumerated().map { MediumWrite(path: $1, bytes: Data([UInt8($0)])) })
+        try medium.withReadSession {
+            for (idx, path) in paths.enumerated() {
+                let data = try medium.read(path)
+                #expect(data == Data([UInt8(idx)]))
+            }
+            #expect(throws: StorageError.self) { _ = try medium.read("ops/a/listening.podcasts/999999999999-missing.json") }
+            #expect(throws: StorageError.unavailable("Cannot write inside an active read session")) {
+                try medium.write([MediumWrite(path: "authority/00000001.json", bytes: Data([1]))])
+            }
+        }
+    }
+
     @Test(.enabled(if: FileCoordinationProbe.available, FileCoordinationProbe.reason))
     func theCoordinatedPathWorksAndAWriteWakesTheObserver() async throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }

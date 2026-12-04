@@ -361,24 +361,26 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
 
     private suspend fun ownerId(): String? = try { KeyCustody.keyId(configuration.ownerController) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
-    private suspend fun localKeyIds(): List<String> {
+    private suspend fun localKeyIds(owner: String?): List<String> {
         val ids = ArrayList<String>()
         memberId?.let { ids.add(it) }
-        ownerId()?.let { ids.add(it) }
+        owner?.let { ids.add(it) }
         configuration.recoveryKeys?.let { kit -> try { ids.add(KeyCustody.keyId(kit)) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
         return ids
     }
 
+    private suspend fun localKeyIds(): List<String> = localKeyIds(ownerId())
+
     private suspend fun currentNotices(): SessionNotices {
         val engine = engine ?: return SessionNotices.empty
-        val keys = localKeyIds()
+        val owner = ownerId()
+        val keys = localKeyIds(owner)
         val seq = journal.shownSeq; val shown = journal.shownTransitions
         val raw = engine.run { it.notices(seq, shown, keys) }
         // The member engine that reads the account is not a controller, so the engine reports nothing as vetoable to
         // it. The one-tap veto is the owner controller's: offered when the owner key is a controller with `control` or
         // `recover` and the deadline the engine computed has not passed.
         val controllers = engine.run { it.controllers() }
-        val owner = ownerId()
         val ownerMayVeto = controllers.firstOrNull { it.id == owner }?.let { ControllerRole.CONTROL in it.roles || ControllerRole.RECOVER in it.roles } ?: false
         val now = nowMs
         val pending = raw.pending.map { p -> p.copy(vetoable = ownerMayVeto && p.fullSet != true && (p.vetoDeadlineMs?.let { now <= it } ?: false)) }
@@ -1368,11 +1370,108 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         }
         /** The engine's `{"ok":true,"value":X}` outcome as the value's JSON, or `{"ok":false,"reason":...}`. */
         fun queryResult(text: String): String {
+            extractOkValue(text)?.let { return it }
             val obj = Json.obj(text) ?: return text
             if (obj["ok"] == true && obj.containsKey("value")) return Json.write(obj["value"])
             val reason = obj.string("reason") ?: "unavailable"
             val known = setOf("notFound", "deleted", "notGranted", "unavailable", "invalidArgument", "staleCursor", "contentTooLarge")
             return Json.write(mapOf("ok" to false, "reason" to if (reason in known) reason else "unavailable"))
+        }
+
+        /** Single-pass scanner for top-level `{"ok":true,"value":<json>}`. Avoids full parse+re-serialize. */
+        internal fun extractOkValue(text: String): String? {
+            val len = text.length
+            var i = 0
+            fun skipWs() {
+                while (i < len) {
+                    val c = text[i]
+                    if (c == ' ' || c == '\t' || c == '\n' || c == '\r') i++ else break
+                }
+            }
+            fun skipString(): Boolean {
+                if (i >= len || text[i] != '"') return false
+                i++
+                while (i < len) {
+                    val c = text[i]
+                    if (c == '\\') { i += 2; continue }
+                    if (c == '"') { i++; return true }
+                    i++
+                }
+                return false
+            }
+            fun skipValue(): Boolean {
+                skipWs()
+                if (i >= len) return false
+                return when (text[i]) {
+                    '"' -> skipString()
+                    '{', '[' -> {
+                        val stack = CharArray(128)
+                        var sp = 0
+                        while (i < len) {
+                            val c = text[i]
+                            if (c == '"') { if (!skipString()) return false; continue }
+                            if (c == '{') {
+                                if (sp >= stack.size) return false
+                                stack[sp++] = '}'
+                            } else if (c == '[') {
+                                if (sp >= stack.size) return false
+                                stack[sp++] = ']'
+                            } else if (c == '}' || c == ']') {
+                                if (sp == 0 || stack[--sp] != c) return false
+                                if (sp == 0) { i++; return true }
+                            }
+                            i++
+                        }
+                        false
+                    }
+                    else -> {
+                        val start = i
+                        while (i < len) {
+                            val c = text[i]
+                            if (c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\n' || c == '\r') break
+                            i++
+                        }
+                        i > start
+                    }
+                }
+            }
+            skipWs()
+            if (i >= len || text[i] != '{') return null
+            i++
+            var isOk = false
+            var valStart = -1
+            var valEnd = -1
+            skipWs()
+            if (i < len && text[i] == '}') {
+                i++
+            } else {
+                while (true) {
+                    skipWs()
+                    val keyStart = i
+                    if (!skipString()) return null
+                    val keyEnd = i
+                    skipWs()
+                    if (i >= len || text[i] != ':') return null
+                    i++
+                    skipWs()
+                    val s = i
+                    if (!skipValue()) return null
+                    val e = i
+                    val keyLen = keyEnd - keyStart
+                    if (keyLen == 4 && text[keyStart + 1] == 'o' && text[keyStart + 2] == 'k') {
+                        if (e - s == 4 && text.regionMatches(s, "true", 0, 4)) isOk = true else return null
+                    } else if (keyLen == 7 && text.regionMatches(keyStart + 1, "value", 0, 5)) {
+                        valStart = s; valEnd = e
+                    }
+                    skipWs()
+                    if (i < len && text[i] == ',') { i++; continue }
+                    if (i < len && text[i] == '}') { i++; break }
+                    return null
+                }
+            }
+            skipWs()
+            if (i != len || !isOk || valStart < 0) return null
+            return text.substring(valStart, valEnd)
         }
     }
 }

@@ -316,4 +316,19 @@ class SessionTest {
         } finally { first.close(); second.close() }
     }
 
+    @Test fun queryResultFastPathMatchesOkAndFailureEnvelopes() {
+        val ok = """{"ok":true,"value":{"text":"hello \"world\" \\ { }","items":[1,2,3]}}"""
+        assertEquals("""{"text":"hello \"world\" \\ { }","items":[1,2,3]}""", SessionWorker.queryResult(ok))
+        val reversed = """{"value":[true,false,null],"ok":true}"""
+        assertEquals("""[true,false,null]""", SessionWorker.queryResult(reversed))
+        val denied = """{"ok":false,"reason":"notGranted"}"""
+        assertEquals("""{"ok":false,"reason":"notGranted"}""", SessionWorker.queryResult(denied))
+        val unknown = """{"ok":false,"reason":"weird"}"""
+        assertEquals("""{"ok":false,"reason":"unavailable"}""", SessionWorker.queryResult(unknown))
+        val mismatched = """{"ok":true,"value":{]}"""
+        assertEquals(null, SessionWorker.extractOkValue(mismatched))
+        val trailingComma = """{"ok":true,"value":{},}"""
+        assertEquals(null, SessionWorker.extractOkValue(trailingComma))
+    }
+
 }

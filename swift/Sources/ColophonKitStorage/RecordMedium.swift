@@ -53,6 +53,15 @@ public protocol RecordMedium: Sendable {
     /// Wake-up hints when something changes (including this process's own writes). A hint carries
     /// nothing: the consumer lists again.
     func changes() -> AsyncStream<Void>
+    /// Runs a synchronous burst of reads (`open`, `load`, `refresh`) sharing one availability check,
+    /// shared lock, and resolved directory handles when supported by the medium.
+    func withReadSession<T>(_ body: () throws -> T) throws -> T
+}
+
+extension RecordMedium {
+    public func withReadSession<T>(_ body: () throws -> T) throws -> T {
+        try body()
+    }
 }
 
 public enum RecordPaths {

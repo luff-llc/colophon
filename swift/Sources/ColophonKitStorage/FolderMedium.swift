@@ -35,7 +35,6 @@ import Foundation
 public final class FolderMedium: RecordMedium, @unchecked Sendable {
     public let folder: URL
     private let coordinated: Bool
-    private let ubiquitous: Bool
     private let lock = NSLock()
     private var presenters: [UUID: FolderPresenter] = [:]
     private var hook: (@Sendable (FolderBatchStep) throws -> Void)?
@@ -43,13 +42,11 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
 
     public init(folder: URL) {
         self.folder = Self.canonical(folder); coordinated = true
-        ubiquitous = FileManager.default.isUbiquitousItem(at: folder)
     }
     /// Test seam for restricted hosts without `filecoordinationd`. Never a production fallback: the journal and its
     /// lock still make every batch all or none for every process; only the iCloud coordination is skipped.
     package init(folder: URL, coordinated: Bool) {
         self.folder = Self.canonical(folder); self.coordinated = coordinated
-        ubiquitous = FileManager.default.isUbiquitousItem(at: folder)
     }
 
     /// Called at each step of a batch (tests: a crash helper kills the process there; a fault test throws).
@@ -87,22 +84,32 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
 
     public func listing() throws -> [MediumEntry] {
         let entries = try reading { root -> [MediumEntry] in
+            let ubiquitous = activeReadSession?.isUbiquitous ?? FileManager.default.isUbiquitousItem(at: folder)
             try checkAvailability(folder)
             var result: [MediumEntry] = []
-            try list(root, prefix: "", into: &result)
+            try list(root, prefix: "", isUbiquitous: ubiquitous, into: &result)
             return result.sorted { $0.path < $1.path }
         }
         return entries ?? []
     }
 
-    private func list(_ directory: DirectoryHandle, prefix: String, into result: inout [MediumEntry]) throws {
+    private func list(_ directory: DirectoryHandle, prefix: String, isUbiquitous: Bool, into result: inout [MediumEntry]) throws {
+        let isBlobs = prefix == "blobs/" || prefix.hasPrefix("blobs/")
         for entry in try directory.entries() {
             let name = entry.name
             if name.hasPrefix(".") {
                 if name.hasSuffix(".icloud") {
-                    let real = folder.appendingPathComponent(prefix).appendingPathComponent(String(name.dropFirst().dropLast(7)))
-                    try? FileManager.default.startDownloadingUbiquitousItem(at: real)
-                    throw StorageError.unavailable("iCloud download pending: \(name)")
+                    let logicalPath = prefix + String(name.dropFirst().dropLast(7))
+                    if isBlobs {
+                        // Blobs are materialized lazily in `readBlob(_:)`; never block library open
+                        // on evicted iCloud Drive blobs.
+                        if (try? RecordPaths.validate(logicalPath)) != nil {
+                            result.append(MediumEntry(path: logicalPath, version: nil))
+                        }
+                        continue
+                    }
+                    let real = folder.appendingPathComponent(logicalPath)
+                    try recordOrStartDownload(url: real, name: name)
                 }
                 continue // the journal, Finder's files, a 0.4 stage file: never records
             }
@@ -110,16 +117,81 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
             if entry.isSymlink { throw StorageError.invalidPath(path) }
             if entry.isDirectory {
                 guard let child = try directory.directory(name, create: false) else { continue }
-                try list(child, prefix: path + "/", into: &result)
+                try list(child, prefix: path + "/", isUbiquitous: isUbiquitous, into: &result)
                 continue
             }
             guard entry.isRegular else { continue }
             try RecordPaths.validate(path)
-            if ubiquitous { try checkAvailability(folder.appendingPathComponent(path)) }
             let info = entry.info
+            if !isBlobs {
+                if info.st_flags & UInt32(SF_DATALESS) != 0 {
+                    try recordOrStartDownload(url: folder.appendingPathComponent(path), name: name)
+                }
+                if isUbiquitous, RecordPaths.isReplaceable(path) {
+                    try checkFreshness(folder.appendingPathComponent(path), name: name)
+                }
+            }
             let modified = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
             result.append(MediumEntry(path: path, version: "\(info.st_ino):\(info.st_size):\(modified)"))
         }
+    }
+
+    private final class ReadSession {
+        struct CachedDirectory {
+            let handle: DirectoryHandle
+            let dev: dev_t
+            let ino: ino_t
+        }
+        let root: DirectoryHandle
+        let isUbiquitous: Bool
+        var directories: [String: CachedDirectory] = [:]
+        var pendingDownloads: [URL] = []
+        init(root: DirectoryHandle, isUbiquitous: Bool) {
+            self.root = root
+            self.isUbiquitous = isUbiquitous
+        }
+    }
+
+    private var readSessionKey: String {
+        "org.luff.colophon.FolderMedium.readSession.\(ObjectIdentifier(self))"
+    }
+
+    private var activeReadSession: ReadSession? {
+        Thread.current.threadDictionary[readSessionKey] as? ReadSession
+    }
+
+    private func recordOrStartDownload(url: URL, name: String) throws -> Never {
+        if let session = activeReadSession {
+            session.pendingDownloads.append(url)
+        } else {
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+        }
+        throw StorageError.unavailable("iCloud download pending: \(name)")
+    }
+
+    /// Runs a synchronous burst of reads under a single shared lock and bounded parent-directory
+    /// handle cache. Any iCloud download requests are deferred until after the lock unwinds.
+    public func withReadSession<T>(_ body: () throws -> T) throws -> T {
+        if activeReadSession != nil { return try body() }
+        var deferredDownloads: [URL] = []
+        defer {
+            for url in deferredDownloads {
+                try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            }
+        }
+        let ubiquitous = FileManager.default.isUbiquitousItem(at: folder)
+        let result = try reading { root -> T in
+            let session = ReadSession(root: root, isUbiquitous: ubiquitous)
+            let key = readSessionKey
+            Thread.current.threadDictionary[key] = session
+            defer {
+                Thread.current.threadDictionary.removeObject(forKey: key)
+                deferredDownloads = session.pendingDownloads
+            }
+            return try body()
+        }
+        if let result { return result }
+        return try body()
     }
 
     public func read(_ path: String) throws -> Data {
@@ -140,13 +212,28 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         let (parent, leaf) = try resolveParent(root, path, create: false)
         guard let parent else { return nil }
         try checkPlaceholder(parent, leaf, path)
-        if ubiquitous { try checkAvailability(folder.appendingPathComponent(path)) }
+        var info = stat()
+        if fstatat(parent.fd, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+            if info.st_mode & S_IFMT == S_IFLNK { throw StorageError.invalidPath(path) }
+            if info.st_flags & UInt32(SF_DATALESS) != 0 {
+                try recordOrStartDownload(url: folder.appendingPathComponent(path), name: leaf)
+            }
+            if RecordPaths.isReplaceable(path) {
+                let ubiquitous = activeReadSession?.isUbiquitous ?? FileManager.default.isUbiquitousItem(at: folder)
+                if ubiquitous {
+                    try checkFreshness(folder.appendingPathComponent(path), name: leaf)
+                }
+            }
+        }
         return try parent.read(leaf, maximumBytes: maximumBytes)
     }
 
     /// Runs `body` with the folder's handle under the shared lock, after completing any batch left behind. Nil when
     /// the folder does not exist yet (an empty store).
     private func reading<T>(_ body: (DirectoryHandle) throws -> T) throws -> T? {
+        if let session = activeReadSession {
+            return try body(session.root)
+        }
         guard let root = try DirectoryHandle.open(folder.path) else { return nil }
         let journal = try openJournal(root)
         do {
@@ -167,6 +254,9 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     // MARK: Writing
 
     public func write(_ writes: [MediumWrite]) throws {
+        guard activeReadSession == nil else {
+            throw StorageError.unavailable("Cannot write inside an active read session")
+        }
         for item in writes {
             guard item.bytes.count <= RecordPaths.maximumBytes else { throw StorageError.limitExceeded }
             try RecordPaths.validate(item.path)
@@ -326,11 +416,36 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     private func resolveParent(_ root: DirectoryHandle, _ path: String, create: Bool) throws -> (DirectoryHandle?, String) {
         let components = path.split(separator: "/").map(String.init)
         guard let leaf = components.last else { throw StorageError.invalidPath(path) }
+        let session = !create ? activeReadSession : nil
         var current = root
+        var prefix = ""
         for component in components.dropLast() {
-            try checkPlaceholder(current, component, path)
+            let componentPath = prefix + component
+            try checkPlaceholder(current, component, componentPath)
+            if let session, let cached = session.directories[componentPath] {
+                var info = stat()
+                if fstatat(current.fd, component, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+                    if info.st_mode & S_IFMT == S_IFLNK {
+                        session.directories.removeValue(forKey: componentPath)
+                        throw StorageError.invalidPath(componentPath)
+                    }
+                    if info.st_mode & S_IFMT == S_IFDIR, info.st_dev == cached.dev, info.st_ino == cached.ino {
+                        current = cached.handle
+                        prefix = componentPath + "/"
+                        continue
+                    }
+                }
+                session.directories.removeValue(forKey: componentPath)
+            }
             guard let next = try current.directory(component, create: create) else { return (nil, leaf) }
+            if let session, session.directories.count < 64 {
+                var info = stat()
+                if fstat(next.fd, &info) == 0 {
+                    session.directories[componentPath] = ReadSession.CachedDirectory(handle: next, dev: info.st_dev, ino: info.st_ino)
+                }
+            }
             current = next
+            prefix = componentPath + "/"
         }
         return (current, leaf)
     }
@@ -338,8 +453,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     private func checkPlaceholder(_ directory: DirectoryHandle, _ name: String, _ path: String) throws {
         var info = stat()
         if fstatat(directory.fd, "." + name + ".icloud", &info, AT_SYMLINK_NOFOLLOW) == 0 {
-            try? FileManager.default.startDownloadingUbiquitousItem(at: folder.appendingPathComponent(path))
-            throw StorageError.unavailable("iCloud download pending: .\(name).icloud")
+            try recordOrStartDownload(url: folder.appendingPathComponent(path), name: ".\(name).icloud")
         }
     }
 
@@ -374,19 +488,28 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     }
     private func signal() { for presenter in lock.withLock({ Array(presenters.values) }) { presenter.signal() } }
 
+    private func checkFreshness(_ url: URL, name: String) throws {
+        do {
+            let values = try url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
+            if values.isUbiquitousItem == true && values.ubiquitousItemDownloadingStatus != .current {
+                try recordOrStartDownload(url: url, name: name)
+            }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return
+        }
+    }
+
     private func checkAvailability(_ url: URL) throws {
         let name = url.lastPathComponent
         let placeholder = url.deletingLastPathComponent().appendingPathComponent("." + name + ".icloud")
         if name.hasSuffix(".icloud") || FileManager.default.fileExists(atPath: placeholder.path) {
-            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
-            throw StorageError.unavailable("iCloud download pending: \(name)")
+            try recordOrStartDownload(url: url, name: name)
         }
         do {
             let values = try url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .isSymbolicLinkKey])
             guard values.isSymbolicLink != true else { throw StorageError.invalidPath(url.path) }
             if values.isUbiquitousItem == true && values.ubiquitousItemDownloadingStatus != .current {
-                try? FileManager.default.startDownloadingUbiquitousItem(at: url)
-                throw StorageError.unavailable("iCloud download pending: \(name)")
+                try recordOrStartDownload(url: url, name: name)
             }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             return

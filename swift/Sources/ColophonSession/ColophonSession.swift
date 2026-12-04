@@ -449,7 +449,10 @@ import Observation
     /// Hides the content and drops every secret the engine holds: call it when the app enters the background.
     /// `unlock()` opens it again (`LibraryGate` calls it on foreground entry); `restore()` and `refresh()` leave a locked session locked.
     public func lock() async {
-        guard let snapshot = try? await worker.lock() else { return }
+        let flushCheckpoint = checkpointTask != nil
+        checkpointTask?.cancel()
+        checkpointTask = nil
+        guard let snapshot = try? await worker.lock(flushCheckpoint: flushCheckpoint) else { return }
         usable = false; apply(snapshot)
     }
     public func unlock() async {

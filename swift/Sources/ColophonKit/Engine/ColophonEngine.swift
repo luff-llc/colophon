@@ -1,6 +1,12 @@
 import Dispatch
 import Foundation
 
+/// Optional extension for `HostSource` implementations that can amortize locks and directory
+/// lookups across a single synchronous engine call (`open`, `load`, `refresh`, `finishUnlock*`).
+public protocol ScopedHostSource: HostSource {
+    func withReadSession<T>(_ body: () throws -> T) throws -> T
+}
+
 /// One engine on one serial executor.
 ///
 /// Every `AccountEngine` call is synchronous and may be slow (a resumed open of 10,000 records is
@@ -20,6 +26,7 @@ import Foundation
 public actor ColophonEngine {
     private let queue: DispatchSerialQueue
     private let box = EngineBox()
+    private var scopedSource: (any ScopedHostSource)?
 
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
@@ -48,11 +55,21 @@ public actor ColophonEngine {
         return engine
     }
 
+    private func withSourceSession<T>(_ source: (any HostSource)?, _ body: () throws -> T) throws -> T {
+        if let scoped = source as? any ScopedHostSource {
+            return try scoped.withReadSession(body)
+        }
+        return try body()
+    }
+
     private func startCreated(_ creation: AccountCreation, source: any HostSource, listing: [ListedPath], namespaces: [String], batch: UInt64,
                               deviceKey: SecretBytes, nowMs: Int64) throws {
+        scopedSource = source as? any ScopedHostSource
         do {
-            box.engine = try deviceKey.withUnsafeData { key in
-                try creation.openEngine(source: source, listing: listing, namespaces: namespaces, batch: batch, key: key, nowMs: nowMs)
+            box.engine = try withSourceSession(source) {
+                try deviceKey.withUnsafeData { key in
+                    try creation.openEngine(source: source, listing: listing, namespaces: namespaces, batch: batch, key: key, nowMs: nowMs)
+                }
             }
         } catch { throw ColophonError.wrap(error) }
     }
@@ -64,12 +81,15 @@ public actor ColophonEngine {
 
     private func start(source: any HostSource, listing: [ListedPath], namespaces: [String], batch: UInt64, saved: SavedState?,
                        deviceKey: SecretBytes, nowMs: Int64) throws {
+        scopedSource = source as? any ScopedHostSource
         do {
             let identity = identity, account = account
-            box.engine = try deviceKey.withUnsafeData { key in
-                try AccountEngine.open(source: source, listing: listing, identity: identity, account: account,
-                    namespaces: namespaces, batch: batch, saved: saved ?? SavedState(verifier: Data(), checkpoint: Data(), parts: []),
-                    key: key, nowMs: nowMs)
+            box.engine = try withSourceSession(source) {
+                try deviceKey.withUnsafeData { key in
+                    try AccountEngine.open(source: source, listing: listing, identity: identity, account: account,
+                        namespaces: namespaces, batch: batch, saved: saved ?? SavedState(verifier: Data(), checkpoint: Data(), parts: []),
+                        key: key, nowMs: nowMs)
+                }
             }
         } catch { throw ColophonError.wrap(error) }
     }
@@ -83,6 +103,16 @@ public actor ColophonEngine {
         do { return try body(engine) } catch { throw ColophonError.wrap(error) }
     }
 
+    /// Runs `body` on the engine's queue inside the host source's read session when supported.
+    public func runWithReadSession<T: Sendable>(_ body: @Sendable (AccountEngine) throws -> T) throws -> T {
+        guard let engine = box.engine else {
+            throw ColophonError.locked(code: "locked", detail: "this engine was locked or discarded; open a new one")
+        }
+        do {
+            return try withSourceSession(scopedSource) { try body(engine) }
+        } catch { throw ColophonError.wrap(error) }
+    }
+
     public var isLocked: Bool { box.engine == nil }
 
     /// Overwrites the engine's keys and opened plaintext and releases it. Further calls are `.locked`.
@@ -94,11 +124,11 @@ public actor ColophonEngine {
 
     /// Opens a slot with the host's raw route secrets (`finish_unlock_slot`), lending them for the call only.
     public func finishUnlockSlot(index: UInt64, secrets: [HostUnlockSecret]) throws -> Changes {
-        try run { engine in try secrets.withRecords { try engine.finishUnlockSlot(index: index, secrets: $0) } }
+        try runWithReadSession { engine in try secrets.withRecords { try engine.finishUnlockSlot(index: index, secrets: $0) } }
     }
     /// Opens a member's epoch shares (`finish_unlock_epochs`), lending the ECDH results for the call only.
     public func finishUnlockEpochs(answers: [HostEpochAnswer]) throws -> Changes {
-        try run { engine in try answers.withRecords { try engine.finishUnlockEpochs(answers: $0) } }
+        try runWithReadSession { engine in try answers.withRecords { try engine.finishUnlockEpochs(answers: $0) } }
     }
 
     /// Drops the engine after the call that ended in `.integrity` (it is unusable; do not call `lock`).

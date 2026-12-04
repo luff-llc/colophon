@@ -128,6 +128,10 @@ fn operation_specs() -> &'static [Spec] {
     static SPECS: OnceLock<Vec<Spec>> = OnceLock::new();
     SPECS.get_or_init(specs::operations)
 }
+pub(super) fn query_specs() -> &'static [Spec] {
+    static SPECS: OnceLock<Vec<Spec>> = OnceLock::new();
+    SPECS.get_or_init(specs::queries)
+}
 fn text<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
@@ -285,7 +289,7 @@ impl DomainModule for ListeningPodcasts {
         operation_specs().to_vec()
     }
     fn queries(&self) -> Vec<Spec> {
-        specs::queries()
+        query_specs().to_vec()
     }
     fn fold(&self, ops: &[AdmittedOperation]) -> Value {
         let mut state = PodcastsState::default();

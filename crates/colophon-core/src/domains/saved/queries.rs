@@ -128,9 +128,13 @@ fn source_status(s: &SavedState, evidence: &Value) -> &'static str {
     }
 }
 
+fn query_specs() -> &'static [Spec] {
+    static SPECS: std::sync::OnceLock<Vec<Spec>> = std::sync::OnceLock::new();
+    SPECS.get_or_init(specs::queries)
+}
+
 pub(super) fn query(s: &SavedState, name: &str, args: &Value) -> Result<Value> {
-    let specs = specs::queries();
-    let spec = specs
+    let spec = query_specs()
         .iter()
         .find(|q| q.name == name)
         .ok_or_else(|| Error("Unknown query".into()))?;

@@ -2,13 +2,14 @@ import CryptoKit
 import Foundation
 
 /// The record source the engine reads through: the medium, nothing else. It never calls the engine.
-final class MediumSource: HostSource, @unchecked Sendable {
+final class MediumSource: ScopedHostSource, @unchecked Sendable {
     let medium: any RecordMedium
     init(_ medium: any RecordMedium) { self.medium = medium }
     // Each callback in its own autorelease pool: Foundation's file reads autorelease, and the engine's queue runs a
     // whole engine call (many callbacks) as one job.
     func read(path: String) throws -> Data { try autoreleasepool { try medium.read(path) } }
     func readBlob(path: String) throws -> Data { try autoreleasepool { try medium.readBlob(path) } }
+    func withReadSession<T>(_ body: () throws -> T) throws -> T { try medium.withReadSession(body) }
 }
 
 struct SessionSnapshot: Sendable {
@@ -230,9 +231,23 @@ actor SessionWorker {
     func restore() async throws -> SessionSnapshot { try await gated { try await reconcile() } }
     func refresh() async throws -> SessionSnapshot { try await gated { try await reconcile() } }
 
-    func lock() async throws -> SessionSnapshot {
+    func lock(flushCheckpoint: Bool = false) async throws -> SessionSnapshot {
         try await gated {
+            var sealed: Data?
+            let account = accountID
+            if flushCheckpoint, let engine, account != nil, phaseIsReady || lastPhase.isStopped {
+                if let state = try? await engine.run({ engine in
+                    try withEntropy(32) { try engine.save(nonceSeed: $0) }
+                }) {
+                    sealed = SavedFile.encode(state)
+                }
+            }
+            // Clear secrets and tear down the engine before any disk I/O so background suspension
+            // can never leave plaintext or keys resident in memory.
             await engine?.lock(); engine = nil; locked = true; memberOpened = false
+            if let sealed, let account {
+                try? await cache.save(sealed, libraryID: account)
+            }
             return snapshot(phase: .locked, members: [], requests: [], notices: .empty)
         }
     }
@@ -293,7 +308,7 @@ actor SessionWorker {
         engine = opened; accountID = account
         // A member that is not approved yet holds no keys; the records can still be read and the exchange can
         // still bring the approval in. A member opens its epoch shares in `unlockIfPossible`.
-        if try await opened.run({ try $0.me() }).kind != .member { _ = try await opened.run { try $0.load() } }
+        if try await opened.run({ try $0.me() }).kind != .member { _ = try await opened.runWithReadSession { try $0.load() } }
         if journal.account == nil { journal.account = account; try saveJournal() }
         try await unlockIfPossible()
     }
@@ -305,7 +320,7 @@ actor SessionWorker {
         let list = listed(entries)
         let at = nowMs
         _ = try await engine.run { try $0.advance(nowMs: at) }
-        _ = try await engine.run { try $0.refresh(listing: list) }
+        _ = try await engine.runWithReadSession { try $0.refresh(listing: list) }
         for written in try await engine.run({ try $0.recordDue() }) { try await persist(written) }
         try await unlockIfPossible()
     }
@@ -320,7 +335,7 @@ actor SessionWorker {
         guard !agreements.isEmpty else {
             // A revoked member (or a member with no readable namespaces) has no shares. The
             // core still requires load before notices/exchange; no finish-unlock will do it.
-            if !memberOpened { _ = try await engine.run { try $0.load() }; memberOpened = true }
+            if !memberOpened { _ = try await engine.runWithReadSession { try $0.load() }; memberOpened = true }
             return
         }
         let answers = try await custody.answer(epochs: agreements)
@@ -330,7 +345,7 @@ actor SessionWorker {
 
     private func loadSaved(_ account: String) async throws -> SavedState? {
         guard let bytes = try await cache.load(libraryID: account) else { return nil }
-        return try? JSONDecoder().decode(SavedFile.self, from: bytes).state
+        return SavedFile.decode(bytes)
     }
     func saveCheckpoint() async throws {
         try await gated {
@@ -341,9 +356,9 @@ actor SessionWorker {
     /// Seals and stores the engine's saved state (inside the gate). A stopped account's saved state carries the stop as a
     /// floor, so a relaunch whose store no longer holds the raise stays stopped (spec §1 "A stop").
     private func persistSaved(_ engine: ColophonEngine, account: String) async throws {
-        _ = try await engine.run { try $0.verifyBatch(limit: 128) }
+        _ = try await engine.runWithReadSession { try $0.verifyBatch(limit: 128) }
         let state = try await engine.run { engine in try withEntropy(32) { try engine.save(nonceSeed: $0) } }
-        try await cache.save(JSONEncoder().encode(SavedFile(state)), libraryID: account)
+        try await cache.save(SavedFile.encode(state), libraryID: account)
     }
 
     // MARK: Snapshot
@@ -422,23 +437,26 @@ actor SessionWorker {
         return snapshot(phase: .stopped(seq: stop.seq, layout: stop.layout), members: members, revisions: revisions, homes: homes)
     }
 
-    private func localKeyIDs() async -> [String] {
+    private func localKeyIDs(ownerID: String?) async -> [String] {
         var ids: [String] = []
         if let memberID { ids.append(memberID) }
-        if let owner = try? await KeyCustody.keyID(of: configuration.ownerController) { ids.append(owner) }
+        if let ownerID { ids.append(ownerID) }
         if let kit = configuration.recoveryKeys, let id = try? await KeyCustody.keyID(of: kit) { ids.append(id) }
         return ids
     }
+    private func localKeyIDs() async -> [String] {
+        await localKeyIDs(ownerID: try? await KeyCustody.keyID(of: configuration.ownerController))
+    }
     private func currentNotices() async throws -> SessionNotices {
         guard let engine else { return .empty }
-        let keys = await localKeyIDs()
+        let ownerID = try? await KeyCustody.keyID(of: configuration.ownerController)
+        let keys = await localKeyIDs(ownerID: ownerID)
         let seq = journal.shownSeq, shown = journal.shownTransitions
         let raw = try await engine.run { try $0.notices(shownSeq: seq, shownTransitions: shown, localKeys: keys) }
         // The member engine that reads the account is not a controller, so the engine reports nothing as vetoable
         // to it. The one-tap veto is the owner controller's: this device may offer it when the owner key is a
         // controller with `control` or `recover` and the deadline the engine computed has not passed.
         let controllers = try await engine.run { try $0.controllers() }
-        let ownerID = try? await KeyCustody.keyID(of: configuration.ownerController)
         let ownerMayVeto = controllers.first { $0.id == ownerID }.map { $0.roles.contains(.control) || $0.roles.contains(.recover) } ?? false
         let now = nowMs
         let pending = raw.pending.map { p in
@@ -1251,12 +1269,120 @@ actor SessionWorker {
     }
     /// The engine's `{"ok":true,"value":X}` outcome as the bytes `DomainQueryResult` decodes.
     static func queryResult(_ text: String) -> Data {
-        guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return Data(text.utf8) }
+        let utf8 = Data(text.utf8)
+        if let fast = extractOkValue(from: utf8) { return fast }
+        guard let object = try? JSONSerialization.jsonObject(with: utf8) as? [String: Any] else { return utf8 }
         if object["ok"] as? Bool == true, let value = object["value"],
            let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]) { return data }
         let reason = (object["reason"] as? String) ?? "unavailable"
         let known = ["notFound", "deleted", "notGranted", "unavailable", "invalidArgument", "staleCursor", "contentTooLarge"]
         return Data("{\"ok\":false,\"reason\":\"\(known.contains(reason) ? reason : "unavailable")\"}".utf8)
+    }
+
+    /// Single-pass UTF-8 scanner for top-level `{"ok":true,"value":<json>}`. Avoids parsing and
+    /// re-serializing large query responses through `JSONSerialization`. Returns nil to fall back.
+    static func extractOkValue(from data: Data) -> Data? {
+        data.withUnsafeBytes { raw -> Data? in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            let count = bytes.count
+            var i = 0
+            func skipWS() {
+                while i < count {
+                    let c = bytes[i]
+                    if c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D { i += 1 } else { break }
+                }
+            }
+            func skipString() -> Bool {
+                guard i < count, bytes[i] == 0x22 else { return false }
+                i += 1
+                while i < count {
+                    let c = bytes[i]
+                    if c == 0x5C { i += 2; continue } // backslash escape
+                    if c == 0x22 { i += 1; return true }
+                    i += 1
+                }
+                return false
+            }
+            func skipValue() -> Bool {
+                skipWS()
+                guard i < count else { return false }
+                switch bytes[i] {
+                case 0x22: return skipString()
+                case 0x7B, 0x5B: // '{' or '['
+                    var stack: [UInt8] = []
+                    stack.reserveCapacity(16)
+                    while i < count {
+                        let c = bytes[i]
+                        if c == 0x22 { guard skipString() else { return false }; continue }
+                        if c == 0x7B {
+                            guard stack.count < 128 else { return false }
+                            stack.append(0x7D)
+                        } else if c == 0x5B {
+                            guard stack.count < 128 else { return false }
+                            stack.append(0x5D)
+                        } else if c == 0x7D || c == 0x5D {
+                            guard stack.popLast() == c else { return false }
+                            if stack.isEmpty { i += 1; return true }
+                        }
+                        i += 1
+                    }
+                    return false
+                default:
+                    let start = i
+                    while i < count {
+                        let c = bytes[i]
+                        if c == 0x2C || c == 0x7D || c == 0x5D || c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D { break }
+                        i += 1
+                    }
+                    return i > start
+                }
+            }
+            skipWS()
+            guard i < count, bytes[i] == 0x7B else { return nil }
+            i += 1
+            var isOk = false
+            var valueRange: Range<Int>?
+            skipWS()
+            if i < count, bytes[i] == 0x7D {
+                i += 1
+            } else {
+                while true {
+                    skipWS()
+                    let keyStart = i
+                    guard skipString() else { return nil }
+                    let keyEnd = i
+                    skipWS()
+                    guard i < count, bytes[i] == 0x3A else { return nil } // ':'
+                    i += 1
+                    skipWS()
+                    let valStart = i
+                    guard skipValue() else { return nil }
+                    let valEnd = i
+                    let keyLen = keyEnd - keyStart
+                    if keyLen == 4, bytes[keyStart + 1] == 0x6F, bytes[keyStart + 2] == 0x6B { // "ok"
+                        if valEnd - valStart == 4,
+                           bytes[valStart] == 0x74, bytes[valStart + 1] == 0x72,
+                           bytes[valStart + 2] == 0x75, bytes[valStart + 3] == 0x65 { // true
+                            isOk = true
+                        } else {
+                            return nil
+                        }
+                    } else if keyLen == 7,
+                              bytes[keyStart + 1] == 0x76, bytes[keyStart + 2] == 0x61,
+                              bytes[keyStart + 3] == 0x6C, bytes[keyStart + 4] == 0x75,
+                              bytes[keyStart + 5] == 0x65 { // "value"
+                        valueRange = valStart..<valEnd
+                    }
+                    skipWS()
+                    if i < count, bytes[i] == 0x2C { i += 1; continue }
+                    if i < count, bytes[i] == 0x7D { i += 1; break }
+                    return nil
+                }
+            }
+            skipWS()
+            guard i == count, isOk, let range = valueRange else { return nil }
+            return Data(bytes[range])
+        }
     }
     /// The namespace's whole fold as the engine reports it (`view_json`), unchanged.
     func view(namespace: String) async throws -> Data {
@@ -1321,7 +1447,7 @@ actor SessionWorker {
             try await gated {
                 let entries = try storage().listing(); let list = listed(entries); let at = nowMs
                 _ = try await engine.run { try $0.advance(nowMs: at) }
-                _ = try await engine.run { try $0.refresh(listing: list) }
+                _ = try await engine.runWithReadSession { try $0.refresh(listing: list) }
                 try await unlockIfPossible()
             }
             // A stopped account runs no exchange pass (spec §1 "A stop": it accepts no head and asks no call).
@@ -1564,4 +1690,61 @@ struct SavedFile: Codable {
     struct Part: Codable { var namespace: String; var bytes: Data }
     init(_ state: SavedState) { verifier = state.verifier; checkpoint = state.checkpoint; parts = state.parts.map { Part(namespace: $0.namespace, bytes: $0.bytes) } }
     var state: SavedState { SavedState(verifier: verifier, checkpoint: checkpoint, parts: parts.map { SavedPart(namespace: $0.namespace, bytes: $0.bytes) }) }
+
+    /// Length-prefixed binary framing (`CPS1` magic) avoids base64 bloat and JSON parse overhead;
+    /// falls back to JSON for checkpoints written by earlier releases.
+    private static let magic: [UInt8] = [0x43, 0x50, 0x53, 0x31] // "CPS1"
+
+    static func encode(_ state: SavedState) -> Data {
+        var out = Data()
+        let estimated = 16 + state.verifier.count + state.checkpoint.count
+            + state.parts.reduce(0) { $0 + 8 + $1.namespace.utf8.count + $1.bytes.count }
+        out.reserveCapacity(estimated)
+        out.append(contentsOf: magic)
+        func appendBytes(_ data: Data) {
+            var count = UInt32(data.count).bigEndian
+            withUnsafeBytes(of: &count) { out.append(contentsOf: $0) }
+            out.append(data)
+        }
+        appendBytes(state.verifier)
+        appendBytes(state.checkpoint)
+        var partCount = UInt32(state.parts.count).bigEndian
+        withUnsafeBytes(of: &partCount) { out.append(contentsOf: $0) }
+        for part in state.parts {
+            appendBytes(Data(part.namespace.utf8))
+            appendBytes(part.bytes)
+        }
+        return out
+    }
+
+    static func decode(_ bytes: Data) -> SavedState? {
+        if bytes.count >= 4, bytes.prefix(4).elementsEqual(magic) {
+            var offset = bytes.startIndex + 4
+            let end = bytes.endIndex
+            func readUInt32() -> Int? {
+                guard offset + 4 <= end else { return nil }
+                let value = bytes[offset..<(offset + 4)].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+                offset += 4
+                return Int(value)
+            }
+            func readField() -> Data? {
+                guard let len = readUInt32(), len >= 0, offset + len <= end else { return nil }
+                let slice = bytes[offset..<(offset + len)]
+                offset += len
+                return Data(slice)
+            }
+            guard let verifier = readField(), let checkpoint = readField(),
+                  let count = readUInt32(), (0...4096).contains(count) else { return nil }
+            var parts: [SavedPart] = []
+            parts.reserveCapacity(count)
+            for _ in 0..<count {
+                guard let nsBytes = readField(), let ns = String(data: nsBytes, encoding: .utf8),
+                      let partBytes = readField() else { return nil }
+                parts.append(SavedPart(namespace: ns, bytes: partBytes))
+            }
+            guard offset == end else { return nil }
+            return SavedState(verifier: verifier, checkpoint: checkpoint, parts: parts)
+        }
+        return try? JSONDecoder().decode(SavedFile.self, from: bytes).state
+    }
 }

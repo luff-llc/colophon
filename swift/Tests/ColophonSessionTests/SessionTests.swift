@@ -1,9 +1,10 @@
 import CryptoKit
 import Foundation
 import Testing
+import ColophonKit
 import ColophonKeys
 import ColophonSavedKit
-import ColophonSession
+@testable import ColophonSession
 
 @MainActor struct SessionTests {
     @Test func createdWithAPasskeyOwnerAndADeviceKeyIsReadyAndWarnsThereIsNoHome() async throws {
@@ -168,5 +169,40 @@ import ColophonSession
             #expect(reason == .notGranted)
         }
         #expect(first.medium.snapshot().count == before, "a refused write stores nothing")
+    }
+
+    @Test func savedFileBinaryRoundTripAndLegacyJSONFallback() throws {
+        let state = SavedState(verifier: Data([1, 2, 3]), checkpoint: Data([4, 5, 6, 7]),
+                               parts: [SavedPart(namespace: "listening.podcasts", bytes: Data([8, 9]))])
+        let binary = SavedFile.encode(state)
+        #expect(binary.prefix(4) == Data("CPS1".utf8))
+        let decodedBinary = try #require(SavedFile.decode(binary))
+        #expect(decodedBinary.verifier == state.verifier)
+        #expect(decodedBinary.checkpoint == state.checkpoint)
+        #expect(decodedBinary.parts.count == 1 && decodedBinary.parts[0].namespace == "listening.podcasts" && decodedBinary.parts[0].bytes == Data([8, 9]))
+        let prefixed = Data([0xAA, 0xBB, 0xCC]) + binary
+        let sliced = prefixed[3..<prefixed.endIndex]
+        let decodedSlice = try #require(SavedFile.decode(sliced))
+        #expect(decodedSlice.verifier == state.verifier && decodedSlice.checkpoint == state.checkpoint)
+        let legacyJSON = try JSONEncoder().encode(SavedFile(state))
+        let decodedLegacy = try #require(SavedFile.decode(legacyJSON))
+        #expect(decodedLegacy.verifier == state.verifier)
+        #expect(decodedLegacy.checkpoint == state.checkpoint)
+        #expect(decodedLegacy.parts.count == 1 && decodedLegacy.parts[0].bytes == Data([8, 9]))
+    }
+
+    @Test func queryResultFastPathMatchesOkAndFailureEnvelopes() {
+        let ok = #"{"ok":true,"value":{"text":"hello \"world\" \\ { }","items":[1,2,3]}}"#
+        #expect(String(decoding: SessionWorker.queryResult(ok), as: UTF8.self) == #"{"text":"hello \"world\" \\ { }","items":[1,2,3]}"#)
+        let reversed = #"{"value":[true,false,null],"ok":true}"#
+        #expect(String(decoding: SessionWorker.queryResult(reversed), as: UTF8.self) == #"[true,false,null]"#)
+        let denied = #"{"ok":false,"reason":"notGranted"}"#
+        #expect(String(decoding: SessionWorker.queryResult(denied), as: UTF8.self) == #"{"ok":false,"reason":"notGranted"}"#)
+        let unknown = #"{"ok":false,"reason":"weird"}"#
+        #expect(String(decoding: SessionWorker.queryResult(unknown), as: UTF8.self) == #"{"ok":false,"reason":"unavailable"}"#)
+        let mismatched = #"{"ok":true,"value":{]}"#
+        #expect(SessionWorker.extractOkValue(from: Data(mismatched.utf8)) == nil)
+        let trailingComma = #"{"ok":true,"value":{},}"#
+        #expect(SessionWorker.extractOkValue(from: Data(trailingComma.utf8)) == nil)
     }
 }
