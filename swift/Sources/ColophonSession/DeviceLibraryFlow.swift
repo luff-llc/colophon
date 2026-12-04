@@ -498,6 +498,12 @@ public struct LibraryFlowSettings: Sendable {
             await admissionSession.lock()
             throw error
         }
+        // A device that was in this library before may still hold a key the library lets change its keys. That key
+        // stays in charge here, as it was; the passkey is not asked for again on this device.
+        let deviceOwner = try app.keychain.hasOwnerKey() ? try await KeyCustody.keyID(of: app.keychain.ownerKeys) : nil
+        let deviceOwns = admissionSession.libraryKeys.contains {
+            $0.id == deviceOwner && $0.roles.contains(.control) && $0.hasSlot && !$0.suspended && !$0.provisional
+        }
         await admissionSession.lock()
         try Task.checkCancellation()
 
@@ -526,14 +532,15 @@ public struct LibraryFlowSettings: Sendable {
         var note = DeviceAccount(account: account, home: address, homeLabel: settings.defaultHomeLabel)
         note.apps = [settings.appName]
         note.memberID = member
-        note.ownerPasskey = try descriptor.stored
+        if !deviceOwns { note.ownerPasskey = try descriptor.stored }
         try app.keychain.setAccountForOpening(note)
-        let opening = try await ColophonDevice.open(app, owner: owner)
+        let opening = try await ColophonDevice.open(app, owner: deviceOwns ? app.keychain.ownerKeys : owner)
         guard case .opened(let candidate) = opening else { throw SessionError.notReady }
         guard candidate.libraryID == account, candidate.memberID == member, candidate.hasUsableContent else {
             candidate.stopSync()
             throw SessionError.notReady
         }
+        deviceOwnerID = deviceOwner
         await acceptHistory(candidate)
         loadNudge(for: account)
         session = candidate
