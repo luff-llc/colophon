@@ -94,7 +94,7 @@ import ColophonSession
         #expect(flow.notice?.kind == .passkeyCancelled && flow.protection == .thisDeviceOnly, "a cancelled sheet changes nothing")
         flow.dismissNotice()
         await flow.addPasskey()
-        #expect(flow.protection == .passkey && flow.home?.name == "LUFF" && flow.keys.contains { $0.kind == .passkey })
+        #expect(flow.protection == .passkey && flow.home == nil && flow.keys.contains { $0.kind == .passkey })
         flow.acknowledgeArrival()
         #expect(screen(flow) == .content(nil), "the sheet is shown once")
     }
@@ -159,7 +159,7 @@ import ColophonSession
         #expect(words.notice(.homeBusy(retryAt: now.addingTimeInterval(600)), now: now).hasPrefix("Your home is busy. Tawny will try again at "))
         #expect(words.notice(.passkeyNotHere) == "No passkey for a library is on this iPhone.")
         let mac = LibraryFlowWords(appName: "Sepia", collection: "notes", items: "notes", device: "Mac")
-        #expect(mac.nudgeTitle == "Your library lives on this Mac only")
+        #expect(mac.nudgeTitle == "Your library has one key")
         #expect(mac.rowStatus(protection: .thisDeviceOnly, home: nil, offline: false) == "On this Mac only")
         #expect(mac.removeDeviceConfirmation("Sam’s iPhone").message
                 == "It will stop syncing straight away and cannot open your library again. What it already downloaded stays on it until it is erased.")
@@ -205,7 +205,7 @@ import ColophonSession
         let asking = DeviceAsking(id: "x", name: "iPad", reads: ["books"], changes: [])
         var sentences = words.arrivalLines(otherApps: ["Sepia"]) + words.arrivalLines(otherApps: []) + words.arrivalLines(otherApps: ["A", "B"])
         sentences += [words.welcomeBack(itemsOnTheirWay: 2).title, words.welcomeBack(itemsOnTheirWay: 2).line, words.nudgeTitle, words.nudgeLine,
-                      words.noPasskeyHere, words.codeLabel, words.waitingFor([]), words.waitingFor(["iPad"]), words.stopped, words.homeNone,
+                      words.noPasskeyHere, words.codeLabel, words.waitingFor([]), words.waitingFor(["iPad"]), words.stopped, LibraryFlowWords.homeNone,
                       words.keyLine(key), words.deviceLine(device), words.letInDone("iPad"),
                       words.rowStatus(protection: .passkey, home: LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true), offline: false)]
         for found in [FoundLibrary(canUsePasskey: true, unsentItems: 2), FoundLibrary(canUsePasskey: false, unsentItems: 0)] {
@@ -220,7 +220,7 @@ import ColophonSession
                       words.leaveConfirmation.title, words.leaveConfirmation.message, words.leaveConfirmation(unsent: 2).message,
                       words.removeKeyConfirmation("Passkey").message, words.removeAccessConfirmation("Agent").message]
         for kind: LibraryNotice.Kind in [.notSyncing, .passkeyNotHere, .passkeyCancelled, .homeBusy(retryAt: nil), .couldNotFinish,
-                                         .needsHomeFirst, .notAvailableYet, .keyPending] {
+                                         .downloading, .notAvailableYet, .keyPending] {
             sentences.append(words.notice(kind))
         }
         for sentence in sentences { #expect(offending(sentence).isEmpty, "\(sentence)") }

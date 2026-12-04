@@ -18,6 +18,10 @@ public enum LibraryState: Sendable, Equatable {
     case open(LibraryArrival)
     /// A system passkey sheet is up, or the exchange after it is running.
     case signingIn
+    /// A copy is available through the shared Apple folder and this device has yet to open it.
+    case foundSharedLibrary
+    /// The passkey identified a folder copy. Opening is blocked until the person sees the warning.
+    case confirmNoHome
     /// This app holds records of a library, but the device has no key for it (a phone restored
     /// from a backup, or an update from an older build).
     case foundRecords(FoundLibrary)
@@ -110,7 +114,7 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case passkeyNotForLibrary
         /// The chosen passkey opens a different library than the one on this device.
         case passkeyForAnotherLibrary
-        case needsHomeFirst, notAvailableYet, keyPending
+        case downloading, historyConflict, notAvailableYet, keyPending
     }
     public var id: UUID
     public var kind: Kind
@@ -190,6 +194,7 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     var isWorking: Bool { get }
     var notice: LibraryNotice? { get }
     var protection: LibraryProtection { get }
+    var usesSharedRecords: Bool { get }
     /// The library is open but the home is not answering.
     var isOffline: Bool { get }
     /// The one-key nudge is due (enough items or days, not asked too often).
@@ -202,7 +207,7 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     var keys: [LibraryKey] { get }
     var devices: [LibraryDevice] { get }
     var access: [LibraryAccess] { get }
-    /// Nil while the library lives on this device only.
+    /// Nil while the library has no home.
     var home: LibraryHome? { get }
 
     /// Reads the device and settles `state`. On a device with nothing, makes the library
@@ -213,12 +218,16 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     func dismissNotice()
     func passkeyNudgeShown()
 
-    /// Makes a passkey, adds it as a key of the library, and gives the library a home.
+    /// Makes a passkey and adds it as a key of the library.
     /// Registration creates the credential. A second, challenge-bound assertion proves possession
     /// and supplies the PRF output for its unlock slot.
     func addPasskey() async
+    /// Appoints the default home for the current private library.
+    func moveToHome() async
     /// Asks for a passkey of an existing library and lets this device in with it.
     func signInWithPasskey() async
+    func confirmNoHomeJoin() async
+    func cancelNoHomeJoin()
     /// Adds a hardware security key as a key of the library.
     func addSecurityKey(named name: String) async
     /// Adds and proves a key of the same kind before removing the old key.

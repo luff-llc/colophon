@@ -48,11 +48,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     public enum AddPasskey {
         public static let title = "Take your library with you"
-        public static let line = "A passkey lets your other devices open your library. From now on a locked copy is kept at LUFF so they can reach it."
+        public static let line = "A passkey can open your library on another device that receives a copy."
         public static let primary = "Continue"
         public static let cancel = "Not now"
         public static let doneTitle = "Done"
-        public static let doneLine = "Your library opens on any device that has your passkey."
+        public static let doneLine = "Your passkey is ready to open your library."
         public static let doneButton = "Done"
         public static let working = "Waiting for your passkey"
     }
@@ -63,9 +63,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         return ("Welcome back", line)
     }
 
-    public var nudgeTitle: String { "Your library lives on \(thisDevice) only" }
+    public var nudgeTitle: String { "Your library has one key" }
     public var nudgeLine: String {
-        "Nothing has been sent anywhere. If \(thisDevice) is lost or replaced, the library goes with it. A passkey keeps it safe and takes a moment."
+        "Only \(thisDevice) has a key. Add a passkey so you can open your library if you lose or replace this device."
     }
     public static let nudgePrimary = "Add Passkey"
     public static let nudgeDismiss = "Hide"
@@ -126,10 +126,16 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
     public var codeLabel: String { "Code for \(thisDevice)’s request" }
 
+    public static let sharedLibraryTitle = "Your library is here"
+    public static let sharedLibraryLine = "Use your passkey to open it on this device."
+    public static let noHomeJoinTitle = "This library has no home"
+    public static let noHomeJoinWarning = "Without a home to witness the order of changes, this device can’t tell if it was given an older copy of your library."
+
     public enum Controls {
         public static let usePasskey = "Use Passkey"
         public static let showCode = "Show Code"
         public static let showCodeInstead = "Ask Another Device Instead"
+        public static let startFresh = "Start a New Library"
         public static let setAside = "Set Aside and Start Fresh"
         public static let keepAside = "Keep Them Aside and Continue"
         public static let askToRejoin = "Ask to Rejoin"
@@ -177,7 +183,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .passkeyNotForLibrary: return "That passkey can’t open a library. Try another one."
         case .passkeyForAnotherLibrary: return "That passkey opens a different library. Choose another, or set this one aside."
         case .couldNotFinish: return "That didn’t finish. Nothing changed."
-        case .needsHomeFirst: return "Your library needs a home before you can add a security key."
+        case .historyConflict: return "This library has conflicting changes. This device can’t open this copy."
+        case .downloading: return "Your library is still downloading. Try again in a moment."
         case .notAvailableYet: return "This key isn’t available on this device yet."
         case .keyPending: return "Your home is still checking the key change. Try again to finish."
         case .homeBusy(let at):
@@ -202,8 +209,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let howItWorks = "How this works"
         public static let leave = "Leave This Library"
     }
-    public func rowStatus(protection: LibraryProtection, home: LibraryHome?, offline: Bool) -> String {
+    public func rowStatus(protection: LibraryProtection, home: LibraryHome?, offline: Bool, shared: Bool = false) -> String {
         if offline { return Self.notSyncing }
+        if shared, home == nil { return "Shared through iCloud" }
         guard let home, protection != .thisDeviceOnly else { return "On \(thisDevice) only" }
         return "Kept at \(home.name)"
     }
@@ -295,13 +303,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
     // MARK: Advanced: home
 
     public static let homeLine = "Where your library is kept."
-    public var homeNone: String { "None yet. Your library is on \(thisDevice) only, until you add a passkey." }
+    public static let homeNone = "Your library has no home."
 
     // MARK: How this works
 
     public var howItWorks: [(title: String, line: String)] {
         [("One library for every app.", "Open another LUFF app and your things are there."),
-         ("It’s yours.", "It starts on \(thisDevice) and stays there until you add a passkey. After that a locked copy is kept at LUFF, or wherever you choose."),
+         ("It’s yours.", "Your library stays on your devices. With iCloud available, your Apple devices can share a locked copy. You can also choose a home."),
          ("Keys open it.", "\(capitalThisDevice) is a key. A passkey is a key that travels with you. With more than one, losing one is not a problem."),
          ("Others can ask.", "Apps from other makers can ask to use part of your library. You see exactly what, and you can remove them at any time.")]
     }

@@ -31,10 +31,11 @@ import Foundation
 /// **Links are never followed.** Every path is resolved one component at a time from a directory handle with
 /// `openat(…, O_NOFOLLOW)`; a symbolic link anywhere below the folder is `invalidPath`, and because the check is
 /// the open there is no gap in which one can be swapped in. iCloud placeholders and dataless ubiquitous items
-/// start a download and answer `unavailable` (never absence); an `NSFilePresenter` gives wake-up hints.
+/// start a download and answer `downloading` (never absence); an `NSFilePresenter` gives wake-up hints.
 public final class FolderMedium: RecordMedium, @unchecked Sendable {
     public let folder: URL
     private let coordinated: Bool
+    private let checksCloudConflicts: Bool
     private let lock = NSLock()
     /// One presenter for the whole medium, registered while any `changes()` stream is open. Coordinated writes name it
     /// as their own presenter, so the coordinator never waits on this process's presenter for this process's writes.
@@ -51,13 +52,15 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     private var protectedJournal: FileIdentity?
     static let journalName = ".colophon.nosync"
 
-    public init(folder: URL) {
-        self.folder = Self.canonical(folder); coordinated = true
+    public convenience init(folder: URL) {
+        self.init(folder: folder, coordinated: true)
     }
     /// Test seam for restricted hosts without `filecoordinationd`. Never a production fallback: the journal and its
     /// lock still make every batch all or none for every process; only the iCloud coordination is skipped.
-    package init(folder: URL, coordinated: Bool) {
-        self.folder = Self.canonical(folder); self.coordinated = coordinated
+    package init(folder: URL, coordinated: Bool, checksCloudConflicts: Bool = false) {
+        self.folder = Self.canonical(folder)
+        self.coordinated = coordinated
+        self.checksCloudConflicts = checksCloudConflicts
     }
 
     /// Called at each step of a batch (tests: a crash helper kills the process there; a fault test throws).
@@ -139,6 +142,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
             try RecordPaths.validate(path)
             let info = entry.info
             try checkDataless(info, path)
+            if entry.isRegular { try checkCloudAuthority(path) }
             if entry.isDirectory {
                 guard let child = try directory.directory(name, create: false) else { continue }
                 try list(child, prefix: path + "/", into: &result)
@@ -174,6 +178,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         if let info = try parent.info(leaf) {
             if info.st_mode & S_IFMT == S_IFLNK { throw StorageError.invalidPath(path) }
             try checkDataless(info, path)
+            try checkCloudAuthority(path)
         }
         return try parent.read(leaf, maximumBytes: maximumBytes)
     }
@@ -219,6 +224,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         // Also after a failure: recovering an earlier batch may have changed the folder before this one failed.
         defer { signal() }
         try downloadAfterUnlock {
+            try checkAvailability(folder)
             try coordinate {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 guard let root = try DirectoryHandle.open(folder.path) else { throw StorageError.unavailable("Cannot open the library folder") }
@@ -445,6 +451,18 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         }
     }
 
+    /// FileProvider may keep competing bytes under the same immutable authority path. Never
+    /// accept its preferred version as the history or mark the other version resolved.
+    private func checkCloudAuthority(_ path: String) throws {
+        guard checksCloudConflicts, path.hasPrefix("authority/") else { return }
+        let url = folder.appendingPathComponent(path)
+        let values = try url.resourceValues(forKeys: [.ubiquitousItemHasUnresolvedConflictsKey, .ubiquitousItemDownloadingStatusKey])
+        if values.ubiquitousItemHasUnresolvedConflicts == true { throw StorageError.conflict(path) }
+        if values.ubiquitousItemDownloadingStatus == .notDownloaded {
+            throw DownloadPending(url: url, name: url.lastPathComponent)
+        }
+    }
+
     private struct DownloadPending: Error {
         let url: URL
         let name: String
@@ -454,8 +472,8 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     private func downloadAfterUnlock<T>(_ body: () throws -> T) throws -> T {
         do { return try body() }
         catch let pending as DownloadPending {
-            try? FileManager.default.startDownloadingUbiquitousItem(at: pending.url)
-            throw StorageError.unavailable("iCloud download pending: \(pending.name)")
+            if coordinated { try FileManager.default.startDownloadingUbiquitousItem(at: pending.url) }
+            throw StorageError.downloading(pending.name)
         }
     }
 
@@ -529,7 +547,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
             let values = try url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
             switch values.isUbiquitousItem {
             case true?:
-                if values.ubiquitousItemDownloadingStatus != .current { throw DownloadPending(url: url, name: name) }
+                if values.ubiquitousItemDownloadingStatus == .notDownloaded { throw DownloadPending(url: url, name: name) }
             case false?:
                 lock.withLock { localFolder = identity }
             case nil:

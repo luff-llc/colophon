@@ -28,6 +28,95 @@ import ColophonKeys
         await session.lock()
     }
 
+    @Test func twoDevicesShareALibraryWithoutAHome() async throws {
+        let fixture = try Fixture()
+        let folder = fixture.root.appendingPathComponent("Shared iCloud Documents")
+        let firstMedium = FolderMedium(folder: folder, coordinated: false)
+        let secondMedium = FolderMedium(folder: folder, coordinated: false)
+        let transport = OfflineHome()
+        let passkey = TestPasskey(rp: "example.org")
+        let firstCeremonies = FlowPasskey(passkey: passkey, handle: nil)
+        let firstApp = fixture.app("First", transport: transport)
+        let first = fixture.flow(firstApp, named: "First", ceremonies: firstCeremonies, sharedRecords: .medium(firstMedium))
+        await first.start()
+        #expect(first.state == .open(.created))
+        #expect(first.notice == nil)
+        await first.addPasskey()
+        let original = try #require(first.session)
+        let account = try #require(original.libraryID)
+        #expect(first.protection == .passkey)
+        #expect(try firstApp.keychain.account()?.home == nil)
+        #expect(try firstApp.records.resolve().listing().isEmpty)
+        #expect(await firstCeremonies.handle == Data(account.utf8))
+
+        let secondApp = fixture.app("Second", items: MemoryKeychainItems(), transport: transport)
+        let secondCeremonies = FlowPasskey(passkey: passkey, handle: nil)
+        let second = fixture.flow(secondApp, named: "Second", ceremonies: secondCeremonies, sharedRecords: .medium(secondMedium))
+        await second.start()
+        #expect(second.state == .foundSharedLibrary)
+        await secondCeremonies.arrive(await firstCeremonies.handle)
+        let beforeJoin = try secondMedium.listing()
+        await second.signInWithPasskey()
+        #expect(second.state == .confirmNoHome)
+        #expect(second.session == nil)
+        #expect(try secondApp.keychain.account() == nil)
+        #expect(try secondMedium.listing() == beforeJoin)
+        await second.confirmNoHomeJoin()
+        let joined = try #require(second.session)
+        #expect(joined.libraryID == account)
+        #expect(joined.memberID != original.memberID)
+        #expect(joined.homes.isEmpty)
+        #expect(second.home == nil)
+
+        await original.refresh()
+        let firstLink = try #require(URL(string: "https://example.org/first"))
+        _ = try await original.perform(try .saveLink(url: firstLink, title: "From first"), observed: original.observedRevision)
+        await joined.refresh()
+        let fromFirst = try await joined.query(namespace: "reading.saved", name: "items", arguments: Data("{}".utf8))
+        #expect(String(decoding: fromFirst, as: UTF8.self).contains("From first"))
+
+        let secondLink = try #require(URL(string: "https://example.org/second"))
+        _ = try await joined.perform(try .saveLink(url: secondLink, title: "From second"), observed: joined.observedRevision)
+        await original.refresh()
+        let fromSecond = try await original.query(namespace: "reading.saved", name: "items", arguments: Data("{}".utf8))
+        #expect(String(decoding: fromSecond, as: UTF8.self).contains("From second"))
+        #expect(await transport.requests == 0)
+        await original.lock()
+        await joined.lock()
+    }
+
+    @Test(arguments: [false, true]) func sharedJoinRefusesAChangedHistoryOrWrongCredential(wrongCredential: Bool) async throws {
+        let fixture = try Fixture()
+        let location = StorageLocation.memory(MemoryMedium())
+        let transport = OfflineHome()
+        let passkey = TestPasskey(rp: "example.org")
+        let first = fixture.flow(fixture.app("First", transport: transport), named: "First",
+                                 ceremonies: FlowPasskey(passkey: passkey, handle: nil), sharedRecords: location)
+        await first.start()
+        await first.addPasskey()
+        let original = try #require(first.session)
+        let account = try #require(original.libraryID)
+        let secondApp = fixture.app("Second", items: MemoryKeychainItems(), transport: transport)
+        let selected = wrongCredential ? TestPasskey(rp: "example.org") : passkey
+        let second = fixture.flow(secondApp, named: "Second",
+                                  ceremonies: FlowPasskey(passkey: selected, handle: Data(account.utf8)), sharedRecords: location)
+        await second.start()
+        if wrongCredential {
+            #expect(second.state != .confirmNoHome)
+        } else {
+            try #require(second.state == .confirmNoHome)
+            try await original.addController(SoftwareKeys(), label: "New key", roles: [.approve])
+        }
+        let medium = try location.resolve()
+        let before = try medium.listing()
+        await second.confirmNoHomeJoin()
+        #expect(second.session == nil)
+        #expect(try secondApp.keychain.account() == nil)
+        #expect(try medium.listing() == before)
+        #expect(await transport.requests == 0)
+        await original.lock()
+    }
+
     @Test func matchingRecordsOpenAsReturning() async throws {
         let fixture = try Fixture()
         let app = fixture.app("First")
@@ -223,12 +312,12 @@ import ColophonKeys
         await flow.session?.lock()
     }
 
-    @Test func addsAPasskeyToASilentLibraryAndSignsInOnAFreshDevice() async throws {
+    @Test func movesAPrivateLibraryToAHomeAndSignsInOnAFreshDevice() async throws {
         let fixture = try Fixture()
         let hosted = FlowHome()
         let app = fixture.app("First", transport: hosted)
         let passkey = TestPasskey(rp: "example.org")
-        let ceremonies = FlowPasskey(passkey: passkey, handle: nil, admission: hosted)
+        let ceremonies = FlowPasskey(passkey: passkey, handle: nil)
         let flow = fixture.flow(app, named: "First", ceremonies: ceremonies, homeRequest: { account, address in
             try await hosted.request(account: account, address: address)
         })
@@ -239,6 +328,7 @@ import ColophonKeys
         #expect(flow.state == .open(.created))
 
         await flow.addPasskey()
+        await flow.moveToHome()
 
         let address = fixture.homeBase.appendingPathComponent(account)
         #expect(flow.protection == .passkey)
@@ -297,8 +387,7 @@ import ColophonKeys
         let fixture = try Fixture()
         let hosted = FlowHome()
         let app = fixture.app("First", transport: hosted)
-        let ceremonies = FlowPasskey(passkey: TestPasskey(rp: "example.org"), handle: nil,
-                                    admission: hosted, cancelNewAssertion: true)
+        let ceremonies = FlowPasskey(passkey: TestPasskey(rp: "example.org"), handle: nil, cancelNewAssertion: true)
         let flow = fixture.flow(app, named: "First", ceremonies: ceremonies, homeRequest: { account, address in
             try await hosted.request(account: account, address: address)
         })
@@ -320,7 +409,7 @@ import ColophonKeys
         await session.lock()
     }
 
-    @Test func missingHomeRequestLeavesTheLibraryUnchangedWithoutASheet() async throws {
+    @Test func missingHomeRequestPreventsMovingToAHome() async throws {
         let fixture = try Fixture()
         let app = fixture.app("First")
         let ceremonies = FlowPasskey(passkey: TestPasskey(rp: "example.org"), handle: nil)
@@ -330,7 +419,7 @@ import ColophonKeys
         let before = try app.keychain.account()
         let head = try await session.acceptedAuthorityHead()
 
-        await flow.addPasskey()
+        await flow.moveToHome()
 
         #expect(await ceremonies.registrationCount == 0)
         #expect(await ceremonies.newAssertionCount == 0)
@@ -408,12 +497,13 @@ import ColophonKeys
         let medium = MemoryMedium()
         let passkey = TestPasskey(rp: "example.org")
         let app = fixture.app("First", items: MemoryKeychainItems(), records: .memory(medium), transport: hosted)
-        let ceremonies = FlowPasskey(passkey: passkey, handle: nil, admission: hosted)
+        let ceremonies = FlowPasskey(passkey: passkey, handle: nil)
         let flow = fixture.flow(app, named: "First", ceremonies: ceremonies, homeRequest: { account, address in
             try await hosted.request(account: account, address: address)
         })
         await flow.start()
         await flow.addPasskey()
+        await flow.moveToHome()
         let account = try #require(flow.session?.libraryID)
         #expect(flow.protection == .passkey)
         await flow.session?.lock()
@@ -525,7 +615,6 @@ import ColophonKeys
     private actor FlowPasskey: WebAuthnCeremonies {
         let passkey: TestPasskey
         let replacement: TestPasskey?
-        let admission: FlowHome?
         let cancelNewAssertion: Bool
         private(set) var handle: Data?
         private(set) var quietRequests: [Bool] = []
@@ -535,11 +624,10 @@ import ColophonKeys
         private(set) var newAssertionCount = 0
         nonisolated var supportsSecurityKeys: Bool { false }
 
-        init(passkey: TestPasskey, handle: Data?, admission: FlowHome? = nil,
+        init(passkey: TestPasskey, handle: Data?,
              replacement: TestPasskey? = nil, cancelNewAssertion: Bool = false) {
             self.passkey = passkey
             self.handle = handle
-            self.admission = admission
             self.replacement = replacement
             self.cancelNewAssertion = cancelNewAssertion
         }
@@ -549,7 +637,6 @@ import ColophonKeys
             registrationCount += 1
             let key = replacement ?? passkey
             try #require(kind == .passkey && rpID == key.rp && challenge.count == 32)
-            if let admission { try #require(await admission.isReady) }
             handle = userID
             registrationName = userName
             return Self.registration(for: key)
@@ -613,7 +700,6 @@ import ColophonKeys
 
     private actor FlowHome: HomeTransport {
         private var home: SimHome?
-        var isReady: Bool { home != nil }
 
         func request(account: String, address: URL) throws -> Data {
             let home = SimHome(base: address.absoluteString)
@@ -677,10 +763,11 @@ import ColophonKeys
 
         @MainActor func flow(_ app: DeviceApp, named name: String,
                              ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies(),
+                             sharedRecords: StorageLocation? = nil,
                              homeRequest: (@Sendable (String, URL) async throws -> Data)? = nil) -> DeviceLibraryFlow {
             DeviceLibraryFlow(app: app, settings: LibraryFlowSettings(appName: name, defaultHomeBase: homeBase,
                                                                      defaultHomeLabel: "Home", relyingParty: "example.org",
-                                                                     homeRequest: homeRequest),
+                                                                     sharedRecords: sharedRecords, homeRequest: homeRequest),
                               ceremonies: ceremonies)
         }
 

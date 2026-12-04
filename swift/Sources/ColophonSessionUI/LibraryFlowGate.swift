@@ -268,10 +268,11 @@ struct LibraryNoticeBanner: View {
     private var symbol: String {
         switch notice.kind {
         case .notSyncing: "icloud.slash"
+        case .historyConflict: "exclamationmark.shield"
         case .passkeyNotHere, .passkeyNotForLibrary, .passkeyForAnotherLibrary: "person.badge.key"
         case .passkeyCancelled: "info.circle"
         case .homeBusy: "clock"
-        case .couldNotFinish, .needsHomeFirst, .notAvailableYet, .keyPending: "info.circle"
+        case .couldNotFinish, .downloading, .notAvailableYet, .keyPending: "info.circle"
         }
     }
 }

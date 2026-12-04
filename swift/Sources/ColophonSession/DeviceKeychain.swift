@@ -8,6 +8,7 @@ public struct DeviceAccount: Codable, Sendable, Equatable {
 
     var memberID: String?
     var apps: [String] = []
+    var usesSharedRecords: Bool?
     var history: DeviceAuthorityCopy?
     var ownerPasskey: Data?
     var pendingLibraryKey: PendingLibraryKey?
@@ -17,7 +18,7 @@ public struct DeviceAccount: Codable, Sendable, Equatable {
     }
 }
 
-/// The public descriptor of a registered credential whose hosted addition may still be pending.
+/// The public descriptor of a registered credential whose addition may still be pending.
 struct PendingLibraryKey: Codable, Sendable, Equatable {
     var descriptor: Data
     var label: String

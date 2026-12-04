@@ -4,6 +4,8 @@ import Foundation
 /// What a full-screen control does. `LibraryFlowGate` calls the flow with it; nothing else is wired in the view.
 public enum LibraryFlowAction: Hashable, Sendable {
     case usePasskey
+    case confirmNoHome
+    case cancelNoHome
     case askAnotherDevice
     /// Set this app's records aside and continue. `unsent` items are counted on the screen and in the confirmation; nil
     /// when the records do not say which items reached a home (the screens then say some may not have been sent).
@@ -58,6 +60,18 @@ public enum LibraryFlowScreen: Equatable, Sendable {
         typealias C = LibraryFlowWords.Controls
         switch state {
         case .starting, .signingIn: return .welcome
+        case .foundSharedLibrary:
+            return .message(LibraryFlowMessage(identifier: "library.shared", symbol: "books.vertical",
+                title: LibraryFlowWords.sharedLibraryTitle, lines: [LibraryFlowWords.sharedLibraryLine],
+                primary: LibraryFlowControl(.usePasskey, C.usePasskey, "library.shared.passkey"),
+                secondary: LibraryFlowControl(.setAside(unsent: 0), C.startFresh, "library.shared.startFresh"),
+                alternative: nil))
+        case .confirmNoHome:
+            return .message(LibraryFlowMessage(identifier: "library.noHome", symbol: "exclamationmark.shield",
+                title: LibraryFlowWords.noHomeJoinTitle, lines: [LibraryFlowWords.noHomeJoinWarning],
+                primary: LibraryFlowControl(.confirmNoHome, C.unlock, "library.noHome.open"),
+                secondary: LibraryFlowControl(.cancelNoHome, C.cancel, "library.noHome.cancel"),
+                alternative: nil))
         case .open(.created), .open(.returning): return .content(nil)
         case .open(.sharedWithOtherApps(let apps, let protection)):
             return .content(.sharedWithOtherApps(otherApps: apps, offersPasskey: protection == .thisDeviceOnly))
@@ -98,6 +112,8 @@ extension LibraryFlowAction {
     @MainActor func perform(on flow: any LibraryFlow) async {
         switch self {
         case .usePasskey: await flow.signInWithPasskey()
+        case .confirmNoHome: await flow.confirmNoHomeJoin()
+        case .cancelNoHome: flow.cancelNoHomeJoin()
         case .askAnotherDevice: await flow.askAnotherDevice()
         case .setAside: await flow.setAsideAndContinue()
         case .tryAgain: await flow.start()

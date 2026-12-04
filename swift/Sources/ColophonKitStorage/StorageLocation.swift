@@ -21,7 +21,8 @@ public enum StorageLocation: Sendable {
             guard let root = FileManager.default.url(forUbiquityContainerIdentifier: container) else {
                 throw StorageError.unavailable("iCloud container is inaccessible")
             }
-            return FolderMedium(folder: root.appendingPathComponent("Documents").appendingPathComponent(name))
+            return FolderMedium(folder: root.appendingPathComponent("Documents").appendingPathComponent(name),
+                                coordinated: true, checksCloudConflicts: true)
         }
     }
     private func validateName(_ name: String) throws {

@@ -1,3 +1,4 @@
+import ColophonKeys
 import CryptoKit
 import Foundation
 
@@ -282,6 +283,24 @@ public struct ColophonJoin: Sendable {
         return (body, assertion)
     }
 
+    /// Bind the discovery assertion to the current credential in the verified folder history.
+    @concurrent static func sharedPasskey(_ discovery: (body: Data, get: PasskeyGet), rp: String,
+                              files: [String: Data], now: Date) async throws -> KeyDescriptor {
+        let get = discovery.get
+        let points = try accountPasskeyPoints(body: discovery.body, rp: rp, authenticatorData: get.authenticatorData,
+                                              clientData: get.clientData, signature: get.signature, keyId: nil)
+        let entries = files.filter { $0.key.hasPrefix("authority/") }.sorted { $0.key < $1.key }.map { ByteString(bytes: $0.value) }
+        let nowMs = Int64((now.timeIntervalSince1970 * 1000).rounded())
+        for point in points {
+            let id = try accountKeyId(signing: point.bytes)
+            if let current = try accountCurrentWebauthnController(entries: entries, id: id, nowMs: nowMs),
+               current.rp == rp, current.credential == get.credential, current.signing == point.bytes {
+                return try KeyDescriptor(view: current)
+            }
+        }
+        throw JoinError.rejected(code: "badSignature", detail: "the passkey does not match the shared history")
+    }
+
     func readHistoryWithPasskey(_ passkey: any PasskeyAuthenticator, first discovery: (body: Data, get: PasskeyGet),
                                 ownerKeyID: String? = nil) async throws -> PasskeyHistory {
         let first = discovery.get
@@ -374,7 +393,8 @@ public struct ColophonJoin: Sendable {
     }
 
     /// The files of an accepted history, stored where they are missing; one already stored must hold the same bytes.
-    @concurrent static func store(_ files: [String: Data], request: Data, member: String, medium: any RecordMedium) async throws {
+    @concurrent static func store(_ files: [String: Data], request: Data, member: String, medium: any RecordMedium,
+                                  requireMatchingRequest: Bool = false) async throws {
         let held = Set(try medium.listing().map(\.path))
         var writes: [MediumWrite] = []
         for (path, bytes) in files.sorted(by: { $0.key < $1.key }) {
@@ -383,7 +403,11 @@ public struct ColophonJoin: Sendable {
             } else { writes.append(MediumWrite(path: path, bytes: bytes)) }
         }
         let requestPath = OwnRequest.path(member)
-        if !held.contains(requestPath) { writes.append(MediumWrite(path: requestPath, bytes: request)) }
+        if !held.contains(requestPath) {
+            writes.append(MediumWrite(path: requestPath, bytes: request))
+        } else if requireMatchingRequest, try medium.read(requestPath) != request {
+            throw JoinError.otherRequest(path: requestPath)
+        }
         if !writes.isEmpty { try medium.write(writes) }
     }
 
