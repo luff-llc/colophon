@@ -41,27 +41,27 @@ public struct LibraryFlowSettings: Sendable {
     }
 }
 
-/// The library already held by this app and the owner that will be shared with sibling apps.
+/// The library already held by this app. Its old session uses the existing owner to admit the
+/// signed device request and add `deviceOwner` with control, approve and recover roles. Use
+/// `ColophonSession.addController(_:label:roles:immediate:)` with a label such as "iPhone (shared)" and
+/// `immediate: false`. Repeat after a hosted transition becomes final to provision the controller's slot.
+/// For a local library the old session and DeviceApp use the same record store. Sync both changes
+/// to the existing home if hosted, then lock the old session before returning.
+/// A retry can present the same request and owner again, so skip any admission steps already recorded.
 public struct ExistingLibrary: Sendable {
-    let signingReference: Data
-    let agreementReference: Data
     let account: String
     let home: URL?
     let homeLabel: String
     let oldMemberID: String
-    let approve: @MainActor @Sendable (Data) async throws -> Void
+    let admit: @MainActor @Sendable (_ request: Data, _ deviceOwner: any AsyncKeyProvider) async throws -> Void
 
-    /// Approve the signed device request with the existing session. Sync the approval if the library
-    /// has a home, then lock the old session before returning so the new session can take over its store.
-    public init(signingReference: Data, agreementReference: Data, account: String, home: URL?, homeLabel: String,
-                oldMemberID: String, approve: @escaping @MainActor @Sendable (Data) async throws -> Void) {
-        self.signingReference = signingReference
-        self.agreementReference = agreementReference
+    public init(account: String, home: URL?, homeLabel: String, oldMemberID: String,
+                admit: @escaping @MainActor @Sendable (_ request: Data, _ deviceOwner: any AsyncKeyProvider) async throws -> Void) {
         self.account = account
         self.home = home
         self.homeLabel = homeLabel
         self.oldMemberID = oldMemberID
-        self.approve = approve
+        self.admit = admit
     }
 }
 
@@ -146,6 +146,7 @@ public struct ExistingLibrary: Sendable {
     }
     private var nudge = Nudge()
     private var pendingApproval: (asking: DeviceAsking, scanned: ScannedRequest, context: UUID)?
+    @ObservationIgnored private var pendingAdoption: (library: ExistingLibrary, currentAccount: String)?
 
     public init(app: DeviceApp, settings: LibraryFlowSettings,
                 ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies()) {
@@ -157,27 +158,38 @@ public struct ExistingLibrary: Sendable {
     }
 
     public func start() async {
-        guard !isWorking, session == nil else { return }
+        guard !isWorking, session == nil, pendingAdoption == nil else { return }
         await performLaunch()
     }
 
     public func adopt(_ existing: ExistingLibrary) async {
         guard !isWorking, session == nil else { return }
+        pendingAdoption = nil
+        await performAdoption(existing)
+    }
+
+    private func performAdoption(_ existing: ExistingLibrary, settingAside current: String? = nil) async {
         isWorking = true
         notice = nil
         defer { isWorking = false }
         do {
+            if let current {
+                guard try app.keychain.account()?.account == current else { throw SessionError.destinationChanged }
+                let records = try await LibraryRecords.inspect(app.records, now: settings.now())
+                let keychain = app.keychain
+                try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now(),
+                                                  keepingSource: records.account == existing.account) {
+                    try keychain.deselect(current)
+                }
+                pendingAdoption = nil
+                state = .starting
+            }
             let note = try app.keychain.account()
             if let note, note.account != existing.account {
                 let records = try await LibraryRecords.inspect(app.records, now: settings.now())
+                pendingAdoption = (existing, note.account)
                 state = .otherLibrary(OtherLibrary(unsentItems: records.unsentItems, unsentItemsKnown: records.unsentItemsKnown))
                 return
-            }
-            if try app.keychain.hasOwnerKey() {
-                try app.keychain.requireAdoptedOwner(signing: existing.signingReference, agreement: existing.agreementReference)
-            } else {
-                guard note == nil else { throw SessionError.destinationChanged }
-                try app.keychain.adoptOwner(signingReference: existing.signingReference, agreementReference: existing.agreementReference)
             }
             let ownerID = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
             let candidate: ColophonSession
@@ -189,12 +201,13 @@ public struct ExistingLibrary: Sendable {
                 candidate = opened
             } else {
                 candidate = try await ColophonDevice.adopt(app, account: existing.account, home: existing.home,
-                                                           homeLabel: existing.homeLabel, approve: existing.approve)
+                                                           homeLabel: existing.homeLabel, admit: existing.admit)
             }
             var keepSession = false
             defer { if !keepSession { candidate.stopSync() } }
             guard let note = try app.keychain.account(), note.account == existing.account, note.home == existing.home,
                   candidate.libraryID == note.account, candidate.memberID == note.memberID, candidate.hasUsableContent,
+                  ColophonDevice.hasControl(ownerID, in: candidate),
                   let oldMember = candidate.members.first(where: { $0.id == existing.oldMemberID && $0.kind == .app })
             else { throw SessionError.notReady }
             if oldMember.revokedAt == nil {
@@ -222,7 +235,7 @@ public struct ExistingLibrary: Sendable {
             if isOffline || candidate.settledSyncState == .unauthorized { notice = LibraryNotice(kind: .notSyncing) }
             keepSession = true
         } catch {
-            state = .unreachable
+            if pendingAdoption == nil { state = .unreachable }
             notice = LibraryNotice(kind: Self.notice(for: error))
         }
     }
@@ -236,7 +249,13 @@ public struct ExistingLibrary: Sendable {
     public func setAsideAndContinue() async {
         guard !isWorking else { return }
         switch state {
-        case .foundRecords, .otherLibrary: await performLaunch(settingAside: true)
+        case .otherLibrary:
+            if let pendingAdoption {
+                await performAdoption(pendingAdoption.library, settingAside: pendingAdoption.currentAccount)
+            } else {
+                await performLaunch(settingAside: true)
+            }
+        case .foundRecords: await performLaunch(settingAside: true)
         default: break
         }
     }
