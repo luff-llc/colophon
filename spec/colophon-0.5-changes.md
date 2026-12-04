@@ -21,6 +21,12 @@ mechanism: **pending transitions with veto** (spec §8.7). Rows of §A and §G b
 removed machinery are kept as history and marked superseded by §G.7; §F lists only the decisions
 now in force.
 
+**4 December 2026, Brief B.** §6.4, §13.1 and the §18 Homes row let the first
+device create a library without showing the no-home warning. The host MUST show
+it when a second device first opens a library with no home, before that device
+trusts its copy. There is no witness of time or order and a new device has no
+rollback protection. The other warnings and verifier rules are unchanged.
+
 ## What existing keyrings actually are
 
 This was checked in code, not only in documents.

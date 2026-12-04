@@ -206,8 +206,9 @@ builder refuses a member whose grant has no role.
 this account. Someone who once held one of your keys can later show a new device a different
 history, from before you removed that key, and nothing can tell the two apart. Add a home." Hosts
 create accounts with at least one home, unless the account syncs only through a shared folder, in
-which case it MAY have none (§18). Hosts MUST warn when an account has none (§6.4), SHOULD offer a
-second unit when a home is later appointed, and MUST refuse and show a rollback a verifier with
+which case it MAY have none (§18). A host MAY create it without this warning. The host MUST warn
+when a second device first opens the library with no home, before that device trusts its copy (§6.4),
+SHOULD offer a second unit when a home is later appointed, and MUST refuse and show a rollback a verifier with
 saved state reports (§13.1). A host SHOULD NOT add a separate recovery unit (a controller with
 `recover` but not `control`, such as a recovery kit) to an account with no home without also
 appointing a home; when an account has a separate recovery unit and no home, however it came to,

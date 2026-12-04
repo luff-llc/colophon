@@ -509,9 +509,6 @@ wording is in [colophon-0.5-guide.md](colophon-0.5-guide.md) §2):
 - losing any one key (or holder) leaves no control quorum, no recovery quorum the person chose, or
   no openable slot;
 - fewer recovery controllers exist than the person chose, or none has a slot;
-- the account has no home (no witness of time or order and no rollback protection for a new
-  verifier, §13.1; a host creates an account with no home only when it syncs only through a
-  shared folder, §18);
 - the account has a `recover` controller and no home (no theft safety, §8.7);
 - the account has one home;
 - every control key is on one device (for example a phone's device key and its synced passkey);
@@ -525,6 +522,12 @@ wording is in [colophon-0.5-guide.md](colophon-0.5-guide.md) §2):
 - a remaining controller has no slot after a rotation, or the vault is retiring (§8.3);
 - a home has signed no head for longer than `recoveryDelay`: until it is revoked, no addition can
   become final, and revoking it is an ordinary transition (§8.7 "Revoked witnesses").
+
+A host MAY create a library with no home silently with respect to the no-home warning.
+When a second device first opens that library, the host MUST show the warning before
+the device trusts the copy it was handed. Without a home there is no witness of time
+or order and no rollback protection for a new device (§13.1). The other warnings in
+this section still apply on their own terms.
 
 ## 7. Vault and slots
 
@@ -1806,8 +1809,10 @@ sequence conflicts and malformed entries keep their ordinary results (409, §8.5
   with persisted state detects one. A verifier with persisted state whose high-water entry is not on the branch it would
   now follow reports `refused:rollback`, and a host MUST treat that as a refusal and show it. A
   host creates every account with at least one home, unless the account syncs only through a
-  shared folder, in which case it MAY have none (§18). A host MUST warn when an account has no home
-  (§6.4) and SHOULD offer a second unit when a home is later appointed. A host SHOULD NOT add a
+  shared folder, in which case it MAY have none (§18). A host MAY create it without a no-home
+  warning. When a second device first opens a library that has no home, the host MUST warn
+  before the device trusts its copy (§6.4). A host SHOULD offer a second unit when a home
+  is later appointed. A host SHOULD NOT add a
   separate recovery unit (a controller with `recover` but not `control`, such as a recovery kit) to
   an account with no home without also appointing a home; when an account has a separate recovery
   unit and no home, however it came to, the host MUST give the §6.4 warning (no theft safety:
@@ -2633,7 +2638,7 @@ ranges.
 | `policy.primaryHome` | absent | a current home | transition with consent |
 | `policy.rate` | signer 64 entries / 4 MiB, account 256 / 16 MiB, per 24 h | §6.3 | transition with consent, in either direction |
 | Member `expires`, `depth` | 7 days and 1 for `agent`; none and 0 otherwise | §10.1 | approver; `renew` extends |
-| Homes | **one; two or three are optional and experimental in 0.5 and a host SHOULD NOT offer them as the default; a host creates every account with at least one, unless the account syncs only through a shared folder, in which case it MAY have none; a host that creates an account with no home MUST warn the person (§6.4; §13.1: without a home there is no witness of time or order and no rollback protection for a new verifier), and SHOULD offer a second unit when a home is later appointed (§21.1 item 1); a host SHOULD NOT add a separate recovery unit (a controller with `recover` but not `control`, such as a recovery kit) to an account with no home without also appointing a home, and when an account has a separate recovery unit and no home, however it came to, the host MUST give the §6.4 warning (no theft safety: nothing delays a recovery key)**; each home is provisioned for its one account (§13.1) | 0–8 | transition with consent |
+| Homes | **one; two or three are optional and experimental in 0.5 and a host SHOULD NOT offer them as the default; a host creates every account with at least one, unless the account syncs only through a shared folder, in which case it MAY have none; a host MAY create it without a no-home warning and MUST warn when a second device first opens it with no home, before that device trusts its copy (§6.4; §13.1: no witness of time or order and no rollback protection for a new device), and SHOULD offer a second unit when a home is later appointed (§21.1 item 1); a host SHOULD NOT add a separate recovery unit (a controller with `recover` but not `control`, such as a recovery kit) to an account with no home without also appointing a home, and when an account has a separate recovery unit and no home, however it came to, the host MUST give the §6.4 warning (no theft safety: nothing delays a recovery key)**; each home is provisioned for its one account (§13.1) | 0–8 | transition with consent |
 | Drain window | 7 days | 0–30 days | the copying host |
 
 **Reference setup for new accounts:**
@@ -2883,8 +2888,7 @@ The one list. The README, the changelog and §18 point here.
    home's base and one entry's `seq` and digest) fits one QR code.
 7. **The reference sessions do not give the §6.4 warnings before creation.** They expose
    `soleDevice` after the genesis is written. Until they do, an app checks the creation
-   parameters (no home, which a host allows only for an account that syncs only through a shared
-   folder, §18; a separate recovery unit and no home; one home; every control key on one device;
+   parameters (a separate recovery unit and no home; one home; every control key on one device;
    exactly one recovery unit) and warns before it calls create.
 8. **One verifier implementation** (§21 condition 2).
 9. **No dry run on a real library** (§21 condition 4).

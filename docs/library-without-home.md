@@ -1,16 +1,11 @@
 # A library on two Apple devices without a home
 
-**Decision for Brief B (4 December 2026).** Stop before implementation. Colophon 0.5
-allows a library without a home on a shared folder, but [§6.4 and §13.1][spec] require
-the app to warn the person **before writing genesis**. The warning covers the absence
-of a witness to time or order and the lack of rollback protection on a new device.
-The initial key set also requires the applicable key-loss warnings. Silent first
-creation and a warning at the later passkey step cannot satisfy this requirement.
-`createWithoutHome` permits the write. The [Swift session guide][session] says that
-the app still owes the earlier warning. Proceeding requires a first-run change or
-an explicit revision to the spec.
-
-## How the design would work
+**Decision for Brief B (4 December 2026).** The first device may create the
+library without a no-home warning. The second device must see that warning
+before trusting its first copy. A home would witness the order of the library
+history and protect a new device against being handed an older copy. The
+[spec][spec] now places the warning at that trust decision. Other key-loss and
+recovery warnings still apply separately.
 
 Device 1 derives the library ID from genesis and writes it into the shared iCloud
 Documents container under that ID. Adding an owner passkey writes a controller addition and its PRF
@@ -57,6 +52,5 @@ switch. Keep hosted records in the app's private folder. Pending downloads must
 retry without creating a second library. [Apple signing setup][apple]
 
 [spec]: ../spec/colophon-0.5.md
-[session]: session.md
 [admission]: colophon-0.6-admission.md#37-promotion
 [apple]: https://developer.apple.com/documentation/xcode/configuring-icloud-services
