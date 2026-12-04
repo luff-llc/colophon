@@ -51,11 +51,15 @@ public struct DiscoverablePasskeys: PasskeyAuthenticator {
     private let ceremonies: any WebAuthnCeremonies
 
     private let immediatelyAvailable: Bool
+    private let allowedCredentials: [Data]
 
+    /// With `allowedCredentials`, the first (discoverable) get offers only those passkeys; empty offers every passkey
+    /// of `rp`.
     public init(rp: String, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies(),
-                preferImmediatelyAvailableCredentials: Bool = false) {
+                preferImmediatelyAvailableCredentials: Bool = false, allowedCredentials: [Data] = []) {
         self.rp = rp; self.ceremonies = ceremonies
         immediatelyAvailable = preferImmediatelyAvailableCredentials
+        self.allowedCredentials = allowedCredentials
     }
 
     public func get(challenge: String, credential: Data?) async throws -> PasskeyGet {
@@ -71,7 +75,8 @@ public struct DiscoverablePasskeys: PasskeyAuthenticator {
                                                      requireVerification: true)
             } else {
                 result = try await ceremonies.assertDiscoverable(rpID: rp, challenge: bytes, requireVerification: true,
-                                                                 preferImmediatelyAvailableCredentials: immediatelyAvailable)
+                                                                 preferImmediatelyAvailableCredentials: immediatelyAvailable,
+                                                                 allowedCredentials: allowedCredentials)
             }
             try Task.checkCancellation()
         } catch { throw KeyProviderError.map(error) }

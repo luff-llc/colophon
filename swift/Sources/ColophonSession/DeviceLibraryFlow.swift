@@ -292,6 +292,10 @@ public struct LibraryFlowSettings: Sendable {
             return .passkeyCancelled
         case KeyProviderError.credentialMissing, KeyProviderError.unsupportedHere:
             return .passkeyNotHere
+        case PasskeySignInRefusal.notALibraryPasskey:
+            return .passkeyNotForLibrary
+        case PasskeySignInRefusal.anotherLibrary:
+            return .passkeyForAnotherLibrary
         case HomeTransportError.offline, JoinError.rejected(code: "unavailable", detail: _):
             return .notSyncing
         case JoinError.refused(status: 429, code: _), JoinError.refused(status: 503, code: _):
@@ -387,7 +391,15 @@ public struct LibraryFlowSettings: Sendable {
         format.calendar = Calendar(identifier: .gregorian)
         format.timeZone = .gmt
         format.dateFormat = "MMMM yyyy"
-        return "LUFF library " + format.string(from: settings.now())
+        return "LUFF library, made in \(settings.appName), " + format.string(from: settings.now())
+    }
+
+    /// The passkey the person chose was not one that opens this library.
+    private enum PasskeySignInRefusal: Error {
+        /// Its user handle is not a library ID.
+        case notALibraryPasskey
+        /// It belongs to a different library than the records on this device.
+        case anotherLibrary
     }
 
     private func registerKey(_ kind: CredentialKind, relyingParty: String, account: String,
@@ -432,8 +444,14 @@ public struct LibraryFlowSettings: Sendable {
 
     @discardableResult
     private func openWithPasskey(immediatelyAvailable: Bool, replacing: ColophonSession? = nil) async throws -> Bool {
+        // A device that holds a library's records but not its keys knows which library it is and which passkeys open
+        // it: offer only those, so another app's or another library's passkey is not offered at all.
+        let found = replacing == nil ? try await LibraryRecords.inspect(app.records, now: settings.now()).account : nil
+        let allowed = found == nil ? []
+            : await LibraryRecords.passkeyCredentials(app.records, rp: settings.relyingParty, now: settings.now())
         let passkeys = DiscoverablePasskeys(rp: settings.relyingParty, ceremonies: ceremonies,
-                                           preferImmediatelyAvailableCredentials: immediatelyAvailable)
+                                           preferImmediatelyAvailableCredentials: immediatelyAvailable,
+                                           allowedCredentials: allowed)
         let discovery: (body: Data, get: PasskeyGet)
         do { discovery = try await ColophonJoin.discover(passkeys) }
         catch KeyProviderError.credentialMissing where immediatelyAvailable { return false }
@@ -441,11 +459,14 @@ public struct LibraryFlowSettings: Sendable {
         // The system answers a quiet request with "cancelled" both when no passkey is on the device and when the
         // person closes the sheet. Either way the app opens; signing in stays one tap away.
         catch KeyProviderError.cancelled where immediatelyAvailable { return false }
+        // A library's passkey carries the library ID as its user handle. Any other passkey of this relying party (one
+        // made before libraries had IDs, or by another app) cannot open a library.
         guard let handle = discovery.get.userHandle, handle.count == 64,
               handle.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
               let account = String(data: handle, encoding: .utf8) else {
-            throw KeyProviderError.credentialMissing
+            throw PasskeySignInRefusal.notALibraryPasskey
         }
+        if let found, found != account { throw PasskeySignInRefusal.anotherLibrary }
 
         if let replacing {
             guard let old = replacing.libraryID, old != account, try app.keychain.account()?.account == old else {

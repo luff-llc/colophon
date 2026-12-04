@@ -106,6 +106,10 @@ public struct RemovedDevice: Sendable, Equatable {
 public struct LibraryNotice: Sendable, Equatable, Identifiable {
     public enum Kind: Sendable, Equatable {
         case notSyncing, passkeyNotHere, passkeyCancelled, homeBusy(retryAt: Date?), couldNotFinish
+        /// The chosen passkey opens no library (another app's, or made before libraries had IDs).
+        case passkeyNotForLibrary
+        /// The chosen passkey opens a different library than the one on this device.
+        case passkeyForAnotherLibrary
         case needsHomeFirst, notAvailableYet, keyPending
     }
     public var id: UUID

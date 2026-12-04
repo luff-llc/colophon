@@ -1,3 +1,5 @@
+import ColophonKit
+import CryptoKit
 import Foundation
 
 struct LibraryRecords: Sendable {
@@ -19,6 +21,65 @@ struct LibraryRecords: Sendable {
         } && files.filter { $0.key.hasPrefix("authority/") }.values.allSatisfy(noHomeAppointment)
         return Self(account: report?.account, hasRecords: !entries.isEmpty, unsentItems: localOnly ? items : 0,
                     unsentItemsKnown: localOnly || (report?.account != nil && items == 0), localOnly: localOnly)
+    }
+
+    /// The credential IDs of the passkeys of `rp` that this device's copy of the library history names as current
+    /// controllers. The device needs no key to read them: the history is public within the library and verified here
+    /// by the core. Empty when there are none or the history does not verify, so the caller falls back to offering
+    /// every passkey.
+    @concurrent static func passkeyCredentials(_ location: StorageLocation, rp: String, now: Date) async -> [Data] {
+        guard let medium = try? location.resolve(), let listing = try? medium.listing(),
+              let files = try? DeviceAuthorityCopy.files(in: medium, entries: listing) else { return [] }
+        let authority = files.filter { $0.key.hasPrefix("authority/") }.sorted { $0.key < $1.key }
+        let entries = authority.map { ByteString(bytes: $0.value) }
+        // The entries only suggest which key IDs to ask about; whether each is a current controller, and its
+        // credential, comes from the verified history.
+        var ids: [String] = []
+        for (_, envelope) in authority {
+            for signing in webAuthnSignings(in: body(envelope), rp: rp) {
+                let id = SHA256.hash(data: signing).prefix(16).map { String(format: "%02x", $0) }.joined()
+                if !ids.contains(id) { ids.append(id) }
+            }
+        }
+        let nowMs = Int64((now.timeIntervalSince1970 * 1000).rounded())
+        var credentials: [Data] = []
+        for id in ids {
+            guard let view = try? accountCurrentWebauthnController(entries: entries, id: id, nowMs: nowMs),
+                  view.rp == rp, let credential = view.credential, !credentials.contains(credential) else { continue }
+            credentials.append(credential)
+        }
+        return credentials
+    }
+
+    /// Signing points of WebAuthn key descriptors for `rp` anywhere in an entry body, including inside the signed
+    /// transition an activation carries.
+    private static func webAuthnSignings(in value: Any?, rp: String) -> [Data] {
+        switch value {
+        case let fields as [String: Any]:
+            var found: [Data] = []
+            if fields["form"] as? String == "webauthn", fields["rp"] as? String == rp,
+               let text = fields["signing"] as? String, let signing = base64(text), signing.count == 65 {
+                found.append(signing)
+            }
+            for (key, inner) in fields {
+                if key == "transition", let text = inner as? String, let bytes = base64(text) {
+                    found += webAuthnSignings(in: body(bytes), rp: rp)
+                } else {
+                    found += webAuthnSignings(in: inner, rp: rp)
+                }
+            }
+            return found
+        case let list as [Any]:
+            return list.flatMap { webAuthnSignings(in: $0, rp: rp) }
+        default:
+            return []
+        }
+    }
+
+    private static func base64(_ text: String) -> Data? {
+        var standard = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        standard += String(repeating: "=", count: (4 - standard.count % 4) % 4)
+        return Data(base64Encoded: standard)
     }
 
     static func itemCount(_ entries: [MediumEntry]) -> Int {

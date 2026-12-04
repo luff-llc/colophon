@@ -250,7 +250,7 @@ struct LibraryNoticeBanner: View {
     private var symbol: String {
         switch notice.kind {
         case .notSyncing: "icloud.slash"
-        case .passkeyNotHere: "person.badge.key"
+        case .passkeyNotHere, .passkeyNotForLibrary, .passkeyForAnotherLibrary: "person.badge.key"
         case .passkeyCancelled: "info.circle"
         case .homeBusy: "clock"
         case .couldNotFinish, .needsHomeFirst, .notAvailableYet, .keyPending: "info.circle"
