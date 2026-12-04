@@ -123,6 +123,41 @@ function syncRefusal(session: ColophonSession): string | undefined {
   return session.homeFaults.find(f => f.fault.code?.startsWith('refused:'))?.fault.code;
 }
 
+/**
+ * A home keeps a row for every signed call for about two hours, and gives each member a share of that table. A member
+ * that used its share is answered `429 refused:window` with `Retry-After` until its oldest row expires. This is not the
+ * call's own time window (a 403 with the same result name and no `Retry-After`).
+ */
+const allowanceUntil = new WeakMap<ColophonSession, number>();
+
+/** The clock time (ms) from which the home takes this member's calls again, when its call allowance is used up. */
+export function allowanceRetryAt(session: ColophonSession): number | undefined {
+  for (const { problem } of session.homeIssues) {
+    if (problem.kind !== 'remoteCallRefused' || problem.code !== 'refused:window' || problem.retryAfterSeconds === undefined) continue;
+    // The session shows the same refusal, without asking the home again, until the time it named has passed.
+    let until = allowanceUntil.get(session);
+    if (until === undefined || until <= Date.now()) {
+      until = Date.now() + problem.retryAfterSeconds * 1000;
+      allowanceUntil.set(session, until);
+    }
+    return until;
+  }
+  allowanceUntil.delete(session);
+  return undefined;
+}
+
+export function allowanceError(retryAt: number): CliError {
+  const minutes = Math.max(1, Math.ceil((retryAt - Date.now()) / 60_000));
+  return new CliError('refused:window', `The home’s call allowance for this member is used up. Retry after ${new Date(retryAt).toISOString()} (about ${minutes} min).`, undefined, retryAt);
+}
+
+/**
+ * The longest an idle loop waits between exchanges, so that it spends about 16 signed calls in the two hours a home
+ * keeps them (a pass costs one call for pending notices and one per namespace), a quarter of the smallest share a
+ * home gives a member.
+ */
+export function idleIntervalMs(namespaces: number): number { return 450_000 * (1 + Math.max(1, namespaces)); }
+
 export async function sync(session: ColophonSession, home: string, attempts = 3, signal?: AbortSignal): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     if (session.phase.kind === 'stopped' || session.phase.kind === 'updateRequired') {
@@ -132,6 +167,8 @@ export async function sync(session: ColophonSession, home: string, attempts = 3,
       throw new CliError('noHome', 'The configured home is absent from the verified account.');
     }
     const ok = await session.syncNow(signal);
+    const retryAt = allowanceRetryAt(session);
+    if (retryAt !== undefined) throw allowanceError(retryAt);
     const code = syncRefusal(session);
     if (!code && ok && !session.homeIssues.length && !session.homeFaults.length) return;
     if (attempt + 1 === attempts || (code && code !== 'unavailable')) {

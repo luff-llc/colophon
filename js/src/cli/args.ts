@@ -1,5 +1,6 @@
 export class CliError extends Error {
-  constructor(readonly code: string, message: string, readonly saved?: unknown) { super(message); }
+  /** `retryAt`: the clock time (ms) from which the home takes this member's calls again, when it said so. */
+  constructor(readonly code: string, message: string, readonly saved?: unknown, readonly retryAt?: number) { super(message); }
 }
 
 const commands = {

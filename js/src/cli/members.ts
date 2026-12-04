@@ -133,8 +133,11 @@ export function resolveMember(session: ColophonSession, target: string): string 
   return named[0]!.id;
 }
 
-export function errorInfo(error: unknown): { code: string; message: string; saved?: unknown } {
-  if (error instanceof CliError) return { code: error.code, message: error.message, saved: error.saved };
+export function errorInfo(error: unknown): { code: string; message: string; saved?: unknown; retryAt?: string } {
+  if (error instanceof CliError) {
+    return { code: error.code, message: error.message, saved: error.saved,
+      ...(error.retryAt === undefined ? {} : { retryAt: new Date(error.retryAt).toISOString() }) };
+  }
   if (!(error instanceof Error)) return { code: 'error', message: 'The operation failed.' };
   const details = error as Error & { code?: string; reason?: string; outcome?: string };
   return { code: details.code ?? details.reason ?? details.outcome ?? 'error', message: error.message };
