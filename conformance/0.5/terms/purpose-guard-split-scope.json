@@ -1,0 +1,1 @@
+{"expected":"refused:outOfScope","name":"purpose-guard-split-scope","probe":"purpose","spec":{"purpose":"guard:claim.take","terms":{"scope":[{"access":"read","kinds":["claim.take"],"namespace":"guard"},{"access":"write","kinds":["other"],"namespace":"guard"}]}}}

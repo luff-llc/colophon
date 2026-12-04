@@ -1,0 +1,1 @@
+{"expected":"refused:outOfScope","name":"purpose-guard-star-kind","probe":"purpose","spec":{"purpose":"guard:claim.take","terms":{"scope":[{"access":"write","kinds":["*"],"namespace":"guard"}]}}}

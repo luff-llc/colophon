@@ -1,0 +1,1 @@
+{"expected":"refused:outOfScope","name":"purpose-sign-wrong-kind","probe":"purpose","spec":{"purpose":"colophon.sign","terms":{"scope":[{"access":"write","kinds":["other"],"namespace":"colophon"}]}}}

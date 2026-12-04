@@ -1,0 +1,1 @@
+{"expected":"refused:outOfScope","name":"purpose-guard-propose","probe":"purpose","spec":{"purpose":"guard:claim.take","terms":{"scope":[{"access":"propose","kinds":["claim.take"],"namespace":"guard"}]}}}

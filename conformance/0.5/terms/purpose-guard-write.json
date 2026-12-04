@@ -1,0 +1,1 @@
+{"expected":"ok","name":"purpose-guard-write","probe":"purpose","spec":{"purpose":"guard:claim.take","terms":{"scope":[{"access":"write","kinds":["claim.take"],"namespace":"guard"}]}}}

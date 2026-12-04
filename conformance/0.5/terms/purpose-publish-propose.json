@@ -1,0 +1,1 @@
+{"expected":"refused:outOfScope","name":"purpose-publish-propose","probe":"purpose","spec":{"purpose":"colophon.publish","terms":{"scope":[{"access":"propose","kinds":["publish"],"namespace":"colophon"}]}}}

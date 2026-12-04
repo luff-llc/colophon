@@ -1,0 +1,1 @@
+{"expected":"refused:outOfScope","name":"purpose-publish-split-scope","probe":"purpose","spec":{"purpose":"colophon.publish","terms":{"scope":[{"access":"read","kinds":["publish"],"namespace":"colophon"},{"access":"write","kinds":["other"],"namespace":"colophon"}]}}}

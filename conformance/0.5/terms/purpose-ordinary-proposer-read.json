@@ -1,0 +1,1 @@
+{"expected":"ok","name":"purpose-ordinary-proposer-read","probe":"purpose","spec":{"purpose":"read:notes:add","terms":{"scope":[{"access":"propose","namespace":"notes"}]}}}

@@ -1,0 +1,1 @@
+{"expected":"refused:outOfScope","name":"purpose-sign-split-scope","probe":"purpose","spec":{"purpose":"colophon.sign","terms":{"scope":[{"access":"read","kinds":["sign"],"namespace":"colophon"},{"access":"write","kinds":["other"],"namespace":"colophon"}]}}}

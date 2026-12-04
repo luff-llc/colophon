@@ -1,0 +1,1 @@
+{"expected":"refused:outOfScope","name":"purpose-unknown-colophon","probe":"purpose","spec":{"purpose":"colophon.remove","terms":{"scope":[{"access":"write","kinds":["remove"],"namespace":"colophon"},{"access":"write","namespace":"guard"}]}}}

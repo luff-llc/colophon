@@ -1,0 +1,1 @@
+{"expected":"refused:outOfScope","name":"purpose-publish-wrong-namespace","probe":"purpose","spec":{"purpose":"colophon.publish","terms":{"scope":[{"access":"write","kinds":["publish"],"namespace":"notes"}]}}}

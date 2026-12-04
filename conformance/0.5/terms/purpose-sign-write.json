@@ -1,0 +1,1 @@
+{"expected":"ok","name":"purpose-sign-write","probe":"purpose","spec":{"purpose":"colophon.sign","terms":{"scope":[{"access":"write","kinds":["sign"],"namespace":"colophon"}]}}}

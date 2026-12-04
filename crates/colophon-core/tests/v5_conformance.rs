@@ -470,7 +470,206 @@ fn terms_cases() -> Vec<Value> {
         json!({"terms":minimal(vec![]),"purpose":"execute:notes:add"}),
         "refused:outOfScope",
     ));
+    cases.extend(purpose_boundary_cases());
     cases
+}
+
+// Draft 2 §6.3 defines distinct special-purpose families. These cases cover
+// only scoped members; controller-quorum authorization is not a Terms input.
+fn purpose_boundary_cases() -> Vec<Value> {
+    let mut cases = Vec::new();
+    for (family, namespace, kind, purpose) in [
+        ("sign", "colophon", "sign", "colophon.sign"),
+        ("publish", "colophon", "publish", "colophon.publish"),
+        ("guard", "guard", "claim.take", "guard:claim.take"),
+    ] {
+        for access in ["read", "propose", "write"] {
+            cases.push(terms_case(
+                &format!("purpose-{family}-{access}"),
+                "purpose",
+                json!({"terms":{"scope":[{"namespace":namespace,"access":access,"kinds":[kind]}]},"purpose":purpose}),
+                if access == "write" { "ok" } else { "refused:outOfScope" },
+            ));
+        }
+        for (suffix, scope) in [
+            (
+                "absent-kinds",
+                json!({"namespace":namespace,"access":"write"}),
+            ),
+            (
+                "star-kind",
+                json!({"namespace":namespace,"access":"write","kinds":["*"]}),
+            ),
+            (
+                "prefixed-kind",
+                json!({"namespace":namespace,"access":"write","kinds":[purpose]}),
+            ),
+            (
+                "wrong-namespace",
+                json!({"namespace":"notes","access":"write","kinds":[kind]}),
+            ),
+            (
+                "wrong-kind",
+                json!({"namespace":namespace,"access":"write","kinds":["other"]}),
+            ),
+        ] {
+            cases.push(terms_case(
+                &format!("purpose-{family}-{suffix}"),
+                "purpose",
+                json!({"terms":{"scope":[scope]},"purpose":purpose}),
+                "refused:outOfScope",
+            ));
+        }
+        // Permissions from separate entries must not be combined into a larger one.
+        cases.push(terms_case(
+            &format!("purpose-{family}-split-scope"),
+            "purpose",
+            json!({"terms":{"scope":[
+                {"namespace":namespace,"access":"read","kinds":[kind]},
+                {"namespace":namespace,"access":"write","kinds":["other"]}
+            ]},"purpose":purpose}),
+            "refused:outOfScope",
+        ));
+    }
+    cases.push(terms_case(
+        "purpose-guard-legacy-colophon",
+        "purpose",
+        json!({"terms":{"scope":[{"namespace":"colophon","access":"write","kinds":["guard:claim.take"]}]},"purpose":"guard:claim.take"}),
+        "refused:outOfScope",
+    ));
+    for (name, purpose) in [
+        ("empty-guard", "guard:"),
+        ("unknown-colophon", "colophon.remove"),
+    ] {
+        cases.push(terms_case(
+            &format!("purpose-{name}"),
+            "purpose",
+            json!({"terms":{"scope":[{"namespace":"colophon","access":"write","kinds":["remove"]},{"namespace":"guard","access":"write"}]},"purpose":purpose}),
+            "refused:outOfScope",
+        ));
+    }
+    for (level, expected) in [
+        ("read", "ok"),
+        ("propose", "ok"),
+        ("write", "refused:outOfScope"),
+    ] {
+        cases.push(terms_case(
+            &format!("purpose-ordinary-proposer-{level}"),
+            "purpose",
+            json!({"terms":{"scope":[{"namespace":"notes","access":"propose"}]},"purpose":format!("{level}:notes:add")}),
+            expected,
+        ));
+    }
+    cases
+}
+
+#[test]
+fn draft2_purpose_boundaries() {
+    for case in purpose_boundary_cases() {
+        replay_terms(&case);
+    }
+}
+
+#[test]
+fn draft2_purposes_through_signed_member_and_link_requests() {
+    for case in purpose_boundary_cases() {
+        for delegated in [false, true] {
+            let member_key = key(21);
+            let actor_key = key(if delegated { 22 } else { 21 });
+            let mut member_value = case["spec"]["terms"].clone();
+            member_value["depth"] = json!(1);
+            let member_terms = Terms::from_value(&member_value).unwrap();
+            let links = if delegated {
+                let mut child_terms = member_terms.clone();
+                child_terms.depth = 0;
+                let link = Link {
+                    account: ACCOUNT.into(),
+                    from: member_key.public().id(),
+                    to: Target {
+                        signing: actor_key.public().signing.clone(),
+                        agreement: None,
+                    },
+                    session: Some(3),
+                    terms: child_terms,
+                    not_before: "2026-11-10T09:00:00Z".into(),
+                    expires: "2026-11-11T00:00:00Z".into(),
+                    created: NOW.into(),
+                };
+                let body = link.begin_sign().unwrap();
+                vec![RawEnvelope::finish(
+                    body.clone(),
+                    member_key.sign(&body),
+                    &member_key.public().signing,
+                )
+                .unwrap()]
+            } else {
+                vec![]
+            };
+            let proof = Proof::new(
+                ACCOUNT.into(),
+                member_key.public().id(),
+                AsOf {
+                    seq: 41,
+                    digest: HEAD.into(),
+                },
+                links,
+            )
+            .unwrap();
+            let purpose = case["spec"]["purpose"].as_str().unwrap();
+            let digest = records::digest(b"{}");
+            let body = RequestBody {
+                account: ACCOUNT.into(),
+                proof: proof.digest().unwrap(),
+                audience: AUDIENCE.into(),
+                purpose: purpose.into(),
+                body: digest.clone(),
+                nonce: (0u8..16).collect(),
+                created: NOW.into(),
+            }
+            .begin_sign()
+            .unwrap();
+            let request = RawEnvelope::finish(
+                body.clone(),
+                actor_key.sign(&body),
+                &actor_key.public().signing,
+            )
+            .unwrap();
+            let history = History {
+                account: ACCOUNT.into(),
+                head: HEAD.into(),
+                present: true,
+                member_id: member_key.public().id(),
+                member: Member {
+                    signing: member_key.public().signing,
+                    terms: member_terms,
+                    expires: None,
+                    revoked: false,
+                },
+                session: Some(3),
+            };
+            let result = speaks::check(
+                CheckInput {
+                    proof: &proof,
+                    acting_signing: &actor_key.public().signing,
+                    purpose,
+                    now: NOW,
+                    arguments: &json!({}),
+                    request: &request,
+                    audience: AUDIENCE,
+                    body_digest: &digest,
+                    uv: false,
+                },
+                &history,
+                |_| false,
+            );
+            assert_eq!(
+                result.code(),
+                case["expected"].as_str().unwrap(),
+                "{} delegated={delegated}",
+                case["name"]
+            );
+        }
+    }
 }
 
 struct History {

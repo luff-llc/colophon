@@ -222,6 +222,8 @@ impl Terms {
     }
     /// Check the purpose's level, namespace and kind against the declared scopes.
     /// Unknown purpose grammars are denied rather than treated as wildcard access.
+    /// Controller-quorum authority is checked outside grant terms; it cannot be
+    /// inferred from a member or a scope entry.
     pub fn allows(&self, purpose: &str) -> bool {
         if let Some(name) = purpose.strip_prefix("colophon.") {
             if name != "sign" && name != "publish" {
@@ -229,9 +231,10 @@ impl Terms {
             }
             return self.scope.iter().any(|s| {
                 s.namespace == "colophon"
+                    && s.access == Access::Write
                     && s.kinds
                         .as_ref()
-                        .is_some_and(|k| k.iter().any(|v| v == name || v == purpose))
+                        .is_some_and(|k| k.iter().any(|v| v == name))
             });
         }
         if let Some(kind) = purpose.strip_prefix("guard:") {
@@ -239,11 +242,11 @@ impl Terms {
                 return false;
             }
             return self.scope.iter().any(|s| {
-                s.namespace == "colophon"
+                s.namespace == "guard"
                     && s.access == Access::Write
                     && s.kinds
                         .as_ref()
-                        .is_some_and(|k| k.contains(&format!("guard:{kind}")))
+                        .is_some_and(|k| k.iter().any(|v| v == kind))
             });
         }
         let mut p = purpose.split(':');

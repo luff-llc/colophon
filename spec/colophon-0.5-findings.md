@@ -4,6 +4,29 @@
 **Status:** implementation readings for review, **not** amendments to the specification.
 **Scope:** §1, §5, §6. The 0.4 implementation is deliberately unchanged.
 
+## Draft-2 purpose correction (2026-11-10)
+
+The scope-based purpose predicate now follows §6.3 of Galley's
+`docs/spec/colophon-0.5-draft.md`, Git blob
+`07d5ff32ff50d189fe053c99214ba60e18885531`. This supersedes only the draft-1
+purpose-mapping row below: `guard:<kind>` requires `guard` / `write` / exact
+unprefixed kind; `colophon.sign` and `colophon.publish` require `colophon` /
+`write` / exact `sign` or `publish`. Missing kinds, `*`, prefixed aliases and
+permissions combined from separate scope entries do not confer those purposes.
+
+This is not complete draft-2 conformance or a frozen format. The controller-own-key
+exception requires authenticated controller/quorum history, which the current
+`VerifiedHistory` member API does not supply. It is not inferred from grant terms.
+The current request wire format, nonce callback, unguarded verdict and other draft-1
+interpretations remain pending separate correction. No production engine caller of
+this isolated v5 verifier is added.
+
+There are 33 additional canonical purpose vectors and a regression that checks each
+case through signed member-only and one-link requests. The signed regressions use the
+existing request format to test this predicate, not to certify draft-2 request bytes.
+
+## Historical draft-1 implementation readings
+
 | Section | Problem | Reading implemented in this slice | Alternative requiring a specification decision |
 | --- | --- | --- | --- |
 | §5.2 | `links:["<envelope>"]` doesn't say how a JSON envelope is represented inside a JSON string. | Each item is **standard padded base64 of the canonical JSON envelope bytes**, and that envelope contains base64 body/signature, as in the existing record encoding. The proof's digest covers these encoded strings. | Embed envelope objects directly; or embed raw JSON strings. This changes proof digests and must be frozen before shipping. |

@@ -1,0 +1,1 @@
+{"expected":"refused:outOfScope","name":"purpose-sign-propose","probe":"purpose","spec":{"purpose":"colophon.sign","terms":{"scope":[{"access":"propose","kinds":["sign"],"namespace":"colophon"}]}}}
