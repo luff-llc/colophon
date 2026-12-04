@@ -2,6 +2,7 @@ import ColophonKit
 import ColophonKeys
 import Foundation
 import Observation
+import os
 
 public struct LibraryFlowSettings: Sendable {
     public let appName: String
@@ -181,6 +182,7 @@ public struct LibraryFlowSettings: Sendable {
                 return
             }
             guard hasCurrentKey, let note, records.account == note.account else {
+                logFoundRecords(records, hasKey: hasKey, note: note, memberID: memberID)
                 foundRecords(records)
                 return
             }
@@ -279,6 +281,13 @@ public struct LibraryFlowSettings: Sendable {
             if !note.apps.contains(settings.appName) { note.apps.append(settings.appName) }
         }
         return previous
+    }
+
+    /// Why this device shows a library's records without opening them, in the unified log (Console, sysdiagnose), so a
+    /// lockout on a release build can be traced. No library or key IDs are logged.
+    private func logFoundRecords(_ records: LibraryRecords, hasKey: Bool, note: DeviceAccount?, memberID: String?) {
+        let member = note?.memberID == nil ? "unset" : (note?.memberID == memberID ? "yes" : "no")
+        Self.log.notice("found records: member key \(hasKey, privacy: .public), library note \(note != nil, privacy: .public), note names this member \(member, privacy: .public), note is this library \(note?.account == records.account, privacy: .public), records name a home \(!records.localOnly, privacy: .public)")
     }
 
     private func foundRecords(_ records: LibraryRecords) {
@@ -460,10 +469,23 @@ public struct LibraryFlowSettings: Sendable {
         // person closes the sheet. Either way the app opens; signing in stays one tap away.
         catch KeyProviderError.cancelled where immediatelyAvailable { return false }
         // A library's passkey carries the library ID as its user handle. Any other passkey of this relying party (one
-        // made before libraries had IDs, or by another app) cannot open a library.
-        guard let handle = discovery.get.userHandle, handle.count == 64,
-              handle.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-              let account = String(data: handle, encoding: .utf8) else {
+        // made before libraries had IDs, or by another app) cannot open a library. iOS returns no user handle when the
+        // request names its credentials (WebAuthn lets an authenticator omit it then): a passkey picked from the found
+        // library's own list opens that library, and the home's history read below still checks that it is a current
+        // controller there.
+        let handle = discovery.get.userHandle.flatMap { $0.isEmpty ? nil : $0 }
+        let pickedFromList = !allowed.isEmpty && allowed.contains(discovery.get.credential)
+        Self.log.notice("passkey sign-in: found library \(found != nil, privacy: .public), offered \(allowed.count, privacy: .public), picked from list \(pickedFromList, privacy: .public), handle bytes \(handle?.count ?? 0, privacy: .public)")
+        let account: String
+        if let handle {
+            guard handle.count == 64, handle.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  let named = String(data: handle, encoding: .utf8) else {
+                throw PasskeySignInRefusal.notALibraryPasskey
+            }
+            account = named
+        } else if let found, pickedFromList {
+            account = found
+        } else {
             throw PasskeySignInRefusal.notALibraryPasskey
         }
         if let found, found != account { throw PasskeySignInRefusal.anotherLibrary }
@@ -823,6 +845,8 @@ public struct LibraryFlowSettings: Sendable {
     }
 
     /// Debug builds only: the error behind a notice, for the developer's console. Never in a release build.
+    private static let log = Logger(subsystem: "works.luff.colophon", category: "library-flow")
+
     static func trace(_ error: any Error) {
         #if DEBUG
         NSLog("LibraryFlow: %@", String(reflecting: error))
