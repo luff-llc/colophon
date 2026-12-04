@@ -41,6 +41,30 @@ public struct LibraryFlowSettings: Sendable {
     }
 }
 
+/// The library already held by this app and the owner that will be shared with sibling apps.
+public struct ExistingLibrary: Sendable {
+    let signingReference: Data
+    let agreementReference: Data
+    let account: String
+    let home: URL?
+    let homeLabel: String
+    let oldMemberID: String
+    let approve: @MainActor @Sendable (Data) async throws -> Void
+
+    /// Approve the signed device request with the existing session. Sync the approval if the library
+    /// has a home, then lock the old session before returning so the new session can take over its store.
+    public init(signingReference: Data, agreementReference: Data, account: String, home: URL?, homeLabel: String,
+                oldMemberID: String, approve: @escaping @MainActor @Sendable (Data) async throws -> Void) {
+        self.signingReference = signingReference
+        self.agreementReference = agreementReference
+        self.account = account
+        self.home = home
+        self.homeLabel = homeLabel
+        self.oldMemberID = oldMemberID
+        self.approve = approve
+    }
+}
+
 @MainActor @Observable public final class DeviceLibraryFlow: LibraryFlow {
     public private(set) var state: LibraryState = .starting
     public private(set) var session: ColophonSession?
@@ -135,6 +159,72 @@ public struct LibraryFlowSettings: Sendable {
     public func start() async {
         guard !isWorking, session == nil else { return }
         await performLaunch()
+    }
+
+    public func adopt(_ existing: ExistingLibrary) async {
+        guard !isWorking, session == nil else { return }
+        isWorking = true
+        notice = nil
+        defer { isWorking = false }
+        do {
+            let note = try app.keychain.account()
+            if let note, note.account != existing.account {
+                let records = try await LibraryRecords.inspect(app.records, now: settings.now())
+                state = .otherLibrary(OtherLibrary(unsentItems: records.unsentItems, unsentItemsKnown: records.unsentItemsKnown))
+                return
+            }
+            if try app.keychain.hasOwnerKey() {
+                try app.keychain.requireAdoptedOwner(signing: existing.signingReference, agreement: existing.agreementReference)
+            } else {
+                guard note == nil else { throw SessionError.destinationChanged }
+                try app.keychain.adoptOwner(signingReference: existing.signingReference, agreementReference: existing.agreementReference)
+            }
+            let ownerID = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
+            let candidate: ColophonSession
+            if let note {
+                // Admission may have finished before registration or retirement of the old member.
+                guard note.home == existing.home,
+                      case .opened(let opened) = try await ColophonDevice.open(app, owner: app.keychain.ownerKeys)
+                else { throw SessionError.destinationChanged }
+                candidate = opened
+            } else {
+                candidate = try await ColophonDevice.adopt(app, account: existing.account, home: existing.home,
+                                                           homeLabel: existing.homeLabel, approve: existing.approve)
+            }
+            var keepSession = false
+            defer { if !keepSession { candidate.stopSync() } }
+            guard let note = try app.keychain.account(), note.account == existing.account, note.home == existing.home,
+                  candidate.libraryID == note.account, candidate.memberID == note.memberID, candidate.hasUsableContent,
+                  let oldMember = candidate.members.first(where: { $0.id == existing.oldMemberID && $0.kind == .app })
+            else { throw SessionError.notReady }
+            if oldMember.revokedAt == nil {
+                guard let grant = oldMember.grant,
+                      let deviceGrant = candidate.members.first(where: { $0.id == note.memberID && $0.kind == .device })?.grant,
+                      Set(grant.namespaces).isSubset(of: Set(deviceGrant.namespaces)),
+                      Set(grant.access).isSubset(of: Set(deviceGrant.access))
+                else { throw SessionError.notReady }
+            }
+            try Task.checkCancellation()
+            _ = try registerApp(in: existing.account)
+            if oldMember.revokedAt == nil {
+                try await candidate.revoke(memberID: oldMember.id)
+                if existing.home != nil { await candidate.syncNow() }
+            }
+            deviceOwnerID = ownerID
+            if let address = existing.home {
+                let expected = settings.defaultHomeBase.appendingPathComponent(existing.account)
+                home = LibraryHome(name: existing.homeLabel, address: address,
+                                   isDefault: normalizedAddress(address) == normalizedAddress(expected))
+            }
+            loadNudge(for: existing.account)
+            session = candidate
+            state = .open(.returning)
+            if isOffline || candidate.settledSyncState == .unauthorized { notice = LibraryNotice(kind: .notSyncing) }
+            keepSession = true
+        } catch {
+            state = .unreachable
+            notice = LibraryNotice(kind: Self.notice(for: error))
+        }
     }
 
     public func acknowledgeArrival() {
