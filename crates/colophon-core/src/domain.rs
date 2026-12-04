@@ -345,15 +345,6 @@ pub struct AuthorContext {
     /// Immutable approved grant; present for every admitted member.
     pub grant: Option<crate::model::Grant>,
 }
-impl AuthorContext {
-    pub(crate) fn from_member(member: &crate::model::Member, library: &str) -> Self {
-        Self {
-            library: library.into(),
-            kind: member.kind,
-            grant: member.grant.clone(),
-        }
-    }
-}
 /// Role fence used before signing, in tool filtering and during authenticated replay. The
 /// protected kinds are each module's [`DomainModule::role_fenced`].
 pub fn role_allows(namespace: &str, kind: &str, member: crate::model::MemberKind) -> bool {
