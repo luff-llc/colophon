@@ -445,6 +445,43 @@ import ColophonKeys
         #expect(later.session == nil)
     }
 
+    /// On a real iPhone a get that names its credentials returns no user handle. The passkey picked from the found
+    /// library's own list still opens that library.
+    @Test func foundRecordsOpenWithTheLibrarysPasskeyWhenTheSystemOmitsTheHandle() async throws {
+        let fixture = try Fixture()
+        let hosted = FlowHome()
+        let medium = MemoryMedium()
+        let passkey = TestPasskey(rp: "example.org")
+        let app = fixture.app("First", items: MemoryKeychainItems(), records: .memory(medium), transport: hosted)
+        let ceremonies = FlowPasskey(passkey: passkey, handle: nil, admission: hosted)
+        let flow = fixture.flow(app, named: "First", ceremonies: ceremonies, homeRequest: { account, address in
+            try await hosted.request(account: account, address: address)
+        })
+        await flow.start()
+        await flow.addPasskey()
+        let account = try #require(flow.session?.libraryID)
+        try #require(await flow.session?.syncNow() == true)
+        await flow.session?.lock()
+
+        let picker = FlowPasskey(passkey: passkey, handle: Data(account.utf8), omitsHandleWhenListed: true)
+        let again = fixture.app("Again", items: MemoryKeychainItems(), records: .memory(medium.copy()), transport: hosted)
+        let later = fixture.flow(again, named: "Again", ceremonies: picker)
+        await later.start()
+        guard case .foundRecords = later.state else {
+            Issue.record("expected records without a device key")
+            return
+        }
+
+        await later.signInWithPasskey()
+        let offered = await picker.allowedRequests
+        #expect(offered.first == [passkey.credential])
+        #expect(later.notice == nil)
+        #expect(later.state == .open(.welcomedBack(itemsOnTheirWay: nil)))
+        #expect(later.session?.libraryID == account)
+        #expect(try again.keychain.account()?.account == account)
+        await later.session?.lock()
+    }
+
     @Test func cancellingThePasskeySheetKeepsThePreviousState() async throws {
         let fixture = try Fixture()
         let app = fixture.app("New")
@@ -527,6 +564,8 @@ import ColophonKeys
         let replacement: TestPasskey?
         let admission: FlowHome?
         let cancelNewAssertion: Bool
+        /// iOS returns no user handle when the request names its credentials.
+        let omitsHandleWhenListed: Bool
         private(set) var handle: Data?
         private(set) var quietRequests: [Bool] = []
         private(set) var allowedRequests: [[Data]] = []
@@ -536,7 +575,8 @@ import ColophonKeys
         nonisolated var supportsSecurityKeys: Bool { false }
 
         init(passkey: TestPasskey, handle: Data?, admission: FlowHome? = nil,
-             replacement: TestPasskey? = nil, cancelNewAssertion: Bool = false) {
+             replacement: TestPasskey? = nil, cancelNewAssertion: Bool = false, omitsHandleWhenListed: Bool = false) {
+            self.omitsHandleWhenListed = omitsHandleWhenListed
             self.passkey = passkey
             self.handle = handle
             self.admission = admission
@@ -578,8 +618,12 @@ import ColophonKeys
         func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool,
                                 preferImmediatelyAvailableCredentials: Bool, allowedCredentials: [Data]) async throws -> AssertionResult {
             allowedRequests.append(allowedCredentials)
-            return try await assertDiscoverable(rpID: rpID, challenge: challenge, requireVerification: requireVerification,
-                                                preferImmediatelyAvailableCredentials: preferImmediatelyAvailableCredentials)
+            let result = try await assertDiscoverable(rpID: rpID, challenge: challenge, requireVerification: requireVerification,
+                                                      preferImmediatelyAvailableCredentials: preferImmediatelyAvailableCredentials)
+            guard omitsHandleWhenListed, !allowedCredentials.isEmpty else { return result }
+            return AssertionResult(credentialID: result.credentialID, signature: result.signature,
+                                   authenticatorData: result.authenticatorData, clientData: result.clientData,
+                                   prfOutput: result.prfOutput, userHandle: Data())
         }
         func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool,
                                 preferImmediatelyAvailableCredentials: Bool) async throws -> AssertionResult {
