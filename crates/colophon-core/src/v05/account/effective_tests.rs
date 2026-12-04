@@ -316,3 +316,60 @@ fn selection_parity_for_missing_receipts_invalid_transitions_and_unmatched_vetoe
     effective_objects(&objects, &state);
     assert_eq!(PENDING_CHECKS.with(std::cell::Cell::get), (1, 0));
 }
+
+#[test]
+fn lock_wipes_overlay_payloads_and_releases_folded_state() {
+    let (objects, _, _, _, _, _) = fixture();
+    let mut d = Derived::build(
+        &Inputs {
+            objects: &objects,
+            records: &[],
+            live: &[],
+            persisted: &Persisted::default(),
+            now_ms: 1_795_132_800_000,
+            seeds: &SeedRing::default(),
+            me: &Identity::Controller(String::new()),
+            scope: &None,
+            fold_seed: &BTreeMap::new(),
+        },
+        None,
+        None,
+    )
+    .expect("derivation");
+    let mut overlay = Overlaid {
+        fold: Namespace::new("notes"),
+        admitted: vec![OperationView {
+            id: String::new(),
+            kind: String::new(),
+            author: String::new(),
+            author_label: String::new(),
+            origin: String::new(),
+            clock: 1,
+            created: String::new(),
+            payload: serde_json::json!({"text": "lock-secret", "nested": ["lock-secret"]}),
+        }],
+        split: 0,
+        revision: 1,
+    };
+    overlay.wipe_plaintext();
+    assert_eq!(overlay.admitted[0].payload, serde_json::json!({}));
+    overlay.admitted[0].payload = serde_json::json!({"text": "lock-secret"});
+    let overlay = Arc::new(overlay);
+    let weak = Arc::downgrade(&overlay);
+    d.overlays
+        .lock()
+        .expect("overlays")
+        .insert("notes".into(), ([0; 32], overlay));
+    d.folded.insert(
+        "notes".into(),
+        Folded {
+            revision: 1,
+            fold: Namespace::new("notes"),
+            keys: Vec::new(),
+        },
+    );
+    d.wipe_plaintext();
+    assert!(weak.upgrade().is_none());
+    assert!(d.overlays.lock().expect("overlays").is_empty());
+    assert!(d.folded.is_empty());
+}

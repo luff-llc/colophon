@@ -137,6 +137,20 @@ pub(super) struct Overlaid {
     pub revision: u64,
 }
 
+impl Overlaid {
+    fn wipe_plaintext(&mut self) {
+        for op in &mut self.admitted {
+            wipe_value(&mut op.payload);
+        }
+    }
+}
+
+impl Drop for Overlaid {
+    fn drop(&mut self) {
+        self.wipe_plaintext();
+    }
+}
+
 pub(super) struct Derived {
     /// The pending transitions and vetoes among `effective` that verify against the state.
     pub verified_pending: BTreeSet<Vec<u8>>,
@@ -676,10 +690,24 @@ impl Derived {
             let mut policy = policy_normal.clone();
             let is_late = late.contains(&ns);
             let replay_views = is_late.then(|| {
+                let f = &self.folded[&ns];
+                let p = f.keys.partition_point(|k| *k < items[0].0);
+                let from = f
+                    .fold
+                    .checkpoints
+                    .iter()
+                    .rev()
+                    .find(|s| s.position <= p && f.fold.hashes.get(s.position) == Some(&s.digest))
+                    .map_or(0, |s| s.position);
+                let needed: BTreeSet<_> = f.fold.order[from..].iter().map(String::as_str).collect();
                 let accepted = self.accepted_proposals();
                 self.judgement
                     .records
                     .iter()
+                    .filter(|j| {
+                        j.namespace.as_deref() == Some(ns.as_str())
+                            && j.digest.as_deref().is_some_and(|d| needed.contains(d))
+                    })
                     .filter_map(|j| self.fold_item(j, &accepted))
                     .map(|i| (i.3, i.1))
                     .collect::<BTreeMap<_, _>>()
@@ -839,6 +867,7 @@ impl Derived {
             let from = live.partition_point(|h| h.path.as_str() < path.as_str());
             let to = from + live[from..].iter().take_while(|h| h.path == *path).count();
             if from == to {
+                cache.opened_live_group(path, BTreeSet::new());
                 continue;
             }
             let g = crate::v05::live::judge_group(
@@ -964,6 +993,8 @@ impl Derived {
     /// the last durable operation takes the durable fold back to its nearest snapshot at or
     /// before it and folds the merged operations from there. `None` when there is no head.
     /// Answers are remembered by the merged order they were made for.
+    // All callers use this Arc only for the duration of a synchronous read. Lock requires
+    // exclusive access to the account, so no reader can retain it across wipe_plaintext.
     pub(super) fn overlaid(&self, ns: &str) -> Option<Arc<Overlaid>> {
         let (p, chain) = self.merge_plan(ns)?;
         {
@@ -1437,10 +1468,18 @@ impl Derived {
                 wipe_value(p);
             }
         }
-        self.overlays
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        let overlays = std::mem::take(
+            &mut *self
+                .overlays
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for (_, (_, overlay)) in overlays {
+            if let Ok(mut o) = Arc::try_unwrap(overlay) {
+                o.wipe_plaintext();
+            }
+        }
+        self.folded.clear();
         for h in &mut self.live.heads {
             wipe_value(&mut h.plaintext);
         }

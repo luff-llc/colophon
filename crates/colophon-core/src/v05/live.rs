@@ -184,7 +184,7 @@ fn judge_one(
         None => {
             let o = key.open(&hd).ok();
             if let Some(c) = cache.as_mut() {
-                c.opened_put(&body, o.clone());
+                c.opened_put(&body, o.as_ref());
             }
             o
         }
@@ -414,6 +414,12 @@ pub(crate) fn judge_group(
             }
         }
     }
+    if let (Some(c), Some(h)) = (cache, held.first()) {
+        c.opened_live_group(
+            &h.path,
+            metas.iter().flatten().map(|m| m.digest.clone()).collect(),
+        );
+    }
     GroupJudgement {
         verdicts: verdicts
             .into_iter()
@@ -466,6 +472,9 @@ pub(crate) fn judge_live_indexed(
     unsigned: Option<usize>,
     mut cache: Option<&mut super::records::JudgeCache>,
 ) -> (LiveJudgement, Vec<Option<CandMeta>>) {
+    if let Some(c) = cache.as_deref_mut() {
+        c.opened_live_paths(&held.iter().map(|h| h.path.as_str()).collect());
+    }
     // No candidate: no verdict and no head.
     if held.is_empty() {
         return (LiveJudgement::default(), Vec::new());

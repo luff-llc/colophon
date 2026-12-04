@@ -1,0 +1,391 @@
+{
+  "date": "2026-11-21T03:49:36.750234+00:00",
+  "commit": "12300fca360cfb6e86e67d87157b1394ac139eca",
+  "changes": "Uncommitted index-only engine fixes",
+  "profile": "release",
+  "runs_per_case": 3,
+  "measurements": [
+    {
+      "case": "cold",
+      "held_operations": 2000,
+      "ms": 622.800292,
+      "open_mode": "Cold",
+      "passes": 0,
+      "payloads_decrypted": 2000,
+      "peak_rss_bytes": 79888384,
+      "phases_ms": {
+        "authority_checkpoint": 27.153875,
+        "exchange": 0.021958000000040556,
+        "inventory": 0.464584,
+        "saved_read": 0.000125,
+        "unlock_load": 595.15975
+      },
+      "records_read": 2065,
+      "requests": 0,
+      "run": 1,
+      "signatures_verified": 2000,
+      "size": 2000,
+      "uptime": "22:49  up 17 days,  8:57, 9 users, load averages: 17.75 20.90 26.39"
+    },
+    {
+      "case": "resumed",
+      "held_operations": 2000,
+      "ms": 162.448417,
+      "open_mode": "Resumed",
+      "passes": 0,
+      "payloads_decrypted": 0,
+      "peak_rss_bytes": 97042432,
+      "phases_ms": {
+        "authority_checkpoint": 27.038209000000002,
+        "exchange": 0.002832000000012158,
+        "inventory": 0.469167,
+        "saved_read": 0.543084,
+        "unlock_load": 134.395125
+      },
+      "records_read": 2065,
+      "requests": 0,
+      "run": 1,
+      "signatures_verified": 0,
+      "size": 2000,
+      "uptime": "22:49  up 17 days,  8:57, 9 users, load averages: 17.75 20.90 26.39"
+    },
+    {
+      "case": "write",
+      "ms": 17.642875,
+      "phases_ms": {
+        "finish_verify_apply": 1.786709,
+        "prepare_sign": 1.901959,
+        "refresh": 2.786209,
+        "store_fsync": 11.167834
+      },
+      "run": 1,
+      "size": 2000,
+      "stored_bytes": 1066,
+      "stores": 1,
+      "uptime": "22:49  up 17 days,  8:57, 9 users, load averages: 17.75 20.90 26.39"
+    },
+    {
+      "case": "cold",
+      "held_operations": 2000,
+      "ms": 607.4815,
+      "open_mode": "Cold",
+      "passes": 0,
+      "payloads_decrypted": 2000,
+      "peak_rss_bytes": 79593472,
+      "phases_ms": {
+        "authority_checkpoint": 26.456875,
+        "exchange": 0.0032930000000988002,
+        "inventory": 0.450791,
+        "saved_read": 8.3e-05,
+        "unlock_load": 580.5704579999999
+      },
+      "records_read": 2065,
+      "requests": 0,
+      "run": 2,
+      "signatures_verified": 2000,
+      "size": 2000,
+      "uptime": "22:49  up 17 days,  8:57, 9 users, load averages: 17.75 20.90 26.39"
+    },
+    {
+      "case": "resumed",
+      "held_operations": 2000,
+      "ms": 166.06045899999998,
+      "open_mode": "Resumed",
+      "passes": 0,
+      "payloads_decrypted": 0,
+      "peak_rss_bytes": 96862208,
+      "phases_ms": {
+        "authority_checkpoint": 26.260875,
+        "exchange": 0.002916999999968084,
+        "inventory": 0.510375,
+        "saved_read": 0.551792,
+        "unlock_load": 138.7345
+      },
+      "records_read": 2065,
+      "requests": 0,
+      "run": 2,
+      "signatures_verified": 0,
+      "size": 2000,
+      "uptime": "22:49  up 17 days,  8:57, 9 users, load averages: 17.75 20.90 26.39"
+    },
+    {
+      "case": "write",
+      "ms": 12.314166,
+      "phases_ms": {
+        "finish_verify_apply": 1.760958,
+        "prepare_sign": 1.8134169999999998,
+        "refresh": 2.47925,
+        "store_fsync": 6.260375000000001
+      },
+      "run": 2,
+      "size": 2000,
+      "stored_bytes": 1066,
+      "stores": 1,
+      "uptime": "22:49  up 17 days,  8:57, 9 users, load averages: 17.75 20.90 26.39"
+    },
+    {
+      "case": "cold",
+      "held_operations": 2000,
+      "ms": 616.9962919999999,
+      "open_mode": "Cold",
+      "passes": 0,
+      "payloads_decrypted": 2000,
+      "peak_rss_bytes": 79560704,
+      "phases_ms": {
+        "authority_checkpoint": 26.656665999999998,
+        "exchange": 0.0018349999999145439,
+        "inventory": 0.435875,
+        "saved_read": 8.3e-05,
+        "unlock_load": 589.901833
+      },
+      "records_read": 2065,
+      "requests": 0,
+      "run": 3,
+      "signatures_verified": 2000,
+      "size": 2000,
+      "uptime": "22:49  up 17 days,  8:57, 9 users, load averages: 17.75 20.90 26.39"
+    },
+    {
+      "case": "resumed",
+      "held_operations": 2000,
+      "ms": 160.746416,
+      "open_mode": "Resumed",
+      "passes": 0,
+      "payloads_decrypted": 0,
+      "peak_rss_bytes": 98172928,
+      "phases_ms": {
+        "authority_checkpoint": 29.323958,
+        "exchange": 0.0016660000000001673,
+        "inventory": 0.431667,
+        "saved_read": 0.576875,
+        "unlock_load": 130.41225
+      },
+      "records_read": 2065,
+      "requests": 0,
+      "run": 3,
+      "signatures_verified": 0,
+      "size": 2000,
+      "uptime": "22:49  up 17 days,  8:57, 9 users, load averages: 17.75 20.90 26.39"
+    },
+    {
+      "case": "write",
+      "ms": 15.872417,
+      "phases_ms": {
+        "finish_verify_apply": 1.6987079999999999,
+        "prepare_sign": 1.8114999999999999,
+        "refresh": 2.481125,
+        "store_fsync": 9.880875000000001
+      },
+      "run": 3,
+      "size": 2000,
+      "stored_bytes": 1066,
+      "stores": 1,
+      "uptime": "22:49  up 17 days,  8:57, 9 users, load averages: 17.75 20.90 26.39"
+    },
+    {
+      "case": "cold",
+      "held_operations": 10000,
+      "ms": 3499.751834,
+      "open_mode": "Cold",
+      "passes": 0,
+      "payloads_decrypted": 10000,
+      "peak_rss_bytes": 366788608,
+      "phases_ms": {
+        "authority_checkpoint": 33.150875000000006,
+        "exchange": 0.0019170000005033216,
+        "inventory": 1.87025,
+        "saved_read": 0.0,
+        "unlock_load": 3464.728792
+      },
+      "records_read": 10065,
+      "requests": 0,
+      "run": 1,
+      "signatures_verified": 10000,
+      "size": 10000,
+      "uptime": "22:49  up 17 days,  8:57, 9 users, load averages: 18.18 20.84 26.27"
+    },
+    {
+      "case": "resumed",
+      "held_operations": 10000,
+      "ms": 1336.863125,
+      "open_mode": "Resumed",
+      "passes": 0,
+      "payloads_decrypted": 0,
+      "peak_rss_bytes": 422789120,
+      "phases_ms": {
+        "authority_checkpoint": 123.256375,
+        "exchange": 0.0015830000002097222,
+        "inventory": 2.844792,
+        "saved_read": 2.574459,
+        "unlock_load": 1208.185916
+      },
+      "records_read": 10065,
+      "requests": 0,
+      "run": 1,
+      "signatures_verified": 0,
+      "size": 10000,
+      "uptime": "22:49  up 17 days,  8:57, 9 users, load averages: 18.18 20.84 26.27"
+    },
+    {
+      "case": "write",
+      "ms": 36.555167,
+      "phases_ms": {
+        "finish_verify_apply": 3.4402920000000003,
+        "prepare_sign": 1.9767500000000002,
+        "refresh": 13.508167,
+        "store_fsync": 17.62975
+      },
+      "run": 1,
+      "size": 10000,
+      "stored_bytes": 1066,
+      "stores": 1,
+      "uptime": "22:49  up 17 days,  8:57, 9 users, load averages: 18.18 20.84 26.27"
+    },
+    {
+      "case": "cold",
+      "held_operations": 10000,
+      "ms": 3461.096375,
+      "open_mode": "Cold",
+      "passes": 0,
+      "payloads_decrypted": 10000,
+      "peak_rss_bytes": 367837184,
+      "phases_ms": {
+        "authority_checkpoint": 36.622375,
+        "exchange": 0.002167000000099506,
+        "inventory": 2.0192080000000003,
+        "saved_read": 0.000125,
+        "unlock_load": 3422.4525
+      },
+      "records_read": 10065,
+      "requests": 0,
+      "run": 2,
+      "signatures_verified": 10000,
+      "size": 10000,
+      "uptime": "22:50  up 17 days,  8:57, 9 users, load averages: 22.81 21.75 26.56"
+    },
+    {
+      "case": "resumed",
+      "held_operations": 10000,
+      "ms": 889.4584169999999,
+      "open_mode": "Resumed",
+      "passes": 0,
+      "payloads_decrypted": 0,
+      "peak_rss_bytes": 424427520,
+      "phases_ms": {
+        "authority_checkpoint": 93.912292,
+        "exchange": 0.003249999999979991,
+        "inventory": 1.9293330000000002,
+        "saved_read": 2.178,
+        "unlock_load": 791.4355419999999
+      },
+      "records_read": 10065,
+      "requests": 0,
+      "run": 2,
+      "signatures_verified": 0,
+      "size": 10000,
+      "uptime": "22:50  up 17 days,  8:57, 9 users, load averages: 22.81 21.75 26.56"
+    },
+    {
+      "case": "write",
+      "ms": 24.434541,
+      "phases_ms": {
+        "finish_verify_apply": 3.285292,
+        "prepare_sign": 2.0215,
+        "refresh": 13.59225,
+        "store_fsync": 5.535334000000001
+      },
+      "run": 2,
+      "size": 10000,
+      "stored_bytes": 1066,
+      "stores": 1,
+      "uptime": "22:50  up 17 days,  8:57, 9 users, load averages: 22.81 21.75 26.56"
+    },
+    {
+      "case": "cold",
+      "held_operations": 10000,
+      "ms": 3349.43825,
+      "open_mode": "Cold",
+      "passes": 0,
+      "payloads_decrypted": 10000,
+      "peak_rss_bytes": 359284736,
+      "phases_ms": {
+        "authority_checkpoint": 33.355625,
+        "exchange": 0.00437499999998181,
+        "inventory": 2.03775,
+        "saved_read": 0.000167,
+        "unlock_load": 3314.040333
+      },
+      "records_read": 10065,
+      "requests": 0,
+      "run": 3,
+      "signatures_verified": 10000,
+      "size": 10000,
+      "uptime": "22:50  up 17 days,  8:57, 9 users, load averages: 22.81 21.75 26.56"
+    },
+    {
+      "case": "resumed",
+      "held_operations": 10000,
+      "ms": 902.29275,
+      "open_mode": "Resumed",
+      "passes": 0,
+      "payloads_decrypted": 0,
+      "peak_rss_bytes": 423723008,
+      "phases_ms": {
+        "authority_checkpoint": 108.056083,
+        "exchange": 0.001542999999969652,
+        "inventory": 2.594083,
+        "saved_read": 3.8309580000000003,
+        "unlock_load": 787.810083
+      },
+      "records_read": 10065,
+      "requests": 0,
+      "run": 3,
+      "signatures_verified": 0,
+      "size": 10000,
+      "uptime": "22:50  up 17 days,  8:58, 9 users, load averages: 21.86 21.57 26.47"
+    },
+    {
+      "case": "write",
+      "ms": 41.434791,
+      "phases_ms": {
+        "finish_verify_apply": 3.129208,
+        "prepare_sign": 1.942208,
+        "refresh": 13.03775,
+        "store_fsync": 23.325374999999998
+      },
+      "run": 3,
+      "size": 10000,
+      "stored_bytes": 1066,
+      "stores": 1,
+      "uptime": "22:50  up 17 days,  8:58, 9 users, load averages: 21.86 21.57 26.47"
+    }
+  ],
+  "rss_method": "Darwin getrusage ru_maxrss bytes, sampled before write, fresh process per open",
+  "cache_note": "OS filesystem caches uncontrolled/warm; cold means no saved engine state",
+  "cargo_target_dir": "/Users/mikelxc/.pressroom/lanes/colophon/rust-1.99.1/0/target",
+  "machine": {
+    "model": "Mac15,9",
+    "memory_bytes": 68719476736,
+    "os": "27.0.1",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+  },
+  "pressroom_threads": "2",
+  "summary": [
+    {
+      "size": 2000,
+      "cold_median_ms": 616.9962919999999,
+      "cold_max_peak_rss_bytes": 79888384,
+      "resumed_median_ms": 162.448417,
+      "resumed_max_peak_rss_bytes": 98172928,
+      "write_median_ms": 15.872417
+    },
+    {
+      "size": 10000,
+      "cold_median_ms": 3461.096375,
+      "cold_max_peak_rss_bytes": 367837184,
+      "resumed_median_ms": 902.29275,
+      "resumed_max_peak_rss_bytes": 424427520,
+      "write_median_ms": 36.555167
+    }
+  ]
+}

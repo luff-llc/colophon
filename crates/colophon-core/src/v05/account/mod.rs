@@ -1408,6 +1408,9 @@ impl Account {
                 } else {
                     (g.union.clone(), j)
                 };
+                if keep.is_empty() {
+                    cache.opened_live_group(&g.path, BTreeSet::new());
+                }
                 done.push((g, keep, j));
             }
         }
@@ -1511,6 +1514,9 @@ impl Account {
                     None,
                     Some(&mut cache),
                 );
+                if keep.is_empty() {
+                    cache.opened_live_group(&path, BTreeSet::new());
+                }
                 judged.push((from, to, path, keep, j));
             }
         }

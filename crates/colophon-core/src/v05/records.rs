@@ -1625,7 +1625,7 @@ fn fold_key(c: &Cand) -> FoldKey {
 fn judge_candidate(
     env: &JudgeEnv<'_>,
     st: &mut WalkState,
-    memo: Option<&mut BTreeMap<String, Option<Vec<u8>>>>,
+    memo: Option<&mut JudgeCache>,
     stats: &mut JudgeStats,
     c: &Cand,
     early: bool,
@@ -1770,15 +1770,11 @@ fn judge_candidate(
                     };
                     let opened: Option<Value> = match memo {
                         None => open(),
-                        Some(m) => match m.get(&c.digest) {
-                            Some(r) => r.as_ref().and_then(|b| serde_json::from_slice(b).ok()),
+                        Some(m) => match m.opened_get(&c.digest) {
+                            Some(r) => r,
                             None => {
                                 let r = open();
-                                m.insert(
-                                    c.digest.clone(),
-                                    r.as_ref()
-                                        .map(|p| serde_json::to_vec(p).expect("JSON value")),
-                                );
+                                m.opened_put(&c.digest, r.as_ref());
                                 r
                             }
                         },
@@ -1959,7 +1955,9 @@ pub struct JudgeCache {
     stage: BTreeMap<(String, [u8; 32]), StageEntry>,
     /// Canonical JSON bytes avoid a second allocation tree alongside public judgements.
     opened: BTreeMap<String, Option<Vec<u8>>>,
+    opened_bytes: usize,
     imported_floor: usize,
+    live_opened: BTreeMap<String, BTreeSet<String>>,
     /// `sha256(envelope bytes || signing key)` of every signature that verified.
     verified: BTreeSet<[u8; 32]>,
     last: Option<Last>,
@@ -2003,13 +2001,86 @@ fn unhex32(s: &str) -> Option<[u8; 32]> {
     }
     Some(out)
 }
+impl Drop for JudgeCache {
+    fn drop(&mut self) {
+        self.wipe_plaintext();
+    }
+}
+
+const MAX_OPENED_BYTES: usize = 64 * 1024 * 1024;
+
 impl JudgeCache {
+    fn remove_opened(&mut self, body: &str) {
+        if let Some(Some(mut bytes)) = self.opened.remove(body) {
+            self.opened_bytes -= bytes.len();
+            crate::v05::hpke_wiped::wipe(&mut bytes);
+            #[cfg(test)]
+            assert!(bytes.iter().all(|b| *b == 0));
+        }
+    }
+
+    /// Replace one live slot's held digests, forgetting bodies the slot no longer holds.
+    pub(crate) fn opened_live_group(&mut self, path: &str, digests: BTreeSet<String>) {
+        let old = self.live_opened.insert(path.to_string(), digests);
+        if let Some(old) = old {
+            for d in old {
+                if !self.live_opened.values().any(|ds| ds.contains(&d))
+                    && !self
+                        .last
+                        .as_ref()
+                        .is_some_and(|l| l.by_digest.contains_key(&d))
+                {
+                    self.remove_opened(&d);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn opened_live_paths(&mut self, paths: &BTreeSet<&str>) {
+        let removed: Vec<_> = self
+            .live_opened
+            .keys()
+            .filter(|p| !paths.contains(p.as_str()))
+            .cloned()
+            .collect();
+        for path in removed {
+            self.opened_live_group(&path, BTreeSet::new());
+            self.live_opened.remove(&path);
+        }
+    }
+
+    fn prune_opened(&mut self, durable: &BTreeSet<&str>, held: usize) {
+        if held > 0 && held >= self.imported_floor {
+            self.imported_floor = 0;
+        }
+        if self.imported_floor != 0 {
+            return; // Initial checkpoint batches have not all arrived yet.
+        }
+        let live: BTreeSet<_> = self
+            .live_opened
+            .values()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        let gone: Vec<_> = self
+            .opened
+            .keys()
+            .filter(|d| !durable.contains(d.as_str()) && !live.contains(d.as_str()))
+            .cloned()
+            .collect();
+        for d in gone {
+            self.remove_opened(&d);
+        }
+    }
+
     /// Overwrite the opened plaintexts the cache remembers, and forget them.
     pub(crate) fn wipe_plaintext(&mut self) {
         for v in self.opened.values_mut().flatten() {
             crate::v05::hpke_wiped::wipe(v);
         }
         self.opened.clear();
+        self.opened_bytes = 0;
+        self.live_opened.clear();
         self.imported_floor = 0;
         self.last = None;
     }
@@ -2030,12 +2101,26 @@ impl JudgeCache {
             .map(|v| v.as_ref().and_then(|b| serde_json::from_slice(b).ok()))
     }
     /// Remember an opened payload.
-    pub(crate) fn opened_put(&mut self, body: &str, v: Option<Value>) {
-        self.opened.insert(
-            body.to_string(),
-            v.as_ref()
-                .map(|p| serde_json::to_vec(p).expect("JSON value")),
-        );
+    pub(crate) fn opened_put(&mut self, body: &str, v: Option<&Value>) {
+        self.remove_opened(body);
+        let mut bytes = v
+            .as_ref()
+            .map(|p| serde_json::to_vec(p).expect("JSON value"));
+        let size = bytes.as_ref().map_or(0, Vec::len);
+        if size > MAX_OPENED_BYTES {
+            if let Some(b) = bytes.as_mut() {
+                crate::v05::hpke_wiped::wipe(b);
+            }
+            return;
+        }
+        while self.opened_bytes + size > MAX_OPENED_BYTES {
+            let Some(first) = self.opened.keys().next().cloned() else {
+                break;
+            };
+            self.remove_opened(&first);
+        }
+        self.opened_bytes += size;
+        self.opened.insert(body.to_string(), bytes);
     }
     /// The memo of the given held records.
     pub(crate) fn export_memo(&self, held: &[HeldRecord]) -> Vec<RecordMemo> {
@@ -2073,7 +2158,7 @@ impl JudgeCache {
             }
             if let (Some(body), Some(pt)) = (m.body, m.plaintext) {
                 if is_lower_hex(&body, 64) {
-                    self.opened_put(&body, Some(pt));
+                    self.opened_put(&body, Some(&pt));
                 }
             }
         }
@@ -2278,6 +2363,10 @@ fn judge_with_prepared(
                 && last.print == *print
                 && last.keys == keys_fp
                 && last.kept == kept
+                && last
+                    .by_digest
+                    .iter()
+                    .all(|(d, j)| !j.has_plaintext || c.opened.get(d).is_some_and(Option::is_some))
             {
                 by_digest = last
                     .by_digest
@@ -2310,7 +2399,7 @@ fn judge_with_prepared(
     for &ci in &walk {
         let (_, c, early) = &cands[ci];
         run.walked += 1;
-        let memo = cache.as_mut().map(|(cc, _)| &mut cc.opened);
+        let memo = cache.as_mut().map(|(cc, _)| &mut **cc);
         let j = judge_candidate(&env, &mut state, memo, &mut run, c, *early);
         let key = fold_key(c);
         state.note(&key, &c.header.namespace, &j);
@@ -2323,22 +2412,7 @@ fn judge_with_prepared(
             c.stage.insert(k, e);
         }
         c.verified.extend(fresh_verified);
-        // Forget what no held record names, so the cache stays the size of the held set.
-        // Opened payloads of live candidates share this memo, so it is not pruned to the held
-        // records; it is bounded by size instead.
-        if c.opened.len()
-            > held
-                .len()
-                .max(c.imported_floor)
-                .saturating_mul(4)
-                .saturating_add(65_536)
-        {
-            let live: BTreeSet<&str> = by_digest.keys().map(String::as_str).collect();
-            c.opened.retain(|d, _| live.contains(d.as_str()));
-        }
-        if !held.is_empty() && held.len() >= c.imported_floor {
-            c.imported_floor = 0;
-        }
+        c.prune_opened(&by_digest.keys().map(String::as_str).collect(), held.len());
         if c.verified.len() > 1 << 20 {
             c.verified.clear();
         }
@@ -2619,7 +2693,7 @@ pub(crate) fn judge_extend(
                 .map_or(0, |k| k.0);
             let mut at = WalkState::default();
             at.highest.insert(ns.clone(), before);
-            let jd = judge_candidate(&env, &mut at, Some(&mut cache.opened), &mut run, c, *early);
+            let jd = judge_candidate(&env, &mut at, Some(cache), &mut run, c, *early);
             for (a, ids) in at.reserved {
                 last.state.reserved.entry(a).or_default().extend(ids);
             }
@@ -2630,14 +2704,7 @@ pub(crate) fn judge_extend(
             }
             jd
         } else {
-            judge_candidate(
-                &env,
-                &mut last.state,
-                Some(&mut cache.opened),
-                &mut run,
-                c,
-                *early,
-            )
+            judge_candidate(&env, &mut last.state, Some(cache), &mut run, c, *early)
         };
         last.state.note(&key, ns, &jd);
         if last.last_key.as_ref().is_none_or(|k| key > *k) {
@@ -2651,7 +2718,12 @@ pub(crate) fn judge_extend(
         judged_new.push((*at, jd));
     }
     for (at, digest) in aliases {
-        let mut jd = last.by_digest.get(&digest)?.restore(&cache.opened);
+        let mut jd = j
+            .records
+            .iter()
+            .chain(judged_new.iter().map(|(_, jd)| jd))
+            .find(|jd| jd.digest.as_deref() == Some(digest.as_str()))?
+            .clone();
         jd.path = fresh.iter().find(|(a, _)| *a == at)?.1.path.clone();
         judged_new.push((at, jd));
     }
@@ -2708,6 +2780,7 @@ pub(crate) fn judge_extend(
     cache.totals.walked += run.walked;
     run.resumed = true;
     cache.run = run;
+    cache.prune_opened(&last.by_digest.keys().map(String::as_str).collect(), total);
     last.held = total;
     cache.last = Some(last);
     Some(Extended { proposals_refolded })
@@ -3020,6 +3093,92 @@ mod cache_tests {
     }
 
     #[test]
+    fn live_replacements_evict_and_wipe_superseded_cached_bodies() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../conformance/0.5/records/proposal-missing");
+        let mut entries: Vec<_> = std::fs::read_dir(root.join("records/authority"))
+            .expect("authority")
+            .map(|e| e.expect("entry").path())
+            .collect();
+        entries.sort();
+        let objects = Objects {
+            entries: entries
+                .iter()
+                .map(|p| std::fs::read(p).expect("entry bytes"))
+                .collect(),
+            ..Objects::default()
+        };
+        let auth = RecordAuthority::from_objects(&objects, 1_795_132_800_000).expect("authority");
+        let original = std::fs::read(root.join("ops/f17697d3f071101fdd021f98f624dcfb/notes/000000000002-fc58fdbeb049de584f32bc779e867cbe.json")).expect("record");
+        let env = RawEnvelope::parse(
+            &original,
+            super::super::encoding::bounds::OPERATION_HEADER_BODY,
+            false,
+        )
+        .expect("envelope");
+        let mut body: Value = serde_json::from_slice(&env.body).expect("body");
+        let mut keys = EpochKeys::new();
+        keys.insert(EpochKey::from_secret(auth.account(), "notes", 1, [42; 32]))
+            .expect("key");
+        let durable = super::super::live::DurableIndex::default();
+        let mut cache = JudgeCache::new();
+        let payload = json!({"secret": "x".repeat(1024 * 1024)});
+        let path =
+            super::super::live::live_path("f17697d3f071101fdd021f98f624dcfb", "notes", "slot");
+        for i in 1..=128 {
+            body["clock"] = json!(i);
+            body["live"] = json!({"account": auth.account().as_str(), "slot": "slot", "generation": i, "operationID": body["id"]});
+            let bytes = canonical(&json!({"body": super::super::encoding::encode_base64(&canonical(&body).expect("body")), "signature": super::super::encoding::encode_base64(&[0; 64])})).expect("envelope");
+            let (hd, _) = OperationHeader::parse(&bytes).expect("header");
+            let digest = hd.digest();
+            // Model an authenticated open with a large invalid domain payload. Such a
+            // payload is still cached before domain validation and must be pruned too.
+            cache.opened_put(&digest, Some(&payload));
+            let group = super::super::live::judge_group(
+                &auth,
+                &keys,
+                &durable,
+                &[HeldRecord {
+                    path: path.clone(),
+                    bytes,
+                }],
+                Some(0),
+                Some(&mut cache),
+            );
+            assert_eq!(
+                group.verdicts,
+                vec![super::super::live::LiveVerdict::Refused("invalidPayload")]
+            );
+            assert_eq!(cache.opened.len(), 1);
+            assert_eq!(
+                cache.opened_bytes,
+                serde_json::to_vec(&payload).expect("JSON").len()
+            );
+            assert!(cache.opened.contains_key(&digest));
+        }
+        cache.opened_live_paths(&BTreeSet::new());
+        assert!(cache.opened.is_empty());
+        assert_eq!(cache.opened_bytes, 0);
+    }
+
+    #[test]
+    fn opened_bytes_are_bounded_even_for_held_and_imported_bodies() {
+        let mut cache = JudgeCache::new();
+        let payload = json!({"secret": "x".repeat(1024 * 1024)});
+        for i in 0..80 {
+            cache.opened_put(&format!("{i:064x}"), Some(&payload));
+            assert!(cache.opened_bytes <= MAX_OPENED_BYTES);
+            assert_eq!(
+                cache.opened_bytes,
+                cache.opened.values().flatten().map(Vec::len).sum::<usize>()
+            );
+        }
+        assert!(cache.opened.len() < 80);
+        cache.wipe_plaintext();
+        assert_eq!(cache.opened_bytes, 0);
+    }
+
+    #[test]
     fn judgement_prepares_only_uncached_verified_authors() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../conformance/0.5/records/proposal-missing");
@@ -3150,6 +3309,13 @@ mod cache_tests {
         judge_cached(&auth, &keys, &complete, &mut cache, [0; 32]);
         assert_eq!(cache.last_run().opened, 0);
         assert_eq!(cache.imported_floor, 0);
+        // Eviction must force a replay rather than restoring an admitted verdict without
+        // its plaintext. The intentionally wrong key makes a missing replay observable.
+        cache.remove_opened(&c.digest);
+        let reopened = judge_cached(&auth, &keys, &complete, &mut cache, [0; 32]);
+        assert!(!cache.last_run().resumed);
+        assert_eq!(reopened.records[0].plaintext, cold.records[0].plaintext);
+        assert_eq!(reopened.records[0].outcome, cold.records[0].outcome);
         judge_cached(&auth, &keys, &[], &mut cache, [0; 32]);
         assert!(
             cache.opened.is_empty(),
