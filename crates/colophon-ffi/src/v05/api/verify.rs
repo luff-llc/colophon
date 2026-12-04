@@ -16,6 +16,20 @@ use colophon_core::v05::write::format_date;
 
 type R<T> = Result<T, AccountError>;
 
+/// Check registration RP binding and extract descriptor JSON without attestation trust.
+#[cfg(feature = "native05")]
+#[uniffi::export]
+pub fn parse_registration(attestation_object: Vec<u8>, rp: String) -> Result<String, AccountError> {
+    guard(|| {
+        bytes_ok(&attestation_object, MAX_BYTES, "attestation object")?;
+        let descriptor = colophon_core::keys::registration::parse(&attestation_object, &rp)
+            .map_err(|_| AccountError::bad("invalid WebAuthn registration"))?;
+        serde_json::to_value(descriptor)
+            .map(|value| value.to_string())
+            .map_err(|_| AccountError::internal("could not serialize registration descriptor"))
+    })
+}
+
 macro_rules! free_fn {
     ($($item:item)*) => {
         $(
