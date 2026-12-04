@@ -77,17 +77,33 @@ with `retention: .released` (`CaptureRetention.released`), list the shelf with `
 
 ## 4. The gate and what it shows
 
-`LibraryGate` shows the library only while the session has usable content, and otherwise: welcome (create, join), approval code,
-access ended, unavailable, retry, **update required** (newer format), **locked**, and, over the content, `NoticesView`: a
-**pending change** with its signers, first-seen entry, veto deadline and a Veto button; an **activation this device did not sign**;
-with each home's receipt time; a change that did not take hold (with Sign Again); **"this account has no home"**; the sole-device
-warning; and a home that cannot send notices. The gate locks the session when the scene goes inactive or to the background
+`LibraryFlowGate` (in `ColophonSessionUI`) renders a `LibraryFlow`: the SDK decides the state, the gate shows it. It starts the
+flow, shows the app's own welcome while the device is read or a passkey is asked for, the content once the library is open, and one
+screen (a title, a sentence or two, a primary and a quiet button) for each other state: records of a library with no key here,
+records of another library, waiting for another device (the code as a QR at full brightness, checked again by itself), removed,
+and a home that does not answer. Over the content it shows the one moment an arrival earns (the second-app sheet, or "Welcome
+back"), notices as a dismissible line, and, from the open session, `NoticesView`: pending changes with a Veto, activations this
+device did not sign, changes that did not take hold, the removal follow-up. It locks the session when the scene leaves the front
 (`backgroundLock:` `.immediately` by default, `.after(delay)` or `.never`) and unlocks on return.
+
+The app adds `LibrarySignInControl` to its welcome, `LibraryPasskeyNudge` to its main list and `LibraryPage` to its Settings.
+`PreviewLibraryFlow` is an in-memory flow for previews.
+
+```swift
+@main struct ShelfApp: App {
+    @State private var flow = DeviceLibraryFlow(app: shelfDeviceApp(), settings: shelfLibrarySettings())
+    var body: some Scene {
+        WindowGroup {
+            LibraryFlowGate(flow: flow, presentation: .shelf) { ShelfWelcome(flow: flow) } content: { ShelfContent(flow: flow) }
+        }
+    }
+}
+```
 
 ## 5. A second device
 
-Either it asks (`LibraryGate` shows a code; an owner device approves from settings) or the owner adds its key as a controller and
-the two run the pairing ceremony (`transferSeed`, `acceptSeedTransfer`). See [session.md](session.md).
+The new device shows a code (`LibraryFlow.askAnotherDevice()`); a device that has the library scans it in Library, Let a Device In,
+and allows it. With a passkey, the new device signs in instead. See [session.md](session.md).
 
 ## 6. Tests
 

@@ -226,6 +226,8 @@ pub fn scan(feature: &str, glue: Option<&Path>) -> BTreeSet<String> {
         let text = std::fs::read_to_string(g).unwrap();
         let mut glue_names = BTreeSet::new();
         scan_text(&text, feature, &mut glue_names);
+        let root = std::fs::read_to_string(g.parent().unwrap().join("../lib.rs")).unwrap();
+        scan_text(&root, feature, &mut glue_names);
         out.extend(
             glue_names
                 .into_iter()

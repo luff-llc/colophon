@@ -271,7 +271,8 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
     /// The namespaces the request asks for, read from its terms.
     public var namespaces: [String] { records.map(\.0) }
     /// The access it asks for: read, plus write when any record entry asks for it.
-    public var access: [AccessKind] { records.contains { $0.1 == "write" } ? [.read, .write] : [.read] }
+    public var access: [AccessKind] { writeNamespaces.isEmpty ? [.read] : [.read, .write] }
+    var writeNamespaces: [String] { records.filter { $0.1 == "write" }.map(\.0) }
     /// The services it asks for (spec §10.1), read from its terms.
     public var services: [ServiceTerms] { SessionWorker.requestedServices(termsJSON) }
     private var records: [(String, String)] {

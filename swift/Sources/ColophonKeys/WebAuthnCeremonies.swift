@@ -34,13 +34,16 @@ public struct AssertionResult: Sendable {
     public let clientData: Data
     /// Exact WebAuthn PRF results.first, without a host-side transformation, in memory the SDK owns and zeroes.
     public let prfOutput: SecretBytes?
+    /// The authenticator’s account lookup hint, when supplied.
+    public let userHandle: Data?
     /// Creates evidence passed unchanged to ColophonKit for verification.
-    public init(credentialID: Data, signature: Data, authenticatorData: Data, clientData: Data, prfOutput: SecretBytes?) {
+    public init(credentialID: Data, signature: Data, authenticatorData: Data, clientData: Data, prfOutput: SecretBytes?, userHandle: Data? = nil) {
         self.credentialID = credentialID
         self.signature = signature
         self.authenticatorData = authenticatorData
         self.clientData = clientData
         self.prfOutput = prfOutput
+        self.userHandle = userHandle
     }
 }
 
@@ -58,9 +61,18 @@ public protocol WebAuthnCeremonies: Sendable {
     /// Gets an assertion from any passkey of `rpID` the platform lists (a discoverable get, no PRF), for a device that
     /// does not know the passkey yet (0.5.7). The default implementation is `KeyProviderError.unsupportedHere`.
     func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool) async throws -> AssertionResult
+    /// When requested, only presents a sheet if a credential is available on this device.
+    func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool,
+                            preferImmediatelyAvailableCredentials: Bool) async throws -> AssertionResult
 }
 
 extension WebAuthnCeremonies {
+    public func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool,
+                                   preferImmediatelyAvailableCredentials: Bool) async throws -> AssertionResult {
+        guard !preferImmediatelyAvailableCredentials else { throw KeyProviderError.credentialMissing }
+        return try await assertDiscoverable(rpID: rpID, challenge: challenge, requireVerification: requireVerification)
+    }
+
     public func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool) async throws -> AssertionResult {
         throw KeyProviderError.unsupportedHere
     }

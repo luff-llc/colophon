@@ -20266,6 +20266,18 @@ public func accountWebauthnPrfInput(salt: Data)throws  -> Data  {
 })
 }
 /**
+ * Check registration RP binding and extract descriptor JSON without attestation trust.
+ */
+public func parseRegistration(attestationObject: Data, rp: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_parse_registration(
+        FfiConverterData.lower(attestationObject),
+        FfiConverterString.lower(rp),uniffiCallStatus
+    )
+})
+}
+/**
  * The stream's WebSocket limits (core `WsConfig::default`).
  */
 public func websocketDefaultConfig() -> WebSocketConfig  {
@@ -20370,6 +20382,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input() != 20595) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_parse_registration() != 15451) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_websocket_default_config() != 22133) {

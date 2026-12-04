@@ -86,8 +86,9 @@ struct KeychainItem: Hashable, Sendable {
 protocol KeychainItemStore: Sendable {
     func read(_ item: KeychainItem) throws -> SecretBytes?
     func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus
-    func update(_ item: KeychainItem, data: Data, matchingTag: Data) -> OSStatus
+    func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus
     func remove(_ item: KeychainItem) throws
+    func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus
 }
 
 struct KeychainSecret: KeychainItemStore {
@@ -119,10 +120,15 @@ struct KeychainSecret: KeychainItemStore {
             return SecItemAdd(add as CFDictionary, nil)
         }
     }
-    func update(_ item: KeychainItem, data: Data, matchingTag: Data) -> OSStatus {
+    func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus {
         var query = item.query
         query[kSecAttrGeneric as String] = matchingTag
-        return SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        return SecItemUpdate(query as CFDictionary, [kSecValueData as String: data, kSecAttrGeneric as String: newTag] as CFDictionary)
+    }
+    func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus {
+        var query = item.query
+        query[kSecAttrGeneric as String] = matchingTag
+        return SecItemDelete(query as CFDictionary)
     }
     func remove(_ item: KeychainItem) throws {
         let status = SecItemDelete(item.query as CFDictionary)

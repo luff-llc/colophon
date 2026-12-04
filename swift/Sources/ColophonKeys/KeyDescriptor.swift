@@ -16,10 +16,22 @@ public struct KeyDescriptor: Sendable, Equatable {
     /// Other origins the credential may be used from (spec §3.1 `origins`), ascending. Usually empty.
     public let origins: [String]
 
+    /// Extracts the public key from a registration for this relying party.
+    /// A verified assertion is still required to prove possession.
+    public init(registration: Registration, relyingParty: String) throws {
+        let json = try parseRegistration(attestationObject: registration.attestationObject, rp: relyingParty)
+        try self.init(stored: Data(json.utf8))
+        guard credential == registration.credentialID else { throw KeyProviderError.credentialMissing }
+    }
+
     /// The passkey of a controller a joining device read from the history it accepted
     /// (`AdmittedHistory.ownerDescriptor(keyID:)`).
     public init(passkey: OwnerPasskey) throws {
-        let view = passkey.view
+        try self.init(view: passkey.view)
+    }
+
+    /// Uses a WebAuthn descriptor from verified library history.
+    package init(view: KeyDescriptorView) throws {
         guard let rp = view.rp, let credential = view.credential else { throw KeyProviderError.unsupportedHere }
         signing = view.signing
         relyingParty = rp

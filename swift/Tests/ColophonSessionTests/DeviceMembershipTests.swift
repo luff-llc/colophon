@@ -3,7 +3,7 @@ import Security
 import Testing
 @testable import ColophonSession
 
-private final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
+final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [KeychainItem: (secret: SecretBytes, tag: Data?)] = [:]
 
@@ -17,10 +17,18 @@ private final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable 
         }
     }
 
-    func update(_ item: KeychainItem, data: Data, matchingTag: Data) -> OSStatus {
+    func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus {
         lock.withLock {
             guard entries[item]?.tag == matchingTag else { return errSecItemNotFound }
-            entries[item] = (SecretBytes(copying: data), matchingTag)
+            entries[item] = (SecretBytes(copying: data), newTag)
+            return errSecSuccess
+        }
+    }
+
+    func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus {
+        lock.withLock {
+            guard entries[item]?.tag == matchingTag else { return errSecItemNotFound }
+            entries[item] = nil
             return errSecSuccess
         }
     }
@@ -116,7 +124,7 @@ private final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable 
     }
     #endif
 
-    @Test func theAccountNoteRefusesASecondAccount() throws {
+    @Test func theAccountNoteKeepsOtherLibrariesWhenTheCurrentLibraryChanges() throws {
         let items = MemoryKeychainItems()
         let first = DeviceKeychain(accessGroup: "test.device", backend: .secureEnclave, items: items)
         let second = DeviceKeychain(accessGroup: "test.device", backend: .secureEnclave, items: items)
@@ -126,8 +134,21 @@ private final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable 
         try second.setAccount(DeviceAccount(account: original.account, home: home, homeLabel: "Renamed"))
         #expect(try first.account()?.homeLabel == "Renamed")
         let other = DeviceAccount(account: String(repeating: "b", count: 64), home: home, homeLabel: "Other")
-        #expect(throws: SessionError.destinationChanged) { try second.setAccount(other) }
+        #expect(throws: SessionError.destinationChanged) { try second.setAccountForOpening(other) }
         #expect(try first.account()?.account == original.account)
+        try second.setAccount(other)
+        #expect(try first.account() == other)
+
+        let item = KeychainItem(service: "works.luff.colophon.device", account: "account", accessGroup: "test.device")
+        let saved = try #require(try items.read(item))
+        struct SavedNote: Decodable {
+            let accounts: [DeviceAccount]
+            let current: String
+        }
+        let note = try JSONDecoder().decode(SavedNote.self, from: saved.withUnsafeBytes { Data($0) })
+        #expect(note.current == other.account)
+        #expect(note.accounts.map(\.account) == [original.account, other.account])
+        #expect(note.accounts.first?.homeLabel == "Renamed")
         try second.forget()
         #expect(try first.account() == nil)
     }

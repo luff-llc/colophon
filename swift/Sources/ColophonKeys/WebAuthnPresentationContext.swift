@@ -90,6 +90,19 @@ import UIKit
 
   deinit { NotificationCenter.default.removeObserver(self) }
 
+  /// The window of the app's library gate. A key action that was not started inside `perform` (a passkey sign-in at
+  /// launch, an owner signature from a settings page) is asked from this window, with the same lifecycle checks.
+  /// A host with several library windows should start its actions inside `perform` instead.
+  public static weak var ambient: WebAuthnPresentationContext?
+
+  /// The context is on screen and knows its window: a key action can be asked from it now.
+  public var isReady: Bool { isPresented && window != nil }
+
+  func ambientScope() -> Scope? {
+    guard isPresented, let window else { return nil }
+    return Scope(context: self, window: window, generation: generation, isCurrent: { true })
+  }
+
   /// Binds this context to an AppKit or UIKit host window.
   public func mount(_ window: ASPresentationAnchor?) {
     if self.window !== window { generation = UUID() }

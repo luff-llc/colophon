@@ -50,8 +50,12 @@ public struct DiscoverablePasskeys: PasskeyAuthenticator {
     public let rp: String
     private let ceremonies: any WebAuthnCeremonies
 
-    public init(rp: String, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies()) {
+    private let immediatelyAvailable: Bool
+
+    public init(rp: String, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies(),
+                preferImmediatelyAvailableCredentials: Bool = false) {
         self.rp = rp; self.ceremonies = ceremonies
+        immediatelyAvailable = preferImmediatelyAvailableCredentials
     }
 
     public func get(challenge: String, credential: Data?) async throws -> PasskeyGet {
@@ -66,12 +70,13 @@ public struct DiscoverablePasskeys: PasskeyAuthenticator {
                 result = try await ceremonies.assert(kind: .passkey, rpID: rp, credential: credential, challenge: bytes, prfSalt: nil,
                                                      requireVerification: true)
             } else {
-                result = try await ceremonies.assertDiscoverable(rpID: rp, challenge: bytes, requireVerification: true)
+                result = try await ceremonies.assertDiscoverable(rpID: rp, challenge: bytes, requireVerification: true,
+                                                                 preferImmediatelyAvailableCredentials: immediatelyAvailable)
             }
             try Task.checkCancellation()
         } catch { throw KeyProviderError.map(error) }
         if let credential, result.credentialID != credential { throw KeyProviderError.credentialMissing }
         return PasskeyGet(credential: result.credentialID, signature: result.signature, authenticatorData: result.authenticatorData,
-                          clientData: result.clientData)
+                          clientData: result.clientData, userHandle: result.userHandle)
     }
 }

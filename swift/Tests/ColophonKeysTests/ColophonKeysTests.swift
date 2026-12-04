@@ -8,6 +8,24 @@ import Testing
 @testable import ColophonKeys
 
 struct ColophonKeysTests {
+    @Test func registrationExtractsOnlyTheCredentialForItsRelyingParty() async throws {
+        let ceremonies = FakeCeremonies()
+        let rp = "keys.example"
+        let registration = try await ceremonies.register(kind: .passkey, rpID: rp, userID: Data([1]),
+                                                         userName: "LUFF library", challenge: Data(repeating: 1, count: 32))
+        let descriptor = try KeyDescriptor(registration: registration, relyingParty: rp)
+        let expected = try descriptorFor(ceremonies)
+        #expect(descriptor == expected)
+
+        #expect(throws: AccountError.self) {
+            try KeyDescriptor(registration: registration, relyingParty: "other.example")
+        }
+        let mismatch = Registration(credentialID: Data([2]), attestationObject: registration.attestationObject)
+        #expect(throws: KeyProviderError.credentialMissing) {
+            try KeyDescriptor(registration: mismatch, relyingParty: rp)
+        }
+    }
+
     @Test(arguments: [CredentialKind.passkey, .securityKey])
     func unsupportedPRFFailsBeforeUI(kind: CredentialKind) async throws {
         let ceremonies = FakeCeremonies(prfAvailable: false)

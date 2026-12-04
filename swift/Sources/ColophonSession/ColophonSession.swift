@@ -15,6 +15,8 @@ import Observation
     public private(set) var libraryID: String?
     public private(set) var memberID: String?
     public private(set) var members: [AccountMember] = []
+    private(set) var libraryKeys: [Controller] = []
+    private(set) var libraryOwnerSlots: [Set<String>] = []
     public private(set) var requests: [AccessRequest] = []
     public private(set) var lastError: String?
     public private(set) var context = UUID()
@@ -30,6 +32,9 @@ import Observation
     @ObservationIgnored private var submissions: [String: Submission] = [:]
     /// Home exchange state. `.disabled` without a configured home.
     public private(set) var syncState: HomeSyncState = .disabled
+    @ObservationIgnored private var stateBeforeExchange: HomeSyncState = .disabled
+    /// A retry can start before the caller awaiting the previous pass resumes.
+    var settledSyncState: HomeSyncState { syncState == .syncing ? stateBeforeExchange : syncState }
     public private(set) var lastSynced: Date?
     /// Faults of the latest exchange: what a home did that the engine did not follow.
     public private(set) var homeFaults: [HomeFault] = []
@@ -69,8 +74,8 @@ import Observation
 
     public convenience init(configuration: SessionConfiguration) { self.init(configuration: configuration, expectedAccount: nil) }
 
-    init(configuration: SessionConfiguration, expectedAccount: String?) {
-        worker = SessionWorker(configuration: configuration, expectedAccount: expectedAccount); homesConfigured = !configuration.homes.isEmpty
+    init(configuration: SessionConfiguration, expectedAccount: String?, deviceKeychain: DeviceKeychain? = nil) {
+        worker = SessionWorker(configuration: configuration, expectedAccount: expectedAccount, deviceKeychain: deviceKeychain); homesConfigured = !configuration.homes.isEmpty
         if homesConfigured { syncState = .idle }
     }
     deinit { checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel(); syncTask?.cancel(); dueTask?.cancel() }
@@ -372,6 +377,13 @@ import Observation
         do { let snapshot = try await worker.revoke(memberID); if lease == context { apply(snapshot) } }
         catch { if lease == context { handleCommandError(error) }; throw error }
     }
+    func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = []) async throws {
+        await restore()
+        let lease = context
+        let snapshot = try await worker.removeLibraryKey(id, replacement: replacement, keeping: keys)
+        guard lease == context else { throw SessionError.destinationChanged }
+        apply(snapshot)
+    }
     /// Leaves locally; does not revoke the member or delete the person's records.
     public func leave() async throws {
         await restore()
@@ -644,16 +656,22 @@ import Observation
     private func runSync() async -> Bool {
         let lease = context, generation = lockGeneration
         await restore()
-        guard canPublish(lease, generation) else { return false }
+        guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: cannot publish, suspended \(suspended) phase \(phase)"); return false }
         // With no library there is nothing to exchange. A pass here would refresh to `noLibrary` and erase what a failed
         // `create()` just published (its `failed` phase and error), which an app would see as a missing error.
         guard libraryID != nil else { return false }
         // A stopped account runs no exchange (spec §1 "A stop"): not a failure, and nothing to retry.
         if phase.isStopped { syncState = .disabled; return true }
-        if syncState != .syncing { syncState = .syncing }
+        if syncState != .syncing {
+            stateBeforeExchange = syncState
+            syncState = .syncing
+        }
         do {
             let result = try await worker.exchange()
-            guard canPublish(lease, generation) else { return false }
+            guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return false }
+            if result.unauthorized || result.failed || result.homeUnavailable {
+                DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(result.homeUnavailable) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
+            }
             homeFaults = result.faults; homeIssues = result.issues
             lastSynced = .now
             if result.stopped { syncState = .disabled; await refresh(); return true }
@@ -673,16 +691,19 @@ import Observation
         } catch is CancellationError {
             return false
         } catch let error as HomeTransportError {
+            DeviceLibraryFlow.trace(error)
             guard canPublish(lease, generation) else { return false }
             if case .offline(let reason) = error { syncState = .offline(reason: reason) } else { syncState = .error(reason: error.localizedDescription) }
             await refreshOwed()
             return false
         } catch let error as ColophonError {
+            DeviceLibraryFlow.trace(error)
             guard canPublish(lease, generation) else { return false }
             syncState = .error(reason: error.localizedDescription)
             if error.isNewerFormat { fail(error) } else { await refreshOwed() }
             return false
         } catch {
+            DeviceLibraryFlow.trace(error)
             guard canPublish(lease, generation) else { return false }
             syncState = .error(reason: error.localizedDescription)
             await refreshOwed()
@@ -865,6 +886,7 @@ import Observation
         phase = snapshot.phase; revision = snapshot.revision; namespaceRevisions = snapshot.namespaceRevisions
         if snapshot.phase.isStopped { syncState = .disabled }
         libraryID = snapshot.libraryID ?? libraryID; memberID = snapshot.memberID ?? memberID
+        libraryKeys = snapshot.controllers; libraryOwnerSlots = snapshot.ownerSlots
         members = snapshot.members; requests = snapshot.requests; notices = snapshot.notices; homes = snapshot.homes
         var duties = snapshot.duties; duties.submissions = submissions.values.sorted { $0.object < $1.object }; self.duties = duties
         usable = !lost
@@ -873,7 +895,7 @@ import Observation
         lastError = nil
     }
     private func invalidateContext() {
-        context = UUID(); usable = false; members = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
+        context = UUID(); usable = false; members = []; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
         for invalidate in caches.values { invalidate([], true) }
     }
     private func handleCommandError(_ error: any Error) {
