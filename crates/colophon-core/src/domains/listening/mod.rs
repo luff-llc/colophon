@@ -1297,6 +1297,7 @@ mod prefix_tests {
                 author: "author".into(),
                 author_label: "Writer".into(),
                 clock: u64::MAX,
+                authority: None,
                 created: "time".into(),
                 origin: "person".into(),
                 payload,

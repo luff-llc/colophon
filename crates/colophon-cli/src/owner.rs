@@ -1171,6 +1171,7 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
             let decl = colophon_core::v05::write::records::NamespaceDeclaration {
                 namespace: name.clone(),
                 kinds: kinds.clone(),
+                members: Vec::new(),
             };
             let action = owner
                 .engine

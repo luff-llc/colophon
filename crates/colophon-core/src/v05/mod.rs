@@ -21,6 +21,7 @@ pub mod ids;
 pub mod join;
 pub mod kinds;
 pub mod live;
+pub mod member_link;
 pub mod members;
 pub mod pairing;
 pub mod prescan;

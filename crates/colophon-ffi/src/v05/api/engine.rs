@@ -769,6 +769,7 @@ begin_methods! {
             declarations.push(NamespaceDeclaration {
                 namespace: namespace.to_string(),
                 kinds: kinds.clone(),
+                members: Vec::new(),
             });
         }
         done(e.account().begin_add_namespaces(&declarations, &names(signers, "signers")?, sd[0]))

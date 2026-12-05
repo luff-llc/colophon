@@ -1,0 +1,10 @@
+{
+  "home": "https://home.example",
+  "seedByte": 30,
+  "personVariant": 1,
+  "valid": "ok",
+  "wrongProject": "malformed",
+  "foreignHistory": "refused:fork",
+  "wrongSignature": "badSignature",
+  "staleHead": "unavailable"
+}

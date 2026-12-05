@@ -28,6 +28,7 @@ fn op(n: usize, kind: &str, payload: Value) -> OperationView {
         author_label: "Owner".into(),
         origin: "person".into(),
         clock: n as u64,
+        authority: None,
         created: "2026-11-06T00:00:00Z".into(),
         payload,
     }
