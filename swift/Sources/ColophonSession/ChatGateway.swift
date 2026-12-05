@@ -44,6 +44,7 @@ public actor ChatGateway {
     private let gateway: LibraryGateway
     private let storeURL: URL
     private let platform: String
+    private let library: String?
     private let answer: Answer
     private let notices: AsyncStream<Notice>.Continuation
     /// Notices, in order.
@@ -53,13 +54,15 @@ public actor ChatGateway {
 
     /// A gateway at `relay` (its https origin). `app` names this app on the relay's paths
     /// (`taupe` → `/taupe/mcp`). The store is kept at `store` (a file only this app reads; made on
-    /// first use, with the device's relay identity).
-    public init(relay: URL, app: String, store: URL, platform: String = ChatGateway.defaultPlatform,
+    /// first use, with the device's relay identity). `library`, the library's ID, is sent as `X-Colophon-Library` on
+    /// connect so a paid relay can check that the library's purchase covers what this app serves.
+    public init(relay: URL, app: String, store: URL, platform: String = ChatGateway.defaultPlatform, library: String? = nil,
                 answer: @escaping Answer) throws {
         let saved = (try? Data(contentsOf: store)).flatMap(Self.decode) ?? []
         gateway = try LibraryGateway(origin: relay.absoluteString, app: app, entries: saved, random: try Self.random())
         storeURL = store
         self.platform = platform
+        self.library = library
         self.answer = answer
         let stream = AsyncStream.makeStream(of: Notice.self)
         noticeStream = stream.stream
@@ -169,6 +172,7 @@ public actor ChatGateway {
               let headers = try? gateway.connectHeaders(platform: platform) else { return false }
         var request = URLRequest(url: url)
         for h in headers { request.setValue(h.value, forHTTPHeaderField: h.name) }
+        if let library, !library.isEmpty { request.setValue(library, forHTTPHeaderField: "X-Colophon-Library") }
         let task = URLSession.shared.webSocketTask(with: request)
         socket = task
         task.resume()
