@@ -276,9 +276,6 @@ impl HomeStream {
             if base.is_empty() || base.len() > 2_048 {
                 return Err(AccountError::bound("a base URL is 1 to 2,048 bytes"));
             }
-            if cursor.as_ref().is_some_and(|c| c.len() > 256) {
-                return Err(AccountError::bound("a cursor is at most 256 bytes"));
-            }
             Ok(Self::wrap(cs::HomeStream::new(
                 &home,
                 &base,
@@ -503,9 +500,6 @@ impl AccountEngine {
         cursor: Option<String>,
     ) -> R<HomeStream> {
         guard(|| {
-            if cursor.as_ref().is_some_and(|c| c.len() > 256) {
-                return Err(AccountError::bound("a cursor is at most 256 bytes"));
-            }
             let s = self.run(|e| Ok(e.stream_client(&home, config_in(config), cursor)?))?;
             Ok(HomeStream::wrap(s))
         })
@@ -573,5 +567,16 @@ impl AccountEngine {
         entropy: Vec<u8>,
     ) -> Result<AccountAction, AccountError> {
         self.stream_call_inner(home, key, entropy)
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    #[test]
+    fn stream_opens_without_oversized_saved_cursor() {
+        let stream = HomeStream::new_inner("h".into(), "https://h".into(), stream_default_config(), Some("x".repeat(257)));
+        assert!(matches!(stream.and_then(|s| s.cursor()), Ok(None)));
     }
 }
