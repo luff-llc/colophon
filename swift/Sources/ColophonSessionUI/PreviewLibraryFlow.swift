@@ -32,7 +32,20 @@ import Observation
     public private(set) var keys: [LibraryKey]
     public private(set) var devices: [LibraryDevice]
     public private(set) var access: [LibraryAccess]
-    public private(set) var home: LibraryHome?
+    public private(set) var home: LibraryHome? {
+        didSet { if extraHomes.isEmpty, let home { mainHomeID = home.id.isEmpty ? "main" : home.id } }
+    }
+    /// Homes added in the preview, after `home`.
+    private var extraHomes: [LibraryHome] = []
+    private var mainHomeID = "main"
+    public var homes: [LibraryHome] {
+        guard let home else { return [] }
+        let first = LibraryHome(id: home.id.isEmpty ? "main" : home.id, name: home.name, address: home.address,
+                                isDefault: home.isDefault, isMain: false, unreachable: false)
+        return ([first] + extraHomes)
+            .map { var h = $0; h.isMain = h.id == mainHomeID; return h }
+            .sorted { $0.isMain && !$1.isMain }
+    }
 
     /// Whether a passkey for the library can be found on this device (for `signInWithPasskey()`).
     public var passkeyHere: Bool
@@ -196,6 +209,30 @@ import Observation
     public func removeAccess(_ id: String) async {
         calls.append("removeAccess")
         await work { access.removeAll { $0.id == id } }
+    }
+
+    public func addHome(address: URL, setupCode: String?) async {
+        calls.append("addHome")
+        guard keys.filter(\.changesKeys).count >= 2 else { notice = LibraryNotice(kind: .homeNeedsSecondKey); return }
+        guard address.scheme == "https", let host = address.host() else { notice = LibraryNotice(kind: .homeAddressInvalid); return }
+        await work { extraHomes.append(LibraryHome(id: host, name: host, address: address, isDefault: false, isMain: false, unreachable: false)) }
+    }
+
+    public func makeMainHome(_ id: String) async {
+        calls.append("makeMainHome")
+        await work { if homes.contains(where: { $0.id == id }) { mainHomeID = id } }
+    }
+
+    public func removeHome(_ id: String) async {
+        calls.append("removeHome")
+        guard homes.count > 1, id != mainHomeID else { notice = LibraryNotice(kind: .homeCannotRemove); return }
+        await work {
+            if extraHomes.contains(where: { $0.id == id }) { extraHomes.removeAll { $0.id == id } }
+            else if let next = extraHomes.first {
+                extraHomes.removeFirst()
+                home = LibraryHome(id: next.id, name: next.name, address: next.address, isDefault: false, isMain: true, unreachable: false)
+            }
+        }
     }
 
     public func setAsideAndContinue() async {

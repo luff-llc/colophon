@@ -479,7 +479,8 @@ import Observation
     /// appointment names its endpoint; a request that names another account or not that endpoint, or a key already present
     /// with another label or roles, is `invalidCommand` before anything is signed.
     @discardableResult
-    public func appointHomes(_ homes: [HomeConfiguration], adding: (key: any AsyncKeyProvider, label: String, roles: [ControllerRole])? = nil) async throws -> HomesAppointment {
+    public func appointHomes(_ homes: [HomeConfiguration], adding: (key: any AsyncKeyProvider, label: String, roles: [ControllerRole])? = nil,
+                             cosigners: [any AsyncKeyProvider] = []) async throws -> HomesAppointment {
         await restore()
         var added: (spec: ControllerSpec, key: any AsyncKeyProvider)?
         if let adding {
@@ -487,7 +488,7 @@ import Observation
             added = (ControllerSpec(key: d, label: adding.label, roles: adding.roles, verification: d.form == .webauthn, holder: nil, audiences: []), adding.key)
         }
         let outcome: HomesAppointment
-        do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added); outcome = o; apply(snapshot) }
+        do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added, cosigners: cosigners); outcome = o; apply(snapshot) }
         catch { handleCommandError(error); throw error }
         if !homes.isEmpty, !homesConfigured { homesConfigured = true; syncState = .idle }
         startSyncLoop()
@@ -524,10 +525,13 @@ import Observation
     }
     /// Proposes a change to the account (spec §8.7: homes, keyring, policy), signed with the owner's keys, and submits it
     /// to every current home, retrying until each has receipted it or 300 s have passed (`duties.submissions`).
-    @discardableResult public func proposeTransition(_ changeJSON: String) async throws -> String {
+    /// `cosigners`: other keys of the library this device can ask for (a passkey, a security key). Signed by the owner and
+    /// all of them; when those are every key that can change the library, the change is a full set and takes effect as
+    /// soon as the homes receipt it (spec §8.7).
+    @discardableResult public func proposeTransition(_ changeJSON: String, cosigners: [any AsyncKeyProvider] = []) async throws -> String {
         await restore()
         let digest: String
-        do { let (d, snapshot) = try await worker.submitTransition(changeJSON); digest = d; apply(snapshot) } catch { handleCommandError(error); throw error }
+        do { let (d, snapshot) = try await worker.submitTransition(changeJSON, cosigners: cosigners); digest = d; apply(snapshot) } catch { handleCommandError(error); throw error }
         await submitUntilReceipted(digest, kind: .transition)
         return digest
     }

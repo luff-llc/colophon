@@ -2,7 +2,7 @@ import ColophonSession
 import SwiftUI
 
 /// The app's Settings row "Library", with where the library is kept beneath it (an orange dot while it has one key). It
-/// opens the library's page: Keys, Devices, Apps & agents, Let a Device In, Home under Advanced, and "How this works".
+/// opens the library's page: Keys, Devices, Apps & agents, Let a Device In, Homes under Advanced, and "How this works".
 /// Place it in the app's Settings `Form` or `List`, inside a `NavigationStack`.
 public struct LibraryPage: View {
     let flow: any LibraryFlow
@@ -87,8 +87,9 @@ struct LibraryDetailView: View {
                 .accessibilityIdentifier("library.page.letIn")
             }
             Section(LibraryFlowWords.Page.advanced) {
-                NavigationLink { LibraryHomeView(flow: flow, words: words) } label: {
-                    LibraryRowLabel(title: LibraryFlowWords.Page.home, symbol: "house.fill", value: flow.home?.name)
+                NavigationLink { LibraryHomesView(flow: flow, words: words) } label: {
+                    LibraryRowLabel(title: flow.homes.count > 1 ? LibraryFlowWords.Page.homes : LibraryFlowWords.Page.home,
+                                    symbol: "house.fill", value: flow.homes.count > 1 ? "\(flow.homes.count)" : flow.home?.name)
                 }
                 .accessibilityIdentifier("library.page.home")
                 NavigationLink { LibraryHowItWorksView(words: words) } label: {
@@ -411,33 +412,6 @@ struct LibraryAccessView: View {
         } message: { access in
             Text(words.removeAccessConfirmation(access.name).message)
         }
-    }
-}
-
-// MARK: Home
-
-/// Advanced, Home: where the library is kept, or that it is on this device only.
-struct LibraryHomeView: View {
-    let flow: any LibraryFlow
-    let words: LibraryFlowWords
-
-    var body: some View {
-        Form {
-            Section {
-                if let home = flow.home {
-                    LabeledContent(LibraryFlowWords.Page.home, value: home.name)
-                    Text(verbatim: home.address.host() ?? home.address.absoluteString)
-                        .font(.footnote.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                } else {
-                    Text(words.homeNone).foregroundStyle(.secondary)
-                }
-            } footer: {
-                Text(LibraryFlowWords.homeLine)
-            }
-        }
-        .formStyle(.grouped)
-        .navigationTitle(LibraryFlowWords.Page.home)
-        .accessibilityIdentifier("library.home")
     }
 }
 

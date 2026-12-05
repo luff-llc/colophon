@@ -111,6 +111,21 @@ public struct LibraryFlowSettings: Sendable {
     }
     public private(set) var home: LibraryHome?
 
+    /// Every home the verified history names, the main one first.
+    public var homes: [LibraryHome] {
+        guard let session else { return [] }
+        let unreachable = Set(session.homeIssues.map(\.home))
+        let defaultBase = SessionWorker.base(settings.defaultHomeBase.absoluteString)
+        return session.homes.filter { $0.status != .unknown }.compactMap { listed -> LibraryHome? in
+            guard let first = listed.endpoints.first, let address = URL(string: first) else { return nil }
+            let isDefault = SessionWorker.base(first).hasPrefix(defaultBase)
+            let name = isDefault ? settings.defaultHomeLabel : (listed.label.isEmpty ? (address.host() ?? first) : listed.label)
+            return LibraryHome(id: listed.id, name: name, address: address, isDefault: isDefault,
+                               isMain: listed.primary, unreachable: unreachable.contains(listed.id))
+        }
+        .sorted { $0.isMain && !$1.isMain }
+    }
+
     private let app: DeviceApp
     private let settings: LibraryFlowSettings
     private let ceremonies: any WebAuthnCeremonies
@@ -676,6 +691,88 @@ public struct LibraryFlowSettings: Sendable {
             if notice == nil { notice = LibraryNotice(kind: .keyPending) }
         } else {
             try clearPendingKey(pending, account: account)
+        }
+    }
+
+    // MARK: Homes
+
+    public func addHome(address: URL, setupCode: String?) async {
+        await manage { session in
+            guard let account = session.libraryID else { throw SessionError.notReady }
+            guard address.scheme?.lowercased() == "https", let host = address.host(), !host.isEmpty else {
+                notice = LibraryNotice(kind: .homeAddressInvalid)
+                return
+            }
+            // With one key a lost home could never be removed (spec §20, "A lost home in a one-unit account").
+            guard keys.filter(\.changesKeys).count >= 2 else {
+                notice = LibraryNotice(kind: .homeNeedsSecondKey)
+                return
+            }
+            var parts = URLComponents()
+            parts.scheme = "https"; parts.host = host; parts.port = address.port
+            guard let origin = parts.url else {
+                notice = LibraryNotice(kind: .homeAddressInvalid)
+                return
+            }
+            let provisioning = HomeProvisioning(origin: origin, bearerToken: setupCode)
+            let homeAddress = provisioning.libraries.appendingPathComponent(account)
+            guard !homes.contains(where: { SessionWorker.base($0.address.absoluteString) == SessionWorker.base(homeAddress.absoluteString) }) else { return }
+            let configuration = HomeConfiguration(endpoint: homeAddress, label: host, request: { requested in
+                guard requested == account else { throw SessionError.destinationChanged }
+                return try await provisioning.request(account: requested, home: homeAddress)
+            }, transport: app.homeTransport)
+            guard configuration.isAllowed else {
+                notice = LibraryNotice(kind: .homeAddressInvalid)
+                return
+            }
+            let outcome: HomesAppointment
+            do {
+                outcome = try await session.appointHomes([configuration], cosigners: try otherOwnerKeys(in: session))
+            } catch is HomeProvisioning.Refused {
+                notice = LibraryNotice(kind: .homeRefused)
+                return
+            } catch is URLError {
+                notice = LibraryNotice(kind: .homeRefused)
+                return
+            }
+            guard outcome == .done else {
+                notice = LibraryNotice(kind: .keyPending)
+                return
+            }
+            if !(await session.syncNow()) { notice = LibraryNotice(kind: .notSyncing) }
+        }
+    }
+
+    public func makeMainHome(_ id: String) async {
+        await manage { session in
+            guard homes.contains(where: { $0.id == id && !$0.isMain }) else { return }
+            guard let change = SessionWorker.canonicalJSON(["policy": ["primaryHome": id]]) else { throw SessionError.invalidCommand }
+            try await session.proposeTransition(change, cosigners: try otherOwnerKeys(in: session))
+            _ = await session.syncNow()
+        }
+    }
+
+    public func removeHome(_ id: String) async {
+        await manage { session in
+            let current = homes
+            guard current.count > 1, let target = current.first(where: { $0.id == id }), !target.isMain else {
+                notice = LibraryNotice(kind: .homeCannotRemove)
+                return
+            }
+            // Signed with every key this device can ask for, so a home that is gone is not needed as a witness (§8.7).
+            guard let change = SessionWorker.canonicalJSON(["homes": ["revoke": [id]]]) else { throw SessionError.invalidCommand }
+            try await session.proposeTransition(change, cosigners: try otherOwnerKeys(in: session))
+            _ = await session.syncNow()
+        }
+    }
+
+    /// The library's other keys that can change it and that this device can ask for: its passkeys and security keys.
+    /// Another device's key cannot sign here, so with one in the library a change waits out the library's delay.
+    private func otherOwnerKeys(in session: ColophonSession) throws -> [any AsyncKeyProvider] {
+        try session.libraryKeys.compactMap { controller -> (any AsyncKeyProvider)? in
+            guard controller.id != deviceOwnerID, controller.form == .webauthn, controller.roles.contains(.control),
+                  !controller.suspended, !controller.provisional else { return nil }
+            return webAuthnProvider(try KeyDescriptor(view: controller.key))
         }
     }
 

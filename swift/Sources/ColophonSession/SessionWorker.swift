@@ -829,11 +829,11 @@ actor SessionWorker {
 
     /// Signs a transition with the owner's keys, stores it, and keeps its change so a dead one can be signed again.
     /// Returns its digest; the session then submits it to every home.
-    func submitTransition(_ changeJSON: String, rule: RuleKind = .control) async throws -> (String, SessionSnapshot) {
+    func submitTransition(_ changeJSON: String, rule: RuleKind = .control, cosigners: [any AsyncKeyProvider] = []) async throws -> (String, SessionSnapshot) {
         try await gated {
             if engine == nil { _ = try await reconcile() }
-            let digest = try await withOwner { owner, custody, ownerID -> String in
-                let signers = try await signers(owner, ownerID: ownerID, need: .control)
+            let digest = try await withOwner { owner, ownerCustody, ownerID -> String in
+                let (custody, signers) = try await cosigned(owner, custody: ownerCustody, ownerID: ownerID, cosigners: cosigners)
                 let written = try await owner.execute(custody: custody) { try $0.beginTransition(changeJson: changeJSON, signers: signers, rule: rule, entropy: Data()) }
                 try await persist(written, on: owner)
                 return Self.objectDigest(in: written.stores, prefix: "transitions/") ?? ""
@@ -1088,6 +1088,24 @@ actor SessionWorker {
         let secrets = try await custody.answer(unlock: inputs)
         _ = try await owner.finishUnlockSlot(index: slot.index, secrets: secrets)
     }
+    /// The custody and signers for a change under the control rule signed by the owner and `cosigners` (other keys of
+    /// the library this device can ask for, such as the passkey). When the owner and the cosigners are every current
+    /// `control` key and at least two, the change is a full set (spec §8.7): due as soon as the homes receipt it, never
+    /// vetoed, and needing no receipt from a home it revokes. Otherwise the core's own choice of signers is used.
+    private func cosigned(_ owner: ColophonEngine, custody: KeyCustody, ownerID: String,
+                          cosigners: [any AsyncKeyProvider]) async throws -> (KeyCustody, [String]) {
+        guard !cosigners.isEmpty else { return (custody, try await signers(owner, ownerID: ownerID, need: .control)) }
+        var providers = custody.providers
+        for key in cosigners { providers[try await KeyCustody.keyID(of: key)] = key }
+        let control = try await owner.run { try $0.controllers() }
+            .filter { $0.roles.contains(.control) && !$0.suspended && !$0.provisional }.map(\.id)
+        let held = control.filter { providers[$0] != nil }
+        let signers = held.count == control.count && held.count >= 2
+            ? held.sorted()
+            : try await owner.run { try $0.suggestSigners(available: held.isEmpty ? [ownerID] : held, need: .control) }
+        return (KeyCustody(providers: providers), signers.isEmpty ? [ownerID] : signers)
+    }
+
     private func signers(_ owner: ColophonEngine, ownerID: String, need: SignerNeed) async throws -> [String] {
         let chosen = try await owner.run { try $0.suggestSigners(available: [ownerID], need: need) }
         return chosen.isEmpty ? [ownerID] : chosen
@@ -1279,7 +1297,8 @@ actor SessionWorker {
     /// call after a crash between any two steps finishes the rest and never signs any of these twice. A home request that
     /// names another account or does not name the configured endpoint, and a key already present (or pending) with another
     /// label or roles, are refused (`invalidCommand`) before anything is signed.
-    func appointHomes(_ homes: [HomeConfiguration], adding: (spec: ControllerSpec, key: any AsyncKeyProvider)?) async throws -> (HomesAppointment, SessionSnapshot) {
+    func appointHomes(_ homes: [HomeConfiguration], adding: (spec: ControllerSpec, key: any AsyncKeyProvider)?,
+                      cosigners: [any AsyncKeyProvider] = []) async throws -> (HomesAppointment, SessionSnapshot) {
         try await gated {
             guard homes.allSatisfy(\.isAllowed) else { throw SessionError.insecureHome }
             if engine == nil { _ = try await reconcile() }
@@ -1345,7 +1364,13 @@ actor SessionWorker {
                     if !appoint.isEmpty { change["homes"] = ["appoint": appoint] }
                     if !add.isEmpty { change["keyring"] = ["add": add] }
                     guard let json = Self.canonicalJSON(change) else { throw SessionError.invalidCommand }
-                    let signers = try await signers(owner, ownerID: ownerID, need: .control)
+                    let signers: [String]
+                    if add.isEmpty, !cosigners.isEmpty {
+                        let (withCosigners, chosen) = try await cosigned(owner, custody: custody, ownerID: ownerID, cosigners: cosigners)
+                        custody = withCosigners; signers = chosen
+                    } else {
+                        signers = try await self.signers(owner, ownerID: ownerID, need: .control)
+                    }
                     let written = try await owner.execute(custody: custody) { try $0.beginTransition(changeJson: json, signers: signers, rule: .control, entropy: Data()) }
                     try await persist(written, on: owner)
                     if let digest = Self.objectDigest(in: written.stores, prefix: "transitions/") { inFlight.append(digest); signedChange = (digest, json) }
@@ -1754,9 +1779,19 @@ actor SessionWorker {
     // MARK: Exchange
 
     /// What the engine's homes are, matched to the transports this host configured.
+    /// How to reach `home`: the app's configuration for it, or, for a home the library names that the app was not built
+    /// with (one added from another app, the CLI or a rented home), a configuration made from the home's own endpoint in
+    /// the verified history, with the app's transport and no bearer token (a bearer token authorizes nothing at a home,
+    /// spec §14). Nil only when the home names no endpoint this app may contact; the pass reports that as an issue.
     private func transport(for home: Home) -> HomeConfiguration? {
         func base(_ text: String) -> String { text.trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
-        return homeConfigurations.first { configured in home.endpoints.contains { base($0) == base(configured.endpoint.absoluteString) } }
+        if let configured = homeConfigurations.first(where: { configured in home.endpoints.contains { base($0) == base(configured.endpoint.absoluteString) } }) {
+            return configured
+        }
+        guard home.status != .unknown, let first = home.endpoints.first, let url = URL(string: base(first)) else { return nil }
+        let template = homeConfigurations.first
+        return HomeConfiguration(endpoint: url, label: home.label.isEmpty ? (url.host() ?? "Home") : home.label,
+                                 transport: template?.transport, allowsLoopbackHTTP: template?.allowsLoopbackHTTP ?? false)
     }
 
     // MARK: Coalesced refreshes

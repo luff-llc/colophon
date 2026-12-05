@@ -180,6 +180,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."
         case .notAvailableYet: return "This key isn’t available on this device yet."
         case .keyPending: return "Your home is still checking the key change. Try again to finish."
+        case .homeNeedsSecondKey: return "Add a passkey before a second home. With one key, a home that stops working could never be removed."
+        case .homeAddressInvalid: return "That address can’t be used. Enter the home’s address, starting with https://."
+        case .homeRefused: return "That home didn’t accept the request. Check the address and setup code."
+        case .homeCannotRemove: return "Make another home the main home before removing this one."
         case .homeBusy(let at):
             guard let at, at > now else { return "Your home is busy. \(appName) will try again in a moment." }
             return "Your home is busy. \(appName) will try again \(Self.when(at, now: now))."
@@ -199,6 +203,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let letIn = "Let a Device In"
         public static let advanced = "Advanced"
         public static let home = "Home"
+        public static let homes = "Homes"
         public static let howItWorks = "How this works"
         public static let leave = "Leave This Library"
     }
@@ -296,6 +301,22 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     public static let homeLine = "Where your library is kept."
     public var homeNone: String { "None yet. Your library is on \(thisDevice) only, until you add a passkey." }
+    public static let homesLine = "Each home keeps a full, encrypted copy of your library. If one stops working, your devices sync through another."
+    public static let homeMain = "Main home"
+    public static let homeUnreachable = "Not reached on the last sync"
+    public static let homeAdd = "Add a Home"
+    public static let homeAddTitle = "Add a Home"
+    public static let homeAddAddress = "Address"
+    public static let homeAddAddressPrompt = "https://home.example.org"
+    public static let homeAddCode = "Setup code"
+    public static let homeAddCodePrompt = "If your home printed one"
+    public static let homeAddLine = "A home you run or rent. It keeps an encrypted copy it cannot read, and learns when your devices sync."
+    public static let homeAddButton = "Add Home"
+    public static let homeMakeMain = "Make Main Home"
+    public static let homeRemove = "Remove"
+    public static func homeRemoveConfirmation(_ name: String) -> (title: String, message: String, button: String) {
+        ("Remove \(name)?", "Your library stays on your devices and your other homes. \(name) no longer receives changes.", "Remove Home")
+    }
 
     // MARK: How this works
 
