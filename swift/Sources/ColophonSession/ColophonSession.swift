@@ -16,6 +16,12 @@ import Observation
     public private(set) var memberID: String?
     public private(set) var members: [AccountMember] = []
     private(set) var libraryKeys: [Controller] = []
+    /// The library's current passkeys that can change its keys, as verified history names them: cosigners for
+    /// `addController(cosigners:)` (`PasskeyProvider(descriptor: KeyDescriptor(passkey:))`).
+    public var controlPasskeys: [OwnerPasskey] { controlKeys.compactMap { OwnerPasskey(view: $0.key) } }
+    /// The IDs of every key that can change the library now. Signing with all of them (at least two) is a full set.
+    public var controlKeyIDs: [String] { controlKeys.map(\.id) }
+    private var controlKeys: [Controller] { libraryKeys.filter { $0.roles.contains(.control) && !$0.suspended && !$0.provisional } }
     private(set) var libraryOwnerSlots: [Set<String>] = []
     public private(set) var requests: [AccessRequest] = []
     public private(set) var lastError: String?
