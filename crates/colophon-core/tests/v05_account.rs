@@ -5523,11 +5523,10 @@ fn kinds_v2_rules_refuse_and_fold_in_order() {
 fn kinds_v2_update_uses_the_cited_document() {
     let vector = kinds_v2_vector("kind-update");
     let mut f = create(&["notes"]);
+    let mut prefix = f.account.objects().clone();
     let entry = kinds_v2_declare(&mut f, vec![]);
     let mut old_wire = body_of(&entry.entries[0].1);
     old_wire["kind"] = json!("namespace.add");
-    let mut prefix = f.account.objects().clone();
-    prefix.entries.pop();
     let body = canonical(&old_wire).unwrap();
     let signature = f.host.ids[&f.d].sign(&body);
     prefix
@@ -5650,6 +5649,7 @@ fn kinds_v2_namespace_seals_are_atomic_grants() {
         agent_terms("write"),
         agent_terms("write"),
     );
+    let mut prefix = f.account.objects().clone();
     let entry = kinds_v2_declare(&mut f, grants.clone());
     let body = body_of(&entry.entries[0].1);
     assert_eq!(body["kind"], vector["wireKind"]);
@@ -5683,8 +5683,6 @@ fn kinds_v2_namespace_seals_are_atomic_grants() {
         .unwrap()
         .unwrap_err();
     assert_eq!(denial.reason, vector["missingGrant"]);
-    let mut prefix = f.account.objects().clone();
-    prefix.entries.pop();
     let mut bad = body;
     bad["epochs"][0]["seals"]
         .as_object_mut()
