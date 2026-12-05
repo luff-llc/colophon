@@ -1,7 +1,7 @@
 import Foundation
 
 // The contract between the library flow (what the SDK finds on a device and does about it) and
-// the shared screens that show it. The SDK decides the state; `ColophonSessionUI` renders it.
+// the app screens that show it. The SDK decides the state; the app renders it.
 // A person is never shown an SDK error: every state names what they can do next, and an action
 // that could not finish leaves a `LibraryNotice`, a sentence with at most one next step.
 //
@@ -224,7 +224,7 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
 }
 
 /// The flow an app holds for the life of its process. Implemented in `ColophonSession`
-/// (`DeviceLibraryFlow`); the screens in `ColophonSessionUI` take `any LibraryFlow`.
+/// (`DeviceLibraryFlow`); app screens take `any LibraryFlow`.
 /// Every method returns when the state has settled; none throws to the screen.
 @MainActor public protocol LibraryFlow: AnyObject, Observable {
     var state: LibraryState { get }

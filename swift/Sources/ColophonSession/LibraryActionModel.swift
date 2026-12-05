@@ -6,13 +6,13 @@ import Observation
     public private(set) var isWorking = false
     public private(set) var error: String?
     public init() {}
-    public func clearError() { error = nil }
-    public func report(_ failure: any Error) {
+    func clearError() { error = nil }
+    func report(_ failure: any Error) {
         let cocoa = failure as NSError
         if failure is CancellationError || (cocoa.domain == NSCocoaErrorDomain && cocoa.code == NSUserCancelledError) { return }
         error = failure.localizedDescription
     }
-    @discardableResult public func run(_ operation: @MainActor () async throws -> Void) async -> Bool {
+    @discardableResult func run(_ operation: @MainActor () async throws -> Void) async -> Bool {
         guard !isWorking else { return false }
         isWorking = true; error = nil
         defer { isWorking = false }

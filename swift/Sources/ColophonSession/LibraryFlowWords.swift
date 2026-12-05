@@ -1,24 +1,23 @@
-import ColophonSession
 import Foundation
 
 /// Every sentence the shared library screens show, for one app on one device. The screens take their words from here, so
 /// the tests can read all of them. Words used: library, key, passkey, security key, this iPhone, device, home, access,
 /// remove; "sign in" only on the quiet welcome control.
 public struct LibraryFlowWords: Sendable, Equatable {
-    public var appName: String
-    public var collection: String
-    public var items: String
-    public var device: String
+    var appName: String
+    var collection: String
+    var items: String
+    var device: String
     public init(appName: String, collection: String, items: String, device: String) {
         self.appName = appName; self.collection = collection; self.items = items; self.device = device
     }
 
     /// "this iPhone", "This iPhone".
-    public var thisDevice: String { "this \(device)" }
-    public var capitalThisDevice: String { "This \(device)" }
+    var thisDevice: String { "this \(device)" }
+    var capitalThisDevice: String { "This \(device)" }
 
     /// "3 books", "1 book" (a plain English plural: the app gives the plural, the singular drops a final "s").
-    public func count(_ n: Int) -> String {
+    func count(_ n: Int) -> String {
         if n == 1, items.hasSuffix("s") { return "1 \(items.dropLast())" }
         return "\(n) \(items)"
     }
@@ -70,7 +69,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let doneTitle = "Done"
         public static let doneLine = "Your library opens on any device that has your passkey."
         public static let doneButton = "Done"
-        public static let working = "Waiting for your passkey"
+        static let working = "Waiting for your passkey"
     }
 
     public func welcomeBack(itemsOnTheirWay: Int?) -> (title: String, line: String) {
@@ -91,14 +90,14 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public enum SignIn {
         public static let prompt = "Already have a library?"
         public static let action = "Sign in"
-        public static let working = "Looking for your passkey"
+        static let working = "Looking for your passkey"
         public static let askAnother = "Use Another Device"
     }
     public var noPasskeyHere: String { "No passkey for a library is on \(thisDevice)." }
 
     // MARK: Full screens (states other than open)
 
-    public func foundRecords(_ found: FoundLibrary, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
+    func foundRecords(_ found: FoundLibrary, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
         var lines: [String] = []
         if found.canUsePasskey {
             lines.append(canAskAnotherDevice ? "Use your passkey to open it here, or let \(thisDevice) in from that device."
@@ -115,7 +114,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         return ("This is your library from another device", lines)
     }
-    public func otherLibrary(_ other: OtherLibrary) -> (title: String, lines: [String]) {
+    func otherLibrary(_ other: OtherLibrary) -> (title: String, lines: [String]) {
         var lines = ["\(capitalThisDevice) opens a different library. What \(appName) has here stays on \(thisDevice), kept aside, and is not deleted."]
         if !other.unsentItemsKnown {
             lines.insert("Some \(items) here may never have been sent.", at: 0)
@@ -124,7 +123,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         return ("\(appName) has \(items) from another library", lines)
     }
-    public func removed(_ removed: RemovedDevice, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
+    func removed(_ removed: RemovedDevice, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
         var title = "\(capitalThisDevice) was removed from the library"
         if let since = removed.since { title += " on \(Self.day(since))" }
         var lines: [String] = []
@@ -132,7 +131,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if canAskAnotherDevice { lines.append("You can ask a device that has your library to let \(thisDevice) back in.") }
         return (title, lines)
     }
-    public var unreachable: (title: String, lines: [String]) {
+    var unreachable: (title: String, lines: [String]) {
         ("Can’t reach your library yet", ["Check that \(thisDevice) is online. Nothing here is lost."])
     }
     public func waiting(_ waiting: WaitingForDevice) -> (title: String, lines: [String]) {
@@ -146,13 +145,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     public enum Controls {
         public static let usePasskey = "Use Passkey"
-        public static let showCode = "Show Code"
-        public static let showCodeInstead = "Ask Another Device Instead"
+        static let showCode = "Show Code"
+        static let showCodeInstead = "Ask Another Device Instead"
         public static let setAside = "Set Aside and Start Fresh"
-        public static let keepAside = "Keep Them Aside and Continue"
-        public static let askToRejoin = "Ask to Rejoin"
-        public static let leave = "Leave"
-        public static let tryAgain = "Try Again"
+        static let keepAside = "Keep Them Aside and Continue"
+        static let askToRejoin = "Ask to Rejoin"
+        static let leave = "Leave"
+        static let tryAgain = "Try Again"
         public static let shareLink = "Share Link"
         public static let cancel = "Cancel"
         public static let unlock = "Open Library"
@@ -224,6 +223,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let home = "Home"
         public static let homes = "Homes"
         public static let howItWorks = "How this works"
+        public static let copyAddress = "Copy Library Address"
+        public static let copied = "Copied"
         public static let leave = "Leave This Library"
     }
     public func rowStatus(protection: LibraryProtection, home: LibraryHome?, offline: Bool) -> String {
