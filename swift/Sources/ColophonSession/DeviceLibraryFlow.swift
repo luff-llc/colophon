@@ -223,6 +223,8 @@ public struct ExistingLibrary: Sendable {
                 try await candidate.revoke(memberID: oldMember.id)
                 if existing.home != nil { await candidate.syncNow() }
             }
+            // The adoption's own key changes (this device let in, its owner added, the app member retired) are not news.
+            await acceptHistory(candidate)
             deviceOwnerID = ownerID
             if let address = existing.home {
                 let expected = settings.defaultHomeBase.appendingPathComponent(existing.account)

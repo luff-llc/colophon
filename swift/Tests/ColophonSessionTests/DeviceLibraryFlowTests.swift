@@ -54,6 +54,8 @@ import ColophonKeys
         #expect(Set(controller.roles) == [.control, .approve, .recover])
         #expect(controller.hasSlot)
         #expect(adopted.hasUsableContent)
+        #expect(adopted.notices.unseenActivations.isEmpty)
+        #expect(flow.notice == nil)
         #expect(adopted.homes.isEmpty == !hosted)
         let retired = try #require(adopted.members.first { $0.id == existing.oldMemberID })
         #expect(retired.revokedAt != nil)
