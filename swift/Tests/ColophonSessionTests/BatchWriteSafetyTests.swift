@@ -18,8 +18,8 @@ private final class HookedKeys: AsyncKeyProvider, @unchecked Sendable {
     func prf(salt: Data) async throws -> SecretBytes? { try await base.prf(salt: salt) }
     func publicKeys() async throws -> KeyPublicPoints { try await base.publicKeys() }
     func sign(body: Data) async throws -> Data {
-        let (hook, count) = lock.withLock { () -> ((@Sendable (Int) async -> Void)?, Int) in signed += 1; return (hook, signed - 1) }
-        await hook?(count)
+        let (pending, count) = lock.withLock { () -> ((@Sendable (Int) async -> Void)?, Int) in signed += 1; return (self.hook, signed - 1) }
+        await pending?(count)
         return try base.sign(body: body)
     }
     func sharedSecret(peer: Data) async throws -> SecretBytes { try await base.sharedSecret(peer: peer) }
