@@ -10,9 +10,11 @@
 //! draft text, see `docs/colophon-0.6-sessions-findings.md`; the wire is described in
 //! `docs/colophon-0.6-sessions-wire.md`. `now_playing` is the §S12 cell
 //! (`listening.podcasts/now-playing`): its codec, its translation and the player's state
-//! machine over the session endpoint.
+//! machine over the session endpoint. `reading_now` is the second cell
+//! (`reading.books/reading-now`, `docs/reading-now-cell.md`), on the same endpoint.
 
 pub mod bridge;
 pub mod now_playing;
+pub mod reading_now;
 pub mod session;
 pub mod ws;

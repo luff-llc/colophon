@@ -1416,3 +1416,114 @@ fn exactly_one_pause_per_loss_of_the_role_and_never_two_outstanding_asks() {
         assert!(r.m.next_deadline().is_none());
     }
 }
+
+// --- The rules both machines share ---------------------------------------------------------------
+//
+// The reading-now machine (`v06_reading_now_machine.rs`) has tests of the same four names: the
+// role rules the two cells share (`docs/reading-now-cell.md` §3), so that a later extraction of
+// the common part is a pure move.
+
+#[test]
+fn role_rule_one_stop_per_loss_of_the_role() {
+    let mut r = Rig::new();
+    r.holding(5_000, 1_000);
+    // Lost by a pass: one stop when the pass begins, none when the core reports the yield.
+    ask(&mut r);
+    assert_eq!(r.pauses().len(), 1);
+    r.yielded(Claim::passed(2, OTHER, ME));
+    assert_eq!(r.pauses().len(), 1);
+    // Lost by displacement: one stop.
+    r.become_holder(passed_to_me(3), anchor(6_000, r.now, 1_000, false).encode(), Via::Pass);
+    r.yielded(Claim::new(4, 0, OTHER));
+    assert_eq!(r.pauses().len(), 2);
+    // Not holding: a failed cell stops nothing.
+    let e = r.m.cell_failed("store", r.now);
+    r.keep(e);
+    assert_eq!(r.pauses().len(), 2);
+    // Lost by closing while holding: one stop, and none for closing twice.
+    let mut r = Rig::new();
+    r.holding(5_000, 1_000);
+    let e = r.m.close(r.now);
+    r.keep(e);
+    let e = r.m.close(r.now);
+    r.keep(e);
+    assert_eq!(r.pauses().len(), 1);
+}
+
+#[test]
+fn role_rule_pass_only_after_the_ordered_stopped_anchor_is_seen() {
+    let mut r = Rig::new();
+    r.holding(5_000, 1_000);
+    r.hold_publish = true;
+    ask(&mut r);
+    assert!(r.named("pass").is_empty(), "the stopped anchor is published alone");
+    let (id, message, payload) = r.last_publish();
+    // A successful result is not evidence that it was ordered.
+    let e = r.m.command_result(id, None, r.now);
+    r.keep(e);
+    assert!(r.named("pass").is_empty(), "a result is not evidence of ordering");
+    // Nor is another member's message with the same id.
+    r.event(Event::Message {
+        claim: Claim::new(1, 0, OTHER),
+        seq: 1,
+        origin: OTHER.into(),
+        id: message,
+        payload: payload.clone(),
+    });
+    assert!(r.named("pass").is_empty(), "only this device's own message confirms it");
+    // This device's own message for it is; the pass carries the very bytes published.
+    r.ordered(message, payload.clone());
+    match r.named("pass")[..] {
+        [CellCommand::Pass { to, snapshot }] => {
+            assert_eq!(to, OTHER);
+            assert_eq!(snapshot, &payload);
+        }
+        ref p => panic!("{p:?}"),
+    }
+    no_empty_pass(&r.log);
+}
+
+#[test]
+fn role_rule_a_failed_handover_latches_only_its_asker() {
+    const THIRD: &str = "cccc";
+    let mut r = Rig::new();
+    r.holding(5_000, 1_000);
+    r.hold_publish = true;
+    let refuse = |r: &mut Rig| r.event(Event::Rejected { command: "publish".into(), reason: "seq-exhausted".into() });
+    // The first asker's handover fails; it is then declined without another stop.
+    r.event(Event::AskReceived { from: THIRD.into() });
+    refuse(&mut r);
+    assert_eq!(r.pauses().len(), 1);
+    assert_eq!(pass_failed(&r), ["seq-exhausted"]);
+    assert!(r.m.state().is_holder, "the role is kept");
+    r.event(Event::AskReceived { from: THIRD.into() });
+    assert_eq!(r.pauses().len(), 1);
+    assert_eq!(r.named("decline").len(), 2);
+    // Another asker in between is served: one stop, and the pass.
+    ask(&mut r);
+    assert_eq!(r.pauses().len(), 2);
+    let (_, message, payload) = r.last_publish();
+    r.ordered(message, payload);
+    assert!(matches!(r.named("pass")[..], [CellCommand::Pass { to, .. }] if to == OTHER));
+}
+
+#[test]
+fn role_rule_own_state_is_by_provenance_not_equality() {
+    // A received state that happens to equal this device's anchor is received: published as a
+    // stopped position, not as this device's playback.
+    let mut r = Rig::new();
+    r.following(&anchor(0, 9_000, 1_000, true), 0);
+    r.update(playback(500, 1_000, true));
+    let mine = r.m.state().local_anchor.unwrap();
+    assert!(mine.playing());
+    r.become_holder(taken(2), mine.encode(), Via::Take);
+    assert!(!r.published().last().unwrap().playing(), "published stopped, as a received state");
+    // The state this device supplied with its join is its own: published playing, as it is.
+    let kept = anchor(7_000, 9_000, 1_000, true);
+    let mut r = Rig::with(|o| o.restored_anchor = Some(anchor(7_000, 9_000, 1_000, true)));
+    assert_eq!(r.m.join_state(), Some(kept.encode()));
+    r.become_holder(taken(1), kept.encode(), Via::Take);
+    let last = r.published().last().unwrap().clone();
+    assert!(last.playing(), "its own state is published as it is");
+    assert_eq!((last.episode(), last.rate_permille()), (kept.episode(), kept.rate_permille()));
+}
