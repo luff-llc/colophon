@@ -4,10 +4,11 @@
 //
 //   bun relay/test/load/rush.js --fixture <file> [--wasm <module>] [options]
 //
-// The fixture is a synthetic library written by the ignored Rust test `write_load_fixture`
-// (crates/colophon-home-wasm/tests/v06_relay_load_fixture.rs). The driver uploads its history to
-// one home slot, writes a few records there, and copies that slot to `--libraries` slots, each
-// at its own base (one library per copy; every call is bound to its copy's base).
+// The fixture is a set of synthetic libraries, each its own account, written by the ignored Rust
+// test `write_load_fixture` (crates/colophon-home-wasm/tests/v06_relay_load_fixture.rs, with
+// COLOPHON_LOAD_LIBRARIES). The driver uploads each library's history to its own home slot and
+// writes a few records there; with more slots than libraries (`--libraries` above the fixture's
+// count, or `--distinct L`), slot k holds a copy of library k mod L at a base of its own.
 //
 // Two loads, run together:
 //
@@ -44,7 +45,7 @@ const target = process.env.CARGO_TARGET_DIR ?? path.join(here, '../../../target'
 const wasmFile = opt('wasm', process.env.COLOPHON_HOME_WASM ?? path.join(target, 'wasm32-unknown-unknown/release/colophon_home_wasm.wasm'));
 const fixtureFile = opt('fixture');
 if (!fixtureFile) {
-  console.error('usage: bun relay/test/load/rush.js --fixture <file> [--wasm <module>] [--libraries 200] [--rush N] [--spread-ms 0] [--concurrency 10000] [--no-stream] [--fanout-ms 0] [--fanout-writes 10] [--hold-s 0] [--records 4] [--tick-ms 2000] [--admission off|<json>]');
+  console.error('usage: bun relay/test/load/rush.js --fixture <file> [--wasm <module>] [--libraries 200] [--rush N] [--spread-ms 0] [--concurrency 10000] [--no-stream] [--fanout-ms 0] [--fanout-writes 10] [--hold-s 0] [--records 4] [--tick-ms 2000] [--admission off|<json>] [--distinct L] [--addresses A]');
   process.exit(2);
 }
 const fixture = JSON.parse(await readFile(fixtureFile, 'utf8'));
@@ -66,7 +67,15 @@ const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const stamp = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const prefix = (k) => `/v1/libraries/s${k}`;
-const baseOf = (k) => (k === 0 ? fixture.base : `https://load-${k}.example/v1/libraries/load`);
+// Slot k holds library k mod L (L distinct libraries, each its own account). The first L slots sit
+// at their library's own base; a further copy of a library sits at a base of its own.
+const distinct = Math.min(fixture.libraries.length, Number(opt('distinct', String(fixture.libraries.length))));
+const libraryOf = (k) => fixture.libraries[k % distinct];
+const baseOf = (k) => (k < distinct ? libraryOf(k).base : `https://load-copy-${k}.example/v1/libraries/load`);
+// Client addresses (`CF-Connecting-IP`, trusted from 127.0.0.1): device k comes from address
+// k mod A. `--addresses 1` puts the whole crowd behind one address, as a venue or carrier NAT does.
+const addresses = Number(opt('addresses', '1000000'));
+const addressOf = (k) => { const a = k % addresses; return `10.${(a >> 16) & 255}.${(a >> 8) & 255}.${a & 255}`; };
 
 function canonical(value) {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
@@ -90,7 +99,7 @@ async function authorization(k, d, method, relative, body = '', purpose) {
     : (method === 'GET' || relative === '/records/batch' ? 'colophon.home.read' : 'colophon.home.write');
   const { id, point, key } = keys[d];
   const bytes = Buffer.from(canonical({
-    protocol: 'colophon/call/5', account: fixture.account, asOf: fixture.asOf, audience: baseOf(k), purpose,
+    protocol: 'colophon/call/5', account: libraryOf(k).account, asOf: libraryOf(k).asOf, audience: baseOf(k), purpose,
     signer: { member: id }, key: point, args: { method, path: relative, body: sha(body) },
     requestId: randomBytes(32).toString('base64url'), created: stamp(clockAt()),
   }));
@@ -109,26 +118,29 @@ const records = [];
 {
   const setup = await startRelay({
     port: 0, host: '127.0.0.1', dataDir, tickMs: 0, clock: clockAt, limits: { requestsPerMinute: 0 },
-    libraries: { s0: { home: true, account: fixture.account, base: fixture.base } },
+    libraries: Object.fromEntries(Array.from({ length: Math.min(distinct, libraries) }, (_, j) =>
+      [`s${j}`, { home: true, account: libraryOf(j).account, base: baseOf(j) }])),
     home: { key: fixture.homeKey, wasm: wasmFile },
   });
-  const url = (relative) => `http://127.0.0.1:${setup.port}${prefix(0)}${relative}`;
-  const up = await fetch(url('/authority'), { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ from: 1, entries: fixture.entries, receipts: [] }) });
-  if (up.status !== 200) throw new Error(`history upload: ${up.status} ${await up.text()}`);
-  for (let i = 0; i < recordCount; i++) {
-    const body = `synthetic record ${i} `.repeat(40);
-    const relative = `/records/blobs/${sha(body)}`;
-    const r = await fetch(url(relative), { method: 'PUT', body,
-      headers: { 'if-none-match': '*', authorization: await authorization(0, 0, 'PUT', relative, body) } });
-    if (r.status !== 201) throw new Error(`setup write: ${r.status} ${await r.text()}`);
-    records.push(`blobs/${sha(body)}`);
+  for (let j = 0; j < Math.min(distinct, libraries); j++) {
+    const url = (relative) => `http://127.0.0.1:${setup.port}${prefix(j)}${relative}`;
+    const up = await fetch(url('/authority'), { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ from: 1, entries: libraryOf(j).entries, receipts: [] }) });
+    if (up.status !== 200) throw new Error(`history upload: ${up.status} ${await up.text()}`);
+    for (let i = 0; i < recordCount; i++) {
+      const body = `synthetic record ${i} `.repeat(40);
+      const relative = `/records/blobs/${sha(body)}`;
+      const r = await fetch(url(relative), { method: 'PUT', body,
+        headers: { 'if-none-match': '*', authorization: await authorization(j, 0, 'PUT', relative, body) } });
+      if (r.status !== 201) throw new Error(`setup write: ${r.status} ${await r.text()}`);
+      if (j === 0) records.push(`blobs/${sha(body)}`);
+    }
   }
   await setup.close();
 }
-for (let k = 1; k < libraries; k++) await cp(path.join(dataDir, 's0'), path.join(dataDir, `s${k}`), { recursive: true });
+for (let k = distinct; k < libraries; k++) await cp(path.join(dataDir, `s${k % distinct}`), path.join(dataDir, `s${k}`), { recursive: true });
 const config = {};
-for (let k = 0; k < libraries; k++) config[`s${k}`] = { home: true, account: fixture.account, base: baseOf(k) };
+for (let k = 0; k < libraries; k++) config[`s${k}`] = { home: true, account: libraryOf(k).account, base: baseOf(k) };
 
 const child = spawn(process.execPath, [path.join(here, 'serve.js')], { stdio: ['pipe', 'pipe', 'inherit'] });
 const out = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -160,7 +172,7 @@ async function send(step, k, d, method, relative, body, extra = {}, deadline = D
     let response;
     try {
       response = await fetch(`http://127.0.0.1:${port}${prefix(k)}${relative}`, { method, body,
-        headers: { ...extra, authorization: await authorization(k, d, method, relative, body ?? '') } });
+        headers: { ...extra, 'cf-connecting-ip': addressOf(k), authorization: await authorization(k, d, method, relative, body ?? '') } });
     } catch (error) {
       count(step, 'error');
       throw new Error(`${step}: ${error.message}`);
@@ -185,7 +197,7 @@ async function openStream(k, d, onFrame = () => {}) {
   const { text } = await send('ticket', k, d, 'POST', '/stream/ticket');
   const { ticket } = JSON.parse(text);
   const start = performance.now();
-  const ws = new WebSocket(`ws://127.0.0.1:${port}${prefix(k)}/stream?ticket=${ticket}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}${prefix(k)}/stream?ticket=${ticket}`, { headers: { 'cf-connecting-ip': addressOf(k) } });
   sockets.push(ws);
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('stream: no hello in 30 s')), 30_000);
@@ -277,7 +289,7 @@ await rm(dataDir, { recursive: true, force: true });
 
 console.log(JSON.stringify({
   options: { admission: admission ?? 'default', libraries, rush: rushCount, spreadMs, concurrency, streaming, fanoutMs, fanoutWrites,
-    fanoutDevices: fanoutMs > 0 ? keys.length : 0, devicesPerLibrary: keys.length, historyEntries: fixture.entries.length },
+    fanoutDevices: fanoutMs > 0 ? keys.length : 0, devicesPerLibrary: keys.length, historyEntries: fixture.libraries[0].entries.length, distinctLibraries: distinct, addresses: Math.min(addresses, rushCount) },
   rushSeconds: Number(rushSeconds.toFixed(2)),
   devicesDone: timings.device.length,
   failures: failures.length,

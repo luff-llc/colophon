@@ -34,7 +34,7 @@ export const ADMISSION_DEFAULTS = Object.freeze({
   maxInFlight: 32, // requests running at once, the whole relay
   maxQueue: 2048, // requests waiting for a turn
   queueMs: 5000, // the longest a request waits for a turn
-  retryJitterS: 4, // Retry-After is 1 + a random 0..retryJitterS seconds
+  retryJitterS: 9, // Retry-After is the wait + a random 0..retryJitterS seconds: a crowd turned away comes back spread
   keys: 100_000, // buckets kept (least recently used dropped first)
 });
 

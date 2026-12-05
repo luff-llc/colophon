@@ -39,6 +39,7 @@ const relay = await startRelay({
   home: { key: options.homeKey, wasm }, limits: options.limits ?? { requestsPerMinute: 0 },
   ...(options.stream ? { stream: options.stream } : {}),
   ...(options.admission ? { admission: options.admission } : {}),
+  clientAddress: { header: 'CF-Connecting-IP', trustedPeers: ['127.0.0.1', '::1'] },
 });
 console.log(JSON.stringify({ port: relay.port }));
 
