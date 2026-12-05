@@ -2222,11 +2222,12 @@ actor SessionWorker {
             return try await build()
         }
     }
-    /// How many homes hold a verified receipt for `object`, and how many the account names.
-    func receipts(for object: String) async throws -> (receipted: Int, homes: Int) {
+    /// How many of the exchange homes receipted `object`, and whether a transition by that digest is still pending.
+    func receipts(for object: String) async throws -> (receipted: Int, homes: Int, pending: Bool) {
         guard let engine else { throw SessionError.notReady }
         let homes = try await engine.run { try $0.exchangeHomes() }.count
-        return (try await engine.run { try $0.receiptedBy(object: object) }.count, homes)
+        let pending = try await engine.run { try $0.pending() }.contains { $0.digest == object }
+        return (try await engine.run { try $0.receiptedBy(object: object) }.count, homes, pending)
     }
 
     // MARK: The 0.6 hosts (SessionHostAccess)

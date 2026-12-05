@@ -301,7 +301,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     public static let homeLine = "Where your library is kept."
     public var homeNone: String { "None yet. Your library is on \(thisDevice) only, until you add a passkey." }
-    public static let homesLine = "Each home keeps a full, encrypted copy of your library. If one stops working, your devices sync through another."
+    public static let homesLine = "Each home keeps a full copy of your library, locked so only your devices can read it. If one stops working, your devices sync through another."
     public static let homeMain = "Main home"
     public static let homeUnreachable = "Not reached on the last sync"
     public static let homeAdd = "Add a Home"
@@ -310,7 +310,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public static let homeAddAddressPrompt = "https://home.example.org"
     public static let homeAddCode = "Setup code"
     public static let homeAddCodePrompt = "If your home printed one"
-    public static let homeAddLine = "A home you run or rent. It keeps an encrypted copy it cannot read, and learns when your devices sync."
+    public static let homeAddLine = "A home you run or rent. It keeps a copy it cannot read, and learns when your devices sync."
     public static let homeAddButton = "Add Home"
     public static let homeMakeMain = "Make Main Home"
     public static let homeRemove = "Remove"

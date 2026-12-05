@@ -560,7 +560,7 @@ import Observation
         do { apply(try await worker.acknowledgeActivation(seq: seq)) } catch { lastError = error.localizedDescription }
     }
     /// How many homes hold a verified receipt for a transition, out of how many the account names.
-    public func receipts(for object: String) async throws -> (receipted: Int, homes: Int) { try await worker.receipts(for: object) }
+    public func receipts(for object: String) async throws -> (receipted: Int, homes: Int) { let c = try await worker.receipts(for: object); return (c.receipted, c.homes) }
 
     /// §17.5 submission: an exchange with every home (which submits pending objects to each directly), repeated until
     /// each home has receipted the object or `deadline` has passed. The outcome is published in `duties.submissions`.
@@ -573,9 +573,13 @@ import Observation
         while ContinuousClock.now < end, !Task.isCancelled {
             _ = await syncNow()
             if let counts = try? await worker.receipts(for: object) {
-                last = Submission(object: object, kind: kind, receipted: counts.receipted, homes: counts.homes, finished: false)
+                // A transition (or the transition a veto stops) that a home receipted and that is no longer pending is
+                // settled in the history every home holds: done, even when a home it appointed never saw it pending and
+                // so never receipts it.
+                let settled = kind != .suspend && counts.receipted > 0 && !counts.pending
+                last = Submission(object: object, kind: kind, receipted: settled ? counts.homes : counts.receipted, homes: counts.homes, finished: false)
                 record(last)
-                if counts.homes == 0 || counts.receipted >= counts.homes { break }
+                if counts.homes == 0 || last.receipted >= counts.homes { break }
             }
             try? await Task.sleep(for: .seconds(delay)); delay = min(delay * 2, 15)
         }

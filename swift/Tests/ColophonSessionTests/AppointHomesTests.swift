@@ -257,6 +257,39 @@ import ColophonSavedKit
         #expect(transitions(first.medium) == before + 1)
     }
 
+    /// (5) Adopting a key on a library that has a home: added with the library's other control key (the passkey) as
+    /// cosigner, the owner and it are every control key, so the change is a full set (spec §8.7) and the new key is current
+    /// as soon as the home has it. The clock moves a few seconds, never past the library's delay.
+    @Test func aKeyAddedWithEveryControlKeyIsCurrentWithoutTheDelay() async throws {
+        let clock = TestClock(Self.t0)
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-adopt", port: RelayHome.freePort(), clock: { clock.now })
+        defer { relay.stop() }
+        let first = Device(createWithoutHome: true, clock: { clock.date })
+        await first.session.create()
+        try #require(first.session.phase == .ready, "\(describe(first))")
+        let account = try #require(first.session.libraryID)
+        let passkey = TestPasskey()
+        try #require(try await first.session.appointHomes([appointable(relay)], adding: (key: passkey, label: "Passkey", roles: [.control, .recover])) == .done)
+        first.session.stopSync()
+        try await settle(first, relay, clock)
+
+        let adopted = TestPasskey()
+        try await first.session.addController(adopted, label: "New passkey", roles: [.approve, .control, .recover], immediate: false,
+                                              cosigners: [passkey])
+        first.session.stopSync()
+        try await settle(first, relay, clock)
+        let id = try await KeyCustody.keyID(of: adopted)
+        let ownerID = try await KeyCustody.keyID(of: first.owner)
+        let keyring = try await controllerEngine(first.medium, id: ownerID, account: account, clock: clock)
+        let controllers = try await keyring.run { try $0.controllers() }
+        let delay = try await keyring.run { try $0.policy() }.recoveryDelay
+        await keyring.lock()
+        let added = try #require(controllers.first { $0.id == id }, "the new key is in the keyring: \(controllers.map(\.id))")
+        #expect(!added.provisional && !added.suspended && added.roles.contains(.control), "current, not pending")
+        #expect(first.session.notices.pending.isEmpty, "nothing waits out the delay")
+        #expect(clock.now - Self.t0 < Int64(delay) * 1000, "the clock never passed the library's delay")
+    }
+
     /// A home that answers with another identity after a crash (same endpoint, another member) is not appointed again: the
     /// pending appointment names its endpoint. A request that does not name the configured endpoint is refused unsigned.
     @Test func aHomeIsBoundByItsEndpointNotByTheMemberItAnswersWith() async throws {
