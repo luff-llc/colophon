@@ -976,7 +976,7 @@ fn serve_http(
                 break 'answer (404, None);
             }
             if let Some(o) = get("origin") {
-                if !origins.iter().any(|a| *a == o) {
+                if !origins.contains(&o) {
                     break 'answer (403, None);
                 }
                 extra.push(format!("Access-Control-Allow-Origin: {o}"));
