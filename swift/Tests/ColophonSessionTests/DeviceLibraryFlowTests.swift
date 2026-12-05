@@ -344,7 +344,7 @@ import ColophonKeys
     @Test func quietPasskeyThatIsNotALibrarysStillCreatesTheLibraryAndSaysSo() async throws {
         let fixture = try Fixture()
         let app = fixture.app("First", transport: OfflineHome())
-        let ceremonies = FlowPasskey(passkey: TestPasskey(), handle: Data(repeating: 7, count: 32))
+        let ceremonies = FlowPasskey(passkey: TestPasskey(rp: "example.org"), handle: Data(repeating: 7, count: 32))
         let flow = fixture.flow(app, named: "First", ceremonies: ceremonies)
         await flow.start()
         #expect(flow.state == .open(.created))
