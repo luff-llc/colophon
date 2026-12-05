@@ -454,6 +454,7 @@ import ColophonKeys
         })
         await flow.start()
         let session = try #require(flow.session)
+        try await session.ensureCatalog() // the open declares the catalog in the background: let it land first
         let before = try app.keychain.account()
         let head = try await session.acceptedAuthorityHead()
         let keys = flow.keys
@@ -477,6 +478,7 @@ import ColophonKeys
         let flow = fixture.flow(app, named: "First", ceremonies: ceremonies)
         await flow.start()
         let session = try #require(flow.session)
+        try await session.ensureCatalog() // the open declares the catalog in the background: let it land first
         let before = try app.keychain.account()
         let head = try await session.acceptedAuthorityHead()
 

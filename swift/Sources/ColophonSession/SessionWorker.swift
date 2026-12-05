@@ -1604,8 +1604,10 @@ actor SessionWorker {
             _ = try await owner.run { try $0.advance(nowMs: at) }
             let own = try AccountPairing.scanRequest(account: account, request: memberRaw,
                                                      limiter: PairingFailureLimiter.fresh(), nowMs: at)
-            let terms = Self.terms(namespaces: configuration.requestNamespaces, access: configuration.access, expires: nil, budget: nil, services: configuration.services,
-                                  propose: configuration.proposeNamespaces)
+            // The catalog is not declared yet at genesis (see `create`): the first device gets it from `ensureCatalog`'s widen.
+            let catalog = Set(LibraryCatalog.namespaces.map(\.namespace))
+            let terms = Self.terms(namespaces: configuration.requestNamespaces.filter { !catalog.contains($0) }, access: configuration.access, expires: nil,
+                                  budget: nil, services: configuration.services, propose: configuration.proposeNamespaces.filter { !catalog.contains($0) })
             let signers = try await signers(owner, ownerID: ownerID, need: .member)
             let approve = try await owner.execute(custody: custody) { engine in try withEntropy(32) { try engine.beginApprove(request: memberRaw, termsJson: terms, signers: signers, pairing: own, entropy: $0) } }
             try await persist(approve, on: owner)
