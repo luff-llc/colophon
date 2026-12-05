@@ -164,6 +164,7 @@ public struct LibraryFlowSettings: Sendable {
             try await launch(tryQuietPasskey: quietPasskey && !settingAside)
         } catch {
             Self.log.error("launch failed: \(Self.kind(of: error), privacy: .public)")
+            Self.trace(error)
             if Self.notice(for: error) == .passkeyCancelled { state = previous }
             else { state = settingAside && state != .starting ? previous : .unreachable }
             notice = LibraryNotice(kind: Self.notice(for: error))
@@ -885,7 +886,12 @@ public struct LibraryFlowSettings: Sendable {
             let mirror = Mirror(reflecting: error).children.first
             let code = mirror.flatMap { Mirror(reflecting: $0.value).children.first { $0.label == "code" }?.value as? String }
             return "ColophonError.\(mirror?.label ?? "?") \(code ?? "-")"
-        default: return String(reflecting: type(of: error))
+        default:
+            // An enum's case name only (StorageError.unavailable, not its reason, which may name a path).
+            let mirror = Mirror(reflecting: error)
+            let name = String(reflecting: type(of: error))
+            guard mirror.displayStyle == .enum else { return name }
+            return "\(name).\(mirror.children.first?.label ?? "\(error)")"
         }
     }
 
