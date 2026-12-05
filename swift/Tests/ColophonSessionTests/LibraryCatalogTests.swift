@@ -59,3 +59,23 @@ import Testing
         #expect(passkey.assertCount == asked)
     }
 }
+
+/// Which app opens a kind of data (`library.default`) as an app reads it.
+@MainActor struct LibraryDefaultsTests {
+    @Test func theDefaultAppIsReadFromTheLibrary() async throws {
+        let device = Device(namespaces: ["listening.podcasts", "library"], libraryNamespaces: ["listening.podcasts", "library"])
+        await device.session.create()
+        try #require(device.session.phase == .ready)
+        try await device.session.ensureCatalog()
+        #expect(try await device.session.defaultApp(for: "listening.podcasts") == nil)
+        #expect(try await device.session.isDefault(appID: "org.luff.taupe", for: "listening.podcasts"))
+
+        let other = LibraryApp(id: "org.example.podcasts", name: "Podcasts", publisher: "Example",
+                               link: "examplepodcasts://record/{namespace}/{kind}/{id}?anchor={anchor}")
+        try await device.session.perform(try .libraryApp(other), observed: device.session.observedRevision)
+        try await device.session.perform(try .libraryDefault(for: "listening.podcasts", app: other.id), observed: device.session.observedRevision)
+        #expect(try await device.session.defaultApp(for: "listening.podcasts") == other)
+        #expect(try await device.session.isDefault(appID: "org.luff.taupe", for: "listening.podcasts") == false)
+        #expect(try await device.session.isDefault(appID: other.id, for: "listening.podcasts"))
+    }
+}

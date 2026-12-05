@@ -1507,7 +1507,9 @@ actor SessionWorker {
             if let history = configuration.history { policy["history"] = history.rawValue }
             if let quorum = configuration.headQuorum { policy["headQuorum"] = quorum }
             let policyJSON = String(decoding: try JSONSerialization.data(withJSONObject: policy, options: [.sortedKeys]), as: UTF8.self)
-            let params = CreateParams(label: configuration.memberLabel, namespaces: configuration.libraryNamespaces.sorted(), controllers: controllers,
+            // The shared catalog is never declared bare at genesis: `ensureCatalog` declares it with its kind documents.
+            let catalog = Set(LibraryCatalog.namespaces.map(\.namespace))
+            let params = CreateParams(label: configuration.memberLabel, namespaces: configuration.libraryNamespaces.filter { !catalog.contains($0) }.sorted(), controllers: controllers,
                 slots: slots, threshold: nil, recoverThreshold: nil, addThreshold: nil, countByHolders: false, policyJson: policyJSON,
                 signers: [ownerID], rekeySigners: [ownerID])
             let (creation, created) = try await AccountCreator.create(params: params, identity: AccountIdentity(kind: .controller, id: ownerID),
