@@ -46,8 +46,11 @@ cargo test --release --locked -p colophon-core --test keys_performance -- --igno
 
 The load driver (`relay/test/load/rush.js`, fixture from the ignored test `write_load_fixture`)
 starts its own relay in a separate process and drives synthetic devices at it over real HTTP and
-WebSockets, with real signed calls. One library (3 devices, 6 history entries, members-only
-history, 4 records) is copied to N slots, each at its own base. Each device of the rush opens the
+WebSockets, with real signed calls. The runs below copied one library (3 devices, 6 history
+entries, members-only history, 4 records) to N slots, each at its own base, which flatters anything
+a home caches by content, and every device shared 127.0.0.1. The fixture now writes distinct
+libraries, one account each, and each device comes from its own client address unless
+`--addresses` says otherwise. Each device of the rush opens the
 app: reads the change feed, reads the records in one batch, writes one record, mints a stream
 ticket and opens its stream; 429 and 503 are retried after `Retry-After` with a fresh call. Main at
 `fe6ed8b`, release home module, Bun 1.4.4, a cloud container with 4 x86 cores (the relay uses one),
@@ -85,10 +88,10 @@ magnitude. Never run against a staging or production home.
 Reproduce:
 
 ```sh
-COLOPHON_LOAD_FIXTURE=/tmp/load-3.json COLOPHON_LOAD_DEVICES=3 cargo test --release -p colophon-home-wasm \
-  --test v06_relay_load_fixture -- --ignored
-bun relay/test/load/rush.js --fixture /tmp/load-3.json --libraries 1000 --hold-s 20 \
-  --fanout-ms 5000 --fanout-writes 6 [--admission off]
+COLOPHON_LOAD_FIXTURE=/tmp/load.json COLOPHON_LOAD_LIBRARIES=1000 cargo test --release -p colophon-home-wasm \
+  --test v06_relay_load_fixture -- --ignored   # about 90 s: each library is its own account
+bun relay/test/load/rush.js --fixture /tmp/load.json --libraries 1000 --hold-s 20 \
+  --fanout-ms 5000 --fanout-writes 6 [--admission off] [--addresses 1]
 ```
 
 # Colophon 0.5 (16 November 2026)
