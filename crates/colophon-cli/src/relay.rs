@@ -894,6 +894,180 @@ fn identity(
     ))
 }
 
+/// One bearer token from a regular mode-0600 file.
+fn read_token(path: &str) -> CliResult<String> {
+    let bad = || usage("--token-file is a regular 0600 file holding one bearer token");
+    let meta = fs::symlink_metadata(path).map_err(|_| bad())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o7777 != 0o600 {
+            return Err(bad());
+        }
+    }
+    if !meta.is_file() || meta.len() > 4096 {
+        return Err(bad());
+    }
+    let t = fs::read_to_string(path).map_err(|_| bad())?;
+    let t = t.trim_end_matches(['\n', '\r']).to_string();
+    if t.is_empty()
+        || !t
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._~+/=-".contains(&c))
+    {
+        return Err(bad());
+    }
+    Ok(t)
+}
+
+/// `mcp --http <port>`: the member's tools over MCP's HTTP transport on this machine
+/// (127.0.0.1 only), for clients holding the bearer token.
+fn serve_http(
+    env: &mut Env,
+    wanted: Option<&str>,
+    port: u16,
+    token: &str,
+    origins: &[String],
+    namespaces: Option<Vec<String>>,
+) -> CliResult<Reply> {
+    use std::io::{BufRead, BufReader, Read};
+    let dir = select_member(&env.root, wanted)?;
+    let session: Session = crate::join::open(env, dir)?;
+    let mut env2 = Env::process(env.root.clone(), false);
+    let tools = HttpTools {
+        inner: MemberTools {
+            env: &mut env2,
+            session,
+        },
+        namespaces,
+    };
+    let mut server = Server::new(tools);
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port))?;
+    eprintln!("colophon mcp: serving http://127.0.0.1:{port}/mcp");
+    let expected = sha256_hex(&format!("Bearer {token}"));
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+        let Ok(clone) = stream.try_clone() else {
+            continue;
+        };
+        let mut reader = BufReader::new(clone);
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_err() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let method = parts.next().unwrap_or("").to_string();
+        let path = parts.next().unwrap_or("").to_string();
+        let mut headers: Vec<(String, String)> = Vec::new();
+        loop {
+            let mut h = String::new();
+            if reader.read_line(&mut h).is_err() || h.trim().is_empty() || headers.len() > 100 {
+                break;
+            }
+            if let Some((k, v)) = h.split_once(':') {
+                headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+            }
+        }
+        let get = |k: &str| headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let mut extra: Vec<String> = Vec::new();
+        let (code, answer): (u16, Option<Value>) = 'answer: {
+            if path != "/mcp" {
+                break 'answer (404, None);
+            }
+            if let Some(o) = get("origin") {
+                if !origins.iter().any(|a| *a == o) {
+                    break 'answer (403, None);
+                }
+                extra.push(format!("Access-Control-Allow-Origin: {o}"));
+                extra.push("Vary: Origin".into());
+            }
+            if method != "POST" {
+                extra.push("Allow: POST".into());
+                break 'answer (405, None);
+            }
+            if !same(
+                &sha256_hex(&get("authorization").unwrap_or_default()),
+                &expected,
+            ) {
+                extra.push("WWW-Authenticate: Bearer".into());
+                break 'answer (401, None);
+            }
+            let len: usize = get("content-length")
+                .and_then(|l| l.parse().ok())
+                .unwrap_or(0);
+            if len > 1 << 20 {
+                break 'answer (413, None);
+            }
+            let mut body = vec![0u8; len];
+            if reader.read_exact(&mut body).is_err() {
+                break 'answer (400, None);
+            }
+            match server.handle(&body) {
+                Some(v) => (200, Some(v)),
+                None => (202, None),
+            }
+        };
+        let body = answer.map(|v| v.to_string()).unwrap_or_default();
+        let reason = match code {
+            200 => "OK",
+            202 => "Accepted",
+            400 => "Bad Request",
+            401 => "Unauthorized",
+            403 => "Forbidden",
+            404 => "Not Found",
+            405 => "Method Not Allowed",
+            _ => "Payload Too Large",
+        };
+        let mut head = format!(
+            "HTTP/1.1 {code} {reason}\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        if !body.is_empty() {
+            head.push_str("Content-Type: application/json\r\n");
+        }
+        for e in extra {
+            head.push_str(&e);
+            head.push_str("\r\n");
+        }
+        head.push_str("\r\n");
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(body.as_bytes());
+    }
+    Ok(ok(json!({"ok": true}), String::new()))
+}
+
+/// The member's tools over HTTP: everything the member may call, in the namespaces served.
+struct HttpTools<'a> {
+    inner: MemberTools<'a>,
+    namespaces: Option<Vec<String>>,
+}
+
+impl HttpTools<'_> {
+    fn served(&self, name: &str) -> bool {
+        let ns = name.split("__").next().unwrap_or_default();
+        self.namespaces
+            .as_ref()
+            .is_none_or(|n| n.iter().any(|x| x == ns))
+    }
+}
+
+impl Surface for HttpTools<'_> {
+    fn list(&mut self) -> Vec<Spec> {
+        let all = self.inner.list();
+        all.into_iter().filter(|s| self.served(&s.name)).collect()
+    }
+    fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
+        if !self.served(tool) {
+            return Called::Failed(CliError::refused(
+                "outOfScope",
+                "that namespace is not served here",
+            ));
+        }
+        self.inner.call(tool, input, request_id)
+    }
+}
+
 type Socket = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
 
 fn set_timeout(s: &mut Socket, ms: u64) {
@@ -913,6 +1087,9 @@ fn set_timeout(s: &mut Socket, ms: u64) {
 pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let mut relay = None;
     let mut namespaces = None;
+    let mut http = None;
+    let mut token_file = None;
+    let mut origins: Vec<String> = Vec::new();
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         let mut value = || {
@@ -922,6 +1099,17 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
         };
         match a.as_str() {
             "--relay" => relay = Some(relay_origin(&value()?)?),
+            "--http" => {
+                http = Some(
+                    value()?
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|p| *p >= 1)
+                        .ok_or_else(|| usage("--http is a port, 1 to 65535"))?,
+                )
+            }
+            "--token-file" => token_file = Some(value()?),
+            "--allow-origin" => origins = value()?.split(',').map(str::to_string).collect(),
             "--namespaces" => {
                 namespaces = Some(
                     value()?
@@ -934,8 +1122,17 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
             o => return Err(usage(format!("mcp: unknown option `{o}`"))),
         }
     }
-    let origin = relay
-        .ok_or_else(|| usage("mcp takes --relay <origin>, or nothing to serve standard input"))?;
+    if let Some(port) = http {
+        if relay.is_some() {
+            return Err(usage("--relay cannot be combined with --http"));
+        }
+        let file = token_file.ok_or_else(|| usage("--http needs --token-file <0600 file>"))?;
+        let token = read_token(&file)?;
+        return serve_http(env, wanted, port, &token, &origins, namespaces);
+    }
+    let origin = relay.ok_or_else(|| {
+        usage("mcp takes --relay <origin> or --http <port>, or nothing to serve standard input")
+    })?;
     let dir = select_member(&env.root, wanted)?;
     let (secret, device, key) = identity(&dir.path, &origin)?;
     let public = x25519_dalek::PublicKey::from(&key).to_bytes();

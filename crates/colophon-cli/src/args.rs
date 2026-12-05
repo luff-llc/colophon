@@ -63,6 +63,8 @@ commands:
   mcp --relay <origin> [--namespaces a,b]
                       serve them to chat apps through a Ligature relay: reads, and
                       suggestions for pairings that may propose; never a write
+  mcp --http <port> --token-file <0600 file> [--allow-origin a,b] [--namespaces a,b]
+                      serve them over MCP's HTTP transport on 127.0.0.1, to holders of the token
   mcp-pairings        the chat apps paired with this member, and those waiting
   mcp-approve <code> [--propose] [--days <n>]   (or --wait <seconds> [--code <code>])
                       pair the chat app showing <code>: it reads until its end (30 days by
