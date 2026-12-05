@@ -735,6 +735,14 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_stream_redact_url(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_library_tools_begin(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_library_tools_failed(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_library_tools_proposed(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_library_tools_read(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_format_date(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_key_id(
@@ -1922,6 +1930,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_stream_redact_url(`url`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_library_tools_begin(`body`: RustBuffer.ByValue,`toolsJson`: RustBuffer.ByValue,`mayPropose`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_library_tools_failed(`callIdJson`: RustBuffer.ByValue,`tool`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,`detail`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_library_tools_proposed(`callIdJson`: RustBuffer.ByValue,`tool`: RustBuffer.ByValue,`namespace`: RustBuffer.ByValue,`proposal`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_library_tools_read(`callIdJson`: RustBuffer.ByValue,`tool`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_format_date(`ms`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_key_id(`signing`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2107,6 +2123,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_stream_redact_url() and 0xFFFF) != 1125) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_begin() and 0xFFFF) != 55329) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_failed() and 0xFFFF) != 20880) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_proposed() and 0xFFFF) != 31880) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_read() and 0xFFFF) != 53839) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_format_date() and 0xFFFF) != 57652) {
@@ -19015,6 +19043,86 @@ public object FfiConverterTypeStreamStep: FfiConverterRustBuffer<StreamStep> {
 
 
 /**
+ * What one MCP message needs. With `answer`, send it (empty: send nothing, as for a
+ * notification) and stop. Otherwise make the call: a read (`propose` false) is the query
+ * `name` in `namespace` with `input_json` as its arguments (`read` is the namespace's view);
+ * an operation (`propose` true) is a proposal of kind `name` in `namespace` with
+ * `input_json` as its payload. Then pass `call_id_json` and `tool` to a finish function.
+ */
+data class ToolsStep (
+    val `answered`: kotlin.Boolean
+    , 
+    val `answer`: kotlin.String
+    , 
+    val `callIdJson`: kotlin.String
+    , 
+    val `tool`: kotlin.String
+    , 
+    val `namespace`: kotlin.String
+    , 
+    val `name`: kotlin.String
+    , 
+    val `propose`: kotlin.Boolean
+    , 
+    val `inputJson`: kotlin.String
+    , 
+    val `requestId`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeToolsStep: FfiConverterRustBuffer<ToolsStep> {
+    override fun read(buf: ByteBuffer): ToolsStep {
+        return ToolsStep(
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ToolsStep) = (
+            FfiConverterBoolean.allocationSize(value.`answered`) +
+            FfiConverterString.allocationSize(value.`answer`) +
+            FfiConverterString.allocationSize(value.`callIdJson`) +
+            FfiConverterString.allocationSize(value.`tool`) +
+            FfiConverterString.allocationSize(value.`namespace`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterBoolean.allocationSize(value.`propose`) +
+            FfiConverterString.allocationSize(value.`inputJson`) +
+            FfiConverterOptionalString.allocationSize(value.`requestId`)
+    )
+
+    override fun write(value: ToolsStep, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`answered`, buf)
+            FfiConverterString.write(value.`answer`, buf)
+            FfiConverterString.write(value.`callIdJson`, buf)
+            FfiConverterString.write(value.`tool`, buf)
+            FfiConverterString.write(value.`namespace`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterBoolean.write(value.`propose`, buf)
+            FfiConverterString.write(value.`inputJson`, buf)
+            FfiConverterOptionalString.write(value.`requestId`, buf)
+    }
+}
+
+
+
+/**
  * One route of a slot the host answers: `Ecdh` against `enc`, or `Prf` with `salt`.
  */
 data class UnlockInput (
@@ -24111,6 +24219,78 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
         
         FfiConverterString.lower(`url`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Read one MCP message (`body`, a JSON-RPC object) from a chat app paired through the
+         * gateway. `tools_json` is the device's own tool list (the engine's `tools_json`); the
+         * pairing sees its reads and, when `may_propose`, its operations as proposals, never a write.
+         */
+    @Throws(AccountException::class) fun `libraryToolsBegin`(`body`: kotlin.ByteArray, `toolsJson`: kotlin.String, `mayPropose`: kotlin.Boolean): ToolsStep {
+            return FfiConverterTypeToolsStep.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_library_tools_begin(
+    
+        
+        FfiConverterByteArray.lower(`body`),
+        FfiConverterString.lower(`toolsJson`),
+        FfiConverterBoolean.lower(`mayPropose`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The answer to a call that failed: a reason code and a detail.
+         */
+    @Throws(AccountException::class) fun `libraryToolsFailed`(`callIdJson`: kotlin.String, `tool`: kotlin.String, `reason`: kotlin.String, `detail`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_library_tools_failed(
+    
+        
+        FfiConverterString.lower(`callIdJson`),
+        FfiConverterString.lower(`tool`),
+        FfiConverterString.lower(`reason`),
+        FfiConverterString.lower(`detail`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The answer to a proposal made in `namespace`: `proposal` is its operation ID.
+         */
+    @Throws(AccountException::class) fun `libraryToolsProposed`(`callIdJson`: kotlin.String, `tool`: kotlin.String, `namespace`: kotlin.String, `proposal`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_library_tools_proposed(
+    
+        
+        FfiConverterString.lower(`callIdJson`),
+        FfiConverterString.lower(`tool`),
+        FfiConverterString.lower(`namespace`),
+        FfiConverterString.lower(`proposal`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The answer to a read: `value_json` is the query's value.
+         */
+    @Throws(AccountException::class) fun `libraryToolsRead`(`callIdJson`: kotlin.String, `tool`: kotlin.String, `valueJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_library_tools_read(
+    
+        
+        FfiConverterString.lower(`callIdJson`),
+        FfiConverterString.lower(`tool`),
+        FfiConverterString.lower(`valueJson`),_status)
 }
     )
     }

@@ -466,6 +466,13 @@ import Observation
     /// device to scan (`scanRequest`).
     public func exportRequest() async throws -> Data { await restore(); return try await worker.exportRequest() }
 
+    /// The tools this device's member can call (the engine's `tools_json`: a JSON array of `{name, description, inputSchema,
+    /// effect}`), which `LibraryTools` narrows for a chat app paired through the gateway.
+    public func tools() async throws -> Data {
+        await restore()
+        guard hasUsableContent else { throw SessionError.notReady }
+        return try await worker.tools()
+    }
     /// Reads a bounded core query. Results are fenced against namespace and identity changes.
     public func query(namespace: String, name: String, arguments: Data) async throws -> Data {
         await restore()
