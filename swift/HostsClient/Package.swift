@@ -4,7 +4,7 @@ import PackageDescription
 // An application's view of the 0.6 hosts: this package depends on the ColophonSDK package the way an app does, so it
 // sees only the products' public API. HostsClient must compile and its test must open a host; each snippet in
 // Refused/ must fail to compile when added to HostsClient (scripts/test-swift-hosts.sh checks both).
-let package = Package(name: "HostsClient", platforms: [.macOS(.v14), .iOS(.v17)], dependencies: [
+let package = Package(name: "HostsClient", platforms: [.macOS(.v15), .iOS(.v18)], dependencies: [
   .package(name: "ColophonSDK", path: "../.."),
 ], targets: [
   .target(name: "HostsClient", dependencies: [

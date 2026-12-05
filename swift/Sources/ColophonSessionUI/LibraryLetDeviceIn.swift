@@ -1,6 +1,7 @@
 import ColophonSession
 import CoreImage
 import SwiftUI
+import Typecase
 #if os(iOS)
 import UIKit
 import VisionKit
@@ -29,11 +30,11 @@ struct LibraryLetDeviceInSheet: View {
         NavigationStack {
             Group {
                 if let allowed {
-                    LibraryScreenLayout(artwork: nil, symbol: "checkmark.circle.fill", title: words.letInDone(allowed), lines: [],
+                    CenteredScreen(artwork: nil, symbol: "checkmark.circle.fill", title: words.letInDone(allowed), lines: [],
                                         identifier: "library.letIn.done") {
                         EmptyView()
                     } actions: {
-                        LibraryPrimaryButton(title: LibraryFlowWords.AddPasskey.doneButton, identifier: "library.letIn.finish") { dismiss() }
+                        PrimaryActionButton(title: LibraryFlowWords.AddPasskey.doneButton, identifier: "library.letIn.finish") { dismiss() }
                     }
                 } else if let asking {
                     LibraryAskingCard(asking: asking, words: words, working: flow.isWorking) { chosen in
@@ -100,7 +101,7 @@ struct LibraryLetDeviceInSheet: View {
     }
 
     private func pasteReader(unavailableCamera: Bool) -> some View {
-        LibraryScreenLayout(artwork: nil, symbol: unavailableCamera ? "camera" : "doc.on.clipboard",
+        CenteredScreen(artwork: nil, symbol: unavailableCamera ? "camera" : "doc.on.clipboard",
                             title: unavailableCamera ? W.cameraUnavailable : W.title,
                             lines: [unavailableCamera ? W.cameraLine : W.pasteLine], identifier: "library.letIn.paste") {
             if let problem {
@@ -108,7 +109,7 @@ struct LibraryLetDeviceInSheet: View {
                     .accessibilityIdentifier("library.letIn.problem")
             }
         } actions: {
-            LibraryPrimaryButton(title: W.paste, identifier: "library.letIn.pasteButton", working: reading) { paste() }
+            PrimaryActionButton(title: W.paste, identifier: "library.letIn.pasteButton", working: reading) { paste() }
         }
     }
 
@@ -168,8 +169,8 @@ struct LibraryAskingCard: View {
     var body: some View {
         let shown = chosen
         let text = words.letIn(shown)
-        LibraryScreenLayout(artwork: nil, symbol: asking.kind == .device ? "laptopcomputer.and.iphone" : "sparkles",
-                            title: text.title, lines: text.lines, identifier: "library.letIn.asking") {
+        CenteredScreen(artwork: nil, symbol: asking.kind == .device ? "laptopcomputer.and.iphone" : "sparkles",
+                       title: text.title, lines: text.lines, identifier: "library.letIn.asking") {
             if asking.kind != .device {
                 Picker(LibraryFlowWords.LetIn.endTitle, selection: $length) {
                     ForEach(choices, id: \.self) { choice in Text(label(choice)).tag(choice) }
@@ -180,11 +181,11 @@ struct LibraryAskingCard: View {
                 .onAppear { if !choices.contains(length) { length = choices.last ?? .never } }
             }
         } actions: {
-            LibraryPrimaryButton(title: LibraryFlowWords.LetIn.allow, identifier: "library.letIn.allow", working: working) {
+            PrimaryActionButton(title: LibraryFlowWords.LetIn.allow, identifier: "library.letIn.allow", working: working) {
                 allow(chosen)
             }
-            LibraryQuietButton(title: LibraryFlowWords.LetIn.refuse, identifier: "library.letIn.refuse", role: .destructive,
-                               secondaryStyle: true, action: refuse)
+            QuietActionButton(title: LibraryFlowWords.LetIn.refuse, identifier: "library.letIn.refuse", role: .destructive,
+                              secondaryStyle: true, action: refuse)
         }
         .disabled(working)
     }

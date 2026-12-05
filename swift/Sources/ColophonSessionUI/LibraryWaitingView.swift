@@ -1,5 +1,6 @@
 import ColophonSession
 import SwiftUI
+import Typecase
 
 /// This device asked to be let in. The code is a large QR on a white card, with the screen at full brightness; a device
 /// that has the library scans it and allows. The screen checks by itself while it is visible and when the app comes back
@@ -18,7 +19,7 @@ struct LibraryWaitingView: View {
 
     var body: some View {
         let text = words.waiting(waiting)
-        LibraryScreenLayout(artwork: nil, symbol: "", title: text.title, lines: text.lines, identifier: "library.waiting") {
+        CenteredScreen(artwork: nil, symbol: "", title: text.title, lines: text.lines, identifier: "library.waiting") {
             VStack(spacing: 14) {
                 // The code carries its own white quiet zone; the card is only its rounded edge and a soft shadow.
                 LibraryQRCode(text: waiting.code, label: words.codeLabel)
@@ -32,7 +33,7 @@ struct LibraryWaitingView: View {
             .padding(.vertical, 6)
         } actions: {
             if waiting.canUsePasskey {
-                LibraryPrimaryButton(title: LibraryFlowWords.Controls.usePasskey, identifier: "library.waiting.passkey",
+                PrimaryActionButton(title: LibraryFlowWords.Controls.usePasskey, identifier: "library.waiting.passkey",
                                      working: flow.isWorking) {
                     Task { await flow.signInWithPasskey() }
                 }
@@ -45,7 +46,7 @@ struct LibraryWaitingView: View {
                 .buttonStyle(.plain).foregroundStyle(.tint)
                 .accessibilityIdentifier("library.waiting.share")
             }
-            LibraryQuietButton(title: LibraryFlowWords.Controls.cancel, identifier: "library.waiting.cancel", secondaryStyle: true) {
+            QuietActionButton(title: LibraryFlowWords.Controls.cancel, identifier: "library.waiting.cancel", secondaryStyle: true) {
                 Task { await flow.stopWaiting() }
             }
         }
