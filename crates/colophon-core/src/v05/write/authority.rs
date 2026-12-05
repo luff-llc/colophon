@@ -285,6 +285,7 @@ fn immediate_rule(
     match kind {
         Kind::Grant { .. }
         | Kind::Renew { .. }
+        | Kind::Widen { .. }
         | Kind::Revoke { .. }
         | Kind::EndSessions { .. } => {
             if control_member {

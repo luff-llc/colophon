@@ -1,0 +1,507 @@
+[
+  {
+    "id": "sharing.widen-access",
+    "title": "Give a key access to more of the library",
+    "summary": "A widen authority entry adds a declared namespace to a current member's records, or raises its access, without a new key: shares seal every epoch of each newly readable namespace to that member only. Signed under the member rule, like a grant. Never lowers access.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "The library's key widens a device key to write a namespace it could not read",
+        "result": "The device reads the namespace's earlier records and writes new ones; a later revoke re-keys it"
+      }
+    ],
+    "states": [
+      "not granted",
+      "widened",
+      "revoked"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "members",
+        "epoch keys"
+      ],
+      "writes": [
+        "widen entry"
+      ]
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/v05/history/state.rs#check_widen",
+          "crates/colophon-core/src/v05/write/records.rs#prepare_widen",
+          "crates/colophon-core/src/v05/account/action.rs#begin_widen"
+        ],
+        "tests": [
+          "crates/colophon-core/tests/v05_account.rs#widen_opens_a_new_namespace_to_an_existing_member_with_its_history"
+        ]
+      },
+      "swift": {
+        "status": "partial",
+        "source": [
+          "swift/Sources/ColophonSession/SessionWorker.swift#ensureCatalog"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "partial",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/colophon_ffi.kt"
+        ],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A library whose device key cannot read connections",
+        "when": "The library's key widens a device key to write a namespace it could not read",
+        "then": "The device reads the namespace's earlier records and writes new ones; a later revoke re-keys it"
+      }
+    ],
+    "notes": [
+      "Spec: spec/colophon-0.5.md section 9.4a. Swift uses it only for the shared catalog so far; Kotlin has the generated binding only. The approve card row and `colophon widen` are planned in the 0.6.0 train.",
+      "A home must run a widen-aware build before a library uses widen."
+    ]
+  },
+  {
+    "id": "sharing.record-ref",
+    "title": "Point at a record in another app's data",
+    "summary": "A ref field holds {namespace, kind, id, anchor}: a closed object checked for shape only. The anchor is an object of at most 1024 canonical bytes (a text range, a page, a second, a book location). A ref is not a grant: holding one gives no access to what it names.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "A connection or app record stores a ref to a highlight in another namespace",
+        "result": "The ref is accepted when well formed and refused otherwise; reading it needs access to the target namespace"
+      }
+    ],
+    "states": [
+      "valid",
+      "malformed"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "kind documents"
+      ],
+      "writes": []
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/v05/kinds.rs#valid_ref"
+        ],
+        "tests": [
+          "crates/colophon-core/src/v05/kinds.rs#a_ref_is_a_closed_object_checked_for_shape_only"
+        ]
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/SessionTypes.swift#DomainCommand"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A kind document with a ref field",
+        "when": "A connection or app record stores a ref to a highlight in another namespace",
+        "then": "The ref is accepted when well formed and refused otherwise; reading it needs access to the target namespace"
+      }
+    ],
+    "notes": [
+      "SDKs write refs as plain JSON through the generic record command; no typed helper yet."
+    ]
+  },
+  {
+    "id": "sharing.marks-query",
+    "title": "List marks across reading.saved, reading.books and listening.podcasts",
+    "summary": "Each built-in reading domain answers a `marks` query: its live highlights and notes, newest first, as {ref, mark, quote, note, place, via, author, authorLabel, authorKind, at, clock}, paged by offset and limit. The ref's anchor says where the mark lives (saved: the annotation anchor; books: {location}; podcasts: {seconds}).",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "An app with read access queries marks in each namespace",
+        "result": "It gets one page of marks with a nextOffset, each with a ref that opens where it lives"
+      }
+    ],
+    "states": [
+      "empty",
+      "one page",
+      "more pages"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "saved items",
+        "books",
+        "episodes"
+      ],
+      "writes": []
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/domains/marks.rs",
+          "crates/colophon-core/src/domains/saved/mod.rs#marks",
+          "crates/colophon-core/src/domains/books/mod.rs#marks",
+          "crates/colophon-core/src/domains/listening/mod.rs#marks"
+        ],
+        "tests": [
+          "crates/colophon-core/tests/domain_saved.rs#marks_lists_the_current_head_of_each_live_thread_at_its_passage",
+          "crates/colophon-core/tests/domain_books.rs#marks_lists_live_notes_with_their_book_and_location",
+          "crates/colophon-core/tests/domain_listening.rs#marks_lists_notes_at_their_second_with_agent_attribution"
+        ]
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/ColophonSession.swift#query"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A library with a saved highlight, a book note and a podcast note",
+        "when": "An app with read access queries marks in each namespace",
+        "then": "It gets one page of marks with a nextOffset, each with a ref that opens where it lives"
+      }
+    ],
+    "notes": [
+      "Swift reads it through the generic session query; Fawn's MarksStore decodes it."
+    ]
+  },
+  {
+    "id": "sharing.declare-catalog",
+    "title": "Declare the shared kinds in a library",
+    "summary": "The shared catalog (kinds/: connections, library) is declared in every library that lacks it, with its kind documents, by the device that holds the library's own key as a device key; that device's key is widened to write those namespaces. A passkey owner is never asked for it. A new library never declares a catalog namespace bare at genesis.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "An app opens a library that lacks the shared kinds on the owner's device",
+        "result": "The library declares connections and library once, and this device can write both; opening again writes nothing"
+      }
+    ],
+    "states": [
+      "missing",
+      "declared"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "declared namespaces",
+        "members"
+      ],
+      "writes": [
+        "namespace.add entry",
+        "widen entry"
+      ]
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "sharing.widen-access"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "kinds/connections.kinds.json",
+          "kinds/library.kinds.json",
+          "crates/colophon-core/src/v05/write/records.rs#prepare_add_namespaces"
+        ],
+        "tests": [
+          "crates/colophon-core/tests/v05_account.rs"
+        ]
+      },
+      "swift": {
+        "status": "partial",
+        "source": [
+          "swift/Sources/ColophonSession/LibraryCatalog.swift",
+          "swift/Sources/ColophonSession/SessionWorker.swift#ensureCatalog",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#declareCatalog"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/LibraryCatalogTests.swift"
+        ]
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "partial",
+        "source": [
+          "crates/colophon-cli/src/owner.rs"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A library made before the shared kinds existed",
+        "when": "An app opens a library that lacks the shared kinds on the owner's device",
+        "then": "The library declares connections and library once, and this device can write both; opening again writes nothing"
+      }
+    ],
+    "notes": [
+      "Swift: written, first compiled in the 0.6.0 train build.",
+      "An app reads library or connections only if it lists them in its session namespaces."
+    ]
+  },
+  {
+    "id": "sharing.default-app",
+    "title": "Choose which app opens a kind of data",
+    "summary": "library.app records name an app (name, publisher, link template SCHEME://record/{namespace}/{kind}/{id}?anchor={anchor}); a library.default record (id = the namespace) names the app that opens that kind and is its one writer on a device. Changing the default changes no access by itself; the default app needs write on the namespace. An app that is not the default reads, and opens records in the default app.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "A compatible app proposes itself as the default for podcasts and the person accepts",
+        "result": "Record links for podcasts open in that app, and Taupe shows podcasts read-only with a link to it"
+      }
+    ],
+    "states": [
+      "no default",
+      "default is this app",
+      "default is another app"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library.app",
+        "library.default"
+      ],
+      "writes": [
+        "library.app",
+        "library.default"
+      ]
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "sharing.declare-catalog"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "kinds/library.kinds.json"
+        ],
+        "tests": []
+      },
+      "swift": {
+        "status": "partial",
+        "source": [
+          "swift/Sources/ColophonSession/LibraryDefaults.swift"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/LibraryCatalogTests.swift#LibraryDefaultsTests"
+        ]
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A library with a second podcast app's app record",
+        "when": "A compatible app proposes itself as the default for podcasts and the person accepts",
+        "then": "Record links for podcasts open in that app, and Taupe shows podcasts read-only with a link to it"
+      }
+    ],
+    "notes": [
+      "Swift: ColophonSession.defaultApp(for:), isDefault(appID:for:), libraryApp(id:), DomainCommand.libraryApp and libraryDefault; first compiled in the 0.6.0 train build.",
+      "A picker on the library page's access section is planned after the gate; for now the default is set by an accepted suggestion."
+    ]
+  },
+  {
+    "id": "sharing.connections",
+    "title": "Connect two records in the person's own words",
+    "summary": "A connections.connection record joins two refs (from, to) with an optional relation (related, supports, challenges, builds on), the person's reason and how it was made (via). It holds refs and the person's own words only, never copied content.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "The person connects a highlight in one app to a book note in another",
+        "result": "The connection is stored and both ends open where they live"
+      }
+    ],
+    "states": [
+      "unconnected",
+      "connected"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "refs"
+      ],
+      "writes": [
+        "connections.connection"
+      ]
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "sharing.record-ref",
+      "sharing.declare-catalog"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "kinds/connections.kinds.json"
+        ],
+        "tests": [
+          "crates/colophon-core/tests/v05_account.rs#widen_opens_a_new_namespace_to_an_existing_member_with_its_history"
+        ]
+      },
+      "swift": {
+        "status": "partial",
+        "source": [
+          "swift/Sources/ColophonSession/SessionTypes.swift#DomainCommand"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "Two records the person can read",
+        "when": "The person connects a highlight in one app to a book note in another",
+        "then": "The connection is stored and both ends open where they live"
+      }
+    ],
+    "notes": []
+  }
+]

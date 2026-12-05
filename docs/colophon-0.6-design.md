@@ -105,8 +105,12 @@ tested against the owner's own library.
    loads, so the recorded stop is gone after the update. An operator deploys the new home
    module and does nothing else. The home kept nothing of the entry it refused, so that
    entry has to be uploaded to it again.
-   A grant is never widened, so a member that should reach the new namespace asks again with a
-   fresh key. The CLI does this for the owner's own directory (`docs/cli.md`).
+   An existing member reaches the new namespace through a `widen` entry (5 December 2026,
+   spec 0.5 section 9.4a): same signers as a grant, it adds or raises `records` entries and seals
+   every epoch of each newly readable namespace to the member. It never narrows (to narrow,
+   revoke) and needs no new key, so an app that adds a kind of data costs no re-approval on
+   every device. A record is judged by the access in force at the authority sequence it cites,
+   so a later widen never admits an earlier write.
 5. **Live cells in apps.** The 0.6 sessions, cells and stream already exist; 0.6 ships them in
    use: now playing in Taupe, reading now in Tawny, presence and claims for agents.
 6. **Export.** One command and one SDK call writes the authority history, the decrypted records

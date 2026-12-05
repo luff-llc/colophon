@@ -729,7 +729,7 @@ impl RecordAuthority {
                 if !matches!(
                     (kind, introduces),
                     (Some("rekey" | "revoke" | "namespace.add"), true)
-                        | (Some("grant" | "renew"), false)
+                        | (Some("grant" | "renew" | "widen"), false)
                 ) {
                     continue;
                 }
@@ -1137,6 +1137,8 @@ pub struct Judged {
     pub previous: Option<String>,
     /// The header carries a live stamp (a retained copy of a replaceable revision).
     pub live: bool,
+    /// The authority the header cites.
+    pub authority: u64,
     /// The epoch the header cites.
     pub epoch: u64,
     /// The header's nonce.
@@ -1158,6 +1160,7 @@ impl Judged {
             reserved: false,
             previous: None,
             live: false,
+            authority: 0,
             epoch: 0,
             nonce: Vec::new(),
         }
@@ -1419,10 +1422,12 @@ fn stage_one(
 /// decided per namespace): its terms for that namespace carry a `kinds` list, a condition, a
 /// budget or an expiry. A caveat on another namespace does not count.
 pub fn live_caveated(member: &MemberRecord, namespace: &str) -> bool {
+    live_caveated_at(member, namespace, u64::MAX)
+}
+
+pub(crate) fn live_caveated_at(member: &MemberRecord, namespace: &str, seq: u64) -> bool {
     let kinds = member
-        .terms
-        .records()
-        .and_then(|r| r.iter().find(|e| e.namespace == namespace))
+        .record_entry_at(namespace, seq)
         .is_none_or(|e| e.kinds.is_some());
     kinds
         || member.terms.conditions().is_some()
@@ -1539,6 +1544,7 @@ fn judge_candidate(
         reserved: false,
         previous: hd.previous.clone(),
         live: hd.live.is_some(),
+        authority: hd.authority,
         epoch: hd.epoch,
         nonce: hd.nonce.clone(),
     };
@@ -1550,10 +1556,7 @@ fn judge_candidate(
         j.outcome = Outcome::Refused("notGranted");
         return j;
     };
-    let entry = member
-        .terms
-        .records()
-        .and_then(|r| r.iter().find(|e| e.namespace == hd.namespace));
+    let entry = member.record_entry_at(&hd.namespace, hd.authority);
     let kept = match member.revoked_seq {
         None => Kept::NotKept,
         Some(_) => match env.kept.get(&hd.author) {
@@ -1566,7 +1569,7 @@ fn judge_candidate(
     // (0.3 §5.1: "including retained copies under `ops/`"), and its stamp must say what the
     // header says.
     if let Some(stamp) = &hd.live {
-        if live_caveated(member, &hd.namespace) {
+        if live_caveated_at(member, &hd.namespace, hd.authority) {
             j.outcome = Outcome::Refused(Reason::CaveatedLive.as_str());
             return j;
         }
@@ -1590,11 +1593,7 @@ fn judge_candidate(
         }
     };
     let author_view = AuthorView {
-        access: if hd.authority >= member.granted_seq {
-            entry.map(|e| e.access)
-        } else {
-            None
-        },
+        access: entry.map(|e| e.access),
         expires_ms: member.expires_ms,
         revoked_seq: member.revoked_seq,
         kept,
@@ -2602,14 +2601,9 @@ fn fold_proposals(
                 continue;
             };
             let may_write = auth.member(resolver).is_some_and(|m| {
-                m.terms.records().is_some_and(|rs| {
-                    rs.iter().any(|e| {
-                        &e.namespace == ns
-                            && e.access >= Access::Write
-                            && e.kinds
-                                .as_ref()
-                                .is_none_or(|k| k.iter().any(|x| x == &p.kind))
-                    })
+                m.record_entry_at(ns, r.authority).is_some_and(|e| {
+                    e.access >= Access::Write
+                        && e.kinds.as_ref().is_none_or(|k| k.contains(&p.kind))
                 })
             });
             if !may_write || r.clock <= p.clock {

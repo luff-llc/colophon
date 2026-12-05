@@ -21,7 +21,7 @@
 //!
 //! Every rule gives the same state for the same set of operations in any arrival order.
 use super::encoding::{bounds, byte_len_in, canonical, decode_base64, parse_date, uint, Obj};
-use super::terms::valid_kind;
+use super::terms::{valid_kind, valid_namespace};
 use super::{malformed, require, Result};
 use crate::model::OperationView;
 use serde::{Deserialize, Serialize};
@@ -79,6 +79,12 @@ pub enum Scalar {
     Timestamp,
     /// The `id` of another record: 1 to 256 bytes with no control characters.
     Id,
+    /// A reference to a record in any namespace: the closed object
+    /// `{"namespace", "kind", "id", "anchor"?}`. `anchor` is an object of at most
+    /// [`MAX_ANCHOR_BYTES`] canonical bytes (a passage, a second, a page). The core checks the
+    /// shape only, never that the record exists or that the reader may see it: a reference is
+    /// not access.
+    Ref,
 }
 impl Scalar {
     fn parse(name: &str) -> Option<Self> {
@@ -89,6 +95,7 @@ impl Scalar {
             "bytes" => Self::Bytes,
             "timestamp" => Self::Timestamp,
             "id" => Self::Id,
+            "ref" => Self::Ref,
             _ => return None,
         })
     }
@@ -112,8 +119,28 @@ impl Scalar {
             }),
             Self::Timestamp => value.as_str().is_some_and(|s| parse_date(s).is_some()),
             Self::Id => value.as_str().is_some_and(valid_id),
+            Self::Ref => valid_ref(value),
         }
     }
+}
+
+/// Largest canonical `anchor` of a `ref`, in bytes.
+pub const MAX_ANCHOR_BYTES: usize = 1024;
+
+/// A `ref` value: a closed object naming a namespace, a kind, a record `id` and optionally an
+/// anchor object inside that record.
+pub fn valid_ref(value: &Value) -> bool {
+    let Some(map) = value.as_object() else { return false };
+    if !map.keys().all(|k| matches!(k.as_str(), "namespace" | "kind" | "id" | "anchor")) {
+        return false;
+    }
+    let text = |k: &str, ok: fn(&str) -> bool| map.get(k).and_then(Value::as_str).is_some_and(ok);
+    text("namespace", valid_namespace)
+        && text("kind", valid_kind)
+        && text("id", valid_id)
+        && map.get("anchor").is_none_or(|a| {
+            a.is_object() && canonical(a).is_ok_and(|b| b.len() <= MAX_ANCHOR_BYTES)
+        })
 }
 
 /// A field's type.
@@ -783,6 +810,33 @@ mod tests {
         assert!(unsorted.is_err());
         assert!(Kinds::parse(vec![doc("a", "append"), doc("a", "append")]).is_err());
         assert!(Kinds::parse(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_ref_is_a_closed_object_checked_for_shape_only() {
+        let kind = Kind::parse(json!({"name": "connection", "version": 1, "merge": "fields",
+            "fields": {"from": {"type": "ref"}, "to": {"type": "ref"},
+                "also": {"type": "list", "of": "ref", "max": 2}},
+            "required": ["from", "to"], "maxBytes": 8192}))
+        .unwrap();
+        let note = json!({"namespace": "notes", "kind": "note", "id": "n1"});
+        let passage = json!({"namespace": "reading.saved", "kind": "item", "id": "a",
+            "anchor": {"start": 10, "end": 42}});
+        assert!(kind.check(&json!({"id": "c", "from": note, "to": passage})).is_ok());
+        assert!(kind.check(&json!({"id": "c", "from": note, "to": note, "also": [passage]})).is_ok());
+        let big = json!({"namespace": "notes", "kind": "note", "id": "n",
+            "anchor": {"x": "y".repeat(MAX_ANCHOR_BYTES)}});
+        for bad in [
+            json!("notes/note/n1"),
+            json!({"namespace": "notes", "kind": "note"}),
+            json!({"namespace": "notes", "kind": "note", "id": "n", "title": "copied"}),
+            json!({"namespace": "notes", "kind": "note", "id": "n", "anchor": 3}),
+            json!({"namespace": "", "kind": "note", "id": "n"}),
+            json!({"namespace": "notes", "kind": "note", "id": ""}),
+            big,
+        ] {
+            assert!(kind.check(&json!({"id": "c", "from": bad, "to": note})).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -1417,6 +1417,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginVeto(transition: String, signers: [String], entropy: Data) throws  -> AccountAction
     
     /**
+     * Give a current member access to more of the library (`widen`): `records_json` is an array
+     * of `{"namespace", "access", "kinds"?}` entries, each adding a declared namespace or
+     * raising access in one; never lowering. Seals every epoch of each newly readable namespace
+     * to the member. Same signers as a grant. 32 bytes of entropy.
+     */
+    func beginWiden(member: String, recordsJson: String, signers: [String], entropy: Data) throws  -> AccountAction
+    
+    /**
      * A record write; `payload_json` is the domain payload. The engine retains the live heads
      * the write supersedes. 32 bytes of entropy. A write refused for access reasons returns an
      * action whose `denial` is set.
@@ -2400,6 +2408,25 @@ open func beginVeto(transition: String, signers: [String], entropy: Data)throws 
     uniffi_colophon_ffi_fn_method_accountengine_begin_veto(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(transition),
+        FfiConverterSequenceString.lower(signers),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Give a current member access to more of the library (`widen`): `records_json` is an array
+     * of `{"namespace", "access", "kinds"?}` entries, each adding a declared namespace or
+     * raising access in one; never lowering. Seals every epoch of each newly readable namespace
+     * to the member. Same signers as a grant. 32 bytes of entropy.
+     */
+open func beginWiden(member: String, recordsJson: String, signers: [String], entropy: Data)throws  -> AccountAction  {
+    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_widen(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(member),
+        FfiConverterString.lower(recordsJson),
         FfiConverterSequenceString.lower(signers),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
@@ -14758,6 +14785,7 @@ public enum ActionKind: Equatable, Hashable {
     case link
     case call
     case addNamespaces
+    case widen
 
 
 
@@ -14824,6 +14852,8 @@ public struct FfiConverterTypeActionKind: FfiConverterRustBuffer {
         case 22: return .call
         
         case 23: return .addNamespaces
+        
+        case 24: return .widen
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -14923,6 +14953,10 @@ public struct FfiConverterTypeActionKind: FfiConverterRustBuffer {
         
         case .addNamespaces:
             writeInt(&buf, Int32(23))
+        
+        
+        case .widen:
+            writeInt(&buf, Int32(24))
         
         }
     }
@@ -20526,6 +20560,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_veto() != 32511) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_widen() != 43773) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_write() != 50503) {

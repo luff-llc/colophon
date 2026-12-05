@@ -4154,3 +4154,108 @@ fn a_payload_outside_its_kind_document_is_refused_and_cannot_change_the_fold() {
     assert_eq!(item["value"]["owner"], "Bob");
     assert!(forward["records"]["message"].as_array().unwrap().is_empty());
 }
+
+// ---------------------------------------------------------------------------------------------
+// Widen: a controller gives an existing member access to more of the library, no new key.
+
+fn catalog(name: &str) -> NamespaceDeclaration {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../kinds")
+        .join(format!("{name}.kinds.json"));
+    NamespaceDeclaration {
+        namespace: name.into(),
+        kinds: serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap(),
+    }
+}
+
+fn widen(f: &mut Fixture, member: &str, records: Value) -> colophon_core::v05::Result<Finished> {
+    let seed = f.host.fresh();
+    let records: Vec<Value> = serde_json::from_value(records).unwrap();
+    let action = f.account.begin_widen(member, &records, &[f.d.clone()], seed)?;
+    Ok(run(&mut f.account, &f.host, action))
+}
+
+fn write_as(f: &mut Fixture, m: &mut Account, namespace: &str, kind: &str, payload: Value) -> Vec<HeldRecord> {
+    let seed = f.host.fresh();
+    let action = m
+        .begin_write(namespace, kind, payload, Level::Write, seed)
+        .unwrap()
+        .unwrap();
+    run(m, &f.host, action).records
+}
+
+#[test]
+fn widen_opens_a_new_namespace_to_an_existing_member_with_its_history() {
+    let mut f = create(&["notes"]);
+    let device = f.host.identity(30);
+    admit(&mut f, &device, "Phone", "agent", agent_terms("write"), agent_terms("write"));
+    let seed = f.host.fresh();
+    let action = f.account.begin_add_namespaces(&[catalog("connections")], &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    // Another member writes a connection before the widen.
+    let early = f.host.identity(40);
+    admit(&mut f, &early, "Early", "agent", ns_terms("connections", "write"), ns_terms("connections", "write"));
+    let mut e = member_session(&f, &early);
+    let note = json!({"namespace": "notes", "kind": "note", "id": "n1"});
+    let item = json!({"namespace": "reading.saved", "kind": "item", "id": "a", "anchor": {"start": 3}});
+    let before = write_as(&mut f, &mut e, "connections", "connection", json!({"id": "c1", "from": note, "to": item}));
+    let now = f.account.now_ms();
+    f.account.merge(Incoming { objects: Objects::default(), records: before }, now).unwrap();
+
+    // Not yet: the device has no share of the new namespace.
+    let d = member_session(&f, &device);
+    assert!(d.begin_unlock_epochs().iter().all(|s| s.namespace != "connections"));
+
+    // Undeclared namespace, lowering access and a change of nothing are refused before signing.
+    for (records, why) in [
+        (json!([{"namespace": "board", "access": "read"}]), "undeclared"),
+        (json!([{"namespace": "notes", "access": "read"}]), "lowers"),
+        (json!([{"namespace": "notes", "access": "write"}]), "no change"),
+    ] {
+        let refused = widen(&mut f, &device, records);
+        assert!(refused.is_err(), "{why}");
+    }
+
+    // The entry the controller signs, and a member forging it.
+    let seed = f.host.fresh();
+    let records = vec![json!({"namespace": "connections", "access": "write"})];
+    let action = f.account.begin_widen(&device, &records, &[f.d.clone()], seed).unwrap();
+    let body: Value = serde_json::from_slice(action.steps()[0].body()).unwrap();
+    assert_eq!(body["kind"], "widen");
+    assert_eq!(verdict_with(&f, &body, &f.d), "ok");
+    let mut forged = body.clone();
+    forged["by"] = json!(device);
+    assert_eq!(verdict_with(&f, &forged, &device), "badSignature");
+    // A share to anyone else, or a missing share, is malformed.
+    let mut stolen = body.clone();
+    let seal = stolen["shares"][0]["seals"][&device].clone();
+    stolen["shares"][0]["seals"][&early] = seal;
+    assert_eq!(verdict_with(&f, &stolen, &f.d), "malformed");
+    let mut short = body.clone();
+    short["shares"] = json!([]);
+    assert_eq!(verdict_with(&f, &short, &f.d), "malformed");
+    run(&mut f.account, &f.host, action);
+
+    // Same key: the device now reads the connection written before the widen, and writes one.
+    let mut d = member_session(&f, &device);
+    let listed = d.query("connections", "list", json!({"kind": "connection"})).unwrap();
+    assert!(format!("{listed:?}").contains("\"c1\""), "{listed:?}");
+    let wrote = write_as(&mut f, &mut d, "connections", "connection", json!({"id": "c2", "from": item, "to": note, "relation": "supports"}));
+    let now = f.account.now_ms();
+    f.account.merge(Incoming { objects: Objects::default(), records: wrote }, now).unwrap();
+    let r = member_session(&f, &early);
+    let listed = r.query("connections", "list", json!({"kind": "connection"})).unwrap();
+    assert!(format!("{listed:?}").contains("\"c2\""), "{listed:?}");
+    // Its notes access is unchanged.
+    write_as(&mut f, &mut d, "notes", "notebook.create", json!({"id": "nb", "title": "T", "kind": "notebook"}));
+
+    // Revoking the widened member re-keys the widened namespace too.
+    let seed = f.host.fresh();
+    let action = f.account.begin_revoke(&device, &RevokeKeep::Nothing, &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    let auth = RecordAuthority::from_objects(f.account.objects(), f.account.now_ms()).unwrap();
+    assert_eq!(auth.latest_epoch("connections"), 2);
+    assert_eq!(auth.latest_epoch("notes"), 2);
+    // And a revoked member cannot be widened.
+    assert!(widen(&mut f, &device, json!([{"namespace": "connections", "access": "write"}])).is_err());
+}
