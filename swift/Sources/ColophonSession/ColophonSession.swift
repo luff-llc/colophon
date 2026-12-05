@@ -187,7 +187,7 @@ import Observation
         await refresh()
         if retryCreate, phase == .noLibrary { await create() }
     }
-    public var observedRevision: ObservedRevision { .init(context: context, revision: revision) }
+    public var observedRevision: ObservedRevision { .init(context: context, revision: revision, namespaces: namespaceRevisions) }
 
     /// `claimed`, when given, is the operation's signed `created` instead of now: an app importing old data (a
     /// note written years ago) keeps each item's original date, which rows such as a note's `created` show.
@@ -196,7 +196,7 @@ import Observation
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
         do {
-            let (receipt, snapshot) = try await worker.write(command, observed: observed.revision, claimed: claimed)
+            let (receipt, snapshot) = try await worker.write(command, observed: observed.revision, namespaces: observed.namespaces, claimed: claimed)
             guard observed.context == context else { throw SessionError.destinationChanged }
             apply(snapshot)
             if homesConfigured { requestSync() }
@@ -234,7 +234,7 @@ import Observation
         guard commands.count <= Self.maximumBatchCount else { throw SessionError.invalidCommand }
         guard !commands.isEmpty else { return [] }
         do {
-            let written = try await worker.write(commands, observed: observed.revision)
+            let written = try await worker.write(commands, observed: observed.revision, namespaces: observed.namespaces)
             publishAfterBatch(written.snapshot, lease: observed.context)
             return written.receipts
         } catch let refusal as SessionRefusal {
@@ -384,7 +384,7 @@ import Observation
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
         do {
-            let (receipt, snapshot) = try await worker.propose(command, observed: observed.revision)
+            let (receipt, snapshot) = try await worker.propose(command, observed: observed.revision, namespaces: observed.namespaces)
             guard observed.context == context else { throw SessionError.destinationChanged }
             apply(snapshot)
             if homesConfigured { requestSync() }
@@ -411,7 +411,7 @@ import Observation
         }
         do {
             let snapshot = try await worker.resolve(namespace: namespace, proposals: suggestions.map(\.id), accept: accept,
-                                                    observed: observed.revision)
+                                                    observed: observed.revision, namespaces: observed.namespaces)
             guard observed.context == context else { throw SessionError.destinationChanged }
             apply(snapshot)
             if homesConfigured { requestSync() }
@@ -476,6 +476,24 @@ import Observation
             let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
             guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
             return bytes
+        } catch {
+            if context == lease { handleReadError(error) }
+            throw error
+        }
+    }
+    /// Reads a bounded core query and returns it with what it read: the `ObservedRevision` taken before the read. A
+    /// namespace that moves while the query runs does not fail it (the result is a valid read of the earlier state);
+    /// a write bound to the returned revision is refused as `staleRevision` if a namespace it touches has moved since.
+    /// Still refused, as `query` is, when the session locks, loses access or changes library meanwhile.
+    public func queryObserving(namespace: String, name: String, arguments: Data) async throws -> (result: Data, observed: ObservedRevision) {
+        await restore()
+        guard hasUsableContent else { throw SessionError.notReady }
+        let lease = context
+        let observed = observedRevision
+        do {
+            let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
+            guard context == lease, hasUsableContent else { throw SessionError.staleRevision }
+            return (bytes, observed)
         } catch {
             if context == lease { handleReadError(error) }
             throw error

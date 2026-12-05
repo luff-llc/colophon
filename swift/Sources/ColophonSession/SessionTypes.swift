@@ -69,9 +69,13 @@ public enum SessionError: Error, Equatable, Sendable {
 }
 
 /// A command is bound to the context and revision observed before the user's action began.
+/// What a screen saw when it read: the session it read from, the whole library's revision, and each namespace's
+/// revision. A write bound to it is stale only when a namespace it touches (or the library's authority) moved since.
 public struct ObservedRevision: Equatable, Sendable {
     public let context: UUID
     public let revision: UInt64
+    /// Per-namespace revisions (and `colophon.authority`). Empty means "fence on the whole library's revision".
+    public internal(set) var namespaces: [String: UInt64] = [:]
 }
 
 public struct DomainCommand: Codable, Equatable, Sendable {

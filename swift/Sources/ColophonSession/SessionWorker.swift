@@ -1641,10 +1641,10 @@ actor SessionWorker {
 
     // MARK: Writes and queries
 
-    func write(_ command: DomainCommand, observed: UInt64, ingress: IngressEnvelope? = nil, claimed: Date? = nil) async throws -> (WriteReceipt, SessionSnapshot) {
+    func write(_ command: DomainCommand, observed: UInt64, namespaces: [String: UInt64]? = nil, ingress: IngressEnvelope? = nil, claimed: Date? = nil) async throws -> (WriteReceipt, SessionSnapshot) {
         if let claimed, !Self.claimable(claimed, now: now) { throw SessionError.invalidCommand }
         return try await gated {
-            let (engine, custody) = try await writable(observed: observed)
+            let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: [command.namespace])
             try validate(command)
             if let ingress {
                 guard ingress.libraryID == accountID, ingress.memberID == memberID else { throw SessionError.destinationChanged }
@@ -1672,9 +1672,9 @@ actor SessionWorker {
 
     /// Proposes one command (spec §11.6) in a namespace this member asked to suggest changes to (`proposeNamespaces`):
     /// signed and admitted as a proposal, it waits until a member with write access accepts or declines it.
-    func propose(_ command: DomainCommand, observed: UInt64) async throws -> (WriteReceipt, SessionSnapshot) {
+    func propose(_ command: DomainCommand, observed: UInt64, namespaces: [String: UInt64]? = nil) async throws -> (WriteReceipt, SessionSnapshot) {
         try await gated {
-            let (engine, custody) = try await writable(observed: observed)
+            let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: [command.namespace])
             guard configuration.proposeNamespaces.contains(command.namespace) || configuration.namespaces.contains(command.namespace),
                   command.payload.count <= 256 * 1024 else { throw SessionError.invalidCommand }
             let written: Written
@@ -1693,10 +1693,10 @@ actor SessionWorker {
     ///
     /// Once a command is durable its receipt is always returned: the snapshot built after the batch is a `Result`, so a
     /// failure to build it never hides what was written.
-    func write(_ commands: [DomainCommand], observed: UInt64) async throws -> BatchWritten {
+    func write(_ commands: [DomainCommand], observed: UInt64, namespaces: [String: UInt64]? = nil) async throws -> BatchWritten {
         guard commands.count <= ColophonSession.maximumBatchCount else { throw SessionError.invalidCommand }
         return try await gated {
-            let (engine, custody) = try await writable(observed: observed)
+            let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: Set(commands.map(\.namespace)))
             var receipts: [WriteReceipt] = []
             var failure: (index: Int, error: any Error)?
             var discarded = false
@@ -1784,14 +1784,23 @@ actor SessionWorker {
         return .durable
     }
 
-    /// Reconciles and checks a write may go ahead (inside the gate): the session is ready and `observed` is the current
-    /// revision. Only a refusal builds the full snapshot it carries.
-    private func writable(observed: UInt64) async throws -> (ColophonEngine, KeyCustody) {
+    /// Reconciles and checks a write may go ahead (inside the gate): the session is ready and what the caller observed is
+    /// still current. With `namespaces` (the per-namespace revisions the caller saw) only the namespaces the write
+    /// touches and the library's authority must be unchanged: a write to marks, a synced-in note or any other namespace
+    /// moving does not make it stale. Without them the whole library's `observed` revision must be current. Only a
+    /// refusal builds the full snapshot it carries.
+    private func writable(observed: UInt64, namespaces: [String: UInt64]? = nil, touched: Set<String> = []) async throws -> (ColophonEngine, KeyCustody) {
         if let settled = try await reconcileEngine() { throw SessionRefusal(snapshot: settled, error: .notReady) }
         guard try await readyForWrite(), let engine, let custody = memberCustody else {
             throw SessionRefusal(snapshot: try await build(), error: .notReady)
         }
-        guard observed == revision else { throw SessionRefusal(snapshot: try await build(), error: .staleRevision) }
+        let current: Bool
+        if let namespaces, !namespaces.isEmpty {
+            current = touched.union(["colophon.authority"]).allSatisfy { namespaces[$0] == lastRevisions[$0] }
+        } else {
+            current = observed == revision
+        }
+        guard current else { throw SessionRefusal(snapshot: try await build(), error: .staleRevision) }
         return (engine, custody)
     }
 
@@ -1856,9 +1865,9 @@ actor SessionWorker {
     }
     /// Accepts or declines proposals in one namespace with one `colophon.accept` or `colophon.decline` write (§11.6). An
     /// accepted proposal is then folded as the proposer's write.
-    func resolve(namespace: String, proposals: [String], accept: Bool, observed: UInt64) async throws -> SessionSnapshot {
+    func resolve(namespace: String, proposals: [String], accept: Bool, observed: UInt64, namespaces: [String: UInt64]? = nil) async throws -> SessionSnapshot {
         try await gated {
-            let (engine, custody) = try await writable(observed: observed)
+            let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: [namespace])
             guard configuration.namespaces.contains(namespace), configuration.access.contains(.write),
                   !proposals.isEmpty, proposals.count <= 64 else { throw SessionError.invalidCommand }
             let written: Written
