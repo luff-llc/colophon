@@ -202,6 +202,29 @@ import ColophonKeys
         #expect(try !app.keychain.hasMemberKey())
     }
 
+    @Test func quietPasskeyFailureStillCreatesTheLibrary() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First", transport: OfflineHome())
+        let ceremonies = FlowPasskey(passkey: TestPasskey(), handle: nil, quietFailure: .presenceFailed)
+        let flow = fixture.flow(app, named: "First", ceremonies: ceremonies)
+        await flow.start()
+        #expect(flow.state == .open(.created))
+        #expect(flow.notice == nil)
+        #expect(await ceremonies.quietRequests == [true])
+        await flow.session?.lock()
+    }
+
+    @Test func quietPasskeyThatIsNotALibrarysStillCreatesTheLibraryAndSaysSo() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First", transport: OfflineHome())
+        let ceremonies = FlowPasskey(passkey: TestPasskey(), handle: Data(repeating: 7, count: 32))
+        let flow = fixture.flow(app, named: "First", ceremonies: ceremonies)
+        await flow.start()
+        #expect(flow.state == .open(.created))
+        #expect(flow.notice?.kind == .passkeyNotForLibrary)
+        await flow.session?.lock()
+    }
+
     @Test func quietSignInApprovesTheNewDeviceWithTheVerifiedPasskey() async throws {
         let fixture = try Fixture()
         let passkey = TestPasskey(rp: "example.org")
@@ -566,6 +589,8 @@ import ColophonKeys
         let cancelNewAssertion: Bool
         /// iOS returns no user handle when the request names its credentials.
         let omitsHandleWhenListed: Bool
+        /// What a quiet request fails with when no passkey answers it (a simulator gives `presenceFailed`).
+        let quietFailure: KeyProviderError
         private(set) var handle: Data?
         private(set) var quietRequests: [Bool] = []
         private(set) var allowedRequests: [[Data]] = []
@@ -575,8 +600,10 @@ import ColophonKeys
         nonisolated var supportsSecurityKeys: Bool { false }
 
         init(passkey: TestPasskey, handle: Data?, admission: FlowHome? = nil,
-             replacement: TestPasskey? = nil, cancelNewAssertion: Bool = false, omitsHandleWhenListed: Bool = false) {
+             replacement: TestPasskey? = nil, cancelNewAssertion: Bool = false, omitsHandleWhenListed: Bool = false,
+             quietFailure: KeyProviderError = .credentialMissing) {
             self.omitsHandleWhenListed = omitsHandleWhenListed
+            self.quietFailure = quietFailure
             self.passkey = passkey
             self.handle = handle
             self.admission = admission
@@ -629,7 +656,7 @@ import ColophonKeys
                                 preferImmediatelyAvailableCredentials: Bool) async throws -> AssertionResult {
             quietRequests.append(preferImmediatelyAvailableCredentials)
             guard handle != nil else {
-                throw preferImmediatelyAvailableCredentials ? KeyProviderError.credentialMissing : KeyProviderError.cancelled
+                throw preferImmediatelyAvailableCredentials ? quietFailure : KeyProviderError.cancelled
             }
             return try await assert(kind: .passkey, rpID: rpID, credential: passkey.credential,
                                     challenge: challenge, prfSalt: nil, requireVerification: requireVerification)

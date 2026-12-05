@@ -191,9 +191,19 @@ public struct LibraryFlowSettings: Sendable {
         guard hasCurrentKey, let note else {
             // A stale note with no identity is neither admission nor a reason to lose local records.
             if !hasKey || note != nil { try app.keychain.discardStaleAccount(note) }
-            if tryQuietPasskey, try await openWithPasskey(immediatelyAvailable: true) { return }
+            // The quiet check only saves a step. A passkey that can't open a library still lets the app make its own,
+            // and says why the passkey didn't work.
+            var refused: LibraryNotice.Kind?
+            if tryQuietPasskey {
+                do { if try await openWithPasskey(immediatelyAvailable: true) { return } }
+                catch let refusal as PasskeySignInRefusal {
+                    Self.log.notice("quiet passkey refused: \(String(describing: refusal), privacy: .public)")
+                    refused = Self.notice(for: refusal)
+                }
+            }
             let created = try await ColophonDevice.create(app, home: nil, owner: app.keychain.ownerKeys)
             try await openCreated(created)
+            if let refused { notice = LibraryNotice(kind: refused) }
             return
         }
 
@@ -468,11 +478,14 @@ public struct LibraryFlowSettings: Sendable {
                                            allowedCredentials: allowed)
         let discovery: (body: Data, get: PasskeyGet)
         do { discovery = try await ColophonJoin.discover(passkeys) }
-        catch KeyProviderError.credentialMissing where immediatelyAvailable { return false }
-        catch KeyProviderError.unsupportedHere where immediatelyAvailable { return false }
-        // The system answers a quiet request with "cancelled" both when no passkey is on the device and when the
-        // person closes the sheet. Either way the app opens; signing in stays one tap away.
-        catch KeyProviderError.cancelled where immediatelyAvailable { return false }
+        // A quiet request never stops the app opening. The system answers it with "cancelled" both when no passkey is
+        // on the device and when the person closes the sheet, and with other failures where passkeys can't work at all
+        // (a simulator without iCloud Keychain, a build without the relying party's association). Either way the app
+        // opens; signing in stays one tap away.
+        catch let error as KeyProviderError where immediatelyAvailable {
+            Self.log.notice("quiet passkey unavailable: \(error.rawValue, privacy: .public)")
+            return false
+        }
         // A library's passkey carries the library ID as its user handle. Any other passkey of this relying party (one
         // made before libraries had IDs, or by another app) cannot open a library. iOS returns no user handle when the
         // request names its credentials (WebAuthn lets an authenticator omit it then): a passkey picked from the found
