@@ -137,13 +137,26 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      # scripts/apple-provenance.sh hashes sources with ripgrep, which the hosted image lacks.
+      - name: Install ripgrep
+        run: brew install ripgrep
       - name: Build ColophonFFI.xcframework (no visionOS slices on hosted runners)
-        run: SKIP_VISIONOS=1 bash scripts/build-apple.sh
+        run: |
+          set -o pipefail
+          SKIP_VISIONOS=1 bash scripts/build-apple.sh 2>&1 | tee "$RUNNER_TEMP/swift.log"
       - name: Swift package tests (with relay journeys)
-        run: bash scripts/test-swift.sh
+        run: |
+          set -o pipefail
+          bash scripts/test-swift.sh 2>&1 | tee "$RUNNER_TEMP/swift.log"
       - name: Swift 6 build for the iOS Simulator
         run: |
           set -o pipefail
           xcodebuild -scheme ColophonSDK-Package -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath .build/check-derived -skipPackagePluginValidation ARCHS=arm64 build \
-            | grep -E "error:|warning:|BUILD (SUCCEEDED|FAILED)"
+            -derivedDataPath .build/check-derived -skipPackagePluginValidation ARCHS=arm64 build 2>&1 \
+            | tee "$RUNNER_TEMP/swift.log" | grep -E "error:|warning:|BUILD (SUCCEEDED|FAILED)"
+      # Attach the failing step's last lines to the check, readable through the checks API.
+      - name: Attach the log tail
+        if: failure()
+        run: |
+          [ -f "$RUNNER_TEMP/swift.log" ] || exit 0
+          python3 -c "import sys; t=open(sys.argv[1], errors='replace').read().splitlines()[-80:]; m='\n'.join(t).replace('%','%25').replace('\r','%0D').replace('\n','%0A'); print('::error title=Swift log tail::'+m)" "$RUNNER_TEMP/swift.log"
