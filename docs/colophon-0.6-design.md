@@ -146,7 +146,7 @@ removing it removes every app on it.
 | Platform | Where the device key lives | Reach |
 | --- | --- | --- |
 | iOS, iPadOS, visionOS, macOS (signed) | One Keychain access group, `<team>.works.luff.device`, named in each app's `keychain-access-groups` entitlement. Items are this-device-only and never synchronised. The signing and agreement keys are Secure Enclave keys; the Keychain item holds their handles. Simulator and debug builds hold software keys in the same group | Any app signed by the team. No App Group, no other app installed |
-| Android | Not possible in the same form: a Keystore key belongs to one app, and `sharedUserId` is deprecated and cannot be added to an app that has shipped. Each app keeps its own hardware key and is its own member, labelled with the device, admitted by the person's passkey inside that app (one system prompt, no other app). The member list groups those members under one device by a device identifier the apps share through a signature-protected provider; removing the device revokes the group | Per app |
+| Android | Not possible in the same form: a Keystore key belongs to one app, and `sharedUserId` is deprecated and cannot be added to an app that has shipped. Each app keeps its own non-exportable Keystore key and is its own member, labelled "<app> on <device>". The library's passkey lets each app in once (one system prompt in that app); the first app creates the library with the passkey. Apps find the device's library through the other LUFF apps installed, over a provider that answers only apps signed with the same certificate; it passes the library ID, home and passkey ID, and for a library without a home its authority objects, which the receiver verifies. No key passes between apps (`ColophonDevice`, `AndroidDevice`; decided 5 December 2026, below) | Per app |
 | CLI, server, agent | Unchanged: a file in a private directory | One process |
 
 The access group holds three things: the device key, the per-account key that seals saved state,
@@ -191,9 +191,12 @@ Decided by default on 3 December (the first option of each); the owner may revis
 
 1. Device grant: every namespace the publisher's apps use, narrowed by the approver if wanted;
    or only what the first app needs, widened by a second approval when another app arrives.
-2. Android: per-app members grouped under a device, as above; or one app holds the device key
-   and signs for the others through a bound service, which brings back "another app must be
-   installed".
+2. Android: per-app members, each let in by the passkey. Decided by the owner on 5 December 2026: "Each app would
+   have app key, but the master key that grants the permission should be the passkey". Not taken: one software key
+   sealed in each app and copied between apps (no hardware binding); a Keystore key lent by the first app with Android
+   16's `KeyStoreManager.grantKeyAccess` (Android 16 only, and every app loses the library when the first is removed);
+   one app signing for the others through a bound service. The member list groups nothing: removing the phone means
+   removing each app's row. A security key added as a second controller hardens the synced passkey.
 3. Whether the member list should say which apps use a device. It would need each app to write
    a small record; nothing needs it today.
 
