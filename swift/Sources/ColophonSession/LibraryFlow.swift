@@ -249,6 +249,9 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var home: LibraryHome? { get }
     /// Every home the library names, the main one first. Empty while the library lives on this device only.
     var homes: [LibraryHome] { get }
+    /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent to
+    /// name this library. Nil without an open library and a home.
+    var libraryAddress: String? { get }
 
     /// Reads the device and settles `state`. On a device with nothing, makes the library
     /// silently and ends in `.open(.created)`. If a passkey for a library is immediately
