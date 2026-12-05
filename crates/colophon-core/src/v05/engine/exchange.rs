@@ -495,25 +495,20 @@ pub struct SavedHome {
 }
 
 impl State {
-    pub(crate) fn export(&self, waiting: bool) -> BTreeMap<String, SavedHome> {
-        let relist = waiting || self.intake_skipped;
+    pub(crate) fn export(&self) -> BTreeMap<String, SavedHome> {
         self.homes
             .iter()
             .map(|(k, h)| {
                 (
                     k.clone(),
                     SavedHome {
-                        pending_after: if relist || h.retry_pending {
-                            0
-                        } else {
-                            h.pending_after
-                        },
-                        changes_cursor: if relist || h.retry_changes {
+                        pending_after: if h.retry_pending { 0 } else { h.pending_after },
+                        changes_cursor: if h.retry_changes {
                             None
                         } else {
                             h.changes_cursor.clone()
                         },
-                        remote: if relist || h.retry_changes {
+                        remote: if h.retry_changes {
                             BTreeMap::new()
                         } else {
                             h.remote.clone()
@@ -524,6 +519,9 @@ impl State {
                 )
             })
             .collect()
+    }
+    pub(super) fn has_skipped_intake(&self) -> bool {
+        self.intake_skipped
     }
     /// The highest seq `home` is known to hold of the verified history (0 when unknown).
     pub(crate) fn acked(&self, home: &str) -> u64 {
@@ -1779,6 +1777,15 @@ impl<S: RecordSource> Engine<S> {
             h.retry_changes = true;
         }
         self.exchange.intake_skipped = false;
+    }
+
+    pub(super) fn resume_intake(&mut self, dependencies_changed: bool) {
+        // The waiting queue was in memory. Reuse the normal retry trigger for its lost items.
+        if dependencies_changed {
+            self.retry_intake();
+        } else {
+            self.exchange.intake_skipped = true;
+        }
     }
 
     // Source merges have no stores to return. Index matching source bytes now and relist
@@ -3216,7 +3223,7 @@ mod intake_tests {
             ]),
             0,
         );
-        let after = exchange.export(false);
+        let after = exchange.export();
         assert_eq!(
             after["good"].changes_cursor.as_ref().map(String::len),
             Some(256)

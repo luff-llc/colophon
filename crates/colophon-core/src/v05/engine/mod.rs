@@ -528,8 +528,12 @@ impl<S: RecordSource> Engine<S> {
         let mut restored_revisions = None;
         let mut live_witness = BTreeMap::new();
         let mut saved_exchange = BTreeMap::new();
+        let mut intake_dependencies_changed = None;
         let mut bad_parts: Vec<String> = Vec::new();
         if let Some(b) = body {
+            intake_dependencies_changed = b
+                .intake_pending_count
+                .map(|count| account.head() != b.head || account.objects().pending.len() > count);
             // A changed provider token drops that path's memo (0.3 §7.1): the work is done
             // again even for identical bytes.
             let tokens: BTreeMap<&str, &Option<String>> = b
@@ -607,6 +611,9 @@ impl<S: RecordSource> Engine<S> {
         };
         let verified = e.account.head().0;
         e.exchange.import(saved_exchange, verified);
+        if let Some(changed) = intake_dependencies_changed {
+            e.resume_intake(changed);
+        }
         e.refresh_stats();
         Ok(e)
     }
@@ -1694,7 +1701,10 @@ impl<S: RecordSource> Engine<S> {
             index,
             revisions: self.revisions(),
             live_witness: self.live_witness.clone(),
-            exchange: self.exchange.export(self.account.has_waiting()),
+            exchange: self.exchange.export(),
+            intake_pending_count: (self.exchange.has_skipped_intake()
+                || self.account.has_waiting())
+            .then(|| self.account.objects().pending.len()),
         };
         let plain = serde_json::to_vec(&body).map_err(|e| malformed(e.to_string()))?;
         let mut h = Sha256::new();

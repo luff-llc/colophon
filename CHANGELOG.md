@@ -3,6 +3,7 @@
 ## 0.6.0 (unreleased)
 
 - Records and receipts that arrive ahead of their verification data wait in a bounded device-local queue and are checked again when that data arrives.
+- Sync resumes from the saved cursors after reopening a library with items still waiting for verification data.
 - Sync limits change-feed cursors to 256 bytes and keeps the last valid cursor when a response exceeds the limit.
 - Sync validates receipt object and home identifiers before using them in storage paths.
 

@@ -713,6 +713,7 @@ impl Account {
     ) -> Result<Self> {
         check_identity(&me)?;
         crate::v05::write::check_issued(now_ms)?;
+        require(records.len() <= MAX_OBJECTS, "too many objects")?;
         let given = Incoming { objects, records };
         if let Some((bytes, _)) = stored {
             require(
@@ -2120,6 +2121,7 @@ impl Account {
     ) -> Result<(Changes, intake::Intake)> {
         crate::v05::write::check_issued(now_ms)?;
         let now = now_ms.max(self.now_ms);
+        require(incoming.records.len() <= MAX_OBJECTS, "too many objects")?;
         // Another account's genesis is not part of this account's object set.
         let mut incoming = incoming;
         // What is out of the read scope is not held.
@@ -2242,8 +2244,9 @@ impl Account {
 
     fn commit_intake(&mut self, waiting: intake::Waiting, result: &intake::Intake) {
         self.waiting = waiting;
-        let remaining = WaitingLimits::default()
-            .objects
+        let remaining = self
+            .waiting
+            .object_limit()
             .saturating_sub(self.foreign_records.len());
         self.foreign_records
             .extend(result.foreign_paths.iter().take(remaining).cloned());

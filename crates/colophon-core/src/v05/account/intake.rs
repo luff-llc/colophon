@@ -95,6 +95,10 @@ impl Waiting {
     pub(super) fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
+
+    pub(super) fn object_limit(&self) -> usize {
+        self.limits.objects
+    }
 }
 
 #[derive(Default)]
@@ -229,16 +233,17 @@ impl Screen<'_> {
             let Ok(r) = receipt(bytes) else {
                 return ReceiptStanding::Discard;
             };
-            if r.account != state.account().as_str()
-                || state
+            // Home keys are also member keys in the verified history.
+            if r.account == state.account().as_str()
+                && state
                     .members()
                     .iter()
                     .find(|m| m.request.member_id() == r.by)
-                    .is_some_and(|m| r.raw.verify(&m.request.signing).is_err())
+                    .is_some_and(|m| r.raw.verify(&m.request.signing).is_ok())
             {
-                return ReceiptStanding::Discard;
+                return ReceiptStanding::Wait;
             }
-            ReceiptStanding::Wait
+            ReceiptStanding::Discard
         };
         for item in &mut older {
             if let Some(Item::Receipt(bytes)) = item {
@@ -281,9 +286,10 @@ impl Screen<'_> {
             .iter()
             .map(|m| (m.request.member_id(), &m.request.signing))
             .collect();
+        let foreign_limit = waiting.object_limit();
         let mut fresh = receipts;
         for r in std::mem::take(&mut incoming.records) {
-            match record_standing(state, &members, &r, &mut out.foreign_paths) {
+            match record_standing(state, &members, &r, &mut out.foreign_paths, foreign_limit) {
                 RecordStanding::Admit => incoming.records.push(r),
                 RecordStanding::Wait => fresh.push(Item::Record(Arc::new(r))),
                 RecordStanding::Discard => {}
@@ -291,10 +297,14 @@ impl Screen<'_> {
         }
         for item in older.into_iter().flatten() {
             if let Item::Record(r) = &item {
-                if !self.take_records || !super::path_in_scope(self.scope, &r.path) {
+                if !self.take_records {
+                    out.skipped = true;
                     continue;
                 }
-                match record_standing(state, &members, r, &mut out.foreign_paths) {
+                if !super::path_in_scope(self.scope, &r.path) {
+                    continue;
+                }
+                match record_standing(state, &members, r, &mut out.foreign_paths, foreign_limit) {
                     RecordStanding::Admit => {
                         // A record that waited must prove its signature before promotion.
                         if OperationHeader::parse(&r.bytes).is_ok_and(|(h, raw)| {
@@ -394,6 +404,7 @@ fn record_standing(
     members: &BTreeMap<String, &Vec<u8>>,
     r: &HeldRecord,
     foreign: &mut BTreeSet<String>,
+    foreign_limit: usize,
 ) -> RecordStanding {
     use crate::v05::engine::paths::{classify, Kind};
     if r.bytes.len() > MAX_RECORD_BYTES {
@@ -413,7 +424,7 @@ fn record_standing(
     }
     if &header.account != state.account() {
         // Retain only the previous namespace-view diagnostic, never the foreign bytes.
-        if foreign.len() < WaitingLimits::default().objects {
+        if foreign.len() < foreign_limit {
             foreign.insert(r.path.clone());
         }
         return RecordStanding::Discard;

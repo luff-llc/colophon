@@ -3,28 +3,33 @@
 #[path = "v05_engine_support/mod.rs"]
 mod support;
 
-use colophon_core::v05::account::Identity;
+use colophon_core::v05::account::{Change, Identity};
 use colophon_core::v05::encoding::canonical;
-use colophon_core::v05::engine::exchange::{Request, Response};
+use colophon_core::v05::engine::exchange::{Method, Request, Response};
 use colophon_core::v05::engine::{Engine, EngineOptions};
+use colophon_core::v05::write::authority::TransitionRule;
 use serde_json::{json, Value};
 use support::*;
 
 struct PendingPage<'a> {
     home: &'a mut SimHome,
-    receipts: Vec<Value>,
-    served: bool,
+    pending: Vec<Value>,
+    feeds: Vec<String>,
 }
 
 impl Wire for PendingPage<'_> {
     fn call(&mut self, host: &Host, request: &Request, now: i64) -> Response {
+        if request.method == Method::Get
+            && (request.url.contains("/pending?") || request.url.contains("/changes?"))
+        {
+            self.feeds.push(request.url.clone());
+        }
         if request.url.contains("/pending?after=0") {
-            self.served = true;
             let objects: Vec<_> = self
-                .receipts
+                .pending
                 .iter()
                 .enumerate()
-                .map(|(i, receipt)| json!({"seq": i + 1, "envelope": receipt}))
+                .map(|(i, envelope)| json!({"seq": i + 1, "envelope": envelope}))
                 .collect();
             return Response {
                 status: 200,
@@ -34,6 +39,18 @@ impl Wire for PendingPage<'_> {
         }
         self.home.call(host, request, now)
     }
+}
+
+fn home_receipt(f: &Fixture, home: &str, target: &str, now: i64) -> Value {
+    let body = canonical(&json!({
+        "protocol": "colophon/receipt/5",
+        "account": f.account.id().as_str(),
+        "object": target,
+        "by": home,
+        "received": colophon_core::v05::write::format_date(now),
+    }))
+    .unwrap();
+    json!({"body": b64(&body), "signature": b64(&f.host.ids[home].sign(&body))})
 }
 
 #[test]
@@ -83,11 +100,14 @@ fn unknown_records_and_orphan_receipts_do_not_survive_intake_or_reload() {
     let pending = reader.account().objects().pending.len();
     let mut page = PendingPage {
         home: &mut s.sim,
-        receipts: receipts.clone(),
-        served: false,
+        pending: receipts.clone(),
+        feeds: Vec::new(),
     };
     sync_pass(&mut reader, &src, &s.home, &mut page, &s.f.host, now);
-    assert!(page.served);
+    assert!(page
+        .feeds
+        .iter()
+        .any(|url| url.contains("/pending?after=0")));
     assert!(s
         .sim
         .requests
@@ -167,7 +187,104 @@ fn unknown_records_and_orphan_receipts_do_not_survive_intake_or_reload() {
 }
 
 #[test]
-fn discarded_records_do_not_use_the_open_or_merge_count_budget() {
+fn a_waiting_record_keeps_feed_progress_until_its_grant_arrives() {
+    let ns = "notes";
+    let now = T0 + 3 * HOUR;
+    let (mut s, members) = setup(ns, &[("Reader", 31, "write")]);
+    let src = device_source(&s);
+    let mut reader = member_engine(&s.f, &s.f.host, &src, &members[0], now);
+
+    s.f.account.advance(now).unwrap();
+    let proposal =
+        s.f.account
+            .begin_transition(
+                &Change::policy(json!({"callWindow": 600})),
+                &[s.f.d.clone(), s.f.p.clone()],
+                TransitionRule::Control,
+            )
+            .unwrap();
+    let proposal = run(&mut s.f.account, &s.f.host, proposal);
+    let proposal_path = pending_path(&proposal.pending[0]);
+    let target = proposal_path
+        .strip_prefix("transitions/")
+        .unwrap()
+        .strip_suffix(".json")
+        .unwrap();
+    let author = s.f.host.identity(32);
+    let terms = terms_for(&[(ns, "write")]);
+    admit(&mut s.f, &author, "Writer", "device", terms.clone(), terms);
+    let writer_src = MemSource::new();
+    writer_src.store_account(&s.f.account);
+    let mut writer = member_engine(&s.f, &s.f.host, &writer_src, &author, now);
+    let written = engine_write(
+        &mut writer,
+        &mut s.f.host,
+        &writer_src,
+        ns,
+        "createNotebook",
+        json!({"id": "waiting", "title": "Waiting notebook"}),
+    );
+    let (path, bytes) = &written.stores[0];
+    s.sim.log.push(path.clone());
+    s.sim.files.insert(path.clone(), bytes.clone());
+    let cursor = s.sim.log.len();
+    let mut page = PendingPage {
+        home: &mut s.sim,
+        pending: vec![home_receipt(&s.f, &s.home, target, now)],
+        feeds: Vec::new(),
+    };
+    sync_pass(&mut reader, &src, &s.home, &mut page, &s.f.host, now);
+    assert!(!reader.account().holds_path(path));
+    let saved = reader.save([0x43; 32]).unwrap();
+    let reopen = |saved, now| {
+        let mut engine = Engine::open(
+            src.clone(),
+            src.listing(),
+            Identity::Member(members[0].clone()),
+            EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY),
+            Some(saved),
+            now,
+        )
+        .unwrap();
+        let keys =
+            s.f.host
+                .answer_epochs(&members[0], engine.begin_unlock_epochs());
+        engine.finish_unlock_epochs(keys).unwrap();
+        engine
+    };
+
+    let mut resumed = reopen(&saved, now + SEC);
+    page.feeds.clear();
+    page.home.requests.clear();
+    sync_pass(&mut resumed, &src, &s.home, &mut page, &s.f.host, now + SEC);
+    assert_eq!(page.feeds.len(), 2);
+    assert!(page.feeds[0].contains("/pending?after=1&"));
+    assert!(page.feeds[1].ends_with(&format!("&after={cursor}")));
+    assert!(page.home.requests.contains(&format!("Get /records/{path}")));
+    assert!(!resumed.account().holds_path(path));
+
+    // The grant can arrive in the local source while the engine is closed.
+    let saved = resumed.save([0x44; 32]).unwrap();
+    for entry in &s.f.account.objects().entries {
+        let seq = entry_seq(entry);
+        src.put(&format!("authority/{seq:08}.json"), entry.clone());
+        page.home.entries.insert(seq, entry.clone());
+    }
+    let mut resumed = reopen(&saved, now + 2 * SEC);
+    for (time, relist) in [(now + 2 * SEC, true), (now + 3 * SEC, false)] {
+        page.feeds.clear();
+        sync_pass(&mut resumed, &src, &s.home, &mut page, &s.f.host, time);
+        assert_eq!(page.feeds.len(), 2);
+        assert_eq!(page.feeds[0].contains("/pending?after=0&"), relist);
+        assert_eq!(!page.feeds[1].contains("&after="), relist);
+        assert!(resumed.account().holds_path(path));
+    }
+    let view = serde_json::to_string(&resumed.view(ns).unwrap()).unwrap();
+    assert!(view.contains("Waiting notebook"), "{view}");
+}
+
+#[test]
+fn incoming_record_count_is_bounded_before_screening() {
     use colophon_core::v05::account::{Account, Incoming, MAX_OBJECTS};
     use colophon_core::v05::records::HeldRecord;
     let f = create(&["notes"]);
@@ -175,23 +292,31 @@ fn discarded_records_do_not_use_the_open_or_merge_count_budget() {
         path: format!("ops/{:032x}/notes/000000000001-{:032x}.json", 1, 2),
         bytes: Vec::new(),
     };
-    let mut account = Account::open(
-        f.account.objects().clone(),
-        vec![discarded.clone(); MAX_OBJECTS + 1],
-        None,
-        Identity::Controller(f.d),
-        T0,
-    )
-    .unwrap();
-    account
+    let opens = |records| {
+        Account::open(
+            f.account.objects().clone(),
+            records,
+            None,
+            Identity::Controller(f.d.clone()),
+            T0,
+        )
+    };
+    let records = vec![discarded.clone(); MAX_OBJECTS + 1];
+    assert_eq!(
+        opens(records.clone()).unwrap_err().detail(),
+        "too many objects"
+    );
+    let mut account = opens(vec![discarded]).unwrap();
+    let error = account
         .merge(
             Incoming {
-                records: vec![discarded; MAX_OBJECTS + 1],
+                records,
                 ..Default::default()
             },
             T0,
         )
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(error.detail(), "too many objects");
     assert!(account.records().is_empty());
 }
 
@@ -274,8 +399,6 @@ fn evicted_records_converge_after_a_relist() {
 
 #[test]
 fn an_early_receipt_is_stored_when_its_transition_arrives() {
-    use colophon_core::v05::account::Change;
-    use colophon_core::v05::write::authority::TransitionRule;
     let (mut s, members) = setup("notes", &[("Reader", 31, "write")]);
     let now = T0 + 3 * HOUR;
     let src = device_source(&s);
@@ -297,24 +420,19 @@ fn an_early_receipt_is_stored_when_its_transition_arrives() {
         .unwrap()
         .strip_suffix(".json")
         .unwrap();
-    let body = canonical(&json!({
-        "protocol": "colophon/receipt/5",
-        "account": s.sim.account,
-        "object": target,
-        "by": s.home,
-        "received": colophon_core::v05::write::format_date(now),
-    }))
-    .unwrap();
-    let receipt = json!({"body": b64(&body), "signature": b64(&s.f.host.ids[&s.home].sign(&body))});
+    let receipt = home_receipt(&s.f, &s.home, target, now);
     let bytes = canonical(&receipt).unwrap();
     let path = pending_path(&bytes);
     let mut page = PendingPage {
         home: &mut s.sim,
-        receipts: vec![receipt],
-        served: false,
+        pending: vec![receipt],
+        feeds: Vec::new(),
     };
     sync_pass(&mut reader, &src, &s.home, &mut page, &s.f.host, now);
-    assert!(page.served);
+    assert!(page
+        .feeds
+        .iter()
+        .any(|url| url.contains("/pending?after=0")));
     assert!(!reader.account().objects().pending.contains(&bytes));
     assert!(src.get(&path).is_none());
 
