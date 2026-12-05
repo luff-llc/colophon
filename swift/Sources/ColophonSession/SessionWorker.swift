@@ -1226,13 +1226,15 @@ actor SessionWorker {
         }
     }
     /// Adds a controller key (a second device, a passkey, a security key) as an immediate `approve` controller.
-    func addController(_ spec: ControllerSpec, mode: AddMode, possession key: any AsyncKeyProvider) async throws -> SessionSnapshot {
+    func addController(_ spec: ControllerSpec, mode: AddMode, possession key: any AsyncKeyProvider,
+                       cosigners: [any AsyncKeyProvider] = []) async throws -> SessionSnapshot {
         try await gated {
             if engine == nil { _ = try await reconcile() }
             try await withOwner { owner, ownerCustody, ownerID in
+                // Cosigners (the library's passkey, say) can make the change a full set (spec §8.7): due at once.
+                let (signingCustody, signers) = try await cosigned(owner, custody: ownerCustody, ownerID: ownerID, cosigners: cosigners)
                 // The new key signs its own possession proof; it is held for this call only.
-                let custody = KeyCustody(providers: ownerCustody.providers.merging([try KeyCustody.keyID(of: spec): key]) { _, new in new })
-                let signers = try await signers(owner, ownerID: ownerID, need: .control)
+                let custody = KeyCustody(providers: signingCustody.providers.merging([try KeyCustody.keyID(of: spec): key]) { _, new in new })
                 let written = try await owner.execute(custody: custody) {
                     try $0.beginAddController(controller: spec, mode: mode, signers: signers, rule: .control, entropy: Data())
                 }
