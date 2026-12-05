@@ -56,7 +56,7 @@ export function sha256(bytes) { return createHash('sha256').update(bytes).digest
 // decision about a request reads `Origin`; it only chooses which headers decorate the answer.
 const CORS_EXPOSE = 'ETag, Retry-After, WWW-Authenticate';
 const CORS_METHODS = 'GET, POST, PUT, OPTIONS';
-const CORS_HEADERS = 'Authorization, Content-Type, If-Match, If-None-Match';
+const CORS_HEADERS = 'Authorization, Content-Type, If-Match, If-None-Match, X-Colophon-Entitlement';
 const CORS_MAX_AGE = '600';
 const OPTIONS_ALLOW = 'GET, HEAD, POST, PUT, DELETE, OPTIONS';
 const CACHE_CONTROL = 'no-store, no-transform';
@@ -979,13 +979,14 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     const asked = parseProvisionBody(body) ?? {};
     const address = clientAddress(req);
     const authorization = req.headers.authorization;
-    const route = provisionRoute(provisioning, authorization);
+    const entitlement = req.headers['x-colophon-entitlement'];
+    const route = provisionRoute(provisioning, authorization, entitlement);
     const m = /^Colophon ([A-Za-z0-9_-]+)$/.exec(authorization ?? '');
     const call = m ? Buffer.from(m[1], 'base64url').toString('base64') : null;
     // A request the open or token path refuses (its address over its share, a missing or wrong
     // token) is refused here, before any work under the door's lock: it can neither start nor
     // wait for the sweep of unclaimed slots.
-    const early = admitProvision.preflight({ address, authorization });
+    const early = admitProvision.preflight({ address, authorization, entitlement });
     if (early) {
       throw new HttpError(early.status, early.error ?? 'Refused', early.retryAfter ? { 'retry-after': String(early.retryAfter) } : {},
         early.result ? { result: early.result } : undefined);
@@ -1007,7 +1008,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       }
       const session = route === 'grant' && provisioning.enabled ? grantSession(call, body) : null;
       const decide = async (verify) => {
-        const verdict = await admitProvision({ ...asked, address, authorization,
+        const verdict = await admitProvision({ ...asked, address, authorization, entitlement,
           held: { entry: table.get(asked.slot), occupied, count: table.size },
           grant: route === 'grant' ? { replay: provisionReplay, heldBy: (member) => table.heldBy(member), verify } : undefined });
         if (!verdict.admit) {

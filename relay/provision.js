@@ -10,6 +10,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { constants as fsc, promises as fsp } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { coveredKinds } from './appstore.js';
 import { appendLines, readLogRows, replayRow, writeAll } from './files.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -24,7 +25,7 @@ export const TABLE_FILE = 'provisioned.json';
 export const REPLAY_DIR = 'provision-replay';
 /** The purpose a provisioning call names (the module checks it; here only for messages). */
 export const PROVISION_PURPOSE = 'home.provision';
-const GATES = ['open', 'token', 'grant'];
+const GATES = ['open', 'token', 'grant', 'entitlement'];
 
 export const PROVISION_DEFAULTS = Object.freeze({
   enabled: false,
@@ -57,6 +58,7 @@ function gateSet(gate) {
   const set = new Set(list);
   if (set.size !== list.length) throw new Error(`provision.gate ${JSON.stringify(gate)} lists a gate twice`);
   if (set.has('open') && set.has('token')) throw new Error('provision.gate cannot list both "open" and "token": "open" admits everything "token" would');
+  if (set.has('open') && set.has('entitlement')) throw new Error('provision.gate cannot list both "open" and "entitlement": "open" admits everything "entitlement" would');
   return set;
 }
 
@@ -65,7 +67,7 @@ function gateSet(gate) {
 export function provisionConfig(raw) {
   if (raw === undefined || raw === null) return { ...PROVISION_DEFAULTS, gates: new Set(['open']), slotRegex: new RegExp(PROVISION_DEFAULTS.slotPattern) };
   if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('provision must be an object');
-  const known = new Set(['enabled', 'prefix', 'maxSlots', 'perAddressPerHour', 'unclaimedHours', 'slotPattern', 'gate', 'tokenSha256', 'operatorPerMinute', 'operatorRefusedPerMinute', ...GRANT_FIELDS]);
+  const known = new Set(['enabled', 'prefix', 'maxSlots', 'perAddressPerHour', 'unclaimedHours', 'slotPattern', 'gate', 'tokenSha256', 'operatorPerMinute', 'operatorRefusedPerMinute', 'entitlement', ...GRANT_FIELDS]);
   for (const k of Object.keys(raw)) if (!known.has(k)) throw new Error(`provision.${k} is not a setting`);
   const c = { ...PROVISION_DEFAULTS, ...raw };
   if (typeof c.enabled !== 'boolean') throw new Error('provision.enabled must be true or false');
@@ -83,6 +85,8 @@ export function provisionConfig(raw) {
     if (!c.gates.has('token') && raw[k] !== undefined) throw new Error(`provision.${k} is used only with gate "token" (the operator API answers 404 without it)`);
     if (!positiveInt(c[k])) throw new Error(`provision.${k} must be a positive integer`);
   }
+  if (c.gates.has('entitlement')) entitlementConfig(c);
+  else if (raw.entitlement !== undefined) throw new Error('provision.entitlement is used only with gate "entitlement"');
   if (c.gates.has('grant')) grantConfig(c);
   else for (const k of GRANT_FIELDS) if (raw[k] !== undefined) throw new Error(`provision.${k} is used only with gate "grant"`);
   if (c.enabled && c.prefix === undefined) throw new Error('provision.prefix is required when provisioning is on: the public https URL prefix of the slots, ending in "/" (base = prefix + slot)');
@@ -100,6 +104,23 @@ export function provisionConfig(raw) {
     throw new Error('provision.audience must not be a slot base (prefix + slot): it is the door\'s own audience');
   }
   return c;
+}
+
+/** The entitlement gate's settings (a paid home): `bundles`, the App Store bundle IDs whose
+ * purchases count; `products`, product ID prefix -> the kind of data it covers; optional
+ * `environments` (default Production and Sandbox) and `rootSha256` (Apple Root CA - G3; tests
+ * only). Checked in place. */
+function entitlementConfig(c) {
+  const e = c.entitlement;
+  if (!e || typeof e !== 'object' || Array.isArray(e)) throw new Error('provision.gate "entitlement" needs provision.entitlement {bundles, products}');
+  for (const k of Object.keys(e)) if (!['bundles', 'products', 'environments', 'rootSha256'].includes(k)) throw new Error(`provision.entitlement.${k} is not a setting`);
+  if (!Array.isArray(e.bundles) || e.bundles.length === 0 || e.bundles.some((b) => typeof b !== 'string' || !b)) throw new Error('provision.entitlement.bundles must list bundle IDs');
+  if (!e.products || typeof e.products !== 'object' || Array.isArray(e.products) || Object.keys(e.products).length === 0
+    || Object.entries(e.products).some(([k, v]) => !k || typeof v !== 'string' || !v)) throw new Error('provision.entitlement.products must map product ID prefixes to kinds');
+  if (e.environments !== undefined && (!Array.isArray(e.environments) || e.environments.some((v) => !['Production', 'Sandbox'].includes(v)))) {
+    throw new Error('provision.entitlement.environments lists "Production" and/or "Sandbox"');
+  }
+  if (e.rootSha256 !== undefined && (typeof e.rootSha256 !== 'string' || !HEX64.test(e.rootSha256))) throw new Error('provision.entitlement.rootSha256 must be 64 hex');
 }
 
 /** The grant gate's settings, checked in place with their defaults. The audience's grammar
@@ -301,10 +322,12 @@ function validBy(by) {
   if (!by || typeof by !== 'object' || Array.isArray(by)) return false;
   const keys = Object.keys(by).sort().join();
   if (by.gate === 'open' || by.gate === 'token') return keys === 'gate';
+  if (by.gate === 'entitlement') return keys === 'gate,kinds' && Array.isArray(by.kinds) && by.kinds.every((k) => typeof k === 'string');
   return by.gate === 'grant' && keys === 'call,gate,key,member'
     && [by.member, by.key].every((v) => typeof v === 'string' && KEY_ID.test(v)) && typeof by.call === 'string' && HEX64.test(by.call);
 }
 function copyBy(by) {
+  if (by.gate === 'entitlement') return { gate: 'entitlement', kinds: [...by.kinds] };
   return by.gate === 'grant' ? { gate: 'grant', member: by.member, key: by.key, call: by.call } : { gate: by.gate };
 }
 
@@ -495,12 +518,14 @@ export function operatorGate(cfg, clock) {
 
 /** Which path of the gate a request takes, by its `Authorization`: a `Colophon` call to the grant
  * path when "grant" is listed (its refusal is final); a `Bearer` token to the token path when
- * "token" is listed; otherwise the open path when "open" is listed; otherwise none (403
- * `refused:noEntitlement`). */
-export function provisionRoute(cfg, authorization) {
+ * "token" is listed; proofs of purchase (`entitlement`, the `X-Colophon-Entitlement` header) to
+ * the entitlement path when "entitlement" is listed; otherwise the open path when "open" is
+ * listed; otherwise none (403 `refused:noEntitlement`). */
+export function provisionRoute(cfg, authorization, entitlement) {
   const a = typeof authorization === 'string' ? authorization : '';
   if (cfg.gates.has('grant') && a.startsWith('Colophon ')) return 'grant';
   if (cfg.gates.has('token') && a.startsWith('Bearer ')) return 'token';
+  if (cfg.gates.has('entitlement') && typeof entitlement === 'string' && entitlement.trim()) return 'entitlement';
   if (cfg.gates.has('open')) return 'open';
   return 'none';
 }
@@ -589,24 +614,34 @@ export function provisionGate(cfg, clock) {
     return { status: 403, result: 'refused:noEntitlement' };
   };
 
-  const preflight = ({ address, authorization }) => {
+  const preflight = ({ address, authorization, entitlement }) => {
     if (!cfg.enabled) return { status: 404, error: 'Not found' };
-    const route = provisionRoute(cfg, authorization);
+    const route = provisionRoute(cfg, authorization, entitlement);
     if (route === 'grant') return null;
     return refuseUnauthorized(route, address, authorization, clock());
   };
 
-  const admitProvision = async function admitProvision({ slot, account, base, address, authorization, held, grant }) {
+  const admitProvision = async function admitProvision({ slot, account, base, address, authorization, entitlement, held, grant }) {
     const now = clock();
     if (!cfg.enabled) return { status: 404, error: 'Not found' };
     const asked = { slot, account, base };
-    const route = provisionRoute(cfg, authorization);
+    const route = provisionRoute(cfg, authorization, entitlement);
     if (route === 'grant') return grantPath(asked, address, held, grant, now);
     // Unauthorized: refused, against the address's share. The token is 256 random bits, so it is
     // compared first; a refused one is counted.
     const refused = refuseUnauthorized(route, address, authorization, now);
     if (refused) return refused;
     if (!wellFormed(asked)) return { status: 400, result: 'malformed' };
+    // A paid home: the library's proofs must cover at least one kind of data for this account (the
+    // library), checked against Apple's chain before anything is made. Refused ones count against
+    // the address's share.
+    let kinds = null;
+    if (route === 'entitlement') {
+      const wait = open.over(address, now, cfg.perAddressPerHour);
+      if (wait) return { status: 429, result: 'refused:overQuota', retryAfter: wait };
+      kinds = await coveredKinds(entitlement, account, cfg.entitlement, now);
+      if (kinds.size === 0) { open.count(address, now); return { status: 403, result: 'refused:noEntitlement' }; }
+    }
     const r = room(asked, held);
     if (r.status) return r;
     // The same slot for the same account again: idempotent, it makes nothing, so it spends no
@@ -617,7 +652,7 @@ export function provisionGate(cfg, clock) {
     const wait = open.over(address, now, cfg.perAddressPerHour);
     if (wait) return { status: 429, result: 'refused:overQuota', retryAfter: wait };
     open.count(address, now);
-    return { admit: true, existing: null, by: { gate: route } };
+    return { admit: true, existing: null, by: route === 'entitlement' ? { gate: route, kinds: [...kinds].sort() } : { gate: route } };
   };
   admitProvision.preflight = preflight;
   return admitProvision;

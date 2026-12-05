@@ -169,7 +169,7 @@ answers 404; keep `provision.prefix` set, since every row is checked against it.
 provisioning is or has been on, `provisioned.json` (and its staging files, `.provisioned.json.*`,
 which the slot grammar already excludes) cannot be slot names; with gate `"grant"`,
 `provision-replay` (the provisioning replay table's directory) cannot either. Each row's `by` says
-who made it: `{"gate":"open"}`, `{"gate":"token"}`, or `{"gate":"grant","member","key","call"}`
+who made it: `{"gate":"open"}`, `{"gate":"token"}`, `{"gate":"entitlement","kinds":[…]}` (the kinds of data the proofs covered), or `{"gate":"grant","member","key","call"}`
 (the grant's member ID, the acting key's ID, and the call's digest); a row written before `by`
 existed has none and reads as unknown. The table is never repaired: at start-up it is read up to
 a bound (32 KiB of request per row, `max(maxSlots, 200)` rows), it must be exactly as the relay
@@ -199,7 +199,8 @@ appointed home keeps witnessing and receipting the account's authority history u
 revocation is final, whatever the grant's expiry or the state of a subscription: when an
 entitlement lapses, the gate may stop new slots and the home may stop serving records, but it keeps
 signing heads and receipting authority changes until the account revokes it, or it would block that
-account's key changes. (Entitlements are not built in 0.5; gate `"token"` is the smallest one.)
+account's key changes. (Gate `"entitlement"` checks a purchase when the slot is made; nothing yet
+stops serving a slot whose purchase lapsed.)
 A suspension through the operator API (below) keeps to this: it stops data writes only, and the
 home goes on taking and receipting the account's authority changes, so a lapsed account can always
 appoint another home and revoke this one.
@@ -215,7 +216,8 @@ released after `unclaimedHours`, as any other.
 | `perAddressPerHour` | `10` | New slots (open and token paths), refused tokens and requests no listed path takes, one client address may spend in an hour; separately, the grant requests from one address that may be refused in an hour (see below). The same slot provisioned again for the same account spends none and is never refused by it. Behind a private listener every request shares one address (a Unix socket's is empty): set it to the new slots the provisioner may make in an hour |
 | `unclaimedHours` | `24` | A provisioned slot holding no genesis this long after it was made is released (its directory, then its row, removed) at the next provision or start-up, on the relay's clock |
 | `slotPattern` | `^[a-z0-9][a-z0-9._-]{7,63}$` | Names an app may pick, besides the slot grammar |
-| `gate` | `"open"` | Who may provision: `"open"` (anyone within the bounds), `"token"` (`Authorization: Bearer <token>` whose SHA-256 is `tokenSha256`; `bun relay/server.js token` prints one), `"grant"` (a call by a member of the operator account, below), or a list of them, such as `["grant", "open"]`. No value twice, and not `"open"` with `"token"` (open admits everything token would). Anything else refuses start-up |
+| `gate` | `"open"` | Who may provision: `"open"` (anyone within the bounds), `"token"` (`Authorization: Bearer <token>` whose SHA-256 is `tokenSha256`; `bun relay/server.js token` prints one), `"grant"` (a call by a member of the operator account, below), `"entitlement"` (a paid home: App Store proofs in `X-Colophon-Entitlement` that cover at least one kind of data for the requested account, below), or a list of them, such as `["grant", "open"]`. No value twice, and not `"open"` with `"token"` or `"entitlement"` (open admits everything they would). Anything else refuses start-up |
+| `entitlement` | none, required with `"entitlement"` | `{"bundles": [<bundle ID>…], "products": {"<product ID prefix>": "<kind>"…}, "environments"?: ["Production", "Sandbox"], "rootSha256"?: "<64 hex>"}`. The header holds up to 8 proofs separated by spaces, each a StoreKit signed transaction, optionally followed by `~` and its signed renewal info. A proof counts when Apple's chain (Root CA G3; `rootSha256` overrides it for tests only) signs it, its bundle is listed, a product prefix matches, it is not revoked, it has not expired (or the renewal's grace period still runs), and its `appAccountToken` is the account's own: the first 16 bytes of SHA-256(`"luff-library:" + account`) as a UUID (Colophon's `HomeProvisioning.purchaseToken`). A proof never covers another account. Refusals are `refused:noEntitlement` and count against the address's share |
 | `tokenSha256` | none | 64 hex; required with gate `"token"`, compared in constant time |
 | `operatorPerMinute` | `600` | Gate `"token"` only: authenticated operator API requests (below) the whole home takes in a minute; one share, held in no per-address table |
 | `operatorRefusedPerMinute` | `10` | Gate `"token"` only: operator API requests with a missing or wrong token one client address may make in a minute |
@@ -418,8 +420,8 @@ module (`COLOPHON_HOME_WASM` or `home.wasm`).
 an operator's own tools and one-person homes only. There is no list of tokens: labelled tokens
 would be a second credential scheme beside the keyring. No app ships a provisioning secret: a
 token built into an app is everyone's. A person's own app has two honest paths: a home whose gate
-is `"open"`, or a home that checks an entitlement in `admitProvision` (`refused:noEntitlement` is
-reserved for it; not built yet). The grant gate is for agents and rigs the operator chooses, not
+is `"open"`, or a home whose gate is `"entitlement"`, which checks the library's own purchase in
+`admitProvision`. The grant gate is for agents and rigs the operator chooses, not
 for the public. On an `"open"` home only the bounds stop one script from taking every slot: slots
 nobody claimed free themselves, appointed ones are real accounts and stay. That is acceptable for a
 wipeable staging home, not for a production one.

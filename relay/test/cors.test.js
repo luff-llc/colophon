@@ -186,7 +186,7 @@ describe('CORS on a plain relay with an origin list', () => {
         assert.equal(r.status, 204, `${method} ${url}`);
         assertListed(r, ORIGIN, `preflight ${method} ${url}`);
         assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, PUT, OPTIONS');
-        assert.equal(r.headers['access-control-allow-headers'], 'Authorization, Content-Type, If-Match, If-None-Match');
+        assert.equal(r.headers['access-control-allow-headers'], 'Authorization, Content-Type, If-Match, If-None-Match, X-Colophon-Entitlement');
         assert.equal(r.headers['access-control-max-age'], '600');
         assert.equal(r.headers['www-authenticate'], undefined, 'a preflight never asks for credentials');
         assert.equal(r.body.length, 0);
