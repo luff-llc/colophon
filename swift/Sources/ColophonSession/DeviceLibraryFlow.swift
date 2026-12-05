@@ -183,7 +183,7 @@ public struct LibraryFlowSettings: Sendable {
             }
             guard hasCurrentKey, let note, records.account == note.account else {
                 logFoundRecords(records, hasKey: hasKey, note: note, memberID: memberID)
-                foundRecords(records)
+                await foundRecords(records)
                 return
             }
         }
@@ -191,9 +191,19 @@ public struct LibraryFlowSettings: Sendable {
         guard hasCurrentKey, let note else {
             // A stale note with no identity is neither admission nor a reason to lose local records.
             if !hasKey || note != nil { try app.keychain.discardStaleAccount(note) }
-            if tryQuietPasskey, try await openWithPasskey(immediatelyAvailable: true) { return }
+            // The quiet check only saves a step. A passkey that can't open a library still lets the app make its own,
+            // and says why the passkey didn't work.
+            var refused: LibraryNotice.Kind?
+            if tryQuietPasskey {
+                do { if try await openWithPasskey(immediatelyAvailable: true) { return } }
+                catch let refusal as PasskeySignInRefusal {
+                    Self.log.notice("quiet passkey refused: \(String(describing: refusal), privacy: .public)")
+                    refused = Self.notice(for: refusal)
+                }
+            }
             let created = try await ColophonDevice.create(app, home: nil, owner: app.keychain.ownerKeys)
             try await openCreated(created)
+            if let refused { notice = LibraryNotice(kind: refused) }
             return
         }
 
@@ -209,7 +219,7 @@ public struct LibraryFlowSettings: Sendable {
         case .noAccount:
             throw SessionError.destinationChanged
         case .waiting:
-            if records.hasRecords { foundRecords(records) }
+            if records.hasRecords { await foundRecords(records) }
             else { state = .unreachable; notice = LibraryNotice(kind: .couldNotFinish) }
         case .opened(let candidate):
             var keepSession = false
@@ -221,7 +231,7 @@ public struct LibraryFlowSettings: Sendable {
             }
             guard candidate.memberID == memberID, candidate.libraryID == note.account, candidate.hasUsableContent else {
                 if candidate.phase == .waitingForApproval, records.hasRecords {
-                    foundRecords(records)
+                    await foundRecords(records)
                     return
                 }
                 throw SessionError.notReady
@@ -290,8 +300,15 @@ public struct LibraryFlowSettings: Sendable {
         Self.log.notice("found records: member key \(hasKey, privacy: .public), library note \(note != nil, privacy: .public), note names this member \(member, privacy: .public), note is this library \(note?.account == records.account, privacy: .public), records name a home \(!records.localOnly, privacy: .public)")
     }
 
-    private func foundRecords(_ records: LibraryRecords) {
-        state = .foundRecords(FoundLibrary(canUsePasskey: records.account != nil && !records.localOnly, unsentItems: records.unsentItems,
+    /// Offers "Use Passkey" only when this device's copy of the history names a passkey that could open the library:
+    /// otherwise every passkey the system offers belongs elsewhere (another app's library) and can only fail.
+    private func foundRecords(_ records: LibraryRecords) async {
+        var hasPasskey = false
+        if records.account != nil, !records.localOnly {
+            let credentials = await LibraryRecords.passkeyCredentials(app.records, rp: settings.relyingParty, now: settings.now())
+            hasPasskey = !credentials.isEmpty
+        }
+        state = .foundRecords(FoundLibrary(canUsePasskey: hasPasskey, unsentItems: records.unsentItems,
                                            unsentItemsKnown: records.unsentItemsKnown))
     }
 
@@ -440,6 +457,7 @@ public struct LibraryFlowSettings: Sendable {
             _ = try await openWithPasskey(immediatelyAvailable: false, replacing: replacing)
         } catch {
             Self.trace(error)
+            Self.log.notice("passkey sign-in failed: \(Self.kind(of: error), privacy: .public)")
             let kind = Self.notice(for: error)
             if replacing != nil, session == nil {
                 // The old library was already set aside when the last step failed.
@@ -463,11 +481,14 @@ public struct LibraryFlowSettings: Sendable {
                                            allowedCredentials: allowed)
         let discovery: (body: Data, get: PasskeyGet)
         do { discovery = try await ColophonJoin.discover(passkeys) }
-        catch KeyProviderError.credentialMissing where immediatelyAvailable { return false }
-        catch KeyProviderError.unsupportedHere where immediatelyAvailable { return false }
-        // The system answers a quiet request with "cancelled" both when no passkey is on the device and when the
-        // person closes the sheet. Either way the app opens; signing in stays one tap away.
-        catch KeyProviderError.cancelled where immediatelyAvailable { return false }
+        // A quiet request never stops the app opening. The system answers it with "cancelled" both when no passkey is
+        // on the device and when the person closes the sheet, and with other failures where passkeys can't work at all
+        // (a simulator without iCloud Keychain, a build without the relying party's association). Either way the app
+        // opens; signing in stays one tap away.
+        catch let error as KeyProviderError where immediatelyAvailable {
+            Self.log.notice("quiet passkey unavailable: \(error.rawValue, privacy: .public)")
+            return false
+        }
         // A library's passkey carries the library ID as its user handle. Any other passkey of this relying party (one
         // made before libraries had IDs, or by another app) cannot open a library. iOS returns no user handle when the
         // request names its credentials (WebAuthn lets an authenticator omit it then): a passkey picked from the found
@@ -846,6 +867,26 @@ public struct LibraryFlowSettings: Sendable {
 
     /// Debug builds only: the error behind a notice, for the developer's console. Never in a release build.
     private static let log = Logger(subsystem: "works.luff.colophon", category: "library-flow")
+
+    /// The kind of a failure, for the unified log: a type and case, and a home's status and result code. Never a
+    /// detail string, which may name a library or key.
+    static func kind(of error: any Error) -> String {
+        switch error {
+        case let error as KeyProviderError: return "KeyProviderError.\(error.rawValue)"
+        case JoinError.refused(let status, let code): return "JoinError.refused \(status) \(code ?? "-")"
+        case JoinError.rejected(let code, _): return "JoinError.rejected \(code)"
+        case JoinError.otherRequest: return "JoinError.otherRequest"
+        case let error as SessionError:
+            if case .invalidCommand = error { return "SessionError.invalidCommand" }
+            return "SessionError.\(error)"
+        case let error as HomeTransportError: return "HomeTransportError.\(Mirror(reflecting: error).children.first?.label ?? "\(error)")"
+        case let error as ColophonError:
+            let mirror = Mirror(reflecting: error).children.first
+            let code = mirror.flatMap { Mirror(reflecting: $0.value).children.first { $0.label == "code" }?.value as? String }
+            return "ColophonError.\(mirror?.label ?? "?") \(code ?? "-")"
+        default: return String(reflecting: type(of: error))
+        }
+    }
 
     static func trace(_ error: any Error) {
         #if DEBUG

@@ -74,7 +74,9 @@ struct LibraryLetDeviceInSheet: View {
 
     @ViewBuilder private var reader: some View {
         #if os(iOS)
-        if DataScannerViewController.isSupported, DataScannerViewController.isAvailable {
+        // iOS stops an app that opens the camera without NSCameraUsageDescription: an app that lacks it reads by paste.
+        if Bundle.main.object(forInfoDictionaryKey: "NSCameraUsageDescription") != nil,
+           DataScannerViewController.isSupported, DataScannerViewController.isAvailable {
             ZStack(alignment: .bottom) {
                 LibraryQRScanner { text in read(text) }
                     .ignoresSafeArea(edges: .bottom)
