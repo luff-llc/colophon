@@ -303,8 +303,11 @@ public struct LibraryFlowSettings: Sendable {
     /// Offers "Use Passkey" only when this device's copy of the history names a passkey that could open the library:
     /// otherwise every passkey the system offers belongs elsewhere (another app's library) and can only fail.
     private func foundRecords(_ records: LibraryRecords) async {
-        let hasPasskey = records.account != nil && !records.localOnly
-            && !(await LibraryRecords.passkeyCredentials(app.records, rp: settings.relyingParty, now: settings.now())).isEmpty
+        var hasPasskey = false
+        if records.account != nil, !records.localOnly {
+            let credentials = await LibraryRecords.passkeyCredentials(app.records, rp: settings.relyingParty, now: settings.now())
+            hasPasskey = !credentials.isEmpty
+        }
         state = .foundRecords(FoundLibrary(canUsePasskey: hasPasskey, unsentItems: records.unsentItems,
                                            unsentItemsKnown: records.unsentItemsKnown))
     }
