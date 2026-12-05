@@ -31,6 +31,10 @@ a library's owner (in its own --dir):
                       messages to this member or to everyone; --watch prints each as it comes
   read <namespace> [<query> [<json>]]
                       the namespace as this member reads it, or one of its queries
+  sign --audience <url> --purpose <p> [--args <json>]
+                      a signed call for a service the grant names (request and approve take
+                      --service <url> --purposes a,b for it)
+                      the namespace as this member reads it, or one of its queries
   import books <file.csv|file.json> [--dry-run]
                       bring a reading history in as this directory's device: a Booklist CSV or
                       the JSON export; a dry run reports what would change and writes nothing
@@ -393,10 +397,12 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "request" | "approve" | "members" | "revoke" | "proposals" | "accept"
         | "decline" | "import" | "namespace" | "namespaces" | "write" | "read" | "say"
-        | "inbox" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" => Command::Ext {
-            name: name.clone(),
-            rest: c.items[c.at..].to_vec(),
-        },
+        | "inbox" | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" => {
+            Command::Ext {
+                name: name.clone(),
+                rest: c.items[c.at..].to_vec(),
+            }
+        }
         "log" => {
             let mut mine = false;
             let mut namespace = None;

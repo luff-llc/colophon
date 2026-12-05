@@ -359,6 +359,32 @@ impl Session {
         Ok(stores)
     }
 
+    /// A call this member signs for a service (§12.3): the envelope's bytes, for the service to
+    /// verify against the account. The grant must name the service and purpose.
+    pub fn sign_call(&mut self, audience: &str, purpose: &str, args: Value) -> CliResult<Vec<u8>> {
+        let signing = self.identity.public().signing;
+        let target = colophon_core::v05::account::CallTarget {
+            audiences: vec![audience.to_string()],
+            ..Default::default()
+        };
+        let action = self.engine.account().begin_call(
+            &signing,
+            &[],
+            audience,
+            purpose,
+            args,
+            fresh()?,
+            target,
+        )?;
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        let written = self.engine.finish_write(action, signatures)?;
+        self.replica.store(&written.stores)?;
+        self.persist()?;
+        written
+            .artifact
+            .ok_or_else(|| CliError::local("the call returned no envelope"))
+    }
+
     /// Settle reservations whose records the replica now holds, and release those whose
     /// records are still absent after a complete sync of this member's own records: such a
     /// record was never stored here, so it was never published (a record is stored before any

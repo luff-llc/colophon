@@ -84,6 +84,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "namespace" => namespace_add(env, wanted, rest),
         "write" => write_record(env, wanted, rest),
         "say" => say(env, wanted, rest),
+        "sign" => sign(env, wanted, rest),
         "inbox" => inbox(env, wanted, rest),
         "read" => read_namespace(env, wanted, rest),
         "import" => {
@@ -563,6 +564,8 @@ fn request(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
             "--read",
             "--propose",
             "--write",
+            "--service",
+            "--purposes",
         ],
         &[],
     )?;
@@ -585,12 +588,24 @@ fn request(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if !matches!(role, "agent" | "device" | "server") {
         return Err(usage("--role is agent, device or server"));
     }
-    let terms = request_terms(
-        role,
-        o.list("--read")?,
-        o.list("--propose")?,
-        o.list("--write")?,
-    )?;
+    let services = service_terms(o.get("--service"), o.get("--purposes"))?;
+    let mut terms = if services.is_some()
+        && o.get("--read").is_none()
+        && o.get("--propose").is_none()
+        && o.get("--write").is_none()
+    {
+        json!({})
+    } else {
+        request_terms(
+            role,
+            o.list("--read")?,
+            o.list("--propose")?,
+            o.list("--write")?,
+        )?
+    };
+    if let Some(sv) = services {
+        terms["services"] = sv;
+    }
     let member = wanted.map(|w| w.rsplit('/').next().unwrap_or(w));
     let (value, line) = crate::join::request(env, member, home, account, role, label, terms)?;
     if value["joined"] == true {
@@ -602,6 +617,27 @@ fn request(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         );
     }
     Ok(ok(value, line))
+}
+
+/// `--service <audience> --purposes a,b` as terms' `services`.
+fn service_terms(service: Option<&str>, purposes: Option<&str>) -> CliResult<Option<Value>> {
+    match (service, purposes) {
+        (None, None) => Ok(None),
+        (Some(a), Some(p)) => {
+            let list: Vec<&str> = p
+                .split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .collect();
+            if !a.starts_with("https://") || list.is_empty() {
+                return Err(usage(
+                    "--service is an https audience and --purposes names at least one",
+                ));
+            }
+            Ok(Some(json!([{"audience": a, "purposes": list}])))
+        }
+        _ => Err(usage("--service and --purposes come together")),
+    }
 }
 
 /// The terms a request asks for: one entry per namespace at the highest level named (write
@@ -713,6 +749,7 @@ pub fn approval_terms(
     propose: Option<Vec<String>>,
     write: Option<Vec<String>>,
     expires_ms: Option<i64>,
+    services: Option<&Value>,
 ) -> CliResult<Value> {
     let obj = asked
         .as_object()
@@ -766,13 +803,45 @@ pub fn approval_terms(
             }
         }
     }
-    if records.is_empty() {
+    // Services only when `--service` names one the request asked for, with the purposes both
+    // name (a request's `*` covers any).
+    let mut granted_services = Vec::new();
+    if let Some(allowed) = services.and_then(|s| s.get(0)) {
+        let audience = allowed["audience"].as_str().unwrap_or_default();
+        let asked = asked["services"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["audience"] == audience);
+        if let Some(asked) = asked {
+            let any = asked["purposes"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|x| x == "*"));
+            let purposes: Vec<&Value> = allowed["purposes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|p| any || asked["purposes"].as_array().is_some_and(|a| a.contains(p)))
+                .collect();
+            if !purposes.is_empty() {
+                granted_services.push(json!({"audience": audience, "purposes": purposes}));
+            }
+        }
+    }
+    if records.is_empty() && granted_services.is_empty() {
         return Err(CliError::refused(
             "notGranted",
             "the request and these options have no access in common",
         ));
     }
-    let mut terms = json!({"records": records});
+    let mut terms = if records.is_empty() {
+        json!({})
+    } else {
+        json!({"records": records})
+    };
+    if !granted_services.is_empty() {
+        terms["services"] = json!(granted_services);
+    }
     let asked_end = asked["expires"].as_str();
     let end = match (asked_end, expires_ms) {
         (Some(a), Some(e)) => {
@@ -817,7 +886,14 @@ fn describe(terms: &Value) -> String {
 fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(
         rest,
-        &["--read", "--propose", "--write", "--expires"],
+        &[
+            "--read",
+            "--propose",
+            "--write",
+            "--expires",
+            "--service",
+            "--purposes",
+        ],
         &["--yes", "-y"],
     )?;
     let [line] = o.positionals.as_slice() else {
@@ -833,12 +909,14 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     s.sync(env)?;
     let now = s.engine.account().now_ms();
     let expires_ms = o.get("--expires").map(|d| expiry(d, now)).transpose()?;
+    let allowed = service_terms(o.get("--service"), o.get("--purposes"))?;
     let terms = approval_terms(
         &info.terms,
         o.list("--read")?,
         o.list("--propose")?,
         o.list("--write")?,
         expires_ms,
+        allowed.as_ref(),
     )?;
     env.say(&format!(
         "\"{}\" ({}) asks for {}.\n  Its key: {}\n  Letting it in: {}.",
@@ -1112,6 +1190,30 @@ fn read_namespace(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
     };
     let text = serde_json::to_string_pretty(&value).unwrap_or_default();
     Ok(ok(value, text))
+}
+
+// ---------------------------------------------------------------------------------------------
+// sign
+
+fn sign(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(rest, &["--audience", "--purpose", "--args"], &[])?;
+    no_more(&o.positionals)?;
+    let audience = o
+        .get("--audience")
+        .ok_or_else(|| usage("sign needs --audience"))?;
+    let purpose = o
+        .get("--purpose")
+        .ok_or_else(|| usage("sign needs --purpose"))?;
+    let args: Value = match o.get("--args") {
+        Some(a) => serde_json::from_str(a).map_err(|_| usage("--args is a JSON object"))?,
+        None => json!({}),
+    };
+    if !args.is_object() {
+        return Err(usage("--args is a JSON object"));
+    }
+    let mut s = acting(env, wanted)?;
+    let call = URL_SAFE_NO_PAD.encode(s.sign_call(audience, purpose, args)?);
+    Ok(ok(json!({"ok": true, "call": call}), call))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1442,7 +1544,7 @@ mod tests {
             {"namespace": "reading.books", "access": "propose", "kinds": ["book.add"]},
             {"namespace": "reading.saved", "access": "read"},
         ], "expires": "2030-01-01T00:00:00Z"});
-        let all = approval_terms(&asked, None, None, None, None).unwrap();
+        let all = approval_terms(&asked, None, None, None, None, None).unwrap();
         assert_eq!(all["records"], asked["records"]);
         assert_eq!(all["expires"], "2030-01-01T00:00:00Z");
         let some = approval_terms(
@@ -1463,7 +1565,7 @@ mod tests {
             json!({"namespace": "reading.saved", "access": "read"})
         );
         assert_eq!(some["expires"], "1970-01-01T00:00:00Z");
-        assert!(approval_terms(&asked, v(&["connections"]), None, None, None).is_err());
+        assert!(approval_terms(&asked, v(&["connections"]), None, None, None, None).is_err());
         assert!(approval_terms(
             &json!({"records": [], "serves": ["home"]}),
             None,
