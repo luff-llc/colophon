@@ -1298,3 +1298,64 @@ fn an_agent_uses_its_tools_over_mcp() {
     );
     assert_eq!(rig.home_ops(), ops);
 }
+
+#[test]
+fn a_reading_history_imports_once_and_never_overwrites() {
+    let rig = Rig::new();
+    rig.joined("helper", "write");
+    let csv = rig.root.join("history.csv");
+    std::fs::write(
+        &csv,
+        "index,Title,Author,Format,Status,Ownership,Added date,Started date,Finished date,Archived\n\
+         1,Synthetic Classic,Writer A,Paperback,Read in 2019,Owned,2018-01-02,,,\n\
+         2,合成之書,Writer B,Kindle,Reading,Owned,,2026-11-01,,\n\
+         3,Das synthetische Buch,Writer C,,At Hand,,,,,\n\
+         4,A list,,,Reading Lists,,,,,\n\
+         5,\"Two\nlines\",Writer D,,Parking Lot,,,not a date,,TRUE\n",
+    )
+    .unwrap();
+    let path = csv.to_str().unwrap();
+
+    // A dry run reports and writes nothing.
+    rig.later(5 * SEC);
+    let dry = rig.ok(&["import", "books", path, "--dry-run"]);
+    assert_eq!(dry["books"]["added"], 4, "{dry}");
+    assert_eq!(dry["holdings"]["set"], 2);
+    assert_eq!(dry["books"]["yearOrMonthOnlyFinishes"], 1);
+    let reasons: Vec<&str> = dry["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(reasons, ["readingListNotABook", "unreadableDateLeftOut"]);
+    let empty = rig.ok(&["call", "books", "--input", "{}"]);
+    assert_eq!(empty["result"]["value"]["value"]["total"], 0);
+
+    // The import writes books, plans and holdings, and publishes them.
+    rig.later(5 * SEC);
+    let first = rig.ok(&["import", "books", path]);
+    assert_eq!(first["books"]["added"], 4, "{first}");
+    assert_eq!(first["plans"]["set"], 4);
+    assert_eq!(first["published"], true);
+    let book = rig.ok(&["call", "book", "--input", r#"{"id":"booklist:1"}"#]);
+    let book = &book["result"]["value"]["value"];
+    assert_eq!(book["currentReading"]["status"], "finished");
+    assert_eq!(book["currentReading"]["finished"], "2019", "a year-only finish stays a year");
+    assert_eq!(book["holding"], json!({"ownership":"owned","format":"print"}));
+    assert_eq!(book["extensions"]["source"]["Added date"], "2018-01-02", "{book}");
+
+    // The person changes a plan; a second import adds nothing and leaves the change alone.
+    rig.later(5 * SEC);
+    rig.ok(&["call", "setPlan", "--input", r#"{"id":"booklist:3","status":"reading"}"#]);
+    rig.later(5 * SEC);
+    let again = rig.ok(&["import", "books", path]);
+    assert_eq!(again["books"]["added"], 0, "{again}");
+    assert_eq!(again["books"]["unchanged"], 4);
+    assert_eq!(again["plans"]["set"], 0);
+    assert_eq!(again["holdings"]["set"], 0);
+    let edited = rig.ok(&["call", "book", "--input", r#"{"id":"booklist:3"}"#]);
+    assert_eq!(edited["result"]["value"]["value"]["currentReading"]["status"], "reading");
+    let all = rig.ok(&["call", "books", "--input", "{}"]);
+    assert_eq!(all["result"]["value"]["value"]["total"], 4);
+}
