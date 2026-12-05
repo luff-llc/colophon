@@ -2,12 +2,11 @@
 
 ## Fifteen minutes on a local home
 
-Use Node 24, Bun, Rust’s wasm target and the repository’s wasm-bindgen version. From
-the checkout root, build the JS package and the relay module.
+`colophon` is one Rust binary (`crates/colophon-cli`). Use Rust with its wasm target and
+Bun for the local home. From the checkout root, build the CLI and the home module.
 
 ```sh
-npm ci --prefix js
-npm run --prefix js build
+cargo build --locked --release -p colophon-cli
 cargo build --locked --release --target wasm32-unknown-unknown -p colophon-home-wasm
 ```
 
@@ -34,8 +33,8 @@ COLOPHON_HOME_WASM="${CARGO_TARGET_DIR:-$PWD/target}/wasm32-unknown-unknown/rele
 In another shell at the checkout root:
 
 ```sh
-export NODE_EXTRA_CA_CERTS="$PWD/.cli-relay/tls.crt"
-colophon() { node js/dist/cli/bin.js "$@"; }
+export SSL_CERT_FILE="$PWD/.cli-relay/tls.crt"   # trust the local home's certificate
+colophon() { "${CARGO_TARGET_DIR:-$PWD/target}/release/colophon" "$@"; }
 home=https://localhost/v1/libraries/project1
 colophon --dir .owner create --home "$home" --namespaces notes
 account='<account from create>'
@@ -123,11 +122,12 @@ colophon --dir .owner read board list '{"kind":"message","limit":20}'
 
 ## State directory
 
-`--dir` defaults to `./.colophon`. Reuse it across runs. It contains the 0600
-member key, the separate owner controller key for `create`, device sealing keys,
-records, the session journal and `cli.json` (and `member-<n>/` once `namespace add` gave the
-directory a fresh member key). The directory must be 0700. Keep it
-out of Git and run one command at a time per directory. `status` attempts a sync
+`--dir` defaults to `$COLOPHON_HOME`, else `~/.colophon`. Reuse it across runs. It holds one
+folder per library and member (`<library>/<member>/`): the 0600 key, the member file, the
+replica of signed records and the sealed engine state. An owner directory holds `owner` (the
+library's controller key, made by `create`) and `device` (the member that writes; `namespace
+add` replaces it with a fresh key). Folders are 0700 and a member is locked while a command
+runs. Keep the directory out of Git. `status` attempts a sync
 and reports its result. `--json` emits JSON on stdout and errors on stderr. In
 watch mode each update is a separate JSON line.
 
@@ -149,7 +149,9 @@ The report counts imported and unchanged articles and notes, and groups skips
 by reason. Dry-run previews those counts without writing library records.
 Re-importing the same file leaves existing records alone. An interrupted run
 can resume missing source and note writes. An oversized article or note is
-skipped as a unit, and the command exits with status 1 if anything was skipped.
+skipped as a unit, and the command exits with status 1 if anything was skipped. Article
+bodies and Reader's fields are kept as encrypted blobs in `reading.saved`; the next sync
+uploads their chunks to the home.
 
 | Reader fields | Saved records |
 | --- | --- |
@@ -168,6 +170,16 @@ positions in the retained HTML or Markdown.
 
 Use an owner directory on an account with `reading.books`. Preview the import with `--dry-run`.
 
+`import books` reads the JSON shape above or a Booklist CSV export (`index,Title,Author,Format,
+Status,Ownership,Added date,Started date,Finished date,Archived`). Each CSV book's ID is
+`booklist:<index>`, so the index must stay the same between exports for a re-import to match.
+Status becomes the plan ("Read in 2019" is finished in `2019`, no day invented; "At Hand" and
+"Wish List" are `wantToRead`, "On the Shelf" `unplanned`, "Parking Lot" `paused`); Ownership and
+Format become the holding. Every other column stays in the book's `source` extension. A book
+already in the library is never overwritten: its plan is set only if unchanged since the import
+added it, its holding only if it has none. The report lists reading-list rows (not books),
+unreadable dates, unknown values, rows without an index and titles on several rows.
+
 ```sh
 colophon --dir .owner import books books.json
 request=$(colophon --dir .library-agent request --account "$account" --home "$home" \
@@ -181,6 +193,12 @@ For a server that should also see saved items, request and approve
 default. Use `--namespaces` to narrow that selection or to explicitly include
 `notes` in stdio or HTTP mode. An existing books-only server grant needs a new
 approval that includes `reading.saved`.
+
+`colophon mcp` serves the granted namespaces' own tools, the ones `colophon tools` lists (for
+example `reading.books__books`, `reading.saved__item`, and suggestions such as
+`reading.books__addBook` for a member that may propose). The curated chat tools below
+(`search_library`, `get_item`, `library_overview`) are still only in the JavaScript CLI in
+`js/`, which stays until the Rust server has them.
 
 `search_library` uses `kind: "all"` by default and accepts `"book"` or
 `"saved"`. It returns books and saved items in their respective `books` and
@@ -215,13 +233,13 @@ refused member receives an error while the server stays up.
 
 ### Ligature relay
 
-Keep the read-only library member running on the Mac mini. Relay mode uses Bun
-for the outbound WebSocket and opens no local listener. Use the same member
+Keep the read-only library member running on the Mac mini. Relay mode opens one outbound
+WebSocket and no local listener. Use the same member
 directory for the server and its pairing commands. Run one MCP server per state
 directory.
 
 ```sh
-bun "$(command -v colophon)" --dir .library-agent mcp --relay https://ligature.toolsperson.com
+colophon --dir .library-agent mcp --relay https://ligature.toolsperson.com
 ```
 
 The server prints the stable tunnel ID and logs an initial selection code to
@@ -235,7 +253,7 @@ works once within ten minutes.
    selection code from `mcp-code` and click **Continue**. The same field also
    accepts the full library address, `https://ligature.toolsperson.com/t/TUNNEL_ID/mcp`,
    using the tunnel ID from stdout.
-3. On the “Allow … in Marginalia” screen, compare the verification code with the
+3. On the “Approve … on your device” screen, compare the verification code with the
    request printed by `mcp-approve --wait`. Enter the code shown in the browser
    when the terminal prompts for it. Approve only the request you initiated.
    The browser polls for approval and returns you to the chat app.
@@ -262,31 +280,25 @@ The Ligature Worker seals its OAuth pairing and MCP requests to the device's
 public key. The device returns sealed replies and also accepts authenticated
 direct relay requests.
 
-`mcp-status` checks the server PID and shows the relay connection and since when,
-the last home exchange and its result, the member's grant and expiry, and
-approved pairings with the time of their last tool call. Use `--json` for
-structured output.
+`mcp-status` checks that the server's process is alive and shows whether its tunnel is open
+and since when, and how many chat apps are paired (`mcp-pairings` lists them with their ends).
+Use `--json` for structured output. A pairing ends after 30 days by default (`--days`), and
+never later than the server member's own end.
 
-Server events go to stderr, one line per event with an ISO timestamp. They cover
-relay connections, disconnections and reconnect attempts, selection codes,
-pairing requests and decisions, expiry and revocation. Tool call lines include
-the pairing ID (null for stdio or HTTP), tool name, duration in milliseconds,
-result bytes, outcome, and stale flag. A separate member revocation notice is
-logged at most once an hour. The log includes selection and verification codes,
-so keep it private.
+Server events go to stderr: relay connections, disconnections and reconnect attempts, and
+selection codes. The log includes selection codes, so keep it private.
 
 #### launchd on macOS
 
 Save this as `~/Library/LaunchAgents/com.example.colophon-mcp.plist`. Use
-absolute paths for Bun, the installed CLI script, the agent directory, and the
-log file. Create the log first with mode 0600.
+absolute paths for the `colophon` binary, the agent directory and the log file. Create the log first with mode 0600.
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
   <key>Label</key><string>com.example.colophon-mcp</string>
   <key>ProgramArguments</key><array>
-    <string>/opt/homebrew/bin/bun</string><string>/absolute/path/to/colophon</string>
+    <string>/absolute/path/to/colophon</string>
     <string>--dir</string><string>/absolute/path/to/.library-agent</string>
     <string>mcp</string><string>--relay</string><string>https://ligature.toolsperson.com</string>
   </array>
@@ -306,7 +318,7 @@ Save this as `~/.config/systemd/user/colophon-mcp.service` and replace the paths
 Description=Colophon MCP relay
 
 [Service]
-ExecStart=/absolute/path/to/bun /absolute/path/to/colophon --dir %h/.library-agent mcp --relay https://ligature.toolsperson.com
+ExecStart=/absolute/path/to/colophon --dir %h/.library-agent mcp --relay https://ligature.toolsperson.com
 Restart=on-failure
 
 [Install]

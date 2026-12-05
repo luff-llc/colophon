@@ -11,6 +11,7 @@ enum BooksTestDispatch {
         case "editBook": return try decoder.decode(ColophonBooksKit.EditBook.self, from: payload).domainCommand()
         case "deleteBook": return try decoder.decode(ColophonBooksKit.DeleteBook.self, from: payload).domainCommand()
         case "setPlan": return try decoder.decode(ColophonBooksKit.SetPlan.self, from: payload).domainCommand()
+        case "setHolding": return try decoder.decode(ColophonBooksKit.SetHolding.self, from: payload).domainCommand()
         case "position": return try decoder.decode(ColophonBooksKit.Position.self, from: payload).domainCommand()
         case "addNote": return try decoder.decode(ColophonBooksKit.AddNote.self, from: payload).domainCommand()
         case "editNote": return try decoder.decode(ColophonBooksKit.EditNote.self, from: payload).domainCommand()

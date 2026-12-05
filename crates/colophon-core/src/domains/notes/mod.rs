@@ -448,6 +448,29 @@ impl DomainModule for Notes {
             _ => ("note", "notes"),
         }
     }
+    fn agent_policies(&self) -> &'static [(&'static str, crate::domain::AgentPolicy)] {
+        use crate::domain::AgentPolicy::{Allowed, Withheld};
+        &[
+            ("createNotebook", Allowed),
+            ("renameNotebook", Allowed),
+            ("archiveNotebook", Allowed),
+            ("putCell", Allowed),
+            ("resolveCell", Allowed),
+            ("moveCell", Allowed),
+            ("deleteCell", Allowed),
+            ("recordOutput", Allowed),
+            ("putEntry", Allowed),
+            ("resolveEntry", Allowed),
+            ("addAttachment", Allowed),
+            ("proposeEntry", Allowed),
+            ("reviewProposal", Withheld),
+            ("addNote", Allowed),
+            ("editNote", Allowed),
+        ]
+    }
+    fn role_fenced(&self, kind: &str) -> bool {
+        kind == "reviewProposal"
+    }
     fn operations(&self) -> Vec<Spec> {
         specs().to_vec()
     }

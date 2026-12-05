@@ -371,6 +371,32 @@ import Observation
     public func scanRequest(_ data: Data) async throws -> ScannedRequest {
         await restore(); return try await worker.scanRequest(data)
     }
+    /// What apps and agents with propose access suggested in `namespace`, waiting for a person (spec §11.6).
+    public func suggestions(in namespace: String) async throws -> [Suggestion] {
+        await restore(); return try await worker.suggestions(namespace: namespace)
+    }
+    /// Accepts or declines `suggestions` (all in one namespace) with this member's write access. Accepting folds each as the
+    /// suggester's own change; declining leaves it unfolded. Either way it no longer waits.
+    public func resolve(_ suggestions: [Suggestion], accept: Bool, observed: ObservedRevision) async throws {
+        await restore()
+        guard observed.context == context else { throw SessionError.destinationChanged }
+        guard let namespace = suggestions.first?.namespace, suggestions.allSatisfy({ $0.namespace == namespace }) else {
+            throw SessionError.invalidCommand
+        }
+        do {
+            let snapshot = try await worker.resolve(namespace: namespace, proposals: suggestions.map(\.id), accept: accept,
+                                                    observed: observed.revision)
+            guard observed.context == context else { throw SessionError.destinationChanged }
+            apply(snapshot)
+            if homesConfigured { requestSync() }
+        } catch let refusal as SessionRefusal {
+            if observed.context == context { apply(refusal.snapshot); lastError = refusal.error.localizedDescription }
+            throw refusal.error
+        } catch {
+            if observed.context == context { handleCommandError(error) }
+            throw error
+        }
+    }
     public func revoke(memberID: String) async throws {
         await restore()
         let lease = context
@@ -414,7 +440,7 @@ import Observation
             guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
             return bytes
         } catch {
-            if context == lease { handleCommandError(error) }
+            if context == lease { handleReadError(error) }
             throw error
         }
     }
@@ -461,7 +487,13 @@ import Observation
     // MARK: Adding a device, pending changes
 
     /// Adds a controller key (a second device's owner key, a passkey, a security key). The owner confirms.
+    /// Use `immediate: false` for control or recovery roles. Repeat the call after a hosted transition
+    /// becomes final to finish provisioning the controller's slot.
     public func addController(_ key: any AsyncKeyProvider, label: String, roles: [ControllerRole] = [.approve], immediate: Bool = true) async throws {
+        if !immediate, roles.contains(.control) || roles.contains(.recover) {
+            _ = try await appointHomes([], adding: (key, label, roles))
+            return
+        }
         await restore()
         let descriptor = try await key.keyDescriptor()
         let spec = ControllerSpec(key: descriptor, label: label, roles: roles, verification: descriptor.form == .webauthn, holder: nil, audiences: [])
@@ -911,6 +943,13 @@ import Observation
     private func invalidateContext() {
         context = UUID(); usable = false; members = []; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
         for invalidate in caches.values { invalidate([], true) }
+    }
+    /// A read the engine refused as malformed is the caller's mistake (an argument outside the query's
+    /// spec, such as a limit over its maximum): it throws to the caller and leaves the session as it is.
+    /// Anything else is handled as a refused command.
+    private func handleReadError(_ error: any Error) {
+        if case ColophonError.malformed = error { lastError = error.localizedDescription; return }
+        handleCommandError(error)
     }
     private func handleCommandError(_ error: any Error) {
         switch error {
