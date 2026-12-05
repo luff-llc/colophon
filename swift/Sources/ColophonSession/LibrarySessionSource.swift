@@ -1,4 +1,3 @@
-import ColophonSession
 import Foundation
 
 /// The parts of an open session the shared screens use beside `LibraryFlow`: the scene lock and the notices a person must

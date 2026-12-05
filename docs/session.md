@@ -18,7 +18,6 @@ engine's; the session only chooses what to show and what to call next. The contr
 | `ColophonKitStorage` | `RecordMedium`: the synchronous record store the engine reads (`listing()` with versions in one batch, `read`, `readBlob`, `write` all-or-none, `changes()`). `FolderMedium` (private container or iCloud: each `write` is published through a journal in `.colophon.nosync/` (staged and synchronised files, a synchronised batch record as the commit point, then links and renames into place) under an exclusive `flock` inside file coordination, so a batch is all or none across a kill at any step and any process's later open completes or discards it; listings and reads take the same lock shared, so an app extension never lists half a batch; every path is opened component by component with `O_NOFOLLOW` from a directory handle; iCloud placeholders are `unavailable`, never absence) and `MemoryMedium` (tests, with fault injection). |
 | `ColophonKeys` | Passkeys (`PasskeyProvider`, `SecurityKeyProvider`) with `authorityOrigins` at registration, the protocol descriptor (`KeyDescriptor.view`), `user.id` per spec §17.4 (`PasskeyProvider.userID(account:)`), Secure Enclave owner keys. |
 | `ColophonSession` | The session, the gate's source, blobs, the in-flight exchange loop, the owner operations. |
-| `ColophonSessionUI` | `LibraryFlowGate` (renders a `LibraryFlow`), `LibraryPage`, `LibrarySignInControl`, `LibraryPasskeyNudge`, `NoticesView`. |
 | `ColophonSavedKit`, `ColophonBooksKit`, `ColophonListeningKit`, `ColophonNotesKit` | Typed commands and queries over `session.perform` and `session.query`. Unchanged by 0.5. |
 
 ## Configuration
@@ -303,7 +302,7 @@ refused:revoked` at the door, or refused by its own check once it has synced the
 ## Lock
 
 `lock()` overwrites the engine's keys and opened plaintext, drops it, and publishes `locked`; call it when the app enters the
-background. `unlock()` opens it again (silent for a Secure Enclave member key); `LibraryFlowGate` calls it when the scene becomes active. `restore()` and `refresh()` leave a locked session locked.
+background. `unlock()` opens it again (silent for a Secure Enclave member key); Your app can call it when its scene becomes active. `restore()` and `refresh()` leave a locked session locked.
 
 ## Errors
 

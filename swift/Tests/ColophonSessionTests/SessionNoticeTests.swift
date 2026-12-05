@@ -1,9 +1,7 @@
 import Foundation
 import Observation
-import SwiftUI
 import Testing
-import ColophonSession
-@testable import ColophonSessionUI
+@testable import ColophonSession
 
 /// A deterministic session source: it never opens a file or a key, it only publishes values.
 @Observable @MainActor private final class FakeSession: LibrarySessionSource {
@@ -39,7 +37,7 @@ private func activation() -> SeenActivation {
                    receipted: [Receipted(home: "44444444444444444444444444444444", receivedMs: 5)])
 }
 
-/// The scene lock and the security notices of an open session, which `LibraryFlowGate` shows over the content.
+/// The scene lock and the security notices of an open session.
 @MainActor struct SessionNoticeTests {
     /// The gate locks when the scene goes inactive or to the background, by default at once; one value delays or turns
     /// it off; returning unlocks a locked session and refreshes an open one.

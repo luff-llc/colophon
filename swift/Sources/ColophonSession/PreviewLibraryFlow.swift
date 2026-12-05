@@ -1,4 +1,3 @@
-import ColophonSession
 import Foundation
 import Observation
 
@@ -6,7 +5,7 @@ import Observation
 /// it in any state with `init(state:)`, or let it walk one of the main journeys from `start()` with `init(journey:)`.
 @Observable @MainActor public final class PreviewLibraryFlow: LibraryFlow {
     /// The journeys a person can take at first launch.
-    public enum Journey: Sendable, Equatable {
+    enum Journey: Sendable, Equatable {
         /// First app, first device: the library is made silently.
         case newPerson
         /// A second app on a device whose other app made the library; then Add Passkey.
@@ -27,8 +26,8 @@ import Observation
     public private(set) var protection: LibraryProtection
     public var isOffline = false
     public var passkeyNudgeDue = false
-    public var canAskAnotherDevice = true
-    public var unsentItemsIfLeft: Int?
+    public internal(set) var canAskAnotherDevice = true
+    public internal(set) var unsentItemsIfLeft: Int?
     public private(set) var keys: [LibraryKey]
     public private(set) var devices: [LibraryDevice]
     public private(set) var access: [LibraryAccess]
@@ -48,14 +47,14 @@ import Observation
     }
 
     /// Whether a passkey for the library can be found on this device (for `signInWithPasskey()`).
-    public var passkeyHere: Bool
+    var passkeyHere: Bool
     /// The next passkey sheet is cancelled by the person.
-    public var cancelsNextPasskey = false
-    public private(set) var journey: Journey?
+    var cancelsNextPasskey = false
+    private(set) var journey: Journey?
     /// What was called, in order, for tests.
-    public private(set) var calls: [String] = []
+    private(set) var calls: [String] = []
     /// Asked to be let in, and how many times it checked.
-    public private(set) var checks = 0
+    private(set) var checks = 0
     private var approved = false
     private var setAside = 0
 
@@ -83,13 +82,13 @@ import Observation
     }
 
     /// A flow that walks `journey` from `start()`.
-    public convenience init(journey: Journey) {
+    convenience init(journey: Journey) {
         let passkey: Bool = if case .newDeviceWithPasskey = journey { true } else { false }
         self.init(state: .starting, protection: .thisDeviceOnly, passkeyHere: passkey)
         self.journey = journey
     }
 
-    public func put(_ state: LibraryState) { self.state = state }
+    func put(_ state: LibraryState) { self.state = state }
     public func show(_ kind: LibraryNotice.Kind) { notice = LibraryNotice(kind: kind) }
 
     // MARK: LibraryFlow
@@ -178,7 +177,7 @@ import Observation
     }
 
     /// The other device scanned the code and allowed this one.
-    public func approveFromOtherDevice() { approved = true }
+    func approveFromOtherDevice() { approved = true }
 
     public func checkAgain() async {
         calls.append("checkAgain")
@@ -252,7 +251,7 @@ import Observation
     }
 
     /// Items moved aside by `setAsideAndContinue()`, never deleted.
-    public var itemsSetAside: Int { setAside }
+    var itemsSetAside: Int { setAside }
 
     // MARK: Helpers
 
