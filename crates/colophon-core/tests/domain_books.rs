@@ -296,7 +296,7 @@ fn validation_boundaries_and_generated_specs() {
         &json!({"id":"legacy:b","pages":null,"publicationYear":-1})
     ));
     assert_eq!(ReadingBooks.operations().len(), 10);
-    assert_eq!(ReadingBooks.queries().len(), 10);
+    assert_eq!(ReadingBooks.queries().len(), 11);
     let mut s = BooksState::default();
     apply(&mut s, 1, "unknown", json!({}));
     assert_eq!(q(&s, "invalid", json!({}))["value"]["total"], 0);

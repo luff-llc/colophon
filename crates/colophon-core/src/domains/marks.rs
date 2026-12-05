@@ -36,7 +36,10 @@ pub(crate) fn mark(
     via: Option<&str>,
     who: Attribution<'_>,
 ) -> Mark {
-    let text = |s: Option<&str>| s.filter(|s| !s.is_empty()).map_or(Value::Null, |s| json!(s));
+    let text = |s: Option<&str>| {
+        s.filter(|s| !s.is_empty())
+            .map_or(Value::Null, |s| json!(s))
+    };
     Mark {
         order: (who.clock, who.author.to_owned(), id.to_owned()),
         value: json!({

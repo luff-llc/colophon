@@ -147,6 +147,24 @@ fn predicate(v: &Value, depth: usize, out: &mut Unknown) {
     }
 }
 
+fn records(value: Option<&Value>, out: &mut Unknown) {
+    for r in value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(e) = r.as_object() {
+            extra(e, &["namespace", "access", "kinds"], "terms.records[]", out);
+            value_in(
+                e.get("access"),
+                &["read", "propose", "write"],
+                "terms.records.access",
+                out,
+            );
+        }
+    }
+}
+
 /// Scan terms.
 pub fn terms(v: &Value, out: &mut Unknown) {
     let Some(m) = v.as_object() else { return };
@@ -165,22 +183,7 @@ pub fn terms(v: &Value, out: &mut Unknown) {
         "terms",
         out,
     );
-    for r in m
-        .get("records")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if let Some(e) = r.as_object() {
-            extra(e, &["namespace", "access", "kinds"], "terms.records[]", out);
-            value_in(
-                e.get("access"),
-                &["read", "propose", "write"],
-                "terms.records.access",
-                out,
-            );
-        }
-    }
+    records(m.get("records"), out);
     for s in m
         .get("services")
         .and_then(Value::as_array)
@@ -236,6 +239,7 @@ pub fn authority_fields(kind: &str, body: &Value) -> Option<Unknown> {
     let known: &[&str] = match kind {
         "grant" => &["request", "terms", "shares"],
         "renew" => &["member", "expires", "shares"],
+        "widen" => &["member", "records", "shares"],
         "revoke" => &["member", "kept", "heads", "epochs"],
         "endSessions" => &["member"],
         "genesis" => &["label", "namespaces", "keyring"],
@@ -251,6 +255,10 @@ pub fn authority_fields(kind: &str, body: &Value) -> Option<Unknown> {
             epochs(m.get("shares"), "shares", &mut out);
         }
         "renew" => epochs(m.get("shares"), "shares", &mut out),
+        "widen" => {
+            records(m.get("records"), &mut out);
+            epochs(m.get("shares"), "shares", &mut out);
+        }
         "revoke" => {
             for h in m
                 .get("heads")

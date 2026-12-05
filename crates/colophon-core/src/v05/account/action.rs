@@ -617,6 +617,21 @@ impl Account {
         Ok(self.batch_action("renew", batch))
     }
 
+    /// Widen a current member's record access with the control rule.
+    pub fn begin_widen(
+        &self,
+        member: &str,
+        records: &[Value],
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<PendingAction> {
+        self.require_writable()?;
+        let batch = crate::v05::write::records::prepare_widen(
+            &self.writable_objects(), self.now_ms, signers, member, records, &self.d.keys, seed,
+        )?;
+        Ok(self.batch_action("widen", batch))
+    }
+
     /// End a member (§9.5): `kept` and `heads` from the headers this account holds, and, unless
     /// the vault is retiring, a new epoch sealed without the member. While the vault is
     /// retiring the entry carries no epochs and the action's [`ActionInfo`] says a `rekey` is
