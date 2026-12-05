@@ -256,6 +256,19 @@ public struct AdditionalController: Sendable {
 /// A member's request for access, as an approver sees it. It carries no code: approving it spends a
 /// confirmed pairing for exactly its key (spec §9.1), from the six-digit code (`beginApproval`,
 /// `approvalCode`) or from scanning the request on the joining device's screen (`scanRequest`).
+/// A change an app or agent with propose access suggested (spec §11.6), waiting for a person: its operation, namespace,
+/// kind, who suggested it (a member's key ID) and the payload as signed (JSON).
+public struct Suggestion: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let namespace: String
+    public let kind: String
+    public let proposer: String
+    public let payload: Data
+    public init(id: String, namespace: String, kind: String, proposer: String, payload: Data) {
+        self.id = id; self.namespace = namespace; self.kind = kind; self.proposer = proposer; self.payload = payload
+    }
+}
+
 public struct AccessRequest: Equatable, Sendable, Identifiable {
     /// The member's key ID.
     public let id: String

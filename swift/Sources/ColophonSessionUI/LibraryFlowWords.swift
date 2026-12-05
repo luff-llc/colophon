@@ -280,6 +280,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
         return lines
     }
     public static let noAccess = "No other apps or agents can use your library."
+    public enum Suggestions {
+        public static let title = "Waiting for you"
+        public static let footer = "Apps and agents that can only suggest changes leave them here. Nothing changes until you accept."
+        public static let accept = "Accept"
+        public static let decline = "Don’t Accept"
+        public static func from(_ name: String, part: String) -> String { "From \(name), in \(part)" }
+    }
     public static let removeAccess = "Remove"
     public func removeAccessConfirmation(_ name: String) -> (title: String, message: String) {
         ("Remove access for “\(name)”?", "It can no longer read or change your library. What it already read stays with it.")

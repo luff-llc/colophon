@@ -222,6 +222,8 @@ pub struct ProposalInfo {
     pub proposer: String,
     /// The proposal's kind.
     pub kind: String,
+    /// What it proposes: the operation's payload, as signed. A person sees it before accepting.
+    pub payload: serde_json::Value,
     /// `pending`, `accepted` or `declined`.
     pub state: String,
     /// Who resolved it.
@@ -1131,6 +1133,7 @@ impl Account {
                     id: p.id.clone(),
                     proposer: p.proposer.clone(),
                     kind: p.kind.clone(),
+                    payload: p.payload.clone(),
                     state: state.into(),
                     by,
                     final_: false,

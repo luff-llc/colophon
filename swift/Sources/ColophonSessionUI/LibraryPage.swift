@@ -379,10 +379,26 @@ struct LibraryAccessView: View {
     let presentation: LibraryFlowPresentation
     @State private var removing: LibraryAccess?
     @State private var lettingIn = false
+    @State private var suggestions: [LibrarySuggestion] = []
 
     var body: some View {
         let words = presentation.words
         Form {
+            if !suggestions.isEmpty {
+                Section {
+                    ForEach(suggestions) { suggestion in
+                        LibrarySuggestionRow(suggestion: suggestion) {
+                            Task { await flow.accept(suggestion); suggestions = await flow.suggestions() }
+                        } decline: {
+                            Task { await flow.decline(suggestion); suggestions = await flow.suggestions() }
+                        }
+                    }
+                } header: {
+                    Text(LibraryFlowWords.Suggestions.title)
+                } footer: {
+                    Text(LibraryFlowWords.Suggestions.footer)
+                }
+            }
             Section {
                 if flow.access.isEmpty {
                     Text(LibraryFlowWords.noAccess).foregroundStyle(.secondary).accessibilityIdentifier("library.access.none")
@@ -410,6 +426,7 @@ struct LibraryAccessView: View {
         .navigationTitle(LibraryFlowWords.Page.access)
         .disabled(flow.isWorking)
         .sheet(isPresented: $lettingIn) { LibraryLetDeviceInSheet(flow: flow, presentation: presentation, forAgents: true) }
+        .task(id: flow.session?.revision) { suggestions = await flow.suggestions() }
         .confirmationDialog(removing.map { words.removeAccessConfirmation($0.name).title } ?? "",
                             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             titleVisibility: .visible, presenting: removing) { access in
@@ -419,6 +436,31 @@ struct LibraryAccessView: View {
         } message: { access in
             Text(words.removeAccessConfirmation(access.name).message)
         }
+    }
+}
+
+/// One suggestion waiting for the person: who suggested it, which part, what it says, Accept and Don't Accept.
+struct LibrarySuggestionRow: View {
+    let suggestion: LibrarySuggestion
+    let accept: () -> Void
+    let decline: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LibraryItemRow(symbol: "text.bubble", title: suggestion.line ?? suggestion.kind,
+                           lines: [LibraryFlowWords.Suggestions.from(suggestion.from, part: LibraryFlowWords.part(suggestion.namespace))])
+            HStack {
+                Button(LibraryFlowWords.Suggestions.accept, action: accept)
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("library.suggestion.\(suggestion.id).accept")
+                Spacer(minLength: 16)
+                Button(LibraryFlowWords.Suggestions.decline, role: .destructive, action: decline)
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("library.suggestion.\(suggestion.id).decline")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("library.suggestion.\(suggestion.id)")
     }
 }
 

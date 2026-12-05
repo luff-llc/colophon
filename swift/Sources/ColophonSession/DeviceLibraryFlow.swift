@@ -839,6 +839,42 @@ public struct LibraryFlowSettings: Sendable {
         }
     }
 
+    public func suggestions() async -> [LibrarySuggestion] {
+        guard let session else { return [] }
+        let names = Dictionary(session.members.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+        var found: [LibrarySuggestion] = []
+        for namespace in app.namespaces {
+            guard let waiting = try? await session.suggestions(in: namespace) else { continue }
+            found += waiting.map {
+                LibrarySuggestion(id: $0.id, namespace: $0.namespace, from: names[$0.proposer] ?? $0.proposer, kind: $0.kind,
+                                  line: Self.line(of: $0.payload))
+            }
+        }
+        return found
+    }
+    public func accept(_ suggestion: LibrarySuggestion) async { await resolve(suggestion, accept: true) }
+    public func decline(_ suggestion: LibrarySuggestion) async { await resolve(suggestion, accept: false) }
+
+    private func resolve(_ suggestion: LibrarySuggestion, accept: Bool) async {
+        await manage { session in
+            let waiting = try await session.suggestions(in: suggestion.namespace)
+            guard let found = waiting.first(where: { $0.id == suggestion.id }) else { throw SessionError.destinationChanged }
+            try await session.resolve([found], accept: accept, observed: session.observedRevision)
+            if session.hasConfiguredHomes { await session.syncNow() }
+        }
+    }
+
+    /// The first text a payload carries under a common name, cut to one short line.
+    nonisolated static func line(of payload: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else { return nil }
+        for key in ["title", "text", "note", "body", "name", "quote"] {
+            if let text = (object[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                return text.count > 140 ? String(text.prefix(139)) + "…" : text
+            }
+        }
+        return nil
+    }
+
     public func leave() async {
         var left = false
         await manage { session in

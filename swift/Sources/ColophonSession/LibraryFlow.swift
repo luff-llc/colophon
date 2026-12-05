@@ -192,6 +192,19 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     }
 }
 
+/// A change an app or agent suggested, waiting for the person: who suggested it (its own name), which part of the
+/// library, what kind of change, and a short line of what it says when the change carries text.
+public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var namespace: String
+    public var from: String
+    public var kind: String
+    public var line: String?
+    public init(id: String, namespace: String, from: String, kind: String, line: String?) {
+        self.id = id; self.namespace = namespace; self.from = from; self.kind = kind; self.line = line
+    }
+}
+
 /// The flow an app holds for the life of its process. Implemented in `ColophonSession`
 /// (`DeviceLibraryFlow`); the screens in `ColophonSessionUI` take `any LibraryFlow`.
 /// Every method returns when the state has settled; none throws to the screen.
@@ -249,10 +262,21 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     func refuse(_ asking: DeviceAsking) async
     func removeDevice(_ id: String) async
     func removeAccess(_ id: String) async
+    /// What apps and agents with propose access suggested in the parts this app changes, waiting for the person.
+    func suggestions() async -> [LibrarySuggestion]
+    /// Accept: the change is made, as the suggester's own. Decline: it is not. Either way it stops waiting.
+    func accept(_ suggestion: LibrarySuggestion) async
+    func decline(_ suggestion: LibrarySuggestion) async
 
     /// Moves this app's records of another or keyless library aside (never deletes them) and
     /// opens the device's library, making one if the device has none.
     func setAsideAndContinue() async
     /// Leaves the library on this device. Records that never reached a home are kept aside.
     func leave() async
+}
+
+public extension LibraryFlow {
+    func suggestions() async -> [LibrarySuggestion] { [] }
+    func accept(_ suggestion: LibrarySuggestion) async {}
+    func decline(_ suggestion: LibrarySuggestion) async {}
 }

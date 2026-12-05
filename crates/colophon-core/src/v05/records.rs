@@ -1286,6 +1286,8 @@ pub struct ProposalStatus {
     pub kind: String,
     /// The proposal's clock.
     pub clock: u64,
+    /// What it proposes: the operation's payload, as the proposer signed it.
+    pub payload: Value,
     /// Standing.
     pub state: ProposalState,
     /// Operation IDs of later valid resolutions: evidence only.
@@ -2567,6 +2569,7 @@ fn fold_proposals(
                     .unwrap_or_default()
                     .to_string(),
                 clock: r.clock,
+                payload: pt.get("payload").cloned().unwrap_or(Value::Null),
                 state: ProposalState::Pending,
                 evidence: Vec::new(),
                 ignored: Vec::new(),
