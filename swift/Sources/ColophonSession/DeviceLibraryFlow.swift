@@ -245,6 +245,7 @@ public struct LibraryFlowSettings: Sendable {
             state = .open(arrival)
             if isOffline || candidate.settledSyncState == .unauthorized { notice = LibraryNotice(kind: .notSyncing) }
             keepSession = true
+            if note.ownerPasskey == nil, hasOwner { declareCatalog(in: candidate) }
         }
     }
 
@@ -268,9 +269,21 @@ public struct LibraryFlowSettings: Sendable {
             loadNudge(for: account)
             session = candidate
             state = .open(.created)
+            declareCatalog(in: candidate)
         } catch {
             candidate.stopSync()
             throw error
+        }
+    }
+
+    /// Declares the shared catalog (`LibraryCatalog`) once this device holds the library's own key as a device key: the
+    /// first LUFF app to open a library that lacks it adds it, so one app's data can point at another's. In the
+    /// background; a failure is logged and tried again on the next open.
+    private func declareCatalog(in session: ColophonSession) {
+        Task { [weak session] in
+            guard let session else { return }
+            do { try await session.ensureCatalog() }
+            catch { Self.log.notice("catalog not declared: \(Self.kind(of: error), privacy: .public)") }
         }
     }
 

@@ -1121,6 +1121,57 @@ actor SessionWorker {
             return try await reconcile()
         }
     }
+    /// Declares the catalog namespaces this library lacks (`namespace.add`) and widens this device's member to write the
+    /// catalog namespaces its grant does not cover (`widen`), signed by the owner key this device holds. Only for an owner
+    /// key that signs without asking (a device key): a passkey owner is never prompted for this, and nothing is done. Nil
+    /// when nothing was needed or possible; otherwise the snapshot after both entries.
+    func ensureCatalog(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
+        guard ownerController.form == .raw, !catalog.isEmpty else { return nil }
+        return try await gated {
+            if engine == nil { _ = try await reconcile() }
+            guard let engine, let member = memberID else { return nil }
+            let declared = Self.declaredNames(try await engine.run { try $0.namespacesJson() })
+            let current = try await engine.run { try $0.members() }.first { $0.id == member && $0.revokedAt == nil && !$0.provisional }
+            guard let current, let grant = current.grant else { return nil }
+            let missing = catalog.filter { !declared.contains($0.namespace) }
+            let unreachable = catalog.map(\.namespace).filter { !grant.namespaces.contains($0) }
+            guard !missing.isEmpty || !unreachable.isEmpty else { return nil }
+            let declarations = try Self.declarationsJSON(missing)
+            let records = try Self.writeRecordsJSON(unreachable)
+            try await withOwner { owner, custody, ownerID in
+                if !missing.isEmpty {
+                    let signers = try await signers(owner, ownerID: ownerID, need: .control)
+                    let written = try await owner.execute(custody: custody) { engine in
+                        try withEntropy(32) { try engine.beginAddNamespaces(declarationsJson: declarations, signers: signers, entropy: $0) }
+                    }
+                    try await persist(written, on: owner)
+                }
+                if !unreachable.isEmpty {
+                    let signers = try await signers(owner, ownerID: ownerID, need: .member)
+                    let written = try await owner.execute(custody: custody) { engine in
+                        try withEntropy(32) { try engine.beginWiden(member: member, recordsJson: records, signers: signers, entropy: $0) }
+                    }
+                    try await persist(written, on: owner)
+                }
+            }
+            return try await reconcile()
+        }
+    }
+    nonisolated static func declaredNames(_ json: String) -> Set<String> {
+        let list = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]] ?? []
+        return Set(list.compactMap { $0["namespace"] as? String })
+    }
+    nonisolated static func declarationsJSON(_ catalog: [CatalogNamespace]) throws -> String {
+        let items: [[String: Any]] = try catalog.map {
+            guard let kinds = try JSONSerialization.jsonObject(with: Data($0.kindsJSON.utf8)) as? [Any] else { throw SessionError.invalidCommand }
+            return ["namespace": $0.namespace, "kinds": kinds]
+        }
+        return String(decoding: try JSONSerialization.data(withJSONObject: items, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
+    }
+    nonisolated static func writeRecordsJSON(_ namespaces: [String]) throws -> String {
+        let items = namespaces.map { ["namespace": $0, "access": "write"] }
+        return String(decoding: try JSONSerialization.data(withJSONObject: items, options: [.sortedKeys]), as: UTF8.self)
+    }
     private nonisolated static func usableOwnerSlots(controllers: [Controller], slots: [SlotInfo]) -> [Set<String>] {
         let active = controllers.filter { !$0.suspended && !$0.provisional }
         let activeIDs = Set(active.map(\.id))
