@@ -2,6 +2,10 @@
 
 ## 0.6.0 (unreleased)
 
+- Records and receipts that arrive ahead of their verification data wait in a bounded device-local queue and are checked again when that data arrives.
+- Sync limits change-feed cursors to 256 bytes and keeps the last valid cursor when a response exceeds the limit.
+- Sync validates receipt object and home identifiers before using them in storage paths.
+
 - Every format before 0.5, and every path that moved an older library into 0.5, is removed from the Rust crates, the SDKs and the JavaScript package. There is no migration or compatibility layer; one upgrade tool will follow. The JavaScript package root is the session API.
 - New `colophon` command-line client: create an account, ask to join one, approve, read and write records, exchange messages between members (`say`, `inbox`), sign calls for a service, and import books and saved articles. See `docs/cli.md`.
 - New `colophon mcp`: a member serves its granted library to a chat app over MCP, on standard input and output, local HTTP, or through a relay with device pairing.

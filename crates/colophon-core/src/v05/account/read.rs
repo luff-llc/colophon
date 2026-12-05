@@ -995,6 +995,15 @@ impl Account {
                 _ => {}
             }
         }
+        for path in &self.foreign_records {
+            if path.split('/').nth(2) == Some(namespace) {
+                view.refused.push(Rejection {
+                    id: path.clone(),
+                    author: String::new(),
+                    reason: "malformed".into(),
+                });
+            }
+        }
         Ok(Outcome::success(view))
     }
 
