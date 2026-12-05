@@ -41,6 +41,30 @@ public struct LibraryFlowSettings: Sendable {
     }
 }
 
+/// The library already held by this app. Its old session uses the existing owner to admit the
+/// signed device request and add `deviceOwner` with control, approve and recover roles. Use
+/// `ColophonSession.addController(_:label:roles:immediate:)` with a label such as "iPhone (shared)" and
+/// `immediate: false`. Repeat after a hosted transition becomes final to provision the controller's slot.
+/// For a local library the old session and DeviceApp use the same record store. Sync both changes
+/// to the existing home if hosted, then lock the old session before returning.
+/// A retry can present the same request and owner again, so skip any admission steps already recorded.
+public struct ExistingLibrary: Sendable {
+    let account: String
+    let home: URL?
+    let homeLabel: String
+    let oldMemberID: String
+    let admit: @MainActor @Sendable (_ request: Data, _ deviceOwner: any AsyncKeyProvider) async throws -> Void
+
+    public init(account: String, home: URL?, homeLabel: String, oldMemberID: String,
+                admit: @escaping @MainActor @Sendable (_ request: Data, _ deviceOwner: any AsyncKeyProvider) async throws -> Void) {
+        self.account = account
+        self.home = home
+        self.homeLabel = homeLabel
+        self.oldMemberID = oldMemberID
+        self.admit = admit
+    }
+}
+
 @MainActor @Observable public final class DeviceLibraryFlow: LibraryFlow {
     public private(set) var state: LibraryState = .starting
     public private(set) var session: ColophonSession?
@@ -122,6 +146,7 @@ public struct LibraryFlowSettings: Sendable {
     }
     private var nudge = Nudge()
     private var pendingApproval: (asking: DeviceAsking, scanned: ScannedRequest, context: UUID)?
+    @ObservationIgnored private var pendingAdoption: (library: ExistingLibrary, currentAccount: String)?
 
     public init(app: DeviceApp, settings: LibraryFlowSettings,
                 ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies()) {
@@ -133,8 +158,88 @@ public struct LibraryFlowSettings: Sendable {
     }
 
     public func start() async {
-        guard !isWorking, session == nil else { return }
+        guard !isWorking, session == nil, pendingAdoption == nil else { return }
         await performLaunch()
+    }
+
+    public func adopt(_ existing: ExistingLibrary) async {
+        guard !isWorking, session == nil else { return }
+        pendingAdoption = nil
+        await performAdoption(existing)
+    }
+
+    private func performAdoption(_ existing: ExistingLibrary, settingAside current: String? = nil) async {
+        isWorking = true
+        notice = nil
+        defer { isWorking = false }
+        do {
+            if let current {
+                guard try app.keychain.account()?.account == current else { throw SessionError.destinationChanged }
+                let records = try await LibraryRecords.inspect(app.records, now: settings.now())
+                let keychain = app.keychain
+                try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now(),
+                                                  keepingSource: records.account == existing.account) {
+                    try keychain.deselect(current)
+                }
+                pendingAdoption = nil
+                state = .starting
+            }
+            let note = try app.keychain.account()
+            if let note, note.account != existing.account {
+                let records = try await LibraryRecords.inspect(app.records, now: settings.now())
+                pendingAdoption = (existing, note.account)
+                state = .otherLibrary(OtherLibrary(unsentItems: records.unsentItems, unsentItemsKnown: records.unsentItemsKnown))
+                return
+            }
+            let ownerID = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
+            let candidate: ColophonSession
+            if let note {
+                // Admission may have finished before registration or retirement of the old member.
+                guard note.home == existing.home,
+                      case .opened(let opened) = try await ColophonDevice.open(app, owner: app.keychain.ownerKeys)
+                else { throw SessionError.destinationChanged }
+                candidate = opened
+            } else {
+                candidate = try await ColophonDevice.adopt(app, account: existing.account, home: existing.home,
+                                                           homeLabel: existing.homeLabel, admit: existing.admit)
+            }
+            var keepSession = false
+            defer { if !keepSession { candidate.stopSync() } }
+            guard let note = try app.keychain.account(), note.account == existing.account, note.home == existing.home,
+                  candidate.libraryID == note.account, candidate.memberID == note.memberID, candidate.hasUsableContent,
+                  ColophonDevice.hasControl(ownerID, in: candidate),
+                  let oldMember = candidate.members.first(where: { $0.id == existing.oldMemberID && $0.kind == .app })
+            else { throw SessionError.notReady }
+            if oldMember.revokedAt == nil {
+                guard let grant = oldMember.grant,
+                      let deviceGrant = candidate.members.first(where: { $0.id == note.memberID && $0.kind == .device })?.grant,
+                      Set(grant.namespaces).isSubset(of: Set(deviceGrant.namespaces)),
+                      Set(grant.access).isSubset(of: Set(deviceGrant.access))
+                else { throw SessionError.notReady }
+            }
+            try Task.checkCancellation()
+            _ = try registerApp(in: existing.account)
+            if oldMember.revokedAt == nil {
+                try await candidate.revoke(memberID: oldMember.id)
+                if existing.home != nil { await candidate.syncNow() }
+            }
+            // The adoption's own key changes (this device let in, its owner added, the app member retired) are not news.
+            await acceptHistory(candidate)
+            deviceOwnerID = ownerID
+            if let address = existing.home {
+                let expected = settings.defaultHomeBase.appendingPathComponent(existing.account)
+                home = LibraryHome(name: existing.homeLabel, address: address,
+                                   isDefault: normalizedAddress(address) == normalizedAddress(expected))
+            }
+            loadNudge(for: existing.account)
+            session = candidate
+            state = .open(.returning)
+            if isOffline || candidate.settledSyncState == .unauthorized { notice = LibraryNotice(kind: .notSyncing) }
+            keepSession = true
+        } catch {
+            if pendingAdoption == nil { state = .unreachable }
+            notice = LibraryNotice(kind: Self.notice(for: error))
+        }
     }
 
     public func acknowledgeArrival() {
@@ -146,7 +251,13 @@ public struct LibraryFlowSettings: Sendable {
     public func setAsideAndContinue() async {
         guard !isWorking else { return }
         switch state {
-        case .foundRecords, .otherLibrary: await performLaunch(settingAside: true)
+        case .otherLibrary:
+            if let pendingAdoption {
+                await performAdoption(pendingAdoption.library, settingAside: pendingAdoption.currentAccount)
+            } else {
+                await performLaunch(settingAside: true)
+            }
+        case .foundRecords: await performLaunch(settingAside: true)
         default: break
         }
     }
@@ -781,33 +892,64 @@ public struct LibraryFlowSettings: Sendable {
         if let pendingApproval { try? await session.abandonApproval(pendingApproval.scanned.pairing) }
         pendingApproval = nil
         let context = session.context
-        guard code.utf8.count <= 1 << 16,
-              let scanned = try? await session.scanRequest(Data(code.utf8)), session.context == context else { return nil }
+        guard let envelope = Self.requestEnvelope(code),
+              let scanned = try? await session.scanRequest(envelope), session.context == context else { return nil }
         let request = scanned.request
-        guard request.kind == .device, request.id != session.memberID else {
+        let kind: DeviceAsking.Kind? = switch request.kind {
+        case .device: .device
+        case .app: .app
+        case .agent: .agent
+        default: nil
+        }
+        guard let kind, request.id != session.memberID else {
             try? await session.abandonApproval(scanned.pairing)
             return nil
         }
-        let asking = DeviceAsking(id: request.id, name: request.label, reads: request.namespaces,
-                                  changes: request.writeNamespaces)
+        let asking = DeviceAsking(id: request.id, name: request.label, kind: kind, reads: request.namespaces,
+                                  changes: request.writeNamespaces, suggests: request.proposeNamespaces,
+                                  ends: request.requestedEnd)
         pendingApproval = (asking, scanned, context)
         return asking
     }
 
+    /// The signed request a code carries: the envelope's JSON as another device's QR code shows it, or the same bytes as
+    /// one base64url line, as the `colophon` CLI, Galley and the web join print it. Nil for anything else.
+    nonisolated static func requestEnvelope(_ code: String) -> Data? {
+        let text = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.utf8.count <= 1 << 17 else { return nil }
+        if text.hasPrefix("{") { return text.utf8.count <= 1 << 16 ? Data(text.utf8) : nil }
+        guard text.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
+        var base64 = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
+        guard let bytes = Data(base64Encoded: base64), bytes.count <= 1 << 16, bytes.first == UInt8(ascii: "{") else { return nil }
+        return bytes
+    }
+
+    /// Allows the request read by `read(code:)`. `asking.ends` may be earlier than the end the request asked for, never
+    /// later and never removed when it asked for one; the access then ends at that time (`terms.expires`).
     public func allow(_ asking: DeviceAsking) async {
         await manage { session in
-            guard let approval = pendingApproval, approval.asking == asking, approval.context == session.context else {
+            guard let approval = pendingApproval, approval.asking.id == asking.id, approval.context == session.context else {
                 throw SessionError.destinationChanged
             }
+            if let asked = approval.asking.askedEnd, asking.ends.map({ $0 > asked }) ?? true { throw SessionError.invalidCommand }
             pendingApproval = nil
-            try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing)
+            let grant = asking.ends.map {
+                RecordGrantOptions(namespaces: nil, access: nil, expires: Self.termsDate($0), writeBudget: nil)
+            }
+            try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing, grant: grant)
             if session.hasConfiguredHomes { await session.syncNow() }
         }
     }
 
+    /// A date as terms write it (spec 0.5 §2: UTC `YYYY-MM-DDTHH:mm:ssZ`).
+    nonisolated static func termsDate(_ date: Date) -> String {
+        date.formatted(Date.ISO8601FormatStyle())
+    }
+
     public func refuse(_ asking: DeviceAsking) async {
         await manage { session in
-            guard let approval = pendingApproval, approval.asking == asking, approval.context == session.context else {
+            guard let approval = pendingApproval, approval.asking.id == asking.id, approval.context == session.context else {
                 throw SessionError.destinationChanged
             }
             pendingApproval = nil
@@ -829,6 +971,42 @@ public struct LibraryFlowSettings: Sendable {
             try await session.revoke(memberID: id)
             if session.hasConfiguredHomes { await session.syncNow() }
         }
+    }
+
+    public func suggestions() async -> [LibrarySuggestion] {
+        guard let session else { return [] }
+        let names = Dictionary(session.members.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+        var found: [LibrarySuggestion] = []
+        for namespace in app.namespaces {
+            guard let waiting = try? await session.suggestions(in: namespace) else { continue }
+            found += waiting.map {
+                LibrarySuggestion(id: $0.id, namespace: $0.namespace, from: names[$0.proposer] ?? $0.proposer, kind: $0.kind,
+                                  line: Self.line(of: $0.payload))
+            }
+        }
+        return found
+    }
+    public func accept(_ suggestion: LibrarySuggestion) async { await resolve(suggestion, accept: true) }
+    public func decline(_ suggestion: LibrarySuggestion) async { await resolve(suggestion, accept: false) }
+
+    private func resolve(_ suggestion: LibrarySuggestion, accept: Bool) async {
+        await manage { session in
+            let waiting = try await session.suggestions(in: suggestion.namespace)
+            guard let found = waiting.first(where: { $0.id == suggestion.id }) else { throw SessionError.destinationChanged }
+            try await session.resolve([found], accept: accept, observed: session.observedRevision)
+            if session.hasConfiguredHomes { await session.syncNow() }
+        }
+    }
+
+    /// The first text a payload carries under a common name, cut to one short line.
+    nonisolated static func line(of payload: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else { return nil }
+        for key in ["title", "text", "note", "body", "name", "quote"] {
+            if let text = (object[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                return text.count > 140 ? String(text.prefix(139)) + "…" : text
+            }
+        }
+        return nil
     }
 
     public func leave() async {
