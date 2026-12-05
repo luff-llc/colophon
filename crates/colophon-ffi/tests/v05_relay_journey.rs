@@ -481,7 +481,8 @@ fn journey(history: &str, homes: u8) {
     for r in &w.relays {
         r.set_clock(now);
     }
-    ticks_until("the veto is recorded at the home", 3, &w.relays, || w.relays[0].head_seq("/head") > before_veto);
+    // At quorum two the veto may reach this home by forwarding from the other: wait for that I/O.
+    forwarded("the veto is recorded at the home", &w.relays, || w.relays[0].head_seq("/head") > before_veto);
     clean(sync(&mut w, &dev1, &mac, &m1), "the veto reaches the Mac");
     assert!(!dev1.pending().unwrap().iter().any(|p| p.digest == digest), "the veto is recorded at the home and reaches the Mac");
 }
