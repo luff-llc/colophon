@@ -1500,6 +1500,7 @@ pub(crate) fn validate_command_input(kind: &str, input: &Value) -> bool {
         author_label: String::new(),
         origin: "person".into(),
         clock: 0,
+        authority: None,
         created: String::new(),
         payload: input.clone(),
     })

@@ -81,6 +81,9 @@ pub struct OperationView {
     pub origin: String,
     /// Logical order.
     pub clock: u64,
+    /// The verified authority sequence cited by an operation in a declared kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<u64>,
     /// Author's timestamp.
     pub created: String,
     /// Exact payload fields.

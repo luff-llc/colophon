@@ -1,0 +1,29 @@
+{
+  "document": {
+    "name": "task",
+    "version": 2,
+    "merge": "fields",
+    "fields": {
+      "status": {"type": "string", "max": 20},
+      "summary": {"type": "string", "max": 40},
+      "priority": {"type": "integer"}
+    },
+    "required": ["status"],
+    "maxBytes": 120,
+    "rules": {
+      "transitions": {"status": {"": ["open"], "open": ["done"]}},
+      "requiredWhen": {"status=done": ["summary"]},
+      "writers": {"priority": ["controllers"]}
+    }
+  },
+  "operations": [
+    {"payload": {"id": "x", "status": "done", "summary": "Premature"}, "refusal": "transitions"},
+    {"payload": {"id": "x", "status": "open"}},
+    {"payload": {"id": "x", "priority": 4}, "refusal": "writers"},
+    {"payload": {"id": "x", "status": "done"}, "refusal": "requiredWhen"},
+    {"payload": {"id": "x", "summary": "Finished"}},
+    {"payload": {"id": "x", "status": "done"}}
+  ],
+  "expected": {"status": "done", "summary": "Finished"},
+  "invalid": 3
+}

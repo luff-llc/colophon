@@ -192,6 +192,9 @@ fn judge_one(
     let Some(pt) = opened else {
         return Err(LiveVerdict::Refused("invalidPayload"));
     };
+    if auth.kinds(&hd.namespace).is_some() {
+        return Err(LiveVerdict::Refused("invalidPayload"));
+    }
     let kind = pt.get("kind").and_then(Value::as_str).unwrap_or_default();
     let payload = pt.get("payload").cloned().unwrap_or(Value::Null);
     if pt.get("v").and_then(Value::as_u64) != Some(1)

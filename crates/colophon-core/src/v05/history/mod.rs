@@ -133,11 +133,9 @@ pub struct Persisted {
     folded_here: bool,
 }
 
-/// Current format of a local history checkpoint.
-/// 9: the state holds namespaces declared after creation and their kind documents, and an
-/// older build stopped at `namespace.add`, so its checkpoints (and the stop they hold) are
-/// rebuilt.
-const CHECKPOINT_VERSION: u32 = 9;
+/// Current format of a local history checkpoint. Version 10 replays stops at the
+/// authority entries for v2 kinds, namespace grants, and member links.
+const CHECKPOINT_VERSION: u32 = 10;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
