@@ -15,7 +15,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use colophon_core::v05::history::{verify_history, Persisted, Verdict};
+use colophon_core::v05::history::{verify_history, Objects, Persisted, State, Verdict};
 use colophon_core::v05::encoding::{bounds, digest};
 use colophon_core::v05::records::RecordAuthority;
 use colophon_core::v05::signature::RawEnvelope;
@@ -78,9 +78,17 @@ pub(super) fn load(req: &Value) -> R<Rc<Loaded>> {
     })
 }
 
-/// Whether a verdict made at one clock is the verdict at any later clock.
-fn settled(v: &Verdict) -> bool {
-    v.stop.is_none() && v.stopped.is_none() && v.held_until.is_none() && v.conflicts.is_empty()
+/// Whether a verdict over these objects, made at one clock, is the verdict at any later clock:
+/// nothing stopped, conflicting or held for a later time, and nothing the clock alone changes,
+/// that is no provisional activation (it becomes final, or is displaced by a veto, as time
+/// passes) and no pending object (a transition or veto whose window runs on the clock).
+fn settled(v: &Verdict, state: Option<&State>, objects: Option<&Objects>) -> bool {
+    v.stop.is_none()
+        && v.stopped.is_none()
+        && v.held_until.is_none()
+        && v.conflicts.is_empty()
+        && state.is_some_and(|s| s.activations().iter().all(|a| a.final_))
+        && objects.is_none_or(|o| o.pending.is_empty())
 }
 
 /// Run `f` on the kept entry of exactly this loaded state, if it is kept.
@@ -105,7 +113,7 @@ pub(super) fn view_of(l: &Rc<Loaded>, now_ms: i64) -> R<Rc<View>> {
         return Ok(v);
     }
     let v = Rc::new(view(h, now_ms)?);
-    let keep = settled(&v.verdict)
+    let keep = settled(&v.verdict, Some(&v.state), v.persisted.objects())
         && v.persisted.stop_floor().is_none()
         && v.persisted.stopped().is_none();
     if keep {
@@ -132,7 +140,10 @@ pub(super) fn authority_of(l: &Rc<Loaded>, v: &View, now_ms: i64) -> R<Rc<Record
     // Only a replay that is kept is checked again for being settled; a state that is not kept
     // (no `stateRef`) pays for one replay, as before.
     if with_entry(l, |_| ()).is_some()
-        && settled(&verify_history(&objects, &Persisted::default(), now_ms))
+        && {
+            let replay = verify_history(&objects, &Persisted::default(), now_ms);
+            settled(&replay, replay.state.as_ref(), Some(&objects))
+        }
     {
         with_entry(l, |e| e.authority = Some((now_ms, ra.clone())));
     }
@@ -146,7 +157,7 @@ pub(super) fn authority_of(l: &Rc<Loaded>, v: &View, now_ms: i64) -> R<Rc<Record
 pub(super) fn due_key(l: &Rc<Loaded>, now_ms: i64) -> Option<String> {
     with_entry(l, |_| ())?;
     let v = view_of(l, now_ms).ok()?;
-    if v.stopped || v.fork.is_some() || !settled(&v.verdict) {
+    if v.stopped || v.fork.is_some() || !settled(&v.verdict, Some(&v.state), v.persisted.objects()) {
         return None;
     }
     let objects = v.persisted.objects()?;
