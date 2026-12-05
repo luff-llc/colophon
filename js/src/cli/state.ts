@@ -14,6 +14,7 @@ export interface Configuration {
   home: string;
   records: RecordScope[];
   account?: string;
+  history?: 'public' | 'members';
   services?: ServiceTerms[];
   /** The subdirectory holding this directory's current member key, once it has taken a fresh one. */
   memberKeys?: string;
@@ -106,7 +107,7 @@ export async function open(directory: SecretDirectory, config: Configuration, op
     ownerController: config.role === 'owner' ? await FileKeyProvider.openOrCreate(join(root, 'owner')) : undefined,
     deviceSecrets: new FileDeviceSecrets(join(root, 'secrets')),
     homes: [{ endpoint: config.home, request, transport }],
-    history: 'members',
+    history: config.history ?? 'members',
   });
   return { session, provisioningError: () => provisioningError };
 }

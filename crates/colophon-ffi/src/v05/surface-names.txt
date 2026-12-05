@@ -35,7 +35,9 @@ AccountEngine.begin_grant_transition
 AccountEngine.begin_import
 AccountEngine.begin_keyring
 AccountEngine.begin_link
+AccountEngine.begin_link_member
 AccountEngine.begin_live_write
+AccountEngine.begin_member_link_proof
 AccountEngine.begin_propose
 AccountEngine.begin_rekey
 AccountEngine.begin_remove_controller
@@ -49,6 +51,7 @@ AccountEngine.begin_suspend
 AccountEngine.begin_transition
 AccountEngine.begin_unlock_epochs
 AccountEngine.begin_unlock_slot
+AccountEngine.begin_update_kind
 AccountEngine.begin_veto
 AccountEngine.begin_write
 AccountEngine.begin_write_claimed
@@ -85,6 +88,7 @@ AccountEngine.live_verdicts
 AccountEngine.load
 AccountEngine.lock
 AccountEngine.me
+AccountEngine.member_link_proof_json
 AccountEngine.members
 AccountEngine.missing_covered
 AccountEngine.namespaces_json
@@ -274,6 +278,8 @@ enum:ActionKind.EndSessions
 enum:ActionKind.Import
 enum:ActionKind.Keyring
 enum:ActionKind.Link
+enum:ActionKind.LinkMember
+enum:ActionKind.MemberLinkProof
 enum:ActionKind.Propose
 enum:ActionKind.Rekey
 enum:ActionKind.RemoveController
@@ -285,6 +291,7 @@ enum:ActionKind.Revoke
 enum:ActionKind.RotateVault
 enum:ActionKind.Suspend
 enum:ActionKind.Transition
+enum:ActionKind.UpdateKind
 enum:ActionKind.Veto
 enum:ActionKind.Write
 enum:AddMode.Immediate
@@ -490,11 +497,13 @@ fn:account_format_date
 fn:account_history_page
 fn:account_history_page_path
 fn:account_key_id
+fn:account_member_link_claim
 fn:account_passkey_points
 fn:account_request_info
 fn:account_vault_public
 fn:account_verify_at_head
 fn:account_verify_history
+fn:account_verify_member_link
 fn:account_verify_with_passkey
 fn:account_webauthn_check
 fn:account_webauthn_prf_input
