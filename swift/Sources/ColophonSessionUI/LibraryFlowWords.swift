@@ -105,6 +105,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
                          : "Use your passkey to open it here.")
         } else if canAskAnotherDevice {
             lines.append("Open \(appName) on that device to let \(thisDevice) in.")
+        } else {
+            lines.append("No passkey opens it. Set it aside to start fresh; nothing on \(thisDevice) is deleted.")
         }
         if !found.unsentItemsKnown {
             lines.append("Some \(items) written here may not have been sent. Setting them aside keeps them on \(thisDevice).")
@@ -190,7 +192,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .notSyncing: return "Not syncing. Changes stay on \(thisDevice) until your home answers."
         case .passkeyNotHere: return noPasskeyHere
         case .passkeyCancelled: return "No passkey was used. Nothing changed."
-        case .passkeyNotForLibrary: return "That passkey can’t open a library. Try another one."
+        case .passkeyNotForLibrary: return "That passkey belongs to another app’s library, so it can’t open this one. Choose another, or set this library aside."
         case .passkeyForAnotherLibrary: return "That passkey opens a different library. Choose another, or set this one aside."
         case .couldNotFinish: return "That didn’t finish. Nothing changed."
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."
