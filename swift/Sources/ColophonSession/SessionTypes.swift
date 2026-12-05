@@ -256,6 +256,19 @@ public struct AdditionalController: Sendable {
 /// A member's request for access, as an approver sees it. It carries no code: approving it spends a
 /// confirmed pairing for exactly its key (spec §9.1), from the six-digit code (`beginApproval`,
 /// `approvalCode`) or from scanning the request on the joining device's screen (`scanRequest`).
+/// A change an app or agent with propose access suggested (spec §11.6), waiting for a person: its operation, namespace,
+/// kind, who suggested it (a member's key ID) and the payload as signed (JSON).
+public struct Suggestion: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let namespace: String
+    public let kind: String
+    public let proposer: String
+    public let payload: Data
+    public init(id: String, namespace: String, kind: String, proposer: String, payload: Data) {
+        self.id = id; self.namespace = namespace; self.kind = kind; self.proposer = proposer; self.payload = payload
+    }
+}
+
 public struct AccessRequest: Equatable, Sendable, Identifiable {
     /// The member's key ID.
     public let id: String
@@ -273,6 +286,14 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
     /// The access it asks for: read, plus write when any record entry asks for it.
     public var access: [AccessKind] { writeNamespaces.isEmpty ? [.read] : [.read, .write] }
     var writeNamespaces: [String] { records.filter { $0.1 == "write" }.map(\.0) }
+    /// The namespaces it asks to suggest changes to (`propose` access, spec §11.6): its changes wait for a person.
+    var proposeNamespaces: [String] { records.filter { $0.1 == "propose" }.map(\.0) }
+    /// The end the request itself asks for (`terms.expires`), if any.
+    var requestedEnd: Date? {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8)) as? [String: Any],
+              let text = object["expires"] as? String else { return nil }
+        return try? Date(text, strategy: .iso8601)
+    }
     /// The services it asks for (spec §10.1), read from its terms.
     public var services: [ServiceTerms] { SessionWorker.requestedServices(termsJSON) }
     private var records: [(String, String)] {

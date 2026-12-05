@@ -64,7 +64,7 @@ separate adapter. No reading timer or per-frame book write was identified in She
 
 ## Proposed 0.3 design
 
-Ten clean kinds, all `v:1`. Apply the shared extension, attribution, invalid and tombstone rules.
+Eleven clean kinds, all `v:1`. Apply the shared extension, attribution, invalid and tombstone rules.
 Text title must be nonblank, ≤16 KiB; creator ≤4 KiB; note text ≤256 KiB; quotes ≤256 KiB and
 locations ≤4 KiB. Days are validated; pages >0, page ≥0, fraction in [0,1]. Unknown historical
 status strings stay evidence, not silently coerced to unplanned. ISBN is descriptive, not identity.
@@ -75,6 +75,7 @@ status strings stay evidence, not silently coerced to unplanned. ISBN is descrip
 | `editBook` | `id; title,creator,isbn,catalogKey:Text?; pages,coverID,publicationYear:Int?; expect:Rev?` | Patch metadata against metadata head; explicit null clears nullable fields. |
 | `deleteBook` | `id; expect:Rev?` | Tombstone book and hide children, compare activity head. |
 | `setPlan` | `id,status; started:ReadingDate?,finished:ReadingDate?,reread:Bool=false,expect:Rev?` | Compare plan head; replace current reading or append reading with ID=operation ID. Omitted dates preserve, explicit null clears (intentional improvement over 0.1). Reread starts with null dates. A `ReadingDate` is `YYYY`, `YYYY-MM` or `YYYY-MM-DD`: the precision the reader knows. A year-only finish (an imported "Read in 2019") counts in `finishedYear` and year counts like a dated one; nothing invents a day. |
+| `setHolding` | `id; ownership:owned\|borrowed\|library\|service\|none; format:print\|ebook\|audiobook?; via:Text?; expect:Rev?` | Compare the holding head. `via` (≤4 KiB) names a lender, library or service. Omitted `format` and `via` preserve their values. Explicit null clears them. |
 | `position` | `id,fraction:Number; page:Int?` | Ordered report, may move backwards, updates progress head only; omitted page preserves, null clears. No invented reading session. |
 | `addNote` | `id,book:ID,text; quote:Text?,location:Text?` | Requires live parent; immutable parent and creation order. |
 | `editNote` | `id,text; expect:Rev?` | Text CAS, complete attributed stale alternatives. |
@@ -82,24 +83,46 @@ status strings stay evidence, not silently coerced to unplanned. ISBN is descrip
 | `deleteNote` | `id; expect:Rev?` | Permanent note tombstone. |
 | `setCopyLoan` | `id,status:needsReturn\|returned,requestID:ID; reflection:Text?,proposal:JSON?,expect:Rev?` | App/device only; compare loan head; signer-scoped request receipt. Returned is the signer's confirmed action, not a payload claim of another person's signature. |
 
-Keep object activity, metadata, plan, progress and loan heads separately. Book edits must not
+Keep object activity, metadata, plan, progress, holding and loan heads separately. Book edits must not
 invalidate a plan expectation. Any effective child mutation advances parent activity. Preserve
 every reading, not merely current status. Images are URLs/catalog references or blobs; decoded
 covers and lookup responses are local caches. Timers, search text, scroll, sheets, drafts and
 pending accepted-intent outboxes stay local.
 
+Use `setHolding` with `owned` to record an acquisition. Use plan `wantToRead` with ownership
+`owned` for “have it, unread” and with ownership `none` for “wish list”. A missing holding
+means ownership has yet to be declared. An explicit `expect: null` compares against that
+initial holding state.
+
+The `addBook` and `addNote` tools accept an optional `id`. The tool supplies a fresh lowercase
+UUID when it is omitted and returns the supplied or generated object `id` in the write or
+proposal result. The operation payload always carries the ID. A new book starts with an
+unplanned reading and an undeclared holding. Use `setPlan` and `setHolding` to update them.
+
 Query shapes (`Attributed` adds the README authenticated fields):
 
 | Query(arguments) | Result value | Consumer / index |
 | --- | --- | --- |
-| `books(status?:Text, finishedYear?:Int, search?:Text, cursor?, limit?)` | Page of `{id,title,creator,isbn?,coverID?,status,page?,pages?,fraction,started?,finished?,noteCount,conflictCount,revision}` | Shelf sections/search, indexed status/year/title; insertion descending, ID tie-break. `finishedYear:null` selects undated when explicitly supplied. |
-| `book(id)` | `{book:Attributed, heads:{metadata,plan,progress,loan,activity},currentReading,loan?,extensions}` | Detail/save, no embedded notes/history. |
+| `books(status?:Text, finishedYear?:Int, ownership?:Text, search?:Text, fields?:compact, cursor?, limit?)` | Page of `{id,title,creator,isbn?,coverID?,status,page?,pages?,fraction,started?,finished?,holding?,noteCount,conflictCount,revision}` by default | Shelf sections and search. Addition order descending, ID tie-break. `finishedYear:null` selects undated. |
+| `book(id)` | `{book:Attributed, heads:{metadata,plan,progress,loan,holding?,activity},currentReading,loan?,holding?,extensions}` | Detail/save, no embedded notes/history. |
 | `bookCounts()` | `{total,byStatus:{Text:Int},finishedYears:[{year:Int?,count:Int}],conflicts:Int}` | Sidebar/year headings, maintained counts. |
 | `bookNotes(book,cursor?,limit?,order:oldest\|newest=newest)` | Page of `{id,textPreview,quotePreview?,location?,revision,alternativeCount,authorLabel}` | Notes rows, parent/order index. |
+| `searchNotes(search:Text,cursor?,limit?)` | Page of `{id,book,bookTitle,textPreview}` | Current note text across live books, newest notes first by addition order. |
 | `note(id)` | `{note:Attributed,text,quote?,location?,book,alternativeCount,extensions}` | Editor; no full alternatives array. |
 | `readings(book,cursor?,limit?)` | Page of `{id,status,started?,finished?,revision}` | Reread history, newest first. |
 | `catalogMembership(keys:Text[≤100])` | `[{key,bookIDs:ID[≤100],total:Int}]` | Search result batch; no whole ownedKeys transfer. |
 | `conflicts(object:ID,cursor?,limit?)` | Page of `{operation,component,expected?,found?,candidate:JSON,author,authorLabel,clock,historical:Bool}` | Conflict/late-edit review. |
+
+`holding` is `{ownership,format?,via?}`. The `ownership` filter matches the declared value,
+including an explicit `none`. With `fields: "compact"`, `books` returns only
+`{id,title,creator,status,ownership,finished,finishedYear,noteCount}`. Undeclared ownership and
+missing finish dates and years appear as null in compact rows.
+
+`books.search` matches a case-insensitive substring of any one of title, creator or ISBN.
+`searchNotes.search` matches a case-insensitive substring of the current text of a live note on
+a live book. The match excludes quotes, locations, book metadata and conflict alternatives.
+An empty search matches all eligible rows. `textPreview` is the first 512 UTF-8 bytes of the
+current text, shortened to a character boundary when needed.
 
 ## Every-kind import mapping
 
@@ -122,6 +145,26 @@ Drop only derived sections, percent strings, inferred page counts and local cove
 shared history; they can be rebuilt. Preserve original dates, unknown statuses, ignored fields,
 discarded duplicates and malformed records in evidence. Booklist is not an additional opcode:
 an external Booklist export requires the separate adapter and retained source identity.
+
+## Proposed additions for a standalone tracker (2026-11-29)
+
+These additions are proposed. Agent policy uses the terms in
+[agent access](../agent-access.md) §3.3.
+
+| Kind | Payload | Reducer | Agent policy |
+| --- | --- | --- | --- |
+| `setShelving` | `id; tags:Text[]?; priority:Int?; expect:Rev?` | Compare the shelving head. Tags trimmed, de-duplicated, ≤64 of ≤256 bytes; `priority` 1–5 or null. Does not touch metadata or plan heads. | Allowed |
+| `recommend` | `id,title,creator:Text; reason:Text; isbn:Text?,catalogKey:Text?; book:ID?` | Create once. A recommendation is its own object, never a book and never a plan. `book` links one already on the shelf. Shown with its signer; an agent's is shown as written by AI. | Allowed |
+| `resolveRecommendation` | `id; outcome:taken\|dismissed; book:ID?; expect:Rev?` | First valid resolution wins. `taken` names the book it became; the app writes `addBook` in the same batch when the book is new. | Withheld |
+
+- `book(id)` gains `shelving?` with its own head. `books(…)` gains `format?` and `tag?` filters
+  and returns `tags` and `priority?`.
+- New queries: `recommendations(state?:open|taken|dismissed, cursor?, limit?)` and
+  `recommendation(id)`.
+- An external tracker's export is imported by an app or device under the `import` term, with the
+  source identity and original row retained as evidence. It is not replayed as an agent's writes:
+  that would sign a person's past notes as written by AI. Shelf names with no equivalent stay in
+  `extensions` and are shown as imported, not mapped to an invented status.
 
 ## Open questions
 

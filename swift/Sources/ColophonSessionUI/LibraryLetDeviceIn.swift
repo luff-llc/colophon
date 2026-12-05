@@ -9,11 +9,13 @@ import VisionKit
 import AppKit
 #endif
 
-/// Let a device in: read the code the other device shows (the camera on iPhone and iPad, paste on Mac), then "Let … in?",
-/// showing what the device calls itself and what it will read and change, with Allow and Don't Allow.
+/// Let a device, an app or an agent in: read the code it shows or the line it prints (the camera on iPhone and iPad, paste
+/// everywhere), then "Let … in?", showing what it calls itself, what it will read, change and suggest, and for an app or
+/// agent when its access ends, with Allow and Don't Allow.
 struct LibraryLetDeviceInSheet: View {
     let flow: any LibraryFlow
     let presentation: LibraryFlowPresentation
+    var forAgents = false
     @State private var asking: DeviceAsking?
     @State private var problem: String?
     @State private var allowed: String?
@@ -35,10 +37,10 @@ struct LibraryLetDeviceInSheet: View {
                         PrimaryActionButton(title: LibraryFlowWords.AddPasskey.doneButton, identifier: "library.letIn.finish") { dismiss() }
                     }
                 } else if let asking {
-                    LibraryAskingCard(asking: asking, words: words, working: flow.isWorking) {
+                    LibraryAskingCard(asking: asking, words: words, working: flow.isWorking) { chosen in
                         Task {
-                            await flow.allow(asking)
-                            if flow.notice == nil { allowed = asking.name } else { self.asking = nil }
+                            await flow.allow(chosen)
+                            if flow.notice == nil { allowed = chosen.name } else { self.asking = nil }
                         }
                     } refuse: {
                         Task { await flow.refuse(asking); dismiss() }
@@ -49,7 +51,7 @@ struct LibraryLetDeviceInSheet: View {
             }
             .animation(reduceMotion ? nil : .spring(duration: 0.4), value: asking)
             .animation(reduceMotion ? nil : .spring(duration: 0.4), value: allowed)
-            .navigationTitle(W.title)
+            .navigationTitle(forAgents ? W.agentTitle : W.title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -74,13 +76,15 @@ struct LibraryLetDeviceInSheet: View {
 
     @ViewBuilder private var reader: some View {
         #if os(iOS)
-        if DataScannerViewController.isSupported, DataScannerViewController.isAvailable {
+        // iOS stops an app that opens the camera without NSCameraUsageDescription: an app that lacks it reads by paste.
+        if Bundle.main.object(forInfoDictionaryKey: "NSCameraUsageDescription") != nil,
+           DataScannerViewController.isSupported, DataScannerViewController.isAvailable {
             ZStack(alignment: .bottom) {
                 LibraryQRScanner { text in read(text) }
                     .ignoresSafeArea(edges: .bottom)
                     .accessibilityLabel(W.scanLine)
                 VStack(spacing: 8) {
-                    Text(problem ?? W.scanLine)
+                    Text(problem ?? (forAgents ? W.agentScanLine : W.scanLine))
                         .font(.subheadline.weight(.medium))
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -133,25 +137,67 @@ struct LibraryLetDeviceInSheet: View {
     }
 }
 
-/// "Let … in?": the device's own name, shown as its claim, and what it will read and change.
+/// "Let … in?": its own name, shown as its claim, and what it will read, change and suggest. An app or agent also gets
+/// a choice of when its access ends: never later than the end it asked for.
 struct LibraryAskingCard: View {
     let asking: DeviceAsking
     let words: LibraryFlowWords
     let working: Bool
-    let allow: () -> Void
+    let allow: (DeviceAsking) -> Void
     let refuse: () -> Void
+    @State private var length: AccessLength = .month
+
+    enum AccessLength: Hashable, CaseIterable { case day, month, never }
+
+    private var choices: [AccessLength] {
+        guard let asked = asking.askedEnd else { return AccessLength.allCases }
+        return [AccessLength.day, .month].filter { end(for: $0, now: Date()).map { $0 < asked } ?? false }
+    }
+
+    private func end(for length: AccessLength, now: Date) -> Date? {
+        switch length {
+        case .day: now.addingTimeInterval(86_400)
+        case .month: now.addingTimeInterval(30 * 86_400)
+        case .never: asking.askedEnd
+        }
+    }
+
+    private var chosen: DeviceAsking {
+        var chosen = asking
+        if asking.kind != .device { chosen.ends = choices.contains(length) ? end(for: length, now: Date()) : asking.askedEnd }
+        return chosen
+    }
 
     var body: some View {
-        let text = words.letIn(asking)
-        CenteredScreen(artwork: nil, symbol: "laptopcomputer.and.iphone", title: text.title, lines: text.lines,
-                            identifier: "library.letIn.asking") {
-            EmptyView()
+        let shown = chosen
+        let text = words.letIn(shown)
+        CenteredScreen(artwork: nil, symbol: asking.kind == .device ? "laptopcomputer.and.iphone" : "sparkles",
+                       title: text.title, lines: text.lines, identifier: "library.letIn.asking") {
+            if asking.kind != .device {
+                Picker(LibraryFlowWords.LetIn.endTitle, selection: $length) {
+                    ForEach(choices, id: \.self) { choice in Text(label(choice)).tag(choice) }
+                    if asking.askedEnd != nil { Text(LibraryFlowWords.LetIn.endAsked).tag(AccessLength.never) }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("library.letIn.end")
+                .onAppear { if !choices.contains(length) { length = choices.last ?? .never } }
+            }
         } actions: {
-            PrimaryActionButton(title: LibraryFlowWords.LetIn.allow, identifier: "library.letIn.allow", working: working, action: allow)
+            PrimaryActionButton(title: LibraryFlowWords.LetIn.allow, identifier: "library.letIn.allow", working: working) {
+                allow(chosen)
+            }
             QuietActionButton(title: LibraryFlowWords.LetIn.refuse, identifier: "library.letIn.refuse", role: .destructive,
-                               secondaryStyle: true, action: refuse)
+                              secondaryStyle: true, action: refuse)
         }
         .disabled(working)
+    }
+
+    private func label(_ length: AccessLength) -> String {
+        switch length {
+        case .day: LibraryFlowWords.LetIn.endDay
+        case .month: LibraryFlowWords.LetIn.endMonth
+        case .never: LibraryFlowWords.LetIn.endNever
+        }
     }
 }
 

@@ -6,6 +6,133 @@ import ColophonKeys
 
 #if DEBUG || targetEnvironment(simulator)
 @MainActor struct DeviceLibraryFlowTests {
+    @Test(arguments: [false, true])
+    func existingLibraryIsAdoptedAndSiblingOpensWithoutApproval(hosted: Bool) async throws {
+        let fixture = try Fixture()
+        let earlierApp = fixture.app("Earlier")
+        let earlier = try await ColophonDevice.create(earlierApp, home: nil, owner: earlierApp.keychain.ownerKeys)
+        defer { earlier.stopSync() }
+        let earlierNote = try #require(try earlierApp.keychain.account())
+        let sharedOwnerID = try await KeyCustody.keyID(of: earlierApp.keychain.ownerKeys)
+
+        let clock = TestClock(Int64(Date().timeIntervalSince1970 * 1000))
+        fixture.home.now = { clock.now }
+        var app = fixture.app("Taupe", folder: true, transport: fixture.home)
+        app.now = { clock.date }
+        let (old, existing) = try await fixture.existingLibrary(in: app, hosted: hosted)
+        defer { old.stopSync() }
+        let records = try app.records.resolve()
+        let originalOps = try records.listing(prefix: "ops/").map { ($0.path, try records.read($0.path)) }
+        try #require(!originalOps.isEmpty)
+        let ceremonies = FlowPasskey(passkey: TestPasskey(), handle: nil)
+        let flow = fixture.flow(app, named: "Taupe", ceremonies: ceremonies)
+        await flow.adopt(existing)
+        guard case .otherLibrary = flow.state else {
+            Issue.record("Expected the existing library choice")
+            return
+        }
+        #expect(try app.keychain.account() == earlierNote)
+        #expect(flow.session == nil)
+        await flow.setAsideAndContinue()
+        if hosted {
+            #expect(flow.state == .unreachable)
+            #expect(try app.keychain.account() == nil)
+            await old.unlock()
+            #expect(old.members.contains { $0.id == existing.oldMemberID && $0.revokedAt == nil })
+            let transition = try #require(old.notices.pending.first { $0.adds.contains(sharedOwnerID) })
+            clock.set(try #require(transition.dueMs) + 1_000)
+            await flow.adopt(existing)
+        }
+        #expect(flow.state == .open(.returning))
+        let adopted = try #require(flow.session)
+        defer { adopted.stopSync() }
+        #expect(adopted.libraryID == existing.account)
+        #expect(adopted.memberID != existing.oldMemberID)
+        #expect(adopted.memberID == earlier.memberID)
+        #expect(try await KeyCustody.keyID(of: app.keychain.ownerKeys) == sharedOwnerID)
+        let controller = try #require(adopted.libraryKeys.first { $0.id == sharedOwnerID })
+        #expect(Set(controller.roles) == [.control, .approve, .recover])
+        #expect(controller.hasSlot)
+        #expect(adopted.hasUsableContent)
+        #expect(adopted.notices.unseenActivations.isEmpty)
+        #expect(flow.notice == nil)
+        #expect(adopted.homes.isEmpty == !hosted)
+        let retired = try #require(adopted.members.first { $0.id == existing.oldMemberID })
+        #expect(retired.revokedAt != nil)
+        let archive = try fixture.archive(for: "Taupe")
+        for (path, bytes) in originalOps {
+            #expect(try records.read(path) == bytes)
+            #expect(try archive.read(path) == bytes)
+        }
+        let adoptedView = try await adopted.view(namespace: "reading.saved")
+        #expect(String(decoding: adoptedView, as: UTF8.self).contains("Original saved link"))
+        #expect(try app.keychain.account()?.home == existing.home)
+        #expect((try app.keychain.account()?.history != nil) == !hosted)
+
+        var siblingApp = fixture.app("Sibling", transport: fixture.home)
+        siblingApp.now = { clock.date }
+        let sibling = fixture.flow(siblingApp, named: "Sibling", ceremonies: ceremonies)
+        await sibling.start()
+        #expect(sibling.state == .open(.sharedWithOtherApps(otherApps: ["Taupe"], protection: .thisDeviceOnly)))
+        let opened = try #require(sibling.session)
+        defer { opened.stopSync() }
+        #expect(opened.libraryID == existing.account)
+        #expect(opened.memberID == adopted.memberID)
+        #expect(opened.hasUsableContent)
+        #expect(opened.members.contains { $0.id == existing.oldMemberID && $0.revokedAt != nil })
+        if hosted {
+            let siblingView = try await opened.view(namespace: "reading.saved")
+            #expect(String(decoding: siblingView, as: UTF8.self).contains("Original saved link"))
+        }
+        #expect(await ceremonies.quietRequests.isEmpty)
+
+        let item = KeychainItem(service: "works.luff.colophon.device", account: "account", accessGroup: "test.library-flow")
+        let saved = try #require(try fixture.items.read(item))
+        struct SavedNote: Decodable {
+            let current: String
+            let accounts: [DeviceAccount]
+        }
+        let notes = try JSONDecoder().decode(SavedNote.self, from: saved.withUnsafeBytes { Data($0) })
+        #expect(notes.current == existing.account)
+        #expect(notes.accounts.contains(earlierNote))
+    }
+
+    @Test(arguments: [false, true])
+    func adoptionKeepsTheOldMemberWithoutUsableRecordsOrControl(cannotReadRecords: Bool) async throws {
+        let fixture = try Fixture()
+        let medium = MemoryMedium()
+        let app = fixture.app("Taupe", records: .memory(medium))
+        let roles: [ControllerRole] = cannotReadRecords ? [.control, .approve, .recover] : [.approve, .recover]
+        let (old, existing) = try await fixture.existingLibrary(in: app, hosted: false, roles: roles)
+        defer { old.stopSync(); medium.setFault(.none) }
+        let flow = fixture.flow(app, named: "Taupe")
+        await flow.adopt(ExistingLibrary(account: existing.account, home: nil, homeLabel: "", oldMemberID: existing.oldMemberID) { raw, owner in
+            try await existing.admit(raw, owner)
+            if cannotReadRecords { medium.setFault(.throwOnListing("Admitted device cannot read the store")) }
+        })
+        #expect(flow.state == .unreachable)
+        #expect(flow.session == nil)
+        #expect(try app.keychain.account() == nil)
+        medium.setFault(.none)
+        await old.unlock()
+        let deviceID = try await KeyCustody.keyID(of: app.keychain.keys)
+        let ownerID = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
+        #expect(old.members.contains { $0.id == deviceID && $0.kind == .device })
+        let sharedController = try #require(old.libraryKeys.first { $0.id == ownerID })
+        #expect(sharedController.roles.contains(.control) == cannotReadRecords)
+        let retained = try #require(old.members.first { $0.id == existing.oldMemberID })
+        #expect(retained.revokedAt == nil)
+        #expect(old.hasUsableContent)
+
+        if cannotReadRecords {
+            await flow.adopt(existing)
+            let resumed = try #require(flow.session)
+            defer { resumed.stopSync() }
+            #expect(resumed.memberID == deviceID)
+            #expect(resumed.members.contains { $0.id == existing.oldMemberID && $0.revokedAt != nil })
+        }
+    }
+
     @Test func emptyLaunchCreatesSilentlyWithSeparateOwnerAndMemberKeys() async throws {
         let fixture = try Fixture()
         let transport = OfflineHome()
@@ -200,6 +327,29 @@ import ColophonKeys
         #expect(flow.notice?.kind == .couldNotFinish)
         #expect(try app.keychain.account() == nil)
         #expect(try !app.keychain.hasMemberKey())
+    }
+
+    @Test func quietPasskeyFailureStillCreatesTheLibrary() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First", transport: OfflineHome())
+        let ceremonies = FlowPasskey(passkey: TestPasskey(), handle: nil, quietFailure: .presenceFailed)
+        let flow = fixture.flow(app, named: "First", ceremonies: ceremonies)
+        await flow.start()
+        #expect(flow.state == .open(.created))
+        #expect(flow.notice == nil)
+        #expect(await ceremonies.quietRequests == [true])
+        await flow.session?.lock()
+    }
+
+    @Test func quietPasskeyThatIsNotALibrarysStillCreatesTheLibraryAndSaysSo() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First", transport: OfflineHome())
+        let ceremonies = FlowPasskey(passkey: TestPasskey(), handle: Data(repeating: 7, count: 32))
+        let flow = fixture.flow(app, named: "First", ceremonies: ceremonies)
+        await flow.start()
+        #expect(flow.state == .open(.created))
+        #expect(flow.notice?.kind == .passkeyNotForLibrary)
+        await flow.session?.lock()
     }
 
     @Test func quietSignInApprovesTheNewDeviceWithTheVerifiedPasskey() async throws {
@@ -513,6 +663,41 @@ import ColophonKeys
         await session.lock()
     }
 
+    /// Step 2 of the full-system path: the phone lets an agent in from the line the `colophon` CLI prints (base64url of the
+    /// signed request), with an end it chooses, and the agent then shows under Apps & agents with that end.
+    @Test func letsAnAgentInFromItsRequestLineWithAnEnd() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First")
+        let flow = fixture.flow(app, named: "First")
+        await flow.start()
+        let session = try #require(flow.session)
+        let account = try #require(session.libraryID)
+        let agent = fixture.app("Agent", items: MemoryKeychainItems())
+        let base = agent.configuration(home: nil)
+        let configuration = SessionConfiguration(memberLabel: "Claude Code", memberKind: .agent, namespaces: base.namespaces,
+                                                 requestNamespaces: base.requestNamespaces, access: [.read],
+                                                 libraryNamespaces: base.libraryNamespaces, location: base.location,
+                                                 privateContainer: base.privateContainer, keys: base.keys,
+                                                 ownerController: base.ownerController, createWithoutHome: true)
+        let raw = try await OwnRequest.make(configuration, keys: agent.keychain.keys, account: account,
+                                            nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        let line = SessionWorker.base64url(raw)
+        #expect(DeviceLibraryFlow.requestEnvelope("  \(line)\n") == raw)
+        #expect(DeviceLibraryFlow.requestEnvelope("not a request") == nil)
+        var asking = try #require(await flow.read(code: line))
+        #expect(asking.kind == .agent)
+        #expect(asking.changes.isEmpty)
+        let end = Date().addingTimeInterval(86_400)
+        asking.ends = end
+        await flow.allow(asking)
+        #expect(flow.notice == nil)
+        let entry = try #require(flow.access.first { $0.id == asking.id })
+        let ends = try #require(entry.ends)
+        #expect(abs(ends.timeIntervalSince(end)) < 2)
+        #expect(!flow.devices.contains { $0.id == asking.id })
+        await session.lock()
+    }
+
     @Test func nudgesPersistAndLeavingKeepsLocalRecordsAndTheLastOwner() async throws {
         let fixture = try Fixture()
         let app = fixture.app("First", folder: true)
@@ -566,6 +751,8 @@ import ColophonKeys
         let cancelNewAssertion: Bool
         /// iOS returns no user handle when the request names its credentials.
         let omitsHandleWhenListed: Bool
+        /// What a quiet request fails with when no passkey answers it (a simulator gives `presenceFailed`).
+        let quietFailure: KeyProviderError
         private(set) var handle: Data?
         private(set) var quietRequests: [Bool] = []
         private(set) var allowedRequests: [[Data]] = []
@@ -575,8 +762,10 @@ import ColophonKeys
         nonisolated var supportsSecurityKeys: Bool { false }
 
         init(passkey: TestPasskey, handle: Data?, admission: FlowHome? = nil,
-             replacement: TestPasskey? = nil, cancelNewAssertion: Bool = false, omitsHandleWhenListed: Bool = false) {
+             replacement: TestPasskey? = nil, cancelNewAssertion: Bool = false, omitsHandleWhenListed: Bool = false,
+             quietFailure: KeyProviderError = .credentialMissing) {
             self.omitsHandleWhenListed = omitsHandleWhenListed
+            self.quietFailure = quietFailure
             self.passkey = passkey
             self.handle = handle
             self.admission = admission
@@ -629,7 +818,7 @@ import ColophonKeys
                                 preferImmediatelyAvailableCredentials: Bool) async throws -> AssertionResult {
             quietRequests.append(preferImmediatelyAvailableCredentials)
             guard handle != nil else {
-                throw preferImmediatelyAvailableCredentials ? KeyProviderError.credentialMissing : KeyProviderError.cancelled
+                throw preferImmediatelyAvailableCredentials ? quietFailure : KeyProviderError.cancelled
             }
             return try await assert(kind: .passkey, rpID: rpID, credential: passkey.credential,
                                     challenge: challenge, prfSalt: nil, requireVerification: requireVerification)
@@ -724,7 +913,7 @@ import ColophonKeys
                              homeRequest: (@Sendable (String, URL) async throws -> Data)? = nil) -> DeviceLibraryFlow {
             DeviceLibraryFlow(app: app, settings: LibraryFlowSettings(appName: name, defaultHomeBase: homeBase,
                                                                      defaultHomeLabel: "Home", relyingParty: "example.org",
-                                                                     homeRequest: homeRequest),
+                                                                     now: app.now, homeRequest: homeRequest),
                               ceremonies: ceremonies)
         }
 
@@ -759,6 +948,51 @@ import ColophonKeys
                 _ = try await session.perform(try .saveLink(url: link, title: "Hosted library record"), observed: session.observedRevision)
             }
             await session.lock()
+        }
+
+        @MainActor func existingLibrary(in app: DeviceApp, hosted: Bool,
+                                       roles: [ControllerRole] = [.control, .approve, .recover]) async throws -> (ColophonSession, ExistingLibrary) {
+            let owner = SoftwareKeys()
+            let home = self.home
+            let endpoint = try #require(URL(string: home.base + "/"))
+            let configuration = HomeConfiguration(endpoint: endpoint, label: "Existing home", request: { account in
+                home.setAccount(account)
+                return try home.memberRequest(account: account, createdMs: home.now())
+            }, transport: home)
+            let old = ColophonSession(configuration: SessionConfiguration(memberLabel: "Taupe", memberKind: .app,
+                namespaces: app.namespaces, location: app.records, privateContainer: root.appendingPathComponent("old-session"),
+                keys: SoftwareKeys(), ownerController: owner, homes: hosted ? [configuration] : [], createWithoutHome: !hosted,
+                deviceSecrets: MemoryDeviceSecrets(), history: .members, now: app.now))
+            await old.create()
+            let account = try #require(old.libraryID)
+            let oldMemberID = try #require(old.memberID)
+            let link = try #require(URL(string: "https://example.org/original"))
+            _ = try await old.perform(try .saveLink(url: link, title: "Original saved link"), observed: old.observedRevision)
+            if hosted { try #require(await old.syncNow()) }
+            let existing = ExistingLibrary(account: account,
+                                           home: hosted ? endpoint : nil, homeLabel: configuration.label, oldMemberID: oldMemberID) { raw, sharedOwner in
+                await old.unlock()
+                let request = try accountRequestInfo(raw: raw)
+                try #require(request.kind == .device)
+                if !old.members.contains(where: { $0.id == request.member && $0.revokedAt == nil }) {
+                    let scanned = try await old.scanRequest(raw)
+                    try await old.approve(scanned.request, pairing: scanned.pairing)
+                }
+                let ownerID = try await KeyCustody.keyID(of: sharedOwner)
+                if hosted { try #require(await old.syncNow()) }
+                if !old.libraryKeys.contains(where: { $0.id == ownerID && $0.hasSlot && !$0.provisional }) {
+                    try await old.addController(sharedOwner, label: "Test device (shared)", roles: roles, immediate: false)
+                }
+                if hosted { try #require(await old.syncNow()) }
+                if hosted {
+                    if old.libraryKeys.contains(where: { $0.id == ownerID && !$0.provisional && !$0.hasSlot }) {
+                        try await old.addController(sharedOwner, label: "Test device (shared)", roles: roles, immediate: false)
+                        try #require(await old.syncNow())
+                    }
+                }
+                await old.lock()
+            }
+            return (old, existing)
         }
 
         func archive(for name: String) throws -> FolderMedium {
