@@ -67,6 +67,7 @@ pub(crate) fn spec() -> crate::domain::Spec {
             "offset":{"type":"integer","minimum":0},
             "limit":{"type":"integer","minimum":1,"maximum":200}},
             "additionalProperties":false}),
+        effect: None,
     }
 }
 

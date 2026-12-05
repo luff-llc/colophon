@@ -5220,6 +5220,8 @@ fn a_release_before_a_late_record_lets_the_call_run_twice() {
     assert_eq!(b.release_tool_call("late"), ToolRelease::Released);
     let second = answered(call_tool(&mut b, &mut f.host, ADD_BOOK, book("b1"), Some("late")));
     assert_ne!(second, late.result, "two records for one request ID");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Widen: a controller gives an existing member access to more of the library, no new key.
 
