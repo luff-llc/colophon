@@ -148,6 +148,11 @@ public struct SessionConfiguration: Sendable {
     /// Namespaces requested by the member, which may cover more than this app opens.
     public let requestNamespaces: [String]
     public let access: [AccessKind]
+    /// Namespaces this member asks to suggest changes to (spec §10.1 `propose`): it reads them and proposes there, and a
+    /// person with write access accepts or declines each change. Kept apart from `namespaces`, which it reads or writes
+    /// with `access`. An app from another maker asks this way for the parts it must not change alone, such as becoming
+    /// the default app for a kind of data (`library.default`).
+    public let proposeNamespaces: [String]
     /// Services this member asks for (spec §10.1 `services`): each an audience and the purposes it may call there. Its
     /// request's terms then carry them, beside `records` when `namespaces` is not empty (a member that only signs calls,
     /// such as a test rig, asks for no namespace). `ColophonSession.signCall` signs only for what is asked here.
@@ -180,9 +185,11 @@ public struct SessionConfiguration: Sendable {
     public let history: HistoryAccess?
     /// `policy.headQuorum` for a new account (spec §12.3): how many homes' fresh heads a call needs. Nil: the default.
     public let headQuorum: Int?
+    /// Every namespace this member opens and reads: the ones it reads or writes, then the ones it proposes in.
+    public var openedNamespaces: [String] { namespaces + proposeNamespaces }
     /// Whether the owner key alone is enough to sign the controller's own steps (no other control key).
     public init(memberLabel: String, memberKind: AccountMemberKind = .device, namespaces: [String], requestNamespaces: [String]? = nil, access: [AccessKind] = [.read, .write],
-                services: [ServiceTerms] = [], libraryNamespaces: [String]? = nil, location: StorageLocation, privateContainer: URL,
+                proposeNamespaces: [String] = [], services: [ServiceTerms] = [], libraryNamespaces: [String]? = nil, location: StorageLocation, privateContainer: URL,
                 keys: any AsyncKeyProvider, ownerController: any AsyncKeyProvider, recoveryKeys: (any AsyncKeyProvider)? = nil,
                 homes: [HomeConfiguration] = [], createWithoutHome: Bool = false, additionalControllers: [AdditionalController] = [],
                 deviceSecrets: any DeviceSecretStore = KeychainDeviceSecrets(), recoveryDelay: Int? = nil,
@@ -192,7 +199,7 @@ public struct SessionConfiguration: Sendable {
         self.ownerController = ownerController; self.homes = homes; self.createWithoutHome = createWithoutHome
         self.additionalControllers = additionalControllers
         self.memberLabel = memberLabel; self.memberKind = memberKind; self.namespaces = namespaces
-        self.access = access; self.services = services; self.libraryNamespaces = libraryNamespaces ?? namespaces
+        self.access = access; self.proposeNamespaces = proposeNamespaces.filter { !namespaces.contains($0) }; self.services = services; self.libraryNamespaces = libraryNamespaces ?? namespaces
         self.requestNamespaces = requestNamespaces ?? namespaces; self.deviceSecrets = deviceSecrets; self.recoveryDelay = recoveryDelay; self.now = now
         self.location = location; self.privateContainer = privateContainer; self.keys = keys; self.recoveryKeys = recoveryKeys
     }

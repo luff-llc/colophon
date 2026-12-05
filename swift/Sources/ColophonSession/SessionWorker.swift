@@ -172,9 +172,12 @@ actor SessionWorker {
     }
     /// A member's terms (§9.1, §10.1): `records` for `namespaces` (sorted; absent when there are none) and `services`
     /// when asked, keys sorted.
-    nonisolated static func terms(namespaces: [String], access: [AccessKind], expires: String?, budget: UInt64?, services: [ServiceTerms] = []) -> String {
+    nonisolated static func terms(namespaces: [String], access: [AccessKind], expires: String?, budget: UInt64?, services: [ServiceTerms] = [],
+                                  propose: [String] = []) -> String {
         var terms: [String: Any] = [:]
-        if !namespaces.isEmpty { terms["records"] = namespaces.sorted().map { ["namespace": $0, "access": access.contains(.write) ? "write" : "read"] } }
+        let level = access.contains(.write) ? "write" : "read"
+        let records = namespaces.map { ($0, level) } + propose.filter { !namespaces.contains($0) }.map { ($0, "propose") }
+        if !records.isEmpty { terms["records"] = records.sorted { $0.0 < $1.0 }.map { ["namespace": $0.0, "access": $0.1] } }
         if !services.isEmpty { terms["services"] = servicesValue(services) }
         if let expires { terms["expires"] = expires }
         if let budget { terms["writes"] = budget }
@@ -500,7 +503,7 @@ actor SessionWorker {
         let key = try configuration.deviceSecrets.key(for: account)
         let source = MediumSource(try storage())
         let opened = try await ColophonEngine.open(source: source, listing: listed(entries),
-            identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.namespaces,
+            identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.openedNamespaces,
             saved: saved, deviceKey: key, nowMs: nowMs)
         engine = opened; accountID = account; engineSource = source
         // Without a baseline the next reconcile refreshes in full: never a reason to fail this one. A read the open
@@ -1502,7 +1505,8 @@ actor SessionWorker {
             _ = try await owner.run { try $0.advance(nowMs: at) }
             let own = try AccountPairing.scanRequest(account: account, request: memberRaw,
                                                      limiter: PairingFailureLimiter.fresh(), nowMs: at)
-            let terms = Self.terms(namespaces: configuration.requestNamespaces, access: configuration.access, expires: nil, budget: nil, services: configuration.services)
+            let terms = Self.terms(namespaces: configuration.requestNamespaces, access: configuration.access, expires: nil, budget: nil, services: configuration.services,
+                                  propose: configuration.proposeNamespaces)
             let signers = try await signers(owner, ownerID: ownerID, need: .member)
             let approve = try await owner.execute(custody: custody) { engine in try withEntropy(32) { try engine.beginApprove(request: memberRaw, termsJson: terms, signers: signers, pairing: own, entropy: $0) } }
             try await persist(approve, on: owner)
@@ -1562,6 +1566,22 @@ actor SessionWorker {
                 journal.ingress[ingress.id] = operation; try? saveJournal()
             }
             return (.saved(operationID: operation), try await build())
+        }
+    }
+
+    /// Proposes one command (spec §11.6) in a namespace this member asked to suggest changes to (`proposeNamespaces`):
+    /// signed and admitted as a proposal, it waits until a member with write access accepts or declines it.
+    func propose(_ command: DomainCommand, observed: UInt64) async throws -> (WriteReceipt, SessionSnapshot) {
+        try await gated {
+            let (engine, custody) = try await writable(observed: observed)
+            guard configuration.proposeNamespaces.contains(command.namespace) || configuration.namespaces.contains(command.namespace),
+                  command.payload.count <= 256 * 1024 else { throw SessionError.invalidCommand }
+            let written: Written
+            do { written = try await sign(command, claimedMs: nil, engine: engine, custody: custody, propose: true) }
+            catch { if !Self.leavesEngineUnchanged(error) { await discard(engine) }; throw error }
+            observeAuthorityChanges(written.changes, from: engine)
+            try await persistWrite(written.stores)
+            return (.saved(operationID: Self.operationID(in: written.stores) ?? ""), try await build())
         }
     }
 
@@ -1682,10 +1702,14 @@ actor SessionWorker {
     }
 
     /// Signs one command through the engine, which admits it (its access, write budget and order) or refuses it.
-    private func sign(_ command: DomainCommand, claimedMs: Int64?, engine: ColophonEngine, custody: KeyCustody) async throws -> Written {
+    private func sign(_ command: DomainCommand, claimedMs: Int64?, engine: ColophonEngine, custody: KeyCustody,
+                      propose: Bool = false) async throws -> Written {
         let payload = String(decoding: command.payload, as: UTF8.self)
         return try await engine.execute(custody: custody) {
             engine in try withEntropy(32) { entropy in
+                if propose {
+                    return try engine.beginPropose(namespace: command.namespace, kind: command.kind, payloadJson: payload, entropy: entropy)
+                }
                 if let claimedMs {
                     return try engine.beginWriteClaimed(namespace: command.namespace, kind: command.kind, payloadJson: payload, claimedMs: claimedMs, entropy: entropy)
                 }
