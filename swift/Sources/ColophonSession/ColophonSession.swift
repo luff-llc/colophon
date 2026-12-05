@@ -377,6 +377,26 @@ import Observation
     public func scanRequest(_ data: Data) async throws -> ScannedRequest {
         await restore(); return try await worker.scanRequest(data)
     }
+    /// Suggests `command` in a namespace this member may propose in (`SessionConfiguration.proposeNamespaces`): nothing
+    /// changes until a person with write access accepts it (`suggestions(in:)`, `resolve`). Refused like `perform` before
+    /// it signs (`destinationChanged`, `notReady`, `staleRevision`, `invalidCommand` for a namespace it may not propose in).
+    @discardableResult public func propose(_ command: DomainCommand, observed: ObservedRevision) async throws -> WriteReceipt {
+        await restore()
+        guard observed.context == context else { throw SessionError.destinationChanged }
+        do {
+            let (receipt, snapshot) = try await worker.propose(command, observed: observed.revision)
+            guard observed.context == context else { throw SessionError.destinationChanged }
+            apply(snapshot)
+            if homesConfigured { requestSync() }
+            return receipt
+        } catch let refusal as SessionRefusal {
+            if observed.context == context { apply(refusal.snapshot); lastError = refusal.error.localizedDescription }
+            throw refusal.error
+        } catch {
+            if observed.context == context { handleCommandError(error) }
+            throw error
+        }
+    }
     /// What apps and agents with propose access suggested in `namespace`, waiting for a person (spec §11.6).
     public func suggestions(in namespace: String) async throws -> [Suggestion] {
         await restore(); return try await worker.suggestions(namespace: namespace)
