@@ -238,6 +238,11 @@ pub fn call_result(reply: Result<&Reply, &CliError>) -> Value {
 }
 
 impl<S: Surface> Server<S> {
+    /// The surface, to adjust between messages (the relay sets what a pairing may call).
+    pub fn surface_mut(&mut self) -> &mut S {
+        &mut self.surface
+    }
+
     /// A server over `surface`, not initialized.
     pub fn new(surface: S) -> Self {
         Self {

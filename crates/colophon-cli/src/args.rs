@@ -49,6 +49,15 @@ commands:
   leave [--yes]       delete this member's key and replica (a device must still revoke it)
   mcp                 serve this member's tools over MCP on standard input and output
                       (tools/list, tools/call); standard output carries only the protocol
+  mcp --relay <origin> [--namespaces a,b]
+                      serve them to chat apps through a Ligature relay: reads, and
+                      suggestions for pairings that may propose; never a write
+  mcp-pairings        the chat apps paired with this member, and those waiting
+  mcp-approve <code> [--propose] [--days <n>]   (or --wait <seconds> [--code <code>])
+                      pair the chat app showing <code>: it reads until its end (30 days by
+                      default, never past this member's own end); --propose lets it suggest
+  mcp-deny <code>     refuse a waiting chat app
+  mcp-revoke <id>     end a pairing now
 
 options:
   --json              JSON on stdout (the default when stdout is not a terminal)
@@ -360,13 +369,14 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
             no_more(&mut c)?;
             Command::Sync
         }
-        "mcp" => {
-            no_more(&mut c)?;
-            Command::Mcp
-        }
+        "mcp" if c.items.len() > c.at => Command::Ext {
+            name: name.clone(),
+            rest: c.items[c.at..].to_vec(),
+        },
+        "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "request" | "approve" | "members" | "revoke" | "proposals" | "accept"
-        | "decline" => Command::Ext {
+        | "decline" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),
         },
@@ -783,7 +793,11 @@ mod tests {
         assert_eq!(p(&["tools", "--json"]).unwrap().command, Command::Tools);
         assert_eq!(p(&["sync"]).unwrap().command, Command::Sync);
         assert_eq!(p(&["--as", "a", "mcp"]).unwrap().command, Command::Mcp);
-        assert!(p(&["mcp", "--stdio"]).is_err());
+        // Options go to the relay server, which refuses what it doesn't know.
+        assert!(matches!(
+            p(&["mcp", "--relay", "https://r.test"]).unwrap().command,
+            Command::Ext { .. }
+        ));
         assert_eq!(
             p(&["log", "--mine", "--limit", "5"]).unwrap().command,
             Command::Log {

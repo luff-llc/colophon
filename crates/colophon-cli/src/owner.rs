@@ -73,6 +73,10 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "revoke" => revoke(env, wanted, rest),
         "proposals" => proposals(env, wanted, rest),
         "accept" | "decline" => resolve(env, wanted, name == "accept", rest),
+        "mcp" => crate::relay::serve(env, wanted, rest),
+        "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" => {
+            crate::relay::command(env, wanted, name, rest)
+        }
         other => Err(usage(format!("unknown command `{other}`"))),
     }
 }
@@ -686,9 +690,7 @@ pub fn approval_terms(
         let Some(asked_rank) = e["access"].as_str().and_then(rank) else {
             continue;
         };
-        let allowed = if !narrowing {
-            asked_rank
-        } else if named(&write, ns) {
+        let allowed = if !narrowing || named(&write, ns) {
             asked_rank
         } else if named(&propose, ns) {
             asked_rank.min(1)
@@ -984,6 +986,7 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

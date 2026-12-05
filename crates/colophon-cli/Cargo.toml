@@ -33,6 +33,15 @@ getrandom = { version = "=0.4.3", default-features = false }
 rustix = { version = "=1.1.6", features = ["fs", "process"] }
 # A small blocking HTTP client; TLS through the platform's stack (native-tls), no rustls.
 ureq = { version = "=3.5.2", default-features = false, features = ["native-tls-no-default"] }
+# `mcp --relay`: Ligature's device tunnel is a WebSocket (blocking client, TLS through
+# native-tls like ureq) carrying requests sealed to an X25519 key (the relay's contract).
+tungstenite = { version = "0.28", default-features = false, features = ["handshake", "native-tls"] }
+native-tls = "0.2"
+x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }
+aes-gcm.workspace = true
+hkdf.workspace = true
+hmac = "0.12.1"
+sha2.workspace = true
 
 [dev-dependencies]
 colophon-cli = { path = ".", features = ["test-hooks"] }
