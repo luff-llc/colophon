@@ -42,6 +42,9 @@ function idOf(value: unknown): string | undefined {
 
 function day(value: unknown): string | null {
   if (value === null || value === undefined) return null;
+  // A year or a month stays at that precision: "Read in 2019" is never given a day.
+  if (typeof value === 'string' && /^\d{4}$/.test(value) && value !== '0000') return value;
+  if (typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value) && !value.startsWith('0000')) return value;
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:$|T)/.test(value) && Number.isFinite(Date.parse(value))) {
     const date = value.slice(0, 10);
     if (!date.startsWith('0000') && new Date(date + 'T00:00:00Z').toISOString().slice(0, 10) === date) return date;
@@ -61,6 +64,12 @@ function sourceStatus(value: unknown): string | undefined {
   if (/^read in \d{4}$/.test(status)) return 'finished';
   if (status === 'parking lot') return 'paused';
   return bookStatuses.find(name => name.toLowerCase() === status) ?? 'unplanned';
+}
+
+/** "Read in 2019" with no finish date is a finish in 2019, kept at year precision. */
+function readYear(value: unknown): string | null {
+  const match = typeof value === 'string' ? /^read in (\d{4})$/i.exec(value.trim()) : null;
+  return match && match[1] !== '0000' ? match[1] ?? null : null;
 }
 
 function extraFields(row: Fields, mapped: string[]): Fields {
@@ -120,7 +129,7 @@ export async function importBooks(session: ColophonSession, path: string, dryRun
       const importedPlan = object(existing?.book.extensions.source_plan);
       if (existing && (!importedPlan || existing.heads.plan !== existing.heads.metadata)) continue;
       const started = day(item.started_date);
-      const finished = day(item.finished_date);
+      const finished = day(item.finished_date) ?? readYear(item.status);
       const status = sourceStatus(item.status);
       const plan = status || started || finished || item.added_date != null
         ? { id, status: status ?? (finished ? 'finished' : started ? 'reading' : 'unplanned'), started, finished } : undefined;
