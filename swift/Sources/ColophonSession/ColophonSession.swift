@@ -446,7 +446,7 @@ import Observation
             guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
             return bytes
         } catch {
-            if context == lease { handleCommandError(error) }
+            if context == lease { handleReadError(error) }
             throw error
         }
     }
@@ -969,6 +969,13 @@ import Observation
     private func invalidateContext() {
         context = UUID(); usable = false; members = []; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
         for invalidate in caches.values { invalidate([], true) }
+    }
+    /// A read the engine refused as malformed is the caller's mistake (an argument outside the query's
+    /// spec, such as a limit over its maximum): it throws to the caller and leaves the session as it is.
+    /// Anything else is handled as a refused command.
+    private func handleReadError(_ error: any Error) {
+        if case ColophonError.malformed = error { lastError = error.localizedDescription; return }
+        handleCommandError(error)
     }
     private func handleCommandError(_ error: any Error) {
         switch error {
