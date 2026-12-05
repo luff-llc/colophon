@@ -181,7 +181,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         } else {
             message = "Anything not sent yet is kept aside on \(thisDevice)."
         }
-        return ("Leave the library on \(thisDevice)?", message, "Leave Library")
+        // The device holds one library for every app made by the same team: leaving here closes it in those apps too.
+        return ("Leave the library on \(thisDevice)?", message + " Other apps on \(thisDevice) that open this library close it too.", "Leave Library")
     }
 
     // MARK: Notices
