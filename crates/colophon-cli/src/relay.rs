@@ -20,57 +20,36 @@ use crate::dir::{hex, select_member};
 use crate::error::{CliError, CliResult};
 use crate::host::{fresh, Env, Session};
 use crate::mcp::{Called, MemberTools, Server, Surface};
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use base64::Engine as _;
 use colophon_core::domain::{Effect, Spec};
-use hmac::{Hmac, Mac};
+use colophon_core::gateway::{
+    self, Drbg, GatewayDevice, GatewayError, GatewayEvent, GatewayResult, GatewayStore,
+    GatewayTools, Handled, Identity,
+};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-const PAIRING_PATH: &str = "/api/v1/pairings";
-const SEALED_INFO: &str = "marginalia-sealed-v1";
-const PROOF_DOMAIN: &str = "marginalia-oauth-pairing-v1\n";
-const REQUEST_LIFETIME_MS: i64 = 10 * 60_000;
 const DAY_MS: i64 = 86_400_000;
 /// A pairing's end when none is given.
 pub const DEFAULT_DAYS: i64 = 30;
-const READ: &str = "library.read";
-const PROPOSE: &str = "library.propose";
 
 fn usage(s: impl Into<String>) -> CliError {
     CliError::Usage(s.into())
 }
 
+fn cli(e: GatewayError) -> CliError {
+    match e.reason.as_str() {
+        "usage" => CliError::Usage(e.detail),
+        "local" => CliError::local(e.detail),
+        "transport" => CliError::transport(e.detail),
+        _ => CliError::refused(&e.reason, &e.detail),
+    }
+}
+
 fn sha256_hex(s: &str) -> String {
+    use sha2::{Digest, Sha256};
     hex(&Sha256::digest(s.as_bytes()))
-}
-
-fn uuid() -> CliResult<String> {
-    let mut b = fresh()?;
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h = hex(&b[..16]);
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    ))
-}
-
-fn valid_id(id: &str) -> bool {
-    id.len() == 36
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase() || c == b'-')
 }
 
 /// Constant-time equality of two hex digests.
@@ -82,8 +61,12 @@ fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
+fn rng() -> CliResult<Drbg> {
+    Ok(Drbg::new(fresh()?))
+}
+
 // ---------------------------------------------------------------------------------------------
-// Pairings, kept in `<member>/mcp-pairings/`.
+// Pairings, kept in `<member>/mcp-pairings/` (the logic is the core's `gateway::Pairings`).
 
 /// The running relay server's status: its process, whether the tunnel is open, and since when.
 const STATUS: &str = "server.json";
@@ -92,13 +75,69 @@ const CODE_REQUEST: &str = "code-request";
 /// …and the server answers in this one.
 const CODE_REPLY: &str = "code-reply";
 
-/// The chat-app pairings of one member.
+/// The chat-app pairings of one member: a directory of small files, mode 0600.
 pub struct Pairings {
     dir: PathBuf,
 }
 
+impl GatewayStore for Pairings {
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
+        let bytes = fs::read(self.dir.join(name)).ok()?;
+        (bytes.len() <= 8192).then_some(bytes)
+    }
+    fn insert_new(&self, name: &str, bytes: &[u8]) -> GatewayResult<bool> {
+        let mut o = fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        let io = |e: std::io::Error| GatewayError::new("local", e.to_string());
+        match o.open(self.dir.join(name)) {
+            Ok(mut f) => {
+                f.write_all(bytes).map_err(io)?;
+                f.sync_all().map_err(io)?;
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(io(e)),
+        }
+    }
+    fn replace(&self, name: &str, bytes: &[u8]) -> GatewayResult<()> {
+        let io = |e: std::io::Error| GatewayError::new("local", e.to_string());
+        let suffix = fresh().map_err(|e| GatewayError::new("local", e.detail()))?;
+        let tmp = self.dir.join(format!(".{name}.{}", hex(&suffix[..6])));
+        let _ = fs::remove_file(&tmp);
+        {
+            let mut o = fs::OpenOptions::new();
+            o.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                o.mode(0o600);
+            }
+            let mut f = o.open(&tmp).map_err(io)?;
+            f.write_all(bytes).map_err(io)?;
+        }
+        fs::rename(tmp, self.dir.join(name)).map_err(io)
+    }
+    fn remove(&self, name: &str) {
+        let _ = fs::remove_file(self.dir.join(name));
+    }
+    fn names(&self) -> Vec<String> {
+        fs::read_dir(&self.dir)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
 impl Pairings {
-    /// The pairings kept in a member's directory.
+    /// The member's pairings directory, made on first use (mode 0700).
     pub fn open(member: &Path) -> CliResult<Self> {
         let dir = member.join("mcp-pairings");
         if !dir.exists() {
@@ -112,176 +151,32 @@ impl Pairings {
         Ok(Self { dir })
     }
 
-    fn read(&self, name: &str) -> Option<Value> {
-        let bytes = fs::read(self.dir.join(name)).ok()?;
-        if bytes.len() > 8192 {
-            return None;
-        }
-        serde_json::from_slice(&bytes).ok()
+    fn core(&self) -> gateway::Pairings<'_> {
+        gateway::Pairings::new(self)
     }
 
-    /// Write `name` only if it does not exist yet: competing processes cannot overwrite an
-    /// answer or a key once given. False when it existed.
-    fn insert(&self, name: &str, value: &Value) -> CliResult<bool> {
-        let mut o = fs::OpenOptions::new();
-        o.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
-        match o.open(self.dir.join(name)) {
-            Ok(mut f) => {
-                f.write_all(value.to_string().as_bytes())?;
-                f.sync_all()?;
-                Ok(true)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-            Err(e) => Err(e.into()),
-        }
+    fn read_json(&self, name: &str) -> Option<Value> {
+        serde_json::from_slice(&GatewayStore::read(self, name)?).ok()
     }
 
-    fn replace(&self, name: &str, value: &Value) -> CliResult<()> {
-        let tmp = self.dir.join(format!(".{name}.{}", hex(&fresh()?[..6])));
-        let _ = fs::remove_file(&tmp);
-        {
-            let mut o = fs::OpenOptions::new();
-            o.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                o.mode(0o600);
-            }
-            let mut f = o.open(&tmp)?;
-            f.write_all(value.to_string().as_bytes())?;
-        }
-        fs::rename(tmp, self.dir.join(name))?;
-        Ok(())
+    fn write_json(&self, name: &str, value: &Value) -> CliResult<()> {
+        GatewayStore::replace(self, name, value.to_string().as_bytes()).map_err(cli)
     }
 
-    fn remove(&self, name: &str) {
-        let _ = fs::remove_file(self.dir.join(name));
-    }
-
-    /// The running relay server's status, if its process is still alive.
     fn server(&self) -> Option<Value> {
-        let v = self.read(STATUS)?;
+        let v = self.read_json(STATUS)?;
         let pid = i32::try_from(v["pid"].as_i64()?).ok()?;
         let alive = rustix::process::Pid::from_raw(pid)
             .is_some_and(|p| rustix::process::test_kill_process(p).is_ok());
         alive.then_some(v)
     }
 
-    fn requests(&self) -> Vec<Value> {
-        let Ok(entries) = fs::read_dir(&self.dir) else {
-            return Vec::new();
-        };
-        let mut out: Vec<Value> = entries
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let id = name.strip_prefix("request-")?;
-                valid_id(id).then(|| self.read(&name)).flatten()
-            })
-            .collect();
-        out.sort_by_key(|p| p["expires"].as_i64().unwrap_or(0));
-        out
-    }
-
-    /// `pending`, `approved`, `denied`, `expired`, `ended` or `revoked`.
-    fn state(&self, p: &Value, now: i64) -> &'static str {
-        let id = p["id"].as_str().unwrap_or_default();
-        if self.read(&format!("revoked-{id}")).is_some() {
-            return "revoked";
-        }
-        match self.read(&format!("decision-{id}")) {
-            Some(d) if d["state"] == "denied" => "denied",
-            Some(d) if d["state"] == "approved" => {
-                if d["ends"].as_i64().is_some_and(|e| e <= now) {
-                    "ended"
-                } else {
-                    "approved"
-                }
-            }
-            _ if p["expires"].as_i64().unwrap_or(0) <= now => "expired",
-            _ => "pending",
-        }
-    }
-
-    /// The pairings still pending or approved, with their ends.
+    /// Pending and approved pairings.
     pub fn list(&self, now: i64) -> Vec<Value> {
-        self.requests()
-            .into_iter()
-            .filter_map(|p| {
-                let state = self.state(&p, now);
-                if state != "pending" && state != "approved" {
-                    return None;
-                }
-                let id = p["id"].as_str().unwrap_or_default().to_string();
-                let d = self.read(&format!("decision-{id}")).unwrap_or(Value::Null);
-                let mut v =
-                    json!({"id": id, "name": p["name"], "client": p["client"], "state": state});
-                if state == "pending" {
-                    v["code"] = p["code"].clone();
-                } else {
-                    v["propose"] = json!(d["propose"] == true);
-                    v["ends"] = d["ends"].as_i64().map_or(Value::Null, |e| {
-                        json!(colophon_core::v05::write::format_date(e))
-                    });
-                    v["lastUsed"] = self.read(&format!("used-{id}")).unwrap_or(Value::Null);
-                }
-                Some(v)
-            })
-            .collect()
+        self.core().list(now)
     }
 
-    /// A chat app asks to pair: its pending request, with the secret it collects the key with.
-    pub fn request(
-        &self,
-        name: &str,
-        client: &str,
-        scopes: &[String],
-        now: i64,
-    ) -> CliResult<Value> {
-        if !scopes.iter().any(|s| s == READ) {
-            return Err(CliError::refused(
-                "invalidScopes",
-                "the pairing must ask for library.read",
-            ));
-        }
-        let pending: Vec<Value> = self
-            .requests()
-            .into_iter()
-            .filter(|p| self.state(p, now) == "pending")
-            .collect();
-        if pending.len() >= 3 {
-            return Err(CliError::refused(
-                "tooManyPairings",
-                "approve or deny an existing request first",
-            ));
-        }
-        let id = uuid()?;
-        let secret = hex(&fresh()?);
-        let code = loop {
-            let r = fresh()?;
-            let n = u32::from_le_bytes([r[0], r[1], r[2], r[3]]) % 1_000_000;
-            let d = format!("{n:06}");
-            let c = format!("{}-{}", &d[..3], &d[3..]);
-            if !pending.iter().any(|p| p["code"] == c.as_str()) {
-                break c;
-            }
-        };
-        let expires = now + REQUEST_LIFETIME_MS;
-        let p = json!({"id": id, "name": name, "client": client, "scopes": scopes, "code": code,
-                       "expires": expires, "secretHash": sha256_hex(&secret)});
-        self.replace(&format!("request-{id}"), &p)?;
-        Ok(
-            json!({"id": id, "secret": secret, "code": code, "state": "pending", "scopes": [READ],
-                  "expiresAt": colophon_core::v05::write::format_date(expires)}),
-        )
-    }
-
-    /// Answer the pending pairing showing `code`.
+    /// Approve or deny the pending pairing showing `code`.
     pub fn decide(
         &self,
         code: &str,
@@ -290,44 +185,21 @@ impl Pairings {
         ends: i64,
         now: i64,
     ) -> CliResult<Value> {
-        let p = self
-            .requests()
-            .into_iter()
-            .find(|p| p["code"] == code && self.state(p, now) == "pending")
-            .ok_or_else(|| {
-                CliError::refused("pairingNotFound", "no pending pairing shows that code")
-            })?;
-        self.answer(&p, approve, propose, ends)
+        self.core()
+            .decide(code, approve, propose, ends, now)
+            .map_err(cli)
     }
 
     fn answer(&self, p: &Value, approve: bool, propose: bool, ends: i64) -> CliResult<Value> {
-        let id = p["id"].as_str().unwrap_or_default();
-        let state = if approve { "approved" } else { "denied" };
-        let decision = json!({"state": state, "propose": approve && propose, "ends": ends});
-        if !self.insert(&format!("decision-{id}"), &decision)? {
-            return Err(CliError::refused(
-                "pairingNotFound",
-                "this pairing was already answered",
-            ));
-        }
-        let mut v = json!({"id": id, "name": p["name"], "state": state});
-        if approve {
-            v["propose"] = json!(propose);
-            v["ends"] = json!(colophon_core::v05::write::format_date(ends));
-        }
-        Ok(v)
+        self.core().answer(p, approve, propose, ends).map_err(cli)
     }
 
-    /// The oldest pending pairing, waiting up to `seconds` for one.
+    /// Waits up to `seconds` for a pairing request.
     pub fn next_pending(&self, env: &mut Env, seconds: u64) -> CliResult<Value> {
         let until = env.now() + seconds as i64 * 1000;
         loop {
             let now = env.now();
-            if let Some(p) = self
-                .requests()
-                .into_iter()
-                .find(|p| self.state(p, now) == "pending")
-            {
+            if let Some(p) = self.core().first_pending(now) {
                 return Ok(p);
             }
             if now >= until {
@@ -340,105 +212,9 @@ impl Pairings {
         }
     }
 
-    /// End an approved pairing now.
+    /// Ends an approved pairing now.
     pub fn revoke(&self, id: &str, now: i64) -> CliResult<Value> {
-        let p = valid_id(id)
-            .then(|| self.read(&format!("request-{id}")))
-            .flatten()
-            .filter(|p| self.state(p, now) == "approved")
-            .ok_or_else(|| {
-                CliError::refused("pairingNotFound", "no approved pairing has that ID")
-            })?;
-        self.insert(&format!("revoked-{id}"), &json!(true))?;
-        let _ = fs::remove_file(self.dir.join(format!("key-{id}")));
-        Ok(json!({"id": id, "name": p["name"], "state": "revoked"}))
-    }
-
-    /// The chat app collects its key once its pairing is approved.
-    fn collect(&self, id: &str, secret: &str, now: i64) -> CliResult<Option<Value>> {
-        let Some(p) = valid_id(id)
-            .then(|| self.read(&format!("request-{id}")))
-            .flatten()
-        else {
-            return Ok(None);
-        };
-        if !same(
-            &sha256_hex(secret),
-            p["secretHash"].as_str().unwrap_or_default(),
-        ) {
-            return Ok(None);
-        }
-        let public = json!({"id": id, "code": p["code"], "name": p["name"]});
-        let with = |state: &str| {
-            let mut v = public.clone();
-            v["state"] = json!(state);
-            v
-        };
-        let state = self.state(&p, now);
-        if state != "approved" {
-            return Ok(Some(with(state)));
-        }
-        let d = self.read(&format!("decision-{id}")).unwrap_or(Value::Null);
-        let propose = d["propose"] == true;
-        let scopes: Vec<&str> = if propose {
-            vec![READ, PROPOSE]
-        } else {
-            vec![READ]
-        };
-        let token = format!("mrg_{}", hex(&fresh()?));
-        let key = json!({"hash": sha256_hex(&token), "scopes": scopes, "ends": d["ends"]});
-        if !self.insert(&format!("key-{id}"), &key)? {
-            return Ok(Some(with("collected")));
-        }
-        if self.read(&format!("revoked-{id}")).is_some() {
-            let _ = fs::remove_file(self.dir.join(format!("key-{id}")));
-            return Ok(Some(with("denied")));
-        }
-        let mut v = with("approved");
-        v["token"] = json!(token);
-        v["scopes"] = json!(scopes);
-        v["mcp"] = json!("/mcp");
-        Ok(Some(v))
-    }
-
-    /// The live pairing a bearer key belongs to: `(id, may propose)`.
-    fn authorized(&self, token: &str, now: i64) -> Option<(String, bool)> {
-        let hash = sha256_hex(token);
-        let entries = fs::read_dir(&self.dir).ok()?;
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let Some(id) = name.strip_prefix("key-") else {
-                continue;
-            };
-            if !valid_id(id) {
-                continue;
-            }
-            let Some(key) = self.read(&name) else {
-                continue;
-            };
-            if !same(&hash, key["hash"].as_str().unwrap_or_default()) {
-                continue;
-            }
-            let live = self.read(&format!("revoked-{id}")).is_none()
-                && key["ends"].as_i64().is_some_and(|e| e > now);
-            let scopes: Vec<&str> = key["scopes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            if live && scopes.contains(&READ) {
-                return Some((id.to_string(), scopes.contains(&PROPOSE)));
-            }
-        }
-        None
-    }
-
-    fn mark_used(&self, id: &str, now: i64) {
-        let _ = self.replace(
-            &format!("used-{id}"),
-            &json!(colophon_core::v05::write::format_date(now)),
-        );
+        self.core().revoke(id, now).map_err(cli)
     }
 }
 
@@ -624,14 +400,14 @@ pub fn command(
                     "no relay server is running here: start `colophon mcp --relay <origin>`",
                 ));
             }
-            pairings.remove(CODE_REPLY);
-            pairings.replace(CODE_REQUEST, &json!({"at": now}))?;
+            GatewayStore::remove(&pairings, CODE_REPLY);
+            pairings.write_json(CODE_REQUEST, &json!({"at": now}))?;
             for _ in 0..50 {
                 if let Some(code) = pairings
-                    .read(CODE_REPLY)
+                    .read_json(CODE_REPLY)
                     .and_then(|v| v["code"].as_str().map(str::to_string))
                 {
-                    pairings.remove(CODE_REPLY);
+                    GatewayStore::remove(&pairings, CODE_REPLY);
                     return Ok(ok(
                         json!({"ok": true, "code": code}),
                         format!("Give the chat app this code to find this machine: {code}"),
@@ -639,7 +415,7 @@ pub fn command(
                 }
                 (env.sleep)(200);
             }
-            pairings.remove(CODE_REQUEST);
+            GatewayStore::remove(&pairings, CODE_REQUEST);
             Err(CliError::refused(
                 "relayUnavailable",
                 "the relay did not give a selection code in time",
@@ -711,261 +487,23 @@ impl Surface for PairingTools<'_> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Sealing.
+// The tunnel (the protocol is the core's `gateway::GatewayDevice`).
 
-struct Sealer {
-    secret: x25519_dalek::StaticSecret,
-    public: [u8; 32],
-    seen: HashMap<String, i64>,
-}
-
-impl Sealer {
-    /// Open a sealed request: the inner request and the key to seal its reply with.
-    fn open(&mut self, body_b64: &str, now: i64) -> Option<(Value, [u8; 32])> {
-        let outer: Value = serde_json::from_slice(&STANDARD.decode(body_b64).ok()?).ok()?;
-        if outer["v"] != 1 {
-            return None;
-        }
-        let part = |k: &str| URL_SAFE_NO_PAD.decode(outer[k].as_str()?).ok();
-        let (epk, iv, ct) = (part("epk")?, part("iv")?, part("ct")?);
-        if epk.len() != 32 || iv.len() != 12 || ct.len() < 16 {
-            return None;
-        }
-        let epk: [u8; 32] = epk.try_into().ok()?;
-        let shared = self
-            .secret
-            .diffie_hellman(&x25519_dalek::PublicKey::from(epk));
-        let mut salt = epk.to_vec();
-        salt.extend_from_slice(&self.public);
-        let mut material = zeroize::Zeroizing::new([0u8; 64]);
-        hkdf::Hkdf::<Sha256>::new(Some(&salt), shared.as_bytes())
-            .expand(SEALED_INFO.as_bytes(), material.as_mut())
-            .ok()?;
-        let aad = format!("{SEALED_INFO} request");
-        let plain = Aes256Gcm::new_from_slice(&material[..32])
-            .ok()?
-            .decrypt(
-                Nonce::from_slice(&iv),
-                Payload {
-                    msg: &ct,
-                    aad: aad.as_bytes(),
-                },
-            )
-            .ok()?;
-        let inner: Value = serde_json::from_slice(&plain).ok()?;
-        let fits = inner["method"].is_string()
-            && inner["path"].as_str().is_some_and(|p| p.starts_with('/'))
-            && inner["headers"]
-                .as_object()
-                .is_some_and(|h| h.values().all(Value::is_string))
-            && inner["body"].is_string()
-            && inner["queued"].is_boolean()
-            && inner["ts"]
-                .as_f64()
-                .is_some_and(|t| (now as f64 / 1000.0 - t).abs() <= 300.0);
-        if !fits {
-            return None;
-        }
-        self.seen.retain(|_, until| *until > now);
-        let nonce = format!("{}.{}", outer["epk"].as_str()?, outer["iv"].as_str()?);
-        if self.seen.insert(nonce, now + REQUEST_LIFETIME_MS).is_some() {
-            return None;
-        }
-        let mut reply_key = [0u8; 32];
-        reply_key.copy_from_slice(&material[32..]);
-        Some((inner, reply_key))
-    }
-
-    fn seal(reply: &Value, key: &[u8; 32]) -> CliResult<String> {
-        let iv = &fresh()?[..12];
-        let aad = format!("{SEALED_INFO} reply");
-        let ct = Aes256Gcm::new_from_slice(key)
-            .map_err(|_| CliError::local("bad reply key"))?
-            .encrypt(
-                Nonce::from_slice(iv),
-                Payload {
-                    msg: reply.to_string().as_bytes(),
-                    aad: aad.as_bytes(),
-                },
-            )
-            .map_err(|_| CliError::local("could not seal the reply"))?;
-        let outer =
-            json!({"v": 1, "iv": URL_SAFE_NO_PAD.encode(iv), "ct": URL_SAFE_NO_PAD.encode(ct)});
-        Ok(STANDARD.encode(outer.to_string()))
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// The tunnel.
-
-fn reply(status: u16, body: &Value) -> Value {
-    json!({"status": status, "contentType": "application/json", "body": STANDARD.encode(body.to_string())})
-}
-
-fn error_reply(status: u16, code: &str, message: &str) -> Value {
-    reply(
-        status,
-        &json!({"error": {"code": code, "message": message}}),
-    )
-}
-
+/// A pairing's MCP calls, answered by the member's tools as that pairing may see them.
 struct Router<'a> {
-    pairings: Pairings,
-    proof_key: Vec<u8>,
     server: Server<PairingTools<'a>>,
 }
 
-impl Router<'_> {
-    fn route(
-        &mut self,
-        method: &str,
-        path: &str,
-        headers: &serde_json::Map<String, Value>,
-        body: &str,
-        now: i64,
-    ) -> Value {
-        let header = |n: &str| {
-            headers
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(n))
-                .and_then(|(_, v)| v.as_str())
-        };
-        let bytes = STANDARD.decode(body).unwrap_or_default();
-        if method == "POST" && path == PAIRING_PATH {
-            let proof = header("x-marginalia-chat-proof").unwrap_or_default();
-            let mut mac =
-                <Hmac<Sha256> as Mac>::new_from_slice(&self.proof_key).expect("any key length");
-            mac.update(PROOF_DOMAIN.as_bytes());
-            mac.update(&bytes);
-            let good = proof.len() == 43
-                && URL_SAFE_NO_PAD
-                    .decode(proof)
-                    .is_ok_and(|p| mac.verify_slice(&p).is_ok());
-            if !good {
-                return error_reply(403, "invalidProof", "A valid relay chat proof is required.");
-            }
-            let Ok(b) = serde_json::from_slice::<Value>(&bytes) else {
-                return error_reply(400, "invalidBody", "Invalid pairing body.");
-            };
-            let name = b["name"].as_str().map(str::trim).unwrap_or_default();
-            let client = b["client"].as_str().unwrap_or("");
-            let scopes: Vec<String> = b["scopes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect();
-            if name.is_empty()
-                || name.len() > 120
-                || client.len() > 256
-                || scopes.len() > 16
-                || scopes.iter().any(|s| s.len() > 64)
-            {
-                return error_reply(
-                    400,
-                    "invalidBody",
-                    "Expected pairing name, client and scopes.",
-                );
-            }
-            return match self.pairings.request(name, client, &scopes, now) {
-                Ok(v) => {
-                    eprintln!(
-                        "colophon mcp: \"{name}\" ({client}) asks to pair; its code is {}. Approve with `colophon mcp-approve {}`.",
-                        v["code"].as_str().unwrap_or("?"),
-                        v["code"].as_str().unwrap_or("?")
-                    );
-                    reply(200, &v)
-                }
-                Err(e) => error_reply(
-                    if e.reason() == "tooManyPairings" {
-                        429
-                    } else {
-                        400
-                    },
-                    e.reason(),
-                    e.detail(),
-                ),
-            };
-        }
-        if method == "GET" {
-            if let Some(id) = path.strip_prefix(&format!("{PAIRING_PATH}/")) {
-                if let Some(secret) = header("x-pairing-secret") {
-                    if let Ok(Some(v)) = self.pairings.collect(id, secret, now) {
-                        return reply(200, &v);
-                    }
-                }
-            }
-        }
-        if path == "/mcp" {
-            let token = header("authorization")
-                .and_then(|a| a.strip_prefix("Bearer "))
-                .filter(|t| t.len() == 68 && t.starts_with("mrg_"));
-            let Some((id, propose)) = token.and_then(|t| self.pairings.authorized(t, now)) else {
-                return error_reply(401, "unauthorized", "A valid agent key is required.");
-            };
-            if method != "POST" {
-                return error_reply(405, "methodNotAllowed", "MCP requires POST.");
-            }
-            self.server.surface_mut().propose = propose;
-            self.pairings.mark_used(&id, now);
-            return match self.server.handle(&bytes) {
-                Some(v) => reply(200, &v),
-                None => json!({"status": 202, "contentType": "application/json", "body": ""}),
-            };
-        }
-        error_reply(404, "notFound", "Unknown device path.")
+impl GatewayTools for Router<'_> {
+    fn handle(&mut self, body: &[u8], propose: bool) -> Handled {
+        self.server.surface_mut().propose = propose;
+        Handled::Now(self.server.handle(body))
     }
 }
 
 /// The relay's origin: https, or http on this machine.
 pub fn relay_origin(v: &str) -> CliResult<String> {
-    let t = v.trim_end_matches('/');
-    let (scheme, rest) = t
-        .split_once("://")
-        .ok_or_else(|| usage("--relay is the relay's https origin"))?;
-    let loopback =
-        rest.starts_with("127.0.0.1") || rest.starts_with("localhost") || rest.starts_with("[::1]");
-    if rest.is_empty()
-        || rest.contains('/')
-        || rest.contains('@')
-        || !(scheme == "https" || scheme == "http" && loopback)
-    {
-        return Err(usage("--relay is the relay's https origin, with no path"));
-    }
-    Ok(t.to_string())
-}
-
-/// This member's relay identity: its tunnel secret, device ID and sealing key, made once.
-fn identity(
-    member: &Path,
-    origin: &str,
-) -> CliResult<(String, String, x25519_dalek::StaticSecret)> {
-    let p = Pairings::open(member)?;
-    let name = "relay.json";
-    if p.read(name).is_none() {
-        let key = fresh()?;
-        p.insert(name, &json!({"origin": origin, "secret": hex(&fresh()?), "device": uuid()?, "key": URL_SAFE_NO_PAD.encode(key)}))?;
-    }
-    let v = p
-        .read(name)
-        .ok_or_else(|| CliError::local("the relay identity is unreadable"))?;
-    if v["origin"] != origin {
-        return Err(CliError::refused(
-            "relayMismatch",
-            "this member is already attached to another relay",
-        ));
-    }
-    let key: [u8; 32] = URL_SAFE_NO_PAD
-        .decode(v["key"].as_str().unwrap_or_default())
-        .ok()
-        .and_then(|k| k.try_into().ok())
-        .ok_or_else(|| CliError::local("the relay key is unreadable"))?;
-    Ok((
-        v["secret"].as_str().unwrap_or_default().to_string(),
-        v["device"].as_str().unwrap_or_default().to_string(),
-        x25519_dalek::StaticSecret::from(key),
-    ))
+    gateway::relay_origin(v).map_err(|_| usage("--relay is the relay's https origin, with no path"))
 }
 
 /// One bearer token from a regular mode-0600 file.
@@ -1208,17 +746,9 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
         usage("mcp takes --relay <origin> or --http <port>, or nothing to serve standard input")
     })?;
     let dir = select_member(&env.root, wanted)?;
-    let (secret, device, key) = identity(&dir.path, &origin)?;
-    let public = x25519_dalek::PublicKey::from(&key).to_bytes();
-    let secret_hash = Sha256::digest(secret.as_bytes()).to_vec();
-    let tunnel = hex(&secret_hash[..16]);
     let pairings = Pairings::open(&dir.path)?;
+    let identity = Identity::load_or_create(&pairings, &origin, &mut rng()?).map_err(cli)?;
     let session: Session = crate::join::open(env, dir)?;
-    let mut sealer = Sealer {
-        secret: key,
-        public,
-        seen: HashMap::new(),
-    };
     let mut env2 = Env::process(env.root.clone(), false);
     let tools = PairingTools {
         inner: MemberTools {
@@ -1229,16 +759,11 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
         propose: false,
     };
     let mut router = Router {
-        pairings,
-        proof_key: secret_hash,
         server: Server::new(tools),
     };
-    let ws_origin = origin
-        .replacen("https://", "wss://", 1)
-        .replacen("http://", "ws://", 1);
-    let url = format!("{ws_origin}/v1/tunnels/{tunnel}/connect");
-    println!("{tunnel}");
-    let _ = router.pairings.replace(
+    let mut device = GatewayDevice::new(&identity, None);
+    println!("{}", identity.tunnel());
+    let _ = pairings.write_json(
         STATUS,
         &json!({"pid": std::process::id(), "connected": false,
             "since": colophon_core::v05::write::format_date(env.now())}),
@@ -1250,15 +775,7 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
             eprintln!("colophon mcp: reconnecting to the relay");
         }
         first = false;
-        match connect_once(
-            env,
-            &url,
-            &secret,
-            &device,
-            &public,
-            &mut sealer,
-            &mut router,
-        ) {
+        match connect_once(env, &identity, &pairings, &mut device, &mut router) {
             Ok(()) => backoff = 1_000,
             Err(e) => eprintln!("colophon mcp: relay disconnected: {}", e.detail()),
         }
@@ -1269,85 +786,68 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
 
 fn connect_once(
     env: &mut Env,
-    url: &str,
-    secret: &str,
-    device: &str,
-    public: &[u8; 32],
-    sealer: &mut Sealer,
+    identity: &Identity,
+    pairings: &Pairings,
+    device: &mut GatewayDevice,
     router: &mut Router,
 ) -> CliResult<()> {
     use tungstenite::client::IntoClientRequest;
-    let mut request = url
+    let mut request = identity
+        .connect_url()
         .into_client_request()
         .map_err(|e| CliError::transport(e.to_string()))?;
     let h = request.headers_mut();
-    let hv = |s: &str| {
-        tungstenite::http::HeaderValue::from_str(s).map_err(|e| CliError::local(e.to_string()))
+    let platform = if cfg!(target_os = "macos") {
+        "macOS"
+    } else {
+        "server"
     };
-    h.insert("Authorization", hv(&format!("Bearer {secret}"))?);
-    h.insert("X-Marginalia-Device", hv(device)?);
-    h.insert(
-        "X-Marginalia-Platform",
-        hv(if cfg!(target_os = "macos") {
-            "macOS"
-        } else {
-            "server"
-        })?,
-    );
+    for (name, value) in identity.connect_headers(platform) {
+        let value = tungstenite::http::HeaderValue::from_str(&value)
+            .map_err(|e| CliError::local(e.to_string()))?;
+        let name = tungstenite::http::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|e| CliError::local(e.to_string()))?;
+        h.insert(name, value);
+    }
     let (mut socket, _) = tungstenite::connect(request)
         .map_err(|e| CliError::transport(format!("could not open the tunnel: {e}")))?;
     eprintln!("colophon mcp: connected to the relay");
-    let status = |pairings: &Pairings, connected: bool, since: i64| {
-        let _ = pairings.replace(
+    let status = |connected: bool, since: i64| {
+        let _ = pairings.write_json(
             STATUS,
             &json!({"pid": std::process::id(), "connected": connected,
                 "since": colophon_core::v05::write::format_date(since)}),
         );
     };
-    status(&router.pairings, true, env.now());
-    let result = tunnel_loop(env, &mut socket, public, sealer, router);
-    status(&router.pairings, false, env.now());
+    status(true, env.now());
+    let result = tunnel_loop(env, &mut socket, pairings, device, router);
+    status(false, env.now());
     result
 }
 
 fn tunnel_loop(
     env: &mut Env,
     socket: &mut Socket,
-    public: &[u8; 32],
-    sealer: &mut Sealer,
+    pairings: &Pairings,
+    device: &mut GatewayDevice,
     router: &mut Router,
 ) -> CliResult<()> {
     use tungstenite::Message;
     set_timeout(socket, 1_000);
-    let send = |s: &mut Socket, v: Value| {
-        s.send(Message::text(v.to_string()))
-            .map_err(|e| CliError::transport(e.to_string()))
+    let send = |s: &mut Socket, frames: Vec<String>| -> CliResult<()> {
+        for f in frames {
+            s.send(Message::text(f))
+                .map_err(|e| CliError::transport(e.to_string()))?;
+        }
+        Ok(())
     };
-    send(
-        socket,
-        json!({"type": "ready", "key": URL_SAFE_NO_PAD.encode(public)}),
-    )?;
-    send(socket, json!({"type": "pairing-code"}))?;
-    let mut last_ping = env.now();
-    let mut last_pong = env.now();
-    let mut code_asked = Some(env.now());
+    send(socket, device.opened(env.now()))?;
     loop {
         let now = env.now();
-        if now - last_pong > 45_000 {
-            return Err(CliError::transport("the relay stopped answering"));
-        }
-        if now - last_ping >= 10_000 {
-            send(socket, json!({"type": "ping"}))?;
-            last_ping = now;
-        }
-        if code_asked.is_none() && router.pairings.read(CODE_REQUEST).is_some() {
-            router.pairings.remove(CODE_REQUEST);
-            send(socket, json!({"type": "pairing-code"}))?;
-            code_asked = Some(now);
-        }
-        if code_asked.is_some_and(|t| now - t >= 1_000) {
-            send(socket, json!({"type": "pairing-code"}))?;
-            code_asked = Some(now);
+        send(socket, device.tick(now).map_err(cli)?)?;
+        if pairings.read_json(CODE_REQUEST).is_some() {
+            GatewayStore::remove(pairings, CODE_REQUEST);
+            send(socket, device.ask_code(now))?;
         }
         let msg = match socket.read() {
             Ok(m) => m,
@@ -1366,70 +866,23 @@ fn tunnel_loop(
             Message::Close(_) => return Err(CliError::transport("the relay closed the tunnel")),
             _ => continue,
         };
-        let Ok(m) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        match m["type"].as_str() {
-            Some("ping") => send(socket, json!({"type": "pong"}))?,
-            Some("pong") => last_pong = env.now(),
-            Some("pairing-code") => {
-                if let Some(c) = m["code"].as_str().filter(|c| (6..=7).contains(&c.len())) {
+        let out = device.receive(&text, env.now(), pairings, router, fresh()?);
+        for event in &out.events {
+            match event {
+                GatewayEvent::SelectionCode(c) => {
                     println!("Chat app selection code: {c}");
                     eprintln!(
                         "colophon mcp: give the chat app this code to find this machine: {c}"
                     );
-                    let _ = router.pairings.replace(CODE_REPLY, &json!({"code": c}));
-                    code_asked = None;
+                    let _ = pairings.write_json(CODE_REPLY, &json!({"code": c}));
                 }
+                GatewayEvent::PairingRequested { name, client, code } => eprintln!(
+                    "colophon mcp: \"{name}\" ({client}) asks to pair; its code is {code}. Approve with `colophon mcp-approve {code}`."
+                ),
+                GatewayEvent::Used { .. } => {}
             }
-            _ => {}
         }
-        let (Some(id), Some(method), Some(path), Some(headers), Some(body)) = (
-            m["id"].as_i64(),
-            m["method"].as_str(),
-            m["path"].as_str(),
-            m["headers"].as_object(),
-            m["body"].as_str(),
-        ) else {
-            continue;
-        };
-        let now = env.now();
-        let mut out = if path == "/sealed" {
-            if method != "POST" {
-                json!({"status": 400, "contentType": "application/json", "body": ""})
-            } else {
-                match sealer.open(body, now) {
-                    None => json!({"status": 400, "contentType": "application/json", "body": ""}),
-                    Some((inner, key)) => {
-                        let inner_reply = if inner["queued"] == true {
-                            json!({"status": 405, "contentType": "application/json", "body": ""})
-                        } else {
-                            router.route(
-                                inner["method"].as_str().unwrap_or_default(),
-                                inner["path"].as_str().unwrap_or_default(),
-                                inner["headers"]
-                                    .as_object()
-                                    .unwrap_or(&serde_json::Map::new()),
-                                inner["body"].as_str().unwrap_or_default(),
-                                now,
-                            )
-                        };
-                        match Sealer::seal(&inner_reply, &key) {
-                            Ok(b) => {
-                                json!({"status": 200, "contentType": "application/json", "body": b})
-                            }
-                            Err(_) => {
-                                json!({"status": 500, "contentType": "application/json", "body": ""})
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            router.route(method, path, headers, body, now)
-        };
-        out["id"] = json!(id);
-        send(socket, out)?;
+        send(socket, out.frames)?;
     }
 }
 
@@ -1437,116 +890,39 @@ fn tunnel_loop(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use colophon_core::gateway::READ;
 
-    fn temp() -> PathBuf {
+    #[test]
+    fn pairings_live_in_the_member_directory() {
         let d =
             std::env::temp_dir().join(format!("colophon-relay-{}", hex(&fresh().unwrap()[..6])));
         fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    #[test]
-    fn a_pairing_reads_until_its_end_and_never_after() {
-        let d = temp();
         let p = Pairings::open(&d).unwrap();
         let asked = p
-            .request("Chat", "chat.example", &[READ.to_string()], 0)
+            .core()
+            .request(
+                "Chat",
+                "chat.example",
+                &[READ.to_string()],
+                0,
+                &mut rng().unwrap(),
+            )
             .unwrap();
         let code = asked["code"].as_str().unwrap();
-        let secret = asked["secret"].as_str().unwrap();
-        let id = asked["id"].as_str().unwrap();
         assert!(p.decide("000-000x", true, false, 10, 0).is_err());
         p.decide(code, true, true, 5_000, 0).unwrap();
         assert!(
             p.decide(code, true, true, 5_000, 0).is_err(),
             "answered once"
         );
-        let got = p.collect(id, secret, 1).unwrap().unwrap();
-        let token = got["token"].as_str().unwrap().to_string();
-        assert_eq!(got["scopes"], json!([READ, PROPOSE]));
-        assert_eq!(
-            p.collect(id, secret, 2).unwrap().unwrap()["state"],
-            "collected"
-        );
-        assert_eq!(p.collect(id, "wrong", 2).unwrap(), None);
-        assert_eq!(p.authorized(&token, 4_999), Some((id.to_string(), true)));
-        assert_eq!(p.authorized(&token, 5_000), None, "ended");
-        let p2 = p.request("Other", "x", &[READ.to_string()], 0).unwrap();
-        p.decide(p2["code"].as_str().unwrap(), true, false, 9_999, 0)
-            .unwrap();
-        let t2 = p
-            .collect(
-                p2["id"].as_str().unwrap(),
-                p2["secret"].as_str().unwrap(),
-                1,
-            )
-            .unwrap()
-            .unwrap();
-        let t2 = t2["token"].as_str().unwrap();
-        assert_eq!(p.authorized(t2, 2).map(|a| a.1), Some(false));
-        p.revoke(p2["id"].as_str().unwrap(), 3).unwrap();
-        assert_eq!(p.authorized(t2, 4), None, "revoked");
+        let listed = p.list(1);
+        assert_eq!(listed[0]["state"], "approved");
+        assert!(d
+            .join("mcp-pairings")
+            .join(format!("decision-{}", asked["id"].as_str().unwrap()))
+            .exists());
+        p.revoke(asked["id"].as_str().unwrap(), 2).unwrap();
+        assert!(p.list(3).is_empty());
         let _ = fs::remove_dir_all(d);
-    }
-
-    #[test]
-    fn a_sealed_request_opens_once() {
-        let device = x25519_dalek::StaticSecret::from([7u8; 32]);
-        let public = x25519_dalek::PublicKey::from(&device).to_bytes();
-        let mut s = Sealer {
-            secret: device,
-            public,
-            seen: HashMap::new(),
-        };
-        // Seal as a chat app would.
-        let eph = x25519_dalek::StaticSecret::from([9u8; 32]);
-        let epk = x25519_dalek::PublicKey::from(&eph).to_bytes();
-        let shared = eph.diffie_hellman(&x25519_dalek::PublicKey::from(public));
-        let mut salt = epk.to_vec();
-        salt.extend_from_slice(&public);
-        let mut m = [0u8; 64];
-        hkdf::Hkdf::<Sha256>::new(Some(&salt), shared.as_bytes())
-            .expand(SEALED_INFO.as_bytes(), &mut m)
-            .unwrap();
-        let inner = json!({"method": "POST", "path": "/mcp", "headers": {}, "body": "", "ts": 100, "queued": false});
-        let iv = [1u8; 12];
-        let aad = format!("{SEALED_INFO} request");
-        let ct = Aes256Gcm::new_from_slice(&m[..32])
-            .unwrap()
-            .encrypt(
-                Nonce::from_slice(&iv),
-                Payload {
-                    msg: inner.to_string().as_bytes(),
-                    aad: aad.as_bytes(),
-                },
-            )
-            .unwrap();
-        let body = STANDARD.encode(json!({"v": 1, "epk": URL_SAFE_NO_PAD.encode(epk), "iv": URL_SAFE_NO_PAD.encode(iv), "ct": URL_SAFE_NO_PAD.encode(ct)}).to_string());
-        let (got, key) = s.open(&body, 100_000).unwrap();
-        assert_eq!(got["path"], "/mcp");
-        assert_eq!(&key[..], &m[32..]);
-        assert!(s.open(&body, 100_000).is_none(), "a replay is refused");
-        let sealed = Sealer::seal(&json!({"status": 200}), &key).unwrap();
-        let outer: Value = serde_json::from_slice(&STANDARD.decode(sealed).unwrap()).unwrap();
-        let plain = Aes256Gcm::new_from_slice(&key)
-            .unwrap()
-            .decrypt(
-                Nonce::from_slice(
-                    &URL_SAFE_NO_PAD
-                        .decode(outer["iv"].as_str().unwrap())
-                        .unwrap(),
-                ),
-                Payload {
-                    msg: &URL_SAFE_NO_PAD
-                        .decode(outer["ct"].as_str().unwrap())
-                        .unwrap(),
-                    aad: format!("{SEALED_INFO} reply").as_bytes(),
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&plain).unwrap(),
-            json!({"status": 200})
-        );
     }
 }

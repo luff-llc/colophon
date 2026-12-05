@@ -291,10 +291,12 @@ dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "hkdf",
+ "hmac",
  "p256",
  "serde",
  "serde_json",
  "sha2",
+ "x25519-dalek",
  "zeroize",
 ]
 

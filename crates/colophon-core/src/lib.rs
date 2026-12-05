@@ -7,6 +7,7 @@ pub mod crypto;
 pub mod domain;
 pub mod domains;
 pub mod engine;
+pub mod gateway;
 pub mod hpke;
 pub mod imports;
 pub mod keys;
