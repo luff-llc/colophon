@@ -5,7 +5,7 @@
 //! settled transitions and vetoes and a few pending ones, and check the note against the
 //! original builder, which tried every held object and verified the history for each.
 #![allow(clippy::unwrap_used)]
-use super::{decode, handle, held, view, waiting};
+use super::{handle, held, load, view, waiting};
 use crate::support::{
     controller_engine, engine_finish, pending_path, Fixture, Host, MemSource, HOUR, T0,
 };
@@ -109,7 +109,7 @@ impl Home {
     }
     /// The held state, as `record_due` sees it.
     fn held(&self) -> (HomeState, Objects) {
-        let h = decode(&self.state).unwrap().home.unwrap();
+        let h = load(&json!({"state": self.state})).unwrap().home.unwrap();
         let o = held(&h).unwrap();
         (h, o)
     }

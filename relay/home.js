@@ -112,8 +112,6 @@ const ENTRIES_RESEND_MS = 2000;
  * until it is replaced. 128 MiB leaves room on a 1 GiB machine for the relay's own heap, request
  * bodies, and the old memory until it is collected. */
 export const MODULE_MEMORY_MB = 128;
-/** State strings the host remembers a ref for (the module keeps fewer when they are large). */
-const STATE_REFS = 64;
 
 /** `COLOPHON_MODULE_MEMORY_MB` (or the config's `home.moduleMemoryMB`) as bytes: an integer of
  * MiB, at least 16. Unset or empty is the default. */
@@ -168,21 +166,6 @@ export class HomeModule {
   /** `resetBytes`: the memory size past which the instance is dropped after a call. */
   constructor(module, { resetBytes = moduleMemoryBytes() } = {}) {
     this.module = module; this.instance = null; this.resetBytes = resetBytes; this.resets = 0;
-    // States named by ref (`stateRef`): the module keeps a state it was sent with a ref, so a
-    // request over a state it holds carries the ref alone, not the state (8 MB at 124 entries).
-    // `refs` maps recent state strings to their ref, most recent last; `held` is the refs this
-    // instance was sent (a new instance holds none).
-    this.refs = []; this.nextRef = 0; this.held = new Set();
-    this.sentStates = 0;
-  }
-
-  /** The ref of a state string: the same string (by value) gets the same ref while it is recent. */
-  refOf(state) {
-    const at = this.refs.findIndex((r) => r.state === state);
-    const found = at >= 0 ? this.refs.splice(at, 1)[0] : { state, ref: `s${++this.nextRef}` };
-    this.refs.push(found);
-    if (this.refs.length > STATE_REFS) this.held.delete(this.refs.shift().ref);
-    return found.ref;
   }
 
   static async load(file, options) {
@@ -194,26 +177,7 @@ export class HomeModule {
 
   /** One request, one response, both JSON. A response with `ok: false` throws a ModuleError. */
   call(request) {
-    if (typeof request.state !== 'string') return this.send(request);
-    const ref = this.refOf(request.state);
-    if (this.held.has(ref)) {
-      const { state, ...rest } = request;
-      try { return this.send({ ...rest, stateRef: ref }); } catch (error) {
-        // The module let it go (its own budget): send it again.
-        if (!(error instanceof ModuleError && error.unknownState)) throw error;
-        this.held.delete(ref);
-      }
-    }
-    const instance = this.instance;
-    const out = this.send({ ...request, stateRef: ref });
-    this.sentStates += 1;
-    // Held by the instance that answered, unless that instance was dropped after the call.
-    if (this.instance && (this.instance === instance || instance === null)) this.held.add(ref);
-    return out;
-  }
-
-  send(request) {
-    if (!this.instance) { this.instance = new WebAssembly.Instance(this.module, {}); this.held.clear(); }
+    this.instance ??= new WebAssembly.Instance(this.module, {});
     const { colophon_alloc: alloc, colophon_free: free, colophon_home: home, memory } = this.instance.exports;
     const text = JSON.stringify(request);
     const size = Buffer.byteLength(text);
@@ -228,12 +192,12 @@ export class HomeModule {
       const answer = Buffer.from(memory.buffer, outPtr + 4, length).toString('utf8');
       free(outPtr, length + 4);
       // A page of memory that grew for one big request is not kept for ever.
-      if (memory.buffer.byteLength > this.resetBytes) { this.instance = null; this.resets += 1; this.held.clear(); }
+      if (memory.buffer.byteLength > this.resetBytes) { this.instance = null; this.resets += 1; }
       const out = JSON.parse(answer);
       if (!out.ok) throw new ModuleError(out.error);
       return out;
     } catch (error) {
-      if (error instanceof WebAssembly.RuntimeError) { this.instance = null; this.resets += 1; this.held.clear(); }
+      if (error instanceof WebAssembly.RuntimeError) { this.instance = null; this.resets += 1; }
       throw error;
     }
   }
@@ -241,11 +205,7 @@ export class HomeModule {
 
 /** The module refused or could not answer a request (not an I/O failure of the host). */
 export class ModuleError extends Error {
-  constructor(message) {
-    super(`home module: ${message}`);
-    /** The request named a state by a ref the module does not hold. */
-    this.unknownState = message === 'unknown stateRef';
-  }
+  constructor(message) { super(`home module: ${message}`); }
 }
 
 /** The home's signing key: a P-256 private JWK, imported non-extractable. Never logged. */
