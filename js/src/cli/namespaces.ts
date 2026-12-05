@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { ColophonSession } from '../session/index.js';
 import type { SecretDirectory } from '../session/node.js';
+import { glue } from '../session/index.js';
 import { CliError, usage } from './args.js';
 import { connect, open, replaceConfiguration, sync, type Configuration, type OpenOptions } from './state.js';
 
@@ -23,6 +24,54 @@ export function readKinds(path: string): KindDocument[] {
     usage('Expected the kinds file to hold a JSON array of kind documents.');
   }
   return [...value as KindDocument[]].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+
+export function readKind(path: string): KindDocument {
+  let value: unknown;
+  try { value = JSON.parse(new TextDecoder().decode(readFileSync(path))); }
+  catch { usage('Expected a readable JSON file with one kind document.'); }
+  if (typeof value !== 'object' || value === null || Array.isArray(value) || typeof (value as { name?: unknown }).name !== 'string') {
+    usage('Expected one kind document.');
+  }
+  return value as KindDocument;
+}
+
+type NamespaceGrant = { member: string; access: 'read' | 'write' };
+
+export function memberGrants(input: string | undefined): NamespaceGrant[] {
+  return input?.split(',').map(grant => {
+    const [member, access, extra] = grant.split('=');
+    if (!member || !/^[a-f0-9]{32}$/.test(member) || extra !== undefined || (access !== 'read' && access !== 'write')) {
+      usage('Expected --members to contain member IDs and access, such as memberId=read.');
+    }
+    return { member, access };
+  }) ?? [];
+}
+
+export async function addNamespaceToMembers(directory: SecretDirectory, config: Configuration, session: ColophonSession,
+  name: string, kinds: KindDocument[], grants: NamespaceGrant[], options: OpenOptions) {
+  if (!/^[a-z0-9._]{1,128}$/.test(name)) usage('Expected a namespace of lowercase letters, digits, dots and underscores.');
+  await connect(session, config);
+  const member = session.memberId;
+  if (!member) throw new CliError('notReady', 'The owner directory is not an admitted member.');
+  const recipients: NamespaceGrant[] = [{ member, access: 'write' }, ...grants.filter(grant => grant.member !== member)];
+  const declared = (await session.declaredNamespaces()).find(entry => entry.namespace === name);
+  if (!declared) {
+    await session.addNamespaces([{ namespace: name, kinds, members: recipients }]);
+  } else if (stable(declared.kinds) !== stable(kinds) || recipients.some(grant =>
+    !session.members.some(entry => entry.id === grant.member && entry.grant?.namespaces.some((namespace, index) =>
+      namespace === name && entry.grant?.access[index] === (grant.access === 'read' ? glue.AccessKind.Read : glue.AccessKind.Write))))) {
+    throw new CliError('refused:conflict', 'The namespace is already declared with other kinds or grants.');
+  }
+  const result = { namespace: name, kinds: kinds.map(kind => kind.name), member };
+  if (config.records.some(record => record.namespace === name)) return { session, result };
+  const next: Configuration = { ...config, records: [...config.records, { namespace: name, access: 'write' }] };
+  replaceConfiguration(directory, next);
+  session.shutdown();
+  const { session: current } = await open(directory, next, options);
+  await current.restore();
+  current.stopSync();
+  return { session: current, result };
 }
 
 const isMember = (session: ColophonSession): boolean =>

@@ -1,5 +1,5 @@
 import type { SocketFactory } from '../hosts/index.js';
-import { type ColophonSession, type HomeTransport } from '../session/index.js';
+import { glue, type ColophonSession, type HomeTransport } from '../session/index.js';
 import { SecretDirectory } from '../session/node.js';
 import { CliError, help, jsonObject, parseArgs, required, usage } from './args.js';
 import { importBooks } from './books.js';
@@ -8,8 +8,8 @@ import { mcpHttpOptions, readMcpVerificationCode, serveMcpHttp, serveMcpStdio } 
 import { mcpStatus, requestMcpCode, startMcpControl } from './mcp-control.js';
 import { McpPairings } from './mcp-pairings.js';
 import { mcpRelayOrigin, requireRelayRuntime, serveMcpRelay } from './mcp-relay.js';
-import { accountConfiguration, approve, describeMember, encodeRequest, errorInfo, resolveMember } from './members.js';
-import { addNamespace, listNamespaces, readKinds } from './namespaces.js';
+import { accountConfiguration, approve, decodeRequest, describeMember, encodeRequest, errorInfo, resolveMember } from './members.js';
+import { addNamespace, addNamespaceToMembers, listNamespaces, memberGrants, readKind, readKinds } from './namespaces.js';
 import { inbox, read, say, write } from './records.js';
 import { importSaved } from './saved.js';
 import { configure, connect, load, open, sync, type Configuration } from './state.js';
@@ -123,9 +123,10 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
       case 'mcp-deny': print(new McpPairings(directory).decide(positionals[0]!, 'denied')); return 0;
       case 'mcp-revoke': print(new McpPairings(directory).revoke(positionals[0]!)); return 0;
     }
-    const config = initial ? configure(directory, initial) : load(directory);
+    let config = initial ? configure(directory, initial) : load(directory);
     if (!config) throw new CliError('notReady', 'Run create or request to set up this directory.');
-    if ((command === 'approve' || command === 'revoke' || command === 'namespace') && config.role !== 'owner') {
+    if ((command === 'approve' || command === 'revoke' || command === 'namespace' || command === 'kinds' ||
+      (command === 'namespaces' && positionals.length > 0) || (command === 'members' && positionals[0] === 'link')) && config.role !== 'owner') {
       throw new CliError('noOwnerController', 'This directory does not hold an owner controller.');
     }
     const opened = await open(directory, config, { ...options, readOnly: command === 'mcp' });
@@ -147,6 +148,14 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
     if (command === 'request') {
       const request = encodeRequest(await session.requestJoin(config.account!, config.records));
       print({ request }, request);
+      return 0;
+    }
+    if (command === 'namespaces' && positionals.length) {
+      if (positionals.length !== 2 || positionals[0] !== 'add') usage('Expected namespaces add <name> --kinds <file.json>.');
+      const kinds = readKinds(required(flags, 'kinds'));
+      const added = await addNamespaceToMembers(directory, config, session, positionals[1]!, kinds, memberGrants(flags.get('members')), options);
+      session = added.session;
+      print(await publish(session, config.home, added.result));
       return 0;
     }
     if (command === 'namespace') {
@@ -196,15 +205,61 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
       refused = error;
     }
     const [first, second, third] = positionals;
+    // A namespace declaration can grant access to this existing key. Open that verified scope
+    // for a command that names it, using the same member key and record directory.
+    if ((command === 'read' || command === 'write') && first && !config.records.some(record => record.namespace === first)) {
+      const me = session.members.find(member => member.id === session?.memberId);
+      const at = me?.grant?.namespaces.indexOf(first) ?? -1;
+      if (at !== -1) {
+        config = { ...config, records: [...config.records, { namespace: first, access: me?.grant?.access[at] === glue.AccessKind.Write ? 'write' : 'read' }] };
+        session.shutdown();
+        session = (await open(directory, config, options)).session;
+        await session.restore();
+        session.stopSync();
+        await connect(session, config);
+      }
+    }
     switch (command) {
       case 'approve': {
         const result = await approve(session, first!, flags, summary => { if (!json) err(plainLines(summary)); });
         print(await publish(session, config.home, result), `Approved ${result.member}`);
         break;
       }
-      case 'members':
-        print(session.members.map(describeMember));
+      case 'members': {
+        if (first === undefined || (first === 'list' && second === undefined)) {
+          const current = session;
+          print(await Promise.all(current.members.map(async member => {
+            const info = describeMember(member);
+            try { return { ...info, linkedPerson: await current.linkedPerson(member.id, options.transport) }; }
+            catch (error) { return { ...info, linkedPersonError: errorInfo(error).code }; }
+          })));
+          break;
+        }
+        if (first !== 'link' || !second || flags.has('project') === flags.has('proof')) {
+          usage('Expected members link <member> with either --project <account-id> or --proof <proof-text>.');
+        }
+        const project = flags.get('project');
+        if (project) {
+          const proof = encodeRequest(await session.memberLinkProof(project, second, config.home));
+          print({ proof }, proof);
+        } else {
+          const member = resolveMember(session, second);
+          const proof = decodeRequest(required(flags, 'proof'), 'member-link proof');
+          // Check the command's member against the same parsed proof the project will store.
+          const claim = JSON.parse(glue.account_member_link_claim(new TextDecoder('utf-8', { fatal: true }).decode(proof))) as { member: string };
+          if (claim.member !== member) throw new CliError('malformed', 'The proof names another project member.');
+          await session.linkMember(proof, options.transport);
+          print(await publish(session, config.home, { member }));
+        }
         break;
+      }
+      case 'kinds': {
+        if (first !== 'update') usage('Expected kinds update <namespace> <document.json>.');
+        const document = readKind(third!);
+        await session.updateKind(second!, document);
+        print(await publish(session, config.home, { namespace: second, kind: document.name, version: document.version }));
+        break;
+      }
       case 'namespaces':
         print(await listNamespaces(session));
         break;
