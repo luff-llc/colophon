@@ -183,7 +183,7 @@ public struct LibraryFlowSettings: Sendable {
             }
             guard hasCurrentKey, let note, records.account == note.account else {
                 logFoundRecords(records, hasKey: hasKey, note: note, memberID: memberID)
-                foundRecords(records)
+                await foundRecords(records)
                 return
             }
         }
@@ -209,7 +209,7 @@ public struct LibraryFlowSettings: Sendable {
         case .noAccount:
             throw SessionError.destinationChanged
         case .waiting:
-            if records.hasRecords { foundRecords(records) }
+            if records.hasRecords { await foundRecords(records) }
             else { state = .unreachable; notice = LibraryNotice(kind: .couldNotFinish) }
         case .opened(let candidate):
             var keepSession = false
@@ -221,7 +221,7 @@ public struct LibraryFlowSettings: Sendable {
             }
             guard candidate.memberID == memberID, candidate.libraryID == note.account, candidate.hasUsableContent else {
                 if candidate.phase == .waitingForApproval, records.hasRecords {
-                    foundRecords(records)
+                    await foundRecords(records)
                     return
                 }
                 throw SessionError.notReady
@@ -290,8 +290,12 @@ public struct LibraryFlowSettings: Sendable {
         Self.log.notice("found records: member key \(hasKey, privacy: .public), library note \(note != nil, privacy: .public), note names this member \(member, privacy: .public), note is this library \(note?.account == records.account, privacy: .public), records name a home \(!records.localOnly, privacy: .public)")
     }
 
-    private func foundRecords(_ records: LibraryRecords) {
-        state = .foundRecords(FoundLibrary(canUsePasskey: records.account != nil && !records.localOnly, unsentItems: records.unsentItems,
+    /// Offers "Use Passkey" only when this device's copy of the history names a passkey that could open the library:
+    /// otherwise every passkey the system offers belongs elsewhere (another app's library) and can only fail.
+    private func foundRecords(_ records: LibraryRecords) async {
+        let hasPasskey = records.account != nil && !records.localOnly
+            && !(await LibraryRecords.passkeyCredentials(app.records, rp: settings.relyingParty, now: settings.now())).isEmpty
+        state = .foundRecords(FoundLibrary(canUsePasskey: hasPasskey, unsentItems: records.unsentItems,
                                            unsentItemsKnown: records.unsentItemsKnown))
     }
 
