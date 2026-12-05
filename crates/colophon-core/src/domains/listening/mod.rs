@@ -244,6 +244,42 @@ impl DomainModule for ListeningPodcasts {
             _ => ("contribution", "contributions"),
         }
     }
+    fn agent_policies(&self) -> &'static [(&'static str, crate::domain::AgentPolicy)] {
+        use crate::domain::AgentPolicy::Allowed;
+        // No podcast kind is role-fenced: every kind stays offered to agents.
+        &[
+            ("follow", Allowed),
+            ("unfollow", Allowed),
+            ("editShow", Allowed),
+            ("setPreferences", Allowed),
+            ("setState", Allowed),
+            ("position", Allowed),
+            ("recoverPosition", Allowed),
+            ("queue", Allowed),
+            ("episode", Allowed),
+            ("completePlayback", Allowed),
+            ("addNote", Allowed),
+            ("editNote", Allowed),
+            ("resolveNote", Allowed),
+            ("deleteNote", Allowed),
+            ("setSegments", Allowed),
+            ("saveTranscript", Allowed),
+            ("setChapters", Allowed),
+            ("savePlaylist", Allowed),
+            ("saveAnswer", Allowed),
+            ("requestTranscript", Allowed),
+            ("cancelTranscript", Allowed),
+            ("supplyTranscript", Allowed),
+            ("askQuestion", Allowed),
+            ("answerQuestion", Allowed),
+            ("cancelQuestion", Allowed),
+            ("acceptAnswer", Allowed),
+            ("respondCapture", Allowed),
+            ("cancelCapture", Allowed),
+            ("proposeContext", Allowed),
+            ("acceptContext", Allowed),
+        ]
+    }
     fn operations(&self) -> Vec<Spec> {
         operation_specs().to_vec()
     }

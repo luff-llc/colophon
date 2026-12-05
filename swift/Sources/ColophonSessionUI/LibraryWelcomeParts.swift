@@ -1,5 +1,6 @@
 import ColophonSession
 import SwiftUI
+import Typecase
 
 /// For the app's own welcome: one quiet line, "Already have a library? Sign in". It asks for a passkey; when none is on
 /// this device it offers to let this device in from another one instead. Place it under the welcome's main button.
@@ -148,7 +149,7 @@ public struct LibraryPasskeyNudge: View {
             }
             .padding(.top, 2)
         }
-        .libraryCard()
+        .surfaceCard()
         .tint(presentation.accent)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("library.nudge")

@@ -1,5 +1,6 @@
 import ColophonSession
 import SwiftUI
+import Typecase
 
 /// M2: the first launch of a second app on a device whose other app already made the library. One sheet over the app's
 /// first screen: there is no new account, and one line on what is different. Then the passkey, or "Not now".
@@ -39,16 +40,16 @@ struct LibraryArrivalSheet: View {
     }
 
     private var intro: some View {
-        LibraryScreenLayout(artwork: nil, symbol: "books.vertical.fill", title: LibraryFlowWords.Arrival.title,
+        CenteredScreen(artwork: nil, symbol: "books.vertical.fill", title: LibraryFlowWords.Arrival.title,
                             lines: words.arrivalLines(otherApps: otherApps), identifier: "library.arrival") {
             EmptyView()
         } actions: {
             if offersPasskey {
-                LibraryPrimaryButton(title: LibraryFlowWords.Arrival.primary, identifier: "library.arrival.addPasskey") {
+                PrimaryActionButton(title: LibraryFlowWords.Arrival.primary, identifier: "library.arrival.addPasskey") {
                     addingPasskey = true
                 }
             } else {
-                LibraryPrimaryButton(title: LibraryFlowWords.Arrival.primaryHasPasskey, identifier: "library.arrival.continue", action: finish)
+                PrimaryActionButton(title: LibraryFlowWords.Arrival.primaryHasPasskey, identifier: "library.arrival.continue", action: finish)
             }
             // "Not now · How this works" on one line when it fits.
             if offersPasskey {
@@ -68,7 +69,7 @@ struct LibraryArrivalSheet: View {
 
     @ViewBuilder private var notNow: some View {
         if offersPasskey {
-            LibraryQuietButton(title: LibraryFlowWords.Arrival.notNow, identifier: "library.arrival.notNow", secondaryStyle: true, action: finish)
+            QuietActionButton(title: LibraryFlowWords.Arrival.notNow, identifier: "library.arrival.notNow", secondaryStyle: true, action: finish)
         }
     }
 
@@ -100,14 +101,14 @@ struct LibraryAddPasskeySteps: View {
 
     var body: some View {
         if done {
-            LibraryScreenLayout(artwork: nil, symbol: "checkmark.circle.fill", title: LibraryFlowWords.AddPasskey.doneTitle,
+            CenteredScreen(artwork: nil, symbol: "checkmark.circle.fill", title: LibraryFlowWords.AddPasskey.doneTitle,
                                 lines: [LibraryFlowWords.AddPasskey.doneLine], identifier: "library.addPasskey.done") {
                 EmptyView()
             } actions: {
-                LibraryPrimaryButton(title: LibraryFlowWords.AddPasskey.doneButton, identifier: "library.addPasskey.finish", action: finish)
+                PrimaryActionButton(title: LibraryFlowWords.AddPasskey.doneButton, identifier: "library.addPasskey.finish", action: finish)
             }
         } else {
-            LibraryScreenLayout(artwork: nil, symbol: "person.badge.key.fill", title: LibraryFlowWords.AddPasskey.title,
+            CenteredScreen(artwork: nil, symbol: "person.badge.key.fill", title: LibraryFlowWords.AddPasskey.title,
                                 lines: [LibraryFlowWords.AddPasskey.line], identifier: "library.addPasskey") {
                 if tried, let notice = flow.notice {
                     Text(presentation.words.notice(notice.kind)).font(.footnote).foregroundStyle(.secondary)
@@ -115,7 +116,7 @@ struct LibraryAddPasskeySteps: View {
                         .accessibilityIdentifier("library.addPasskey.notice")
                 }
             } actions: {
-                LibraryPrimaryButton(title: LibraryFlowWords.AddPasskey.primary, identifier: "library.addPasskey.continue",
+                PrimaryActionButton(title: LibraryFlowWords.AddPasskey.primary, identifier: "library.addPasskey.continue",
                                      working: flow.isWorking) {
                     Task {
                         tried = true
@@ -123,7 +124,7 @@ struct LibraryAddPasskeySteps: View {
                         if flow.protection != .thisDeviceOnly { flow.dismissNotice(); done = true }
                     }
                 }
-                LibraryQuietButton(title: LibraryFlowWords.AddPasskey.cancel, identifier: "library.addPasskey.cancel",
+                QuietActionButton(title: LibraryFlowWords.AddPasskey.cancel, identifier: "library.addPasskey.cancel",
                                    secondaryStyle: true, action: cancel)
             }
             .disabled(flow.isWorking)

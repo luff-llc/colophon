@@ -1,5 +1,6 @@
 import ColophonSession
 import SwiftUI
+import Typecase
 
 /// The app's Settings row "Library", with where the library is kept beneath it (an orange dot while it has one key). It
 /// opens the library's page: Keys, Devices, Apps & agents, Let a Device In, Homes under Advanced, and "How this works".
@@ -245,13 +246,13 @@ struct LibraryAddAnotherPasskeySheet: View {
 
     var body: some View {
         NavigationStack {
-            LibraryScreenLayout(artwork: nil, symbol: "person.badge.key.fill", title: LibraryFlowWords.anotherPasskey,
+            CenteredScreen(artwork: nil, symbol: "person.badge.key.fill", title: LibraryFlowWords.anotherPasskey,
                                 lines: [LibraryFlowWords.keysFooter], identifier: "library.anotherPasskey") {
                 if tried, let notice = flow.notice {
                     Text(presentation.words.notice(notice.kind)).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
             } actions: {
-                LibraryPrimaryButton(title: LibraryFlowWords.AddPasskey.primary, identifier: "library.anotherPasskey.continue",
+                PrimaryActionButton(title: LibraryFlowWords.AddPasskey.primary, identifier: "library.anotherPasskey.continue",
                                      working: flow.isWorking) {
                     Task {
                         before = flow.keys.count; tried = true
@@ -259,7 +260,7 @@ struct LibraryAddAnotherPasskeySheet: View {
                         if flow.notice == nil || (flow.keys.count > before && flow.notice?.kind == .notSyncing) { dismiss() }
                     }
                 }
-                LibraryQuietButton(title: LibraryFlowWords.Controls.cancel, identifier: "library.anotherPasskey.cancel",
+                QuietActionButton(title: LibraryFlowWords.Controls.cancel, identifier: "library.anotherPasskey.cancel",
                                    secondaryStyle: true) { dismiss() }
             }
             .disabled(flow.isWorking)
@@ -379,10 +380,27 @@ struct LibraryAccessView: View {
     let flow: any LibraryFlow
     let presentation: LibraryFlowPresentation
     @State private var removing: LibraryAccess?
+    @State private var lettingIn = false
+    @State private var suggestions: [LibrarySuggestion] = []
 
     var body: some View {
         let words = presentation.words
         Form {
+            if !suggestions.isEmpty {
+                Section {
+                    ForEach(suggestions) { suggestion in
+                        LibrarySuggestionRow(suggestion: suggestion) {
+                            Task { await flow.accept(suggestion); suggestions = await flow.suggestions() }
+                        } decline: {
+                            Task { await flow.decline(suggestion); suggestions = await flow.suggestions() }
+                        }
+                    }
+                } header: {
+                    Text(LibraryFlowWords.Suggestions.title)
+                } footer: {
+                    Text(LibraryFlowWords.Suggestions.footer)
+                }
+            }
             Section {
                 if flow.access.isEmpty {
                     Text(LibraryFlowWords.noAccess).foregroundStyle(.secondary).accessibilityIdentifier("library.access.none")
@@ -399,10 +417,18 @@ struct LibraryAccessView: View {
                     .accessibilityIdentifier("library.access.\(access.id)")
                 }
             }
+            Section {
+                Button { lettingIn = true } label: {
+                    LibraryRowLabel(title: LibraryFlowWords.Page.letAgentIn, symbol: "qrcode.viewfinder", value: nil)
+                }
+                .accessibilityIdentifier("library.access.letIn")
+            }
         }
         .formStyle(.grouped)
         .navigationTitle(LibraryFlowWords.Page.access)
         .disabled(flow.isWorking)
+        .sheet(isPresented: $lettingIn) { LibraryLetDeviceInSheet(flow: flow, presentation: presentation, forAgents: true) }
+        .task(id: flow.session?.revision) { suggestions = await flow.suggestions() }
         .confirmationDialog(removing.map { words.removeAccessConfirmation($0.name).title } ?? "",
                             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             titleVisibility: .visible, presenting: removing) { access in
@@ -412,6 +438,31 @@ struct LibraryAccessView: View {
         } message: { access in
             Text(words.removeAccessConfirmation(access.name).message)
         }
+    }
+}
+
+/// One suggestion waiting for the person: who suggested it, which part, what it says, Accept and Don't Accept.
+struct LibrarySuggestionRow: View {
+    let suggestion: LibrarySuggestion
+    let accept: () -> Void
+    let decline: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LibraryItemRow(symbol: "text.bubble", title: suggestion.line ?? suggestion.kind,
+                           lines: [LibraryFlowWords.Suggestions.from(suggestion.from, part: LibraryFlowWords.part(suggestion.namespace))])
+            HStack {
+                Button(LibraryFlowWords.Suggestions.accept, action: accept)
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("library.suggestion.\(suggestion.id).accept")
+                Spacer(minLength: 16)
+                Button(LibraryFlowWords.Suggestions.decline, role: .destructive, action: decline)
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("library.suggestion.\(suggestion.id).decline")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("library.suggestion.\(suggestion.id)")
     }
 }
 

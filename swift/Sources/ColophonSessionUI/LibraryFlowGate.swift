@@ -2,6 +2,7 @@ import ColophonHosts
 import ColophonKeys
 import ColophonSession
 import SwiftUI
+import Typecase
 
 /// The one entry an app needs for the person's library. It starts the flow, shows the app's own welcome while the device is
 /// read or a passkey is asked for, the app's content once the library is open, and one screen for each other state. The
@@ -178,7 +179,7 @@ struct LibraryOpenContent<Welcome: View, Content: View>: View {
                 if locked {
                     ZStack(alignment: .bottom) {
                         welcome()
-                        LibraryPrimaryButton(title: LibraryFlowWords.Controls.unlock, identifier: "library.unlock") {
+                        PrimaryActionButton(title: LibraryFlowWords.Controls.unlock, identifier: "library.unlock") {
                             Task { await flow.session?.unlock() }
                         }
                         .padding(28)
@@ -210,18 +211,18 @@ struct LibraryMessageScreen: View {
     let perform: (LibraryFlowAction) -> Void
 
     var body: some View {
-        LibraryScreenLayout(artwork: presentation.artwork, symbol: message.symbol, title: message.title, lines: message.lines,
+        CenteredScreen(artwork: presentation.artwork, symbol: message.symbol, title: message.title, lines: message.lines,
                             identifier: message.identifier) {
             EmptyView()
         } actions: {
             if let primary = message.primary {
-                LibraryPrimaryButton(title: primary.title, identifier: primary.identifier, working: working) { perform(primary.action) }
+                PrimaryActionButton(title: primary.title, identifier: primary.identifier, working: working) { perform(primary.action) }
             }
             if let alternative = message.alternative {
-                LibraryQuietButton(title: alternative.title, identifier: alternative.identifier) { perform(alternative.action) }
+                QuietActionButton(title: alternative.title, identifier: alternative.identifier) { perform(alternative.action) }
             }
             if let secondary = message.secondary {
-                LibraryQuietButton(title: secondary.title, identifier: secondary.identifier, secondaryStyle: true) { perform(secondary.action) }
+                QuietActionButton(title: secondary.title, identifier: secondary.identifier, secondaryStyle: true) { perform(secondary.action) }
             }
         }
         .disabled(working)
@@ -301,7 +302,7 @@ struct LibraryWelcomeBackBanner: View {
             .buttonStyle(.plain)
             .accessibilityLabel(LibraryFlowWords.noticeDismiss)
         }
-        .libraryCard()
+        .surfaceCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("library.welcomeBack")
         .task {

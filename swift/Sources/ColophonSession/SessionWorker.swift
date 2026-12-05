@@ -1367,9 +1367,10 @@ actor SessionWorker {
                     if !add.isEmpty { change["keyring"] = ["add": add] }
                     guard let json = Self.canonicalJSON(change) else { throw SessionError.invalidCommand }
                     let signers: [String]
-                    if add.isEmpty, !cosigners.isEmpty {
+                    if !cosigners.isEmpty {
+                        // The added key's possession proof stays with the custody; the cosigners join it (spec §8.7 full set).
                         let (withCosigners, chosen) = try await cosigned(owner, custody: custody, ownerID: ownerID, cosigners: cosigners)
-                        custody = withCosigners; signers = chosen
+                        custody = KeyCustody(providers: withCosigners.providers, possessionPRF: possessionPRF); signers = chosen
                     } else {
                         signers = try await self.signers(owner, ownerID: ownerID, need: .control)
                     }
@@ -1735,6 +1736,46 @@ actor SessionWorker {
             if let dash = name.firstIndex(of: "-") { return String(name[name.index(after: dash)...]) }
         }
         return nil
+    }
+
+    /// The proposals in `namespace` that wait for a person (spec §11.6), oldest first: agents and apps with propose access
+    /// suggested them, and nothing changes until a member with write access accepts.
+    func suggestions(namespace: String) async throws -> [Suggestion] {
+        guard let engine else { throw SessionError.notReady }
+        let text = try await engine.run { try $0.proposalsJson(namespace: namespace) }
+        return Self.suggestions(text)
+    }
+    nonisolated static func suggestions(_ text: String) -> [Suggestion] {
+        guard let list = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [[String: Any]] else { return [] }
+        return list.compactMap { entry in
+            guard entry["state"] as? String == "pending", let namespace = entry["namespace"] as? String,
+                  let id = entry["id"] as? String, let proposer = entry["proposer"] as? String,
+                  let kind = entry["kind"] as? String else { return nil }
+            let payload = entry["payload"].flatMap {
+                try? JSONSerialization.data(withJSONObject: $0, options: [.fragmentsAllowed, .sortedKeys])
+            } ?? Data("null".utf8)
+            return Suggestion(id: id, namespace: namespace, kind: kind, proposer: proposer, payload: payload)
+        }
+    }
+    /// Accepts or declines proposals in one namespace with one `colophon.accept` or `colophon.decline` write (§11.6). An
+    /// accepted proposal is then folded as the proposer's write.
+    func resolve(namespace: String, proposals: [String], accept: Bool, observed: UInt64) async throws -> SessionSnapshot {
+        try await gated {
+            let (engine, custody) = try await writable(observed: observed)
+            guard configuration.namespaces.contains(namespace), configuration.access.contains(.write),
+                  !proposals.isEmpty, proposals.count <= 64 else { throw SessionError.invalidCommand }
+            let written: Written
+            do {
+                written = try await engine.execute(custody: custody) { engine in
+                    try withEntropy(32) { entropy in
+                        try engine.beginResolution(namespace: namespace, accept: accept, proposals: proposals, entropy: entropy)
+                    }
+                }
+            } catch { if !Self.leavesEngineUnchanged(error) { await discard(engine) }; throw error }
+            observeAuthorityChanges(written.changes, from: engine)
+            try await persistWrite(written.stores)
+            return try await build()
+        }
     }
 
     func query(namespace: String, name: String, arguments: Data) async throws -> Data {

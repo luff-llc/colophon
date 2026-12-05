@@ -199,6 +199,61 @@ public struct SetPlan: BooksDomainCommand {
     }
 }
 
+public enum SetHoldingFormat: String, Codable, Hashable, Sendable {
+    case print = "print"
+    case ebook = "ebook"
+    case audiobook = "audiobook"
+}
+
+public enum SetHoldingOwnership: String, Codable, Hashable, Sendable {
+    case owned = "owned"
+    case borrowed = "borrowed"
+    case library = "library"
+    case service = "service"
+    case none = "none"
+}
+
+public struct SetHolding: BooksDomainCommand {
+    public static let kind = "setHolding"
+    public var expect: DomainNullable<String>?
+    public var format: DomainNullable<SetHoldingFormat>?
+    public var id: String
+    public var ownership: SetHoldingOwnership
+    public var via: DomainNullable<String>?
+    public var additionalFields: [String: DomainJSON]
+    public init(expect: DomainNullable<String>? = nil, format: DomainNullable<SetHoldingFormat>? = nil, id: String, ownership: SetHoldingOwnership, via: DomainNullable<String>? = nil, additionalFields: [String: DomainJSON] = [:]) {
+        self.expect = expect
+        self.format = format
+        self.id = id
+        self.ownership = ownership
+        self.via = via
+        self.additionalFields = additionalFields
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: DomainCodingKey.self)
+        expect = c.contains(.init("expect")) ? try c.decode(DomainNullable<String>.self, forKey: .init("expect")) : nil
+        format = c.contains(.init("format")) ? try c.decode(DomainNullable<SetHoldingFormat>.self, forKey: .init("format")) : nil
+        id = try c.decode(String.self, forKey: .init("id"))
+        ownership = try c.decode(SetHoldingOwnership.self, forKey: .init("ownership"))
+        via = c.contains(.init("via")) ? try c.decode(DomainNullable<String>.self, forKey: .init("via")) : nil
+        additionalFields = [:]
+        let known: Set<String> = ["expect", "format", "id", "ownership", "via"]
+        for key in c.allKeys where !known.contains(key.stringValue) {
+            additionalFields[key.stringValue] = try c.decode(DomainJSON.self, forKey: key)
+        }
+    }
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: DomainCodingKey.self)
+        let known: Set<String> = ["expect", "format", "id", "ownership", "via"]
+        for (key, value) in additionalFields where !known.contains(key) { try c.encode(value, forKey: .init(key)) }
+        try c.encodeIfPresent(expect, forKey: .init("expect"))
+        try c.encodeIfPresent(format, forKey: .init("format"))
+        try c.encode(id, forKey: .init("id"))
+        try c.encode(ownership, forKey: .init("ownership"))
+        try c.encodeIfPresent(via, forKey: .init("via"))
+    }
+}
+
 public struct Position: BooksDomainCommand {
     public static let kind = "position"
     public var fraction: Double

@@ -188,13 +188,38 @@ public struct LibraryHome: Sendable, Equatable, Identifiable {
 
 /// A request another device showed, read and checked, for the person to allow or refuse.
 public struct DeviceAsking: Sendable, Equatable, Identifiable {
+    /// What is asking: another device of the person's, an app from another maker, or an agent (a program acting for them).
+    public enum Kind: Sendable, Equatable { case device, app, agent }
     public var id: String
-    /// What the asking device calls itself. Shown as its own claim.
+    /// What the asking device, app or agent calls itself. Shown as its own claim.
     public var name: String
+    public var kind: Kind
     public var reads: [String]
     public var changes: [String]
-    public init(id: String, name: String, reads: [String], changes: [String]) {
-        self.id = id; self.name = name; self.reads = reads; self.changes = changes
+    /// The parts it may only suggest changes to: each change waits for the person (propose access).
+    public var suggests: [String]
+    /// The end of its access. Starts as the end the request asks for (nil: none); the approving screen may set an earlier
+    /// one before `allow`, never a later one.
+    public var ends: Date?
+    /// The end the request itself asked for, kept so the screen cannot offer a later one.
+    public let askedEnd: Date?
+    public init(id: String, name: String, kind: Kind = .device, reads: [String], changes: [String],
+                suggests: [String] = [], ends: Date? = nil) {
+        self.id = id; self.name = name; self.kind = kind; self.reads = reads; self.changes = changes
+        self.suggests = suggests; self.ends = ends; self.askedEnd = ends
+    }
+}
+
+/// A change an app or agent suggested, waiting for the person: who suggested it (its own name), which part of the
+/// library, what kind of change, and a short line of what it says when the change carries text.
+public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var namespace: String
+    public var from: String
+    public var kind: String
+    public var line: String?
+    public init(id: String, namespace: String, from: String, kind: String, line: String?) {
+        self.id = id; self.namespace = namespace; self.from = from; self.kind = kind; self.line = line
     }
 }
 
@@ -257,6 +282,11 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     func refuse(_ asking: DeviceAsking) async
     func removeDevice(_ id: String) async
     func removeAccess(_ id: String) async
+    /// What apps and agents with propose access suggested in the parts this app changes, waiting for the person.
+    func suggestions() async -> [LibrarySuggestion]
+    /// Accept: the change is made, as the suggester's own. Decline: it is not. Either way it stops waiting.
+    func accept(_ suggestion: LibrarySuggestion) async
+    func decline(_ suggestion: LibrarySuggestion) async
 
     /// Adds a home the person runs or rents, by its address (`https://host`) and the setup code it printed, if its door
     /// asks for one. Needs a second key (a passkey) first. Signed with every key this device can use, so it takes effect
@@ -276,6 +306,9 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
 }
 
 public extension LibraryFlow {
+    func suggestions() async -> [LibrarySuggestion] { [] }
+    func accept(_ suggestion: LibrarySuggestion) async {}
+    func decline(_ suggestion: LibrarySuggestion) async {}
     var homes: [LibraryHome] { home.map { [$0] } ?? [] }
     func addHome(address: URL, setupCode: String?) async {}
     func makeMainHome(_ id: String) async {}
