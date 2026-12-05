@@ -113,7 +113,7 @@ pub fn serve(
     output: impl Write,
 ) -> CliResult<()> {
     let dir = select_member(&env.root, wanted)?;
-    let session = Session::open(env, dir)?;
+    let session = crate::join::open(env, dir)?;
     env.say(&format!(
         "colophon mcp: serving member `{}` on standard input and output",
         session.member.name

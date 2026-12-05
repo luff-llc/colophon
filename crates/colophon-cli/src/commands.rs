@@ -99,7 +99,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
         }
         Command::Status => status(env),
         Command::Tools => {
-            let s = Session::open(env, select_member(&env.root, wanted)?)?;
+            let s = crate::join::open(env, select_member(&env.root, wanted)?)?;
             let tools = s.tools();
             let text = tools
                 .iter()
@@ -124,7 +124,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             no_sync,
         } => {
             let input = read_input(input)?;
-            let mut s = Session::open(env, select_member(&env.root, wanted)?)?;
+            let mut s = crate::join::open(env, select_member(&env.root, wanted)?)?;
             if !no_sync {
                 s.sync(env)?;
             }
@@ -142,7 +142,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             "mcp serves standard input and output: run it as its own process".into(),
         )),
         Command::Sync => {
-            let mut s = Session::open(env, select_member(&env.root, wanted)?)?;
+            let mut s = crate::join::open(env, select_member(&env.root, wanted)?)?;
             let synced = s.sync(env)?;
             for f in &synced.faults {
                 env.say(f);
@@ -167,7 +167,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             namespace,
             limit,
         } => {
-            let s = Session::open(env, select_member(&env.root, wanted)?)?;
+            let s = crate::join::open(env, select_member(&env.root, wanted)?)?;
             let namespaces = match namespace {
                 Some(n) => vec![n.clone()],
                 None => s.member.namespaces.clone(),
@@ -198,6 +198,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             Ok(Reply::ok(json!({"ok": true, "log": items})))
         }
         Command::Leave { yes } => leave(env, wanted, *yes),
+        Command::Ext { name, rest } => crate::owner::run(env, wanted, name, rest),
     }
 }
 

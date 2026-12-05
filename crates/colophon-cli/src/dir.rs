@@ -467,6 +467,21 @@ pub fn select_member(root: &Path, wanted: Option<&str>) -> CliResult<MemberDir> 
             None => all.iter().filter(|m| m.name == w).collect(),
         },
     };
+    // A library's own key (`owner`) makes no tool calls: beside its device, the device acts.
+    let found: Vec<&MemberDir> = if wanted.is_none() && found.len() > 1 {
+        let acting: Vec<&MemberDir> = found
+            .iter()
+            .copied()
+            .filter(|m| m.name != "owner")
+            .collect();
+        if acting.len() == 1 {
+            acting
+        } else {
+            found
+        }
+    } else {
+        found
+    };
     match found.as_slice() {
         [one] => Ok((*one).clone()),
         [] if all.is_empty() => Err(CliError::standing(

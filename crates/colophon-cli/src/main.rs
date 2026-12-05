@@ -3,16 +3,20 @@ use colophon_cli::args::{self, Command};
 use colophon_cli::{commands, dir, error::CliError, host::Env, mcp};
 use std::io::{IsTerminal, Write};
 
-/// The process's environment, with members kept in the default root.
-fn process_env(interactive: bool) -> Result<Env, CliError> {
-    Ok(Env::process(dir::default_root()?, interactive))
+/// The process's environment, with members kept in `--dir` or the default root.
+fn process_env(a: &args::Args, interactive: bool) -> Result<Env, CliError> {
+    let root = match &a.dir {
+        Some(d) => std::path::PathBuf::from(d),
+        None => dir::default_root()?,
+    };
+    Ok(Env::process(root, interactive))
 }
 
 /// `colophon mcp`: standard output carries only protocol messages, so a failure is said on
 /// standard error alone. The member's lock is released when `serve` returns, before the exit.
 fn serve_mcp(a: &args::Args) -> ! {
     let wanted = commands::wanted_member(a);
-    let outcome = process_env(false).and_then(|mut env| {
+    let outcome = process_env(a, false).and_then(|mut env| {
         mcp::serve(
             &mut env,
             wanted.as_deref(),
@@ -37,9 +41,14 @@ fn main() {
             serve_mcp(a);
         }
     }
-    let json = !std::io::stdout().is_terminal() || parsed.as_ref().is_ok_and(|a| a.json);
+    // `request` prints its one line even into a pipe, so `line=$(colophon request …)` works.
+    let plain = parsed
+        .as_ref()
+        .is_ok_and(|a| matches!(&a.command, Command::Ext { name, .. } if name == "request"));
+    let json =
+        parsed.as_ref().is_ok_and(|a| a.json) || (!std::io::stdout().is_terminal() && !plain);
     let outcome = parsed.and_then(|a| {
-        let mut env = process_env(true)?;
+        let mut env = process_env(&a, true)?;
         commands::run(&mut env, &a)
     });
     let mut out = std::io::stdout().lock();

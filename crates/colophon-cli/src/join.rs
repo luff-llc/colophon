@@ -217,7 +217,7 @@ pub fn join(
             }
             d.clone()
         }
-        [] => start(env, &name, &invite, label, terms, accept_unpinned)?,
+        [] => start(env, &name, &invite, label, "agent", terms, accept_unpinned)?,
         _ => {
             return Err(CliError::Usage(format!(
                 "`{name}` names members of several accounts: pass --as <account>/{name}"
@@ -268,6 +268,7 @@ fn start(
     name: &str,
     invite: &Invite,
     label: &str,
+    kind: &str,
     terms: Value,
     accept_unpinned: bool,
 ) -> CliResult<MemberDir> {
@@ -278,7 +279,9 @@ fn start(
             "the home serves another account than the invite names",
         ));
     }
-    let pinned = invite.account.is_some() && invite.head.is_some();
+    // The account's ID pins it: it is the digest of the account's first entry, so a home cannot
+    // serve another account under it. The head only says how far to read.
+    let pinned = invite.account.is_some();
     let (seq, head) = invite.head.clone().unwrap_or((seq, head));
     if !pinned {
         // Trust on first use: nothing is created until the person accepts what the home named.
@@ -321,7 +324,7 @@ fn start(
         signing: &public.signing,
         agreement: &public.agreement,
         label,
-        kind: "agent",
+        kind,
         terms: terms.clone(),
         created: &created,
         custody: Some("software"),
@@ -345,6 +348,74 @@ fn start(
     let member = MemberFile { pinned, ..member };
     member.store(&dir)?;
     Ok(dir)
+}
+
+/// `request`: a member of `kind` asking `account` at `home` for `terms`, as one line for the
+/// owner to approve (base64url of the request envelope, no padding: what the phone and
+/// `colophon approve` read). Running it again with the same request prints the same line.
+pub fn request(
+    env: &mut Env,
+    as_name: Option<&str>,
+    home: &str,
+    account: &str,
+    kind: &str,
+    label: &str,
+    terms: Value,
+) -> CliResult<(Value, String)> {
+    if !is_lower_hex(account, 64) {
+        return Err(CliError::Usage(
+            "--account is the library's 64-hex ID".into(),
+        ));
+    }
+    let home = home.trim_end_matches('/');
+    let name = as_name.map_or_else(|| name_from_label(label), str::to_string);
+    let existing: Vec<MemberDir> = list_members(&env.root)?
+        .into_iter()
+        .filter(|m| m.name == name && m.account == account)
+        .collect();
+    let dir = match existing.into_iter().next() {
+        Some(d) => {
+            let m = MemberFile::load(&d)?;
+            if m.home != home || m.label != label || m.terms != terms {
+                return Err(CliError::Usage(format!(
+                    "a member named `{name}` already asked for something else: \
+                     `colophon --as {name} leave` first, or pick another --as"
+                )));
+            }
+            d
+        }
+        None => {
+            let invite = Invite {
+                home: home.to_string(),
+                account: Some(account.to_string()),
+                head: None,
+            };
+            start(env, &name, &invite, label, kind, terms, false)?
+        }
+    };
+    let m = MemberFile::load(&dir)?;
+    let line = encode_base64url(&m.request_bytes()?);
+    let value = json!({
+        "ok": true, "request": line, "member": m.name, "memberId": m.member,
+        "account": m.account, "home": m.home, "label": m.label, "terms": m.terms,
+        "joined": m.joined,
+    });
+    Ok((value, line))
+}
+
+/// Open a member, admitting it first if its request was approved since it was made.
+pub fn open(env: &mut Env, dir: MemberDir) -> CliResult<Session> {
+    if MemberFile::load(&dir)?.joined {
+        return Session::open(env, dir);
+    }
+    match admit(env, &dir)? {
+        Some(s) => Ok(s),
+        None => Err(CliError::standing(
+            "awaitingApproval",
+            "this member's request is not approved yet: approve it in the app's Settings or \
+             with `colophon approve`, then run the command again",
+        )),
+    }
 }
 
 /// Read the history as this member and judge it: the open session once admitted, or none while

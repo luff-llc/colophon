@@ -14,5 +14,6 @@ pub mod error;
 pub mod host;
 pub mod join;
 pub mod mcp;
+pub mod owner;
 pub mod state;
 pub mod transport;

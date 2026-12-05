@@ -6,7 +6,27 @@ use serde_json::{json, Value};
 
 /// The help text.
 pub const USAGE: &str = "\
-usage: colophon [--json] [--as <member>] <command> [options]
+usage: colophon [--json] [--dir <directory>] [--as <member>] <command> [options]
+
+a library's owner (in its own --dir):
+  create --home <https://host/v1/libraries/<slot>> [--namespaces a,b] [--label <label>]
+                      make a library with its owner key and this machine's device, and give it
+                      that home (COLOPHON_PROVISION_TOKEN is the provisioning bearer, if any)
+  approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w]
+       [--yes]        let in the app, agent or device that printed <request>: no wider than it
+                      asked; the namespace options narrow it, --expires gives it an end
+  members             everyone with access, with what they can do and when it ends
+  revoke <member>     end a member's access (its ID, a prefix of it, or its label)
+  proposals [--namespace <namespace>]
+                      what agents suggested, and how each was answered
+  accept|decline --namespace <namespace> <proposal>...
+
+an app or agent asking to be let in:
+  request --account <id> --home <url> --label <label> [--role agent|device|server]
+       [--read a,b] [--propose a,b] [--write a,b]
+                      print one line for the owner to approve (in the app's Settings, or with
+                      `colophon approve`); later commands pick up the approval themselves
+  join <invite> ...   the same, from an invite; see below
 
 commands:
   join <invite> --label <label> --ask <namespace>:<read|propose|write> [--kinds a,b]...
@@ -32,6 +52,7 @@ commands:
 
 options:
   --json              JSON on stdout (the default when stdout is not a terminal)
+  --dir <directory>   keep members there instead of COLOPHON_HOME
   --as <member>       the member to act as (or COLOPHON_MEMBER); <account>/<member> when ambiguous
 
 exit codes:
@@ -227,6 +248,14 @@ pub enum Command {
     },
     /// `mcp`: the same tools over MCP on standard input and output.
     Mcp,
+    /// A command that reads its own options (`crate::owner`): `create`, `request`, `approve`,
+    /// `members`, `revoke`, `proposals`, `accept`, `decline`.
+    Ext {
+        /// The command's name.
+        name: String,
+        /// Everything after it.
+        rest: Vec<String>,
+    },
     /// `help`.
     Help,
 }
@@ -238,6 +267,8 @@ pub struct Args {
     pub json: bool,
     /// `--as`.
     pub member: Option<String>,
+    /// `--dir`: the directory members are kept in, instead of `COLOPHON_HOME`.
+    pub dir: Option<String>,
     /// The command.
     pub command: Command,
 }
@@ -276,6 +307,7 @@ fn parse_input(v: String) -> Input {
 pub fn parse(argv: &[String]) -> CliResult<Args> {
     let mut json = false;
     let mut member = None;
+    let mut dir = None;
     let mut rest = Vec::new();
     // Global options may come anywhere; `--` ends option parsing for them too.
     let mut i = 0;
@@ -291,6 +323,14 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
                         .ok_or_else(|| usage("--as needs a member"))?,
                 );
             }
+            "--dir" => {
+                i += 1;
+                dir = Some(
+                    argv.get(i)
+                        .cloned()
+                        .ok_or_else(|| usage("--dir needs a directory"))?,
+                );
+            }
             "-h" | "--help" => rest.push("help".to_string()),
             _ => rest.push(a.clone()),
         }
@@ -301,6 +341,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         return Ok(Args {
             json,
             member,
+            dir,
             command: Command::Help,
         });
     };
@@ -324,6 +365,11 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
             Command::Mcp
         }
         "call" | "query" => parse_call(&mut c, name == "query")?,
+        "create" | "request" | "approve" | "members" | "revoke" | "proposals" | "accept"
+        | "decline" => Command::Ext {
+            name: name.clone(),
+            rest: c.items[c.at..].to_vec(),
+        },
         "log" => {
             let mut mine = false;
             let mut namespace = None;
@@ -370,6 +416,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
     Ok(Args {
         json,
         member,
+        dir,
         command,
     })
 }
