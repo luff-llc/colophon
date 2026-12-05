@@ -137,6 +137,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      # Package.swift depends on luff-llc/typecase, which is private: SwiftPM clones it with the
+      # read-only LUFF_PINS_TOKEN (the same organization secret the app repos' Mac mini builds use).
+      - name: Typecase access
+        env:
+          LUFF_PINS_TOKEN: ${{ secrets.LUFF_PINS_TOKEN }}
+        run: |
+          [ -n "$LUFF_PINS_TOKEN" ] || { echo "::error title=LUFF_PINS_TOKEN missing::Package.swift needs the private typecase repository. Add the LUFF_PINS_TOKEN organization secret (read-only Contents on typecase) and give colophon access."; exit 1; }
+          git config --global url."https://x-access-token:${LUFF_PINS_TOKEN}@github.com/luff-llc/typecase".insteadOf "https://github.com/luff-llc/typecase"
       # scripts/apple-provenance.sh hashes sources with ripgrep, which the hosted image lacks.
       - name: Install ripgrep
         run: brew install ripgrep
