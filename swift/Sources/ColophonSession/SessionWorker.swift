@@ -433,6 +433,22 @@ actor SessionWorker {
         return account
     }
 
+    /// Where a key `appointHomes` added stands: still `waiting` (pending, or added by an activation not yet final),
+    /// `current` with no slot of its own yet, `slotted`, or `gone` (in neither the keyring nor a pending transition).
+    enum AddedKey: Sendable { case waiting, current, slotted, gone }
+    func addedKey(_ id: String) async throws -> AddedKey {
+        try await gated {
+            guard let engine else { throw SessionError.notReady }
+            return try await engine.run { engine in
+                if let held = try engine.controllers().first(where: { $0.id == id }) {
+                    if held.provisional || held.suspended { return .waiting }
+                    return try engine.slots().contains { $0.controllers.map(\.id) == [id] } ? .slotted : .current
+                }
+                return try engine.pending().contains { $0.adds.contains(id) } ? .waiting : .gone
+            }
+        }
+    }
+
     func libraryControllers() async throws -> [Controller] {
         try await gated {
             guard let engine else { throw SessionError.notReady }

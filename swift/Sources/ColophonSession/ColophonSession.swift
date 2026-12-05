@@ -493,8 +493,9 @@ import Observation
     // MARK: Adding a device, pending changes
 
     /// Adds a controller key (a second device's owner key, a passkey, a security key). The owner confirms.
-    /// Use `immediate: false` for control or recovery roles. Repeat the call after a hosted transition
-    /// becomes final to finish provisioning the controller's slot.
+    /// Use `immediate: false` for control or recovery roles: the change is a transition, and once it is final this session
+    /// builds the key's own slot by itself after a sync pass (see `appointHomes`). That waiting request lives in memory
+    /// only: after a relaunch, repeat the call to finish the slot (it signs nothing twice).
     /// `cosigners`: other keys of the library this device can ask for (a passkey). When the owner and they are every key
     /// that can change the library (at least two), the transition is a full set and due at once rather than after the
     /// library's delay (spec §8.7).
@@ -515,6 +516,9 @@ import Observation
     /// builds its own slot, so it unlocks alone, and this session starts syncing with the homes at once (no relaunch; pass
     /// the same homes in `SessionConfiguration.homes` on the next launch). With a home already current the transition waits
     /// out its delay: the call submits each transition it waits on like `proposeTransition` and answers `.pending(transitions:)`.
+    /// While it waits, this session keeps the request in memory (never the key's secrets, which stay with its provider)
+    /// and, after a sync pass that finds the new key current with no slot of its own, finishes that slot itself; nothing is
+    /// signed again. A key that leaves the history (its transition vetoed or refused) drops the request.
     ///
     /// Idempotent: called again after a crash or a `.pending`, it finishes what the account shows is not done, and never
     /// adds the controller or appoints a home twice. A home's `request` is called only while no current or pending
@@ -543,8 +547,34 @@ import Observation
             do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added, cosigners: cosigners); outcome = o; apply(snapshot) }
             catch { handleCommandError(error); throw error }
         }
+        if let added, let id = try? KeyCustody.keyID(of: added.spec) {
+            if case .pending = outcome { waitingSlots[id] = WaitingSlot(key: added.key, spec: added.spec, cosigners: cosigners) }
+            else { waitingSlots[id] = nil }
+        }
         if homesConfigured, let registered = try? await worker.registerRoutes() { apply(registered) }
         return outcome
+    }
+    /// A key `appointHomes` added whose own slot waits for the key to be current. In memory only: a relaunch drops it.
+    private struct WaitingSlot { let key: any AsyncKeyProvider; let spec: ControllerSpec; let cosigners: [any AsyncKeyProvider] }
+    @ObservationIgnored private var waitingSlots: [String: WaitingSlot] = [:]
+    /// After a sync pass: one attempt for each waiting key that is now current with no slot of its own (step 5 of
+    /// `appointHomes`, which signs nothing twice). A failure keeps the request for the next pass, with the error shown.
+    private func finishWaitingSlots() async {
+        guard !waitingSlots.isEmpty, phase == .ready else { return }
+        for (id, waiting) in waitingSlots {
+            do {
+                switch try await worker.addedKey(id) {
+                case .waiting: continue
+                case .slotted, .gone: waitingSlots[id] = nil
+                case .current:
+                    let (outcome, snapshot) = try await worker.appointHomes([], adding: (waiting.spec, waiting.key), cosigners: waiting.cosigners)
+                    apply(snapshot)
+                    if outcome == .done { waitingSlots[id] = nil }
+                }
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
     }
     /// The existing device's half of "add a device": after both screens showed the same digits, seals the
     /// vault seed to the new device. See `AccountPairing`.
@@ -716,7 +746,10 @@ import Observation
         let previous = syncChain
         let task = Task { [weak self] () -> Bool in
             _ = await previous?.value
-            return await self?.runSync() ?? false
+            guard let self else { return false }
+            let ok = await self.runSync()
+            await self.finishWaitingSlots()
+            return ok
         }
         syncChain = task
         return await task.value
