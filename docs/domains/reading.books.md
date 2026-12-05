@@ -74,7 +74,7 @@ status strings stay evidence, not silently coerced to unplanned. ISBN is descrip
 | `addBook` | `id,title,creator:Text; isbn:Text?,pages:Int?,coverID:Int?,publicationYear:Int?,catalogKey:Text?` | Create once, unplanned initial reading, immutable added order. Duplicate ID conflicts unless exact logical retry. |
 | `editBook` | `id; title,creator,isbn,catalogKey:Text?; pages,coverID,publicationYear:Int?; expect:Rev?` | Patch metadata against metadata head; explicit null clears nullable fields. |
 | `deleteBook` | `id; expect:Rev?` | Tombstone book and hide children, compare activity head. |
-| `setPlan` | `id,status; started:Day?,finished:Day?,reread:Bool=false,expect:Rev?` | Compare plan head; replace current reading or append reading with ID=operation ID. Omitted dates preserve, explicit null clears (intentional improvement over 0.1). Reread starts with null dates. |
+| `setPlan` | `id,status; started:ReadingDate?,finished:ReadingDate?,reread:Bool=false,expect:Rev?` | Compare plan head; replace current reading or append reading with ID=operation ID. Omitted dates preserve, explicit null clears (intentional improvement over 0.1). Reread starts with null dates. A `ReadingDate` is `YYYY`, `YYYY-MM` or `YYYY-MM-DD`: the precision the reader knows. A year-only finish (an imported "Read in 2019") counts in `finishedYear` and year counts like a dated one; nothing invents a day. |
 | `position` | `id,fraction:Number; page:Int?` | Ordered report, may move backwards, updates progress head only; omitted page preserves, null clears. No invented reading session. |
 | `addNote` | `id,book:ID,text; quote:Text?,location:Text?` | Requires live parent; immutable parent and creation order. |
 | `editNote` | `id,text; expect:Rev?` | Text CAS, complete attributed stale alternatives. |
@@ -128,7 +128,7 @@ an external Booklist export requires the separate adapter and retained source id
 - Should accepted copy returns become a first-class domain command now, or remain typed extras?
   This proposal chooses a command because the existing no-CAS path can lose a return decision.
 - Should plan resolution receive a dedicated command rather than an ordinary conditional retry?
-- Confirm product ordering for finished-year sections and whether undated history is sufficient
-  for imported year-only Booklist rows; do not fabricate a day.
+- Confirm product ordering for finished-year sections. (Year-only Booklist rows are settled:
+  `ReadingDate` keeps a year or a month without fabricating a day.)
 - Synthetic parity vectors still need to prove orphan notes, remove/re-add identities and
   invalid historical numeric values. No real-library contents were inspected.

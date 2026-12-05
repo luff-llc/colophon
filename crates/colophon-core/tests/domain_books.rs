@@ -304,6 +304,61 @@ fn validation_boundaries_and_generated_specs() {
     assert_eq!(q(&s, "invalid", json!({}))["value"]["total"], 1);
 }
 #[test]
+fn reading_dates_keep_the_precision_the_reader_knows() {
+    for date in ["2019", "2019-03", "2019-03-14", "2000-02-29"] {
+        let payload = json!({"id":"b","status":"finished","finished":date});
+        assert!(validate("setPlan", &payload), "{date}");
+    }
+    let spec = ReadingBooks
+        .operations()
+        .into_iter()
+        .find(|s| s.name == "setPlan")
+        .unwrap();
+    for date in [
+        "0000",
+        "2019-00",
+        "2019-13",
+        "2019-3",
+        "19",
+        "2019-03-1",
+        "1900-02-29",
+        "2019 ",
+        "201é",
+        "2019-é",
+        "20é9-03",
+    ] {
+        let payload = json!({"id":"b","status":"finished","finished":date});
+        assert!(!validate("setPlan", &payload), "{date}");
+    }
+    for date in ["2019-3", "19", "2019-03-1", "2019 ", "201é", "2019-é"] {
+        let payload = json!({"id":"b","status":"finished","finished":date});
+        assert!(
+            !colophon_core::domain::validate_input(&spec.input_schema, &payload),
+            "{date}"
+        );
+    }
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(
+        &mut s,
+        10,
+        "setPlan",
+        json!({"id":"b","status":"finished","finished":"2019"}),
+    );
+    assert_eq!(
+        q(&s, "books", json!({"finishedYear":2019}))["value"]["total"],
+        1
+    );
+    assert_eq!(
+        q(&s, "bookCounts", json!({}))["value"]["byStatus"]["finished"],
+        1
+    );
+    assert_eq!(
+        q(&s, "book", json!({"id":"b"}))["value"]["currentReading"]["finished"],
+        "2019"
+    );
+}
+#[test]
 fn paging_filters_counts_membership_and_bounded_previews() {
     let mut s = BooksState::default();
     for i in 1..=123 {
