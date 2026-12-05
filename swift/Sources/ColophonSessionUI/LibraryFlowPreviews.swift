@@ -60,7 +60,7 @@ import Typecase
                 LibraryAskingCard(asking: DeviceAsking(id: "ipad", name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"]),
                                   words: presentation.words, working: false, allow: { _ in }, refuse: {})
             }
-            .tint(presentation.accent)
+            .actionAccent(presentation.accent)
         case "letIn.agent":
             NavigationStack {
                 LibraryAskingCard(asking: DeviceAsking(id: "agent", name: "Claude Code on Studio Mac", kind: .agent,
