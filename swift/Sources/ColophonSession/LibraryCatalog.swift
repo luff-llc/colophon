@@ -1,0 +1,24 @@
+import Foundation
+
+/// A namespace from Colophon's shared catalog (`kinds/` at the repository root): its name and kind documents.
+public struct CatalogNamespace: Sendable, Equatable {
+    public let namespace: String
+    /// The kind documents as a JSON array, exactly as `kinds/<namespace>.kinds.json` holds them.
+    public let kindsJSON: String
+
+    public init(namespace: String, kindsJSON: String) {
+        self.namespace = namespace
+        self.kindsJSON = kindsJSON
+    }
+}
+
+/// The shared catalog every LUFF app declares in a library that lacks it, so that one app's data can point at
+/// another's (`connections`) and the person can say which app opens a kind of data (`library`). A copy of `kinds/`:
+/// `LibraryCatalogTests` fails when the two differ, because a namespace declared with other kinds cannot be declared
+/// again.
+public enum LibraryCatalog {
+    public static let namespaces: [CatalogNamespace] = [
+        CatalogNamespace(namespace: "connections", kindsJSON: #"[{"fields":{"from":{"type":"ref"},"reason":{"max":2000,"type":"string"},"relation":{"max":32,"type":"string"},"to":{"type":"ref"},"via":{"max":32,"type":"string"}},"maxBytes":8192,"merge":"fields","name":"connection","required":["from","to"],"version":1}]"#),
+        CatalogNamespace(namespace: "library", kindsJSON: #"[{"fields":{"link":{"max":2048,"type":"string"},"name":{"max":200,"type":"string"},"publisher":{"max":200,"type":"string"}},"maxBytes":8192,"merge":"fields","name":"app","required":["link","name","publisher"],"version":1},{"fields":{"app":{"type":"id"}},"maxBytes":4096,"merge":"replace","name":"default","required":["app"],"version":1}]"#),
+    ]
+}
