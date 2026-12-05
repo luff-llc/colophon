@@ -146,7 +146,9 @@ enum FolderFiles {
     /// of one process exclude each other too). Released when the returned handle goes.
     final class Lock {
         private let fd: Int32
+        private let activity: LockActivity.Token
         init(_ journal: DirectoryHandle, exclusive: Bool) throws {
+            let activity = LockActivity.hold("Colophon library lock")
             let fd = openat(journal.fd, "lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard fd >= 0 else { throw FolderFiles.failure(errno, "lock") }
             while flock(fd, exclusive ? LOCK_EX : LOCK_SH) != 0 {
@@ -156,8 +158,9 @@ enum FolderFiles {
                 throw FolderFiles.failure(code, "lock")
             }
             self.fd = fd
+            self.activity = activity
         }
-        deinit { flock(fd, LOCK_UN); close(fd) }
+        deinit { flock(fd, LOCK_UN); close(fd); activity.release() }
     }
 }
 
