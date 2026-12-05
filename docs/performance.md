@@ -84,6 +84,15 @@ magnitude. Never run against a staging or production home.
   first settles do not go through it, so it cannot keep the event loop responsive on its own.
   Capacity comes from cheaper module calls (state kept in the module) and more threads (slots on
   workers).
+- **With the state cache and paced scheduler (PR 175), 2,000 distinct libraries, one address per
+  device.** The event loop stayed responsive (worst delay 0.8 s with admission on, 2.4 s off; 64 to
+  92 CPU-s for the rush) and 2,000 idle streams cost 16 CPU-s per 20 s. But only about 900 of 2,000
+  devices got in: the rest were answered 403 `unavailable`, which they did not retry. The fixture
+  creates library `j` at T0 + `j` s and the relay starts at the last one's time, so the older
+  libraries' heads are past `headMaxAge` (300 s) at start, as after a home is down for minutes, and
+  calls wait on the scheduler signing fresh heads. Two things follow: a slot call refused for
+  `unavailable` (too few fresh heads) should answer 503 with Retry-After, as provisioning does, not
+  403; and a home coming back must re-sign stale heads first, ahead of other scheduled work.
 
 Reproduce:
 
