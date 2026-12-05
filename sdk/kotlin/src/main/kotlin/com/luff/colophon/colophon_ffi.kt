@@ -749,6 +749,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_parse_registration(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_websocket_default_config(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_websocket_target(
@@ -842,6 +844,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_slot(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_veto(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_widen(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_write(
     ): Int
@@ -1378,6 +1382,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_veto(`ptr`: Long,`transition`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_widen(`ptr`: Long,`member`: RustBuffer.ByValue,`recordsJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_write(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_write_claimed(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`claimedMs`: Long,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1866,6 +1872,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_webauthn_prf_input(`salt`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_parse_registration(`attestationObject`: RustBuffer.ByValue,`rp`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_websocket_default_config(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_websocket_target(`url`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2058,6 +2066,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input() and 0xFFFF) != 20595) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_func_parse_registration() and 0xFFFF) != 15451) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_func_websocket_default_config() and 0xFFFF) != 22133) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2197,6 +2208,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_veto() and 0xFFFF) != 32511) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_widen() and 0xFFFF) != 43773) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_write() and 0xFFFF) != 50503) {
@@ -4546,6 +4560,14 @@ public interface AccountEngineInterface {
     fun `beginVeto`(`transition`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
+     * Give a current member access to more of the library (`widen`): `records_json` is an array
+     * of `{"namespace", "access", "kinds"?}` entries, each adding a declared namespace or
+     * raising access in one; never lowering. Seals every epoch of each newly readable namespace
+     * to the member. Same signers as a grant. 32 bytes of entropy.
+     */
+    fun `beginWiden`(`member`: kotlin.String, `recordsJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
      * A record write; `payload_json` is the domain payload. The engine retains the live heads
      * the write supersedes. 32 bytes of entropy. A write refused for access reasons returns an
      * action whose `denial` is set.
@@ -5702,6 +5724,30 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterString.lower(`transition`),
+        FfiConverterSequenceString.lower(`signers`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Give a current member access to more of the library (`widen`): `records_json` is an array
+     * of `{"namespace", "access", "kinds"?}` entries, each adding a declared namespace or
+     * raising access in one; never lowering. Seals every epoch of each newly readable namespace
+     * to the member. Same signers as a grant. 32 bytes of entropy.
+     */
+    @Throws(AccountException::class)override fun `beginWiden`(`member`: kotlin.String, `recordsJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_widen(
+        it,
+        
+        FfiConverterString.lower(`member`),
+        FfiConverterString.lower(`recordsJson`),
         FfiConverterSequenceString.lower(`signers`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
@@ -19154,7 +19200,8 @@ enum class ActionKind {
     IMPORT,
     LINK,
     CALL,
-    ADD_NAMESPACES;
+    ADD_NAMESPACES,
+    WIDEN;
 
     
 
@@ -23076,6 +23123,22 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
         
         FfiConverterByteArray.lower(`salt`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Check registration RP binding and extract descriptor JSON without attestation trust.
+         */
+    @Throws(AccountException::class) fun `parseRegistration`(`attestationObject`: kotlin.ByteArray, `rp`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_parse_registration(
+    
+        
+        FfiConverterByteArray.lower(`attestationObject`),
+        FfiConverterString.lower(`rp`),_status)
 }
     )
     }

@@ -197,7 +197,9 @@ impl DomainModule for ReadingBooks {
         specs::operations()
     }
     fn queries(&self) -> Vec<Spec> {
-        query::specs()
+        let mut specs = query::specs();
+        specs.push(crate::domains::marks::spec());
+        specs
     }
     fn fold(&self, ops: &[AdmittedOperation]) -> Value {
         let mut state = BooksState::default();
@@ -463,6 +465,7 @@ impl ReadingBooks {
             );
             extensions(&mut value, op);
             stamp(&mut value, op);
+            value["created"] = json!(op.created);
             let added = order(op, id);
             state.notes.insert(
                 id.into(),
@@ -550,11 +553,46 @@ impl Reducer for ReadingBooks {
         self.apply_with_member_kind(state, op, None)
     }
     fn query(&self, state: &BooksState, name: &str, args: &Value) -> crate::Result<Value> {
+        if name == "marks" {
+            return Ok(crate::domains::marks::page(state.marks(), args));
+        }
         query::query(state, name, args)
     }
 }
 
 impl BooksState {
+    /// Every live note on a live book as a shared mark (`domains::marks`).
+    pub(crate) fn marks(&self) -> Vec<crate::domains::marks::Mark> {
+        use crate::domains::marks::{mark, Attribution};
+        self.notes
+            .iter()
+            .filter(|(_, n)| !n.deleted)
+            .filter(|(_, n)| self.books.get(s(&n.value, "book")).is_some_and(|b| !b.deleted))
+            .map(|(id, n)| {
+                let v = &n.value;
+                let location = v["location"].as_str().filter(|l| !l.is_empty());
+                let mut reference = json!({"namespace": "reading.books", "kind": "book", "id": s(v, "book")});
+                if let Some(location) = location {
+                    reference["anchor"] = json!({"location": location});
+                }
+                mark(
+                    reference,
+                    id,
+                    v["quote"].as_str(),
+                    v["text"].as_str(),
+                    location.map(str::to_owned),
+                    v["extensions"]["via"].as_str(),
+                    Attribution {
+                        author: s(v, "author"),
+                        author_label: &v["authorLabel"],
+                        origin: s(v, "origin"),
+                        clock: n.added.0 .0,
+                        at: v.get("created").cloned().unwrap_or(Value::Null),
+                    },
+                )
+            })
+            .collect()
+    }
     pub(crate) fn identity_exists(&self, category: &str, id: &str) -> bool {
         match category {
             "book" => self.books.contains_key(id),

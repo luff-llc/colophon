@@ -153,20 +153,14 @@ fn judge_one(
         }
     }
     let _ = env;
-    let entry = member
-        .terms
-        .records()
-        .and_then(|r| r.iter().find(|e| e.namespace == hd.namespace));
+    let entry = member.record_entry_at(&hd.namespace, hd.authority);
     let Some(_) = entry.filter(|e| e.access >= Access::Write) else {
         return Err(LiveVerdict::Refused("notGranted"));
     };
-    if hd.authority < member.granted_seq {
-        return Err(LiveVerdict::Refused("notGranted"));
-    }
     if member.revoked_seq.is_some() {
         return Err(LiveVerdict::Refused("revoked"));
     }
-    if super::records::live_caveated(member, &hd.namespace) {
+    if super::records::live_caveated_at(member, &hd.namespace, hd.authority) {
         return Err(LiveVerdict::Refused(super::Reason::CaveatedLive.as_str()));
     }
     if hd.authority > auth.authority_seq() || auth.fork_seq().is_some_and(|f| hd.authority >= f) {

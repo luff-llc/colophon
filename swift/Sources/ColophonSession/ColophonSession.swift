@@ -409,6 +409,17 @@ import Observation
         do { let snapshot = try await worker.revoke(memberID); if lease == context { apply(snapshot) } }
         catch { if lease == context { handleCommandError(error) }; throw error }
     }
+    /// Declares Colophon's shared catalog (`LibraryCatalog`) in a library that lacks part of it, and gives this device
+    /// write access to it, when this device holds the library's own key as a device key. A passkey owner is never asked:
+    /// nothing happens then, and another device or the CLI declares it. Safe to call on every open; it writes only what is
+    /// missing.
+    public func ensureCatalog(_ catalog: [CatalogNamespace] = LibraryCatalog.namespaces) async throws {
+        await restore()
+        let lease = context
+        // Housekeeping, not a command the person gave: a failure is thrown to the caller and not shown as `lastError`.
+        guard let snapshot = try await worker.ensureCatalog(catalog) else { return }
+        if lease == context { apply(snapshot) }
+    }
     func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = []) async throws {
         await restore()
         let lease = context

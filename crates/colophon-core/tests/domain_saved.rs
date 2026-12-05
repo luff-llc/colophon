@@ -904,3 +904,17 @@ fn shelf_ties_use_admitted_order_and_ignore_claimed_dates() {
         "z"
     );
 }
+
+#[test]
+fn marks_lists_the_current_head_of_each_live_thread_at_its_passage() {
+    let (mut s, m) = populated();
+    add(&mut s, 3, "reviseAnnotation", annotation("a", json!([]), "create", &m));
+    let page = ReadingSaved.query(&s, "marks", &json!({})).unwrap();
+    let n = &page["items"][0];
+    assert_eq!(n["mark"], "thread");
+    assert_eq!(n["ref"]["namespace"], "reading.saved");
+    assert_eq!(n["ref"]["id"], "item");
+    assert_eq!(n["ref"]["anchor"]["passageID"], "p");
+    assert_eq!((n["quote"].as_str(), n["note"].as_str()), (Some("text"), Some("note a")));
+    assert_eq!(n["at"], "2026-11-06T00:00:00Z");
+}

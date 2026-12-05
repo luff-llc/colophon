@@ -1214,6 +1214,7 @@ impl Account {
                         None => ("granted", format!("{who} admitted a member.")),
                     }
                 }
+                "widen" => ("widened", format!("{who} gave a key access to more of the library.")),
                 "renew" => ("renewed", format!("{who} extended a member's access.")),
                 "revoke" => (
                     "revoked",
