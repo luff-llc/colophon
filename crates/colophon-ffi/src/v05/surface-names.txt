@@ -50,6 +50,7 @@ AccountEngine.begin_transition
 AccountEngine.begin_unlock_epochs
 AccountEngine.begin_unlock_slot
 AccountEngine.begin_veto
+AccountEngine.begin_widen
 AccountEngine.begin_write
 AccountEngine.begin_write_claimed
 AccountEngine.blob_availability
@@ -286,6 +287,7 @@ enum:ActionKind.RotateVault
 enum:ActionKind.Suspend
 enum:ActionKind.Transition
 enum:ActionKind.Veto
+enum:ActionKind.Widen
 enum:ActionKind.Write
 enum:AddMode.Immediate
 enum:AddMode.Transition

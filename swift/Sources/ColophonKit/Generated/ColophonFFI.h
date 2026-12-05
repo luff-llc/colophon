@@ -542,6 +542,11 @@ RustBuffer uniffi_colophon_ffi_fn_method_accountengine_begin_unlock_slot(uint64_
 uint64_t uniffi_colophon_ffi_fn_method_accountengine_begin_veto(uint64_t ptr, RustBuffer transition, RustBuffer signers, RustBuffer entropy, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_WIDEN
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_WIDEN
+uint64_t uniffi_colophon_ffi_fn_method_accountengine_begin_widen(uint64_t ptr, RustBuffer member, RustBuffer records_json, RustBuffer signers, RustBuffer entropy, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_WRITE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_WRITE
 uint64_t uniffi_colophon_ffi_fn_method_accountengine_begin_write(uint64_t ptr, RustBuffer namespace, RustBuffer kind, RustBuffer payload_json, RustBuffer entropy, RustCallStatus *_Nonnull out_status
@@ -2465,6 +2470,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_slot(voi
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_VETO
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_VETO
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_begin_veto(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_WIDEN
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_WIDEN
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_begin_widen(void
     
 );
 #endif
