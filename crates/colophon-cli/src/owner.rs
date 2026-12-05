@@ -77,6 +77,13 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" => {
             crate::relay::command(env, wanted, name, rest)
         }
+        "namespaces" => {
+            no_more(rest)?;
+            namespaces_list(env, wanted)
+        }
+        "namespace" => namespace_add(env, wanted, rest),
+        "write" => write_record(env, wanted, rest),
+        "read" => read_namespace(env, wanted, rest),
         "import" => {
             // The owner's device when this directory holds a library's key; otherwise the one
             // member here, within its own access.
@@ -436,19 +443,56 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
         return Err(CliError::local("the home's appointment was not recorded"));
     }
 
-    // 5. This machine's device: write on every namespace, let in by the library's key.
+    // 5–6. This machine's device: write on every namespace, let in by the library's key.
+    let device_label = format!("{label}'s device");
+    let (device_dir, device_member) = make_device(
+        &env.root,
+        &mut owner,
+        &account_id,
+        &home,
+        &device_label,
+        &spaces,
+        DEVICE,
+        now,
+    )?;
+
+    // 7. The first upload, then the device catches up.
+    owner.sync(env)?;
+    let (seq, head) = owner.engine.account().head();
+    drop(owner);
+    let mut device = Session::open(env, device_dir)?;
+    device.sync(env)?;
+    Ok(ok(
+        json!({"ok": true, "account": account_id, "home": home, "device": device_member,
+               "namespaces": spaces, "seq": seq, "head": head}),
+        format!("Made library {account_id} at {home}."),
+    ))
+}
+
+/// A device member for this machine with write on `spaces`, let in by the library's key and
+/// kept in `<root>/<account>/<dir_name>` with what the key's replica holds.
+#[allow(clippy::too_many_arguments)]
+fn make_device(
+    root: &std::path::Path,
+    owner: &mut Session,
+    account_id: &str,
+    home: &str,
+    label: &str,
+    spaces: &[String],
+    dir_name: &str,
+    now: i64,
+) -> CliResult<(MemberDir, String)> {
     let device_key = KeyFile::generate()?;
     let device_id = identity_of(&device_key)?;
     let dp = device_id.public();
-    let device_label = format!("{label}'s device");
     let terms = json!({"records": spaces.iter()
         .map(|ns| json!({"namespace": ns, "access": "write"})).collect::<Vec<_>>()});
     let at = owner.engine.account().now_ms();
     let prepared = prepare_request(&RequestSpec {
-        account: &AccountId::parse(&account_id)?,
+        account: &AccountId::parse(account_id)?,
         signing: &dp.signing,
         agreement: &dp.agreement,
-        label: &device_label,
+        label,
         kind: "device",
         terms: terms.clone(),
         created: &format_date(at),
@@ -458,10 +502,8 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
     })?;
     let signature = sign_steps(&device_id, std::slice::from_ref(prepared.step()))?;
     let device_request = finish_request(&prepared, &signature[0])?;
-    approve_request(&mut owner, &device_request.raw, terms.clone())?;
-
-    // 6. The device's directory, holding what the library's key holds.
-    let device_dir = MemberDir::new(&env.root, &account_id, DEVICE)?;
+    approve_request(owner, &device_request.raw, terms.clone())?;
+    let device_dir = MemberDir::new(root, account_id, dir_name)?;
     {
         device_dir.open(true)?;
         let _held = lock(&device_dir)?;
@@ -470,10 +512,10 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
         let head = owner.engine.account().head();
         let file = MemberFile::new(
             DEVICE,
-            &account_id,
-            &home,
+            account_id,
+            home,
             (head.0, &head.1),
-            &device_label,
+            label,
             &device_request.member,
             terms,
             &device_request.raw,
@@ -486,18 +528,7 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
         }
         .store(&device_dir)?;
     }
-
-    // 7. The first upload, then the device catches up.
-    owner.sync(env)?;
-    let (seq, head) = owner.engine.account().head();
-    drop(owner);
-    let mut device = Session::open(env, device_dir)?;
-    device.sync(env)?;
-    Ok(ok(
-        json!({"ok": true, "account": account_id, "home": home, "device": device_request.member,
-               "namespaces": spaces, "seq": seq, "head": head}),
-        format!("Made library {account_id} at {home}."),
-    ))
+    Ok((device_dir, device_request.member))
 }
 
 /// Let `request` in with `terms`, as the library's key. The request was read from the
@@ -829,6 +860,256 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
                "granted": terms}),
         format!("Let \"{}\" in: {}.", info.label, describe(&terms)),
     ))
+}
+
+// ---------------------------------------------------------------------------------------------
+// namespaces
+
+fn namespaces_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    if let Err(e) = s.sync(env) {
+        env.say(&format!(
+            "listing this machine's copy; the sync failed: {}",
+            e.detail()
+        ));
+    }
+    let declared = s.engine.account().declared_namespaces();
+    let lines: Vec<String> = declared
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| {
+            let kinds: Vec<&str> = d["kinds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|k| k["name"].as_str())
+                .collect();
+            format!(
+                "{}  {}",
+                d["namespace"].as_str().unwrap_or("?"),
+                if kinds.is_empty() {
+                    "(built in)".to_string()
+                } else {
+                    kinds.join(", ")
+                }
+            )
+        })
+        .collect();
+    Ok(ok(
+        json!({"ok": true, "namespaces": declared}),
+        lines.join("\n"),
+    ))
+}
+
+/// `namespace add <name> --kinds <file>`: declare a namespace with its kind documents, then
+/// give this machine's device write on it. A grant is never widened, so the device takes a
+/// fresh key let in for the old namespaces and the new one, and the old device is removed.
+/// Every step looks at what the library already holds, so the command can be run again.
+fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(rest, &["--kinds"], &[])?;
+    let [verb, name] = o.positionals.as_slice() else {
+        return Err(usage("namespace add <name> --kinds <file>"));
+    };
+    if verb != "add" {
+        return Err(usage("namespace add <name> --kinds <file>"));
+    }
+    if !valid_namespace(name) {
+        return Err(usage(format!("`{name}` is not a namespace")));
+    }
+    let path = o
+        .get("--kinds")
+        .ok_or_else(|| usage("namespace add needs --kinds <file>"))?;
+    let text = crate::args::read_limited(
+        std::fs::File::open(path)
+            .map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?,
+        1 << 20,
+    )?;
+    let mut kinds: Vec<Value> = match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Array(k)) if !k.is_empty() && k.iter().all(|d| d["name"].is_string()) => k,
+        _ => {
+            return Err(usage(
+                "the kinds file holds a JSON array of kind documents, each with a name",
+            ))
+        }
+    };
+    kinds.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let (owner_dir, device_dir) = dirs(env, wanted)?;
+
+    // 1. Declare it, unless the library already does.
+    let mut owner = Session::open(env, owner_dir.clone())?;
+    owner.sync(env)?;
+    let declared = owner.engine.account().declared_namespaces();
+    let found = declared
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|d| d["namespace"] == name.as_str())
+        .cloned();
+    match found {
+        Some(d) if d["kinds"] != Value::Array(kinds.clone()) => {
+            return Err(CliError::refused(
+                "conflict",
+                "the namespace is already declared with other kinds",
+            ))
+        }
+        Some(_) => {}
+        None => {
+            let me = owner.id().to_string();
+            let decl = colophon_core::v05::write::records::NamespaceDeclaration {
+                namespace: name.clone(),
+                kinds: kinds.clone(),
+            };
+            let action = owner
+                .engine
+                .account()
+                .begin_add_namespaces(&[decl], &[me], fresh()?)?;
+            owner.act(action)?;
+            owner.sync(env)?;
+        }
+    }
+    drop(owner);
+
+    // 2. The library's key opens the new namespace too.
+    {
+        let _held = lock(&owner_dir)?;
+        let mut m = MemberFile::load(&owner_dir)?;
+        if !m.namespaces.contains(name) {
+            m.namespaces.push(name.clone());
+            m.namespaces.sort();
+            m.store(&owner_dir)?;
+        }
+    }
+
+    // 3. This machine's device writes it: a fresh device for old and new, the old one removed.
+    let old = MemberFile::load(&device_dir)?;
+    let mut new_member = old.member.clone();
+    if !old.namespaces.contains(name) {
+        let mut spaces = old.namespaces.clone();
+        spaces.push(name.clone());
+        spaces.sort();
+        let mut owner = Session::open(env, owner_dir.clone())?;
+        owner.sync(env)?;
+        let next_name = "device-next";
+        let stale = MemberDir::new(&env.root, &old.account, next_name)?;
+        if stale.exists() {
+            stale.open(false)?.shred(crate::dir::KEY_FILE)?;
+            std::fs::remove_dir_all(&stale.path)?;
+        }
+        let now = env.now();
+        let (next_dir, member) = make_device(
+            &env.root,
+            &mut owner,
+            &old.account,
+            &old.home,
+            &old.label,
+            &spaces,
+            next_name,
+            now,
+        )?;
+        new_member = member;
+        let me = owner.id().to_string();
+        let action = owner.engine.account().begin_revoke(
+            &old.member,
+            &RevokeKeep::Everything,
+            &[me],
+            fresh()?,
+        )?;
+        owner.act(action)?;
+        owner.sync(env)?;
+        drop(owner);
+        device_dir.open(false)?.shred(crate::dir::KEY_FILE)?;
+        std::fs::remove_dir_all(&device_dir.path)?;
+        std::fs::rename(&next_dir.path, &device_dir.path)?;
+        let mut d = Session::open(env, device_dir)?;
+        d.sync(env)?;
+    }
+    let kind_names: Vec<&str> = kinds.iter().filter_map(|k| k["name"].as_str()).collect();
+    Ok(ok(
+        json!({"ok": true, "namespace": name, "kinds": kind_names, "device": new_member}),
+        format!(
+            "Added {name} ({}); this machine's device writes it.",
+            kind_names.join(", ")
+        ),
+    ))
+}
+
+// ---------------------------------------------------------------------------------------------
+// write and read, for any namespace (kind documents included)
+
+/// The member that acts: `--as`, else the one member here (beside a library's key, its device).
+fn acting(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
+    let mut s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
+    s.sync(env)?;
+    Ok(s)
+}
+
+fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(rest, &[], &["--propose"])?;
+    let [ns, kind, payload] = o.positionals.as_slice() else {
+        return Err(usage("write <namespace> <kind> <json>"));
+    };
+    let payload: Value =
+        serde_json::from_str(payload).map_err(|_| usage("the payload is a JSON object"))?;
+    let level = if o.has("--propose") {
+        colophon_core::v05::records::Level::Propose
+    } else {
+        colophon_core::v05::records::Level::Write
+    };
+    let mut s = acting(env, wanted)?;
+    let action = match s
+        .engine
+        .account()
+        .begin_write(ns, kind, payload, level, fresh()?)?
+    {
+        Ok(a) => a,
+        Err(d) => return Err(CliError::refused(&d.reason, &d.detail)),
+    };
+    s.act(action)?;
+    let published = match s.sync(env) {
+        Ok(_) => true,
+        Err(e) => {
+            env.say(&format!(
+                "written on this machine, not yet published: {}",
+                e.detail()
+            ));
+            false
+        }
+    };
+    Ok(ok(
+        json!({"ok": true, "namespace": ns, "kind": kind, "published": published}),
+        format!(
+            "Wrote {kind} in {ns}{}.",
+            if published {
+                ""
+            } else {
+                " (not yet published)"
+            }
+        ),
+    ))
+}
+
+fn read_namespace(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(rest, &[], &[])?;
+    let s = acting(env, wanted)?;
+    let value = match o.positionals.as_slice() {
+        [ns] => {
+            serde_json::to_value(s.engine.view(ns)?).map_err(|e| CliError::local(e.to_string()))?
+        }
+        [ns, query] | [ns, query, _] => {
+            let args: Value = match o.positionals.get(2) {
+                Some(a) => serde_json::from_str(a)
+                    .map_err(|_| usage("the query's input is a JSON object"))?,
+                None => json!({}),
+            };
+            serde_json::to_value(s.engine.query(ns, query, args)?)
+                .map_err(|e| CliError::local(e.to_string()))?
+        }
+        _ => return Err(usage("read <namespace> [<query> [<json>]]")),
+    };
+    let text = serde_json::to_string_pretty(&value).unwrap_or_default();
+    Ok(ok(value, text))
 }
 
 // ---------------------------------------------------------------------------------------------

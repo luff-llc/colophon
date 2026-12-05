@@ -20,6 +20,14 @@ a library's owner (in its own --dir):
   proposals [--namespace <namespace>]
                       what agents suggested, and how each was answered
   accept|decline --namespace <namespace> <proposal>...
+  namespace add <name> --kinds <file>
+                      declare a namespace with your own record kinds (a JSON array of kind
+                      documents); this machine's device gets a fresh key that writes it
+  namespaces          the library's namespaces and their kinds
+  write <namespace> <kind> <json> [--propose]
+                      write one record as the acting member (a suggestion with --propose)
+  read <namespace> [<query> [<json>]]
+                      the namespace as this member reads it, or one of its queries
   import books <file.csv|file.json> [--dry-run]
                       bring a reading history in as this directory's device: a Booklist CSV or
                       the JSON export; a dry run reports what would change and writes nothing
@@ -379,12 +387,11 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "request" | "approve" | "members" | "revoke" | "proposals" | "accept"
-        | "decline" | "import" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" => {
-            Command::Ext {
-                name: name.clone(),
-                rest: c.items[c.at..].to_vec(),
-            }
-        }
+        | "decline" | "import" | "namespace" | "namespaces" | "write" | "read" | "mcp-pairings"
+        | "mcp-approve" | "mcp-deny" | "mcp-revoke" => Command::Ext {
+            name: name.clone(),
+            rest: c.items[c.at..].to_vec(),
+        },
         "log" => {
             let mut mine = false;
             let mut namespace = None;
