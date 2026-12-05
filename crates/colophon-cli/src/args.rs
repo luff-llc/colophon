@@ -26,6 +26,9 @@ a library's owner (in its own --dir):
   namespaces          the library's namespaces and their kinds
   write <namespace> <kind> <json> [--propose]
                       write one record as the acting member (a suggestion with --propose)
+  say <text> [--to <member>]   a short message in notes (anyone reading notes reads it)
+  inbox [--since <cursor>] [--watch]
+                      messages to this member or to everyone; --watch prints each as it comes
   read <namespace> [<query> [<json>]]
                       the namespace as this member reads it, or one of its queries
   import books <file.csv|file.json> [--dry-run]
@@ -389,8 +392,8 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "request" | "approve" | "members" | "revoke" | "proposals" | "accept"
-        | "decline" | "import" | "namespace" | "namespaces" | "write" | "read" | "mcp-pairings"
-        | "mcp-approve" | "mcp-deny" | "mcp-revoke" => Command::Ext {
+        | "decline" | "import" | "namespace" | "namespaces" | "write" | "read" | "say"
+        | "inbox" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),
         },

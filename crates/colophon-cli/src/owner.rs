@@ -16,7 +16,7 @@
 //! stays as the rehearsal tool for test homes.
 use crate::args::{default_kinds, Ask};
 use crate::commands::Reply;
-use crate::dir::{list_members, lock, MemberDir, Replica};
+use crate::dir::{hex, list_members, lock, MemberDir, Replica};
 use crate::error::{CliError, CliResult};
 use crate::host::{fresh, identity_of, sign_steps, Env, Session};
 use crate::state::{KeyFile, MemberFile};
@@ -83,6 +83,8 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         }
         "namespace" => namespace_add(env, wanted, rest),
         "write" => write_record(env, wanted, rest),
+        "say" => say(env, wanted, rest),
+        "inbox" => inbox(env, wanted, rest),
         "read" => read_namespace(env, wanted, rest),
         "import" => {
             // The owner's device when this directory holds a library's key; otherwise the one
@@ -1110,6 +1112,152 @@ fn read_namespace(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
     };
     let text = serde_json::to_string_pretty(&value).unwrap_or_default();
     Ok(ok(value, text))
+}
+
+// ---------------------------------------------------------------------------------------------
+// say and inbox: short messages between members, as notes anyone reading `notes` can read
+
+fn say(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(rest, &["--to"], &[])?;
+    let [text] = o.positionals.as_slice() else {
+        return Err(usage("say <text> [--to <member>]"));
+    };
+    let mut s = acting(env, wanted)?;
+    let to = match o.get("--to") {
+        None => Value::Null,
+        Some(t) => {
+            let found: Vec<String> = s
+                .engine
+                .members()
+                .into_iter()
+                .filter(|m| m.member.id == t || m.member.id.starts_with(t) || m.member.label == t)
+                .map(|m| m.member.id)
+                .collect();
+            match found.as_slice() {
+                [one] => json!(one),
+                [] => return Err(usage(format!("no member matches `{t}`"))),
+                _ => return Err(usage(format!("`{t}` matches several members"))),
+            }
+        }
+    };
+    let message = json!({"from": s.id(), "to": to, "at": format_date(env.now()), "text": text});
+    let id = format!("message-{}", hex(&fresh()?[..16]));
+    let payload = json!({"id": id, "text": message.to_string()});
+    let action = match s.engine.account().begin_write(
+        "notes",
+        "note.put",
+        payload,
+        colophon_core::v05::records::Level::Write,
+        fresh()?,
+    )? {
+        Ok(a) => a,
+        Err(d) => return Err(CliError::refused(&d.reason, &d.detail)),
+    };
+    s.act(action)?;
+    s.sync(env)?;
+    Ok(ok(json!({"ok": true, "id": id, "to": to}), "Sent.".into()))
+}
+
+/// The messages for this member (or for everyone) in `notes`, after `since`.
+fn messages(s: &Session, since: Option<&str>) -> CliResult<(Vec<Value>, Option<String>)> {
+    let view = serde_json::to_value(s.engine.view("notes")?)
+        .map_err(|e| CliError::local(e.to_string()))?;
+    let admitted = view["value"]["admitted"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let start = match since {
+        None => 0,
+        Some(c) => {
+            admitted
+                .iter()
+                .position(|op| op["id"] == c)
+                .ok_or_else(|| {
+                    CliError::refused(
+                        "staleCursor",
+                        "the inbox cursor is not in the notes any more",
+                    )
+                })?
+                + 1
+        }
+    };
+    let me = s.id().to_string();
+    let mut out = Vec::new();
+    for op in &admitted[start..] {
+        let p = &op["payload"];
+        if op["kind"] != "note.put" || !p["id"].as_str().is_some_and(|i| i.starts_with("message-"))
+        {
+            continue;
+        }
+        let Some(m) = p["text"]
+            .as_str()
+            .and_then(|t| serde_json::from_str::<Value>(t).ok())
+        else {
+            continue;
+        };
+        if m["from"] != op["author"] || !m["text"].is_string() {
+            continue;
+        }
+        if !m["to"].is_null() && m["to"] != me.as_str() && m["from"] != me.as_str() {
+            continue;
+        }
+        out.push(
+            json!({"from": m["from"], "fromLabel": op["authorLabel"], "to": m["to"], "at": m["at"],
+                        "text": m["text"], "cursor": op["id"]}),
+        );
+    }
+    let cursor = out
+        .last()
+        .and_then(|m| m["cursor"].as_str().map(str::to_string))
+        .or(since.map(str::to_string));
+    Ok((out, cursor))
+}
+
+fn inbox(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(rest, &["--since"], &["--watch"])?;
+    no_more(&o.positionals)?;
+    let mut s = acting(env, wanted)?;
+    let line = |m: &Value| {
+        format!(
+            "{} {}: {}",
+            m["at"].as_str().unwrap_or(""),
+            m["fromLabel"].as_str().unwrap_or("?"),
+            m["text"].as_str().unwrap_or("")
+        )
+    };
+    let (mut found, mut cursor) = messages(&s, o.get("--since"))?;
+    if !o.has("--watch") {
+        let text = if found.is_empty() {
+            "No messages.".into()
+        } else {
+            found.iter().map(line).collect::<Vec<_>>().join("\n")
+        };
+        return Ok(ok(
+            json!({"ok": true, "messages": found, "cursor": cursor}),
+            text,
+        ));
+    }
+    // --watch: one JSON line per message as it arrives; syncs every 30 s, and waits as long as
+    // the home asks when its call allowance is used up.
+    loop {
+        for m in found.drain(..) {
+            println!("{}", m);
+        }
+        let wait = match s.sync(env) {
+            Ok(_) => 30_000,
+            Err(CliError::Transport {
+                retry_after: Some(r),
+                ..
+            }) => r * 1000,
+            Err(e) => return Err(e),
+        };
+        let (next, c) = messages(&s, cursor.as_deref())?;
+        found = next;
+        cursor = c;
+        if found.is_empty() {
+            (env.sleep)(wait);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
