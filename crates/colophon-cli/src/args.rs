@@ -36,6 +36,7 @@ a library's owner (in its own --dir):
                       --service <url> --purposes a,b for it)
                       the namespace as this member reads it, or one of its queries
   import books <file.csv|file.json> [--dry-run]
+  import saved <reader-export.json> [--dry-run]
                       bring a reading history in as this directory's device: a Booklist CSV or
                       the JSON export; a dry run reports what would change and writes nothing
 

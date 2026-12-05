@@ -641,19 +641,22 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
         }
     }
     match what.as_deref() {
-        Some("books") => {}
+        Some("books") | Some("saved") => {}
         Some(other) => {
             return Err(CliError::Usage(format!(
-                "`import {other}` isn't supported: use `import books FILE`"
+                "`import {other}` isn't supported: use `import books FILE` or `import saved FILE`"
             )))
         }
         None => {
             return Err(CliError::Usage(
-                "usage: import books FILE [--dry-run]".into(),
+                "usage: import books|saved FILE [--dry-run]".into(),
             ))
         }
     }
     let path = path.ok_or_else(|| CliError::Usage("name the export file".into()))?;
+    if what.as_deref() == Some("saved") {
+        return crate::saved::run(env, &mut session, &path, dry_run);
+    }
     let parsed = parse(&std::fs::read(&path)?)?;
 
     // What the library has: one bounded read per page, then one detail per source book present.

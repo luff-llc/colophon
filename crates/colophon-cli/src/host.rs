@@ -359,6 +359,11 @@ impl Session {
         Ok(stores)
     }
 
+    /// Store blob chunks this member sealed in its replica; the next sync uploads them.
+    pub fn store_chunks(&self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
+        self.replica.store(stores)
+    }
+
     /// A call this member signs for a service (§12.3): the envelope's bytes, for the service to
     /// verify against the account. The grant must name the service and purpose.
     pub fn sign_call(&mut self, audience: &str, purpose: &str, args: Value) -> CliResult<Vec<u8>> {

@@ -17,5 +17,6 @@ pub mod join;
 pub mod mcp;
 pub mod owner;
 pub mod relay;
+pub mod saved;
 pub mod state;
 pub mod transport;
