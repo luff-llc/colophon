@@ -1,3 +1,4 @@
+import ColophonHosts
 import ColophonKeys
 import ColophonSession
 import SwiftUI
@@ -14,6 +15,7 @@ public struct LibraryFlowGate<Welcome: View, Content: View>: View {
     private let welcome: () -> Welcome
     private let content: () -> Content
     @State private var started = false
+    @State private var streams: SessionStreams?
     /// The window passkey sheets are asked from.
     @State private var passkeyWindow = WebAuthnPresentationContext()
     /// The set-aside waiting for confirmation, with its count when known.
@@ -31,6 +33,10 @@ public struct LibraryFlowGate<Welcome: View, Content: View>: View {
     }
 
     private var words: LibraryFlowWords { presentation.words }
+    private var openSession: ColophonSession? {
+        guard case .open = flow.state else { return nil }
+        return flow.session
+    }
     private var screen: LibraryFlowScreen {
         LibraryFlowScreen.decide(flow.state, words: words, canAskAnotherDevice: flow.canAskAnotherDevice)
     }
@@ -71,6 +77,17 @@ public struct LibraryFlowGate<Welcome: View, Content: View>: View {
             await flow.start()
         }
         .webAuthnAmbientPresentation(passkeyWindow)
+        .onChange(of: openSession.map { ObjectIdentifier($0) }) {
+            streams?.stop()
+            streams = openSession.map { SessionStreams(session: $0) }
+        }
+        .onDisappear {
+            streams?.stop()
+            streams = nil
+        }
+        .onAppear {
+            if streams == nil, let openSession { streams = SessionStreams(session: openSession) }
+        }
         .task(id: scenePhase) { await sceneChanged() }
         .confirmationDialog(confirmingSetAside.map { words.setAsideConfirmation(unsent: $0.unsent).title } ?? "",
                             isPresented: Binding(get: { confirmingSetAside != nil }, set: { if !$0 { confirmingSetAside = nil } }),
@@ -100,6 +117,7 @@ public struct LibraryFlowGate<Welcome: View, Content: View>: View {
         let scene: GateScene = switch scenePhase { case .active: .active; case .background: .background; default: .inactive }
         if scene == .active, flow.state == .unreachable, started { await flow.start(); return }
         guard case .open = flow.state, let session = flow.session else { return }
+        if scene == .active { streams?.foreground() }
         switch GateModel.sceneStep(scene, phase: session.phase, policy: backgroundLock) {
         case .lock(let delay):
             if delay > .zero { try? await Task.sleep(for: delay) }
@@ -250,7 +268,7 @@ struct LibraryNoticeBanner: View {
     private var symbol: String {
         switch notice.kind {
         case .notSyncing: "icloud.slash"
-        case .passkeyNotHere: "person.badge.key"
+        case .passkeyNotHere, .passkeyNotForLibrary, .passkeyForAnotherLibrary: "person.badge.key"
         case .passkeyCancelled: "info.circle"
         case .homeBusy: "clock"
         case .couldNotFinish, .needsHomeFirst, .notAvailableYet, .keyPending: "info.circle"

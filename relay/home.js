@@ -27,6 +27,30 @@ const b64 = (bytes) => (Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)).toS
 const unb64 = (text) => Buffer.from(text, 'base64');
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
+/**
+ * Whether a request that must carry no body carries none. A declared length other than 0 is a
+ * body. A chunked request is read: a proxy in front of the home (Cloudflare does) can forward an
+ * empty POST as `Transfer-Encoding: chunked` with no `Content-Length`, and that is still no body.
+ * Reading stops at the first byte (the refusal then closes the connection), so a sender cannot
+ * make the home buffer anything.
+ */
+async function carriesNoBody(req) {
+  const declared = req.headers['content-length'];
+  if (declared !== undefined && declared !== '0') { req.resume(); return false; }
+  if (!req.headers['transfer-encoding']) return true;
+  return await new Promise((resolve) => {
+    const done = (empty) => {
+      req.off('data', onData); req.off('end', onEnd); req.off('error', onError);
+      resolve(empty);
+    };
+    const onData = (chunk) => { if (chunk.length > 0) { req.pause(); done(false); } };
+    const onEnd = () => done(true);
+    const onError = () => done(false);
+    req.on('data', onData); req.on('end', onEnd); req.on('error', onError);
+    if (req.readableEnded) done(true);
+  });
+}
+
 /** Make a rename or a new name in `dir` durable. Any error is an error: what a home slot renames
  * into place (its checkpoint above all) is acknowledged only once the rename is durable, so a
  * file system that cannot sync a directory cannot hold a home. */
@@ -997,10 +1021,7 @@ export class HomeSlot {
       if (rest === undefined) throw new HttpError(426, 'WebSocket upgrade required', { upgrade: 'websocket' });
       if (rest !== 'ticket' || req.url.includes('?')) throw new HttpError(404, 'Not found');
       if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed', { allow: 'POST' });
-      if (req.headers['transfer-encoding'] || (req.headers['content-length'] ?? '0') !== '0') {
-        req.resume();
-        throw new HttpError(400, 'A ticket request takes no body');
-      }
+      if (!await carriesNoBody(req)) throw new HttpError(400, 'A ticket request takes no body', { connection: 'close' });
       // Mint under the lock: the standing the module judged is the committed state's.
       await this.lock(async () => {
         const allowed = await this.access(req, section, rest, null, Buffer.alloc(0));
@@ -1148,9 +1169,8 @@ export class HomeSlot {
     const { HttpError, send, readBody, isJsonType } = this.deps;
     const posting = req.method === 'POST' && id === undefined;
     let body;
-    if ((req.method === 'GET' || req.method === 'DELETE')
-        && (req.headers['transfer-encoding'] || (req.headers['content-length'] ?? '0') !== '0')) {
-      throw new HttpError(400, 'This request takes no body');
+    if ((req.method === 'GET' || req.method === 'DELETE') && !await carriesNoBody(req)) {
+      throw new HttpError(400, 'This request takes no body', { connection: 'close' });
     }
     if (posting) {
       if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');

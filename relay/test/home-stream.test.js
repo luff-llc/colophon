@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile, writeFile } from 'node:fs/promises';
 import net from 'node:net';
+import http from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -102,6 +103,23 @@ testHome('notice route registration refuses a body over 4 KiB', async ({ signed 
 
 // ---------------------------------------------------------------------------------------------
 // Tickets.
+
+/** A POST with `Transfer-Encoding: chunked` and no `Content-Length`, as a proxy such as Cloudflare forwards an empty POST. */
+function chunkedPost(host, relative, authorization, chunks) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(`http://${host}${prefix}${relative}`, {
+      method: 'POST', headers: { authorization, 'transfer-encoding': 'chunked' },
+    }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    req.on('error', reject);
+    for (const chunk of chunks) req.write(chunk);
+    req.end();
+  });
+}
+
+testHome('stream tickets: an empty chunked POST is no body; a chunked body is refused', async ({ call, host }) => {
+  assert.equal(await chunkedPost(host(), '/stream/ticket', await call('POST', '/stream/ticket'), []), 200);
+  assert.equal(await chunkedPost(host(), '/stream/ticket', await call('POST', '/stream/ticket'), ['x']), 400);
+});
 
 testHome('stream tickets: minted by a stream call, single use, short-lived, never logged', async ({ request, call, signed, host, ticket, advance }) => {
   const logged = [];

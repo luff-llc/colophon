@@ -64,9 +64,20 @@ public protocol WebAuthnCeremonies: Sendable {
     /// When requested, only presents a sheet if a credential is available on this device.
     func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool,
                             preferImmediatelyAvailableCredentials: Bool) async throws -> AssertionResult
+    /// Like the discoverable get, but the platform offers only `allowedCredentials` (all when empty) and still returns
+    /// the user handle. A device that holds a library's history but not its keys uses it to offer only that library's
+    /// passkeys. The default implementation ignores the list.
+    func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool,
+                            preferImmediatelyAvailableCredentials: Bool, allowedCredentials: [Data]) async throws -> AssertionResult
 }
 
 extension WebAuthnCeremonies {
+    public func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool,
+                                   preferImmediatelyAvailableCredentials: Bool, allowedCredentials: [Data]) async throws -> AssertionResult {
+        try await assertDiscoverable(rpID: rpID, challenge: challenge, requireVerification: requireVerification,
+                                     preferImmediatelyAvailableCredentials: preferImmediatelyAvailableCredentials)
+    }
+
     public func assertDiscoverable(rpID: String, challenge: Data, requireVerification: Bool,
                                    preferImmediatelyAvailableCredentials: Bool) async throws -> AssertionResult {
         guard !preferImmediatelyAvailableCredentials else { throw KeyProviderError.credentialMissing }
