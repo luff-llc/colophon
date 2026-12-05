@@ -30,7 +30,7 @@ struct LibraryArrivalSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
         }
-        .tint(presentation.accent)
+        .actionAccent(presentation.accent)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(flow.isWorking)
@@ -142,7 +142,7 @@ struct LibraryAddPasskeySheet: View {
         NavigationStack {
             LibraryAddPasskeySteps(flow: flow, presentation: presentation, cancel: { dismiss() }, finish: { dismiss() })
         }
-        .tint(presentation.accent)
+        .actionAccent(presentation.accent)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(flow.isWorking)

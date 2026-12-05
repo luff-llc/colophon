@@ -1,6 +1,7 @@
 #if DEBUG
 import ColophonSession
 import SwiftUI
+import Typecase
 
 /// Every screen of the shared library flow, by name, over `PreviewLibraryFlow`. The previews below show them; a preview
 /// host can render the same list to images.
@@ -47,26 +48,26 @@ import SwiftUI
             // The sheet itself, as it shows over the content.
             LibraryArrivalSheetPreview(flow: flow, startsAtPasskey: name == "arrival.addPasskey")
         case "page":
-            NavigationStack { LibraryDetailView(flow: flow, presentation: presentation) }.tint(presentation.accent)
+            NavigationStack { LibraryDetailView(flow: flow, presentation: presentation) }.actionAccent(presentation.accent)
         case "keys", "keys.onlyKey":
-            NavigationStack { LibraryKeysView(flow: flow, presentation: presentation) }.tint(presentation.accent)
+            NavigationStack { LibraryKeysView(flow: flow, presentation: presentation) }.actionAccent(presentation.accent)
         case "devices":
-            NavigationStack { LibraryDevicesView(flow: flow, presentation: presentation) }.tint(presentation.accent)
+            NavigationStack { LibraryDevicesView(flow: flow, presentation: presentation) }.actionAccent(presentation.accent)
         case "access":
-            NavigationStack { LibraryAccessView(flow: flow, presentation: presentation) }.tint(presentation.accent)
+            NavigationStack { LibraryAccessView(flow: flow, presentation: presentation) }.actionAccent(presentation.accent)
         case "letIn.asking":
             NavigationStack {
                 LibraryAskingCard(asking: DeviceAsking(id: "ipad", name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"]),
                                   words: presentation.words, working: false, allow: { _ in }, refuse: {})
             }
-            .tint(presentation.accent)
+            .actionAccent(presentation.accent)
         case "letIn.agent":
             NavigationStack {
                 LibraryAskingCard(asking: DeviceAsking(id: "agent", name: "Claude Code on Studio Mac", kind: .agent,
                                                        reads: ["reading.saved", "notes"], changes: [], suggests: ["notes"]),
                                   words: presentation.words, working: false, allow: { _ in }, refuse: {})
             }
-            .tint(presentation.accent)
+            .actionAccent(presentation.accent)
         case "howItWorks":
             NavigationStack { LibraryHowItWorksView(words: presentation.words) }
         default:
@@ -92,7 +93,7 @@ private struct LibraryArrivalSheetPreview: View {
             NavigationStack {
                 LibraryAddPasskeySteps(flow: flow, presentation: LibraryPreviewCatalog.presentation, cancel: {}, finish: {})
             }
-            .tint(LibraryPreviewCatalog.presentation.accent)
+            .actionAccent(LibraryPreviewCatalog.presentation.accent)
         } else {
             LibraryArrivalSheet(flow: flow, presentation: LibraryPreviewCatalog.presentation, otherApps: ["Sepia"], offersPasskey: true) {}
         }
@@ -115,7 +116,7 @@ struct PreviewWelcome: View {
         }
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .tint(LibraryPreviewCatalog.presentation.accent)
+        .actionAccent(LibraryPreviewCatalog.presentation.accent)
     }
 }
 

@@ -68,7 +68,7 @@ public struct LibraryFlowGate<Welcome: View, Content: View>: View {
             }
         }
         .animation(reduceMotion ? nil : .spring(duration: 0.35), value: flow.notice)
-        .tint(presentation.accent)
+        .actionAccent(presentation.accent)
         .task {
             guard !started else { return }
             started = true

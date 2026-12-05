@@ -67,7 +67,7 @@ struct LibraryLetDeviceInSheet: View {
                 }
             }
         }
-        .tint(presentation.accent)
+        .actionAccent(presentation.accent)
         .interactiveDismissDisabled(asking != nil || flow.isWorking)
         #if os(macOS)
         .frame(minWidth: 440, idealWidth: 480, minHeight: 460)

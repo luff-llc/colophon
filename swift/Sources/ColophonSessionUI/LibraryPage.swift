@@ -105,7 +105,7 @@ struct LibraryDetailView: View {
         }
         .formStyle(.grouped)
         .navigationTitle(LibraryFlowWords.Page.row)
-        .tint(presentation.accent)
+        .actionAccent(presentation.accent)
         .accessibilityIdentifier("library.detail")
         .sheet(isPresented: $lettingIn) { LibraryLetDeviceInSheet(flow: flow, presentation: presentation) }
         .sheet(isPresented: $addingPasskey) { LibraryAddPasskeySheet(flow: flow, presentation: presentation) }
@@ -265,7 +265,7 @@ struct LibraryAddAnotherPasskeySheet: View {
             }
             .disabled(flow.isWorking)
         }
-        .tint(presentation.accent)
+        .actionAccent(presentation.accent)
         .presentationDetents([.medium, .large])
     }
 }
@@ -316,7 +316,7 @@ struct LibrarySecurityKeySheet: View {
                 }
             }
         }
-        .tint(presentation.accent)
+        .actionAccent(presentation.accent)
         .presentationDetents([.medium])
         .interactiveDismissDisabled(flow.isWorking)
     }
