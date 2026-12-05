@@ -1,0 +1,24 @@
+# Kinds catalog
+
+The record kinds that apps from any publisher share. A kind of data belongs to the library, not
+to an app: these documents are the contract an app implements to read or write that kind, and a
+library declares them with a `namespace.add` signed by its own key. Names describe the data,
+never an app.
+
+| Namespace | File | What it holds |
+| --- | --- | --- |
+| `library` | [library.kinds.json](library.kinds.json) | `app`: an app that has used the library (name, publisher, `link`: a URL template with `{namespace}`, `{kind}`, `{id}` and `{anchor}`, the anchor as base64url JSON). `default`: the app that opens a namespace's records and is its only writer on a device; the record `id` is the namespace name and `app` is an `app` record id |
+| `connections` | [connections.kinds.json](connections.kinds.json) | `connection`: two `ref`s, an optional `relation` (`related`, `supports`, `challenges`, `expands`), the person's own `reason`, and `via` (how it was made). A connection holds references and the person's words only, never a copied title or quote |
+
+Rules:
+
+- App-specific data goes in the app's own namespace and points at shared records with `ref`;
+  never add fields to a shared kind (the format is closed).
+- A `ref` is not access. A reader resolves it through its own grant: shown, missing, not allowed,
+  or content not available.
+- Changing a namespace's `default` changes no access by itself. A default app needs `write`.
+
+The four built-in namespaces are still compiled into the core and publish their contract as the
+JSON Schema their modules export (`DomainModule::operations` and `queries`, listed by the CLI and
+the MCP server): `reading.saved`, `listening.podcasts`, `reading.books` and `notes`. The first three
+answer the shared `marks` query (`crates/colophon-core/src/domains/marks.rs`).

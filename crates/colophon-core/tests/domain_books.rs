@@ -362,7 +362,7 @@ fn validation_boundaries_and_generated_specs() {
         &json!({"id":"legacy:b","pages":null,"publicationYear":-1})
     ));
     assert_eq!(ReadingBooks.operations().len(), 11);
-    assert_eq!(ReadingBooks.queries().len(), 11);
+    assert_eq!(ReadingBooks.queries().len(), 12);
     let mut s = BooksState::default();
     apply(&mut s, 1, "unknown", json!({}));
     assert_eq!(q(&s, "invalid", json!({}))["value"]["total"], 0);
@@ -1158,4 +1158,25 @@ fn import_identity_collisions_use_framed_source_identity() {
         transform(&initial, &other).commands[0].payload["id"],
         result.commands[0].payload["id"]
     );
+}
+
+#[test]
+fn marks_lists_live_notes_with_their_book_and_location() {
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(&mut s, 2, "addNote", json!({"id":"n","book":"b","text":"why","quote":"a line","location":"page 41"}));
+    apply(&mut s, 3, "addNote", json!({"id":"m","book":"b","text":"later"}));
+    let page = ReadingBooks.query(&s, "marks", &json!({"limit": 1})).unwrap();
+    let first = &page["items"][0];
+    assert_eq!(first["mark"], "m");
+    assert_eq!(first["ref"], json!({"namespace":"reading.books","kind":"book","id":"b"}));
+    assert_eq!(page["nextOffset"], 1);
+    let rest = ReadingBooks.query(&s, "marks", &json!({"offset": 1})).unwrap();
+    let n = &rest["items"][0];
+    assert_eq!(n["ref"]["anchor"], json!({"location":"page 41"}));
+    assert_eq!((n["quote"].as_str(), n["note"].as_str(), n["place"].as_str()), (Some("a line"), Some("why"), Some("page 41")));
+    assert_eq!((n["authorKind"].as_str(), n["at"].as_str()), (Some("person"), Some("2026-11-06T00:00:00Z")));
+    assert!(rest["nextOffset"].is_null());
+    let names: Vec<String> = ReadingBooks.queries().into_iter().map(|s| s.name).collect();
+    assert!(names.contains(&"marks".to_string()));
 }

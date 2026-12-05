@@ -305,6 +305,7 @@ impl DomainModule for ReadingSaved {
         specs::queries()
             .into_iter()
             .filter(|s| s.name != "position")
+            .chain([crate::domains::marks::spec()])
             .collect()
     }
     fn fold(&self, ops: &[AdmittedOperation]) -> Value {
@@ -342,6 +343,9 @@ impl Reducer for ReadingSaved {
         }
     }
     fn query(&self, s: &SavedState, name: &str, args: &Value) -> Result<Value> {
+        if name == "marks" {
+            return Ok(crate::domains::marks::page(s.marks(), args));
+        }
         queries::query(s, name, args)
     }
 }
@@ -410,6 +414,48 @@ fn cas(p: &Value, key: &str, head: &Value) -> bool {
     p.get(key).is_none_or(|v| v == head)
 }
 impl SavedState {
+    /// The current text of every live annotation thread on a live item as a shared mark
+    /// (`domains::marks`). A thread with several heads shows its latest by fold order. The
+    /// reference is the item, anchored at the annotation's anchor (passage, page or item).
+    pub(crate) fn marks(&self) -> Vec<crate::domains::marks::Mark> {
+        use crate::domains::marks::{mark, Attribution};
+        self.annotations
+            .iter()
+            .filter(|(_, g)| !g.deleted)
+            .filter(|(_, g)| self.items.get(&g.item).is_some_and(|i| i.value["deleted"] != true))
+            .filter_map(|(thread, g)| {
+                let node = g
+                    .heads
+                    .iter()
+                    .filter_map(|h| g.nodes.get(h))
+                    .max_by_key(|n| (n["clock"].as_u64().unwrap_or(0), strv(n, "author").to_owned()))?;
+                let anchor = &node["anchor"];
+                let mut reference = json!({"namespace": "reading.saved", "kind": "item", "id": g.item});
+                if anchor.is_object() && strv(anchor, "kind") != "item" {
+                    reference["anchor"] = anchor.clone();
+                }
+                let place = match strv(anchor, "kind") {
+                    "page" => anchor["index"].as_u64().map(|i| format!("page {}", i + 1)),
+                    _ => None,
+                };
+                Some(mark(
+                    reference,
+                    thread,
+                    anchor["quote"].as_str(),
+                    node["text"].as_str(),
+                    place,
+                    node["extensions"]["via"].as_str(),
+                    Attribution {
+                        author: strv(node, "author"),
+                        author_label: &node["authorLabel"],
+                        origin: strv(node, "origin"),
+                        clock: node["clock"].as_u64().unwrap_or(0),
+                        at: node.get("created").cloned().unwrap_or(Value::Null),
+                    },
+                ))
+            })
+            .collect()
+    }
     fn projection(&self) -> Value {
         let mut items: Vec<_> = self.items.values().map(|i| i.value.clone()).collect();
         items.sort_by(|a, b| order(a).cmp(&order(b)));
@@ -1053,6 +1099,9 @@ impl SavedState {
         let mut node = attributed(o);
         node["parents"] = json!(parents);
         node["historical"] = json!(false);
+        if o.kind == "reviseAnnotation" {
+            node["created"] = json!(o.created);
+        }
         let deleted = p["action"] == "delete" || (o.kind == "reviseView" && p["deleted"] == true);
         if o.kind == "reviseAnnotation" {
             if !self.annotations.contains_key(root) {

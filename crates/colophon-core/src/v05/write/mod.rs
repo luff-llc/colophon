@@ -127,6 +127,15 @@ pub enum Kind {
         /// Epoch objects.
         shares: Vec<Value>,
     },
+    /// Increases a member's record access.
+    Widen {
+        /// The member ID.
+        member: String,
+        /// The record entries to add or widen.
+        records: Vec<Value>,
+        /// Shares for all epochs of newly readable namespaces.
+        shares: Vec<Value>,
+    },
     /// Ends a member (§9.5).
     Revoke {
         /// The member ID.
@@ -212,6 +221,7 @@ impl Kind {
             Self::AddNamespaces { .. } => "namespace.add",
             Self::Grant { .. } => "grant",
             Self::Renew { .. } => "renew",
+            Self::Widen { .. } => "widen",
             Self::Revoke { .. } => "revoke",
             Self::EndSessions { .. } => "endSessions",
             Self::Keyring { .. } => "keyring",
@@ -270,6 +280,11 @@ impl Kind {
                     put("expires", json!(expires));
                 }
                 put("shares", Value::Array(shares.clone()));
+            }
+            Self::Widen { member, records, shares } => {
+                put("member", json!(member));
+                put("records", json!(records));
+                put("shares", json!(shares));
             }
             Self::Revoke {
                 member,

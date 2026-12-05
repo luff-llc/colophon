@@ -706,6 +706,17 @@ begin_methods! {
         let sd = seeds32(s, 1)?;
         done(e.account().begin_renew_shares(&member, &names(signers, "signers")?, sd[0]))
     }
+    /// Give a current member access to more of the library (`widen`): `records_json` is an array
+    /// of `{"namespace", "access", "kinds"?}` entries, each adding a declared namespace or
+    /// raising access in one; never lowering. Seals every epoch of each newly readable namespace
+    /// to the member. Same signers as a grant. 32 bytes of entropy.
+    fn begin_widen(member: String, records_json: String, signers: Vec<String>) Widen |e, s| {
+        let sd = seeds32(s, 1)?;
+        let Value::Array(records) = auth_json(&records_json, "the records")? else {
+            return Err(AccountError::bad("the records are an array"));
+        };
+        done(e.account().begin_widen(&member, &records, &names(signers, "signers")?, sd[0]))
+    }
     /// Revoke a member, keeping what `keep` says (§9.5). 32 bytes of entropy.
     fn begin_revoke(member: String, keep: RevokeKeep, signers: Vec<String>) Revoke |e, s| {
         let sd = seeds32(s, 1)?;
