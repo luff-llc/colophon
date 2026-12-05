@@ -181,6 +181,7 @@ LibraryGateway.closed
 LibraryGateway.connect_headers
 LibraryGateway.connect_url
 LibraryGateway.decide
+LibraryGateway.entitlement
 LibraryGateway.entries
 LibraryGateway.new
 LibraryGateway.opened

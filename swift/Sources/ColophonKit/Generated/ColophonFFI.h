@@ -1017,6 +1017,11 @@ RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_connect_url(uint64_t ptr
 RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_decide(uint64_t ptr, RustBuffer code, int8_t approve, int8_t propose, int64_t ends_ms, int64_t now_ms, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ENTITLEMENT
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ENTITLEMENT
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_entitlement(uint64_t ptr, RustBuffer jws, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ENTRIES
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ENTRIES
 RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_entries(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -3095,6 +3100,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_connect_url(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_DECIDE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_DECIDE
 uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_decide(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_ENTITLEMENT
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_ENTITLEMENT
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_entitlement(void
     
 );
 #endif

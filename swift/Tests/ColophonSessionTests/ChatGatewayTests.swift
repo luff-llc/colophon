@@ -1,3 +1,4 @@
+import ColophonKit
 import ColophonSession
 import Foundation
 import Testing
@@ -33,5 +34,18 @@ import Testing
         #expect(pairings.isEmpty)
         let ended = try await gateway.endPairings(after: nil)
         #expect(ended == 0)
+    }
+
+    @Test func theEntitlementFollowsEveryReadyOnceSet() throws {
+        let gateway = try LibraryGateway(origin: "https://relay.example", app: "taupe", entries: [], random: Data(repeating: 7, count: 32))
+        let early = try gateway.entitlement(jws: "jws-1")
+        #expect(early.isEmpty)
+        let opened = try gateway.opened(nowMs: 0)
+        #expect(opened.count == 3)
+        let sent = opened[1]
+        #expect(sent.contains("\"entitlement\""))
+        #expect(sent.contains("jws-1"))
+        let now = try gateway.entitlement(jws: nil)
+        #expect(now.isEmpty)
     }
 }

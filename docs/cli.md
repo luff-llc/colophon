@@ -239,8 +239,14 @@ directory for the server and its pairing commands. Run one MCP server per state
 directory.
 
 ```sh
-colophon --dir .library-agent mcp --relay https://ligature.toolsperson.com
+colophon --dir .library-agent mcp --relay https://relay.toolsperson.com
 ```
+
+`relay.toolsperson.com` is production; use `https://relay-staging.toolsperson.com` against a
+staging home. Apps reach the same relay through `ChatGateway` on their own path (`/<app>/mcp`,
+for example `/taupe/mcp`), where the relay passes only the tools it lists for that app and,
+when it asks for proof of purchase, needs `ChatGateway.entitlement(jws:)` set (a StoreKit
+transaction's JWS, sent after every connect). The CLI's path needs neither.
 
 The server prints the stable tunnel ID and logs an initial selection code to
 stderr. Request a fresh code from the running server with `mcp-code`. Ligature
@@ -248,10 +254,10 @@ keeps one live code per library. A fresh code replaces the previous one and
 works once within ten minutes.
 
 1. Add a custom MCP connector in ChatGPT or Claude with
-   `https://ligature.toolsperson.com/mcp` and start its OAuth sign-in.
+   `https://relay.toolsperson.com/mcp` and start its OAuth sign-in.
 2. On the relay's “Connect … to your library” screen, enter the six-character
    selection code from `mcp-code` and click **Continue**. The same field also
-   accepts the full library address, `https://ligature.toolsperson.com/t/TUNNEL_ID/mcp`,
+   accepts the full library address, `https://relay.toolsperson.com/t/TUNNEL_ID/mcp`,
    using the tunnel ID from stdout.
 3. On the “Approve … on your device” screen, compare the verification code with the
    request printed by `mcp-approve --wait`. Enter the code shown in the browser
@@ -300,7 +306,7 @@ absolute paths for the `colophon` binary, the agent directory and the log file. 
   <key>ProgramArguments</key><array>
     <string>/absolute/path/to/colophon</string>
     <string>--dir</string><string>/absolute/path/to/.library-agent</string>
-    <string>mcp</string><string>--relay</string><string>https://ligature.toolsperson.com</string>
+    <string>mcp</string><string>--relay</string><string>https://relay.toolsperson.com</string>
   </array>
   <key>KeepAlive</key><true/>
   <key>StandardErrorPath</key><string>/absolute/path/to/colophon-mcp.log</string>
@@ -318,7 +324,7 @@ Save this as `~/.config/systemd/user/colophon-mcp.service` and replace the paths
 Description=Colophon MCP relay
 
 [Service]
-ExecStart=/absolute/path/to/colophon --dir %h/.library-agent mcp --relay https://ligature.toolsperson.com
+ExecStart=/absolute/path/to/colophon --dir %h/.library-agent mcp --relay https://relay.toolsperson.com
 Restart=on-failure
 
 [Install]

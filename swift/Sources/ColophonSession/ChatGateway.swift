@@ -129,6 +129,14 @@ public actor ChatGateway {
         await send(frames)
     }
 
+    /// Sets the proof of purchase the relay asks of chat apps: for Apple apps a StoreKit
+    /// transaction's `jwsRepresentation`. Colophon passes it through unread. It is kept and sent
+    /// after every connect, and at once when connected; nil stops sending it.
+    public func entitlement(jws: String?) async {
+        guard let frames = try? gateway.entitlement(jws: jws) else { return }
+        await send(frames)
+    }
+
     // MARK: Connection
 
     /// Connects, and reconnects with backoff (1 s doubling to 60 s), until `stop()`.

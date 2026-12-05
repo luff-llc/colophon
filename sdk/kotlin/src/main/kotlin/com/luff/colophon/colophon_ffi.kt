@@ -1025,6 +1025,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_librarygateway_decide(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_entitlement(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_librarygateway_entries(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_librarygateway_opened(
@@ -1601,6 +1603,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_librarygateway_connect_url(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_librarygateway_decide(`ptr`: Long,`code`: RustBuffer.ByValue,`approve`: Byte,`propose`: Byte,`endsMs`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_entitlement(`ptr`: Long,`jws`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_librarygateway_entries(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2542,6 +2546,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_decide() and 0xFFFF) != 30618) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_entitlement() and 0xFFFF) != 12684) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_entries() and 0xFFFF) != 7134) {
@@ -9819,6 +9826,13 @@ public interface LibraryGatewayInterface {
     fun `decide`(`code`: kotlin.String, `approve`: kotlin.Boolean, `propose`: kotlin.Boolean, `endsMs`: kotlin.Long, `nowMs`: kotlin.Long): kotlin.String
     
     /**
+     * Sets the proof of purchase the relay asks of chat apps (opaque here; for Apple apps a
+     * StoreKit transaction's JWS), kept and sent after every ready; None stops it. Returns the
+     * frame to send now when the socket is open.
+     */
+    fun `entitlement`(`jws`: kotlin.String?): List<kotlin.String>
+    
+    /**
      * The whole store, to save.
      */
     fun `entries`(): List<GatewayEntry>
@@ -10107,6 +10121,26 @@ open class LibraryGateway: Disposable, AutoCloseable, LibraryGatewayInterface
         FfiConverterBoolean.lower(`propose`),
         FfiConverterLong.lower(`endsMs`),
         FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Sets the proof of purchase the relay asks of chat apps (opaque here; for Apple apps a
+     * StoreKit transaction's JWS), kept and sent after every ready; None stops it. Returns the
+     * frame to send now when the socket is open.
+     */
+    @Throws(AccountException::class)override fun `entitlement`(`jws`: kotlin.String?): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_entitlement(
+        it,
+        
+        FfiConverterOptionalString.lower(`jws`),_status)
 }
     }
     )

@@ -786,6 +786,8 @@ pub struct GatewayDevice {
     code_asked: Option<i64>,
     waiting: HashMap<u64, Waiting>,
     next_call: u64,
+    entitlement: Option<String>,
+    open: bool,
 }
 
 impl GatewayDevice {
@@ -806,6 +808,8 @@ impl GatewayDevice {
             code_asked: None,
             waiting: HashMap::new(),
             next_call: 0,
+            entitlement: None,
+            open: false,
         }
     }
 
@@ -818,10 +822,29 @@ impl GatewayDevice {
         if let Some(app) = &self.app {
             ready["app"] = json!(app);
         }
-        vec![
-            ready.to_string(),
-            json!({"type": "pairing-code"}).to_string(),
-        ]
+        self.open = true;
+        let mut frames = vec![ready.to_string()];
+        frames.extend(self.entitlement_frame());
+        frames.push(json!({"type": "pairing-code"}).to_string());
+        frames
+    }
+
+    /// Sets the proof of purchase the relay asks of chat apps (opaque to Colophon: for Apple apps
+    /// a StoreKit transaction's JWS). It is kept and sent after every `ready`; None stops sending
+    /// it. Returns the frame to send now when the tunnel is open.
+    pub fn set_entitlement(&mut self, jws: Option<String>) -> Vec<String> {
+        self.entitlement = jws.filter(|j| !j.is_empty());
+        if self.open {
+            self.entitlement_frame().into_iter().collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn entitlement_frame(&self) -> Option<String> {
+        self.entitlement
+            .as_ref()
+            .map(|jws| json!({"type": "entitlement", "jws": jws}).to_string())
     }
 
     /// Ask the relay for a new selection code.
@@ -982,6 +1005,7 @@ impl GatewayDevice {
 
     /// Drops every waiting call (the tunnel closed: their frames can no longer be answered).
     pub fn closed(&mut self) {
+        self.open = false;
         self.waiting.clear();
     }
 
@@ -1194,6 +1218,27 @@ mod tests {
             v["status"].as_u64().unwrap() as u16,
             serde_json::from_slice(&b).unwrap_or(Value::Null),
         )
+    }
+
+    #[test]
+    fn the_entitlement_follows_every_ready_and_only_when_set() {
+        let store = Memory::default();
+        let mut rng = Drbg::new([3; 32]);
+        let identity = Identity::load_or_create(&store, "https://relay.example", &mut rng).unwrap();
+        let mut device = GatewayDevice::new(&identity, Some("taupe"));
+        assert!(device.set_entitlement(Some("jws-1".into())).is_empty());
+        let opened = device.opened(0);
+        assert_eq!(opened.len(), 3);
+        let sent: Value = serde_json::from_str(&opened[1]).unwrap();
+        assert_eq!(sent, json!({"type": "entitlement", "jws": "jws-1"}));
+        let now = device.set_entitlement(Some("jws-2".into()));
+        assert_eq!(now.len(), 1);
+        assert!(now[0].contains("jws-2"));
+        device.closed();
+        assert!(device.set_entitlement(None).is_empty());
+        let again = device.opened(10);
+        assert_eq!(again.len(), 2);
+        assert!(again.iter().all(|f| !f.contains("entitlement")));
     }
 
     #[test]

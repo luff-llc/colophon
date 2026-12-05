@@ -246,6 +246,12 @@ impl LibraryGateway {
     pub fn opened(&self, now_ms: i64) -> Result<Vec<String>, AccountError> {
         self.with(|s| Ok(s.device.opened(now_ms)))
     }
+    /// Sets the proof of purchase the relay asks of chat apps (opaque here; for Apple apps a
+    /// StoreKit transaction's JWS), kept and sent after every ready; None stops it. Returns the
+    /// frame to send now when the socket is open.
+    pub fn entitlement(&self, jws: Option<String>) -> Result<Vec<String>, AccountError> {
+        self.with(|s| Ok(s.device.set_entitlement(jws)))
+    }
     /// Ask the relay for a new selection code.
     pub fn ask_code(&self, now_ms: i64) -> Result<Vec<String>, AccountError> {
         self.with(|s| Ok(s.device.ask_code(now_ms)))

@@ -5000,6 +5000,13 @@ public protocol LibraryGatewayProtocol: AnyObject, Sendable {
     func decide(code: String, approve: Bool, propose: Bool, endsMs: Int64, nowMs: Int64) throws  -> String
     
     /**
+     * Sets the proof of purchase the relay asks of chat apps (opaque here; for Apple apps a
+     * StoreKit transaction's JWS), kept and sent after every ready; None stops it. Returns the
+     * frame to send now when the socket is open.
+     */
+    func entitlement(jws: String?) throws  -> [String]
+    
+    /**
      * The whole store, to save.
      */
     func entries() throws  -> [GatewayEntry]
@@ -5205,6 +5212,21 @@ open func decide(code: String, approve: Bool, propose: Bool, endsMs: Int64, nowM
         FfiConverterBool.lower(propose),
         FfiConverterInt64.lower(endsMs),
         FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Sets the proof of purchase the relay asks of chat apps (opaque here; for Apple apps a
+     * StoreKit transaction's JWS), kept and sent after every ready; None stops it. Returns the
+     * frame to send now when the socket is open.
+     */
+open func entitlement(jws: String?)throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_librarygateway_entitlement(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(jws),uniffiCallStatus
     )
 })
 }
@@ -21721,6 +21743,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_librarygateway_decide() != 30618) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_librarygateway_entitlement() != 12684) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_librarygateway_entries() != 7134) {
