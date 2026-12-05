@@ -36,7 +36,7 @@ public enum LibraryTools {
                 let value = try await read(session: session, namespace: step.namespace, name: step.name, input: step.inputJson)
                 switch value {
                 case .success(let json): text = try libraryToolsRead(callIdJson: step.callIdJson, tool: step.tool, valueJson: json)
-                case .failure(let reason): text = try libraryToolsFailed(callIdJson: step.callIdJson, tool: step.tool, reason: reason,
+                case .failure(let refused): text = try libraryToolsFailed(callIdJson: step.callIdJson, tool: step.tool, reason: refused.reason,
                                                                        detail: "The library refused this read")
                 }
             }
