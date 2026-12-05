@@ -234,6 +234,7 @@ async function liveFanout() {
   const cursors = new Map();
   const devices = keys.map((_, d) => d);
   for (const d of devices) {
+    // A stream that cannot open is a failure to report, not the end of the run.
     await openStream(0, d, (frame) => {
       if (frame.type === 'hello') cursors.set(d, frame.cursor);
       if (frame.type !== 'change' || d === 0) return;
@@ -248,7 +249,7 @@ async function liveFanout() {
         await send('fanout-read', 0, d, 'GET', `/records/${frame.entry.path}`);
         fanout.pass.push(performance.now() - seen);
       })().catch((error) => { fanout.missed += 1; failures.push(`fanout: ${error.message}`); });
-    });
+    }).catch((error) => { fanout.missed += 1; failures.push(`fanout stream ${d}: ${error.message}`); });
   }
   for (let i = 0; i < fanoutWrites; i++) {
     const body = `reading place ${i} ${randomBytes(8).toString('hex')}`;
@@ -263,7 +264,7 @@ async function liveFanout() {
 // Run.
 
 const wall = performance.now();
-const live = fanoutMs > 0 ? liveFanout() : Promise.resolve();
+const live = fanoutMs > 0 ? liveFanout().catch((error) => { failures.push(`fanout: ${error.message}`); }) : Promise.resolve();
 let inFlight = 0;
 const waiting = [];
 const slot = async () => { while (inFlight >= concurrency) await new Promise((r) => waiting.push(r)); inFlight += 1; };
