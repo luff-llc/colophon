@@ -1,0 +1,632 @@
+//! Joining an account as an agent member (spec §9.1, §7.3, §13.4; docs/agent-access.md §5).
+//!
+//! `join` makes the member key, signs a membership request of kind `agent` with custody
+//! `software`, and shows the request envelope for a device of the account to scan or paste:
+//! the §9.1 scan path, under which the approving device's core issues the confirmed pairing for
+//! exactly this key. Nothing here can approve the member. The member then reads the history
+//! with `colophon.history.read` calls signed by its own key, naming the invite's head as
+//! `asOf`, and is joined only once [`verify_at_head`] accepts a history that grants it from
+//! exactly its own request. Running `join` again resumes the same request.
+use crate::args::{terms_for, Ask};
+use crate::dir::{list_members, name_from_label, MemberDir};
+use crate::error::{CliError, CliResult};
+use crate::host::{fresh, identity_of, sign_steps, Env, Session};
+use crate::state::{KeyFile, MemberFile};
+use crate::transport::{home_result, retry_after, HttpRequest};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use colophon_core::v05::account::{finish_request, prepare_request};
+use colophon_core::v05::encoding::{encode_base64url, is_digest, is_lower_hex, strict_parse};
+use colophon_core::v05::engine::exchange::Method;
+use colophon_core::v05::ids::AccountId;
+use colophon_core::v05::join::{
+    check_history_size, history_page_path, parse_history_page, verify_at_head, AtHead,
+};
+use colophon_core::v05::vault::SoftwareIdentity;
+use colophon_core::v05::write::calls::{
+    finish_history_read, prepare_history_read, HistoryReadSpec, RequestSpec,
+};
+use colophon_core::v05::write::format_date;
+use colophon_core::v05::Failure;
+use serde_json::{json, Value};
+
+/// What `join` says when the account and head were not pinned by an invite.
+pub const UNPINNED: &str = "Notice: the account and the head of its history were taken from \
+the home on first use, not from an invite. They are confirmed only by the pairing check on the \
+approving device. An invite from a device of the account pins them: \
+{\"home\",\"account\",\"seq\",\"head\"}.";
+
+/// A short fingerprint of an account and a head of its history, for a person to compare with
+/// what a device of the account shows: the first 16 hex of the account ID, the seq and the first
+/// 16 hex of the head's digest.
+pub fn fingerprint(account: &str, seq: u64, head: &str) -> String {
+    let group = |s: &str| {
+        s.as_bytes()
+            .chunks(4)
+            .take(4)
+            .map(|c| String::from_utf8_lossy(c).into_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    format!("account {} at {} {}", group(account), seq, group(head))
+}
+
+/// Pages of history one admission check reads (2^18 entries at 64 a page).
+const MAX_PAGES: u64 = 4_096;
+/// The first wait between polls, and the longest.
+const POLL_FIRST_MS: u64 = 5_000;
+const POLL_MAX_MS: u64 = 60_000;
+
+/// What the person gave `join`: an invite naming the home, the account and the head of its
+/// history (the recommended form, which pins them), or a home's address alone (trust on first
+/// use: the account and head come from the home).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invite {
+    /// The home's base URL, without a trailing `/`.
+    pub home: String,
+    /// The account, when the invite names it.
+    pub account: Option<String>,
+    /// The head, `(seq, body digest)`, when the invite names it.
+    pub head: Option<(u64, String)>,
+}
+
+/// Parse an invite: `https://…` (a home's base), a JSON object
+/// `{"home","account","seq","head"}` (`account`, `seq` and `head` optional, `seq` and `head`
+/// together), or a file holding either.
+pub fn parse_invite(text: &str) -> CliResult<Invite> {
+    parse_invite_at(text, true)
+}
+
+fn parse_invite_at(text: &str, may_read_file: bool) -> CliResult<Invite> {
+    let t = text.trim();
+    if t.starts_with("https://") || t.starts_with("http://") {
+        return Ok(Invite {
+            home: t.trim_end_matches('/').to_string(),
+            account: None,
+            head: None,
+        });
+    }
+    if t.starts_with('{') {
+        let v: Value = serde_json::from_str(t)
+            .map_err(|_| CliError::Usage("the invite is not valid JSON".into()))?;
+        let home = v["home"]
+            .as_str()
+            .filter(|h| h.starts_with("https://") || h.starts_with("http://"))
+            .ok_or_else(|| CliError::Usage("the invite names no home address".into()))?;
+        let account = match &v["account"] {
+            Value::Null => None,
+            Value::String(a) if is_lower_hex(a, 64) => Some(a.clone()),
+            _ => return Err(CliError::Usage("the invite's account is 64 hex".into())),
+        };
+        let head = match (&v["seq"], &v["head"]) {
+            (Value::Null, Value::Null) => None,
+            (Value::Number(n), Value::String(d)) if is_digest(d) => Some((
+                n.as_u64()
+                    .filter(|s| *s >= 1)
+                    .ok_or_else(|| CliError::Usage("the invite's seq is at least 1".into()))?,
+                d.clone(),
+            )),
+            _ => {
+                return Err(CliError::Usage(
+                    "the invite's seq and head come together".into(),
+                ))
+            }
+        };
+        return Ok(Invite {
+            home: home.trim_end_matches('/').to_string(),
+            account,
+            head,
+        });
+    }
+    if may_read_file {
+        let meta = std::fs::metadata(t)
+            .map_err(|_| CliError::Usage(format!("`{t}` is not a home address, invite or file")))?;
+        if meta.len() > 65_536 {
+            return Err(CliError::Usage("the invite file is too large".into()));
+        }
+        let body = std::fs::read_to_string(t)?;
+        return parse_invite_at(&body, false);
+    }
+    Err(CliError::Usage("not a home address or an invite".into()))
+}
+
+/// The account and head a home's public head names (`GET {base}/head`): `(account, seq,
+/// digest, the head's bytes)`. Not trusted: the head is verified with the history later, and the
+/// approving device checks the account the request names.
+fn fetch_head(env: &mut Env, home: &str) -> CliResult<(String, u64, String, Vec<u8>)> {
+    let r = env.send(&HttpRequest {
+        method: Method::Get,
+        url: format!("{home}/head"),
+        headers: vec![],
+        body: vec![],
+    })?;
+    if matches!(r.status, 429 | 503) {
+        return Err(CliError::Transport {
+            detail: "the home asked us to wait".into(),
+            retry_after: Some(retry_after(&r).unwrap_or(5)),
+        });
+    }
+    if r.status != 200 {
+        return Err(CliError::refused(
+            "unavailable",
+            &format!("the home has no head to give (HTTP {})", r.status),
+        ));
+    }
+    let bad = || CliError::refused("malformed", "the home's head is not a head");
+    let env_v = strict_parse(&r.body).map_err(|_| bad())?;
+    let body = STANDARD
+        .decode(env_v["body"].as_str().ok_or_else(bad)?)
+        .map_err(|_| bad())?;
+    let b: Value = serde_json::from_slice(&body).map_err(|_| bad())?;
+    let account = b["account"]
+        .as_str()
+        .filter(|a| is_lower_hex(a, 64))
+        .ok_or_else(bad)?;
+    let seq = b["authority"]["seq"]
+        .as_u64()
+        .filter(|s| *s >= 1)
+        .ok_or_else(bad)?;
+    let digest = b["authority"]["digest"]
+        .as_str()
+        .filter(|d| is_digest(d))
+        .ok_or_else(bad)?;
+    Ok((account.into(), seq, digest.into(), r.body))
+}
+
+/// The reply of `join`.
+#[derive(Debug, Clone)]
+pub struct Joined {
+    /// The JSON printed.
+    pub value: Value,
+    /// Still waiting for a person to approve.
+    pub awaiting: bool,
+    /// Joined, and the sync after it failed: the command fails with it.
+    pub failed: Option<CliError>,
+}
+
+/// `join`: start or resume.
+#[allow(clippy::too_many_arguments)]
+pub fn join(
+    env: &mut Env,
+    as_name: Option<&str>,
+    invite: &str,
+    label: &str,
+    asks: &[Ask],
+    wait: bool,
+    timeout_secs: u64,
+    accept_unpinned: bool,
+) -> CliResult<Joined> {
+    let invite = parse_invite(invite)?;
+    let terms = terms_for(asks)?;
+    let name = as_name.map_or_else(|| name_from_label(label), str::to_string);
+    let existing: Vec<MemberDir> = list_members(&env.root)?
+        .into_iter()
+        .filter(|m| m.name == name)
+        .collect();
+    let dir = match existing.as_slice() {
+        [d] => {
+            let m = MemberFile::load(d)?;
+            let same = m.home == invite.home
+                && m.label == label
+                && m.terms == terms
+                && invite.account.as_deref().is_none_or(|a| a == m.account);
+            if !same {
+                return Err(CliError::Usage(format!(
+                    "a member named `{name}` already exists with another request: \
+                     `colophon --as {name} leave` first, or pick another --as"
+                )));
+            }
+            d.clone()
+        }
+        [] => start(env, &name, &invite, label, terms, accept_unpinned)?,
+        _ => {
+            return Err(CliError::Usage(format!(
+                "`{name}` names members of several accounts: pass --as <account>/{name}"
+            )))
+        }
+    };
+    let member = MemberFile::load(&dir)?;
+    if !member.pinned && !existing.is_empty() {
+        env.say(UNPINNED);
+    }
+    if member.joined {
+        let mut s = Session::open(env, dir)?;
+        let synced = s.sync(env);
+        return Ok(joined(&s, synced.err()));
+    }
+    let started = env.now();
+    let mut interval = POLL_FIRST_MS;
+    let mut shown = false;
+    loop {
+        match admit(env, &dir)? {
+            Some(mut session) => {
+                let synced = session.sync(env);
+                return Ok(joined(&session, synced.err()));
+            }
+            None => {
+                let elapsed = (env.now() - started).max(0) as u64;
+                if !wait || elapsed >= timeout_secs * 1000 {
+                    return Ok(Joined {
+                        value: awaiting_json(&member)?,
+                        awaiting: true,
+                        failed: None,
+                    });
+                }
+                if !shown {
+                    env.say(&awaiting_text(&member));
+                    shown = true;
+                }
+                (env.sleep)(interval);
+                interval = (interval * 3 / 2).min(POLL_MAX_MS);
+            }
+        }
+    }
+}
+
+/// A new member: its key, its signed request, its directory.
+fn start(
+    env: &mut Env,
+    name: &str,
+    invite: &Invite,
+    label: &str,
+    terms: Value,
+    accept_unpinned: bool,
+) -> CliResult<MemberDir> {
+    let (account, seq, head, _) = fetch_head(env, &invite.home)?;
+    if invite.account.as_deref().is_some_and(|a| a != account) {
+        return Err(CliError::refused(
+            "fork",
+            "the home serves another account than the invite names",
+        ));
+    }
+    let pinned = invite.account.is_some() && invite.head.is_some();
+    let (seq, head) = invite.head.clone().unwrap_or((seq, head));
+    if !pinned {
+        // Trust on first use: nothing is created until the person accepts what the home named.
+        env.say(UNPINNED);
+        let shown = fingerprint(&account, seq, &head);
+        env.say(&format!("The home names {shown}."));
+        if !accept_unpinned {
+            let asked = format!("Check {shown} on a device of the account. Trust it? [y/N] ");
+            let yes = match env.confirm.as_mut() {
+                Some(ask) => ask(&asked),
+                None => {
+                    return Err(CliError::Usage(
+                        "a bare home URL needs --accept-unpinned when there is no terminal to \
+                         confirm on; an invite from a device pins the account instead"
+                            .into(),
+                    ))
+                }
+            };
+            if !yes {
+                return Err(CliError::Usage("not confirmed: nothing was created".into()));
+            }
+        }
+    }
+    let account_id = AccountId::parse(&account)?;
+    let dir = MemberDir::new(&env.root, &account, name)?;
+    dir.open(true)?;
+    let _held = crate::dir::lock(&dir)?;
+    if dir.exists() {
+        return Err(CliError::local(format!(
+            "member `{name}` appeared meanwhile"
+        )));
+    }
+    let key = KeyFile::generate()?;
+    let identity = identity_of(&key)?;
+    let public = identity.public();
+    let now = env.now();
+    let created = format_date(now);
+    let prepared = prepare_request(&RequestSpec {
+        account: &account_id,
+        signing: &public.signing,
+        agreement: &public.agreement,
+        label,
+        kind: "agent",
+        terms: terms.clone(),
+        created: &created,
+        custody: Some("software"),
+        operator: None,
+        endpoints: None,
+    })?;
+    let sig = sign_steps(&identity, std::slice::from_ref(prepared.step()))?;
+    let request = finish_request(&prepared, &sig[0])?;
+    key.create(&dir)?;
+    let member = MemberFile::new(
+        name,
+        &account,
+        &invite.home,
+        (seq, &head),
+        label,
+        &request.member,
+        terms,
+        &request.raw,
+        now,
+    );
+    let member = MemberFile { pinned, ..member };
+    member.store(&dir)?;
+    Ok(dir)
+}
+
+/// Read the history as this member and judge it: the open session once admitted, or none while
+/// the request waits for a person.
+fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
+    let held = crate::dir::lock(dir)?;
+    let mut member = MemberFile::load(dir)?;
+    if member.joined {
+        drop(held);
+        return Session::open(env, dir.clone()).map(Some);
+    }
+    let key = KeyFile::load(dir)?;
+    let identity = identity_of(&key)?;
+    let request = member.request_bytes()?;
+    let account = AccountId::parse(&member.account)?;
+    for _attempt in 0..3 {
+        let (head_account, _, _, signed_head) = fetch_head(env, &member.home)?;
+        if head_account != member.account {
+            return Err(CliError::refused(
+                "fork",
+                "the home now serves another account",
+            ));
+        }
+        let Some(entries) = read_history(env, &member, &identity)? else {
+            return Ok(None);
+        };
+        let now = env.now();
+        match verify_at_head(
+            &account,
+            member.seq,
+            &member.head,
+            &member.member,
+            &request,
+            &member.home,
+            &signed_head,
+            entries,
+            now,
+        ) {
+            Ok(AtHead::NotAdmitted) => return Ok(None),
+            Ok(AtHead::Admitted(files)) => {
+                crate::dir::Replica::open(dir)?.store(&files)?;
+                member.joined = true;
+                member.store(dir)?;
+                drop(held);
+                return Session::open(env, dir.clone()).map(Some);
+            }
+            // The home moved between the head and the pages: read again.
+            Err(Failure::Unavailable(_)) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(CliError::transport(
+        "the home's history kept moving while it was read; try again",
+    ))
+}
+
+/// Every page of the history, read with this member's own `colophon.history.read` calls; none
+/// when the home says no grant names this key yet (`refused:revoked`, §13.4).
+fn read_history(
+    env: &mut Env,
+    member: &MemberFile,
+    identity: &SoftwareIdentity,
+) -> CliResult<Option<Vec<Vec<u8>>>> {
+    let account = AccountId::parse(&member.account)?;
+    let signing = identity.public().signing;
+    let mut entries: Vec<Vec<u8>> = Vec::new();
+    let mut bytes = 0usize;
+    let mut after = 0u64;
+    for _ in 0..MAX_PAGES {
+        let path = history_page_path(after);
+        let created = format_date(env.now());
+        let prepared = prepare_history_read(&HistoryReadSpec {
+            account: &account,
+            as_of: (member.seq, &member.head),
+            signing: &signing,
+            audience: &member.home,
+            path: &path,
+            request_id: fresh()?,
+            created: &created,
+        })?;
+        let sig = sign_steps(identity, std::slice::from_ref(prepared.step()))?;
+        let call = finish_history_read(&prepared, &sig[0])?;
+        let r = env.send(&HttpRequest {
+            method: Method::Get,
+            url: prepared.url().to_string(),
+            headers: vec![(
+                "Authorization".into(),
+                format!("Colophon {}", encode_base64url(&call)),
+            )],
+            body: vec![],
+        })?;
+        match r.status {
+            200 => {}
+            429 | 503 => {
+                return Err(CliError::Transport {
+                    detail: "the home asked us to wait".into(),
+                    retry_after: Some(retry_after(&r).unwrap_or(5)),
+                })
+            }
+            403 => {
+                return match home_result(&r).as_deref() {
+                    Some("refused:revoked") | Some("refused:notGranted") => Ok(None),
+                    Some(code) => Err(CliError::refused(
+                        code.trim_start_matches("refused:"),
+                        "the home refused this member's history read",
+                    )),
+                    None => Err(CliError::refused("outOfScope", "the home refused the read")),
+                }
+            }
+            s => {
+                return Err(CliError::refused(
+                    "unavailable",
+                    &format!("the home answered {s} to a history read"),
+                ))
+            }
+        }
+        let page = parse_history_page(&r.body)?;
+        let n = page.entries.len() as u64;
+        for e in page.entries {
+            bytes = bytes.saturating_add(e.len());
+            entries.push(e);
+        }
+        check_history_size(entries.len(), bytes)?;
+        if !page.more {
+            return Ok(Some(entries));
+        }
+        if n == 0 {
+            return Err(CliError::refused(
+                "unavailable",
+                "the home's history page moved nothing",
+            ));
+        }
+        after += n;
+    }
+    Err(CliError::refused(
+        "unavailable",
+        "the history is longer than a member holds",
+    ))
+}
+
+/// Kinds the request asks for outside its level's default set, as `namespace: kind`: the
+/// exceptions an approver must see (docs/agent-access.md §6).
+pub fn exceptions(terms: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in terms["records"].as_array().into_iter().flatten() {
+        let (Some(ns), Some(access)) = (e["namespace"].as_str(), e["access"].as_str()) else {
+            continue;
+        };
+        let defaults = crate::args::default_kinds(ns, access).unwrap_or_default();
+        for k in e["kinds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if !defaults.iter().any(|d| d == k) {
+                out.push(format!("{ns}: {k}"));
+            }
+        }
+    }
+    out
+}
+
+fn awaiting_json(m: &MemberFile) -> CliResult<Value> {
+    let raw = m.request_bytes()?;
+    Ok(json!({
+        "ok": false,
+        "reason": "awaitingApproval",
+        "detail": "approve this request on a device of the account, then run join again",
+        "member": m.name,
+        "memberId": m.member,
+        "account": m.account,
+        "home": m.home,
+        "label": m.label,
+        "terms": m.terms,
+        "pinned": m.pinned,
+        "exceptions": exceptions(&m.terms),
+        "request": STANDARD.encode(&raw),
+        "requestEnvelope": serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null),
+    }))
+}
+
+/// The words a person reads while the request waits.
+pub fn awaiting_text(m: &MemberFile) -> String {
+    let asks: Vec<String> = m.terms["records"]
+        .as_array()
+        .map(|r| {
+            r.iter()
+                .map(|e| {
+                    let mut s = format!(
+                        "{} {}",
+                        e["namespace"].as_str().unwrap_or("?"),
+                        e["access"].as_str().unwrap_or("?")
+                    );
+                    if let Some(k) = e["kinds"].as_array() {
+                        let k: Vec<&str> = k.iter().filter_map(Value::as_str).collect();
+                        s.push_str(&format!(" ({})", k.join(", ")));
+                    }
+                    s
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let extra = exceptions(&m.terms);
+    let extra = if extra.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nExceptions (kinds this domain does not offer agents by default): {}.",
+            extra.join("; ")
+        )
+    };
+    format!(
+        "Waiting for approval of \"{}\" (agent, software key), asking for: {}.{}\n\
+         On a device of this account, approve this request by scanning or pasting it:\n\n{}\n\n\
+         Then run the same join command again, or pass --wait.",
+        m.label,
+        asks.join("; "),
+        extra,
+        m.request
+    )
+}
+
+fn joined(s: &Session, sync_error: Option<CliError>) -> Joined {
+    let mut v = json!({
+        "ok": sync_error.is_none(),
+        "joined": true,
+        "pinned": s.member.pinned,
+        "member": s.member.name,
+        "memberId": s.id(),
+        "account": s.member.account,
+        "home": s.member.home,
+        "standing": s.state.standing,
+    });
+    if let Some(e) = &sync_error {
+        v["sync"] = e.to_json();
+    }
+    Joined {
+        value: v,
+        awaiting: false,
+        failed: sync_error,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invites() {
+        let h = "https://home.example/v1/libraries/abc";
+        assert_eq!(
+            parse_invite(&format!("{h}/")).unwrap(),
+            Invite {
+                home: h.into(),
+                account: None,
+                head: None
+            }
+        );
+        let a = "c".repeat(64);
+        let d = "d".repeat(64);
+        let j = format!("{{\"home\":\"{h}\",\"account\":\"{a}\",\"seq\":7,\"head\":\"{d}\"}}");
+        assert_eq!(
+            parse_invite(&j).unwrap(),
+            Invite {
+                home: h.into(),
+                account: Some(a.clone()),
+                head: Some((7, d.clone()))
+            }
+        );
+        assert!(parse_invite(&format!("{{\"home\":\"{h}\",\"seq\":7}}")).is_err());
+        assert!(parse_invite(&format!("{{\"home\":\"{h}\",\"account\":\"x\"}}")).is_err());
+        assert!(parse_invite(&format!("{{\"home\":\"{h}\",\"seq\":0,\"head\":\"{d}\"}}")).is_err());
+        assert!(parse_invite("{\"home\":\"ftp://x\"}").is_err());
+        assert!(parse_invite("not an invite").is_err());
+        let f = std::env::temp_dir().join(format!("colophon-cli-invite-{}", std::process::id()));
+        std::fs::write(&f, &j).unwrap();
+        assert_eq!(
+            parse_invite(f.to_str().unwrap()).unwrap().head,
+            Some((7, d))
+        );
+        std::fs::remove_file(f).unwrap();
+    }
+}
