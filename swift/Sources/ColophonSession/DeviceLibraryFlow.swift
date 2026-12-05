@@ -1070,11 +1070,17 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
+    public var libraryAddress: String? {
+        guard let id = session?.libraryID, let home else { return nil }
+        return "\(id) \(home.address.absoluteString)"
+    }
+
     public func suggestions() async -> [LibrarySuggestion] {
         guard let session else { return [] }
         let names = Dictionary(session.members.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
         var found: [LibrarySuggestion] = []
-        for namespace in app.namespaces {
+        // `library` holds which app is the default for each kind: an app from another maker suggests itself there.
+        for namespace in app.namespaces + (app.namespaces.contains("library") ? [] : ["library"]) {
             guard let waiting = try? await session.suggestions(in: namespace) else { continue }
             found += waiting.map {
                 LibrarySuggestion(id: $0.id, namespace: $0.namespace, from: names[$0.proposer] ?? $0.proposer, kind: $0.kind,

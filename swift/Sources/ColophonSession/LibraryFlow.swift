@@ -306,6 +306,9 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
 }
 
 public extension LibraryFlow {
+    /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent
+    /// (`colophon request --account <ID> --home <address>`) to name this library. Nil without an open library and a home.
+    var libraryAddress: String? { nil }
     func suggestions() async -> [LibrarySuggestion] { [] }
     func accept(_ suggestion: LibrarySuggestion) async {}
     func decline(_ suggestion: LibrarySuggestion) async {}
