@@ -13,6 +13,7 @@
 //! machine over the session endpoint.
 
 pub mod bridge;
+pub mod first_run;
 pub mod now_playing;
 pub mod session;
 pub mod ws;
