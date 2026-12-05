@@ -141,7 +141,7 @@ PodcastNoteRow id:String episode:String seconds:Double? textPreview:String quote
 NoteDetail note:Attribution text:String quote:String? anchor:TranscriptAnchor? capture:CaptureDescriptor? creationRevision:String creation:Attribution? lastTextEditor:Attribution alternativeCount:Int
 TranscriptReference transcript:String revision:String blob:BlobDescriptor episode:String? show:String? libraryID:String?
 TranscriptAnchor reference:TranscriptReference startUTF16:Int lengthUTF16:Int quote:String
-CaptureDescriptor requestID:String originalText:String voice:BlobDescriptor? voiceMimeType:String? surroundingText:String? targetAgentID:String?
+CaptureDescriptor requestID:String originalText:String? voice:BlobDescriptor? voiceMimeType:String? surroundingText:String? targetAgentID:String?
 RecordingPage head:String? source:String? contentOrigin:String? page:DomainPage<RecordingRow>
 RecordingSummary episode:String show:String? recording:String kind:String head:String? source:String? contentOrigin:String? personReviewed:Bool? count:Int
 PreferenceRow key:String scope:String target:String? field:String value:DomainJSON? revision:String author:String authorLabel:String origin:String
