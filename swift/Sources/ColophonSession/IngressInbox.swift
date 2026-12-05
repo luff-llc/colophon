@@ -82,6 +82,8 @@ public actor IngressInbox {
         let fd = open(folder.appendingPathComponent(".lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw StorageError.unavailable("Inbox is inaccessible") }
         defer { close(fd) }
+        let activity = LockActivity.hold("Colophon inbox lock")
+        defer { activity.release() }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw StorageError.unavailable("Inbox is busy; retry") }
         defer { flock(fd, LOCK_UN) }
         return try action()

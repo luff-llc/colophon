@@ -111,6 +111,14 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         /// The chosen passkey opens a different library than the one on this device.
         case passkeyForAnotherLibrary
         case needsHomeFirst, notAvailableYet, keyPending
+        /// A second home needs a second key first (a passkey): with one key a lost home could never be removed.
+        case homeNeedsSecondKey
+        /// The address typed for a home is not one this app can reach (it must be `https://`).
+        case homeAddressInvalid
+        /// The home did not accept the setup code, or answered nothing usable.
+        case homeRefused
+        /// The main home, or the only home, cannot be removed; make another home the main one first.
+        case homeCannotRemove
     }
     public var id: UUID
     public var kind: Kind
@@ -160,12 +168,22 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     }
 }
 
-public struct LibraryHome: Sendable, Equatable {
+public struct LibraryHome: Sendable, Equatable, Identifiable {
     /// "LUFF", or the host of a home the person runs.
     public var name: String
     public var address: URL
     public var isDefault: Bool
+    /// The home's own ID in the library (empty for a home known only from the device note).
+    public var id: String = ""
+    /// The main home: it puts changes to the library's keys and homes in order.
+    public var isMain = false
+    /// The last sync could not reach it.
+    public var unreachable = false
     public init(name: String, address: URL, isDefault: Bool) { self.name = name; self.address = address; self.isDefault = isDefault }
+    public init(id: String, name: String, address: URL, isDefault: Bool, isMain: Bool, unreachable: Bool) {
+        self.init(name: name, address: address, isDefault: isDefault)
+        self.id = id; self.isMain = isMain; self.unreachable = unreachable
+    }
 }
 
 /// A request another device showed, read and checked, for the person to allow or refuse.
@@ -229,6 +247,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var access: [LibraryAccess] { get }
     /// Nil while the library lives on this device only.
     var home: LibraryHome? { get }
+    /// Every home the library names, the main one first. Empty while the library lives on this device only.
+    var homes: [LibraryHome] { get }
 
     /// Reads the device and settles `state`. On a device with nothing, makes the library
     /// silently and ends in `.open(.created)`. If a passkey for a library is immediately
@@ -268,6 +288,16 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func accept(_ suggestion: LibrarySuggestion) async
     func decline(_ suggestion: LibrarySuggestion) async
 
+    /// Adds a home the person runs or rents, by its address (`https://host`) and the setup code it printed, if its door
+    /// asks for one. Needs a second key (a passkey) first. Signed with every key this device can use, so it takes effect
+    /// at once when those are all the library's keys; otherwise the home checks it for the library's waiting period.
+    func addHome(address: URL, setupCode: String?) async
+    /// Makes `id` the main home.
+    func makeMainHome(_ id: String) async
+    /// Removes a home. Refused for the main home and for the only home. Works while the home is down when every key of
+    /// the library signs.
+    func removeHome(_ id: String) async
+
     /// Moves this app's records of another or keyless library aside (never deletes them) and
     /// opens the device's library, making one if the device has none.
     func setAsideAndContinue() async
@@ -279,4 +309,8 @@ public extension LibraryFlow {
     func suggestions() async -> [LibrarySuggestion] { [] }
     func accept(_ suggestion: LibrarySuggestion) async {}
     func decline(_ suggestion: LibrarySuggestion) async {}
+    var homes: [LibraryHome] { home.map { [$0] } ?? [] }
+    func addHome(address: URL, setupCode: String?) async {}
+    func makeMainHome(_ id: String) async {}
+    func removeHome(_ id: String) async {}
 }

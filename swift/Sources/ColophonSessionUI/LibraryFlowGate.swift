@@ -272,6 +272,8 @@ struct LibraryNoticeBanner: View {
         case .passkeyNotHere, .passkeyNotForLibrary, .passkeyForAnotherLibrary: "person.badge.key"
         case .passkeyCancelled: "info.circle"
         case .homeBusy: "clock"
+        case .homeNeedsSecondKey: "person.badge.key"
+        case .homeAddressInvalid, .homeRefused, .homeCannotRemove: "exclamationmark.circle"
         case .couldNotFinish, .needsHomeFirst, .notAvailableYet, .keyPending: "info.circle"
         }
     }
