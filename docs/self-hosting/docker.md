@@ -103,6 +103,7 @@ curl -H "Authorization: Bearer $METRICS_TOKEN" http://127.0.0.1:8080/metrics
 | `requestsInFlight` | Requests being handled, other than this one |
 | `eventLoopLagMs` | How late the last once-a-second timer ran: the event loop's recent delay |
 | `slots`, `stoppedSlots` | Slots this relay holds, and homes whose last scheduler pass found them stopped (they need an update) |
+| `admission` | Requests admitted, refused for a bad signature (`badSignature`), over a key's or a signer's budget (`keyLimited`, `signerLimited`), made to wait (`queued`), turned away busy (`shed`), and running and waiting now (see relay/admission.js) |
 | `containerLockAgeSeconds` | Since the container lock's last successful update (see "One container per volume"); `null` outside the container |
 
 Use a token of its own, not the provisioning token: it lets its holder read these numbers
