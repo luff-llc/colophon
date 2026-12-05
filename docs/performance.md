@@ -42,6 +42,55 @@ CARGO_PROFILE_RELEASE_OPT_LEVEL=s cargo test --release --locked -p colophon-core
 cargo test --release --locked -p colophon-core --test keys_performance -- --ignored --nocapture --test-threads=1
 ```
 
+# A home under a crowd (5 December 2026)
+
+The load driver (`relay/test/load/rush.js`, fixture from the ignored test `write_load_fixture`)
+starts its own relay in a separate process and drives synthetic devices at it over real HTTP and
+WebSockets, with real signed calls. One library (3 devices, 6 history entries, members-only
+history, 4 records) is copied to N slots, each at its own base. Each device of the rush opens the
+app: reads the change feed, reads the records in one batch, writes one record, mints a stream
+ticket and opens its stream; 429 and 503 are retried after `Retry-After` with a fresh call. Main at
+`fe6ed8b`, release home module, Bun 1.4.4, a cloud container with 4 x86 cores (the relay uses one),
+scheduler tick 2 s, every device from 127.0.0.1. One run each, so read the numbers as orders of
+magnitude. Never run against a staging or production home.
+
+| Libraries, all arriving at once | Until the last device was in | Device p50 | Worst event loop delay | Relay CPU |
+| --- | ---: | ---: | ---: | ---: |
+| 200 | 15 s | 11.5 s | 6.7 s | 14.6 s |
+| 1,000 (admission off) | 78 s | 58.8 s | 23.7 s | 86 s |
+| 1,000 (admission on, defaults) | 84 s | 63.8 s | 34.1 s | 93 s |
+
+- **CPU is the limit, on one thread.** The relay ran at 100% of one core throughout. Per device:
+  about 4 `access` calls (4.3 ms each), one `check_record` and, the first time a slot is touched,
+  one `record_due` (29 ms), which is the largest single item (28.6 s of the 1,000 run).
+- **Background work alone can saturate it.** 2,000 slots with no traffic at all: the first
+  scheduler round (`record_due` on each slot) took 66 CPU-s and delayed the event loop by up to
+  33 s. In an earlier run of 2,000 with traffic the home never recovered: over 18 minutes only 3
+  devices got in, and the module ran `record_due` 22,851 times and `finish_head` 11,110 times. A
+  round of per-slot settling took longer than the interval after which slots were due again.
+- **Idle streams cost.** After the 1,000 rush, 1,000 open streams cost 8.3 CPU-s per 20 s (about
+  40% of a core), all in `stream_standing` sweeps (every 5 s, per stream, over the slot's state).
+- **Live fan-out under a rush.** One library's three devices on streams, one writing every 5 s,
+  while 1,000 others arrived: write to `change` frame p50 1.2 s, worst 15.5 s; the pass after the
+  frame 93 ms p50. Without a rush both are milliseconds.
+- **Per-address limits refuse a crowd behind one address.** Most retries were 503 `Upload capacity
+  exhausted` (`limits.bodyRequestsPerAddress`, 4 bodies at once per address): every device here
+  shares 127.0.0.1, as a venue or a carrier NAT shares one address.
+- **Admission does not add capacity.** It refuses forged and over-budget calls before the module
+  runs and gives turns to HTTP requests, but the synchronous module calls of the scheduler and of
+  first settles do not go through it, so it cannot keep the event loop responsive on its own.
+  Capacity comes from cheaper module calls (state kept in the module) and more threads (slots on
+  workers).
+
+Reproduce:
+
+```sh
+COLOPHON_LOAD_FIXTURE=/tmp/load-3.json COLOPHON_LOAD_DEVICES=3 cargo test --release -p colophon-home-wasm \
+  --test v06_relay_load_fixture -- --ignored
+bun relay/test/load/rush.js --fixture /tmp/load-3.json --libraries 1000 --hold-s 20 \
+  --fanout-ms 5000 --fanout-writes 6 [--admission off]
+```
+
 # Colophon 0.5 (16 November 2026)
 
 Native Rust `v05::engine::Engine`, the engine behind the 0.5 `AccountEngine` exports, with software keys.

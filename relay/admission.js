@@ -27,10 +27,10 @@ import { createHash } from 'node:crypto';
 
 export const ADMISSION_DEFAULTS = Object.freeze({
   enabled: true,
-  perKeyPerMinute: 600, // calls one acting key may make
-  perKeyBurst: 120,
-  perSignerPerMinute: 1200, // calls one member (with its links and agents) or controller may make
-  perSignerBurst: 240,
+  perKeyPerMinute: 3000, // calls one acting key may make (50 a second: a catch-up of single reads fits)
+  perKeyBurst: 600,
+  perSignerPerMinute: 6000, // calls one member (with its links and agents) or controller may make
+  perSignerBurst: 1200,
   maxInFlight: 32, // requests running at once, the whole relay
   maxQueue: 2048, // requests waiting for a turn
   queueMs: 5000, // the longest a request waits for a turn
