@@ -9,6 +9,7 @@ never an app.
 | --- | --- | --- |
 | `library` | [library.kinds.json](library.kinds.json) | `app`: an app that has used the library (name, publisher, `link`: a URL template with `{namespace}`, `{kind}`, `{id}` and `{anchor}`, the anchor as base64url JSON). `default`: the app that opens a namespace's records and is its only writer on a device; the record `id` is the namespace name and `app` is an `app` record id |
 | `connections` | [connections.kinds.json](connections.kinds.json) | `connection`: two `ref`s, an optional `relation` (`related`, `supports`, `challenges`, `expands`), the person's own `reason`, and `via` (how it was made). A connection holds references and the person's words only, never a copied title or quote |
+| `reading.projects` | [reading.projects.kinds.json](reading.projects.kinds.json) | `project`: a reading project the person names (a years-long collection or a theme): `name`, `about`, `form` (`ordered`: read in its order, `selective`: read what you choose), `archived`. `entry`: one item in a project, a `ref` to a book (or, later, an episode or an article) with an optional `position` (its place in an ordered collection), the person's `note`, and `removed` (records are never deleted). An entry holds a reference only, never a copied title |
 
 Rules:
 

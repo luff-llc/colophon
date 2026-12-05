@@ -5326,3 +5326,39 @@ fn widen_opens_a_new_namespace_to_an_existing_member_with_its_history() {
     // And a revoked member cannot be widened.
     assert!(widen(&mut f, &device, json!([{"namespace": "connections", "access": "write"}])).is_err());
 }
+
+// ---------------------------------------------------------------------------------------------
+// reading.projects (kinds/): a reading project and its entries, references to books only.
+
+#[test]
+fn a_reading_project_holds_references_and_never_deletes() {
+    let mut f = create(&["reading.books"]);
+    let seed = f.host.fresh();
+    let action = f.account.begin_add_namespaces(&[catalog("reading.projects")], &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    let device = f.host.identity(50);
+    admit(&mut f, &device, "Phone", "agent", ns_terms("reading.projects", "write"), ns_terms("reading.projects", "write"));
+    let mut d = member_session(&f, &device);
+    let book = json!({"namespace": "reading.books", "kind": "book", "id": "b1"});
+    let mut wrote = write_as(&mut f, &mut d, "reading.projects", "project",
+        json!({"id": "p1", "name": "Great Books, slowly", "form": "ordered"}));
+    wrote.extend(write_as(&mut f, &mut d, "reading.projects", "entry",
+        json!({"id": "e1", "project": "p1", "item": book, "position": 1})));
+    // An entry with no item is never listed; a copied title is refused before signing.
+    wrote.extend(write_as(&mut f, &mut d, "reading.projects", "entry", json!({"id": "e2", "project": "p1"})));
+    let seed = f.host.fresh();
+    assert!(d
+        .begin_write("reading.projects", "entry", json!({"id": "e3", "project": "p1", "item": book, "title": "T"}), Level::Write, seed)
+        .is_err());
+    // Removing is a field, so the entry's place and note survive a later change elsewhere.
+    wrote.extend(write_as(&mut f, &mut d, "reading.projects", "entry", json!({"id": "e1", "removed": true})));
+    let now = f.account.now_ms();
+    f.account.merge(Incoming { objects: Objects::default(), records: wrote }, now).unwrap();
+    let r = member_session(&f, &device);
+    let projects = format!("{:?}", r.query("reading.projects", "list", json!({"kind": "project"})).unwrap());
+    assert!(projects.contains("Great Books, slowly"), "{projects}");
+    let entries = format!("{:?}", r.query("reading.projects", "list", json!({"kind": "entry"})).unwrap());
+    assert!(entries.contains("\"e1\"") && !entries.contains("\"e2\""), "{entries}");
+    let entry = format!("{:?}", r.query("reading.projects", "get", json!({"kind": "entry", "id": "e1"})).unwrap());
+    assert!(entry.contains("removed") && entry.contains("\"b1\"") && entry.contains("position"), "{entry}");
+}
