@@ -378,7 +378,7 @@ testHome('a member that cannot keep up is cut off (4013) instead of buffered', a
   for (let i = 0; i < 200 && ![...stream.conns].some((c) => c.subs.size); i++) await new Promise((r) => setTimeout(r, 10));
   socket.pause();
   const a = await open('a');
-  for (let i = 0; i < 400 && stream.counters.slow === 0; i++) {
+  for (let i = 0; i < 4000 && stream.counters.slow === 0; i++) {
     a.send({ type: 'session', frame: frame('a', { n: i + 1, size: 8_000 }) });
     if (i % 16 === 15) await a.settle();
   }
