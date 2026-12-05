@@ -25,6 +25,7 @@
 //! [`Account::begin_call`](crate::v05::account::Account::begin_call) (it holds the signing keys)
 //! and gives it to [`Engine::exchange_authorize`]. The engine never signs.
 use super::{paths, Engine, Have, RecordSource};
+use crate::v05::account::intake::{receipt, Intake};
 use crate::v05::account::{Changes, Identity, Incoming};
 use crate::v05::calls::{
     controller_allows_call, home_record_writes, member_allows_home_write, HOME_WRITE,
@@ -53,6 +54,7 @@ pub const MAX_PULLS_PER_PASS: usize = MAX_CHANGE_ENTRIES;
 pub const MAX_LIVE_PULLS_PER_PASS: usize = 16_384;
 /// Digests of junk a home served that the engine remembers.
 pub const MAX_JUNK: usize = 4_096;
+const MAX_CHANGE_CURSOR_BYTES: usize = 256;
 /// Entries, objects or receipts per authority and pending page (§14).
 pub const PAGE: usize = 64;
 
@@ -373,6 +375,9 @@ struct Home {
     pending_after: u64,
     /// The change feed's opaque cursor, bound to the namespace scope.
     changes_cursor: Option<String>,
+    // Restart these feeds at their next phase boundary after an intake dependency changes.
+    retry_changes: bool,
+    retry_pending: bool,
     /// What the home holds: path to SHA-256 hex.
     remote: BTreeMap<String, String>,
     /// The highest seq the home is known to hold verified.
@@ -435,6 +440,8 @@ impl Default for Home {
             queue: VecDeque::new(),
             pending_after: 0,
             changes_cursor: None,
+            retry_changes: false,
+            retry_pending: false,
             remote: BTreeMap::new(),
             acked: 0,
             inflight: None,
@@ -495,15 +502,26 @@ impl State {
                 (
                     k.clone(),
                     SavedHome {
-                        pending_after: h.pending_after,
-                        changes_cursor: h.changes_cursor.clone(),
-                        remote: h.remote.clone(),
+                        pending_after: if h.retry_pending { 0 } else { h.pending_after },
+                        changes_cursor: if h.retry_changes {
+                            None
+                        } else {
+                            h.changes_cursor.clone()
+                        },
+                        remote: if h.retry_changes {
+                            BTreeMap::new()
+                        } else {
+                            h.remote.clone()
+                        },
                         acked: h.acked,
                         home_live: h.home_live.clone(),
                     },
                 )
             })
             .collect()
+    }
+    pub(super) fn has_skipped_intake(&self) -> bool {
+        self.intake_skipped
     }
     /// The highest seq `home` is known to hold of the verified history (0 when unknown).
     pub(crate) fn acked(&self, home: &str) -> u64 {
@@ -513,7 +531,9 @@ impl State {
         for (k, h) in saved.into_iter().take(16) {
             let e = self.homes.entry(k).or_default();
             e.pending_after = h.pending_after;
-            e.changes_cursor = h.changes_cursor;
+            e.changes_cursor = h
+                .changes_cursor
+                .filter(|c| c.len() <= MAX_CHANGE_CURSOR_BYTES);
             e.remote = h.remote.into_iter().take(super::MAX_LISTING).collect();
             e.acked = h.acked.min(verified_seq);
             e.home_live = h.home_live.into_iter().take(super::MAX_LISTING).collect();
@@ -526,6 +546,7 @@ impl State {
 pub struct State {
     homes: BTreeMap<String, Home>,
     next_ticket: u64,
+    intake_skipped: bool,
     /// Homes that have receipted an object: object digest to home IDs. Local memory only.
     receipted: BTreeMap<String, BTreeSet<String>>,
 }
@@ -899,7 +920,11 @@ impl<S: RecordSource> Engine<S> {
             }
             Phase::PushAuthority => self.plan_push_authority(home)?,
             Phase::Pending => {
-                let after = self.home_mut(home).pending_after;
+                let h = self.home_mut(home);
+                if std::mem::take(&mut h.retry_pending) {
+                    h.pending_after = 0;
+                }
+                let after = h.pending_after;
                 self.enqueue(
                     home,
                     Tag::PullPending,
@@ -911,7 +936,12 @@ impl<S: RecordSource> Engine<S> {
                 self.plan_push_pending(home)?;
             }
             Phase::Changes => {
-                let cursor = self.home_mut(home).changes_cursor.clone();
+                let h = self.home_mut(home);
+                if std::mem::take(&mut h.retry_changes) {
+                    h.changes_cursor = None;
+                    h.remote.clear();
+                }
+                let cursor = h.changes_cursor.clone();
                 let p = self.changes_path(cursor.as_deref());
                 self.enqueue(home, Tag::Changes, Method::Get, p, vec![], vec![]);
             }
@@ -1685,20 +1715,27 @@ impl<S: RecordSource> Engine<S> {
     }
 
     fn merge_objects(&mut self, objects: Objects, report: &mut Report, home: &str) -> Result<()> {
-        if objects.entries.is_empty()
-            && objects.pending.is_empty()
-            && objects.heads.is_empty()
-        {
+        if objects.entries.is_empty() && objects.pending.is_empty() && objects.heads.is_empty() {
             return Ok(());
         }
         let now = self.account.now_ms();
-        let c = self.account.merge(
+        let mut pending = objects.pending.clone();
+        // Store dependencies first so an interrupted host write can be reopened safely.
+        pending.sort_by_key(|bytes| receipt(bytes).is_ok());
+        let pending_before = self.account.objects().pending.len();
+        let (c, intake) = self.account.merge_intake(
             Incoming {
                 objects,
                 records: Vec::new(),
             },
             now,
+            false,
         )?;
+        let pending_grew = pending_before != self.account.objects().pending.len();
+        self.note_intake(&intake, &c, pending_grew);
+        self.note_receipts(&pending);
+        self.store_pending(&pending, report);
+        self.store_promoted(intake, report);
         for (_, code) in &c.heads.refused {
             // A head that names an entry we do not hold yet is `unavailable`, not wrong: the
             // pass pulls the history first, and a head that is ahead of it waits for the next.
@@ -1723,6 +1760,102 @@ impl<S: RecordSource> Engine<S> {
         }
         super::absorb(&mut report.changes, c);
         Ok(())
+    }
+
+    fn note_intake(&mut self, intake: &Intake, changes: &Changes, pending_grew: bool) {
+        self.exchange.intake_skipped |= intake.skipped;
+        let authority_changed =
+            changes.authority.seq.0 != changes.authority.seq.1 || changes.authority.reorganized;
+        if self.exchange.intake_skipped && (authority_changed || pending_grew) {
+            self.retry_intake();
+        }
+    }
+
+    fn retry_intake(&mut self) {
+        for h in self.exchange.homes.values_mut() {
+            h.retry_pending = true;
+            h.retry_changes = true;
+        }
+        self.exchange.intake_skipped = false;
+    }
+
+    pub(super) fn resume_intake(&mut self, dependencies_changed: bool) {
+        // The waiting queue was in memory. Reuse the normal retry trigger for its lost items.
+        if dependencies_changed {
+            self.retry_intake();
+        } else {
+            self.exchange.intake_skipped = true;
+        }
+    }
+
+    // Source merges have no stores to return. Index matching source bytes now and relist
+    // for any home objects that became verifiable during the source merge.
+    pub(super) fn note_local_intake(&mut self, intake: Intake, changes: &Changes) {
+        self.note_intake(&intake, changes, !changes.pending.added.is_empty());
+        for (path, bytes) in promoted_files(intake) {
+            let digest = super::sha(&bytes);
+            if self.ix.have.get(&path).is_some_and(|h| h.sha == digest) {
+                continue;
+            }
+            if self.ix.listing.contains(&path)
+                && self
+                    .source
+                    .read(&path)
+                    .is_ok_and(|b| super::sha(&b) == digest)
+            {
+                let version = self.version_of(&path);
+                self.ix.unread.remove(&path);
+                self.ix.have.insert(
+                    path,
+                    Have {
+                        sha: digest,
+                        version,
+                    },
+                );
+            } else {
+                self.retry_intake();
+            }
+        }
+    }
+
+    fn store_promoted(&mut self, intake: Intake, report: &mut Report) {
+        self.note_receipts(&intake.receipts);
+        for (path, bytes) in promoted_files(intake) {
+            if !matches!(paths::classify(&path), Some(paths::Kind::Op { .. }))
+                || self
+                    .account
+                    .verdict_of(&path, &bytes)
+                    .is_some_and(|c| !super::is_not_a_record(&c))
+            {
+                self.store_intake_file(path, bytes, report);
+            }
+        }
+    }
+
+    fn store_pending(&mut self, pending: &[Vec<u8>], report: &mut Report) {
+        for bytes in pending {
+            if self.account.objects().pending.binary_search(bytes).is_ok() {
+                if let Some(path) = verified_pending_path(bytes) {
+                    self.store_intake_file(path, bytes.clone(), report);
+                }
+            }
+        }
+    }
+
+    fn store_intake_file(&mut self, path: String, bytes: Vec<u8>, report: &mut Report) {
+        if !self.ix.have.contains_key(&path) {
+            self.ix.have.insert(
+                path.clone(),
+                Have {
+                    sha: super::sha(&bytes),
+                    version: None,
+                },
+            );
+            self.ix.listing.insert(path.clone());
+            self.ix.unread.remove(&path);
+            self.repull.remove(&path);
+            report.store.push((path, bytes));
+        }
     }
 
     fn on_head(&mut self, home: &str, r: &Response, report: &mut Report) -> Result<()> {
@@ -1870,7 +2003,7 @@ impl<S: RecordSource> Engine<S> {
         };
         let (entries, receipts) = match (
             envelopes(&v["entries"], PAGE),
-            envelopes(&v["receipts"], PAGE * 8),
+            receipt_envelopes(&v["receipts"]),
         ) {
             (Ok(e), Ok(r)) => (e, r),
             (Err(why), _) | (_, Err(why)) => {
@@ -1888,16 +2021,17 @@ impl<S: RecordSource> Engine<S> {
         let before = self.account.head();
         let held_before = self.account.objects().entries.len();
         let none_new = entries.is_empty();
+        let stores_before = report.store.len();
         self.merge_objects(
             Objects {
                 entries: entries.clone(),
-                pending: receipts.clone(),
+                pending: receipts,
                 ..Default::default()
             },
             report,
             home,
         )?;
-        self.note_receipts(&receipts);
+        let promoted = report.store.split_off(stores_before);
         let after = self.account.head();
         // Store what the verifier took (on its branch).
         let branch = self.account.branch_digests().to_vec();
@@ -1925,6 +2059,7 @@ impl<S: RecordSource> Engine<S> {
                 }
             }
         }
+        report.store.extend(promoted);
         let moved = after.0 > before.0;
         let more = v["more"].as_bool().unwrap_or(false);
         if (!none_new || more) && !moved && self.account.objects().entries.len() == held_before {
@@ -1979,7 +2114,7 @@ impl<S: RecordSource> Engine<S> {
             200 => {
                 if let Ok(v) = body_json(r) {
                     let mut o = Objects::default();
-                    if let Ok(rs) = envelopes(&v["receipts"], PAGE * 8) {
+                    if let Ok(rs) = receipt_envelopes(&v["receipts"]) {
                         o.pending = rs;
                     }
                     if !v["head"].is_null() {
@@ -1987,9 +2122,7 @@ impl<S: RecordSource> Engine<S> {
                             o.heads.push(h);
                         }
                     }
-                    let rs = o.pending.clone();
                     self.merge_objects(o, report, home)?;
-                    self.note_receipts(&rs);
                 }
                 // A home's acknowledgement of a batch acknowledges every entry in it (§11.8).
                 let verified = self.account.head().0;
@@ -2087,36 +2220,27 @@ impl<S: RecordSource> Engine<S> {
 
     /// `(object, by, received)` of a receipt of this account that a current home signed.
     fn receipt_fields(&self, e: &[u8]) -> Option<(String, String, i64)> {
-        let raw = crate::v05::signature::RawEnvelope::parse(
-            e,
-            crate::v05::encoding::bounds::HEAD_BODY,
-            false,
-        )
-        .ok()?;
-        let v = &raw.value;
-        if v.get("protocol").and_then(Value::as_str) != Some("colophon/receipt/5")
-            || v.get("account").and_then(Value::as_str) != Some(self.account.id().as_str())
-        {
+        let receipt = receipt(e).ok()?;
+        if receipt.account != self.account.id().as_str() {
             return None;
         }
-        let object = v.get("object").and_then(Value::as_str)?.to_string();
-        let by = v.get("by").and_then(Value::as_str)?.to_string();
-        let received =
-            crate::v05::encoding::parse_date(v.get("received").and_then(Value::as_str)?)?;
         let key = self
             .account
             .record_authority()
             .state()
             .current_homes()
             .iter()
-            .find(|m| m.request.member_id() == by)
-            .map(|m| m.request.signing.clone())?;
-        raw.verify(&key).ok()?;
-        Some((object, by, received))
+            .find(|m| m.request.member_id() == receipt.by)
+            .map(|m| &m.request.signing)?;
+        receipt.raw.verify(key).ok()?;
+        Some((receipt.object, receipt.by, receipt.received))
     }
 
     fn note_receipts(&mut self, receipts: &[Vec<u8>]) {
         for e in receipts {
+            if self.account.objects().pending.binary_search(e).is_err() {
+                continue;
+            }
             if let Some((object, by)) = self.receipt_of(e) {
                 self.exchange
                     .receipted
@@ -2127,7 +2251,8 @@ impl<S: RecordSource> Engine<S> {
         }
     }
 
-    /// A verified transition or receipt is ready; a veto waits for its transition.
+    /// A verified transition or a receipt goes to intake first. A veto needs its
+    /// transition to have been processed before its veto signatures are checked.
     fn pending_standing(&self, b: &[u8]) -> Option<bool> {
         let env = crate::v05::history::envelope::AuthEnvelope::parse(
             b,
@@ -2144,7 +2269,7 @@ impl<S: RecordSource> Engine<S> {
             "colophon/transition/5" => crate::v05::history::check_pending_transition(state, b)
                 .is_ok()
                 .then_some(false),
-            "colophon/receipt/5" => self.receipt_fields(b).map(|_| false),
+            "colophon/receipt/5" => receipt(b).ok().map(|_| false),
             "colophon/veto/5" => Some(true),
             _ => None,
         }
@@ -2197,9 +2322,8 @@ impl<S: RecordSource> Engine<S> {
         false
     }
 
-    /// Hold the verified objects of one page of the pending feed, and hand the host the ones
-    /// the account took. A transition or receipt is taken first; a veto of a
-    /// transition then needs that transition held. Objects that do not verify are dropped.
+    /// Screen one page of pending objects and hand the host the ones admitted.
+    /// A veto can be checked after its transition and the transition's receipts.
     fn take_pending(
         &mut self,
         objects: Vec<Vec<u8>>,
@@ -2215,48 +2339,26 @@ impl<S: RecordSource> Engine<S> {
                 None => {}
             }
         }
-        let mut taken = first.clone();
-        if !first.is_empty() {
-            self.merge_objects(
-                Objects {
-                    pending: first.clone(),
-                    ..Default::default()
-                },
-                report,
-                home,
-            )?;
-        }
+        self.merge_objects(
+            Objects {
+                pending: first,
+                ..Default::default()
+            },
+            report,
+            home,
+        )?;
         let late: Vec<Vec<u8>> = vetoes
             .into_iter()
             .filter(|b| self.veto_verifies(b))
             .collect();
-        if !late.is_empty() {
-            self.merge_objects(
-                Objects {
-                    pending: late.clone(),
-                    ..Default::default()
-                },
-                report,
-                home,
-            )?;
-            taken.extend(late);
-        }
-        self.note_receipts(&taken);
-        for b in &taken {
-            if let Some(path) = verified_pending_path(b) {
-                if !self.ix.have.contains_key(&path) {
-                    self.ix.have.insert(
-                        path.clone(),
-                        Have {
-                            sha: super::sha(b),
-                            version: None,
-                        },
-                    );
-                    self.ix.listing.insert(path.clone());
-                    report.store.push((path, b.clone()));
-                }
-            }
-        }
+        self.merge_objects(
+            Objects {
+                pending: late,
+                ..Default::default()
+            },
+            report,
+            home,
+        )?;
         Ok(())
     }
 
@@ -2372,16 +2474,15 @@ impl<S: RecordSource> Engine<S> {
         match r.status {
             200 => {
                 if let Ok(v) = body_json(r) {
-                    if let Ok(rs) = envelopes(&v["receipts"], PAGE * 8) {
+                    if let Ok(rs) = receipt_envelopes(&v["receipts"]) {
                         self.merge_objects(
                             Objects {
-                                pending: rs.clone(),
+                                pending: rs,
                                 ..Default::default()
                             },
                             report,
                             home,
                         )?;
-                        self.note_receipts(&rs);
                     }
                 }
             }
@@ -2437,6 +2538,16 @@ impl<S: RecordSource> Engine<S> {
                 return Ok(());
             }
         };
+        if v["cursor"]
+            .as_str()
+            .is_some_and(|c| c.len() > MAX_CHANGE_CURSOR_BYTES)
+        {
+            report.faults.push(Fault::Malformed {
+                home: home.into(),
+                why: "the change cursor exceeds its bound".into(),
+            });
+            return Ok(());
+        }
         let Some(entries) = v["entries"].as_array().filter(|e| e.len() <= 1_000) else {
             report.faults.push(Fault::Malformed {
                 home: home.into(),
@@ -2644,6 +2755,14 @@ impl<S: RecordSource> Engine<S> {
             self.forget_listing(home, path);
             return Ok(());
         }
+        // Early records go straight to bounded intake, bypassing the held-record batch.
+        if !self.account.knows_record_author(path) {
+            self.exchange.intake_skipped |= self.account.wait_for_author(HeldRecord {
+                path: path.into(),
+                bytes: body.to_vec(),
+            });
+            return Ok(());
+        }
         // A difference from what is held at the path is reported (0.3 §8.4 step 3): another
         // body is a conflict (we keep ours); the same body under another envelope is one object.
         if self.ix.have.contains_key(path) {
@@ -2789,7 +2908,7 @@ impl<S: RecordSource> Engine<S> {
             return Ok(());
         }
         let now = self.account.now_ms();
-        let c = self.account.merge(
+        let (c, intake) = self.account.merge_intake(
             Incoming {
                 objects: Objects::default(),
                 records: pulled
@@ -2801,7 +2920,10 @@ impl<S: RecordSource> Engine<S> {
                     .collect(),
             },
             now,
+            false,
         )?;
+        self.note_intake(&intake, &c, false);
+        self.store_promoted(intake, report);
         super::absorb(&mut report.changes, c);
         for (path, bytes) in pulled {
             match self.account.verdict_of(&path, &bytes) {
@@ -2817,6 +2939,7 @@ impl<S: RecordSource> Engine<S> {
                     self.ix.listing.insert(path.clone());
                     report.store.push((path, bytes));
                 }
+                None if !self.account.knows_record_author(&path) => {}
                 _ => {
                     report.faults.push(Fault::BadObject {
                         home: home.into(),
@@ -2996,28 +3119,44 @@ impl<S: RecordSource> Engine<S> {
 }
 
 /// The path of a pending object, or `None` for what the engine does not store.
-fn verified_pending_path(env: &[u8]) -> Option<String> {
-    let raw = crate::v05::signature::RawEnvelope::parse(
+pub(super) fn verified_pending_path(env: &[u8]) -> Option<String> {
+    use crate::v05::encoding::bounds;
+    if let Some(path) = checked_receipt_path(env) {
+        return Some(path);
+    }
+    let pending = crate::v05::history::envelope::AuthEnvelope::parse(
         env,
-        crate::v05::encoding::bounds::TRANSITION_ENVELOPE,
+        bounds::TRANSITION_ENVELOPE,
+        bounds::TRANSITION_ENVELOPE,
         true,
     )
     .ok()?;
-    match raw.value.get("protocol").and_then(Value::as_str)? {
-        "colophon/transition/5" => Some(paths::pending_path(
-            false,
-            &crate::v05::encoding::digest(&raw.body),
-        )),
-        "colophon/veto/5" => Some(paths::pending_path(
-            true,
-            &crate::v05::encoding::digest(&raw.body),
-        )),
-        "colophon/receipt/5" => Some(paths::receipt_path(
-            raw.value.get("object")?.as_str()?,
-            raw.value.get("by")?.as_str()?,
-        )),
-        _ => None,
-    }
+    let veto = match pending.value["protocol"].as_str()? {
+        "colophon/transition/5" => false,
+        "colophon/veto/5" => true,
+        _ => return None,
+    };
+    Some(paths::pending_path(veto, &pending.digest))
+}
+
+fn receipt_envelopes(value: &Value) -> std::result::Result<Vec<Vec<u8>>, String> {
+    let mut items = envelopes(value, PAGE * 8)?;
+    items.retain(|bytes| receipt(bytes).is_ok());
+    Ok(items)
+}
+
+pub(super) fn checked_receipt_path(bytes: &[u8]) -> Option<String> {
+    let r = receipt(bytes).ok()?;
+    Some(paths::receipt_path(&r.object, &r.by))
+}
+
+fn promoted_files(intake: Intake) -> impl Iterator<Item = (String, Vec<u8>)> {
+    intake.records.into_iter().map(|r| (r.path, r.bytes)).chain(
+        intake
+            .receipts
+            .into_iter()
+            .filter_map(|bytes| Some((checked_receipt_path(&bytes)?, bytes))),
+    )
 }
 
 /// The `refused:<reason>` result of a home's answer body, when it is one the §1 grammar allows (a
@@ -3036,4 +3175,60 @@ fn refusal_result(body: &[u8]) -> Option<String> {
         && first.is_ascii_lowercase()
         && chars.all(|c| c.is_ascii_alphanumeric()))
     .then(|| r.to_string())
+}
+
+#[cfg(test)]
+mod intake_tests {
+    use super::*;
+
+    #[test]
+    fn receipt_paths_require_canonical_identifiers() -> Result<()> {
+        let account = "a".repeat(64);
+        let object = "b".repeat(64);
+        let home = "c".repeat(32);
+        let envelope = |object: &str, by: &str| -> Result<Vec<u8>> {
+            let body = canonical(&json!({
+                "protocol": "colophon/receipt/5", "account": account,
+                "object": object, "by": by, "received": "2026-12-05T12:00:00.000Z",
+            }))?;
+            canonical(&json!({
+                "body": crate::v05::encoding::encode_base64(&body),
+                "signature": crate::v05::encoding::encode_base64(&[0; 64]),
+            }))
+        };
+        assert_eq!(
+            checked_receipt_path(&envelope(&object, &home)?),
+            Some(paths::receipt_path(&object, &home))
+        );
+        assert_eq!(
+            checked_receipt_path(&envelope(&object.to_uppercase(), &home)?),
+            None
+        );
+        assert_eq!(checked_receipt_path(&envelope(&object, &home[..31])?), None);
+        Ok(())
+    }
+
+    #[test]
+    fn resume_discards_only_oversized_change_cursors() {
+        let mut exchange = State::default();
+        let saved = |characters| SavedHome {
+            pending_after: 9,
+            changes_cursor: Some("é".repeat(characters)),
+            ..Default::default()
+        };
+        exchange.import(
+            BTreeMap::from([
+                ("good".into(), saved(128)),
+                ("oversized".into(), saved(129)),
+            ]),
+            0,
+        );
+        let after = exchange.export();
+        assert_eq!(
+            after["good"].changes_cursor.as_ref().map(String::len),
+            Some(256)
+        );
+        assert_eq!(after["oversized"].changes_cursor, None);
+        assert_eq!(after["oversized"].pending_after, 9);
+    }
 }

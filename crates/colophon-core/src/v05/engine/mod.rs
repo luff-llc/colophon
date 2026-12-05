@@ -68,6 +68,8 @@ pub struct EngineOptions {
     pub namespaces: Vec<String>,
     /// Records read and merged per batch (1..=65,536): one judgement per batch.
     pub batch: usize,
+    /// Intake bounds for objects waiting for authority or a pending target.
+    pub waiting: crate::v05::account::WaitingLimits,
 }
 impl EngineOptions {
     /// Options for `account` with the device-held `checkpoint_key`.
@@ -77,6 +79,7 @@ impl EngineOptions {
             checkpoint_key,
             namespaces: Vec::new(),
             batch: 16_384,
+            waiting: Default::default(),
         }
     }
 }
@@ -351,6 +354,11 @@ fn hold_object(
     bytes: Vec<u8>,
     version: Option<String>,
 ) {
+    if matches!(kind, Kind::Pending | Kind::Receipt)
+        && exchange::verified_pending_path(&bytes).as_deref() != Some(path)
+    {
+        return;
+    }
     ix.have.insert(
         path.to_string(),
         Have {
@@ -488,13 +496,27 @@ impl<S: RecordSource> Engine<S> {
                 }
             }
         }
-        let mut account = Account::open(
+        let mut account = Account::open_with_waiting_limits(
             objects,
             Vec::new(),
             saved.map(|s| (s.verifier.as_slice(), &key.0)),
             me.clone(),
             now_ms,
+            options.waiting,
         )?;
+        let held_receipts: BTreeSet<_> = account
+            .objects()
+            .pending
+            .iter()
+            .filter_map(|bytes| {
+                let path = exchange::checked_receipt_path(bytes)?;
+                Some((path, sha(bytes)))
+            })
+            .collect();
+        ix.have.retain(|path, have| {
+            !matches!(kinds.get(path), Some(Kind::Receipt))
+                || held_receipts.contains(&(path.clone(), have.sha))
+        });
         require(
             account.id().as_str() == options.account,
             "the source holds another account",
@@ -506,8 +528,12 @@ impl<S: RecordSource> Engine<S> {
         let mut restored_revisions = None;
         let mut live_witness = BTreeMap::new();
         let mut saved_exchange = BTreeMap::new();
+        let mut intake_dependencies_changed = None;
         let mut bad_parts: Vec<String> = Vec::new();
         if let Some(b) = body {
+            intake_dependencies_changed = b
+                .intake_pending_count
+                .map(|count| account.head() != b.head || account.objects().pending.len() > count);
             // A changed provider token drops that path's memo (0.3 §7.1): the work is done
             // again even for identical bytes.
             let tokens: BTreeMap<&str, &Option<String>> = b
@@ -585,6 +611,9 @@ impl<S: RecordSource> Engine<S> {
         };
         let verified = e.account.head().0;
         e.exchange.import(saved_exchange, verified);
+        if let Some(changed) = intake_dependencies_changed {
+            e.resume_intake(changed);
+        }
         e.refresh_stats();
         Ok(e)
     }
@@ -623,6 +652,7 @@ impl<S: RecordSource> Engine<S> {
             "the source does not hold exactly what the creation made",
         )?;
         let mut created = created;
+        created.set_waiting_limits(e.options.waiting);
         created.advance(now_ms)?;
         if !e.options.namespaces.is_empty() {
             created.set_read_scope(e.options.namespaces.clone())?;
@@ -852,6 +882,7 @@ impl<S: RecordSource> Engine<S> {
     /// The common path of `load`, `refresh` and `apply_paths`.
     fn ingest(&mut self, wanted: Vec<String>) -> Result<Changes> {
         let mut objects = Objects::default();
+        let mut reads = BTreeMap::new();
         let mut records: Vec<((u64, String, String), String)> = Vec::new();
         let mut live: Vec<String> = Vec::new();
         let mut seen = BTreeSet::new();
@@ -864,16 +895,26 @@ impl<S: RecordSource> Engine<S> {
                 continue;
             };
             match kind {
-                Kind::Authority(_)
-                | Kind::Pending
-                | Kind::Receipt
-                | Kind::Head => {
+                Kind::Authority(_) | Kind::Pending | Kind::Receipt | Kind::Head => {
                     let Ok(bytes) = read_source(&self.source, &mut self.stats, &p, MAX_OBJECT)
                     else {
                         continue;
                     };
                     let version = self.version_of(&p);
-                    hold_object(&mut self.ix, &mut objects, &kind, &p, bytes, version);
+                    if matches!(kind, Kind::Receipt) {
+                        if exchange::checked_receipt_path(&bytes).as_deref() == Some(&p) {
+                            reads.insert(
+                                p.clone(),
+                                Have {
+                                    sha: sha(&bytes),
+                                    version,
+                                },
+                            );
+                            objects.pending.push(bytes);
+                        }
+                    } else {
+                        hold_object(&mut self.ix, &mut objects, &kind, &p, bytes, version);
+                    }
                     self.ix.unread.remove(&p);
                 }
                 Kind::Op {
@@ -927,7 +968,7 @@ impl<S: RecordSource> Engine<S> {
                             return Err(self.poison(Failure::Refused(Reason::Fork)));
                         }
                     }
-                    self.ix.have.insert(
+                    reads.insert(
                         p.clone(),
                         Have {
                             sha: digest,
@@ -946,7 +987,22 @@ impl<S: RecordSource> Engine<S> {
                 && incoming.objects.heads.is_empty()
                 && incoming.records.is_empty();
             if !empty {
-                let c = self.merge_read(incoming, now)?;
+                let (c, intake) = self.merge_read(incoming, now)?;
+                for (path, have) in std::mem::take(&mut reads) {
+                    let held = if matches!(paths::classify(&path), Some(Kind::Receipt)) {
+                        self.account
+                            .objects()
+                            .pending
+                            .iter()
+                            .any(|bytes| sha(bytes) == have.sha)
+                    } else {
+                        self.account.holds_path(&path)
+                    };
+                    if held {
+                        self.ix.have.insert(path, have);
+                    }
+                }
+                self.note_local_intake(intake, &c);
                 absorb(&mut total, c);
             }
             if chunk.is_none() {
@@ -964,7 +1020,11 @@ impl<S: RecordSource> Engine<S> {
     /// Merge what was read from the source. A stopped account ignores records that arrive after the
     /// stop (§1 "A stop"); during [`Engine::load`] it takes what the device already held: the
     /// records its saved state covered (exact bytes), or, with no saved state, what is on disk.
-    fn merge_read(&mut self, mut incoming: Incoming, now: i64) -> Result<Changes> {
+    fn merge_read(
+        &mut self,
+        mut incoming: Incoming,
+        now: i64,
+    ) -> Result<(Changes, crate::v05::account::intake::Intake)> {
         if self.loading && self.account.stop_seq().is_some() {
             if !self.restored.is_empty() {
                 let restored = &self.restored;
@@ -974,9 +1034,9 @@ impl<S: RecordSource> Engine<S> {
                         .is_some_and(|e| sha_of(e) == sha(&r.bytes))
                 });
             }
-            return self.account.merge_held(incoming, now);
+            return self.account.merge_intake(incoming, now, true);
         }
-        self.account.merge(incoming, now)
+        self.account.merge_intake(incoming, now, false)
     }
     /// [`Engine::merge_read`] for live candidates.
     pub(crate) fn merge_live_read(
@@ -1001,7 +1061,9 @@ impl<S: RecordSource> Engine<S> {
     /// Advance the account's clock (the host passes the time).
     pub fn advance(&mut self, now_ms: i64) -> Result<Changes> {
         self.check_usable()?;
-        self.account.advance(now_ms)
+        let (changes, intake) = self.account.advance_intake(now_ms)?;
+        self.note_local_intake(intake, &changes);
+        Ok(changes)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1349,6 +1411,7 @@ impl<S: RecordSource> Engine<S> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         let f = self.account.finish(action, signatures)?;
+        self.note_local_intake(Default::default(), &f.changes);
         let mut retained_stores: Vec<(String, Vec<u8>)> = Vec::new();
         if !retained.is_empty() {
             let now = self.account.now_ms();
@@ -1409,6 +1472,7 @@ impl<S: RecordSource> Engine<S> {
     /// The stores of a finished action, held as read (they are not read again), and the
     /// result in the shape a write returns.
     fn written_of(&mut self, f: crate::v05::account::Finished) -> Written {
+        self.note_local_intake(Default::default(), &f.changes);
         let paths = f.record_paths();
         let mut bytes: Vec<Vec<u8>> = Vec::new();
         bytes.extend(f.entries.iter().map(|(_, b)| b.clone()));
@@ -1638,6 +1702,9 @@ impl<S: RecordSource> Engine<S> {
             revisions: self.revisions(),
             live_witness: self.live_witness.clone(),
             exchange: self.exchange.export(),
+            intake_pending_count: (self.exchange.has_skipped_intake()
+                || self.account.has_waiting())
+            .then(|| self.account.objects().pending.len()),
         };
         let plain = serde_json::to_vec(&body).map_err(|e| malformed(e.to_string()))?;
         let mut h = Sha256::new();
