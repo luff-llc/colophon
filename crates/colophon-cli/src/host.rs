@@ -629,8 +629,7 @@ fn describe(f: &Fault) -> String {
 /// Whether a home's fault means the sync failed, and how: a refusal of what we sent keeps its
 /// code (this member's own standing refused is exit 3, anything else exit 2), a home that
 /// misbehaves (rolls back, forks, serves other bytes) is a refusal of the home, and a home that
-/// fails (5xx, stuck, unreadable answers) is a transport failure. Discovery (a home asking for
-/// calls), a feed left for the next sync and a lost live race are not failures.
+/// fails (5xx, stuck, unreadable answers) is a transport failure. A feed left for the next sync and a lost live race are not failures.
 fn failure_of(f: &Fault) -> Option<CliError> {
     let refused = |code: &str, what: &str| Some(CliError::refused(code, what));
     match f {
@@ -665,9 +664,16 @@ fn failure_of(f: &Fault) -> Option<CliError> {
         Fault::NoProgress { feed, .. } => Some(CliError::transport(format!(
             "the home's {feed} feed made no progress"
         ))),
-        Fault::Unauthorized { .. }
-        | Fault::More { .. }
-        | Fault::CursorReset { .. }
-        | Fault::Race { .. } => None,
+        // The engine reports this only when the home refused a call this member signed (a call
+        // it merely asked for is made and sent without a fault): the member's access was
+        // removed or has ended, as far as this home knows.
+        Fault::Unauthorized { purpose, .. } => Some(CliError::standing(
+            "notGranted",
+            &format!(
+                "the home refused this member's signed {purpose}: its access was removed or has \
+                 ended. Ask the library's owner"
+            ),
+        )),
+        Fault::More { .. } | Fault::CursorReset { .. } | Fault::Race { .. } => None,
     }
 }

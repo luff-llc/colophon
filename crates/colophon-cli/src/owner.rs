@@ -955,10 +955,7 @@ fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
                 v["id"].as_str().unwrap_or("?"),
                 v["namespace"].as_str().unwrap_or("?"),
                 v["kind"].as_str().unwrap_or("?"),
-                v["status"]
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| v["status"].to_string()),
+                v["state"].as_str().unwrap_or("?"),
             )
         })
         .collect();
