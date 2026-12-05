@@ -1,7 +1,9 @@
 # A new Apple app on Colophon 0.5
 
 You need Xcode 26 with the iOS and visionOS SDKs, Swift 6.2, and a built framework (`bash scripts/build-apple.sh`, see
-[native-bindings.md](native-bindings.md)). No third-party Swift dependency. The first app is Later (`reading.saved`).
+[native-bindings.md](native-bindings.md)). The one Swift dependency is Typecase (`luff-llc/typecase`, LUFF's design system),
+which `ColophonSessionUI` draws its screens with; an app that links its own pinned Typecase checkout overrides it. iOS 18 and
+macOS 15 or later. The first app is Later (`reading.saved`).
 
 ## 1. Add the package
 
@@ -86,7 +88,8 @@ back"), notices as a dismissible line, and, from the open session, `NoticesView`
 device did not sign, changes that did not take hold, the removal follow-up. It locks the session when the scene leaves the front
 (`backgroundLock:` `.immediately` by default, `.after(delay)` or `.never`) and unlocks on return.
 
-The app adds `LibrarySignInControl` to its welcome, `LibraryPasskeyNudge` to its main list and `LibraryPage` to its Settings.
+For the welcome, use Typecase's `WelcomeLayout` with the app's mark and artwork, so every app's first impression is the
+same staged one (mark, artwork rising, words). The app adds `LibrarySignInControl` to its welcome, `LibraryPasskeyNudge` to its main list and `LibraryPage` to its Settings.
 `PreviewLibraryFlow` is an in-memory flow for previews.
 
 ```swift
