@@ -23,8 +23,12 @@ use sha2::{Digest, Sha256};
 
 /// The GUID of RFC 6455 §1.3.
 const GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-/// Per-read budget shared by control frames and empty data frames.
+/// Per-read budget for control frames and empty unfragmented messages: a bound on the work one
+/// read can cause.
 const MAX_LIGHT_FRAMES_PER_READ: usize = 256;
+/// The most empty fragments one message may have. Counted on the message, across reads, so the
+/// verdict does not depend on how the peer's bytes were split.
+const MAX_EMPTY_FRAGMENTS: usize = 256;
 /// The largest control-frame payload (§5.5).
 const MAX_CONTROL: usize = 125;
 /// The longest line of a response head, its whole size, and its most header lines.
@@ -365,6 +369,8 @@ pub struct WsClient {
     /// the socket is dropped as soon as our close frame is written.
     peer_closed: bool,
     failing: bool,
+    /// Empty frames of the message being assembled.
+    empty_fragments: usize,
     /// How far the head's line rules were checked, and the length of its current line.
     head_scanned: usize,
     head_line: usize,
@@ -414,6 +420,7 @@ impl WsClient {
             close_at: 0,
             peer_closed: false,
             failing: false,
+            empty_fragments: 0,
             head_scanned: 0,
             head_line: 0,
             reported: false,
@@ -787,7 +794,17 @@ impl WsClient {
             match self.next_frame(&mut offset) {
                 Ok(None) => break,
                 Ok(Some((opcode, fin, payload))) => {
-                    if opcode & 0x08 != 0 || payload.is_empty() {
+                    let fragment = opcode == OP_CONT || !fin;
+                    if matches!(opcode, OP_TEXT | OP_BINARY) {
+                        self.empty_fragments = 0;
+                    }
+                    if fragment && payload.is_empty() {
+                        self.empty_fragments += 1;
+                        if self.empty_fragments > MAX_EMPTY_FRAGMENTS {
+                            self.fail(1008, WsFailure::Protocol(1008, "too many empty fragments"), now_ms, out);
+                            break;
+                        }
+                    } else if opcode & 0x08 != 0 || payload.is_empty() {
                         light_frames += 1;
                         if light_frames > MAX_LIGHT_FRAMES_PER_READ {
                             self.fail(1008, WsFailure::Protocol(1008, "too many control or empty frames"), now_ms, out);
