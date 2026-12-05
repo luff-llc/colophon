@@ -686,8 +686,23 @@ actor SessionWorker {
         let head = try await engine.run { try $0.headSeq() }
         lastHead = head
         guard phase == .ready else { return (phase, [:]) }
-        revisions["colophon.authority"] = head
+        revisions["colophon.authority"] = Self.standingFence(standing.member)
         return (phase, revisions)
+    }
+
+    /// The `colophon.authority` fence: this member's own standing (who it is, when it was let in, whether it was removed,
+    /// when it ends, whether it is provisional), not the length of the authority history. Authority entries that change
+    /// nothing about this member, such as a namespace declared, another app widened or another device let in, no longer
+    /// make a write the person already saw go stale. What the member may write is still the engine's to admit or refuse
+    /// when the write is signed. (Fawn, Dec 5: the catalog declared on open signed two entries and refused the
+    /// person's first notebook as `staleRevision`.)
+    nonisolated static func standingFence(_ member: AccountMember?) -> UInt64 {
+        guard let member else { return 0 }
+        let text = [member.id, String(member.since), member.revokedAt.map(String.init) ?? "-", member.expiresMs.map(String.init) ?? "-",
+                    member.provisional ? "p" : "f"].joined(separator: "|")
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325 // FNV-1a, stable across launches (unlike Hasher)
+        for byte in text.utf8 { hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3 }
+        return hash
     }
 
     /// Before a write: true when the snapshot `build()` would make now is ready. It advances the revision counter exactly
@@ -720,7 +735,7 @@ actor SessionWorker {
             for r in try await engine.run({ try $0.revisions() }) where configuration.libraryNamespaces.contains(r.namespace) {
                 if try await engine.run({ try $0.access(namespace: r.namespace) }) == nil { revisions[r.namespace] = r.revision }
             }
-            if !revisions.isEmpty { revisions["colophon.authority"] = try await engine.run { try $0.headSeq() } }
+            if !revisions.isEmpty { revisions["colophon.authority"] = Self.standingFence(standing.member) }
         }
         return snapshot(phase: .stopped(seq: stop.seq, layout: stop.layout), members: members, revisions: revisions, homes: homes)
     }
