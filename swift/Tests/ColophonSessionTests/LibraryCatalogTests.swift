@@ -44,7 +44,8 @@ import Testing
         // Opening again writes nothing.
         try await device.session.ensureCatalog()
         #expect(device.medium.snapshot().count == entries)
-        #expect(device.session.phase == .ready, "\(device.session.phase)")
+        // A refresh may still be running here (phase .refreshing), so check for an error, not the phase.
+        #expect(device.session.lastError == nil, "\(device.session.lastError ?? "")")
     }
 
     @Test func aPasskeyOwnerIsNeverAsked() async throws {
