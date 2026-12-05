@@ -38,6 +38,7 @@ const relay = await startRelay({
   tickMs: options.tickMs, clock: () => options.now + (Date.now() - t0),
   home: { key: options.homeKey, wasm }, limits: options.limits ?? { requestsPerMinute: 0 },
   ...(options.stream ? { stream: options.stream } : {}),
+  ...(options.admission ? { admission: options.admission } : {}),
 });
 console.log(JSON.stringify({ port: relay.port }));
 

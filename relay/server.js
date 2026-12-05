@@ -12,6 +12,7 @@ import path from 'node:path';
 import { ProvisionTable, TABLE_FILE, checkPrivateListen, clientAddressConfig, parsePrivateListen, provisionConfig } from './provision.js';
 import { corsOrigins, newToken, startRelay } from './relay.js';
 import { streamOptions } from './stream.js';
+import { admissionOptions } from './admission.js';
 
 /** A test hook: wait at `point` the first time it is reached, until `file` exists. */
 function pauseOnce(point, file) {
@@ -81,6 +82,7 @@ function loadConfig(argv, env) {
   provisionConfig(config.provision);
   clientAddressConfig(config.clientAddress);
   streamOptions(config.stream);
+  admissionOptions(config.admission);
   // The private listener: provisioning and the operator API, on an address only the operator's
   // own network reaches (COLOPHON_PRIVATE_LISTEN=host:port, or privateListen in the config file).
   // A Unix socket (unix:/path) is preferred; a host must be loopback or private unless
@@ -96,6 +98,7 @@ function loadConfig(argv, env) {
     provision: config.provision,
     clientAddress: config.clientAddress,
     stream: config.stream,
+    admission: config.admission,
     metrics: env.COLOPHON_METRICS_TOKEN_SHA256 ? { tokenSha256: env.COLOPHON_METRICS_TOKEN_SHA256.trim().toLowerCase() } : config.metrics,
     // Test hooks with the trace: the relay kills itself at the named point, or waits there (the
     // first time it is reached) until the file COLOPHON_RELAY_RESUME_FILE exists.

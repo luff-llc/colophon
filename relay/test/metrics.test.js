@@ -47,9 +47,10 @@ describe('metrics', () => {
       const text = await res.text();
       assert.equal(text.includes('private-slot-name'), false, 'no slot names');
       const m = JSON.parse(text);
-      assert.deepEqual(Object.keys(m).sort(), ['containerLockAgeSeconds', 'eventLoopLagMs', 'moduleMemoryBytes', 'moduleResets',
+      assert.deepEqual(Object.keys(m).sort(), ['admission', 'containerLockAgeSeconds', 'eventLoopLagMs', 'moduleMemoryBytes', 'moduleResets',
         'requestsInFlight', 'rssBytes', 'slots', 'stoppedSlots', 'uptimeSeconds'].sort());
       assert.ok(m.rssBytes > 0);
+      assert.deepEqual(Object.keys(m.admission).sort(), ['admitted', 'badSignature', 'keyLimited', 'queued', 'running', 'shed', 'signerLimited', 'waiting']);
       assert.equal(m.slots, 1);
       assert.equal(m.stoppedSlots, 0);
       assert.equal(m.moduleMemoryBytes, 0, 'no module loaded');

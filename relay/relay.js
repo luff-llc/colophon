@@ -9,6 +9,7 @@ import { appendLines, writeAll } from './files.js';
 import { failingChecks, healthChecks } from './health.js';
 import { HomeKey, HomeModule, HomeSlot, ModuleError, SUSPENSION_FILE, isCanonicalHomePath, moduleMemoryBytes } from './home.js';
 import { streamOptions } from './stream.js';
+import { Admission, admissionOptions } from './admission.js';
 import {
   ProvisionReplay, ProvisionTable, REPLAY_DIR, TABLE_FILE, clientAddressConfig, tableKind, clientAddressResolver, isJsonType, memberRequest,
   checkPrivateListen, grantLimits, operatorGate, parseProvisionBody, provisionConfig, provisionGate, provisionRoute,
@@ -560,8 +561,10 @@ async function serveBatch(res, slot, decisions) {
  * Creates the relay. `libraries` maps slot names to `{ tokenSha256 }`, `{ token }` or
  * `{ open: true }` (no bearer token; local testing only).
  */
-export async function createRelay({ dataDir, libraries, limits = {}, home, clock = Date.now, resolve, tickMs = 0, tracing = false, cors, provision, clientAddress: addressConfig, crashAt, hook, stream: streamOptionsIn = {}, drainMs = DRAIN_MS, metrics, privateApi = false }) {
+export async function createRelay({ dataDir, libraries, limits = {}, home, clock = Date.now, resolve, tickMs = 0, tracing = false, cors, provision, clientAddress: addressConfig, crashAt, hook, stream: streamOptionsIn = {}, drainMs = DRAIN_MS, metrics, privateApi = false, admission: admissionIn }) {
   if (!dataDir) throw new Error('dataDir is required');
+  // Who gets the home module's time when many arrive at once (relay/admission.js).
+  const admission = new Admission(admissionOptions(admissionIn), HttpError);
   const metricsToken = metricsConfig(metrics);
   if (cors !== undefined && cors !== null && (typeof cors !== 'object' || Array.isArray(cors))) throw new Error('cors must be an object with origins, an array of origins');
   const origins = corsOrigins(cors?.origins);
@@ -1270,7 +1273,16 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (s.releasing || s.released) throw notProvisioned();
     if (closing || s.closing) throw relayClosing();
     enter(s); work.slot = s;
-    if (s.home && await s.home.handle(req, res, url, section, recordPath, work)) return undefined;
+    if (s.home) {
+      const done = await admission.admit(req, section, url, name);
+      let handled;
+      try { handled = await s.home.handle(req, res, url, section, recordPath, work); } catch (error) {
+        done(error instanceof HttpError ? error.status : 500);
+        throw error;
+      }
+      done(res.statusCode);
+      if (handled) return undefined;
+    }
     if (section === 'records' && recordPath === 'batch') {
       const body = await readBatchBody(req, url);
       let parsed;
@@ -1352,6 +1364,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       moduleResets: homeModule?.resets ?? 0,
       requestsInFlight: requests.size, // others: this one is answered before it is counted
       eventLoopLagMs: lag,
+      admission: admission.stats(),
       slots: homeSlots.size + auth.size, // every slot this relay holds, open or not
       // As of each home's last scheduler pass that asked the module.
       stoppedSlots: homes.filter((s) => s.home.lastStatus?.stopped === true).length,

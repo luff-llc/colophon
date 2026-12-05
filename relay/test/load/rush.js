@@ -44,7 +44,7 @@ const target = process.env.CARGO_TARGET_DIR ?? path.join(here, '../../../target'
 const wasmFile = opt('wasm', process.env.COLOPHON_HOME_WASM ?? path.join(target, 'wasm32-unknown-unknown/release/colophon_home_wasm.wasm'));
 const fixtureFile = opt('fixture');
 if (!fixtureFile) {
-  console.error('usage: bun relay/test/load/rush.js --fixture <file> [--wasm <module>] [--libraries 200] [--rush N] [--spread-ms 0] [--concurrency 10000] [--no-stream] [--fanout-ms 0] [--fanout-writes 10] [--hold-s 0] [--records 4] [--tick-ms 2000]');
+  console.error('usage: bun relay/test/load/rush.js --fixture <file> [--wasm <module>] [--libraries 200] [--rush N] [--spread-ms 0] [--concurrency 10000] [--no-stream] [--fanout-ms 0] [--fanout-writes 10] [--hold-s 0] [--records 4] [--tick-ms 2000] [--admission off|<json>]');
   process.exit(2);
 }
 const fixture = JSON.parse(await readFile(fixtureFile, 'utf8'));
@@ -58,6 +58,9 @@ const fanoutWrites = Number(opt('fanout-writes', '10'));
 const holdS = Number(opt('hold-s', '0'));
 const recordCount = Number(opt('records', '4'));
 const tickMs = Number(opt('tick-ms', '2000'));
+// `--admission off` turns relay/admission.js off, to compare; `--admission '{"maxInFlight":8}'` sets it.
+const admissionArg = opt('admission', null);
+const admission = admissionArg === null ? null : admissionArg === 'off' ? { enabled: false } : JSON.parse(admissionArg);
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const stamp = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -130,7 +133,7 @@ for (let k = 0; k < libraries; k++) config[`s${k}`] = { home: true, account: fix
 const child = spawn(process.execPath, [path.join(here, 'serve.js')], { stdio: ['pipe', 'pipe', 'inherit'] });
 const out = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 child.stdin.write(JSON.stringify({ wasm: wasmFile, dataDir, libraries: config, homeKey: fixture.homeKey,
-  now: fixture.now, t0, tickMs }) + '\n');
+  now: fixture.now, t0, tickMs, admission }) + '\n');
 const { port } = JSON.parse((await out.next()).value);
 const stats = async () => { child.stdin.write('stats\n'); return JSON.parse((await out.next()).value); };
 await stats(); // reset the counters: setup and start-up are not measured
@@ -273,7 +276,7 @@ await new Promise((resolve) => child.once('exit', resolve));
 await rm(dataDir, { recursive: true, force: true });
 
 console.log(JSON.stringify({
-  options: { libraries, rush: rushCount, spreadMs, concurrency, streaming, fanoutMs, fanoutWrites,
+  options: { admission: admission ?? 'default', libraries, rush: rushCount, spreadMs, concurrency, streaming, fanoutMs, fanoutWrites,
     fanoutDevices: fanoutMs > 0 ? keys.length : 0, devicesPerLibrary: keys.length, historyEntries: fixture.entries.length },
   rushSeconds: Number(rushSeconds.toFixed(2)),
   devicesDone: timings.device.length,
