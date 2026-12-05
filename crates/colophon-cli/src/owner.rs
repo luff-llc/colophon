@@ -77,6 +77,18 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" => {
             crate::relay::command(env, wanted, name, rest)
         }
+        "import" => {
+            // The owner's device when this directory holds a library's key; otherwise the one
+            // member here, within its own access.
+            let s = if list_members(&env.root)?.iter().any(|m| m.name == OWNER) {
+                device_session(env, wanted)?
+            } else {
+                let mut s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
+                s.sync(env)?;
+                s
+            };
+            crate::import::run(env, s, rest)
+        }
         other => Err(usage(format!("unknown command `{other}`"))),
     }
 }

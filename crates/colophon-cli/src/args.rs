@@ -20,6 +20,9 @@ a library's owner (in its own --dir):
   proposals [--namespace <namespace>]
                       what agents suggested, and how each was answered
   accept|decline --namespace <namespace> <proposal>...
+  import books <file.csv|file.json> [--dry-run]
+                      bring a reading history in as this directory's device: a Booklist CSV or
+                      the JSON export; a dry run reports what would change and writes nothing
 
 an app or agent asking to be let in:
   request --account <id> --home <url> --label <label> [--role agent|device|server]
@@ -376,10 +379,12 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "request" | "approve" | "members" | "revoke" | "proposals" | "accept"
-        | "decline" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" => Command::Ext {
-            name: name.clone(),
-            rest: c.items[c.at..].to_vec(),
-        },
+        | "decline" | "import" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" => {
+            Command::Ext {
+                name: name.clone(),
+                rest: c.items[c.at..].to_vec(),
+            }
+        }
         "log" => {
             let mut mine = false;
             let mut namespace = None;

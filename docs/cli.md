@@ -168,6 +168,16 @@ positions in the retained HTML or Markdown.
 
 Use an owner directory on an account with `reading.books`. Preview the import with `--dry-run`.
 
+`import books` reads the JSON shape above or a Booklist CSV export (`index,Title,Author,Format,
+Status,Ownership,Added date,Started date,Finished date,Archived`). Each CSV book's ID is
+`booklist:<index>`, so the index must stay the same between exports for a re-import to match.
+Status becomes the plan ("Read in 2019" is finished in `2019`, no day invented; "At Hand" and
+"Wish List" are `wantToRead`, "On the Shelf" `unplanned`, "Parking Lot" `paused`); Ownership and
+Format become the holding. Every other column stays in the book's `source` extension. A book
+already in the library is never overwritten: its plan is set only if unchanged since the import
+added it, its holding only if it has none. The report lists reading-list rows (not books),
+unreadable dates, unknown values, rows without an index and titles on several rows.
+
 ```sh
 colophon --dir .owner import books books.json
 request=$(colophon --dir .library-agent request --account "$account" --home "$home" \

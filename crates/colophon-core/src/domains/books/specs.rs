@@ -76,6 +76,24 @@ pub(super) fn fields(kind: &str) -> Option<(&'static [&'static str], &'static [&
 pub(crate) fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control)
 }
+/// A reading date at the precision the reader knows it: a year (`2019`), a month (`2019-03`) or
+/// a day (`2019-03-14`). An imported "read in 2019" stays a year; no day is invented.
+pub(super) fn reading_date(s: &str) -> bool {
+    let year = |y: &str| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()) && y != "0000";
+    if !s.is_ascii() {
+        return false;
+    }
+    match s.len() {
+        4 => year(s),
+        7 => {
+            year(&s[..4])
+                && s.as_bytes()[4] == b'-'
+                && s[5..].bytes().all(|b| b.is_ascii_digit())
+                && s[5..].parse::<u32>().is_ok_and(|m| (1..=12).contains(&m))
+        }
+        _ => day(s),
+    }
+}
 pub(super) fn day(s: &str) -> bool {
     if s.len() != 10
         || s.as_bytes()[4] != b'-'
@@ -170,7 +188,7 @@ pub(crate) fn validate_with_optional_id(kind: &str, payload: &Value, optional_id
                     STATUSES.contains(&s)
                 }
             }),
-            "started" | "finished" => v.as_str().is_some_and(day),
+            "started" | "finished" => v.as_str().is_some_and(reading_date),
             "reread" => v.is_boolean(),
             "resolves" => v.as_array().is_some_and(|a| {
                 a.iter().all(|v| v.as_str().is_some_and(valid_id))
@@ -192,7 +210,7 @@ pub(super) fn operations() -> Vec<Spec> {
                 "status"=>if kind=="setCopyLoan" {json!({"type":"string","enum":["needsReturn","returned"]})} else {json!({"type":"string","enum":STATUSES})},
                 "ownership"=>json!({"type":"string","enum":OWNERSHIPS}),
                 "format"=>json!({"type":"string","enum":FORMATS}),
-                "started"|"finished"=>json!({"type":"string","format":"date"}),
+                "started"|"finished"=>json!({"type":"string","pattern":"^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$","description":"A year, month or calendar day (YYYY, YYYY-MM or YYYY-MM-DD) at the precision the reader knows it"}),
                 "reread"=>json!({"type":"boolean","default":false}),
                 "resolves"=>json!({"type":"array","items":{"type":"string","minLength":1,"maxLength":1024},"uniqueItems":true,"description":"Exact sorted set of observed alternative revisions"}),
                 "proposal"=>json!({}),
