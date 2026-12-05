@@ -15,7 +15,7 @@ public enum LibraryTools {
     /// The JSON-RPC answer to `body`, or nil when there is nothing to send (a notification).
     @MainActor public static func answer(session: ColophonSession, body: Data, mayPropose: Bool) async -> Data? {
         let tools: String
-        do { tools = String(decoding: try await session.tools(), as: UTF8.self) }
+        do { tools = String(decoding: try withoutHidden(try await session.tools()), as: UTF8.self) }
         catch { tools = "[]" }
         let step: ToolsStep
         do { step = try libraryToolsBegin(body: body, toolsJson: tools, mayPropose: mayPropose) }
@@ -45,6 +45,19 @@ public enum LibraryTools {
                                            detail: error.localizedDescription)
         }
         return text.map { Data($0.utf8) }
+    }
+
+    /// Namespaces never offered to a chat app: the library's proofs of purchase are for paid services, not for reading.
+    static let hidden: Set<String> = ["library.purchases"]
+
+    /// The device's tool list without tools in `hidden` namespaces (a tool is named `<namespace>__<name>`).
+    static func withoutHidden(_ tools: Data) throws -> Data {
+        guard let list = try JSONSerialization.jsonObject(with: tools) as? [[String: Any]] else { return tools }
+        let kept = list.filter { tool in
+            guard let name = tool["name"] as? String, let range = name.range(of: "__") else { return true }
+            return !hidden.contains(String(name[..<range.lowerBound]))
+        }
+        return try JSONSerialization.data(withJSONObject: kept)
     }
 
     struct Refused: Error { let reason: String }

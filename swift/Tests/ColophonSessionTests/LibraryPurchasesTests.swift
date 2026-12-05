@@ -15,3 +15,12 @@ import Testing
         #expect(proofs == [proof])
     }
 }
+
+struct LibraryToolsHiddenTests {
+    @Test func chatAppsNeverSeePurchaseTools() throws {
+        let tools = Data(#"[{"name":"library.purchases__list"},{"name":"reading.books__list"},{"name":"library__get"}]"#.utf8)
+        let kept = try JSONSerialization.jsonObject(with: try LibraryTools.withoutHidden(tools)) as? [[String: Any]]
+        let names = kept?.compactMap { $0["name"] as? String } ?? []
+        #expect(names == ["reading.books__list", "library__get"])
+    }
+}
