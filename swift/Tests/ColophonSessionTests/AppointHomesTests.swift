@@ -259,7 +259,7 @@ import ColophonSavedKit
 
     /// (5) Adopting a key on a library that has a home: added with the library's other control key (the passkey) as
     /// cosigner, the owner and it are every control key, so the change is a full set (spec §8.7) and the new key is current
-    /// as soon as the home has it. The clock moves a few seconds, never past the library's delay.
+    /// once the home's head covers its activation. The clock moves a few seconds, never past the library's delay.
     @Test func aKeyAddedWithEveryControlKeyIsCurrentWithoutTheDelay() async throws {
         let clock = TestClock(Self.t0)
         let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-adopt", port: RelayHome.freePort(), clock: { clock.now })
@@ -277,9 +277,19 @@ import ColophonSavedKit
         try await first.session.addController(adopted, label: "New passkey", roles: [.approve, .control, .recover], immediate: false,
                                               cosigners: [passkey])
         first.session.stopSync()
-        try await settle(first, relay, clock)
         let id = try await KeyCustody.keyID(of: adopted)
         let ownerID = try await KeyCustody.keyID(of: first.owner)
+        // The call returns with the activation recorded at the clock the home last signed a head at, so it is final
+        // (§8.7) once the home signs a later head covering it and the device records that: the clock moves a second
+        // per exchange until then, a few seconds in all.
+        for _ in 0..<10 {
+            try await settle(first, relay, clock)
+            let engine = try await controllerEngine(first.medium, id: ownerID, account: account, clock: clock)
+            let held = try await engine.run { try $0.controllers() }.first { $0.id == id }
+            await engine.lock()
+            if held?.provisional == false { break }
+            clock.advance(1000)
+        }
         let keyring = try await controllerEngine(first.medium, id: ownerID, account: account, clock: clock)
         let controllers = try await keyring.run { try $0.controllers() }
         let delay = try await keyring.run { try $0.policy() }.recoveryDelay
