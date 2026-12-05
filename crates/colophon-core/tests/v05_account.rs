@@ -5362,3 +5362,17 @@ fn a_reading_project_holds_references_and_never_deletes() {
     let entry = format!("{:?}", r.query("reading.projects", "get", json!({"kind": "entry", "id": "e1"})).unwrap());
     assert!(entry.contains("removed") && entry.contains("\"b1\"") && entry.contains("position"), "{entry}");
 }
+
+#[test]
+fn library_purchases_is_declared_and_a_member_keeps_a_proof() {
+    let mut f = create(&["notes"]);
+    let seed = f.host.fresh();
+    let action = f.account.begin_add_namespaces(&[catalog("library.purchases")], &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    let app = f.host.identity(41);
+    admit(&mut f, &app, "Taupe", "agent", ns_terms("library.purchases", "write"), ns_terms("library.purchases", "write"));
+    let mut a = member_session(&f, &app);
+    let proof = json!({"id": "2000000123", "app": "org.luff.taupe", "product": "org.luff.taupe.tunnel.yearly", "jws": "h.p.s"});
+    let held = write_as(&mut f, &mut a, "library.purchases", "purchase", proof);
+    assert!(!held.is_empty());
+}

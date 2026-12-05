@@ -2,6 +2,7 @@
 
 ## 0.6.0 (unreleased)
 
+- **Proofs of purchase in the library.** A new catalog namespace `library.purchases` (kind `purchase`) keeps each App Store purchase so any app the library lets in can pass it to the relay or a home; `ColophonSession.purchaseProofs()` and `DomainCommand.libraryPurchase(_:)`.
 - **Paid hosted access.** `HomeProvisioning(origin:bearerToken:entitlement:)` sends the library's proof of purchase as `X-Colophon-Entitlement`, and `HomeProvisioning.purchaseToken(libraryID:)` is the `appAccountToken` an app sets on a purchase so paid services know which library it covers (design: an app purchase covers its kind of data, a rented home the whole library).
 - **A capture's `originalText` may be null.** `CaptureDescriptor.originalText` is now `String?`, as the `addNote` spec allows: a voice-only or imported thought with no text no longer makes the whole notes query fail to decode. Callers that read it as `String` add `?? ""`.
 - **Writes go stale only on what they touch.** `ObservedRevision` now carries each namespace's revision, and a write bound to it is refused as `staleRevision` only when a namespace it writes (or the library's authority) moved since, not when marks, notes or a synced-in change elsewhere moved the library. An `ObservedRevision` without them still fences on the whole library. `queryObserving(namespace:name:arguments:)` returns a query's result with the revision it read instead of failing when the namespace moves meanwhile.
