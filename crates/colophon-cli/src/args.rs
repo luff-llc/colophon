@@ -34,7 +34,6 @@ a library's owner (in its own --dir):
   sign --audience <url> --purpose <p> [--args <json>]
                       a signed call for a service the grant names (request and approve take
                       --service <url> --purposes a,b for it)
-                      the namespace as this member reads it, or one of its queries
   import books <file.csv|file.json> [--dry-run]
   import saved <reader-export.json> [--dry-run]
                       bring a reading history in as this directory's device: a Booklist CSV or

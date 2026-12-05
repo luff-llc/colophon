@@ -510,9 +510,9 @@ pub fn run(env: &mut Env, s: &mut Session, path: &str, dry_run: bool) -> CliResu
     summary["dryRun"] = json!(dry_run);
     summary["notes"] = notes.json();
     Ok(Reply {
-        value: json!({"ok": true, "summary": summary, "published": published}),
+        value: json!({"ok": skipped == 0, "summary": summary, "published": published}),
         text: Some(text),
-        exit: 0,
+        exit: i32::from(skipped > 0),
     })
 }
 
