@@ -26,14 +26,14 @@ public struct LibraryFlowWords: Sendable, Equatable {
     static func list(_ names: [String]) -> String { names.formatted(.list(type: .or)) }
     static func andList(_ names: [String]) -> String { names.formatted(.list(type: .and)) }
 
-    /// A part of the library as a person names it. Parts outside this list show their own name.
+    /// A part of the library as a person names it, mid-sentence. Parts outside this list show their own name.
     public static func part(_ namespace: String) -> String {
         switch namespace {
-        case "listening.podcasts": "Podcasts"
-        case "reading.saved": "Saved articles"
-        case "reading.books": "Books"
-        case "notes": "Notes"
-        case "connections": "Connections"
+        case "listening.podcasts": "podcasts"
+        case "reading.saved": "saved articles"
+        case "reading.books": "books"
+        case "notes": "notes"
+        case "connections": "connections"
         default: namespace
         }
     }
