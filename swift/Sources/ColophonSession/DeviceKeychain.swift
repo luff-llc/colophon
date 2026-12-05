@@ -97,6 +97,12 @@ public struct DeviceKeychain: Sendable {
         try storeAccount(account, replacing: old)
     }
 
+    func setAccountForAdoption(_ account: DeviceAccount) throws {
+        let old = try readNote()
+        guard old?.current == nil else { throw SessionError.destinationChanged }
+        try storeAccount(account, replacing: old)
+    }
+
     private func storeAccount(_ account: DeviceAccount, replacing old: Note?) throws {
         var new = old ?? Note(revision: UUID(), accounts: [], current: nil)
         new.select(account)
