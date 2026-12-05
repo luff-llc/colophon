@@ -956,6 +956,8 @@ actor SessionWorker {
         let fd = open(ledgerLockURL.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw SessionError.notReady }
         defer { close(fd) }
+        let activity = LockActivity.hold("Colophon pairing ledger lock")
+        defer { activity.release() }
         while flock(fd, LOCK_EX) != 0 { guard errno == EINTR else { throw SessionError.notReady } }
         defer { flock(fd, LOCK_UN) }
         var limiter: PairingFailureLimiter
