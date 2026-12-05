@@ -17,8 +17,9 @@ public struct BookRow: Codable, Equatable, Sendable, Identifiable {
     public var noteCount: Int
     public var conflictCount: Int
     public var revision: String
+    public var holding: BookHolding?
     public var additionalFields: [String: DomainJSON]
-    public init(id: String, title: String, creator: String, isbn: String? = nil, coverID: Int? = nil, status: String, page: Int? = nil, pages: Int? = nil, fraction: Double, started: String? = nil, finished: String? = nil, noteCount: Int, conflictCount: Int, revision: String, additionalFields: [String: DomainJSON] = [:]) {
+    public init(id: String, title: String, creator: String, isbn: String? = nil, coverID: Int? = nil, status: String, page: Int? = nil, pages: Int? = nil, fraction: Double, started: String? = nil, finished: String? = nil, noteCount: Int, conflictCount: Int, revision: String, holding: BookHolding? = nil, additionalFields: [String: DomainJSON] = [:]) {
         self.id = id
         self.title = title
         self.creator = creator
@@ -33,6 +34,7 @@ public struct BookRow: Codable, Equatable, Sendable, Identifiable {
         self.noteCount = noteCount
         self.conflictCount = conflictCount
         self.revision = revision
+        self.holding = holding
         self.additionalFields = additionalFields
     }
     public init(from decoder: any Decoder) throws {
@@ -51,15 +53,16 @@ public struct BookRow: Codable, Equatable, Sendable, Identifiable {
         noteCount = try c.decode(Int.self, forKey: .init("noteCount"))
         conflictCount = try c.decode(Int.self, forKey: .init("conflictCount"))
         revision = try c.decode(String.self, forKey: .init("revision"))
+        holding = try c.decodeIfPresent(BookHolding.self, forKey: .init("holding"))
         additionalFields = [:]
-        let known: Set<String> = ["id", "title", "creator", "isbn", "coverID", "status", "page", "pages", "fraction", "started", "finished", "noteCount", "conflictCount", "revision"]
+        let known: Set<String> = ["id", "title", "creator", "isbn", "coverID", "status", "page", "pages", "fraction", "started", "finished", "noteCount", "conflictCount", "revision", "holding"]
         for key in c.allKeys where !known.contains(key.stringValue) {
             additionalFields[key.stringValue] = try c.decode(DomainJSON.self, forKey: key)
         }
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
-        let known: Set<String> = ["id", "title", "creator", "isbn", "coverID", "status", "page", "pages", "fraction", "started", "finished", "noteCount", "conflictCount", "revision"]
+        let known: Set<String> = ["id", "title", "creator", "isbn", "coverID", "status", "page", "pages", "fraction", "started", "finished", "noteCount", "conflictCount", "revision", "holding"]
         for (key, value) in additionalFields where !known.contains(key) { try c.encode(value, forKey: .init(key)) }
         try c.encode(id, forKey: .init("id"))
         try c.encode(title, forKey: .init("title"))
@@ -75,6 +78,7 @@ public struct BookRow: Codable, Equatable, Sendable, Identifiable {
         try c.encode(noteCount, forKey: .init("noteCount"))
         try c.encode(conflictCount, forKey: .init("conflictCount"))
         try c.encode(revision, forKey: .init("revision"))
+        try c.encodeIfPresent(holding, forKey: .init("holding"))
     }
 }
 
@@ -83,13 +87,15 @@ public struct BookDetail: Codable, Equatable, Sendable {
     public var heads: BookHeads
     public var currentReading: ReadingRow
     public var loan: LoanValue?
+    public var holding: BookHolding?
     public var extensions: [String:DomainJSON]
     public var additionalFields: [String: DomainJSON]
-    public init(book: BookValue, heads: BookHeads, currentReading: ReadingRow, loan: LoanValue? = nil, extensions: [String:DomainJSON], additionalFields: [String: DomainJSON] = [:]) {
+    public init(book: BookValue, heads: BookHeads, currentReading: ReadingRow, loan: LoanValue? = nil, holding: BookHolding? = nil, extensions: [String:DomainJSON], additionalFields: [String: DomainJSON] = [:]) {
         self.book = book
         self.heads = heads
         self.currentReading = currentReading
         self.loan = loan
+        self.holding = holding
         self.extensions = extensions
         self.additionalFields = additionalFields
     }
@@ -99,22 +105,56 @@ public struct BookDetail: Codable, Equatable, Sendable {
         heads = try c.decode(BookHeads.self, forKey: .init("heads"))
         currentReading = try c.decode(ReadingRow.self, forKey: .init("currentReading"))
         loan = try c.decodeIfPresent(LoanValue.self, forKey: .init("loan"))
+        holding = try c.decodeIfPresent(BookHolding.self, forKey: .init("holding"))
         extensions = try c.decode([String:DomainJSON].self, forKey: .init("extensions"))
         additionalFields = [:]
-        let known: Set<String> = ["book", "heads", "currentReading", "loan", "extensions"]
+        let known: Set<String> = ["book", "heads", "currentReading", "loan", "holding", "extensions"]
         for key in c.allKeys where !known.contains(key.stringValue) {
             additionalFields[key.stringValue] = try c.decode(DomainJSON.self, forKey: key)
         }
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
-        let known: Set<String> = ["book", "heads", "currentReading", "loan", "extensions"]
+        let known: Set<String> = ["book", "heads", "currentReading", "loan", "holding", "extensions"]
         for (key, value) in additionalFields where !known.contains(key) { try c.encode(value, forKey: .init(key)) }
         try c.encode(book, forKey: .init("book"))
         try c.encode(heads, forKey: .init("heads"))
         try c.encode(currentReading, forKey: .init("currentReading"))
         try c.encodeIfPresent(loan, forKey: .init("loan"))
+        try c.encodeIfPresent(holding, forKey: .init("holding"))
         try c.encode(extensions, forKey: .init("extensions"))
+    }
+}
+
+public struct BookHolding: Codable, Equatable, Sendable {
+    public var ownership: String
+    public var format: String?
+    public var via: String?
+    public var additionalFields: [String: DomainJSON]
+    public init(ownership: String, format: String? = nil, via: String? = nil, additionalFields: [String: DomainJSON] = [:]) {
+        self.ownership = ownership
+        self.format = format
+        self.via = via
+        self.additionalFields = additionalFields
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: DomainCodingKey.self)
+        ownership = try c.decode(String.self, forKey: .init("ownership"))
+        format = try c.decodeIfPresent(String.self, forKey: .init("format"))
+        via = try c.decodeIfPresent(String.self, forKey: .init("via"))
+        additionalFields = [:]
+        let known: Set<String> = ["ownership", "format", "via"]
+        for key in c.allKeys where !known.contains(key.stringValue) {
+            additionalFields[key.stringValue] = try c.decode(DomainJSON.self, forKey: key)
+        }
+    }
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: DomainCodingKey.self)
+        let known: Set<String> = ["ownership", "format", "via"]
+        for (key, value) in additionalFields where !known.contains(key) { try c.encode(value, forKey: .init(key)) }
+        try c.encode(ownership, forKey: .init("ownership"))
+        try c.encodeIfPresent(format, forKey: .init("format"))
+        try c.encodeIfPresent(via, forKey: .init("via"))
     }
 }
 
@@ -203,13 +243,15 @@ public struct BookHeads: Codable, Equatable, Sendable {
     public var plan: String?
     public var progress: String?
     public var loan: String?
+    public var holding: String?
     public var activity: String?
     public var additionalFields: [String: DomainJSON]
-    public init(metadata: String? = nil, plan: String? = nil, progress: String? = nil, loan: String? = nil, activity: String? = nil, additionalFields: [String: DomainJSON] = [:]) {
+    public init(metadata: String? = nil, plan: String? = nil, progress: String? = nil, loan: String? = nil, holding: String? = nil, activity: String? = nil, additionalFields: [String: DomainJSON] = [:]) {
         self.metadata = metadata
         self.plan = plan
         self.progress = progress
         self.loan = loan
+        self.holding = holding
         self.activity = activity
         self.additionalFields = additionalFields
     }
@@ -219,21 +261,23 @@ public struct BookHeads: Codable, Equatable, Sendable {
         plan = try c.decodeIfPresent(String.self, forKey: .init("plan"))
         progress = try c.decodeIfPresent(String.self, forKey: .init("progress"))
         loan = try c.decodeIfPresent(String.self, forKey: .init("loan"))
+        holding = try c.decodeIfPresent(String.self, forKey: .init("holding"))
         activity = try c.decodeIfPresent(String.self, forKey: .init("activity"))
         additionalFields = [:]
-        let known: Set<String> = ["metadata", "plan", "progress", "loan", "activity"]
+        let known: Set<String> = ["metadata", "plan", "progress", "loan", "holding", "activity"]
         for key in c.allKeys where !known.contains(key.stringValue) {
             additionalFields[key.stringValue] = try c.decode(DomainJSON.self, forKey: key)
         }
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
-        let known: Set<String> = ["metadata", "plan", "progress", "loan", "activity"]
+        let known: Set<String> = ["metadata", "plan", "progress", "loan", "holding", "activity"]
         for (key, value) in additionalFields where !known.contains(key) { try c.encode(value, forKey: .init(key)) }
         try c.encodeIfPresent(metadata, forKey: .init("metadata"))
         try c.encodeIfPresent(plan, forKey: .init("plan"))
         try c.encodeIfPresent(progress, forKey: .init("progress"))
         try c.encodeIfPresent(loan, forKey: .init("loan"))
+        try c.encodeIfPresent(holding, forKey: .init("holding"))
         try c.encodeIfPresent(activity, forKey: .init("activity"))
     }
 }

@@ -34,8 +34,12 @@ final class RelayHome: @unchecked Sendable {
     private var output: FileHandle?
     private var buffered = Data()
 
-    init(base: String, port: Int, clock source: (@Sendable () -> Int64)? = nil) {
-        self.base = base; self.port = port; self.clockSource = source
+    /// Whether the relay runs its own scheduler (every 50 ms, at its clock) as well as on `tick()`.
+    let scheduling: Bool
+
+    /// A relay on `source` (the device's clock) runs its scheduler only on `tick()` unless `scheduling` says otherwise.
+    init(base: String, port: Int, clock source: (@Sendable () -> Int64)? = nil, scheduling: Bool? = nil) {
+        self.base = base; self.port = port; self.clockSource = source; self.scheduling = scheduling ?? (source == nil)
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("colophon-swift-relay-\(UUID().uuidString)")
         clock = dir.appendingPathComponent("clock")
     }
@@ -99,7 +103,7 @@ final class RelayHome: @unchecked Sendable {
         env["COLOPHON_HOME_WASM"] = module.path
         env["COLOPHON_PEER_ALLOW_PRIVATE"] = "1"
         env["COLOPHON_RELAY_CLOCK_FILE"] = clock.path
-        env["COLOPHON_RELAY_TICK_MS"] = clockSource == nil ? "50" : "0"
+        env["COLOPHON_RELAY_TICK_MS"] = scheduling ? "50" : "0"
         p.environment = env
         let out = Pipe(), inPipe = Pipe()
         p.standardOutput = out

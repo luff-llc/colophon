@@ -16,6 +16,12 @@ import Observation
     public private(set) var memberID: String?
     public private(set) var members: [AccountMember] = []
     private(set) var libraryKeys: [Controller] = []
+    /// The library's current passkeys that can change its keys, as verified history names them: cosigners for
+    /// `addController(cosigners:)` (`PasskeyProvider(descriptor: KeyDescriptor(passkey:))`).
+    public var controlPasskeys: [OwnerPasskey] { controlKeys.compactMap { OwnerPasskey(view: $0.key) } }
+    /// The IDs of every key that can change the library now. Signing with all of them (at least two) is a full set.
+    public var controlKeyIDs: [String] { controlKeys.map(\.id) }
+    private var controlKeys: [Controller] { libraryKeys.filter { $0.roles.contains(.control) && !$0.suspended && !$0.provisional } }
     private(set) var libraryOwnerSlots: [Set<String>] = []
     public private(set) var requests: [AccessRequest] = []
     public private(set) var lastError: String?
@@ -371,6 +377,32 @@ import Observation
     public func scanRequest(_ data: Data) async throws -> ScannedRequest {
         await restore(); return try await worker.scanRequest(data)
     }
+    /// What apps and agents with propose access suggested in `namespace`, waiting for a person (spec §11.6).
+    public func suggestions(in namespace: String) async throws -> [Suggestion] {
+        await restore(); return try await worker.suggestions(namespace: namespace)
+    }
+    /// Accepts or declines `suggestions` (all in one namespace) with this member's write access. Accepting folds each as the
+    /// suggester's own change; declining leaves it unfolded. Either way it no longer waits.
+    public func resolve(_ suggestions: [Suggestion], accept: Bool, observed: ObservedRevision) async throws {
+        await restore()
+        guard observed.context == context else { throw SessionError.destinationChanged }
+        guard let namespace = suggestions.first?.namespace, suggestions.allSatisfy({ $0.namespace == namespace }) else {
+            throw SessionError.invalidCommand
+        }
+        do {
+            let snapshot = try await worker.resolve(namespace: namespace, proposals: suggestions.map(\.id), accept: accept,
+                                                    observed: observed.revision)
+            guard observed.context == context else { throw SessionError.destinationChanged }
+            apply(snapshot)
+            if homesConfigured { requestSync() }
+        } catch let refusal as SessionRefusal {
+            if observed.context == context { apply(refusal.snapshot); lastError = refusal.error.localizedDescription }
+            throw refusal.error
+        } catch {
+            if observed.context == context { handleCommandError(error) }
+            throw error
+        }
+    }
     public func revoke(memberID: String) async throws {
         await restore()
         let lease = context
@@ -414,7 +446,7 @@ import Observation
             guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
             return bytes
         } catch {
-            if context == lease { handleCommandError(error) }
+            if context == lease { handleReadError(error) }
             throw error
         }
     }
@@ -461,11 +493,21 @@ import Observation
     // MARK: Adding a device, pending changes
 
     /// Adds a controller key (a second device's owner key, a passkey, a security key). The owner confirms.
-    public func addController(_ key: any AsyncKeyProvider, label: String, roles: [ControllerRole] = [.approve], immediate: Bool = true) async throws {
+    /// Use `immediate: false` for control or recovery roles. Repeat the call after a hosted transition
+    /// becomes final to finish provisioning the controller's slot.
+    /// `cosigners`: other keys of the library this device can ask for (a passkey). When the owner and they are every key
+    /// that can change the library (at least two), the transition is a full set and due at once rather than after the
+    /// library's delay (spec §8.7).
+    public func addController(_ key: any AsyncKeyProvider, label: String, roles: [ControllerRole] = [.approve], immediate: Bool = true,
+                              cosigners: [any AsyncKeyProvider] = []) async throws {
+        if !immediate, roles.contains(.control) || roles.contains(.recover) {
+            _ = try await appointHomes([], adding: (key, label, roles), cosigners: cosigners)
+            return
+        }
         await restore()
         let descriptor = try await key.keyDescriptor()
         let spec = ControllerSpec(key: descriptor, label: label, roles: roles, verification: descriptor.form == .webauthn, holder: nil, audiences: [])
-        do { apply(try await worker.addController(spec, mode: immediate ? .immediate : .transition, possession: key)) } catch { handleCommandError(error); throw error }
+        do { apply(try await worker.addController(spec, mode: immediate ? .immediate : .transition, possession: key, cosigners: cosigners)) } catch { handleCommandError(error); throw error }
     }
     /// Appoints `homes` to an account that has none yet (one created with `createWithoutHome`), and with `adding` adds that
     /// controller (a passkey, say, with roles `[.control, .recover]`), in ONE transition (spec §8.7) the owner signs with the
@@ -479,19 +521,28 @@ import Observation
     /// appointment names its endpoint; a request that names another account or not that endpoint, or a key already present
     /// with another label or roles, is `invalidCommand` before anything is signed.
     @discardableResult
-    public func appointHomes(_ homes: [HomeConfiguration], adding: (key: any AsyncKeyProvider, label: String, roles: [ControllerRole])? = nil) async throws -> HomesAppointment {
+    public func appointHomes(_ homes: [HomeConfiguration], adding: (key: any AsyncKeyProvider, label: String, roles: [ControllerRole])? = nil,
+                             cosigners: [any AsyncKeyProvider] = []) async throws -> HomesAppointment {
         await restore()
         var added: (spec: ControllerSpec, key: any AsyncKeyProvider)?
         if let adding {
             let d = try await adding.key.keyDescriptor()
             added = (ControllerSpec(key: d, label: adding.label, roles: adding.roles, verification: d.form == .webauthn, holder: nil, audiences: []), adding.key)
         }
-        let outcome: HomesAppointment
-        do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added); outcome = o; apply(snapshot) }
+        var outcome: HomesAppointment
+        do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added, cosigners: cosigners); outcome = o; apply(snapshot) }
         catch { handleCommandError(error); throw error }
         if !homes.isEmpty, !homesConfigured { homesConfigured = true; syncState = .idle }
         startSyncLoop()
-        if case .pending(let digests) = outcome { for digest in digests { await submitUntilReceipted(digest, kind: .transition) } }
+        if case .pending(let digests) = outcome {
+            for digest in digests { await submitUntilReceipted(digest, kind: .transition) }
+            // A full set (spec §8.7) is recorded as soon as the homes receipt it. One more pass stores the recording on
+            // this device, and the same call then finishes the rest (the new key's slot) and answers `.done`; it signs
+            // nothing again. A change waiting out the library's delay answers the same `.pending`.
+            _ = await syncNow()
+            do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added, cosigners: cosigners); outcome = o; apply(snapshot) }
+            catch { handleCommandError(error); throw error }
+        }
         if homesConfigured, let registered = try? await worker.registerRoutes() { apply(registered) }
         return outcome
     }
@@ -524,10 +575,13 @@ import Observation
     }
     /// Proposes a change to the account (spec §8.7: homes, keyring, policy), signed with the owner's keys, and submits it
     /// to every current home, retrying until each has receipted it or 300 s have passed (`duties.submissions`).
-    @discardableResult public func proposeTransition(_ changeJSON: String) async throws -> String {
+    /// `cosigners`: other keys of the library this device can ask for (a passkey, a security key). Signed by the owner and
+    /// all of them; when those are every key that can change the library, the change is a full set and takes effect as
+    /// soon as the homes receipt it (spec §8.7).
+    @discardableResult public func proposeTransition(_ changeJSON: String, cosigners: [any AsyncKeyProvider] = []) async throws -> String {
         await restore()
         let digest: String
-        do { let (d, snapshot) = try await worker.submitTransition(changeJSON); digest = d; apply(snapshot) } catch { handleCommandError(error); throw error }
+        do { let (d, snapshot) = try await worker.submitTransition(changeJSON, cosigners: cosigners); digest = d; apply(snapshot) } catch { handleCommandError(error); throw error }
         await submitUntilReceipted(digest, kind: .transition)
         return digest
     }
@@ -552,7 +606,7 @@ import Observation
         do { apply(try await worker.acknowledgeActivation(seq: seq)) } catch { lastError = error.localizedDescription }
     }
     /// How many homes hold a verified receipt for a transition, out of how many the account names.
-    public func receipts(for object: String) async throws -> (receipted: Int, homes: Int) { try await worker.receipts(for: object) }
+    public func receipts(for object: String) async throws -> (receipted: Int, homes: Int) { let c = try await worker.receipts(for: object); return (c.receipted, c.homes) }
 
     /// §17.5 submission: an exchange with every home (which submits pending objects to each directly), repeated until
     /// each home has receipted the object or `deadline` has passed. The outcome is published in `duties.submissions`.
@@ -565,9 +619,13 @@ import Observation
         while ContinuousClock.now < end, !Task.isCancelled {
             _ = await syncNow()
             if let counts = try? await worker.receipts(for: object) {
-                last = Submission(object: object, kind: kind, receipted: counts.receipted, homes: counts.homes, finished: false)
+                // A transition (or the transition a veto stops) that a home receipted and that is no longer pending is
+                // settled in the history every home holds: done, even when a home it appointed never saw it pending and
+                // so never receipts it.
+                let settled = kind != .suspend && counts.receipted > 0 && !counts.pending
+                last = Submission(object: object, kind: kind, receipted: settled ? counts.homes : counts.receipted, homes: counts.homes, finished: false)
                 record(last)
-                if counts.homes == 0 || counts.receipted >= counts.homes { break }
+                if counts.homes == 0 || last.receipted >= counts.homes { break }
             }
             try? await Task.sleep(for: .seconds(delay)); delay = min(delay * 2, 15)
         }
@@ -911,6 +969,13 @@ import Observation
     private func invalidateContext() {
         context = UUID(); usable = false; members = []; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
         for invalidate in caches.values { invalidate([], true) }
+    }
+    /// A read the engine refused as malformed is the caller's mistake (an argument outside the query's
+    /// spec, such as a limit over its maximum): it throws to the caller and leaves the session as it is.
+    /// Anything else is handled as a refused command.
+    private func handleReadError(_ error: any Error) {
+        if case ColophonError.malformed = error { lastError = error.localizedDescription; return }
+        handleCommandError(error)
     }
     private func handleCommandError(_ error: any Error) {
         switch error {

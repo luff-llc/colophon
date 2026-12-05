@@ -58,10 +58,86 @@ pub mod bounds {
 /// spells them (Ryū for binary64). Non-finite numbers are refused.
 pub fn canonical(value: &Value) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    write_canonical(value, &mut out)?;
+    write_canonical(value, &mut out, usize::MAX)?;
     Ok(out)
 }
-fn write_canonical(value: &Value, out: &mut Vec<u8>) -> Result<()> {
+
+/// [`canonical`] for a value from outside the core (a tool call's input): refused `malformed`
+/// when it nests more than [`MAX_NESTING`] containers deep or its encoding exceeds `max_bytes`.
+/// Depth and a lower bound on the size are checked first by one pass that keeps a frame per
+/// open container (so at most [`MAX_NESTING`]) and stops at the first limit crossed; the
+/// encoder, recursing at most that deep, then stops as soon as its output passes `max_bytes`.
+pub fn canonical_bounded(value: &Value, max_bytes: usize) -> Result<Vec<u8>> {
+    canonical_bounded_at(value, max_bytes, MAX_NESTING)
+}
+
+/// [`canonical_bounded`] with a lower depth bound (at most [`MAX_NESTING`]), for a value that
+/// will be embedded inside other containers: refused when it nests more than `max_depth`.
+pub fn canonical_bounded_at(value: &Value, max_bytes: usize, max_depth: usize) -> Result<Vec<u8>> {
+    within_bounds(value, max_bytes, max_depth.min(MAX_NESTING))?;
+    let mut out = Vec::new();
+    write_canonical(value, &mut out, max_bytes)?;
+    Ok(out)
+}
+
+/// Depth at most `max_depth`, and at least no more than `max_bytes` of encoding (strings
+/// count their UTF-8 bytes and quotes, numbers one byte: escapes only add), without recursion.
+fn within_bounds(value: &Value, max_bytes: usize, max_depth: usize) -> Result<()> {
+    enum Frame<'a> {
+        Items(std::slice::Iter<'a, Value>),
+        Members(serde_json::map::Iter<'a>),
+    }
+    let mut frames: Vec<Frame<'_>> = Vec::new();
+    let mut size = 0usize;
+    let mut next = Some(value);
+    loop {
+        if let Some(v) = next.take() {
+            let (own, frame) = match v {
+                Value::Null | Value::Bool(true) => (4, None),
+                Value::Bool(false) => (5, None),
+                Value::Number(_) => (1, None),
+                Value::String(s) => (s.len().saturating_add(2), None),
+                // Brackets and separators: each member's key adds its own quotes and colon.
+                Value::Array(items) => (
+                    items.len().saturating_add(1),
+                    Some(Frame::Items(items.iter())),
+                ),
+                Value::Object(map) => (
+                    map.len().saturating_add(1),
+                    Some(Frame::Members(map.iter())),
+                ),
+            };
+            size = size.saturating_add(own);
+            require(size <= max_bytes, "the value exceeds its size bound")?;
+            if let Some(f) = frame {
+                require(frames.len() < max_depth, "the value nests too deep")?;
+                frames.push(f);
+            }
+        }
+        match frames.last_mut() {
+            None => return Ok(()),
+            Some(Frame::Items(items)) => match items.next() {
+                Some(v) => next = Some(v),
+                None => {
+                    frames.pop();
+                }
+            },
+            Some(Frame::Members(members)) => match members.next() {
+                Some((k, v)) => {
+                    size = size.saturating_add(k.len().saturating_add(3));
+                    require(size <= max_bytes, "the value exceeds its size bound")?;
+                    next = Some(v);
+                }
+                None => {
+                    frames.pop();
+                }
+            },
+        }
+    }
+}
+
+fn write_canonical(value: &Value, out: &mut Vec<u8>, limit: usize) -> Result<()> {
+    let over = |out: &Vec<u8>, more: usize| out.len().saturating_add(more) > limit;
     match value {
         Value::Null => out.extend_from_slice(b"null"),
         Value::Bool(true) => out.extend_from_slice(b"true"),
@@ -72,14 +148,20 @@ fn write_canonical(value: &Value, out: &mut Vec<u8>) -> Result<()> {
             }
             serde_json::to_writer(&mut *out, n).map_err(|_| malformed("number"))?;
         }
-        Value::String(s) => serde_json::to_writer(&mut *out, s).map_err(|_| malformed("string"))?,
+        Value::String(s) => {
+            // An escape only lengthens a string, so this is checked before it is written.
+            if over(out, s.len().saturating_add(2)) {
+                return Err(malformed("the value exceeds its size bound"));
+            }
+            serde_json::to_writer(&mut *out, s).map_err(|_| malformed("string"))?;
+        }
         Value::Array(items) => {
             out.push(b'[');
             for (i, item) in items.iter().enumerate() {
                 if i > 0 {
                     out.push(b',');
                 }
-                write_canonical(item, out)?;
+                write_canonical(item, out, limit)?;
             }
             out.push(b']');
         }
@@ -92,12 +174,18 @@ fn write_canonical(value: &Value, out: &mut Vec<u8>) -> Result<()> {
                 if i > 0 {
                     out.push(b',');
                 }
+                if over(out, key.len().saturating_add(3)) {
+                    return Err(malformed("the value exceeds its size bound"));
+                }
                 serde_json::to_writer(&mut *out, key).map_err(|_| malformed("key"))?;
                 out.push(b':');
-                write_canonical(&map[key], out)?;
+                write_canonical(&map[key], out, limit)?;
             }
             out.push(b'}');
         }
+    }
+    if over(out, 0) {
+        return Err(malformed("the value exceeds its size bound"));
     }
     Ok(())
 }

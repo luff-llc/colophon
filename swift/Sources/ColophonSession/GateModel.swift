@@ -1,4 +1,3 @@
-import ColophonSession
 import Foundation
 
 /// When the gate locks the session after the scene leaves the foreground.
@@ -39,7 +38,7 @@ public struct GateControl: Equatable, Identifiable, Sendable {
     public let identifier: String
     public let weight: Weight
     public var id: String { identifier }
-    public init(_ action: GateAction, _ title: String, _ identifier: String, _ weight: Weight = .normal) {
+    init(_ action: GateAction, _ title: String, _ identifier: String, _ weight: Weight = .normal) {
         self.action = action; self.title = title; self.identifier = identifier; self.weight = weight
     }
 }
@@ -52,8 +51,7 @@ public struct NoticeCard: Equatable, Identifiable, Sendable {
     public let controls: [GateControl]
 }
 
-/// The scene lock and the security notices of an open session, as pure functions of its published state. `LibraryFlowGate`
-/// and `NoticesView` render exactly these values; the tests check them.
+/// The scene lock and the security notices of an open session, as pure functions of its published state.
 public enum GateModel {
     // MARK: Scene
 

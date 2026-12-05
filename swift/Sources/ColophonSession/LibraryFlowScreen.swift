@@ -1,7 +1,6 @@
-import ColophonSession
 import Foundation
 
-/// What a full-screen control does. `LibraryFlowGate` calls the flow with it; nothing else is wired in the view.
+/// What a full-screen control asks the library flow to do.
 public enum LibraryFlowAction: Hashable, Sendable {
     case usePasskey
     case askAnotherDevice
@@ -15,11 +14,11 @@ public enum LibraryFlowAction: Hashable, Sendable {
 
 /// One control: its words, its accessibility identifier, what it does.
 public struct LibraryFlowControl: Hashable, Sendable, Identifiable {
-    public var action: LibraryFlowAction
-    public var title: String
-    public var identifier: String
+    public let action: LibraryFlowAction
+    public let title: String
+    public let identifier: String
     public var id: String { identifier }
-    public init(_ action: LibraryFlowAction, _ title: String, _ identifier: String) {
+    init(_ action: LibraryFlowAction, _ title: String, _ identifier: String) {
         self.action = action; self.title = title; self.identifier = identifier
     }
 }
@@ -27,13 +26,13 @@ public struct LibraryFlowControl: Hashable, Sendable, Identifiable {
 /// A full screen for a state that is not open: a title, one or two sentences, a primary button, a quiet secondary one and,
 /// at most, one more quiet way. Never an error, never a text field.
 public struct LibraryFlowMessage: Hashable, Sendable {
-    public var identifier: String
-    public var symbol: String
-    public var title: String
-    public var lines: [String]
-    public var primary: LibraryFlowControl?
-    public var secondary: LibraryFlowControl?
-    public var alternative: LibraryFlowControl?
+    public let identifier: String
+    public let symbol: String
+    public let title: String
+    public let lines: [String]
+    public let primary: LibraryFlowControl?
+    public let secondary: LibraryFlowControl?
+    public let alternative: LibraryFlowControl?
     public var controls: [LibraryFlowControl] { [primary, alternative, secondary].compactMap { $0 } }
 }
 
@@ -95,7 +94,7 @@ public enum LibraryFlowScreen: Equatable, Sendable {
 
 extension LibraryFlowAction {
     /// What the control calls on the flow. The set-aside confirmation is asked by the view before this runs.
-    @MainActor func perform(on flow: any LibraryFlow) async {
+    @MainActor public func perform(on flow: any LibraryFlow) async {
         switch self {
         case .usePasskey: await flow.signInWithPasskey()
         case .askAnotherDevice: await flow.askAnotherDevice()

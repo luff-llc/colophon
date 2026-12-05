@@ -172,6 +172,7 @@ fn operation(name: &str, desc: &str, fields: Vec<(&str, Value)>, required: &[&st
             s["x-colophon-saved-command"] = json!(name);
             s
         },
+        effect: None,
     }
 }
 pub(super) fn operations() -> Vec<Spec> {

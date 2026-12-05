@@ -1,4 +1,3 @@
-import ColophonSession
 import Foundation
 import Observation
 
@@ -6,7 +5,7 @@ import Observation
 /// it in any state with `init(state:)`, or let it walk one of the main journeys from `start()` with `init(journey:)`.
 @Observable @MainActor public final class PreviewLibraryFlow: LibraryFlow {
     /// The journeys a person can take at first launch.
-    public enum Journey: Sendable, Equatable {
+    enum Journey: Sendable, Equatable {
         /// First app, first device: the library is made silently.
         case newPerson
         /// A second app on a device whose other app made the library; then Add Passkey.
@@ -27,22 +26,35 @@ import Observation
     public private(set) var protection: LibraryProtection
     public var isOffline = false
     public var passkeyNudgeDue = false
-    public var canAskAnotherDevice = true
-    public var unsentItemsIfLeft: Int?
+    public internal(set) var canAskAnotherDevice = true
+    public internal(set) var unsentItemsIfLeft: Int?
     public private(set) var keys: [LibraryKey]
     public private(set) var devices: [LibraryDevice]
     public private(set) var access: [LibraryAccess]
-    public private(set) var home: LibraryHome?
+    public private(set) var home: LibraryHome? {
+        didSet { if extraHomes.isEmpty, let home { mainHomeID = home.id.isEmpty ? "main" : home.id } }
+    }
+    /// Homes added in the preview, after `home`.
+    private var extraHomes: [LibraryHome] = []
+    private var mainHomeID = "main"
+    public var homes: [LibraryHome] {
+        guard let home else { return [] }
+        let first = LibraryHome(id: home.id.isEmpty ? "main" : home.id, name: home.name, address: home.address,
+                                isDefault: home.isDefault, isMain: false, unreachable: false)
+        return ([first] + extraHomes)
+            .map { var h = $0; h.isMain = h.id == mainHomeID; return h }
+            .sorted { $0.isMain && !$1.isMain }
+    }
 
     /// Whether a passkey for the library can be found on this device (for `signInWithPasskey()`).
-    public var passkeyHere: Bool
+    var passkeyHere: Bool
     /// The next passkey sheet is cancelled by the person.
-    public var cancelsNextPasskey = false
-    public private(set) var journey: Journey?
+    var cancelsNextPasskey = false
+    private(set) var journey: Journey?
     /// What was called, in order, for tests.
-    public private(set) var calls: [String] = []
+    private(set) var calls: [String] = []
     /// Asked to be let in, and how many times it checked.
-    public private(set) var checks = 0
+    private(set) var checks = 0
     private var approved = false
     private var setAside = 0
 
@@ -70,13 +82,13 @@ import Observation
     }
 
     /// A flow that walks `journey` from `start()`.
-    public convenience init(journey: Journey) {
+    convenience init(journey: Journey) {
         let passkey: Bool = if case .newDeviceWithPasskey = journey { true } else { false }
         self.init(state: .starting, protection: .thisDeviceOnly, passkeyHere: passkey)
         self.journey = journey
     }
 
-    public func put(_ state: LibraryState) { self.state = state }
+    func put(_ state: LibraryState) { self.state = state }
     public func show(_ kind: LibraryNotice.Kind) { notice = LibraryNotice(kind: kind) }
 
     // MARK: LibraryFlow
@@ -165,7 +177,7 @@ import Observation
     }
 
     /// The other device scanned the code and allowed this one.
-    public func approveFromOtherDevice() { approved = true }
+    func approveFromOtherDevice() { approved = true }
 
     public func checkAgain() async {
         calls.append("checkAgain")
@@ -198,6 +210,30 @@ import Observation
         await work { access.removeAll { $0.id == id } }
     }
 
+    public func addHome(address: URL, setupCode: String?) async {
+        calls.append("addHome")
+        guard keys.filter(\.changesKeys).count >= 2 else { notice = LibraryNotice(kind: .homeNeedsSecondKey); return }
+        guard address.scheme == "https", let host = address.host() else { notice = LibraryNotice(kind: .homeAddressInvalid); return }
+        await work { extraHomes.append(LibraryHome(id: host, name: host, address: address, isDefault: false, isMain: false, unreachable: false)) }
+    }
+
+    public func makeMainHome(_ id: String) async {
+        calls.append("makeMainHome")
+        await work { if homes.contains(where: { $0.id == id }) { mainHomeID = id } }
+    }
+
+    public func removeHome(_ id: String) async {
+        calls.append("removeHome")
+        guard homes.count > 1, id != mainHomeID else { notice = LibraryNotice(kind: .homeCannotRemove); return }
+        await work {
+            if extraHomes.contains(where: { $0.id == id }) { extraHomes.removeAll { $0.id == id } }
+            else if let next = extraHomes.first {
+                extraHomes.removeFirst()
+                home = LibraryHome(id: next.id, name: next.name, address: next.address, isDefault: false, isMain: true, unreachable: false)
+            }
+        }
+    }
+
     public func setAsideAndContinue() async {
         calls.append("setAsideAndContinue")
         switch state {
@@ -215,7 +251,7 @@ import Observation
     }
 
     /// Items moved aside by `setAsideAndContinue()`, never deleted.
-    public var itemsSetAside: Int { setAside }
+    var itemsSetAside: Int { setAside }
 
     // MARK: Helpers
 

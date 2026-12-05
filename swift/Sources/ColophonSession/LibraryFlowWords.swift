@@ -1,30 +1,45 @@
-import ColophonSession
 import Foundation
 
 /// Every sentence the shared library screens show, for one app on one device. The screens take their words from here, so
 /// the tests can read all of them. Words used: library, key, passkey, security key, this iPhone, device, home, access,
 /// remove; "sign in" only on the quiet welcome control.
 public struct LibraryFlowWords: Sendable, Equatable {
-    public var appName: String
-    public var collection: String
-    public var items: String
-    public var device: String
+    var appName: String
+    var collection: String
+    var items: String
+    var device: String
     public init(appName: String, collection: String, items: String, device: String) {
         self.appName = appName; self.collection = collection; self.items = items; self.device = device
     }
 
     /// "this iPhone", "This iPhone".
-    public var thisDevice: String { "this \(device)" }
-    public var capitalThisDevice: String { "This \(device)" }
+    var thisDevice: String { "this \(device)" }
+    var capitalThisDevice: String { "This \(device)" }
 
     /// "3 books", "1 book" (a plain English plural: the app gives the plural, the singular drops a final "s").
-    public func count(_ n: Int) -> String {
+    func count(_ n: Int) -> String {
         if n == 1, items.hasSuffix("s") { return "1 \(items.dropLast())" }
         return "\(n) \(items)"
     }
 
     static func list(_ names: [String]) -> String { names.formatted(.list(type: .or)) }
     static func andList(_ names: [String]) -> String { names.formatted(.list(type: .and)) }
+
+    /// A part of the library as a person names it, mid-sentence. Parts outside this list show their own name.
+    public static func part(_ namespace: String) -> String {
+        switch namespace {
+        case "listening.podcasts": "podcasts"
+        case "reading.saved": "saved articles"
+        case "reading.books": "books"
+        case "notes": "notes"
+        case "connections": "connections"
+        default: namespace
+        }
+    }
+    /// The parts a person sees, in order; `library` (which app opens what) is the library's own and never listed.
+    static func parts(_ namespaces: [String]) -> String {
+        andList(namespaces.filter { $0 != "library" }.map(part))
+    }
 
     // MARK: Moments in the app (M2, M3, M5)
 
@@ -54,7 +69,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let doneTitle = "Done"
         public static let doneLine = "Your library opens on any device that has your passkey."
         public static let doneButton = "Done"
-        public static let working = "Waiting for your passkey"
+        static let working = "Waiting for your passkey"
     }
 
     public func welcomeBack(itemsOnTheirWay: Int?) -> (title: String, line: String) {
@@ -75,14 +90,14 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public enum SignIn {
         public static let prompt = "Already have a library?"
         public static let action = "Sign in"
-        public static let working = "Looking for your passkey"
+        static let working = "Looking for your passkey"
         public static let askAnother = "Use Another Device"
     }
     public var noPasskeyHere: String { "No passkey for a library is on \(thisDevice)." }
 
     // MARK: Full screens (states other than open)
 
-    public func foundRecords(_ found: FoundLibrary, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
+    func foundRecords(_ found: FoundLibrary, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
         var lines: [String] = []
         if found.canUsePasskey {
             lines.append(canAskAnotherDevice ? "Use your passkey to open it here, or let \(thisDevice) in from that device."
@@ -99,7 +114,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         return ("This is your library from another device", lines)
     }
-    public func otherLibrary(_ other: OtherLibrary) -> (title: String, lines: [String]) {
+    func otherLibrary(_ other: OtherLibrary) -> (title: String, lines: [String]) {
         var lines = ["\(capitalThisDevice) opens a different library. What \(appName) has here stays on \(thisDevice), kept aside, and is not deleted."]
         if !other.unsentItemsKnown {
             lines.insert("Some \(items) here may never have been sent.", at: 0)
@@ -108,7 +123,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         return ("\(appName) has \(items) from another library", lines)
     }
-    public func removed(_ removed: RemovedDevice, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
+    func removed(_ removed: RemovedDevice, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
         var title = "\(capitalThisDevice) was removed from the library"
         if let since = removed.since { title += " on \(Self.day(since))" }
         var lines: [String] = []
@@ -116,7 +131,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if canAskAnotherDevice { lines.append("You can ask a device that has your library to let \(thisDevice) back in.") }
         return (title, lines)
     }
-    public var unreachable: (title: String, lines: [String]) {
+    var unreachable: (title: String, lines: [String]) {
         ("Can’t reach your library yet", ["Check that \(thisDevice) is online. Nothing here is lost."])
     }
     public func waiting(_ waiting: WaitingForDevice) -> (title: String, lines: [String]) {
@@ -130,13 +145,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     public enum Controls {
         public static let usePasskey = "Use Passkey"
-        public static let showCode = "Show Code"
-        public static let showCodeInstead = "Ask Another Device Instead"
+        static let showCode = "Show Code"
+        static let showCodeInstead = "Ask Another Device Instead"
         public static let setAside = "Set Aside and Start Fresh"
-        public static let keepAside = "Keep Them Aside and Continue"
-        public static let askToRejoin = "Ask to Rejoin"
-        public static let leave = "Leave"
-        public static let tryAgain = "Try Again"
+        static let keepAside = "Keep Them Aside and Continue"
+        static let askToRejoin = "Ask to Rejoin"
+        static let leave = "Leave"
+        static let tryAgain = "Try Again"
         public static let shareLink = "Share Link"
         public static let cancel = "Cancel"
         public static let unlock = "Open Library"
@@ -182,6 +197,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."
         case .notAvailableYet: return "This key isn’t available on this device yet."
         case .keyPending: return "Your home is still checking the key change. Try again to finish."
+        case .homeNeedsSecondKey: return "Add a passkey before a second home. With one key, a home that stops working could never be removed."
+        case .homeAddressInvalid: return "That address can’t be used. Enter the home’s address, starting with https://."
+        case .homeRefused: return "That home didn’t accept the request. Check the address and setup code."
+        case .homeCannotRemove: return "Make another home the main home before removing this one."
         case .homeBusy(let at):
             guard let at, at > now else { return "Your home is busy. \(appName) will try again in a moment." }
             return "Your home is busy. \(appName) will try again \(Self.when(at, now: now))."
@@ -199,9 +218,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let devices = "Devices"
         public static let access = "Apps & agents"
         public static let letIn = "Let a Device In"
+        public static let letAgentIn = "Let an App or Agent In"
         public static let advanced = "Advanced"
         public static let home = "Home"
+        public static let homes = "Homes"
         public static let howItWorks = "How this works"
+        public static let copyAddress = "Copy Library Address"
+        public static let copied = "Copied"
         public static let leave = "Leave This Library"
     }
     public func rowStatus(protection: LibraryProtection, home: LibraryHome?, offline: Bool) -> String {
@@ -258,13 +281,20 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     public func accessLines(_ access: LibraryAccess, now: Date = Date()) -> [String] {
         var lines: [String] = []
-        if !access.reads.isEmpty { lines.append("Reads " + Self.andList(access.reads)) }
-        if !access.changes.isEmpty { lines.append("Changes " + Self.andList(access.changes)) }
+        if !access.reads.isEmpty { lines.append("Reads " + Self.parts(access.reads)) }
+        if !access.changes.isEmpty { lines.append("Changes " + Self.parts(access.changes)) }
         if access.reads.isEmpty && access.changes.isEmpty { lines.append("Nothing in your library") }
         if let ends = access.ends { lines.append(ends > now ? "Access ends \(Self.day(ends, now: now))" : "Access ended \(Self.day(ends, now: now))") }
         return lines
     }
     public static let noAccess = "No other apps or agents can use your library."
+    public enum Suggestions {
+        public static let title = "Waiting for you"
+        public static let footer = "Apps and agents that can only suggest changes leave them here. Nothing changes until you accept."
+        public static let accept = "Accept"
+        public static let decline = "Don’t Accept"
+        public static func from(_ name: String, part: String) -> String { "From \(name), in \(part)" }
+    }
     public static let removeAccess = "Remove"
     public func removeAccessConfirmation(_ name: String) -> (title: String, message: String) {
         ("Remove access for “\(name)”?", "It can no longer read or change your library. What it already read stays with it.")
@@ -274,6 +304,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     public enum LetIn {
         public static let title = "Let a Device In"
+        public static let agentTitle = "Let an App or Agent In"
+        public static let agentScanLine = "Point this camera at the code the app or agent shows, or paste its line."
+        public static let endTitle = "Access"
+        public static let endDay = "For a day"
+        public static let endMonth = "For 30 days"
+        public static let endNever = "Until you remove it"
+        public static let endAsked = "Until the time it asked for"
         public static let scanLine = "Point this camera at the code on the other device."
         public static let pasteLine = "Copy the code or a picture of it on the other device, then paste it here."
         public static let paste = "Paste Code"
@@ -285,11 +322,20 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let refuse = "Don’t Allow"
         public static let cancel = "Cancel"
     }
-    public func letIn(_ asking: DeviceAsking) -> (title: String, lines: [String]) {
-        var lines = ["It calls itself “\(asking.name)”."]
-        if !asking.reads.isEmpty { lines.append("It will read \(Self.andList(asking.reads)).") }
-        if !asking.changes.isEmpty { lines.append("It will change \(Self.andList(asking.changes)).") }
-        if asking.reads.isEmpty && asking.changes.isEmpty { lines.append("It asks for nothing in your library.") }
+    public func letIn(_ asking: DeviceAsking, now: Date = Date()) -> (title: String, lines: [String]) {
+        var lines: [String] = switch asking.kind {
+        case .device: ["It calls itself “\(asking.name)”."]
+        case .app: ["An app that calls itself “\(asking.name)”."]
+        case .agent: ["An agent that calls itself “\(asking.name)”. It acts for you, wherever it runs."]
+        }
+        let reads = asking.reads.filter { $0 != "library" }
+        if !reads.isEmpty { lines.append("It will read \(Self.parts(reads)).") }
+        if !asking.changes.isEmpty { lines.append("It will change \(Self.parts(asking.changes)).") }
+        if !asking.suggests.isEmpty {
+            lines.append("It can suggest changes to \(Self.parts(asking.suggests)). Nothing changes until you accept.")
+        }
+        if reads.isEmpty && asking.changes.isEmpty { lines.append("It asks for nothing in your library.") }
+        if asking.kind != .device, let ends = asking.ends { lines.append("Its access ends \(Self.day(ends, now: now)).") }
         return ("Let “\(asking.name)” in?", lines)
     }
     public func letInDone(_ name: String) -> String { "\(name) can now open your library." }
@@ -298,6 +344,22 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     public static let homeLine = "Where your library is kept."
     public var homeNone: String { "None yet. Your library is on \(thisDevice) only, until you add a passkey." }
+    public static let homesLine = "Each home keeps a full copy of your library, locked so only your devices can read it. If one stops working, your devices sync through another."
+    public static let homeMain = "Main home"
+    public static let homeUnreachable = "Not reached on the last sync"
+    public static let homeAdd = "Add a Home"
+    public static let homeAddTitle = "Add a Home"
+    public static let homeAddAddress = "Address"
+    public static let homeAddAddressPrompt = "https://home.example.org"
+    public static let homeAddCode = "Setup code"
+    public static let homeAddCodePrompt = "If your home printed one"
+    public static let homeAddLine = "A home you run or rent. It keeps a copy it cannot read, and learns when your devices sync."
+    public static let homeAddButton = "Add Home"
+    public static let homeMakeMain = "Make Main Home"
+    public static let homeRemove = "Remove"
+    public static func homeRemoveConfirmation(_ name: String) -> (title: String, message: String, button: String) {
+        ("Remove \(name)?", "Your library stays on your devices and your other homes. \(name) no longer receives changes.", "Remove Home")
+    }
 
     // MARK: How this works
 

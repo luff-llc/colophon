@@ -4,6 +4,7 @@ swift.class MemoryClaimStore: final class MemoryClaimStore
 swift.class SQLiteClaimStore: final class SQLiteClaimStore
 swift.class SendFence: final class SendFence
 swift.class SessionCellHost: actor SessionCellHost
+swift.class SessionStreams: @MainActor final class SessionStreams
 swift.enum Base64: enum Base64
 swift.enum CellEvent: enum CellEvent
 swift.enum CellHostError.Code: enum Code
@@ -135,6 +136,7 @@ swift.init RebuildReason.init(rawValue:): init?(rawValue: String)
 swift.init SQLiteClaimStore.init(path:name:busyTimeout:): init(path: URL, name: String, busyTimeout: Duration = .seconds(5)) async throws
 swift.init SendFence.init(): init()
 swift.init SessionCellHost.Phase.init(rawValue:): init?(rawValue: String)
+swift.init SessionStreams.init(session:): @MainActor convenience init(session: ColophonSession)
 swift.init SocketHandlers.init(open:message:refused:closed:): init(open: @escaping @Sendable () -> Void, message: @escaping @Sendable (String) -> Void, refused: @escaping @Sendable (HttpAnswer) -> Void, closed: @escaping @Sendable (UInt32?) -> Void)
 swift.init StoredClaim.init(claim:fence:): init(claim: String?, fence: Fence)
 swift.init SystemClock.init(): init()
@@ -214,6 +216,8 @@ swift.method SessionCellHost.preconditionIsolated(_:file:line:): @backDeployed(b
 swift.method SessionCellHost.submit(_:json:): nonisolated func submit(_ name: String, json: String) -> CellCommand
 swift.method SessionCellHost.withSerialExecutor(_:): nonisolated func withSerialExecutor<T, E>(_ operation: (any SerialExecutor) throws(E) -> T) throws(E) -> T where E : Error, T : ~Copyable
 swift.method SessionCellHost.withSerialExecutor(_:): nonisolated func withSerialExecutor<T, E>(_ operation: nonisolated(nonsending) (any SerialExecutor) async throws(E) -> T) async throws(E) -> T where E : Error, T : ~Copyable
+swift.method SessionStreams.foreground(): @MainActor func foreground()
+swift.method SessionStreams.stop(): @MainActor func stop()
 swift.method StreamCell.deliver(_:): func deliver(_ frame: String)
 swift.method StreamCell.linkDown(): func linkDown()
 swift.method StreamCell.linkUp(): func linkUp()

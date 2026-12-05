@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 pub use specs::validate;
+pub(crate) use specs::{valid_id, validate_with_optional_id};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
@@ -79,6 +80,8 @@ struct Book {
     heads: Value,
     readings: Vec<Value>,
     loan: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holding: Option<Value>,
     deleted: bool,
     added: Order,
     creation: Value,
@@ -152,6 +155,7 @@ impl DomainModule for ReadingBooks {
             "editBook" => "edited a book",
             "deleteBook" => "removed a book",
             "setPlan" => "updated a reading plan",
+            "setHolding" => "updated a book holding",
             "position" => "updated reading progress",
             "addNote" => "added a book note",
             "editNote" => "edited a book note",
@@ -167,6 +171,27 @@ impl DomainModule for ReadingBooks {
         } else {
             ("book", "books")
         }
+    }
+    fn agent_policies(&self) -> &'static [(&'static str, crate::domain::AgentPolicy)] {
+        use crate::domain::AgentPolicy::{Allowed, ProposeOnly, Withheld};
+        // docs/agent-access.md §8.1: edits that replace a person's words are proposed;
+        // deletions and loans stay with the person.
+        &[
+            ("addBook", Allowed),
+            ("editBook", Allowed),
+            ("setPlan", Allowed),
+            ("setHolding", Allowed),
+            ("position", Allowed),
+            ("addNote", Allowed),
+            ("editNote", ProposeOnly),
+            ("resolveNote", ProposeOnly),
+            ("deleteBook", Withheld),
+            ("deleteNote", Withheld),
+            ("setCopyLoan", Withheld),
+        ]
+    }
+    fn role_fenced(&self, kind: &str) -> bool {
+        kind == "setCopyLoan"
     }
     fn operations(&self) -> Vec<Spec> {
         specs::operations()
@@ -184,7 +209,13 @@ impl DomainModule for ReadingBooks {
 }
 impl BooksState {
     fn projection(&self) -> Value {
-        json!({"books":self.books.iter().map(|(id,b)|(id,json!({"book":b.value,"heads":b.heads,"readings":b.readings,"loan":b.loan,"deleted":b.deleted}))).collect::<BTreeMap<_,_>>(),"notes":self.notes.iter().map(|(id,n)|(id,json!({"note":n.value,"deleted":n.deleted,"alternatives":n.alternatives}))).collect::<BTreeMap<_,_>>(),"conflicts":self.conflicts.iter().map(|(id,c)|(id,c.iter().map(|c|&c.row).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>(),"invalid":self.invalid})
+        json!({"books":self.books.iter().map(|(id,b)|{
+            let mut row = json!({"book":b.value,"heads":b.heads,"readings":b.readings,"loan":b.loan,"deleted":b.deleted});
+            if let Some(holding) = &b.holding {
+                row["holding"] = holding.clone();
+            }
+            (id, row)
+        }).collect::<BTreeMap<_,_>>(),"notes":self.notes.iter().map(|(id,n)|(id,json!({"note":n.value,"deleted":n.deleted,"alternatives":n.alternatives}))).collect::<BTreeMap<_,_>>(),"conflicts":self.conflicts.iter().map(|(id,c)|(id,c.iter().map(|c|&c.row).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>(),"invalid":self.invalid})
     }
     fn invalid(&mut self, op: &AdmittedOperation, reason: &str) {
         self.invalid
@@ -313,13 +344,14 @@ impl ReadingBooks {
             );
             extensions(&mut value, op);
             stamp(&mut value, op);
-            state.books.insert(id.into(),Book{value,heads:json!({"metadata":op.id,"plan":op.id,"progress":null,"loan":null,"activity":op.id}),readings:vec![json!({"id":op.id,"status":"unplanned","started":null,"finished":null,"revision":op.id,"extensions":{}})],loan:None,deleted:false,added:order(op,id),creation:op.payload.clone(),note_count:0});
+            state.books.insert(id.into(),Book{value,heads:json!({"metadata":op.id,"plan":op.id,"progress":null,"loan":null,"activity":op.id}),readings:vec![json!({"id":op.id,"status":"unplanned","started":null,"finished":null,"revision":op.id,"extensions":{}})],loan:None,holding:None,deleted:false,added:order(op,id),creation:op.payload.clone(),note_count:0});
             state.index(id, true);
             return;
         }
         let component = match op.kind.as_str() {
             "editBook" => "metadata",
             "setPlan" => "plan",
+            "setHolding" => "holding",
             "position" => "progress",
             "setCopyLoan" => "loan",
             _ => "activity",
@@ -374,6 +406,10 @@ impl ReadingBooks {
                 }
                 "position" => {
                     patch(&mut book.value, &op.payload, &["fraction", "page"]);
+                }
+                "setHolding" => {
+                    let holding = book.holding.get_or_insert_with(|| json!({}));
+                    patch(holding, &op.payload, &["ownership", "format", "via"]);
                 }
                 "setCopyLoan" => {
                     let mut loan = json!({});
