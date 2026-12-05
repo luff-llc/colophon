@@ -69,7 +69,7 @@ public struct LibrarySignInControl: View {
             }
         }
         .disabled(flow.isWorking)
-        .tint(presentation.accent)
+        .actionAccent(presentation.accent)
         .confirmationDialog(presentation.words.signInConfirmation.title, isPresented: $confirming, titleVisibility: .visible) {
             Button(presentation.words.signInConfirmation.button) { signIn() }
                 .accessibilityIdentifier("library.signIn.confirm")
@@ -110,7 +110,7 @@ public struct LibraryPasskeyNudge: View {
         }
         .sheet(isPresented: $howItWorks) {
             NavigationStack { LibraryHowItWorksView(words: presentation.words) }
-                .tint(presentation.accent)
+                .actionAccent(presentation.accent)
                 #if os(macOS)
                 .frame(minWidth: 420, minHeight: 420)
                 #endif
@@ -150,7 +150,7 @@ public struct LibraryPasskeyNudge: View {
             .padding(.top, 2)
         }
         .surfaceCard()
-        .tint(presentation.accent)
+        .actionAccent(presentation.accent)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("library.nudge")
     }

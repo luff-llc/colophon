@@ -163,6 +163,7 @@ public struct LibraryFlowSettings: Sendable {
             state = .starting
             try await launch(tryQuietPasskey: quietPasskey && !settingAside)
         } catch {
+            Self.log.error("launch failed: \(Self.kind(of: error), privacy: .public)")
             if Self.notice(for: error) == .passkeyCancelled { state = previous }
             else { state = settingAside && state != .starting ? previous : .unreachable }
             notice = LibraryNotice(kind: Self.notice(for: error))
