@@ -39,6 +39,7 @@ mod session;
 mod sessions;
 mod now_playing;
 mod stream;
+mod tools;
 mod verify;
 mod websocket;
 
@@ -55,6 +56,7 @@ pub use sessions::{
     SessionEndpoint,
 };
 pub use stream::{stream_default_config, stream_redact_url, HomeStream};
+pub use tools::*;
 pub use types::*;
 #[cfg(feature = "web05")]
 pub(crate) use {convert::authority_objects, session::target_of};

@@ -15,6 +15,8 @@
 //! clock, randomness (a 32-byte seed per call, stretched by [`Drbg`]) and a small key-value store
 //! for the identity and pairings ([`GatewayStore`]): files in a member directory for the CLI, the
 //! app's own protected storage for an app.
+pub mod mcp;
+
 use crate::v05::encoding::hex;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};

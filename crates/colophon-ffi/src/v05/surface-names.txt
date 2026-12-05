@@ -519,6 +519,10 @@ fn:account_verify_history
 fn:account_verify_with_passkey
 fn:account_webauthn_check
 fn:account_webauthn_prf_input
+fn:library_tools_begin
+fn:library_tools_failed
+fn:library_tools_proposed
+fn:library_tools_read
 fn:now_playing_decode_anchor
 fn:now_playing_decode_presence
 fn:now_playing_projection
@@ -1045,6 +1049,16 @@ record:StreamStep.text
 record:StreamStep.until
 record:StreamStep.url
 record:StreamStep.wake_at
+record:ToolsStep
+record:ToolsStep.answer
+record:ToolsStep.answered
+record:ToolsStep.call_id_json
+record:ToolsStep.input_json
+record:ToolsStep.name
+record:ToolsStep.namespace
+record:ToolsStep.propose
+record:ToolsStep.request_id
+record:ToolsStep.tool
 record:UnlockInput
 record:UnlockInput.controller
 record:UnlockInput.enc

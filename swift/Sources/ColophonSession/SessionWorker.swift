@@ -1890,6 +1890,10 @@ actor SessionWorker {
         let text = try await engine.run { try $0.queryJson(namespace: namespace, name: name, argsJson: args) }
         return Self.queryResult(text)
     }
+    func tools() async throws -> Data {
+        guard let engine else { throw SessionError.notReady }
+        return Data(try await engine.run { try $0.toolsJson() }.utf8)
+    }
     /// The engine's `{"ok":true,"value":X}` outcome as the bytes `DomainQueryResult` decodes.
     static func queryResult(_ text: String) -> Data {
         guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return Data(text.utf8) }

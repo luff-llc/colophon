@@ -14268,6 +14268,95 @@ public func FfiConverterTypeStreamStep_lower(_ value: StreamStep) -> RustBuffer 
 
 
 /**
+ * What one MCP message needs. With `answer`, send it (empty: send nothing, as for a
+ * notification) and stop. Otherwise make the call: a read (`propose` false) is the query
+ * `name` in `namespace` with `input_json` as its arguments (`read` is the namespace's view);
+ * an operation (`propose` true) is a proposal of kind `name` in `namespace` with
+ * `input_json` as its payload. Then pass `call_id_json` and `tool` to a finish function.
+ */
+public struct ToolsStep: Equatable, Hashable {
+    public let answered: Bool
+    public let answer: String
+    public let callIdJson: String
+    public let tool: String
+    public let namespace: String
+    public let name: String
+    public let propose: Bool
+    public let inputJson: String
+    public let requestId: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(answered: Bool, answer: String, callIdJson: String, tool: String, namespace: String, name: String, propose: Bool, inputJson: String, requestId: String?) {
+        self.answered = answered
+        self.answer = answer
+        self.callIdJson = callIdJson
+        self.tool = tool
+        self.namespace = namespace
+        self.name = name
+        self.propose = propose
+        self.inputJson = inputJson
+        self.requestId = requestId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ToolsStep: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeToolsStep: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ToolsStep {
+        return
+            try ToolsStep(
+                answered: FfiConverterBool.read(from: &buf), 
+                answer: FfiConverterString.read(from: &buf), 
+                callIdJson: FfiConverterString.read(from: &buf), 
+                tool: FfiConverterString.read(from: &buf), 
+                namespace: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                propose: FfiConverterBool.read(from: &buf), 
+                inputJson: FfiConverterString.read(from: &buf), 
+                requestId: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ToolsStep, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.answered, into: &buf)
+        FfiConverterString.write(value.answer, into: &buf)
+        FfiConverterString.write(value.callIdJson, into: &buf)
+        FfiConverterString.write(value.tool, into: &buf)
+        FfiConverterString.write(value.namespace, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.propose, into: &buf)
+        FfiConverterString.write(value.inputJson, into: &buf)
+        FfiConverterOptionString.write(value.requestId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToolsStep_lift(_ buf: RustBuffer) throws -> ToolsStep {
+    return try FfiConverterTypeToolsStep.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToolsStep_lower(_ value: ToolsStep) -> RustBuffer {
+    return FfiConverterTypeToolsStep.lower(value)
+}
+
+
+/**
  * One route of a slot the host answers: `Ecdh` against `enc`, or `Prf` with `salt`.
  */
 public struct UnlockInput: Equatable, Hashable {
@@ -21124,6 +21213,62 @@ public func streamRedactUrl(url: String) -> String  {
 })
 }
 /**
+ * Read one MCP message (`body`, a JSON-RPC object) from a chat app paired through the
+ * gateway. `tools_json` is the device's own tool list (the engine's `tools_json`); the
+ * pairing sees its reads and, when `may_propose`, its operations as proposals, never a write.
+ */
+public func libraryToolsBegin(body: Data, toolsJson: String, mayPropose: Bool)throws  -> ToolsStep  {
+    return try  FfiConverterTypeToolsStep_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_library_tools_begin(
+        FfiConverterData.lower(body),
+        FfiConverterString.lower(toolsJson),
+        FfiConverterBool.lower(mayPropose),uniffiCallStatus
+    )
+})
+}
+/**
+ * The answer to a call that failed: a reason code and a detail.
+ */
+public func libraryToolsFailed(callIdJson: String, tool: String, reason: String, detail: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_library_tools_failed(
+        FfiConverterString.lower(callIdJson),
+        FfiConverterString.lower(tool),
+        FfiConverterString.lower(reason),
+        FfiConverterString.lower(detail),uniffiCallStatus
+    )
+})
+}
+/**
+ * The answer to a proposal made in `namespace`: `proposal` is its operation ID.
+ */
+public func libraryToolsProposed(callIdJson: String, tool: String, namespace: String, proposal: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_library_tools_proposed(
+        FfiConverterString.lower(callIdJson),
+        FfiConverterString.lower(tool),
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(proposal),uniffiCallStatus
+    )
+})
+}
+/**
+ * The answer to a read: `value_json` is the query's value.
+ */
+public func libraryToolsRead(callIdJson: String, tool: String, valueJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_library_tools_read(
+        FfiConverterString.lower(callIdJson),
+        FfiConverterString.lower(tool),
+        FfiConverterString.lower(valueJson),uniffiCallStatus
+    )
+})
+}
+/**
  * The §2.2 date text of a millisecond time.
  */
 public func accountFormatDate(ms: Int64)throws  -> String  {
@@ -21308,6 +21453,18 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_stream_redact_url() != 1125) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_library_tools_begin() != 55329) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_library_tools_failed() != 20880) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_library_tools_proposed() != 31880) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_library_tools_read() != 53839) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_format_date() != 57652) {
