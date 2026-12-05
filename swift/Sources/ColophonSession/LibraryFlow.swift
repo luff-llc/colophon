@@ -170,13 +170,25 @@ public struct LibraryHome: Sendable, Equatable {
 
 /// A request another device showed, read and checked, for the person to allow or refuse.
 public struct DeviceAsking: Sendable, Equatable, Identifiable {
+    /// What is asking: another device of the person's, an app from another maker, or an agent (a program acting for them).
+    public enum Kind: Sendable, Equatable { case device, app, agent }
     public var id: String
-    /// What the asking device calls itself. Shown as its own claim.
+    /// What the asking device, app or agent calls itself. Shown as its own claim.
     public var name: String
+    public var kind: Kind
     public var reads: [String]
     public var changes: [String]
-    public init(id: String, name: String, reads: [String], changes: [String]) {
-        self.id = id; self.name = name; self.reads = reads; self.changes = changes
+    /// The parts it may only suggest changes to: each change waits for the person (propose access).
+    public var suggests: [String]
+    /// The end of its access. Starts as the end the request asks for (nil: none); the approving screen may set an earlier
+    /// one before `allow`, never a later one.
+    public var ends: Date?
+    /// The end the request itself asked for, kept so the screen cannot offer a later one.
+    public let askedEnd: Date?
+    public init(id: String, name: String, kind: Kind = .device, reads: [String], changes: [String],
+                suggests: [String] = [], ends: Date? = nil) {
+        self.id = id; self.name = name; self.kind = kind; self.reads = reads; self.changes = changes
+        self.suggests = suggests; self.ends = ends; self.askedEnd = ends
     }
 }
 

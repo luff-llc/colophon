@@ -513,6 +513,41 @@ import ColophonKeys
         await session.lock()
     }
 
+    /// Step 2 of the full-system path: the phone lets an agent in from the line the `colophon` CLI prints (base64url of the
+    /// signed request), with an end it chooses, and the agent then shows under Apps & agents with that end.
+    @Test func letsAnAgentInFromItsRequestLineWithAnEnd() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First")
+        let flow = fixture.flow(app, named: "First")
+        await flow.start()
+        let session = try #require(flow.session)
+        let account = try #require(session.libraryID)
+        let agent = fixture.app("Agent", items: MemoryKeychainItems())
+        let base = agent.configuration(home: nil)
+        let configuration = SessionConfiguration(memberLabel: "Claude Code", memberKind: .agent, namespaces: base.namespaces,
+                                                 requestNamespaces: base.requestNamespaces, access: [.read],
+                                                 libraryNamespaces: base.libraryNamespaces, location: base.location,
+                                                 privateContainer: base.privateContainer, keys: base.keys,
+                                                 ownerController: base.ownerController, createWithoutHome: true)
+        let raw = try await OwnRequest.make(configuration, keys: agent.keychain.keys, account: account,
+                                            nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        let line = SessionWorker.base64url(raw)
+        #expect(DeviceLibraryFlow.requestEnvelope("  \(line)\n") == raw)
+        #expect(DeviceLibraryFlow.requestEnvelope("not a request") == nil)
+        var asking = try #require(await flow.read(code: line))
+        #expect(asking.kind == .agent)
+        #expect(asking.changes.isEmpty)
+        let end = Date().addingTimeInterval(86_400)
+        asking.ends = end
+        await flow.allow(asking)
+        #expect(flow.notice == nil)
+        let entry = try #require(flow.access.first { $0.id == asking.id })
+        let ends = try #require(entry.ends)
+        #expect(abs(ends.timeIntervalSince(end)) < 2)
+        #expect(!flow.devices.contains { $0.id == asking.id })
+        await session.lock()
+    }
+
     @Test func nudgesPersistAndLeavingKeepsLocalRecordsAndTheLastOwner() async throws {
         let fixture = try Fixture()
         let app = fixture.app("First", folder: true)

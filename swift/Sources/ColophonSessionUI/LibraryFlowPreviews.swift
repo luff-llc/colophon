@@ -57,7 +57,14 @@ import SwiftUI
         case "letIn.asking":
             NavigationStack {
                 LibraryAskingCard(asking: DeviceAsking(id: "ipad", name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"]),
-                                  words: presentation.words, working: false, allow: {}, refuse: {})
+                                  words: presentation.words, working: false, allow: { _ in }, refuse: {})
+            }
+            .tint(presentation.accent)
+        case "letIn.agent":
+            NavigationStack {
+                LibraryAskingCard(asking: DeviceAsking(id: "agent", name: "Claude Code on Studio Mac", kind: .agent,
+                                                       reads: ["reading.saved", "notes"], changes: [], suggests: ["notes"]),
+                                  words: presentation.words, working: false, allow: { _ in }, refuse: {})
             }
             .tint(presentation.accent)
         case "howItWorks":

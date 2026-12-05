@@ -26,6 +26,22 @@ public struct LibraryFlowWords: Sendable, Equatable {
     static func list(_ names: [String]) -> String { names.formatted(.list(type: .or)) }
     static func andList(_ names: [String]) -> String { names.formatted(.list(type: .and)) }
 
+    /// A part of the library as a person names it. Parts outside this list show their own name.
+    public static func part(_ namespace: String) -> String {
+        switch namespace {
+        case "listening.podcasts": "Podcasts"
+        case "reading.saved": "Saved articles"
+        case "reading.books": "Books"
+        case "notes": "Notes"
+        case "connections": "Connections"
+        default: namespace
+        }
+    }
+    /// The parts a person sees, in order; `library` (which app opens what) is the library's own and never listed.
+    static func parts(_ namespaces: [String]) -> String {
+        andList(namespaces.filter { $0 != "library" }.map(part))
+    }
+
     // MARK: Moments in the app (M2, M3, M5)
 
     public enum Arrival {
@@ -197,6 +213,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let devices = "Devices"
         public static let access = "Apps & agents"
         public static let letIn = "Let a Device In"
+        public static let letAgentIn = "Let an App or Agent In"
         public static let advanced = "Advanced"
         public static let home = "Home"
         public static let howItWorks = "How this works"
@@ -256,8 +273,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     public func accessLines(_ access: LibraryAccess, now: Date = Date()) -> [String] {
         var lines: [String] = []
-        if !access.reads.isEmpty { lines.append("Reads " + Self.andList(access.reads)) }
-        if !access.changes.isEmpty { lines.append("Changes " + Self.andList(access.changes)) }
+        if !access.reads.isEmpty { lines.append("Reads " + Self.parts(access.reads)) }
+        if !access.changes.isEmpty { lines.append("Changes " + Self.parts(access.changes)) }
         if access.reads.isEmpty && access.changes.isEmpty { lines.append("Nothing in your library") }
         if let ends = access.ends { lines.append(ends > now ? "Access ends \(Self.day(ends, now: now))" : "Access ended \(Self.day(ends, now: now))") }
         return lines
@@ -272,6 +289,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     public enum LetIn {
         public static let title = "Let a Device In"
+        public static let agentTitle = "Let an App or Agent In"
+        public static let agentScanLine = "Point this camera at the code the app or agent shows, or paste its line."
+        public static let endTitle = "Access"
+        public static let endDay = "For a day"
+        public static let endMonth = "For 30 days"
+        public static let endNever = "Until you remove it"
+        public static let endAsked = "Until the time it asked for"
         public static let scanLine = "Point this camera at the code on the other device."
         public static let pasteLine = "Copy the code or a picture of it on the other device, then paste it here."
         public static let paste = "Paste Code"
@@ -283,11 +307,20 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let refuse = "Don’t Allow"
         public static let cancel = "Cancel"
     }
-    public func letIn(_ asking: DeviceAsking) -> (title: String, lines: [String]) {
-        var lines = ["It calls itself “\(asking.name)”."]
-        if !asking.reads.isEmpty { lines.append("It will read \(Self.andList(asking.reads)).") }
-        if !asking.changes.isEmpty { lines.append("It will change \(Self.andList(asking.changes)).") }
-        if asking.reads.isEmpty && asking.changes.isEmpty { lines.append("It asks for nothing in your library.") }
+    public func letIn(_ asking: DeviceAsking, now: Date = Date()) -> (title: String, lines: [String]) {
+        var lines: [String] = switch asking.kind {
+        case .device: ["It calls itself “\(asking.name)”."]
+        case .app: ["An app that calls itself “\(asking.name)”."]
+        case .agent: ["An agent that calls itself “\(asking.name)”. It acts for you, wherever it runs."]
+        }
+        let reads = asking.reads.filter { $0 != "library" }
+        if !reads.isEmpty { lines.append("It will read \(Self.parts(reads)).") }
+        if !asking.changes.isEmpty { lines.append("It will change \(Self.parts(asking.changes)).") }
+        if !asking.suggests.isEmpty {
+            lines.append("It can suggest changes to \(Self.parts(asking.suggests)). Nothing changes until you accept.")
+        }
+        if reads.isEmpty && asking.changes.isEmpty { lines.append("It asks for nothing in your library.") }
+        if asking.kind != .device, let ends = asking.ends { lines.append("Its access ends \(Self.day(ends, now: now)).") }
         return ("Let “\(asking.name)” in?", lines)
     }
     public func letInDone(_ name: String) -> String { "\(name) can now open your library." }

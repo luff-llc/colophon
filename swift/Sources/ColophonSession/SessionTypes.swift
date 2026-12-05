@@ -273,6 +273,14 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
     /// The access it asks for: read, plus write when any record entry asks for it.
     public var access: [AccessKind] { writeNamespaces.isEmpty ? [.read] : [.read, .write] }
     var writeNamespaces: [String] { records.filter { $0.1 == "write" }.map(\.0) }
+    /// The namespaces it asks to suggest changes to (`propose` access, spec §11.6): its changes wait for a person.
+    var proposeNamespaces: [String] { records.filter { $0.1 == "propose" }.map(\.0) }
+    /// The end the request itself asks for (`terms.expires`), if any.
+    var requestedEnd: Date? {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8)) as? [String: Any],
+              let text = object["expires"] as? String else { return nil }
+        return try? Date(text, strategy: .iso8601)
+    }
     /// The services it asks for (spec §10.1), read from its terms.
     public var services: [ServiceTerms] { SessionWorker.requestedServices(termsJSON) }
     private var records: [(String, String)] {

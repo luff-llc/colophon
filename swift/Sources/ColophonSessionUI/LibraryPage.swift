@@ -378,6 +378,7 @@ struct LibraryAccessView: View {
     let flow: any LibraryFlow
     let presentation: LibraryFlowPresentation
     @State private var removing: LibraryAccess?
+    @State private var lettingIn = false
 
     var body: some View {
         let words = presentation.words
@@ -398,10 +399,17 @@ struct LibraryAccessView: View {
                     .accessibilityIdentifier("library.access.\(access.id)")
                 }
             }
+            Section {
+                Button { lettingIn = true } label: {
+                    LibraryRowLabel(title: LibraryFlowWords.Page.letAgentIn, symbol: "qrcode.viewfinder", value: nil)
+                }
+                .accessibilityIdentifier("library.access.letIn")
+            }
         }
         .formStyle(.grouped)
         .navigationTitle(LibraryFlowWords.Page.access)
         .disabled(flow.isWorking)
+        .sheet(isPresented: $lettingIn) { LibraryLetDeviceInSheet(flow: flow, presentation: presentation, forAgents: true) }
         .confirmationDialog(removing.map { words.removeAccessConfirmation($0.name).title } ?? "",
                             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             titleVisibility: .visible, presenting: removing) { access in

@@ -758,33 +758,64 @@ public struct LibraryFlowSettings: Sendable {
         if let pendingApproval { try? await session.abandonApproval(pendingApproval.scanned.pairing) }
         pendingApproval = nil
         let context = session.context
-        guard code.utf8.count <= 1 << 16,
-              let scanned = try? await session.scanRequest(Data(code.utf8)), session.context == context else { return nil }
+        guard let envelope = Self.requestEnvelope(code),
+              let scanned = try? await session.scanRequest(envelope), session.context == context else { return nil }
         let request = scanned.request
-        guard request.kind == .device, request.id != session.memberID else {
+        let kind: DeviceAsking.Kind? = switch request.kind {
+        case .device: .device
+        case .app: .app
+        case .agent: .agent
+        default: nil
+        }
+        guard let kind, request.id != session.memberID else {
             try? await session.abandonApproval(scanned.pairing)
             return nil
         }
-        let asking = DeviceAsking(id: request.id, name: request.label, reads: request.namespaces,
-                                  changes: request.writeNamespaces)
+        let asking = DeviceAsking(id: request.id, name: request.label, kind: kind, reads: request.namespaces,
+                                  changes: request.writeNamespaces, suggests: request.proposeNamespaces,
+                                  ends: request.requestedEnd)
         pendingApproval = (asking, scanned, context)
         return asking
     }
 
+    /// The signed request a code carries: the envelope's JSON as another device's QR code shows it, or the same bytes as
+    /// one base64url line, as the `colophon` CLI, Galley and the web join print it. Nil for anything else.
+    nonisolated static func requestEnvelope(_ code: String) -> Data? {
+        let text = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.utf8.count <= 1 << 17 else { return nil }
+        if text.hasPrefix("{") { return text.utf8.count <= 1 << 16 ? Data(text.utf8) : nil }
+        guard text.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
+        var base64 = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
+        guard let bytes = Data(base64Encoded: base64), bytes.count <= 1 << 16, bytes.first == UInt8(ascii: "{") else { return nil }
+        return bytes
+    }
+
+    /// Allows the request read by `read(code:)`. `asking.ends` may be earlier than the end the request asked for, never
+    /// later and never removed when it asked for one; the access then ends at that time (`terms.expires`).
     public func allow(_ asking: DeviceAsking) async {
         await manage { session in
-            guard let approval = pendingApproval, approval.asking == asking, approval.context == session.context else {
+            guard let approval = pendingApproval, approval.asking.id == asking.id, approval.context == session.context else {
                 throw SessionError.destinationChanged
             }
+            if let asked = approval.asking.askedEnd, asking.ends.map({ $0 > asked }) ?? true { throw SessionError.invalidCommand }
             pendingApproval = nil
-            try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing)
+            let grant = asking.ends.map {
+                RecordGrantOptions(namespaces: nil, access: nil, expires: Self.termsDate($0), writeBudget: nil)
+            }
+            try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing, grant: grant)
             if session.hasConfiguredHomes { await session.syncNow() }
         }
     }
 
+    /// A date as terms write it (spec 0.5 §2: UTC `YYYY-MM-DDTHH:mm:ssZ`).
+    nonisolated static func termsDate(_ date: Date) -> String {
+        date.formatted(Date.ISO8601FormatStyle())
+    }
+
     public func refuse(_ asking: DeviceAsking) async {
         await manage { session in
-            guard let approval = pendingApproval, approval.asking == asking, approval.context == session.context else {
+            guard let approval = pendingApproval, approval.asking.id == asking.id, approval.context == session.context else {
                 throw SessionError.destinationChanged
             }
             pendingApproval = nil
