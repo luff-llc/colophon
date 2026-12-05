@@ -223,6 +223,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let home = "Home"
         public static let homes = "Homes"
         public static let howItWorks = "How this works"
+        public static let copyAddress = "Copy Library Address"
+        public static let copied = "Copied"
         public static let leave = "Leave This Library"
     }
     public func rowStatus(protection: LibraryProtection, home: LibraryHome?, offline: Bool) -> String {
