@@ -85,6 +85,13 @@ fn same(a: &str, b: &str) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Pairings, kept in `<member>/mcp-pairings/`.
 
+/// The running relay server's status: its process, whether the tunnel is open, and since when.
+const STATUS: &str = "server.json";
+/// `mcp-code` asks the running server for a new selection code through this file…
+const CODE_REQUEST: &str = "code-request";
+/// …and the server answers in this one.
+const CODE_REPLY: &str = "code-reply";
+
 /// The chat-app pairings of one member.
 pub struct Pairings {
     dir: PathBuf,
@@ -150,6 +157,19 @@ impl Pairings {
         }
         fs::rename(tmp, self.dir.join(name))?;
         Ok(())
+    }
+
+    fn remove(&self, name: &str) {
+        let _ = fs::remove_file(self.dir.join(name));
+    }
+
+    /// The running relay server's status, if its process is still alive.
+    fn server(&self) -> Option<Value> {
+        let v = self.read(STATUS)?;
+        let pid = i32::try_from(v["pid"].as_i64()?).ok()?;
+        let alive = rustix::process::Pid::from_raw(pid)
+            .is_some_and(|p| rustix::process::test_kill_process(p).is_ok());
+        alive.then_some(v)
     }
 
     fn requests(&self) -> Vec<Value> {
@@ -570,6 +590,60 @@ pub fn command(
                 format!("Refused \"{}\".", v["name"].as_str().unwrap_or("?"))
             };
             Ok(ok(json!({"ok": true, "pairing": v}), text))
+        }
+        "mcp-status" => {
+            let server = pairings.server();
+            let paired = pairings
+                .list(now)
+                .into_iter()
+                .filter(|p| p["state"] == "approved")
+                .count();
+            let connected = server.as_ref().is_some_and(|v| v["connected"] == true);
+            let text = match &server {
+                None => format!("No relay server is running here. {paired} chat apps paired."),
+                Some(v) => format!(
+                    "The relay server is running ({}since {}). {paired} chat apps paired.",
+                    if connected {
+                        "connected, "
+                    } else {
+                        "not connected, "
+                    },
+                    v["since"].as_str().unwrap_or("?")
+                ),
+            };
+            Ok(ok(
+                json!({"ok": true, "running": server.is_some(), "connected": connected,
+                    "since": server.as_ref().map(|v| v["since"].clone()), "paired": paired}),
+                text,
+            ))
+        }
+        "mcp-code" => {
+            if pairings.server().is_none() {
+                return Err(CliError::refused(
+                    "notRunning",
+                    "no relay server is running here: start `colophon mcp --relay <origin>`",
+                ));
+            }
+            pairings.remove(CODE_REPLY);
+            pairings.replace(CODE_REQUEST, &json!({"at": now}))?;
+            for _ in 0..50 {
+                if let Some(code) = pairings
+                    .read(CODE_REPLY)
+                    .and_then(|v| v["code"].as_str().map(str::to_string))
+                {
+                    pairings.remove(CODE_REPLY);
+                    return Ok(ok(
+                        json!({"ok": true, "code": code}),
+                        format!("Give the chat app this code to find this machine: {code}"),
+                    ));
+                }
+                (env.sleep)(200);
+            }
+            pairings.remove(CODE_REQUEST);
+            Err(CliError::refused(
+                "relayUnavailable",
+                "the relay did not give a selection code in time",
+            ))
         }
         "mcp-revoke" => {
             let [id] = positional.as_slice() else {
@@ -1164,6 +1238,11 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
         .replacen("http://", "ws://", 1);
     let url = format!("{ws_origin}/v1/tunnels/{tunnel}/connect");
     println!("{tunnel}");
+    let _ = router.pairings.replace(
+        STATUS,
+        &json!({"pid": std::process::id(), "connected": false,
+            "since": colophon_core::v05::write::format_date(env.now())}),
+    );
     let mut backoff = 1_000u64;
     let mut first = true;
     loop {
@@ -1198,7 +1277,6 @@ fn connect_once(
     router: &mut Router,
 ) -> CliResult<()> {
     use tungstenite::client::IntoClientRequest;
-    use tungstenite::Message;
     let mut request = url
         .into_client_request()
         .map_err(|e| CliError::transport(e.to_string()))?;
@@ -1219,16 +1297,37 @@ fn connect_once(
     let (mut socket, _) = tungstenite::connect(request)
         .map_err(|e| CliError::transport(format!("could not open the tunnel: {e}")))?;
     eprintln!("colophon mcp: connected to the relay");
-    set_timeout(&mut socket, 1_000);
+    let status = |pairings: &Pairings, connected: bool, since: i64| {
+        let _ = pairings.replace(
+            STATUS,
+            &json!({"pid": std::process::id(), "connected": connected,
+                "since": colophon_core::v05::write::format_date(since)}),
+        );
+    };
+    status(&router.pairings, true, env.now());
+    let result = tunnel_loop(env, &mut socket, public, sealer, router);
+    status(&router.pairings, false, env.now());
+    result
+}
+
+fn tunnel_loop(
+    env: &mut Env,
+    socket: &mut Socket,
+    public: &[u8; 32],
+    sealer: &mut Sealer,
+    router: &mut Router,
+) -> CliResult<()> {
+    use tungstenite::Message;
+    set_timeout(socket, 1_000);
     let send = |s: &mut Socket, v: Value| {
         s.send(Message::text(v.to_string()))
             .map_err(|e| CliError::transport(e.to_string()))
     };
     send(
-        &mut socket,
+        socket,
         json!({"type": "ready", "key": URL_SAFE_NO_PAD.encode(public)}),
     )?;
-    send(&mut socket, json!({"type": "pairing-code"}))?;
+    send(socket, json!({"type": "pairing-code"}))?;
     let mut last_ping = env.now();
     let mut last_pong = env.now();
     let mut code_asked = Some(env.now());
@@ -1238,11 +1337,16 @@ fn connect_once(
             return Err(CliError::transport("the relay stopped answering"));
         }
         if now - last_ping >= 10_000 {
-            send(&mut socket, json!({"type": "ping"}))?;
+            send(socket, json!({"type": "ping"}))?;
             last_ping = now;
         }
+        if code_asked.is_none() && router.pairings.read(CODE_REQUEST).is_some() {
+            router.pairings.remove(CODE_REQUEST);
+            send(socket, json!({"type": "pairing-code"}))?;
+            code_asked = Some(now);
+        }
         if code_asked.is_some_and(|t| now - t >= 1_000) {
-            send(&mut socket, json!({"type": "pairing-code"}))?;
+            send(socket, json!({"type": "pairing-code"}))?;
             code_asked = Some(now);
         }
         let msg = match socket.read() {
@@ -1266,7 +1370,7 @@ fn connect_once(
             continue;
         };
         match m["type"].as_str() {
-            Some("ping") => send(&mut socket, json!({"type": "pong"}))?,
+            Some("ping") => send(socket, json!({"type": "pong"}))?,
             Some("pong") => last_pong = env.now(),
             Some("pairing-code") => {
                 if let Some(c) = m["code"].as_str().filter(|c| (6..=7).contains(&c.len())) {
@@ -1274,6 +1378,7 @@ fn connect_once(
                     eprintln!(
                         "colophon mcp: give the chat app this code to find this machine: {c}"
                     );
+                    let _ = router.pairings.replace(CODE_REPLY, &json!({"code": c}));
                     code_asked = None;
                 }
             }
@@ -1324,7 +1429,7 @@ fn connect_once(
             router.route(method, path, headers, body, now)
         };
         out["id"] = json!(id);
-        send(&mut socket, out)?;
+        send(socket, out)?;
     }
 }
 

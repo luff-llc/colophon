@@ -79,6 +79,8 @@ commands:
                       default, never past this member's own end); --propose lets it suggest
   mcp-deny <code>     refuse a waiting chat app
   mcp-revoke <id>     end a pairing now
+  mcp-code            a new selection code from the running relay server
+  mcp-status          whether the relay server runs and is connected, and how many chat apps are paired
 
 options:
   --json              JSON on stdout (the default when stdout is not a terminal)
@@ -398,12 +400,11 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "request" | "approve" | "members" | "revoke" | "proposals" | "accept"
         | "decline" | "import" | "namespace" | "namespaces" | "write" | "read" | "say"
-        | "inbox" | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" => {
-            Command::Ext {
-                name: name.clone(),
-                rest: c.items[c.at..].to_vec(),
-            }
-        }
+        | "inbox" | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke"
+        | "mcp-code" | "mcp-status" => Command::Ext {
+            name: name.clone(),
+            rest: c.items[c.at..].to_vec(),
+        },
         "log" => {
             let mut mine = false;
             let mut namespace = None;

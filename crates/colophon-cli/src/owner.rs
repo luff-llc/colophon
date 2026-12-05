@@ -74,7 +74,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "proposals" => proposals(env, wanted, rest),
         "accept" | "decline" => resolve(env, wanted, name == "accept", rest),
         "mcp" => crate::relay::serve(env, wanted, rest),
-        "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" => {
+        "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code" | "mcp-status" => {
             crate::relay::command(env, wanted, name, rest)
         }
         "namespaces" => {
