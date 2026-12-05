@@ -728,8 +728,10 @@ impl RecordAuthority {
             for (field, introduces) in [("epochs", true), ("shares", false)] {
                 if !matches!(
                     (kind, introduces),
-                    (Some("rekey" | "revoke" | "namespace.add"), true)
-                        | (Some("grant" | "renew"), false)
+                    (
+                        Some("rekey" | "revoke" | "namespace.add" | "namespace.add.v2"),
+                        true
+                    ) | (Some("grant" | "renew"), false)
                 ) {
                     continue;
                 }
@@ -1314,7 +1316,7 @@ pub struct Judgement {
 }
 
 /// Parse a resolution payload (§11.6): `{"proposals": [<operation ID>, …]}`, 1–64.
-fn resolution_targets(plaintext: &Value) -> Option<Vec<String>> {
+pub(crate) fn resolution_targets(plaintext: &Value) -> Option<Vec<String>> {
     let kind = plaintext.get("kind")?.as_str()?;
     if kind != "colophon.accept" && kind != "colophon.decline" {
         return None;

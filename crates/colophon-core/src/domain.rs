@@ -331,11 +331,16 @@ impl State {
             playback_order: Default::default(),
         }
     }
-    pub fn apply_with_context(&mut self, op: &AdmittedOperation, context: Option<&AuthorContext>) {
+    pub fn apply_with_context(
+        &mut self,
+        op: &AdmittedOperation,
+        context: Option<&AuthorContext>,
+        kind: crate::v05::kinds::FoldContext<'_>,
+    ) {
         let Some(context) = context else { return };
         // Kind documents decide everything about their namespace: no import sidecar.
         if let ProjectionState::Kinds(state) = &mut self.projection {
-            state.apply(op);
+            state.apply_version(op, kind);
             return;
         }
         self.sidecar.apply(&mut self.projection, op, context);

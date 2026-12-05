@@ -1,0 +1,206 @@
+//! Closed, data-only constraints on a kind's folded records.
+use super::{Field, FieldType, Merge, Record};
+use crate::v05::encoding::{is_lower_hex, Obj};
+use crate::v05::{malformed, require, Result};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Choices = BTreeSet<String>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Rules {
+    transitions: BTreeMap<String, BTreeMap<String, Choices>>,
+    required_when: BTreeMap<(String, String), Choices>,
+    writers: BTreeMap<String, Choices>,
+}
+
+fn object(value: Value) -> Result<Map<String, Value>> {
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err(malformed("kind.rules: expected an object")),
+    }
+}
+
+fn choices(value: Value, valid: impl Fn(&str) -> bool) -> Result<Choices> {
+    let Value::Array(items) = value else {
+        return Err(malformed("kind.rules: expected an array"));
+    };
+    let mut out = Choices::new();
+    for item in items {
+        require(
+            item.as_str()
+                .is_some_and(|s| valid(s) && out.insert(s.into())),
+            "kind.rules: invalid or repeated value",
+        )?;
+    }
+    Ok(out)
+}
+
+fn literal(field: &Field, text: &str) -> bool {
+    let value = match field.ty {
+        FieldType::Scalar(super::Scalar::Integer | super::Scalar::Boolean) => {
+            serde_json::from_str::<Value>(text)
+                .ok()
+                .filter(|v| v.to_string() == text)
+        }
+        FieldType::Scalar(_) => Some(Value::String(text.into())),
+        _ => None,
+    };
+    value.is_some_and(|v| field.accepts(&v))
+}
+
+fn matches(value: &Value, text: &str) -> bool {
+    match value {
+        Value::String(s) => s == text,
+        Value::Bool(_) | Value::Number(_) => value.to_string() == text,
+        _ => false,
+    }
+}
+
+impl Rules {
+    pub(super) fn parse(value: Value, fields: &BTreeMap<String, Field>) -> Result<Self> {
+        let mut obj = Obj::new(value, "kind.rules")?;
+        let mut sections = |name| -> Result<Map<String, Value>> {
+            obj.opt_value(name)?
+                .map(object)
+                .transpose()
+                .map(Option::unwrap_or_default)
+        };
+        let mut rules = Self::default();
+        for (name, values) in sections("transitions")? {
+            let field = fields
+                .get(&name)
+                .ok_or_else(|| malformed("kind.rules: undeclared transition field"))?;
+            require(
+                matches!(field.ty, FieldType::Scalar(_)),
+                "kind.rules: transitions require a scalar field",
+            )?;
+            let mut allowed = BTreeMap::new();
+            for (from, next) in object(values)? {
+                require(
+                    from.is_empty() || literal(field, &from),
+                    "kind.rules: invalid transition source",
+                )?;
+                allowed.insert(from, choices(next, |v| !v.is_empty() && literal(field, v))?);
+            }
+            rules.transitions.insert(name, allowed);
+        }
+        for (test, values) in sections("requiredWhen")? {
+            let (name, value) = test
+                .split_once('=')
+                .ok_or_else(|| malformed("kind.rules: expected field=value"))?;
+            require(
+                fields.get(name).is_some_and(|f| literal(f, value)),
+                "kind.rules: invalid requiredWhen condition",
+            )?;
+            rules.required_when.insert(
+                (name.into(), value.into()),
+                choices(values, |f| fields.contains_key(f))?,
+            );
+        }
+        for (name, values) in sections("writers")? {
+            require(
+                fields.contains_key(&name),
+                "kind.rules: undeclared writer field",
+            )?;
+            rules.writers.insert(
+                name,
+                choices(values, |v| {
+                    v == "any" || v == "controllers" || is_lower_hex(v, 32)
+                })?,
+            );
+        }
+        obj.finish_closed()?;
+        Ok(rules)
+    }
+
+    pub(super) fn check(
+        &self,
+        payload: &Map<String, Value>,
+        prior: Option<&Record>,
+        merge: Merge,
+        author: &str,
+        controller: bool,
+    ) -> std::result::Result<(), String> {
+        let before = |name: &str| prior.and_then(|r| r.fields.get(name)).map(|(v, _)| v);
+        let after = |name: &str| {
+            payload.get(name).or_else(|| {
+                if merge == Merge::Fields {
+                    before(name)
+                } else {
+                    None
+                }
+            })
+        };
+        for (field, writers) in &self.writers {
+            let writes =
+                payload.contains_key(field) || (merge == Merge::Replace && before(field).is_some());
+            if writes
+                && !(writers.contains("any")
+                    || writers.contains(author)
+                    || (controller && writers.contains("controllers")))
+            {
+                return Err(format!("writers: {field}"));
+            }
+        }
+        for (field, transitions) in &self.transitions {
+            let from = before(field);
+            let to = after(field);
+            if from == to {
+                continue;
+            }
+            let allowed = match from {
+                None => transitions.get(""),
+                Some(v) if v.as_str() != Some("") => transitions
+                    .iter()
+                    .find(|(key, _)| matches(v, key))
+                    .map(|(_, set)| set),
+                Some(_) => None,
+            };
+            if !to
+                .zip(allowed)
+                .is_some_and(|(v, set)| set.iter().any(|s| matches(v, s)))
+            {
+                return Err(format!("transitions: {field}"));
+            }
+        }
+        for ((field, value), required) in &self.required_when {
+            if after(field).is_some_and(|v| matches(v, value)) {
+                if let Some(missing) = required.iter().find(|f| after(f).is_none()) {
+                    return Err(format!("requiredWhen: {field}={value} requires {missing}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn widens(&self, old: &Self, fields: &BTreeMap<String, Field>) -> bool {
+        // Introducing a restriction on a previously unrestricted field can exclude old writes.
+        self.transitions
+            .iter()
+            .all(|(f, _)| old.transitions.contains_key(f) || !fields.contains_key(f))
+            && old.transitions.iter().all(|(f, before)| {
+                self.transitions.get(f).is_some_and(|after| {
+                    before
+                        .iter()
+                        .all(|(from, next)| after.get(from).is_some_and(|set| next.is_subset(set)))
+                })
+            })
+            && self
+                .writers
+                .iter()
+                .all(|(f, after)| match old.writers.get(f) {
+                    Some(before) => after.contains("any") || before.is_subset(after),
+                    None => !fields.contains_key(f) || after.contains("any"),
+                })
+            && old.writers.keys().all(|f| self.writers.contains_key(f))
+            && old
+                .required_when
+                .iter()
+                .all(|(test, required)| self.required_when.get(test) == Some(required))
+            && self
+                .required_when
+                .keys()
+                .all(|test| old.required_when.contains_key(test) || !fields.contains_key(&test.0))
+    }
+}
