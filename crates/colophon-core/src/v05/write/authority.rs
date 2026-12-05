@@ -311,7 +311,7 @@ fn immediate_rule(
                     .ok_or_else(unmet)
             }
         }
-        Kind::AddNamespaces { .. } => control_rule(k, signers, k.threshold)
+        Kind::AddNamespaces { .. } | Kind::Widen { .. } => control_rule(k, signers, k.threshold)
             .then_some(AuthorityRule::Control)
             .ok_or_else(unmet),
         Kind::Keyring { keyring } => {

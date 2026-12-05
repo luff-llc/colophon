@@ -21,7 +21,7 @@
 //!
 //! Every rule gives the same state for the same set of operations in any arrival order.
 use super::encoding::{bounds, byte_len_in, canonical, decode_base64, parse_date, uint, Obj};
-use super::terms::valid_kind;
+use super::terms::{valid_kind, valid_namespace};
 use super::{malformed, require, Result};
 use crate::model::OperationView;
 use serde::{Deserialize, Serialize};
@@ -79,6 +79,8 @@ pub enum Scalar {
     Timestamp,
     /// The `id` of another record: 1 to 256 bytes with no control characters.
     Id,
+    /// A reference to a record, optionally anchored within it.
+    Ref,
 }
 impl Scalar {
     fn parse(name: &str) -> Option<Self> {
@@ -89,6 +91,7 @@ impl Scalar {
             "bytes" => Self::Bytes,
             "timestamp" => Self::Timestamp,
             "id" => Self::Id,
+            "ref" => Self::Ref,
             _ => return None,
         })
     }
@@ -112,12 +115,24 @@ impl Scalar {
             }),
             Self::Timestamp => value.as_str().is_some_and(|s| parse_date(s).is_some()),
             Self::Id => value.as_str().is_some_and(valid_id),
+            Self::Ref => valid_ref(value),
         }
     }
 }
 
+fn valid_ref(value: &Value) -> bool {
+    let Some(object) = value.as_object() else { return false };
+    object.keys().all(|k| matches!(k.as_str(), "namespace" | "kind" | "id" | "anchor"))
+        && value["namespace"].as_str().is_some_and(valid_namespace)
+        && value["kind"].as_str().is_some_and(valid_kind)
+        && value["id"].as_str().is_some_and(valid_id)
+        && object.get("anchor").is_none_or(|anchor| {
+            anchor.is_object() && canonical(anchor).is_ok_and(|b| b.len() <= 1024)
+        })
+}
+
 /// A field's type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FieldType {
     /// One scalar.
     Scalar(Scalar),
@@ -125,10 +140,12 @@ pub enum FieldType {
     List(Scalar),
     /// A JSON object the core stores and never looks inside. `max` bounds its canonical bytes.
     Json,
+    /// One of the declared string values.
+    Enum(Vec<String>),
 }
 
 /// One declared field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Field {
     /// Its type.
     pub ty: FieldType,
@@ -137,12 +154,13 @@ pub struct Field {
 }
 impl Field {
     fn accepts(&self, value: &Value) -> bool {
-        match self.ty {
+        match &self.ty {
             FieldType::Scalar(s) => s.accepts(value, self.max),
             FieldType::List(s) => value.as_array().is_some_and(|items| {
                 self.max.is_none_or(|m| items.len() as u64 <= m)
                     && items.iter().all(|item| s.accepts(item, None))
             }),
+            FieldType::Enum(values) => value.as_str().is_some_and(|s| values.iter().any(|v| v == s)),
             FieldType::Json => {
                 value.is_object()
                     && self.max.is_none_or(|m| {
@@ -225,14 +243,28 @@ impl Kind {
                     )
                 }
                 "json" => FieldType::Json,
+                "enum" => {
+                    let mut values = Vec::new();
+                    for value in f.array("values")? {
+                        let Value::String(value) = value else {
+                            return Err(malformed("kind: enum values must be strings"));
+                        };
+                        require(valid_id(&value) && !values.contains(&value),
+                            "kind: invalid or duplicate enum value")?;
+                        values.push(value);
+                    }
+                    require((1..=64).contains(&values.len()), "kind: enum needs 1 to 64 values")?;
+                    FieldType::Enum(values)
+                }
                 other => FieldType::Scalar(
                     Scalar::parse(other).ok_or_else(|| malformed("kind: unknown field type"))?,
                 ),
             };
             let max = f.opt_uint("max")?;
-            let bounded = match ty {
+            let bounded = match &ty {
                 FieldType::Scalar(s) => s.sized(),
                 FieldType::List(_) | FieldType::Json => true,
+                FieldType::Enum(_) => false,
             };
             require(
                 max.is_none_or(|m| bounded && (1..=MAX_PAYLOAD_BYTES).contains(&m)),
