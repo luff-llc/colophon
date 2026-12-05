@@ -12,7 +12,7 @@ public struct LibraryFlowPresentation {
     public var collection: String
     /// What one of its things is called, plural: "books", "episodes", "notes".
     public var items: String
-    /// The app's accent. The screens tint their buttons with it; the QR card stays black on white.
+    /// The app's accent. The screens tint their buttons with it (titles turn white or near-black to suit it); the QR card stays black on white.
     public var accent: Color
     /// Shown above the title of a full screen at ordinary text sizes. Nil: an SF Symbol.
     public var artwork: Image?

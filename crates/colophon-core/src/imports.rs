@@ -589,6 +589,7 @@ pub(crate) fn query_specs() -> Vec<crate::domain::Spec> {
             name: (*name).into(),
             description: "Read encrypted namespace import metadata".into(),
             input_schema: json!({"type":"object"}),
+            effect: None,
         })
         .collect()
 }

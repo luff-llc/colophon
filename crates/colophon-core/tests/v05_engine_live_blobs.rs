@@ -933,3 +933,62 @@ fn the_verifiers_live_caveat_is_decided_per_namespace() {
     assert!(caveated(&kinded_there, NOTES));
     assert!(caveated(&budget, LISTEN), "a write budget");
 }
+
+#[test]
+fn a_tool_call_through_the_engine_is_held_to_the_budget_scope_before_it_reserves() {
+    use colophon_core::model::Outcome;
+    let mut s = shared(&[LISTEN, NOTES]);
+    let capped = s.admit(
+        32,
+        json!({"records": [{"namespace": LISTEN, "access": "write"}, {"namespace": NOTES, "access": "write"}], "writes": 50}),
+    );
+    let mut partial_opts = EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY);
+    partial_opts.namespaces = vec![LISTEN.to_string()];
+    let mut e = Engine::open(
+        s.src.clone(),
+        s.src.listing(),
+        Identity::Member(capped.clone()),
+        partial_opts,
+        None,
+        NOW,
+    )
+    .unwrap();
+    let steps = e.begin_unlock_epochs();
+    e.finish_unlock_epochs(s.host.answer_epochs(&capped, steps))
+        .unwrap();
+    let follow = json!({"id": "show", "url": "https://example.org/f", "title": "T"});
+    let tool = format!("{LISTEN}__follow");
+    let seed = s.host.fresh();
+    match e
+        .begin_tool_call(&tool, follow.clone(), Some("r-1"), seed)
+        .unwrap()
+    {
+        Outcome::Failure { reason, .. } => assert_eq!(reason, "budgetScopeUnavailable"),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        e.account().tool_ledger().is_empty(),
+        "refused before the request ID is reserved"
+    );
+    // A read is not held to the write budget.
+    let seed = s.host.fresh();
+    assert!(matches!(
+        e.begin_tool_call(&format!("{LISTEN}__read"), json!({}), None, seed)
+            .unwrap(),
+        Outcome::Success { .. }
+    ));
+    // The complete scope may call it, and the engine holds what it stores.
+    let mut full = s.engine(&capped);
+    let seed = s.host.fresh();
+    let pending = match full.begin_tool_call(&tool, follow, Some("r-1"), seed).unwrap() {
+        Outcome::Success {
+            value: colophon_core::v05::account::ToolCall::Sign(p),
+            ..
+        } => p,
+        other => panic!("{other:?}"),
+    };
+    let sigs = s.host.sign(pending.steps());
+    let (written, _) = full.finish_tool_call(pending, sigs).unwrap();
+    assert_eq!(written.stores.len(), 1);
+    assert_eq!(full.account().tool_ledger().len(), 1);
+}
