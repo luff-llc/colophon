@@ -2,7 +2,9 @@
 import PackageDescription
 
 // The Rust-backed Apple SDK on Colophon 0.5. The independent 0.1 package lives in reference/swift.
-let package = Package(name: "ColophonSDK", platforms: [.macOS(.v14), .iOS(.v17), .visionOS("26.0")], products: [
+// ColophonSessionUI draws the shared library screens with Typecase, LUFF's design system. An app that links its own
+// Typecase checkout (packages/Typecase, pinned in the app's pins.toml) overrides this declaration with it.
+let package = Package(name: "ColophonSDK", platforms: [.macOS(.v15), .iOS(.v18), .visionOS("26.0")], products: [
   .library(name: "ColophonFFI", targets: ["ColophonFFI"]),
   .library(name: "ColophonKit", targets: ["ColophonKit"]),
   .library(name: "ColophonKeys", targets: ["ColophonKeys"]),
@@ -14,6 +16,8 @@ let package = Package(name: "ColophonSDK", platforms: [.macOS(.v14), .iOS(.v17),
   .library(name: "ColophonListeningKit", targets: ["ColophonListeningKit"]),
   .library(name: "ColophonSavedKit", targets: ["ColophonSavedKit"]),
   .library(name: "ColophonNotesKit", targets: ["ColophonNotesKit"]),
+], dependencies: [
+  .package(url: "https://github.com/luff-llc/typecase.git", branch: "main"),
 ], targets: [
   .target(name: "ColophonKeys", dependencies: ["ColophonKit"], path: "swift/Sources/ColophonKeys"),
   .testTarget(name: "ColophonKeysTests", dependencies: ["ColophonKeys"], path: "swift/Tests/ColophonKeysTests"),
@@ -24,7 +28,8 @@ let package = Package(name: "ColophonSDK", platforms: [.macOS(.v14), .iOS(.v17),
   .target(name: "ColophonSavedKit", dependencies: ["ColophonSession"], path: "swift/Sources/ColophonSavedKit"),
   .target(name: "ColophonNotesKit", dependencies: ["ColophonSession"], path: "swift/Sources/ColophonNotesKit"),
   .target(name: "ColophonSession", dependencies: ["ColophonKit", "ColophonKitStorage", "ColophonKeys"], path: "swift/Sources/ColophonSession"),
-  .target(name: "ColophonSessionUI", dependencies: ["ColophonSession", "ColophonKeys", "ColophonHosts"], path: "swift/Sources/ColophonSessionUI"),
+  .target(name: "ColophonSessionUI", dependencies: ["ColophonSession", "ColophonKeys", "ColophonHosts",
+                                                .product(name: "Typecase", package: "typecase")], path: "swift/Sources/ColophonSessionUI"),
   // The 0.6 hosts: the home stream over URLSessionWebSocketTask and session cells (docs/hosts-06.md §6).
   .target(name: "ColophonHosts", dependencies: ["ColophonSession"], path: "swift/Sources/ColophonHosts",
           linkerSettings: [.linkedLibrary("sqlite3")]),

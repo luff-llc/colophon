@@ -1,5 +1,6 @@
 import ColophonSession
 import SwiftUI
+import Typecase
 
 /// The app's Settings row "Library", with where the library is kept beneath it (an orange dot while it has one key). It
 /// opens the library's page: Keys, Devices, Apps & agents, Let a Device In, Home under Advanced, and "How this works".
@@ -244,13 +245,13 @@ struct LibraryAddAnotherPasskeySheet: View {
 
     var body: some View {
         NavigationStack {
-            LibraryScreenLayout(artwork: nil, symbol: "person.badge.key.fill", title: LibraryFlowWords.anotherPasskey,
+            CenteredScreen(artwork: nil, symbol: "person.badge.key.fill", title: LibraryFlowWords.anotherPasskey,
                                 lines: [LibraryFlowWords.keysFooter], identifier: "library.anotherPasskey") {
                 if tried, let notice = flow.notice {
                     Text(presentation.words.notice(notice.kind)).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
             } actions: {
-                LibraryPrimaryButton(title: LibraryFlowWords.AddPasskey.primary, identifier: "library.anotherPasskey.continue",
+                PrimaryActionButton(title: LibraryFlowWords.AddPasskey.primary, identifier: "library.anotherPasskey.continue",
                                      working: flow.isWorking) {
                     Task {
                         before = flow.keys.count; tried = true
@@ -258,7 +259,7 @@ struct LibraryAddAnotherPasskeySheet: View {
                         if flow.notice == nil || (flow.keys.count > before && flow.notice?.kind == .notSyncing) { dismiss() }
                     }
                 }
-                LibraryQuietButton(title: LibraryFlowWords.Controls.cancel, identifier: "library.anotherPasskey.cancel",
+                QuietActionButton(title: LibraryFlowWords.Controls.cancel, identifier: "library.anotherPasskey.cancel",
                                    secondaryStyle: true) { dismiss() }
             }
             .disabled(flow.isWorking)
