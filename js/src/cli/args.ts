@@ -4,14 +4,15 @@ export class CliError extends Error {
 }
 
 const commands = {
-  create: [0, 0, 'home namespaces label'],
+  create: [0, 0, 'home namespaces label history'],
   request: [0, 0, 'account home role label read write service purposes'],
   approve: [1, 1, 'read write expires service purposes'],
   status: [0, 0, ''],
-  members: [0, 0, ''],
+  members: [0, 2, 'proof project'],
   revoke: [1, 1, ''],
   namespace: [2, 2, 'kinds'],
-  namespaces: [0, 0, ''],
+  namespaces: [0, 2, 'kinds members'],
+  kinds: [3, 3, ''],
   write: [3, 3, ''],
   read: [1, 3, ''],
   import: [2, 2, 'dry-run'],
@@ -86,12 +87,15 @@ export function jsonObject(text: string): string {
 
 export const help = [
   'colophon [--dir <path>] [--json] <command>',
-  'create --home <url> [--namespaces ns,...] [--label <name>]',
+  'create --home <url> [--namespaces ns,...] [--label <name>] [--history public|members]',
   'request --account <id> --home <url> --role agent|device|server --label <name> [--read ns,...] [--write ns,...]',
   'approve <request-text> [--read ns,...] [--write ns,...] [--expires <duration>]',
   'request and approve also accept --service <audience> --purposes p,...',
   'status | members | revoke <member>',
-  'namespace add <name> --kinds <file.json> | namespaces',
+  'namespaces add <name> --kinds <file.json> [--members <member=access,...>] | namespaces',
+  'kinds update <namespace> <document.json>',
+  'members link <member> --project <account-id>',
+  'members link <member> --proof <proof-text>',
   'write <namespace> <kind> <json> | read <namespace> [query-name] [args-json]',
   'import books <file.json> [--dry-run]',
   'import saved <file.json> [--dry-run]',
