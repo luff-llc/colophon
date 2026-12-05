@@ -2007,10 +2007,12 @@ pub fn admit_first(
     let have = held.len() as u64;
     if entry.seq <= have {
         let prior = parse_entry(&held[(entry.seq - 1) as usize])?;
-        if prior.env.digest == entry.env.digest {
-            return Ok(FirstUpload::Held(held.to_vec()));
+        if prior.env.digest != entry.env.digest {
+            return Err(Refusal::Conflict);
         }
-        return Err(Refusal::Conflict);
+        // The same entry again: what is held may have become this home's appointment since
+        // (an entry held for its time is decided once the clock reaches it, §8.1).
+        return first_upload(home, held.to_vec(), now_ms);
     }
     if entry.seq != have + 1 {
         return Err(Refusal::Conflict);
@@ -2019,18 +2021,26 @@ pub fn admit_first(
         // Not this slot's account: refused, and nothing is held.
         return Err(Failure::Refused(crate::v05::Reason::OutOfScope).into());
     }
+    if entry.issued > now_ms.saturating_add(60_000) {
+        return Err(Refusal::Early);
+    }
     let mut entries = held.to_vec();
     entries.push(incoming.to_vec());
+    first_upload(home, entries, now_ms)
+}
+
+/// The entries of a first upload judged at the home's clock (§8.1: an entry more than 60 s
+/// ahead of it, or one waiting for a due time, is held until it is not), the same clock
+/// [`HomeState::new`] judges them at: this home is a home from the first time the history it
+/// holds names it as current at that clock, and until then holds the entries.
+fn first_upload(home: &str, entries: Vec<Vec<u8>>, now_ms: i64) -> AdmitResult<FirstUpload> {
     let objects = Objects {
         entries,
         ..Default::default()
     };
-    let verdict = verify_history(&objects, &Persisted::default(), now_ms.max(entry.issued));
+    let verdict = verify_history(&objects, &Persisted::default(), now_ms);
     if let Some(stop) = verdict.stop {
         return Err(stop_failure(stop).into());
-    }
-    if entry.issued > now_ms.saturating_add(60_000) {
-        return Err(Refusal::Early);
     }
     let appointed = verdict.state.as_ref().is_some_and(|st| {
         st.current_homes().iter().any(|m| {

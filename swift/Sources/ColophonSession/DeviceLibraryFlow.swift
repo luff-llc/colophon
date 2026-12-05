@@ -735,11 +735,13 @@ public struct LibraryFlowSettings: Sendable {
                 notice = LibraryNotice(kind: .homeRefused)
                 return
             }
-            guard outcome == .done else {
+            let synced = await session.syncNow()
+            // Waiting only when the library does not yet name the home as current (a change that waits out the delay).
+            guard outcome == .done || homes.contains(where: { SessionWorker.base($0.address.absoluteString) == SessionWorker.base(homeAddress.absoluteString) }) else {
                 notice = LibraryNotice(kind: .keyPending)
                 return
             }
-            if !(await session.syncNow()) { notice = LibraryNotice(kind: .notSyncing) }
+            if !synced { notice = LibraryNotice(kind: .notSyncing) }
         }
     }
 

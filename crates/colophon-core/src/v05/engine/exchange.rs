@@ -795,6 +795,7 @@ impl<S: RecordSource> Engine<S> {
             h.verified_live.clear();
         }
         self.flush_pulled(home, &mut report)?;
+        self.store_unsaved_branch(&mut report);
         Ok(report)
     }
 
@@ -1530,6 +1531,69 @@ impl<S: RecordSource> Engine<S> {
     /// Consume the answer to the request with `ticket`. Everything the home sent is verified
     /// before it changes anything; faults are returned, never followed.
     pub fn exchange_answer(
+        &mut self,
+        home: &str,
+        ticket: u64,
+        response: Response,
+    ) -> Result<Report> {
+        let mut report = self.exchange_answer_inner(home, ticket, response)?;
+        self.store_unsaved_branch(&mut report);
+        Ok(report)
+    }
+
+    /// Entries on the verified branch that this engine holds but never stored: one taken later
+    /// than it arrived (held for its time, such as a recording of a transition that comes due
+    /// just after the pull, and taken by `advance`) has no store of its own. Stored here under
+    /// its seq, so the history on the device's medium never falls behind what the engine
+    /// verified, and a relaunch does not take a recorded transition for a pending one.
+    fn store_unsaved_branch(&mut self, report: &mut Report) {
+        let branch = self.account.branch_digests();
+        let Some(last) = branch.len().checked_sub(1) else {
+            return;
+        };
+        if self.ix.have.contains_key(&format!("authority/{:08}.json", last + 1)) {
+            return;
+        }
+        let held: BTreeMap<String, Vec<u8>> = self
+            .account
+            .objects()
+            .entries
+            .iter()
+            .filter_map(|e| {
+                crate::v05::history::envelope::AuthEnvelope::parse(
+                    e,
+                    crate::v05::encoding::bounds::AUTHORITY_BODY,
+                    crate::v05::encoding::bounds::AUTHORITY_BODY.saturating_mul(2),
+                    false,
+                )
+                .ok()
+                .map(|env| (env.digest, e.clone()))
+            })
+            .collect();
+        let missing: Vec<(String, Vec<u8>)> = branch
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+                let path = format!("authority/{:08}.json", i + 1);
+                (!self.ix.have.contains_key(&path))
+                    .then(|| held.get(d).map(|b| (path, b.clone())))
+                    .flatten()
+            })
+            .collect();
+        for (path, bytes) in missing {
+            self.ix.have.insert(
+                path.clone(),
+                Have {
+                    sha: super::sha(&bytes),
+                    version: None,
+                },
+            );
+            self.ix.listing.insert(path.clone());
+            report.store.push((path, bytes));
+        }
+    }
+
+    fn exchange_answer_inner(
         &mut self,
         home: &str,
         ticket: u64,

@@ -491,12 +491,20 @@ import Observation
             let d = try await adding.key.keyDescriptor()
             added = (ControllerSpec(key: d, label: adding.label, roles: adding.roles, verification: d.form == .webauthn, holder: nil, audiences: []), adding.key)
         }
-        let outcome: HomesAppointment
+        var outcome: HomesAppointment
         do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added, cosigners: cosigners); outcome = o; apply(snapshot) }
         catch { handleCommandError(error); throw error }
         if !homes.isEmpty, !homesConfigured { homesConfigured = true; syncState = .idle }
         startSyncLoop()
-        if case .pending(let digests) = outcome { for digest in digests { await submitUntilReceipted(digest, kind: .transition) } }
+        if case .pending(let digests) = outcome {
+            for digest in digests { await submitUntilReceipted(digest, kind: .transition) }
+            // A full set (spec §8.7) is recorded as soon as the homes receipt it. One more pass stores the recording on
+            // this device, and the same call then finishes the rest (the new key's slot) and answers `.done`; it signs
+            // nothing again. A change waiting out the library's delay answers the same `.pending`.
+            _ = await syncNow()
+            do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added, cosigners: cosigners); outcome = o; apply(snapshot) }
+            catch { handleCommandError(error); throw error }
+        }
         if homesConfigured, let registered = try? await worker.registerRoutes() { apply(registered) }
         return outcome
     }
