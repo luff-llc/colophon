@@ -1539,12 +1539,16 @@ fn own_latest_head(objects: &Objects, home: &str) -> Option<(u64, String, i64)> 
 /// records the drafted head. An answer with nothing to sign changes nothing and carries no
 /// `state`: the host keeps the one it gave.
 fn head_request(req: &Value) -> R<Value> {
-    let mut l = (*load(req)?).clone();
+    let kept = load(req)?;
     let now_ms = i64_of(req, "now")?;
+    if kept.home.is_none() {
+        return Ok(json!({"sign": null, "due": false, "why": "not appointed"}));
+    }
+    let v = cache::view_of(&kept, now_ms)?;
+    let mut l = (*kept).clone();
     let Some(h) = l.home.take() else {
         return Ok(json!({"sign": null, "due": false, "why": "not appointed"}));
     };
-    let v = view(&h, now_ms)?;
     if v.stopped {
         return Ok(json!({"sign": null, "due": true, "why": "the home is stopped; update it"}));
     }
@@ -1977,8 +1981,15 @@ fn peer_answer(req: &Value) -> R<Value> {
 // Recording entries (§8.7): the determined `activate`, `vetoed` and `final`.
 
 fn record_due(req: &Value) -> R<Value> {
-    let mut l = (*load(req)?).clone();
+    let kept = load(req)?;
     let now_ms = i64_of(req, "now")?;
+    // Most calls find nothing due over the same inputs as the last one (a re-signed head
+    // changes none of them): that answer is kept until the clock alone could change it.
+    let due_key = cache::due_key(&kept, now_ms);
+    if let Some(answer) = due_key.as_deref().and_then(|k| cache::due_answer(k, now_ms)) {
+        return Ok(answer);
+    }
+    let mut l = (*kept).clone();
     let now = format_date(now_ms);
     let Some(mut h) = l.home.take() else {
         return Ok(json!({"entries": [], "store": [], "sign": []}));
@@ -2077,10 +2088,16 @@ fn record_due(req: &Value) -> R<Value> {
     // admitted entry or a refusal does), so the state is the one given and there is nothing new
     // to store. The answer carries no `state`: the host keeps the one it gave.
     if recorded == 0 && result == "ok" {
-        return Ok(json!({
+        let answer = json!({
             "store": [], "sign": sign, "notify": notify,
             "result": result, "note": note, "settled": settled, "wakeAt": wake,
-        }));
+        });
+        if let (Some(key), Some(until)) = (due_key, wake.as_i64()) {
+            if settled && note.is_null() && sign.is_empty() && notify.is_empty() && until > now_ms {
+                cache::keep_due(key, now_ms, until, &answer);
+            }
+        }
+        return Ok(answer);
     }
     let after = held(&h)?;
     l.home = Some(h);

@@ -16,8 +16,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use colophon_core::v05::history::{verify_history, Persisted, Verdict};
+use colophon_core::v05::encoding::{bounds, digest};
 use colophon_core::v05::records::RecordAuthority;
-use serde_json::Value;
+use colophon_core::v05::signature::RawEnvelope;
+use serde_json::{json, Value};
 
 use super::{decode, view, Loaded, View, R};
 
@@ -135,4 +137,67 @@ pub(super) fn authority_of(l: &Rc<Loaded>, v: &View, now_ms: i64) -> R<Rc<Record
         with_entry(l, |e| e.authority = Some((now_ms, ra.clone())));
     }
     Ok(ra)
+}
+
+/// What decides whether a recording entry is due, for a settled view: the verified branch, the
+/// held entries' count, the pending objects, and each head's signer and the branch point it names
+/// (not its `issued` or signature: a home re-signing its head over the same branch changes no
+/// due entry). `None` when the view is not settled, or not kept.
+pub(super) fn due_key(l: &Rc<Loaded>, now_ms: i64) -> Option<String> {
+    with_entry(l, |_| ())?;
+    let v = view_of(l, now_ms).ok()?;
+    if v.stopped || v.fork.is_some() || !settled(&v.verdict) {
+        return None;
+    }
+    let objects = v.persisted.objects()?;
+    let mut heads: Vec<(String, u64, String)> = objects
+        .heads
+        .iter()
+        .map(|h| {
+            let raw = RawEnvelope::parse(h, bounds::HEAD_BODY, false).ok()?;
+            let a = raw.value.get("authority")?;
+            Some((
+                raw.value.get("by")?.as_str()?.to_string(),
+                a["seq"].as_u64()?,
+                a["digest"].as_str()?.to_string(),
+            ))
+        })
+        .collect::<Option<_>>()?;
+    heads.sort();
+    let mut pending: Vec<String> = objects.pending.iter().map(|p| digest(p)).collect();
+    pending.sort();
+    let key = json!({
+        "home": l.slot.home, "branch": v.verdict.branch, "entries": objects.entries.len(),
+        "pending": pending, "heads": heads,
+    });
+    Some(digest(key.to_string().as_bytes()))
+}
+
+thread_local! {
+    /// `record_due` answers that recorded and noted nothing: key, from when, until when, answer.
+    static DUE: RefCell<Vec<(String, i64, i64, Value)>> = const { RefCell::new(Vec::new()) };
+}
+const DUE_KEPT: usize = 4096;
+
+/// A kept "nothing is due" answer for these inputs, at a clock it holds for.
+pub(super) fn due_answer(key: &str, now_ms: i64) -> Option<Value> {
+    DUE.with(|d| {
+        d.borrow()
+            .iter()
+            .rev()
+            .find(|(k, from, until, _)| k == key && now_ms >= *from && now_ms < *until)
+            .map(|(_, _, _, a)| a.clone())
+    })
+}
+
+/// Keep a "nothing is due" answer from `now_ms` until `wake_ms` (what `next_due_ms` gave).
+pub(super) fn keep_due(key: String, now_ms: i64, wake_ms: i64, answer: &Value) {
+    DUE.with(|d| {
+        let mut d = d.borrow_mut();
+        d.retain(|(k, ..)| *k != key);
+        d.push((key, now_ms, wake_ms, answer.clone()));
+        if d.len() > DUE_KEPT {
+            d.remove(0);
+        }
+    });
 }
