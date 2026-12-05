@@ -1553,6 +1553,7 @@ mod tests {
             v(&["notes"]),
             v(&["reading.books"]),
             Some(0),
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -1568,6 +1569,7 @@ mod tests {
         assert!(approval_terms(&asked, v(&["connections"]), None, None, None, None).is_err());
         assert!(approval_terms(
             &json!({"records": [], "serves": ["home"]}),
+            None,
             None,
             None,
             None,
