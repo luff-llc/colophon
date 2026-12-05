@@ -440,6 +440,7 @@ public struct LibraryFlowSettings: Sendable {
             _ = try await openWithPasskey(immediatelyAvailable: false, replacing: replacing)
         } catch {
             Self.trace(error)
+            Self.log.notice("passkey sign-in failed: \(Self.kind(of: error), privacy: .public)")
             let kind = Self.notice(for: error)
             if replacing != nil, session == nil {
                 // The old library was already set aside when the last step failed.
@@ -846,6 +847,26 @@ public struct LibraryFlowSettings: Sendable {
 
     /// Debug builds only: the error behind a notice, for the developer's console. Never in a release build.
     private static let log = Logger(subsystem: "works.luff.colophon", category: "library-flow")
+
+    /// The kind of a failure, for the unified log: a type and case, and a home's status and result code. Never a
+    /// detail string, which may name a library or key.
+    static func kind(of error: any Error) -> String {
+        switch error {
+        case let error as KeyProviderError: return "KeyProviderError.\(error.rawValue)"
+        case JoinError.refused(let status, let code): return "JoinError.refused \(status) \(code ?? "-")"
+        case JoinError.rejected(let code, _): return "JoinError.rejected \(code)"
+        case JoinError.otherRequest: return "JoinError.otherRequest"
+        case let error as SessionError:
+            if case .invalidCommand = error { return "SessionError.invalidCommand" }
+            return "SessionError.\(error)"
+        case let error as HomeTransportError: return "HomeTransportError.\(Mirror(reflecting: error).children.first?.label ?? "\(error)")"
+        case let error as ColophonError:
+            let mirror = Mirror(reflecting: error).children.first
+            let code = mirror.flatMap { Mirror(reflecting: $0.value).children.first { $0.label == "code" }?.value as? String }
+            return "ColophonError.\(mirror?.label ?? "?") \(code ?? "-")"
+        default: return String(reflecting: type(of: error))
+        }
+    }
 
     static func trace(_ error: any Error) {
         #if DEBUG
