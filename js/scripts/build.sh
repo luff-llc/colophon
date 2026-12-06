@@ -14,3 +14,4 @@ mkdir -p js/dist/wasm
 wasm-bindgen --target web --out-dir js/dist/wasm --out-name colophon_wasm "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release-wasm/colophon_wasm.wasm"
 cd js
 ./node_modules/.bin/tsc -p tsconfig.json
+chmod +x dist/cli/bin.js
