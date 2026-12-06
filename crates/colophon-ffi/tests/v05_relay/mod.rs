@@ -181,15 +181,30 @@ impl Relay {
         req.push_str("\r\n");
         s.write_all(req.as_bytes()).unwrap();
         s.write_all(body).unwrap();
-        let mut raw = Vec::new();
-        s.read_to_end(&mut raw).unwrap();
-        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-        let head = String::from_utf8_lossy(&raw[..split]).to_string();
-        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-        let mut body = raw[split + 4..].to_vec();
-        if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-            body = dechunk(&body);
+
+        // The relay sends Content-Length for these responses. An early refusal can close with
+        // upload bytes still unread, which can reset the socket after the complete reply.
+        let mut response = BufReader::new(s);
+        let mut line = String::new();
+        response.read_line(&mut line).unwrap();
+        let status = line.split_ascii_whitespace().nth(1).expect("HTTP status").parse().unwrap();
+        let mut length = None;
+        loop {
+            line.clear();
+            response.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            let (name, value) = line.split_once(':').expect("HTTP response header");
+            if name.eq_ignore_ascii_case("content-length") {
+                length = Some(value.trim().parse().expect("valid Content-Length"));
+            }
         }
+        if method == "HEAD" || matches!(status, 204 | 304) {
+            return (status, Vec::new());
+        }
+        let mut body = vec![0; length.expect("the relay frames its response with Content-Length")];
+        response.read_exact(&mut body).unwrap_or_else(|error| panic!("{method} {}{rest}: incomplete HTTP response: {error}", self.base));
         (status, body)
     }
 }
@@ -199,19 +214,6 @@ impl Drop for Relay {
         let _ = self.child.wait();
     }
 }
-fn dechunk(mut b: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    loop {
-        let Some(i) = b.windows(2).position(|w| w == b"\r\n") else { return out };
-        let n = usize::from_str_radix(String::from_utf8_lossy(&b[..i]).trim(), 16).unwrap_or(0);
-        if n == 0 {
-            return out;
-        }
-        out.extend_from_slice(&b[i + 2..i + 2 + n]);
-        b = &b[i + 2 + n + 2..];
-    }
-}
-
 /// One scheduler pass at each of `relays`, then `done`, at most `max` times; no waiting. For what
 /// a home's own passes produce (recording entries, heads), not for forwarding between homes.
 pub fn ticks_until(what: &str, max: usize, relays: &[Relay], mut done: impl FnMut() -> bool) {
