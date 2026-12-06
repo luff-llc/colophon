@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use colophon_law::file::{validator_json, parse_accounts, parse_json, parse_law, parse_link, parse_statement, read_law};
-use colophon_law::model::{
+use colophon_law::model::{permits_amount, spend, Ledger, 
     amend_now, cancel, edges_into, enact, newly_allowed, newly_refused, permits, permits_at,
     amend_statement_at, permits_chain, permits_statement, permits_via, preview_all, propose, requirements, warnings, KeyId, Law, Proposal, Reason,
     Signed, Warning,
@@ -113,6 +113,14 @@ fn every_vector_matches_the_lean_model() {
                 permits_at(w(v, "world"), v["now"].as_u64().expect("now"), &keys(&v["keys"]), v["target"].as_str().expect("target"), v["act"].as_str().expect("act"))
                     == v["expect"].as_bool().expect("expect")
             }
+            "permitAmount" => {
+                let mut ledger = Ledger::new();
+                for x in v["spent"].as_array().expect("spent") {
+                    spend(&mut ledger, x["grant"].as_str().expect("grant"), x["since"].as_u64().expect("since"), x["amount"].as_u64().expect("amount"));
+                }
+                permits_amount(w(v, "world"), v["now"].as_u64().expect("now"), &keys(&v["keys"]), v["target"].as_str().expect("target"), v["act"].as_str().expect("act"), v["amount"].as_u64().expect("amount"), &ledger)
+                    == v["expect"].as_bool().expect("expect")
+            }
             "chain" => {
                 let chain: Vec<_> = v["chain"].as_array().expect("chain").iter().map(|l| parse_link(l).expect("link reads")).collect();
                 permits_chain(w(v, "world"), v["now"].as_u64().expect("now"), &keys(&v["keys"]), &chain, v["target"].as_str().expect("target"), v["act"].as_str().expect("act"))
@@ -152,7 +160,7 @@ fn every_vector_matches_the_lean_model() {
             "requirements" => {
                 let got: Vec<Value> = requirements(w(v, "world"), v["target"].as_str().expect("target"))
                     .iter()
-                    .map(|(r, val)| json!({"reason": reason_json(r), "requires": validator_json(&val.expanded())}))
+                    .map(|(r, val)| json!({"reason": reason_json(r), "requires": validator_json(val)}))
                     .collect();
                 Value::Array(got) == v["expect"]
             }
@@ -248,4 +256,25 @@ fn the_three_functions_match_the_models_bindings() {
         n += 1;
     }
     assert!(n >= 30);
+}
+
+/// A big threshold is counted, never spelled out: 32 of 64 would be ~1.8e18 branches expanded.
+#[test]
+fn a_big_threshold_stays_small() {
+    let of: Vec<Value> = (0..64).map(|i| json!({"key": format!("k{i}")})).collect();
+    let v = json!({"atLeast": 32, "of": of});
+    let text = json!({"use": v, "sensitive": v, "amend": v, "defaultLevel": "use", "levels": {},
+        "grants": [{"id": "g", "holder": v, "acts": ["read"]}]}).to_string();
+    let law = read_law(&text).expect("reads");
+    let mut world = World::default();
+    world.accounts.insert("me".into(), law.clone());
+    let keys: Vec<String> = (0..32).map(|i| format!("k{i}")).collect();
+    let t = std::time::Instant::now();
+    assert!(colophon_law::evidence::law_digest(&law).len() == 64);
+    assert!(permits(&world, &keys, "me", "read"));
+    assert!(!permits(&world, &keys[1..], "me", "read"));
+    assert_eq!(requirements(&world, "me").len(), 4);
+    let _ = warnings(&world, "me");
+    let _ = colophon_law::show::mermaid(&world, &colophon_law::show::Plain);
+    assert!(t.elapsed().as_secs() < 2, "took {:?}", t.elapsed());
 }

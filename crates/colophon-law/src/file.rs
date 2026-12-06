@@ -233,7 +233,7 @@ fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> {
 
 pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
     let m = obj(j, "a grant")?;
-    only_fields(m, &["id", "holder", "acts", "passOn", "expires", "reach", "since"], "a grant")?;
+    only_fields(m, &["id", "holder", "acts", "passOn", "expires", "reach", "since", "cap", "budget"], "a grant")?;
     let reach = match m.get("reach") {
         None => Level::Use,
         Some(r) => parse_level(r)?,
@@ -255,7 +255,9 @@ pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
         Some(Value::Bool(b)) => *b,
         Some(other) => return err(format!("\"passOn\" must be true or false, got {other}")),
     };
-    Ok(Grant { id, holder, acts, pass_on, expires, reach, since })
+    let cap = m.get("cap").map(|e| nat(e, "\"cap\"")).transpose()?;
+    let budget = m.get("budget").map(|e| nat(e, "\"budget\"")).transpose()?;
+    Ok(Grant { id, holder, acts, pass_on, expires, reach, since, cap, budget })
 }
 
 pub fn parse_law(j: &Value) -> Result<Law, FileError> {
@@ -369,8 +371,12 @@ pub fn validator_json(v: &Validator) -> Value {
 pub fn grant_json(g: &Grant) -> Value {
     let mut j = json!({ "id": g.id, "holder": validator_json(&g.holder), "acts": g.acts, "passOn": g.pass_on,
                         "reach": level_json(g.reach), "since": g.since });
-    if let (Some(e), Some(m)) = (g.expires, j.as_object_mut()) {
-        m.insert("expires".into(), json!(e));
+    if let Some(m) = j.as_object_mut() {
+        for (k, v) in [("expires", g.expires), ("cap", g.cap), ("budget", g.budget)] {
+            if let Some(v) = v {
+                m.insert(k.into(), json!(v));
+            }
+        }
     }
     j
 }
@@ -397,10 +403,10 @@ pub fn world_json(w: &World) -> Value {
     json!({ "accounts": accounts })
 }
 
-/// The law in the model's normal form: thresholds spelled out with both/either. Digests and
-/// account ids are taken of this.
+/// The law in the model's normal form: every field written, thresholds kept as written
+/// (`{"atLeast":k,"of":[...]}`, never spelled out). Digests and account ids are taken of this.
 pub fn law_json_normal(l: &Law) -> Value {
-    law_json(&l.expanded())
+    law_json(l)
 }
 
 /// A law written for people: pretty JSON.

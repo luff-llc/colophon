@@ -1073,6 +1073,81 @@
     "defaultLevel": "use",
     "amendDelay": 0,
     "amend": {"level": "amend", "account": "mike"}}},
+  "payroll":
+  {"mike":
+   {"veto": "nobody",
+    "use": {"key": "phoneKey"},
+    "sensitive": {"key": "phoneKey"},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants":
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
+      "id": "g1",
+      "holder": {"level": "use", "account": "taupe"},
+      "acts": ["recordListening", "readHistory", "takeNote"]},
+     {"since": 0,
+      "reach": "use",
+      "passOn": false,
+      "id": "g2",
+      "holder": {"level": "use", "account": "otherPlayer"},
+      "acts": ["readHistory"]}],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"key": "phoneKey"}},
+   "luff":
+   {"veto": "nobody",
+    "use": {"key": "officerKey"},
+    "sensitive": {"key": "officerKey"},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants":
+    [{"since": 0,
+      "reach": "sensitive",
+      "passOn": false,
+      "id": "pay",
+      "holder": {"level": "use", "account": "agent"},
+      "cap": 100,
+      "budget": 250,
+      "acts": ["preparePayout", "executePayout"]}],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
+   "agent":
+   {"veto": "nobody",
+    "use": {"key": "agentKey"},
+    "sensitive": {"level": "sensitive", "account": "mike"},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"level": "amend", "account": "mike"}}},
   "companyAOpen":
   {"venture":
    {"veto": "nobody",
@@ -1545,18 +1620,8 @@
    {"veto": "nobody",
     "use": {"key": "officerKey"},
     "sensitive":
-    {"either":
-     [{"both":
-       [{"key": "founderA"},
-        {"either":
-         [{"both": [{"key": "founderB"}, "anyone"]},
-          {"either":
-           [{"both": [{"key": "officerKey"}, "anyone"]}, "nobody"]}]}]},
-      {"either":
-       [{"both":
-         [{"key": "founderB"},
-          {"either": [{"both": [{"key": "officerKey"}, "anyone"]}, "nobody"]}]},
-        {"either": [{"both": [{"key": "officerKey"}, "nobody"]}, "nobody"]}]}]},
+    {"of": [{"key": "founderA"}, {"key": "founderB"}, {"key": "officerKey"}],
+     "atLeast": 2},
     "revision": 0,
     "levels":
     {"takeNote": "use",
@@ -1571,19 +1636,8 @@
     "defaultLevel": "use",
     "amendDelay": 0,
     "amend":
-    {"either":
-     [{"both":
-       [{"key": "founderA"},
-        {"either":
-         [{"both": [{"key": "founderB"}, "anyone"]},
-          {"either":
-           [{"both": [{"key": "officerKey"}, "anyone"]}, "nobody"]}]}]},
-      {"either":
-       [{"both":
-         [{"key": "founderB"},
-          {"either": [{"both": [{"key": "officerKey"}, "anyone"]}, "nobody"]}]},
-        {"either":
-         [{"both": [{"key": "officerKey"}, "nobody"]}, "nobody"]}]}]}}},
+    {"of": [{"key": "founderA"}, {"key": "founderB"}, {"key": "officerKey"}],
+     "atLeast": 2}}},
   "afterRotation":
   {"venture":
    {"veto": "nobody",
