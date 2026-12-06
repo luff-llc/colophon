@@ -45,6 +45,8 @@ The tool name on MCP and in `colophon call` stays `<namespace>__<operation>`, as
 | `<ns>.write` | use | yes (records are edits) | "Change your books" |
 | `<ns>.accept` | use | yes | "Accept" / "Decline" on a suggestion |
 
+Agent reading tools for saved items (Readwise comparison, Tawny thread): `reading.saved__text {item}` returns an item's retained article as Markdown, decrypted by the answering member from its blob, using the extractor moved from Tawny's reader into the core. `reading.saved__search` covers metadata (titles, authors, summaries, tags, highlights) in the core, and article text through the member's own local index. Both are `reading.saved.read`. Semantic search on a server is a paid hosted service, not part of 0.7.
+
 Namespace `machines` (disk care, Pressroom): one `fields` status record per build machine, keyed by the machine's account id. Readers trust it only when its id equals the account that last wrote it, so no input condition is needed. The words are "See your machines" (`machines.read`), "Ask a machine for room or a job" (`machines.propose`) and "Accept" / "Decline" on a delete suggestion (`machines.accept`).
 
 ## Law acts (each an amendment of the library's law)
