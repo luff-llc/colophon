@@ -308,6 +308,7 @@ version = "0.7.0-dev"
 dependencies = [
  "base64 0.22.1",
  "colophon-core",
+ "colophon-law",
  "serde_json",
  "uniffi",
  "zeroize",
@@ -341,6 +342,7 @@ name = "colophon-wasm"
 version = "0.7.0-dev"
 dependencies = [
  "colophon-core",
+ "colophon-law",
  "serde_json",
  "wasm-bindgen",
 ]

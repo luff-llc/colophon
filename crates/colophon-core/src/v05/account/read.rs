@@ -1199,6 +1199,11 @@ impl Account {
             .collect()
     }
 
+    /// The revision of the law in force: a law entry's statement names it.
+    pub fn law_revision(&self) -> u64 {
+        self.d.auth.state().law_revision()
+    }
+
     /// The constitution's world as this account sees it: its own law in force (with its id)
     /// and the verified laws of the libraries it relies on. For drafting tools: `colophon law`
     /// previews, checks and draws from it; nothing here signs or changes anything.

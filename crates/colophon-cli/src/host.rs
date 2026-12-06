@@ -362,6 +362,11 @@ impl Session {
         Ok(stores)
     }
 
+    /// This device key's raw signature (`r ‖ s`) over exact bytes: a law statement's evidence.
+    pub fn sign_raw(&self, bytes: &[u8]) -> Vec<u8> {
+        self.identity.sign(bytes).to_vec()
+    }
+
     /// Sign an action whose result is an envelope for someone else (a member-link proof), not a
     /// write to this account: the envelope's bytes.
     pub fn sign_artifact(&mut self, action: PendingAction) -> CliResult<Vec<u8>> {

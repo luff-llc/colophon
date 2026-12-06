@@ -89,6 +89,17 @@ Guards from the model, applied to every law act:
 | `change.enact` | the waiting statement, after the delay counted from the home's receipt | no | shown as "Takes effect on …" |
 | `recover` | recovery slot | **no** | "Recover your library" |
 
+How a law act is written today (colophon `claude/project-thread-se7vmo`): every signer signs
+the statement first, then the entry. `Account::begin_law_evidence(change, keys, signers)` gives
+the statement bytes, `Account::begin_law(evidence, signatures)` builds the entry, and
+`Account::finish` signs and stores it, as with any other action. `begin_law_enact(proposal)`
+enacts a held change. The bindings are `law_statement` and `begin_law` / `begin_law_enact` (one
+`ActionKind.Law`); the views are `law_show_json`, `law_graph_json`, `law_check_json` and
+`law_preview_json`, drawn by the core so the CLI and the apps show the same words. In the CLI:
+`colophon law adopt|propose <file>`, `law cancel`, `law enact <proposal>`. Each named act above
+is a preset that builds the new law and calls this path. A passkey or security key can't sign
+law evidence yet (raw P-256 only): asked on galley issue 178.
+
 ## Account acts (no change of law)
 
 | Code name | Level | Undo | Words |

@@ -5939,3 +5939,83 @@ fn kinds_v2_controllers_writer_uses_a_local_controller_attestation() {
         7
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Law acts through the account: evidence first, then the entry.
+
+fn law_signatures(host: &Host, evidence: &LawEvidence) -> Vec<SignatureResult> {
+    let bytes = evidence.statement_bytes();
+    evidence
+        .signers()
+        .iter()
+        .map(|id| SignatureResult {
+            signature: host.ids[id].sign(&bytes).to_vec(),
+            assertion: None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_device_key_adopts_a_law_and_the_account_runs_under_it() {
+    let mut f = create(&["notes"]);
+    let (me, world) = f.account.law_world();
+    let mut law = world.law(&me).unwrap().clone();
+    let before = f.account.law_revision();
+    law.levels
+        .insert("notes.read".into(), colophon_law::Level::Use);
+
+    // A passkey can't give law evidence yet, and is refused before anything is signed.
+    let passkey = f
+        .account
+        .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.p.clone()])
+        .unwrap();
+    let refused = f.account.begin_law(
+        passkey,
+        vec![SignatureResult {
+            signature: vec![0; 64],
+            assertion: None,
+        }],
+    );
+    assert!(refused.is_err());
+
+    // A wrong evidence signature is refused.
+    let evidence = f
+        .account
+        .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.d.clone()])
+        .unwrap();
+    let mut wrong = law_signatures(&f.host, &evidence);
+    wrong[0].signature = f.host.ids[&f.d].sign(b"something else").to_vec();
+    assert!(matches!(
+        f.account.begin_law(evidence.clone(), wrong),
+        Err(Failure::BadSignature(_))
+    ));
+
+    let sigs = law_signatures(&f.host, &evidence);
+    let action = f.account.begin_law(evidence, sigs).unwrap();
+    assert_eq!(action.info().name, "law.amend");
+    let done = run(&mut f.account, &f.host, action);
+    assert_eq!(done.entries.len(), 1);
+    assert_eq!(f.account.law_revision(), before + 1);
+    let (_, after) = f.account.law_world();
+    assert_eq!(
+        after.law(&me).unwrap().levels.get("notes.read"),
+        Some(&colophon_law::Level::Use)
+    );
+
+    // Evidence made before a change is refused after it.
+    let stale = f
+        .account
+        .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.d.clone()])
+        .unwrap();
+    let sigs = law_signatures(&f.host, &stale);
+    let again = f.account.begin_law(stale, sigs).unwrap();
+    run(&mut f.account, &f.host, again);
+    let old = f
+        .account
+        .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.d.clone()])
+        .unwrap();
+    let sigs = law_signatures(&f.host, &old);
+    let next = f.account.begin_law(old.clone(), law_signatures(&f.host, &old)).unwrap();
+    run(&mut f.account, &f.host, next);
+    assert!(f.account.begin_law(old, sigs).is_err());
+}

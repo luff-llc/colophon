@@ -1,6 +1,6 @@
 //! `colophon law` against the reference relay: a library is made, its law in force is shown
-//! and drawn, and a draft that would lock everyone out is checked and previewed. Nothing is
-//! signed. It needs `bun` and the home module's wasm build, so it runs only when asked:
+//! and drawn, a draft that would lock everyone out is checked and previewed, and a draft is
+//! adopted and recorded at the home. It needs `bun` and the home module's wasm build, so it runs only when asked:
 //!
 //! ```text
 //! cargo build --target wasm32-unknown-unknown --release -p colophon-home-wasm
@@ -59,5 +59,15 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     assert!(text.contains("nobody could ever change"), "{text}");
     let preview = run(&owner, p, &["law", "preview", file.to_str().unwrap()]);
     assert!(!preview["adoptionNeeds"].as_str().unwrap().is_empty(), "{preview}");
+
+    // Adopt the same law with a level for reading notes: signed here, recorded at the home.
+    let mut adopted = law.clone();
+    adopted["levels"]["notes.read"] = json!("use");
+    let file = tmp.join("adopted.json");
+    std::fs::write(&file, adopted.to_string()).unwrap();
+    let done = run(&owner, p, &["law", "adopt", file.to_str().unwrap()]);
+    assert_eq!(done["revision"], json!(done["was"].as_u64().unwrap() + 1), "{done}");
+    let shown = run(&owner, p, &["law", "show"]);
+    assert_eq!(shown["law"]["levels"]["notes.read"], json!("use"), "{shown}");
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -90,6 +90,10 @@ commands:
                       a draft law file (\"-\" reads standard input): its warnings, or what
                       it would newly allow and refuse for every key this library knows.
                       Nothing is signed or changed
+  law adopt <file> | law propose <file> | law cancel | law enact <proposal>
+                      change the rules, at once or after the delay; cancel changes that
+                      are waiting; enact one whose delay has passed. Signed by this
+                      device's key
   mcp                 serve this member's tools over MCP on standard input and output
                       (tools/list, tools/call); standard output carries only the protocol
   mcp --relay <origin> [--namespaces a,b]
