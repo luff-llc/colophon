@@ -62,7 +62,7 @@ impl Mermaid<'_> {
                 self.out.push(arrow(id, label));
             }
             Validator::Account(a, l) => {
-                let lab = if *l == Level::Use { label.to_owned() } else { format!("{label}, through its {}", l.name()) };
+                let lab = if *l == Level::Use || label == l.name() { label.to_owned() } else { format!("{label}, as its {}", l.name()) };
                 self.out.push(arrow(node_id("a", a), lab.trim()));
             }
             Validator::Both(x, y) | Validator::Either(x, y) => {
@@ -95,12 +95,12 @@ impl Mermaid<'_> {
 
 /// The whole world as a Mermaid flowchart. Accounts are boxes, keys are pills.
 pub fn mermaid(w: &World, n: &dyn Names) -> String {
-    let mut m = Mermaid { out: vec!["flowchart LR".into()], junctions: 0, names: n };
+    let mut m = Mermaid { out: vec!["flowchart TB".into()], junctions: 0, names: n };
     for a in w.accounts.keys() {
-        m.out.push(format!("  a{a}[\"{}\"]", esc(&n.account(a))));
+        m.out.push(format!("  {}[\"{}\"]", node_id("a", a), esc(&n.account(a))));
     }
     for (a, law) in &w.accounts {
-        let into = format!("a{a}");
+        let into = node_id("a", a);
         // Levels held by the same validator are drawn once.
         let mut groups: Vec<(Vec<&str>, &Validator)> = vec![];
         for l in Level::ALL {
