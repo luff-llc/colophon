@@ -89,8 +89,56 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
 }
 
-/// Parse JSON text, refusing duplicate keys.
+/// One reading of the text (model `LawFile.lean`, 6 Dec 2026): a key may not be written with a
+/// backslash escape, and a number is plain digits (no sign, fraction or exponent) no larger than
+/// 2^53 - 1, so every JSON reader in every language reads it the same.
+fn scan(text: &str) -> Result<(), FileError> {
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let start = i;
+                let mut escaped = false;
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    if b[i] == b'\\' {
+                        escaped = true;
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+                let mut j = i;
+                while j < b.len() && b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if escaped && j < b.len() && b[j] == b':' {
+                    return err(format!("a key is written with an escape: {}", &text[start..i.min(text.len())]));
+                }
+            }
+            c if c == b'-' || c.is_ascii_digit() => {
+                let start = i;
+                while i < b.len() && (b[i].is_ascii_digit() || matches!(b[i], b'-' | b'+' | b'.' | b'e' | b'E')) {
+                    i += 1;
+                }
+                let tok = &text[start..i];
+                if !tok.bytes().all(|c| c.is_ascii_digit()) {
+                    return err(format!("{tok} is not a plain whole number"));
+                }
+                if tok.parse::<u64>().map_or(true, |n| n > 9_007_199_254_740_991) {
+                    return err(format!("{tok} is larger than 2^53 - 1"));
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
+/// Parse JSON text, refusing duplicate keys, escaped keys and numbers that are not plain.
 pub fn parse_json(text: &str) -> Result<Value, FileError> {
+    scan(text)?;
     serde_json::from_str::<Strict>(text)
         .map(|s| s.0)
         .map_err(|e| FileError(format!("not readable JSON: {e}")))
@@ -185,7 +233,7 @@ fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> {
 
 pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
     let m = obj(j, "a grant")?;
-    only_fields(m, &["id", "holder", "acts", "passOn", "expires", "reach", "since"], "a grant")?;
+    only_fields(m, &["id", "holder", "acts", "passOn", "expires", "reach", "since", "cap", "budget"], "a grant")?;
     let reach = match m.get("reach") {
         None => Level::Use,
         Some(r) => parse_level(r)?,
@@ -207,19 +255,26 @@ pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
         Some(Value::Bool(b)) => *b,
         Some(other) => return err(format!("\"passOn\" must be true or false, got {other}")),
     };
-    Ok(Grant { id, holder, acts, pass_on, expires, reach, since })
+    let cap = m.get("cap").map(|e| nat(e, "\"cap\"")).transpose()?;
+    let budget = m.get("budget").map(|e| nat(e, "\"budget\"")).transpose()?;
+    Ok(Grant { id, holder, acts, pass_on, expires, reach, since, cap, budget })
 }
 
 pub fn parse_law(j: &Value) -> Result<Law, FileError> {
     let m = obj(j, "a law")?;
-    only_fields(m, &["use", "sensitive", "amend", "defaultLevel", "levels", "grants", "revision", "amendDelay", "veto"], "a law")?;
+    only_fields(m, &["use", "sensitive", "amend", "defaultLevel", "levels", "grants", "revision", "amendDelay", "veto", "recovery", "recoveryDelay", "version"], "a law")?;
     let opt_nat = |k: &str| -> Result<u64, FileError> { m.get(k).map_or(Ok(0), |n| nat(n, k)) };
+    match m.get("version").map(|v| nat(v, "\"version\"")).transpose()? {
+        None | Some(LANGUAGE_VERSION) => {}
+        Some(0) => return err("version 0 does not exist"),
+        Some(n) => return err(format!("written in version {n} of the language; this reader knows {LANGUAGE_VERSION}")),
+    }
     let revision = opt_nat("revision")?;
     let amend_delay = opt_nat("amendDelay")?;
-    let veto = match m.get("veto") {
-        None => Validator::Nobody,
-        Some(v) => parse_validator(v)?,
-    };
+    let recovery_delay = opt_nat("recoveryDelay")?;
+    let opt_validator = |k: &str| -> Result<Validator, FileError> { m.get(k).map_or(Ok(Validator::Nobody), parse_validator) };
+    let veto = opt_validator("veto")?;
+    let recovery = opt_validator("recovery")?;
     let need = |k: &str| m.get(k).ok_or_else(|| FileError(format!("a law needs \"{k}\"")));
     let use_ = parse_validator(need("use")?)?;
     let sensitive = parse_validator(need("sensitive")?)?;
@@ -249,12 +304,51 @@ pub fn parse_law(j: &Value) -> Result<Law, FileError> {
     if ids.windows(2).any(|w| w[0] == w[1]) {
         return err("two grants in one law share an id");
     }
-    Ok(Law { use_, sensitive, amend, default_level, levels, grants, revision, amend_delay, veto })
+    if grants.iter().any(|g| g.since > revision) {
+        return err("a grant is stamped later than the law's revision");
+    }
+    Ok(Law { use_, sensitive, amend, default_level, levels, grants, revision, amend_delay, veto, recovery, recovery_delay })
+}
+
+/// Lean `LawFile.lean`: `languageVersion`.
+pub const LANGUAGE_VERSION: u64 = 1;
+
+/// Lean `LawFile.lean`: `Reading`: three answers, not two. A law in a later version of the
+/// language is not a broken file: the reader says "update", keeps what it has, writes nothing.
+#[derive(Clone, Debug)]
+pub enum Reading {
+    Law(Box<Law>),
+    UpdateRequired(u64),
+    Malformed(String),
+}
+
+/// Lean `LawFile.lean`: `open_`: strict scan, JSON, then the version before anything else.
+pub fn open_law(text: &str) -> Reading {
+    let j = match parse_json(text) {
+        Ok(j) => j,
+        Err(e) => return Reading::Malformed(e.0),
+    };
+    if let Some(v) = j.as_object().and_then(|m| m.get("version")) {
+        match nat(v, "\"version\"") {
+            Err(e) => return Reading::Malformed(e.0),
+            Ok(0) => return Reading::Malformed("version 0 does not exist".into()),
+            Ok(n) if n > LANGUAGE_VERSION => return Reading::UpdateRequired(n),
+            Ok(_) => {}
+        }
+    }
+    match parse_law(&j) {
+        Ok(l) => Reading::Law(Box::new(l)),
+        Err(e) => Reading::Malformed(e.0),
+    }
 }
 
 /// Read a law from text. Lean: `LawFile.read`.
 pub fn read_law(text: &str) -> Result<Law, FileError> {
-    parse_law(&parse_json(text)?)
+    match open_law(text) {
+        Reading::Law(l) => Ok(*l),
+        Reading::UpdateRequired(n) => err(format!("written in version {n} of the language; this reader knows {LANGUAGE_VERSION}: update")),
+        Reading::Malformed(e) => err(e),
+    }
 }
 
 pub fn parse_link(j: &Value) -> Result<Link, FileError> {
@@ -321,8 +415,12 @@ pub fn validator_json(v: &Validator) -> Value {
 pub fn grant_json(g: &Grant) -> Value {
     let mut j = json!({ "id": g.id, "holder": validator_json(&g.holder), "acts": g.acts, "passOn": g.pass_on,
                         "reach": level_json(g.reach), "since": g.since });
-    if let (Some(e), Some(m)) = (g.expires, j.as_object_mut()) {
-        m.insert("expires".into(), json!(e));
+    if let Some(m) = j.as_object_mut() {
+        for (k, v) in [("expires", g.expires), ("cap", g.cap), ("budget", g.budget)] {
+            if let Some(v) = v {
+                m.insert(k.into(), json!(v));
+            }
+        }
     }
     j
 }
@@ -340,6 +438,9 @@ pub fn law_json(l: &Law) -> Value {
         "revision": l.revision,
         "amendDelay": l.amend_delay,
         "veto": validator_json(&l.veto),
+        "recovery": validator_json(&l.recovery),
+        "recoveryDelay": l.recovery_delay,
+        "version": LANGUAGE_VERSION,
     })
 }
 
@@ -347,6 +448,12 @@ pub fn world_json(w: &World) -> Value {
     let accounts: Map<String, Value> =
         w.accounts.iter().map(|(id, l)| (id.clone(), law_json(l))).collect();
     json!({ "accounts": accounts })
+}
+
+/// The law in the model's normal form: every field written, thresholds kept as written
+/// (`{"atLeast":k,"of":[...]}`, never spelled out). Digests and account ids are taken of this.
+pub fn law_json_normal(l: &Law) -> Value {
+    law_json(l)
 }
 
 /// A law written for people: pretty JSON.
@@ -386,8 +493,11 @@ pub fn parse_statement(j: &Value) -> Result<crate::model::Statement, FileError> 
     })
 }
 
+/// The statement as written; `seen` is sorted by account so the signed bytes have one form.
 pub fn statement_json(s: &crate::model::Statement) -> Value {
-    let seen: Vec<Value> = s.seen.iter().map(|(a, r)| json!({"account": a, "revision": r})).collect();
+    let mut sorted = s.seen.clone();
+    sorted.sort();
+    let seen: Vec<Value> = sorted.iter().map(|(a, r)| json!({"account": a, "revision": r})).collect();
     let mut j = json!({"domain": s.domain, "target": s.target, "seen": seen});
     if let Some(m) = j.as_object_mut() {
         match &s.what {
@@ -396,4 +506,68 @@ pub fn statement_json(s: &crate::model::Statement) -> Value {
         };
     }
     j
+}
+
+/// Lean `LawFile.lean`: `parseLayer`: a law file with every field optional, no `revision`, and
+/// `drop` (grant ids to remove from farther layers).
+pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
+    let m = obj(j, "a layer")?;
+    only_fields(m, &["use", "sensitive", "amend", "defaultLevel", "levels", "grants", "amendDelay", "veto", "recovery", "recoveryDelay", "version", "drop"], "a layer")?;
+    let v = |k: &str| m.get(k).map(parse_validator).transpose();
+    let n = |k: &str| m.get(k).map(|x| nat(x, k)).transpose();
+    let mut levels = BTreeMap::new();
+    match m.get("levels") {
+        None => {}
+        Some(Value::Object(kvs)) => {
+            for (name, l) in kvs {
+                levels.insert(name.clone(), parse_level(l)?);
+            }
+        }
+        Some(other) => return err(format!("\"levels\" must be an object, got {other}")),
+    }
+    let grants = match m.get("grants") {
+        None => vec![],
+        Some(g) => g.as_array().ok_or_else(|| FileError("\"grants\" must be a list".into()))?.iter().map(parse_grant).collect::<Result<Vec<_>, _>>()?,
+    };
+    let mut ids: Vec<&str> = grants.iter().map(|g| g.id.as_str()).collect();
+    ids.sort_unstable();
+    if ids.windows(2).any(|w| w[0] == w[1]) {
+        return err("two grants in one layer share an id");
+    }
+    let drop = match m.get("drop") {
+        None => vec![],
+        Some(d) => str_list(d, "\"drop\"")?,
+    };
+    Ok(crate::model::Layer {
+        use_: v("use")?,
+        sensitive: v("sensitive")?,
+        amend: v("amend")?,
+        veto: v("veto")?,
+        recovery: v("recovery")?,
+        amend_delay: n("amendDelay")?,
+        recovery_delay: n("recoveryDelay")?,
+        default_level: m.get("defaultLevel").map(parse_level).transpose()?,
+        levels,
+        grants,
+        drop,
+    })
+}
+
+/// Lean `LawFile.lean`: `readLayer`: as strictly as a law; a later version is not read.
+pub fn read_layer(text: &str) -> Result<crate::model::Layer, FileError> {
+    let j = parse_json(text)?;
+    if let Some(v) = j.as_object().and_then(|m| m.get("version")) {
+        let n = nat(v, "\"version\"")?;
+        if n == 0 || n > LANGUAGE_VERSION {
+            return err(format!("version {n} is not readable here"));
+        }
+    }
+    parse_layer(&j)
+}
+
+/// Lean `LawFile.lean`: `resolveTexts`: read layers, nearest first, and fold them into one law;
+/// `None` when a layer cannot be read or the layers together leave a gap.
+pub fn resolve_texts(texts: &[&str]) -> Option<Law> {
+    let layers = texts.iter().map(|t| read_layer(t)).collect::<Result<Vec<_>, _>>().ok()?;
+    crate::model::resolve(&layers)
 }

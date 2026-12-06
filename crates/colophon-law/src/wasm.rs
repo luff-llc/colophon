@@ -68,6 +68,11 @@ fn keys(j: &Value, k: &str) -> Result<Vec<KeyId>, FileError> {
         .collect()
 }
 
+/// The time to answer at (seconds since 1970): the page has the clock, so it must say.
+fn now(j: &Value) -> Result<u64, FileError> {
+    j["now"].as_u64().ok_or_else(|| FileError("\"now\" must be a whole number of seconds".into()))
+}
+
 fn world(j: &Value) -> Result<World, FileError> {
     parse_accounts(&j["world"])
 }
@@ -81,7 +86,7 @@ fn handle(text: &str) -> Result<Value, FileError> {
     let names = JsonNames(&j["names"]);
     match j["op"].as_str().unwrap_or_default() {
         "permit" => {
-            let w = world(&j)?;
+            let w = world(&j)?.at(now(&j)?);
             let t = u(&j, "target")?;
             let act = j["act"].as_str().unwrap_or_default();
             let ks = keys(&j, "keys")?;
@@ -100,7 +105,7 @@ fn handle(text: &str) -> Result<Value, FileError> {
             Ok(json!({"permit": permit, "level": lvl.name(), "why": why}))
         }
         "matrix" => {
-            let w = world(&j)?;
+            let w = world(&j)?.at(now(&j)?);
             let ks = keys(&j, "keys")?;
             let acts: Vec<String> = j["acts"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect();
             let rows: Vec<Value> = w
@@ -146,6 +151,9 @@ fn handle(text: &str) -> Result<Value, FileError> {
             let w = world(&j)?;
             let t = u(&j, "target")?;
             let new_law = parse_law(&j["law"])?;
+            if let Some(l) = w.law(&t).filter(|l| l.amend_delay > 0) {
+                return Ok(json!({"ok": false, "why": format!("this law makes changes wait {}s: propose it, then enact it after the wait", l.amend_delay)}));
+            }
             match crate::exact::amend(&w, &keys(&j, "keys")?, &t, new_law) {
                 Ok(next) => Ok(json!({"ok": true, "world": world_json(&next)})),
                 Err(model::Refusal::NotAtAmendLevel(v)) => Ok(json!({"ok": false, "why": format!("changing this law asks for {}", validator_text(&v, &names)), "asks": validator_json(&v)})),

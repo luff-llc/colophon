@@ -1149,8 +1149,7 @@ impl<S: RecordSource> Engine<S> {
         let identity = self.account.identity();
         let claim = match identity {
             Identity::Member(_) => Claim::Member,
-            Identity::Controller(_) => Claim::Controller {
-                roles: &[],
+            Identity::Controller(_) => Claim::CallSigner {
                 suspended_ok: false,
             },
         };

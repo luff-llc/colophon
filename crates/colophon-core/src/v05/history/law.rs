@@ -7,7 +7,7 @@ use crate::v05::descriptor::{Controller, KeyForm, MemberRule, Role};
 use crate::v05::encoding::{bounds, canonical, encode_base64, Obj};
 use crate::v05::members::AuthorityHeader;
 use crate::v05::signature::AuthorityRule;
-use crate::v05::{bad_signature, malformed, require, Result};
+use crate::v05::{bad_signature, malformed, require, Failure, Result};
 use colophon_law::{evidence, file, model, Grant, Law, Level, Link, Validator, World};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
@@ -29,6 +29,7 @@ pub fn cancel_statement(state: &State) -> model::Statement {
 fn make_statement(state: &State, what: model::What) -> model::Statement {
     let target = state.account().as_str();
     let world = state.world();
+    // The map emits a strictly ordered seen list with one revision per account.
     let mut seen = BTreeMap::from([(target.to_owned(), state.law_revision())]);
     let mut pending = state.law_in_force().amend.accounts();
     if what == model::What::Act("cancel".into()) {
@@ -156,6 +157,8 @@ pub fn derived_law(keyring: &Keyring) -> Law {
             reach: Level::Sensitive,
             since: 0,
             expires: None,
+            cap: None,
+            budget: None,
         });
     }
     law.levels.insert("read".into(), Level::Use);
@@ -220,6 +223,8 @@ fn member_grant(m: &MemberRecord) -> Grant {
         expires: None,
         reach: Level::Sensitive,
         since: 0,
+        cap: None,
+        budget: None,
     }
 }
 
@@ -237,6 +242,7 @@ pub struct VerifiedLibraries(pub(super) LibrarySnapshot);
 
 impl VerifiedLibraries {
     /// Verify a library against the supplied local checkpoint and add its law to the snapshot.
+    /// A different law at the same revision is a fork.
     pub fn include(&mut self, objects: &Objects, previous: &Persisted, now_ms: i64) -> Result<()> {
         let objects = super::merged_objects(objects, previous);
         let mut initial = previous.without_checkpoint();
@@ -315,11 +321,11 @@ impl State {
         )
     }
 
-    /// Permission delegated through the named grant.
-    pub fn permits_via(&self, keys: &[String], link: &Link, act: &str) -> bool {
+    /// Permission delegated through the named grant at the caller's clock.
+    pub fn permits_via(&self, keys: &[String], link: &Link, act: &str, at_ms: i64) -> bool {
         model::permits_chain(
             &self.world(),
-            model_time(self.last_issued_ms()),
+            model_time(at_ms),
             keys,
             std::slice::from_ref(link),
             self.account().as_str(),
@@ -327,8 +333,7 @@ impl State {
         )
     }
 
-    /// A participant in any validator, including a validator of a verified library.
-    /// Signing as a participant still requires the full validator for the specific act.
+    /// A participant at the sensitive or amend level, including through a verified library.
     pub(crate) fn controller_in_law(&self, id: &str) -> bool {
         self.controller_ids().contains(id)
     }
@@ -340,10 +345,11 @@ impl State {
         }
         let mut ids = BTreeSet::new();
         let world = self.world();
-        let mut pending: Vec<_> = Level::ALL
-            .into_iter()
-            .map(|level| (self.account().as_str().to_owned(), level))
-            .collect();
+        let target = self.account().as_str();
+        let mut pending = vec![
+            (target.to_owned(), Level::Sensitive),
+            (target.to_owned(), Level::Amend),
+        ];
         let mut seen = BTreeSet::new();
         while let Some((account, level)) = pending.pop() {
             if !seen.insert((account.clone(), level)) {
@@ -383,7 +389,7 @@ impl State {
     }
 
     pub(crate) fn controller_may_read(&self, id: &str, at_ms: i64) -> bool {
-        self.controller_in_law(id) && self.permits_at(&[id.to_owned()], "read", at_ms)
+        self.signer_directory().contains_key(id) && self.permits_at(&[id.to_owned()], "read", at_ms)
     }
 
     /// The controller's call permission after standing, expiry and suspension are checked.
@@ -396,25 +402,79 @@ impl State {
     ) -> bool {
         if self.adopted() {
             let id = controller.id();
-            self.controller_in_law(&id) && self.permits_at(&[id], purpose, at_ms)
+            self.signer_directory().get(&id) == Some(controller)
+                && self.permits_at(&[id], purpose, at_ms)
         } else {
             crate::v05::calls::controller_allows_call(controller, controller, audience, purpose)
         }
     }
 
-    /// Principals sharing a home's replay table, including provisional appointments.
-    pub fn replay_principal_count(&self) -> usize {
+    /// Descriptor keys that can sign a call on their own for at least one purpose.
+    /// Without a clock, include expiring grants when recording signing history.
+    pub(super) fn call_signer_ids(&self, at_ms: Option<i64>) -> BTreeSet<String> {
+        if !self.adopted() {
+            return self.signer_directory().keys().cloned().collect();
+        }
+        let mut world = self.world();
+        if let Some(ms) = at_ms {
+            world = world.at(model_time(ms));
+        }
+        let target = self.account().as_str();
+        let law = &world.accounts[target];
+        let levels: BTreeSet<_> = std::iter::once(law.default_level)
+            .chain(law.levels.values().copied())
+            .collect();
+        let grant_holders = law.grants.iter().filter(|grant| {
+            grant.acts.iter().any(|act| {
+                let level = law.level_of(act);
+                level != Level::Amend && grant.covers(level, act)
+            })
+        });
+        let validators: Vec<_> = levels
+            .into_iter()
+            .map(|level| law.validator(level))
+            .chain(grant_holders.map(|grant| &grant.holder))
+            .collect();
         self.signer_directory()
             .keys()
-            .filter(|id| self.controller_in_law(id))
-            .count()
-            + self
-                .members
-                .iter()
-                .filter(|m| {
-                    m.revoked_seq.is_none() && self.member_granted(&m.request.member_id(), false)
-                })
-                .count()
+            .filter(|id| {
+                let keys = std::slice::from_ref(*id);
+                let speakers = colophon_law::exact::Speakers::compute(&world, keys);
+                validators.iter().any(|v| speakers.speaks(keys, v))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Principals sharing a home's replay table, including provisional appointments.
+    pub fn replay_principal_count(&self, at_ms: i64) -> usize {
+        let mut ids = self.call_signer_ids(Some(at_ms));
+        for m in &self.members {
+            if m.revoked_seq.is_none() && m.expires_ms.is_none_or(|expires| at_ms <= expires) {
+                let id = m.request.member_id();
+                if self.member_has_law_grant_at(&id, false, at_ms) {
+                    ids.insert(id);
+                }
+            }
+        }
+        ids.len()
+    }
+
+    /// Semantic warning codes for the law in force, including a law derived from the keyring.
+    pub fn law_warning_codes(&self) -> Vec<&'static str> {
+        use model::Warning;
+        let codes: BTreeSet<_> = model::warnings(&self.world(), self.account().as_str())
+            .into_iter()
+            .map(|warning| match warning {
+                Warning::GrantToBareKey { .. } => "grantToBareKey",
+                Warning::LawFrozen => "lawFrozen",
+                Warning::LawOpen => "lawOpen",
+                Warning::NamesMissingAccount(_) => "namesMissingAccount",
+                Warning::LockedOut => "lockedOut",
+                Warning::VetoOpen => "vetoOpen",
+            })
+            .collect();
+        codes.into_iter().collect()
     }
 
     /// Membership carries the /5 terms attached to this exact member ID.
@@ -422,7 +482,17 @@ impl State {
         self.member_granted_at(id, delegate, self.last_issued_ms())
     }
 
-    pub(crate) fn member_granted_at(&self, id: &str, delegate: bool, at_ms: i64) -> bool {
+    /// Whether a live member record has a matching law grant at the caller's clock.
+    pub fn member_granted_at(&self, id: &str, delegate: bool, at_ms: i64) -> bool {
+        self.members
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id)
+            .is_some_and(|m| m.revoked_seq.is_none())
+            && self.member_has_law_grant_at(id, delegate, at_ms)
+    }
+
+    fn member_has_law_grant_at(&self, id: &str, delegate: bool, at_ms: i64) -> bool {
         let law = self.law_in_force();
         law.level_of(MEMBER) != Level::Amend
             && law.grants.iter().any(|g| {
@@ -564,6 +634,26 @@ impl State {
         } else {
             (entry, operation, fields)
         };
+        let law = match operation.as_str() {
+            "amend" | "propose" => {
+                let value = fields.value("law")?;
+                let text = serde_json::to_string(&value).map_err(|e| malformed(e.to_string()))?;
+                match file::open_law(&text) {
+                    file::Reading::Law(law) => {
+                        require(file::law_json(&law) == value, "expected the canonical law file")?;
+                        Some(*law)
+                    }
+                    file::Reading::UpdateRequired(version) => {
+                        return Err(Failure::Unavailable(format!(
+                            "law language version {version} requires an update"
+                        )));
+                    }
+                    file::Reading::Malformed(detail) => return Err(malformed(detail)),
+                }
+            }
+            "cancel" => None,
+            _ => return Err(malformed("unreadable law operation")),
+        };
         let statement = file::parse_statement(&fields.value("statement")?)
             .map_err(|e| malformed(e.to_string()))?;
         let world = self.world();
@@ -579,8 +669,6 @@ impl State {
                     .contains(&(statement.target.clone(), self.law_revision())),
             "statement revisions are stale or omit the target",
         )?;
-        let restricted = world.restrict(&statement.seen);
-
         let mut directory = self.signer_directory().clone();
         let mut next = self.clone();
         for value in fields.array("keys")? {
@@ -604,75 +692,58 @@ impl State {
             .map_err(|_| malformed("expected law evidence by signer ID"))?;
         let signed = self.verify_votes(proposal, entry.issued, &statement, &directory, &proofs)?;
         let keys = model::keys_for(&signed, &statement);
-        let installed = match operation.as_str() {
-            "amend" | "propose" => {
-                let value = fields.value("law")?;
-                let law = file::parse_law(&value).map_err(|e| malformed(e.to_string()))?;
-                require(
-                    file::law_json(&law) == value,
-                    "expected the canonical law file",
-                )?;
-                fields.finish_closed()?;
-                let digest = evidence::law_digest(&law);
-                require(
-                    statement.what == model::What::Amend(digest.clone()),
-                    "statement does not name this law digest",
-                )?;
-                let amended = model::amend_statement(
+        fields.finish_closed()?;
+        let installed = match law {
+            Some(law) => {
+                // Measure enactment from the signed proposal instant so fractional dates
+                // still wait the entire delay. A proposal checks everything except the wait.
+                let elapsed = if enact {
+                    model_time(entry.issued.saturating_sub(proposal.issued))
+                } else if operation == "propose" {
+                    self.law_in_force().amend_delay
+                } else {
+                    0
+                };
+                let amended = evidence::amend_statement_law(
                     &world,
+                    elapsed,
+                    0,
                     evidence::DOMAIN,
                     &signed,
                     &statement,
                     &law,
-                    &digest,
                 )
                 .ok_or_else(|| {
-                    match model::amend_checked(&restricted, &keys, target, law.clone()) {
-                        Err(reason) => bad_signature(format!("{reason:?}")),
-                        Ok(_) => bad_signature("amend_statement refused the signed statement"),
+                    let amend = &self.law_in_force().amend;
+                    if model::speaks(&world.restrict(&statement.seen), &keys, amend) {
+                        bad_signature("the signed law or amendment timing does not match")
+                    } else {
+                        bad_signature(format!(
+                            "{:?}",
+                            model::Refusal::NotAtAmendLevel(amend.clone())
+                        ))
                     }
                 })?;
-                if operation == "amend" {
-                    require(
-                        self.law_in_force().amend_delay == 0,
-                        "the current law requires a delayed proposal",
-                    )?;
-                    amended
-                } else {
-                    // The model's clock is in seconds. Use the signed proposal instant
-                    // as its origin so fractional dates still wait the entire delay.
-                    let p =
-                        model::propose(&restricted, 0, &keys, target, law).ok_or_else(|| {
-                            bad_signature("the proposal does not meet the amend validator")
-                        })?;
-                    if !enact {
-                        // The proposal, including its descriptors, confers no rights until enactment.
-                        let mut pending = self.clone();
-                        pending
-                            .constitution
-                            .proposals
-                            .insert(proposal.env.digest.clone(), proposal.raw.clone());
-                        return Ok(pending);
-                    }
-                    model::enact(&restricted, model_time(entry.issued - proposal.issued), &p)
-                        .ok_or_else(|| {
-                            bad_signature(
-                                "the proposal cannot be enacted at this time and revision",
-                            )
-                        })?
+                if operation == "propose" && !enact {
+                    // Neither the proposal nor its descriptors confer rights until enactment.
+                    let mut pending = self.clone();
+                    pending
+                        .constitution
+                        .proposals
+                        .insert(proposal.env.digest.clone(), proposal.raw.clone());
+                    return Ok(pending);
                 }
+                amended
             }
-            "cancel" => {
-                fields.finish_closed()?;
+            None => {
                 require(
                     statement.what == model::What::Act("cancel".into()),
                     "expected a cancellation statement",
                 )?;
-                model::cancel(&restricted, &keys, target).ok_or_else(|| {
+                model::cancel(&world.restrict(&statement.seen), &keys, target).ok_or_else(|| {
                     bad_signature("cancellation requires the amend or veto validator")
                 })?
             }
-            _ => return Err(malformed("unreadable law operation")),
         };
         let law = installed
             .accounts
@@ -686,12 +757,18 @@ impl State {
             cancelled.constitution.proposals.clear();
             return Ok(cancelled);
         }
-        // A /5 session link signs its session count. Rotate that count when its root grant
-        // changes, so an old link cannot revive if the same grant ID returns later.
+        // A /5 link signs its session count. End links rooted in changed or removed grants
+        // in this entry, so they cannot revive if the same grant ID returns later.
+        let old = self.law_in_force();
+        let mut ended: BTreeSet<_> = old.restamped(law).into_iter().collect();
+        ended.extend(
+            old.grants
+                .iter()
+                .filter(|grant| !law.grants.iter().any(|replacement| replacement.id == grant.id))
+                .map(|grant| grant.id.clone()),
+        );
         for m in &mut next.members {
-            let id = m.request.member_id();
-            let root = |law: &Law| law.grants.iter().find(|g| g.id == id).map(|g| g.since);
-            if root(self.law_in_force()) != root(law) {
+            if ended.contains(&m.request.member_id()) {
                 m.end_sessions.push(entry.seq);
             }
         }

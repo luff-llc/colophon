@@ -15,7 +15,7 @@ use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::file::{law_json, parse_statement, statement_json};
+use crate::file::{law_json_normal, parse_statement, statement_json};
 use crate::model::{KeyId, Law, Statement};
 
 /// The domain this implementation's statements are made for.
@@ -29,9 +29,10 @@ pub fn digest(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// The digest of a law: SHA-256 of its canonical law file (every field written, keys sorted).
+/// The digest of a law: SHA-256 of its canonical law file in normal form (every field written,
+/// thresholds kept as written, keys sorted).
 pub fn law_digest(law: &Law) -> String {
-    digest(law_json(law).to_string().as_bytes())
+    digest(law_json_normal(law).to_string().as_bytes())
 }
 
 /// The exact bytes a key signs for a statement.
@@ -137,4 +138,11 @@ impl Entry {
 /// The digest the next entry names as `prev`: of the whole line, entry signatures included.
 pub fn line_digest(line: &Value) -> String {
     digest(line.to_string().as_bytes())
+}
+
+/// Lean `amendStatement` with the digest taken from the law itself, as the model does: a
+/// caller cannot pair a statement with a law it does not name.
+#[allow(clippy::too_many_arguments)]
+pub fn amend_statement_law(w: &crate::model::World, now: u64, made_at: u64, domain: &str, ev: &[crate::model::Signed], s: &Statement, new_law: &Law) -> Option<crate::model::World> {
+    crate::model::amend_statement_at(w, now, made_at, domain, ev, s, new_law, &law_digest(new_law))
 }

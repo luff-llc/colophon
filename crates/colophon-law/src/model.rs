@@ -111,21 +111,28 @@ impl Validator {
         }
     }
 
-    /// The model's own spelling: `atLeast` expanded by its recursion (Lean `atLeast`) into
-    /// both/either. Same answers; used where the model's output shows the tree.
-    pub fn expanded(&self) -> Validator {
-        fn at_least(k: usize, vs: &[Validator]) -> Validator {
-            match (k, vs) {
-                (0, _) => Validator::Anyone,
-                (_, []) => Validator::Nobody,
-                (k, [v, rest @ ..]) => Validator::either(Validator::both(v.expanded(), at_least(k - 1, rest)), at_least(k, rest)),
-            }
-        }
+    /// Lean `Tools.lean`: `Validator.open`: accepts someone holding nothing, with every other
+    /// account saying no. However it is written: `anyone`, "at least 0 of ...".
+    pub fn open(&self) -> bool {
+        self.speaks_with(&[], &|_, _| false)
+    }
+
+    /// Lean `Tools.lean`: `Validator.closed`: refuses even someone holding every key it names,
+    /// with every account saying yes. `nobody`, "at least 1 of none", "3 of 2".
+    pub fn closed(&self) -> bool {
+        !self.speaks_with(&self.keys(), &|_, _| true)
+    }
+
+    /// Lean: `speaksWith`: does it accept these keys, given an answer for every account?
+    pub fn speaks_with(&self, keys: &[KeyId], hop: &dyn Fn(&str, Level) -> bool) -> bool {
         match self {
-            Validator::AtLeast(k, vs) => at_least(*k, vs),
-            Validator::Both(x, y) => Validator::both(x.expanded(), y.expanded()),
-            Validator::Either(x, y) => Validator::either(x.expanded(), y.expanded()),
-            other => other.clone(),
+            Validator::Key(k) => keys.contains(k),
+            Validator::Account(a, l) => hop(a, *l),
+            Validator::Both(x, y) => x.speaks_with(keys, hop) && y.speaks_with(keys, hop),
+            Validator::Either(x, y) => x.speaks_with(keys, hop) || y.speaks_with(keys, hop),
+            Validator::AtLeast(k, vs) => vs.iter().filter(|v| v.speaks_with(keys, hop)).count() >= *k,
+            Validator::Anyone => true,
+            Validator::Nobody => false,
         }
     }
 
@@ -153,12 +160,22 @@ pub struct Grant {
     pub reach: Level,
     /// Lean: `Grant.since`: the revision at which it came to be as it is. Set by `install`.
     pub since: u64,
+    /// Lean `Bounds.lean`: `Grant.cap`: the most one act under this grant may amount to.
+    pub cap: Option<u64>,
+    /// Lean `Bounds.lean`: `Grant.budget`: the most all acts under it may amount to together.
+    pub budget: Option<u64>,
 }
 
 impl Grant {
     /// Lean: `Grant.covers`.
     pub fn covers(&self, lvl: Level, act: &str) -> bool {
         self.acts.iter().any(|a| a == act) && lvl.rank() <= self.reach.rank()
+    }
+
+    /// Lean `Bounds.lean`: `Grant.within`: is this amount within the grant's bounds, given
+    /// what was spent before?
+    pub fn within(&self, amount: u64, spent: u64) -> bool {
+        self.cap.is_none_or(|c| amount <= c) && self.budget.is_none_or(|b| spent.checked_add(amount).is_some_and(|t| t <= b))
     }
 
     /// Lean `Time.lean`: `Grant.live`.
@@ -183,6 +200,11 @@ pub struct Law {
     pub amend_delay: u64,
     /// Lean: `Law.veto`: who may cancel a waiting change, besides those who may amend.
     pub veto: Validator,
+    /// Lean `Recovery.lean`: `Law.recovery`: who may replace the law when those who may amend
+    /// cannot. `Nobody` is no second door.
+    pub recovery: Validator,
+    /// Lean: `Law.recoveryDelay`: how long a recovery waits; amend or veto may cancel meanwhile.
+    pub recovery_delay: u64,
 }
 
 impl Law {
@@ -212,7 +234,25 @@ impl Law {
             revision: 0,
             amend_delay: 0,
             veto: Validator::Nobody,
+            recovery: Validator::Nobody,
+            recovery_delay: 0,
         }
+    }
+
+    /// Lean: `Law.wellStamped`: no grant is stamped later than the law's revision.
+    pub fn well_stamped(&self) -> bool {
+        self.grants.iter().all(|g| g.since <= self.revision)
+    }
+
+    /// Lean: `Law.restamped`: grants of this law, in order, that keep their id across the change
+    /// to `new` but become new grants, so links under them end. An act preview does not show it.
+    pub fn restamped(&self, new: &Law) -> Vec<String> {
+        let installed = self.install(new);
+        self.grants
+            .iter()
+            .filter(|o| installed.grants.iter().find(|g| g.id == o.id).is_some_and(|g| g.since != o.since))
+            .map(|o| o.id.clone())
+            .collect()
     }
 
     /// Lean: `Law.install`: what is installed when `new` replaces `self`. The next revision,
@@ -230,6 +270,7 @@ impl Law {
             .collect();
         Law { revision: r, grants, ..new.clone() }
     }
+
 
     /// Lean `Time.lean`: `Law.at`: the grants still alive at `now`.
     pub fn at(&self, now: u64) -> Law {
@@ -279,8 +320,10 @@ impl World {
     }
 
     /// Lean `Evidence.lean`: `fresh`: every account seen is still at the revision seen.
+    /// The list must be in strictly rising order of account id, each account once
+    /// (`seenOrdered`), so the same statement is always the same bytes.
     pub fn fresh(&self, seen: &[(AccountId, u64)]) -> bool {
-        seen.iter().all(|(a, r)| self.law(a).is_some_and(|l| l.revision == *r))
+        seen.windows(2).all(|p| p[0].0 < p[1].0) && seen.iter().all(|(a, r)| self.law(a).is_some_and(|l| l.revision == *r))
     }
 }
 
@@ -435,6 +478,10 @@ pub enum Source {
 pub enum Reason {
     Level(Level),
     Grant { acts: Vec<Act>, pass_on: bool },
+    /// the law's recovery validator (`Recovery.lean`)
+    Recovery,
+    /// the law's veto validator (`Guards.lean`): it can cancel what is waiting
+    Veto,
 }
 
 /// One arrow. Lean `Graph.lean`: `Edge`.
@@ -464,6 +511,12 @@ pub fn edges_into(w: &World, target: &str) -> Vec<Edge> {
                 reason: Reason::Grant { acts: g.acts.clone(), pass_on: g.pass_on },
             });
         }
+    }
+    for s in law.recovery.sources() {
+        out.push(Edge { source: s, target: target.to_owned(), reason: Reason::Recovery });
+    }
+    for s in law.veto.sources() {
+        out.push(Edge { source: s, target: target.to_owned(), reason: Reason::Veto });
     }
     out
 }
@@ -597,10 +650,20 @@ pub fn permits_statement(w: &World, now: u64, domain: &str, ev: &[Signed], s: &S
         }
 }
 
-/// Lean: `amendStatement`. The statement must name this exact law by digest.
+/// Lean: `amendStatement` for a change made at once (no wait): the same as
+/// `amend_statement_at` with the proposal recorded now.
 pub fn amend_statement(w: &World, domain: &str, ev: &[Signed], s: &Statement, new_law: &Law, digest: &str) -> Option<World> {
+    amend_statement_at(w, 0, 0, domain, ev, s, new_law, digest)
+}
+
+/// Lean: `amendStatement`. The statement must name this exact law by digest, list the target at
+/// its current revision, and nothing it saw may have moved; a law with a delay takes effect only
+/// once `made_at + amendDelay <= now`, where `made_at` is when the place recorded the proposal.
+#[allow(clippy::too_many_arguments)]
+pub fn amend_statement_at(w: &World, now: u64, made_at: u64, domain: &str, ev: &[Signed], s: &Statement, new_law: &Law, digest: &str) -> Option<World> {
     let law = w.law(&s.target)?;
-    let ok = s.domain == domain
+    let ok = made_at.saturating_add(law.amend_delay) <= now
+        && s.domain == domain
         && w.fresh(&s.seen)
         && s.seen.contains(&(s.target.clone(), law.revision))
         && s.what == What::Amend(digest.to_owned())
@@ -620,6 +683,8 @@ pub fn requirements(w: &World, target: &str) -> Vec<(Reason, Validator)> {
     for g in &law.grants {
         out.push((Reason::Grant { acts: g.acts.clone(), pass_on: g.pass_on }, g.holder.clone()));
     }
+    out.push((Reason::Recovery, law.recovery.clone()));
+    out.push((Reason::Veto, law.veto.clone()));
     out
 }
 
@@ -634,6 +699,10 @@ pub enum Warning {
     LawOpen,
     /// the law names an account this world does not hold
     NamesMissingAccount(AccountId),
+    /// anyone at all, holding nothing, can cancel what is waiting
+    VetoOpen,
+    /// no key named anywhere in this world can change this law, by amendment or by recovery
+    LockedOut,
 }
 
 /// Lean `Tools`: `warnings`, in the model's order (validators written as the model spells them).
@@ -641,20 +710,19 @@ pub fn warnings(w: &World, target: &str) -> Vec<Warning> {
     let Some(law) = w.law(target) else { return vec![] };
     let mut out = vec![];
     for g in &law.grants {
-        for key in g.holder.expanded().keys() {
+        for key in g.holder.keys() {
             out.push(Warning::GrantToBareKey { grant: g.id.clone(), key });
         }
     }
-    let amend = law.amend.expanded();
-    if amend == Validator::Nobody {
+    if law.amend.closed() {
         out.push(Warning::LawFrozen);
     }
-    if amend == Validator::Anyone {
+    if law.amend.open() {
         out.push(Warning::LawOpen);
     }
     let mut named: Vec<AccountId> = vec![];
     for (_, v) in requirements(w, target) {
-        for (a, _) in v.expanded().accounts() {
+        for (a, _) in v.accounts() {
             if !named.contains(&a) {
                 named.push(a);
             }
@@ -665,7 +733,55 @@ pub fn warnings(w: &World, target: &str) -> Vec<Warning> {
             out.push(Warning::NamesMissingAccount(a));
         }
     }
+    if law.veto.open() {
+        out.push(Warning::VetoOpen);
+    }
+    if locked_out(w, target) {
+        out.push(Warning::LockedOut);
+    }
     out
+}
+
+/// Lean `Recovery.lean`: `Law.keys`: every key a law names, anywhere in it.
+pub fn law_keys(l: &Law) -> Vec<KeyId> {
+    let mut out = vec![];
+    for v in [&l.use_, &l.sensitive, &l.amend, &l.recovery, &l.veto] {
+        out.extend(v.keys());
+    }
+    for g in &l.grants {
+        out.extend(g.holder.keys());
+    }
+    out
+}
+
+/// Lean `Recovery.lean`: `lockedOut`: all the keys named in the whole world, held together, can
+/// neither amend this law nor recover it. Legal; a drafting tool says so before adoption.
+pub fn locked_out(w: &World, target: &str) -> bool {
+    let Some(law) = w.law(target) else { return false };
+    let mut keys: Vec<KeyId> = w.accounts.values().flat_map(law_keys).collect();
+    keys.sort();
+    keys.dedup();
+    let s = crate::exact::Speakers::compute(w, &keys);
+    !s.speaks(&keys, &law.amend) && !s.speaks(&keys, &law.recovery)
+}
+
+/// Lean `Recovery.lean`: `proposeRecovery`. Only those the law names for recovery can.
+pub fn propose_recovery(w: &World, now: u64, keys: &[KeyId], target: &str, new_law: Law) -> Option<Proposal> {
+    let law = w.law(target)?;
+    speaks(w, keys, &law.recovery).then(|| Proposal { target: target.to_owned(), new_law, keys: keys.to_vec(), made_at: now, revision: law.revision })
+}
+
+/// Lean `Recovery.lean`: `recover`: the recovery delay has passed, the law has not moved, and the
+/// proposers still speak for recovery. Installs like an amendment; `cancel` kills it.
+pub fn recover(w: &World, now: u64, p: &Proposal) -> Option<World> {
+    let law = w.law(&p.target)?;
+    if law.revision == p.revision && p.made_at.checked_add(law.recovery_delay).is_some_and(|t| t <= now) && speaks(w, &p.keys, &law.recovery) {
+        let mut next = w.clone();
+        next.accounts.insert(p.target.clone(), law.install(&p.new_law));
+        Some(next)
+    } else {
+        None
+    }
 }
 
 /// Lean `Tools`: `previewAll`: for every account in either world, what these keys newly may and
@@ -686,4 +802,102 @@ pub fn preview_all(before: &World, after: &World, keys: &[KeyId], acts: &[Act]) 
         })
         .filter(|(_, al, re)| !al.is_empty() || !re.is_empty())
         .collect()
+}
+
+// ---- Lean `Bounds.lean`: how much, not only whether ----
+
+/// What has been spent so far under each grant, by its id and `since`. Lean: `Ledger`. A grant
+/// edited or issued again is a new grant with a fresh count.
+pub type Ledger = BTreeMap<(String, u64), u64>;
+
+/// Lean: `payingGrant`: the first grant in the law that covers the act, is held by these keys
+/// and has room for the amount. Never for an act at the amend level.
+pub fn paying_grant(w: &World, now: u64, keys: &[KeyId], target: &str, act: &str, amount: u64, spent: &Ledger) -> Option<Grant> {
+    let live = w.at(now);
+    let law = live.law(target)?;
+    let lvl = law.level_of(act);
+    if lvl == Level::Amend {
+        return None;
+    }
+    law.grants
+        .iter()
+        .find(|g| {
+            g.covers(lvl, act)
+                && g.within(amount, spent.get(&(g.id.clone(), g.since)).copied().unwrap_or(0))
+                && speaks(&live, keys, &g.holder)
+        })
+        .cloned()
+}
+
+/// Lean: `permitsAmount`: allowed, now, for this amount? Yes if the keys speak for the account at
+/// the act's level (not bounded by its grants), or hold a grant with room for it.
+pub fn permits_amount(w: &World, now: u64, keys: &[KeyId], target: &str, act: &str, amount: u64, spent: &Ledger) -> bool {
+    let live = w.at(now);
+    let Some(law) = live.law(target) else { return false };
+    speaks(&live, keys, law.validator(law.level_of(act))) || paying_grant(w, now, keys, target, act, amount, spent).is_some()
+}
+
+/// Lean: `Ledger.spend`: the ledger after an act of this amount under this grant.
+pub fn spend(spent: &mut Ledger, id: &str, since: u64, amount: u64) {
+    let n = spent.entry((id.to_owned(), since)).or_insert(0);
+    *n = n.saturating_add(amount);
+}
+
+// ---- Lean `Layers.lean`: laws on laws ----
+
+/// A law with gaps: a charter, a product's law, or an account's own layer. Lean: `Layer`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Layer {
+    pub use_: Option<Validator>,
+    pub sensitive: Option<Validator>,
+    pub amend: Option<Validator>,
+    pub veto: Option<Validator>,
+    pub recovery: Option<Validator>,
+    pub amend_delay: Option<u64>,
+    pub recovery_delay: Option<u64>,
+    pub default_level: Option<Level>,
+    pub levels: BTreeMap<Act, Level>,
+    pub grants: Vec<Grant>,
+    /// ids of grants from farther layers that this layer removes
+    pub drop: Vec<String>,
+}
+
+/// Lean: `layeredGrants`: nearest first; a farther grant survives unless a nearer layer grants
+/// the same id (replacing it) or drops it.
+pub fn layered_grants(layers: &[Layer]) -> Vec<Grant> {
+    match layers {
+        [] => vec![],
+        [l, rest @ ..] => {
+            let mut out = l.grants.clone();
+            out.extend(layered_grants(rest).into_iter().filter(|g| !l.grants.iter().any(|h| h.id == g.id) && !l.drop.contains(&g.id)));
+            out
+        }
+    }
+}
+
+/// Lean: `resolve`: fold layers, nearest first, into one ordinary law at revision 0, or nothing
+/// when no layer says who may use, do sensitive things, amend, or what an unlisted act costs.
+pub fn resolve(layers: &[Layer]) -> Option<Law> {
+    fn first<T: Clone>(layers: &[Layer], f: impl Fn(&Layer) -> &Option<T>) -> Option<T> {
+        layers.iter().find_map(|l| f(l).clone())
+    }
+    let mut levels = BTreeMap::new();
+    for l in layers.iter().rev() {
+        for (a, lvl) in &l.levels {
+            levels.insert(a.clone(), *lvl);
+        }
+    }
+    Some(Law {
+        use_: first(layers, |l| &l.use_)?,
+        sensitive: first(layers, |l| &l.sensitive)?,
+        amend: first(layers, |l| &l.amend)?,
+        default_level: first(layers, |l| &l.default_level)?,
+        levels,
+        grants: layered_grants(layers).into_iter().map(|g| Grant { since: 0, ..g }).collect(),
+        revision: 0,
+        amend_delay: first(layers, |l| &l.amend_delay).unwrap_or(0),
+        veto: first(layers, |l| &l.veto).unwrap_or(Validator::Nobody),
+        recovery: first(layers, |l| &l.recovery).unwrap_or(Validator::Nobody),
+        recovery_delay: first(layers, |l| &l.recovery_delay).unwrap_or(0),
+    })
 }

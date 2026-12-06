@@ -455,11 +455,12 @@ impl State {
     ) -> std::result::Result<Principal<'_>, NotCurrent> {
         match claim {
             Claim::Controller {
-                roles,
                 suspended_ok,
-            } => {
+                ..
+            }
+            | Claim::CallSigner { suspended_ok } => {
                 let c = self.signer_directory().get(id).ok_or(NotCurrent::Absent)?;
-                if !self.controller_in_law(id) {
+                if matches!(claim, Claim::Controller { .. }) && !self.controller_in_law(id) {
                     return Err(NotCurrent::Absent);
                 }
                 if self.meta.get(id).is_some_and(|m| m.provisional.is_some()) {
@@ -468,8 +469,10 @@ impl State {
                 if !suspended_ok && self.suspended(id, at_ms) {
                     return Err(NotCurrent::Suspended);
                 }
-                if !roles.is_empty() && !roles.iter().any(|r| c.has(r)) {
-                    return Err(NotCurrent::Role);
+                if let Claim::Controller { roles, .. } = claim {
+                    if !roles.is_empty() && !roles.iter().any(|r| c.has(r)) {
+                        return Err(NotCurrent::Role);
+                    }
                 }
                 Ok(Principal::Controller(c))
             }
@@ -511,6 +514,11 @@ pub enum Claim<'a> {
         /// Roles the rule allows.
         roles: &'a [Role],
         /// A suspended key may sign this.
+        suspended_ok: bool,
+    },
+    /// A descriptor key signing a call. The call verifier checks permission for its purpose.
+    CallSigner {
+        /// A suspended key may sign this call.
         suspended_ok: bool,
     },
     /// A member (member rule, links, calls, records).
@@ -2285,12 +2293,13 @@ pub(crate) fn apply(
         let p = n.keyring.policy.clone();
         n.policies.push((e.seq, p));
     }
-    // Track every controller ever present.
-    let controllers = n.controller_ids();
+    // Track control standing and descriptor keys that can sign calls.
+    let mut signers = n.controller_ids();
+    signers.extend(n.call_signer_ids(None));
     let current: Vec<_> = n
         .signer_directory()
         .iter()
-        .filter(|(id, _)| controllers.contains(*id))
+        .filter(|(id, _)| signers.contains(*id))
         .map(|(id, c)| (id.clone(), c.clone()))
         .collect();
     let present: BTreeSet<_> = current.iter().map(|(id, _)| id.clone()).collect();

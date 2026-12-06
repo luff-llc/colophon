@@ -179,6 +179,8 @@ fn linked() -> (Chain, Key, Link) {
         expires: None,
         since: 0,
         reach: Level::Use,
+        cap: None,
+        budget: None,
     });
     adopt(&mut chain, &law, &[], &[&owner]);
     let link = Link {
@@ -204,7 +206,7 @@ fn link_only_narrows() {
         ("erase", false),
         ("adopt", false),
     ] {
-        assert_eq!(state.permits_via(&["session".into()], &link, act), allowed);
+        assert_eq!(state.permits_via(&["session".into()], &link, act, chain.now), allowed);
     }
 }
 
@@ -216,7 +218,23 @@ fn no_grant_no_link() {
     adopt(&mut chain, &law, &[], &[&owner]);
     assert!(!chain
         .state()
-        .permits_via(&["session".into()], &link, "read"));
+        .permits_via(&["session".into()], &link, "read", chain.now));
+}
+
+#[test]
+fn delegated_permission_uses_the_callers_clock() {
+    let (mut chain, owner, mut link) = linked();
+    let mut law = chain.state().law_in_force().clone();
+    let expires = (chain.now / SEC) as u64;
+    law.grants[0].expires = Some(expires);
+    adopt(&mut chain, &law, &[], &[&owner]);
+    let state = chain.state();
+    link.since = state.law_revision();
+    let keys = ["session".into()];
+    assert!(state.permits_via(&keys, &link, "read", chain.now));
+    assert!(!state.permits_via(&keys, &link, "read", chain.now + SEC));
+    link.expires = Some(expires - 1);
+    assert!(!state.permits_via(&keys, &link, "read", chain.now));
 }
 
 #[test]
@@ -249,6 +267,60 @@ fn unreadable_law_leaves_the_home_serving() {
     assert!(v.stop.is_none());
     assert_eq!(v.set_aside.len(), 3);
     assert_eq!(v.state.unwrap().law_in_force(), state.law_in_force());
+}
+
+#[test]
+fn update_only_law_keeps_answers_and_writes_nothing_at_the_home() {
+    let f = fixture();
+    let (mut chain, h, _) = account_with_home(&f);
+    let before = chain.state();
+    let home = home::HomeState::new(h.id, &chain.objects, vec![], chain.now).unwrap();
+    let open = entry(&before, &Law::single(Validator::Anyone), &[], &[&f.a]);
+    let env: Value = serde_json::from_slice(&open).unwrap();
+    let mut body: Value =
+        serde_json::from_slice(&STANDARD.decode(env["body"].as_str().unwrap()).unwrap()).unwrap();
+    body["law"]["version"] = json!(file::LANGUAGE_VERSION + 1);
+    let update = sign_body(&canonical(&body).unwrap(), &[&f.a]);
+    let clock = format_date(before.last_issued_ms());
+    let refused = home::admit(&home, &update, &clock);
+    assert!(matches!(
+        &refused.result,
+        Err(home::Refusal::Verification(Failure::Unavailable(detail)))
+            if detail.contains("requires an update")
+    ));
+    assert_eq!(home.to_bytes().unwrap(), refused.state.to_bytes().unwrap());
+
+    chain.objects.entries.push(update.clone());
+    let verdict = chain.verdict();
+    assert!(verdict.stop.is_none());
+    assert!(matches!(
+        &verdict.set_aside[&digest(&update)],
+        Failure::Unavailable(_)
+    ));
+    let retained = verdict.state.unwrap();
+    assert_eq!(retained.history(), before.history());
+    assert_eq!(retained.law_in_force(), before.law_in_force());
+    assert!(!retained.permits(&["stranger".into()], "read"));
+    assert!(retained.permits(std::slice::from_ref(&f.a.id), "read"));
+
+    let valid = entry(&before, before.law_in_force(), &[], &[&f.a]);
+    assert!(home::admit(&refused.state, &valid, &clock).result.is_ok());
+}
+
+#[test]
+fn a_grant_cannot_be_stamped_after_its_law_revision() {
+    let (mut chain, owner, _) = linked();
+    let before = chain.state();
+    let mut law = before.law_in_force().clone();
+    law.grants[0].since = law.revision + 1;
+    let invalid = entry(&before, &law, &[], &[&owner]);
+    chain.objects.entries.push(invalid.clone());
+    let verdict = chain.verdict();
+    assert!(verdict.stop.is_none());
+    assert!(verdict.set_aside[&digest(&invalid)]
+        .detail()
+        .contains("stamped later"));
+    assert_eq!(verdict.state.unwrap().law_in_force(), before.law_in_force());
 }
 
 #[test]
@@ -485,13 +557,259 @@ fn changed_grant_invalidates_the_old_link_and_checks_sensitive_reach() {
     adopt(&mut chain, &law, &[], &[&owner]);
     assert!(!chain
         .state()
-        .permits_via(&["session".into()], &link, "read"));
+        .permits_via(&["session".into()], &link, "read", chain.now));
     law.grants[0].reach = Level::Sensitive;
     adopt(&mut chain, &law, &[], &[&owner]);
     let state = chain.state();
-    assert!(!state.permits_via(&["session".into()], &link, "read"));
+    assert!(!state.permits_via(&["session".into()], &link, "read", chain.now));
     link.since = state.law_revision();
-    assert!(state.permits_via(&["session".into()], &link, "read"));
+    assert!(state.permits_via(&["session".into()], &link, "read", chain.now));
+}
+
+#[test]
+fn restamping_a_grant_ends_member_links_in_the_same_sync() {
+    use colophon_core::v05::calls::AccountView;
+    use colophon_core::v05::write::calls::{finish_link, prepare_link, LinkSpec};
+
+    let f = fixture();
+    let (mut chain, home, host) = account_with_home(&f);
+    let (member, session) = (key(21), key(23));
+    chain.signed(&host, grant_kind(&chain.account(), 21), chain.now, &[&f.a]);
+    let before = chain.state();
+    let view = |c: &Chain| {
+        let verdict = c.verdict();
+        let mut objects = c.objects.clone();
+        objects.heads.push(head(
+            &c.account(),
+            &home,
+            verdict.branch.len() as u64,
+            verdict.branch.last().unwrap(),
+            c.now,
+        ));
+        AccountView::from_history_verifier(&verdict, &objects, c.now).unwrap()
+    };
+    let issue = format_date(chain.now);
+    let expires = format_date(chain.now + 60 * SEC);
+    let spec = LinkSpec {
+        account: before.account(),
+        member: &member.id,
+        prior: &[],
+        to_signing: &session.point,
+        terms: agent_terms(),
+        session: Some(0),
+        not_before: &issue,
+        expires: &expires,
+        created: &issue,
+    };
+    let old = prepare_link(&view(&chain), &spec).unwrap();
+    let signature = SignatureResult {
+        signature: member.sign_raw(old.step().body()),
+        assertion: None,
+    };
+    finish_link(&old, &signature, &view(&chain), chain.now).unwrap();
+
+    let mut law = before.law_in_force().clone();
+    law.grants
+        .iter_mut()
+        .find(|g| g.id == member.id)
+        .unwrap()
+        .expires = Some((chain.now / SEC) as u64 + 120);
+    adopt(&mut chain, &law, &[], &[&f.a]);
+    let after = chain.state();
+    assert!(after.member_granted(&member.id, true));
+    assert_eq!(
+        after
+            .members()
+            .iter()
+            .find(|m| m.request.member_id() == member.id)
+            .unwrap()
+            .end_sessions,
+        vec![after.history().len() as u64]
+    );
+    let amended_view = view(&chain);
+    assert!(finish_link(&old, &signature, &amended_view, chain.now).is_err());
+    let new = prepare_link(
+        &amended_view,
+        &LinkSpec {
+            session: Some(1),
+            ..spec
+        },
+    )
+    .unwrap();
+    let signature = SignatureResult {
+        signature: member.sign_raw(new.step().body()),
+        assertion: None,
+    };
+    finish_link(&new, &signature, &amended_view, chain.now).unwrap();
+}
+
+#[test]
+fn a_revoked_member_loses_standing_even_while_its_law_grant_remains() {
+    let (owner, member) = (key(1), key(21));
+    let mut chain = account("revoked-under-delay", &owner);
+    let mut host = Host::default();
+    host.add(&owner);
+    chain.signed(&host, grant_kind(&chain.account(), 21), chain.now, &[&owner]);
+    let mut law = chain.state().law_in_force().clone();
+    law.amend_delay = 10;
+    adopt(&mut chain, &law, &[], &[&owner]);
+    assert!(chain.state().member_granted(&member.id, true));
+    chain.signed(
+        &host,
+        Kind::Revoke {
+            member: member.id.clone(),
+            kept: vec![],
+            heads: vec![],
+            epochs: vec![],
+        },
+        chain.now,
+        &[&owner],
+    );
+    let state = chain.state();
+    assert!(state
+        .law_in_force()
+        .grants
+        .iter()
+        .any(|g| g.id == member.id));
+    assert!(!state.member_granted(&member.id, false));
+    assert!(!state.member_granted(&member.id, true));
+    assert!(state
+        .current_principal(&member.id, Claim::Member, chain.now)
+        .is_err());
+    assert_eq!(state.replay_principal_count(chain.now), 1);
+}
+
+#[test]
+fn call_signers_and_controllers_have_distinct_standing() {
+    use colophon_core::v05::calls::{AccountView, CallConfig};
+    use colophon_core::v05::descriptor::Controller;
+    use colophon_core::v05::write::calls::{finish_call, prepare_call, CallSignerSpec, CallSpec};
+
+    let f = fixture();
+    let (mut chain, home, _) = account_with_home(&f);
+    let (reader, grant, veto, recovery) = (key(51), key(53), key(55), key(57));
+    let mut law = chain.state().law_in_force().clone();
+    law.grants.retain(|grant| grant.id == home.id);
+    law.use_ = Validator::Key(reader.id.clone());
+    law.sensitive = Validator::Key(f.a.id.clone());
+    law.amend = Validator::Key(f.a.id.clone());
+    law.default_level = Level::Amend;
+    law.levels.insert("read".into(), Level::Use);
+    law.levels.insert("publish".into(), Level::Sensitive);
+    law.veto = Validator::Key(veto.id.clone());
+    law.recovery = Validator::Key(recovery.id.clone());
+    law.grants.push(Grant {
+        id: "publish".into(),
+        holder: Validator::Key(grant.id.clone()),
+        acts: vec!["publish".into()],
+        pass_on: false,
+        reach: Level::Sensitive,
+        since: 0,
+        expires: Some((chain.now / SEC) as u64),
+        cap: None,
+        budget: None,
+    });
+    let descriptors = [
+        raw_controller(&reader, &key(52), "Reader", &["control"]),
+        raw_controller(&grant, &key(54), "Grant holder", &["control"]),
+        raw_controller(&veto, &key(56), "Veto", &["control"]),
+        raw_controller(&recovery, &key(58), "Recovery", &["control"]),
+    ];
+    adopt(&mut chain, &law, &descriptors, &[&f.a]);
+    let state = chain.state();
+    let controller = Claim::Controller {
+        roles: &[],
+        suspended_ok: false,
+    };
+    assert!(state
+        .current_principal(&f.a.id, controller, chain.now)
+        .is_ok());
+    for k in [&reader, &grant, &veto, &recovery] {
+        assert!(state.current_principal(&k.id, controller, chain.now).is_err());
+    }
+    chain.objects.heads.push(head(
+        &chain.account(),
+        &home,
+        state.history().len() as u64,
+        state.history().last().unwrap(),
+        chain.now,
+    ));
+    let view =
+        AccountView::from_history_verifier(&chain.verdict(), &chain.objects, chain.now).unwrap();
+    let audience = "https://example.test";
+    let cfg = CallConfig {
+        now_ms: chain.now,
+        audiences: &[audience.into()],
+        call_origins: &BTreeMap::new(),
+        controller_purposes: &["read".into(), "publish".into()],
+        home_endpoints: &[],
+    };
+    for ((key, raw), (read, publish)) in [&reader, &grant, &veto, &recovery]
+        .into_iter()
+        .zip(descriptors)
+        .zip([(true, false), (false, true), (false, false), (false, false)])
+    {
+        let signer = Controller::parse(raw, "call signer").unwrap();
+        for (purpose, allowed) in [("read", read), ("publish", publish)] {
+            let call = prepare_call(&CallSpec {
+                account: state.account(),
+                as_of: (state.history().len() as u64, state.history().last().unwrap()),
+                signer: CallSignerSpec::Controller(key.id.clone()),
+                key: &key.point,
+                links: &[],
+                audience,
+                purpose,
+                args: json!({}),
+                request_id: [79; 32],
+                created: &format_date(chain.now),
+                webauthn: false,
+            })
+            .unwrap();
+            let signature = SignatureResult {
+                signature: key.sign_raw(call.step().body()),
+                assertion: None,
+            };
+            let result = finish_call(&call, &signature, &view, &cfg);
+            assert_eq!(result.is_ok(), allowed, "{purpose} {result:?}");
+            assert_eq!(state.controller_allows_call(&signer, audience, purpose, chain.now), allowed);
+        }
+        assert!(!state.controller_allows_call(&signer, audience, "publish", chain.now + SEC));
+    }
+    assert_eq!(state.replay_principal_count(chain.now), 4);
+    assert_eq!(state.replay_principal_count(chain.now + SEC), 3);
+}
+
+#[test]
+fn installed_law_warnings_are_available_in_account_notices() {
+    use colophon_core::v05::account::{Account, Identity};
+
+    let owner = key(1);
+    let mut chain = account("warnings", &owner);
+    let mut host = Host::default();
+    host.add(&owner);
+    chain.signed(&host, grant_kind(&chain.account(), 21), chain.now, &[&owner]);
+    let notices = |c: &Chain| {
+        Account::open(
+            c.objects.clone(),
+            vec![],
+            None,
+            Identity::Controller(owner.id.clone()),
+            c.now,
+        )
+        .unwrap()
+        .notices(0, &Default::default(), &[])
+        .law_warnings
+    };
+    assert!(notices(&chain).contains(&"grantToBareKey".into()));
+
+    let mut law = chain.state().law_in_force().clone();
+    law.amend = Validator::Nobody;
+    law.veto = Validator::Anyone;
+    adopt(&mut chain, &law, &[], &[&owner]);
+    let warnings = notices(&chain);
+    for code in ["lawFrozen", "lockedOut", "vetoOpen"] {
+        assert!(warnings.contains(&code.to_owned()), "{warnings:?}");
+    }
 }
 
 #[test]
@@ -580,6 +898,8 @@ fn an_account_validator_needs_its_verified_revision_in_seen() {
         .unwrap();
     let wanted = Law::single(Validator::Key(a.id.clone()));
     let st = authority::statement(&before, &wanted);
+    assert_eq!(st.seen.len(), 2);
+    assert!(st.seen.windows(2).all(|p| p[0].0 < p[1].0));
     let mut omitted = st.clone();
     omitted
         .seen
@@ -592,12 +912,26 @@ fn an_account_validator_needs_its_verified_revision_in_seen() {
         &b,
     );
     let valid = vote(&before, authority::Change::Amend(&wanted), &st, &[], &b);
-    target
-        .objects
-        .entries
-        .extend([missing.clone(), valid.clone()]);
+    // The statement writer sorts seen before signing. Reorder the wire array
+    // and sign the enclosing authority body to exercise the reader's check.
+    let env: Value = serde_json::from_slice(&valid).unwrap();
+    let mut body: Value =
+        serde_json::from_slice(&STANDARD.decode(env["body"].as_str().unwrap()).unwrap()).unwrap();
+    body["statement"]["seen"].as_array_mut().unwrap().reverse();
+    let unsorted = sign_body(&canonical(&body).unwrap(), &[&b]);
+    let mut duplicate = st.clone();
+    duplicate.seen.insert(0, st.seen[0].clone());
+    let repeated = vote(&before, authority::Change::Amend(&wanted), &duplicate, &[], &b);
+    target.objects.entries.extend([
+        missing.clone(),
+        unsorted.clone(),
+        repeated.clone(),
+        valid.clone(),
+    ]);
     let v = verify_history(&target.objects, &first, target.now);
-    assert!(v.set_aside.contains_key(&digest(&missing)));
+    for refused in [missing, unsorted, repeated] {
+        assert!(v.set_aside.contains_key(&digest(&refused)));
+    }
     assert_eq!(
         v.state.unwrap().law_in_force(),
         &before.law_in_force().install(&wanted)

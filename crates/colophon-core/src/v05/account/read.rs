@@ -195,6 +195,8 @@ pub struct Notices {
     pub vault_retiring: bool,
     /// The account has no home: no witness of time or order (§13.1).
     pub no_home: bool,
+    /// Semantic warning codes for the law in force.
+    pub law_warnings: Vec<String>,
 }
 
 /// A share a member is owed (§9.4): an epoch of a namespace in its scope that no epoch object
@@ -617,27 +619,14 @@ impl Account {
 
     /// The members: 0.4's counts of admitted writes are derived from admission, not counters.
     pub fn members(&self) -> Vec<MemberInfo> {
-        let granted: BTreeSet<u64> = self
-            .d
-            .auth
-            .state()
-            .members()
-            .iter()
-            .map(|m| m.granted_seq)
-            .collect();
+        let st = self.d.auth.state();
+        let granted: BTreeSet<u64> = st.members().iter().map(|m| m.granted_seq).collect();
         let signers = self.entry_signers(&granted);
-        self.d
-            .auth
-            .state()
-            .members()
+        st.members()
             .iter()
             .filter(|m| {
                 m.revoked_seq.is_some()
-                    || self
-                        .d
-                        .auth
-                        .state()
-                        .member_granted(&m.request.member_id(), false)
+                    || st.member_granted_at(&m.request.member_id(), false, self.now_ms)
             })
             .map(|m| {
                 let id = m.request.member_id();
@@ -686,7 +675,7 @@ impl Account {
             .filter(|m| {
                 m.home != HomeStatus::NotHome
                     && m.revoked_seq.is_none()
-                    && st.member_granted(&m.request.member_id(), false)
+                    && st.member_granted_at(&m.request.member_id(), false, self.now_ms)
             })
             .map(|m| HomeInfo {
                 id: m.request.member_id(),
@@ -884,6 +873,11 @@ impl Account {
                 .collect(),
             vault_retiring: st.vault_retiring(),
             no_home: st.current_homes().is_empty(),
+            law_warnings: st
+                .law_warning_codes()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
         }
     }
 

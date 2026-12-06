@@ -563,9 +563,10 @@ impl AccountView {
         }
         match claim {
             Claim::Controller {
-                roles,
                 suspended_ok,
-            } => {
+                ..
+            }
+            | Claim::CallSigner { suspended_ok } => {
                 let c = self
                     .v
                     .controllers
@@ -581,8 +582,10 @@ impl AccountView {
                     }
                     _ => {}
                 }
-                if !roles.is_empty() && !roles.iter().any(|r| latest.has(r)) {
-                    return Err(NotCurrent::Role);
+                if let Claim::Controller { roles, .. } = claim {
+                    if !roles.is_empty() && !roles.iter().any(|r| latest.has(r)) {
+                        return Err(NotCurrent::Role);
+                    }
                 }
                 Ok(())
             }
@@ -1760,8 +1763,7 @@ fn verify_parsed(
             // suspended key may make. Roles are judged below, at S and latest together.
             view.principal(
                 id,
-                Claim::Controller {
-                    roles: &[],
+                Claim::CallSigner {
                     suspended_ok: call.purpose == HISTORY_READ || (at_home && mode.route_write),
                 },
                 cfg.now_ms,
@@ -1769,7 +1771,9 @@ fn verify_parsed(
             .map_err(|_| revoked())?;
             // Route upkeep is open to any controller at its own home (see `Mode::route_write`).
             let role_ok = match view.state.as_deref().filter(|st| st.adopted()) {
-                Some(st) => st.permits_at(std::slice::from_ref(id), &call.purpose, cfg.now_ms),
+                Some(st) => {
+                    st.controller_allows_call(latest, &call.audience, &call.purpose, cfg.now_ms)
+                }
                 None => {
                     (at_home && mode.route_write)
                         || controller_allows_call(at_s, latest, &call.audience, &call.purpose)

@@ -2,6 +2,7 @@
  {"twoProjects":
   {"venture":
    {"veto": "nobody",
+    "version": 1,
     "use":
     {"either":
      [{"level": "use", "account": "companyA"},
@@ -11,6 +12,8 @@
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -29,9 +32,12 @@
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -47,9 +53,12 @@
     "amend": {"key": "taupeKey"}},
    "project2":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -71,9 +80,12 @@
     "amend": {"key": "officerKey"}},
    "project":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -95,9 +107,12 @@
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -113,9 +128,12 @@
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
    {"veto": "nobody",
+    "version": 1,
     "use": "anyone",
     "sensitive": "anyone",
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -131,9 +149,12 @@
     "amend": "anyone"},
    "mike":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "phoneKey"},
     "sensitive": {"key": "phoneKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -161,9 +182,12 @@
     "amend": {"key": "phoneKey"}},
    "luff":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -185,9 +209,12 @@
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -203,9 +230,12 @@
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -221,9 +251,12 @@
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -239,9 +272,12 @@
     "amend": {"key": "founderB"}},
    "companyA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderA"},
     "sensitive": {"key": "founderA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -257,9 +293,12 @@
     "amend": {"key": "founderA"}},
    "agent":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "agentKey"},
     "sensitive": {"level": "sensitive", "account": "mike"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -276,9 +315,12 @@
   "timed":
   {"taupe":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -294,9 +336,12 @@
     "amend": {"key": "taupeKey"}},
    "mike":
    {"veto": {"key": "passkey"},
+    "version": 1,
     "use": {"key": "phoneKey"},
     "sensitive": {"key": "phoneKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -332,6 +377,7 @@
   "start":
   {"venture":
    {"veto": "nobody",
+    "version": 1,
     "use":
     {"either":
      [{"level": "use", "account": "companyA"},
@@ -341,6 +387,8 @@
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -359,9 +407,12 @@
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -377,9 +428,12 @@
     "amend": {"key": "taupeKey"}},
    "project":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -401,9 +455,12 @@
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -419,9 +476,12 @@
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
    {"veto": "nobody",
+    "version": 1,
     "use": "anyone",
     "sensitive": "anyone",
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -437,9 +497,12 @@
     "amend": "anyone"},
    "mike":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "phoneKey"},
     "sensitive": {"key": "phoneKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -467,9 +530,12 @@
     "amend": {"key": "phoneKey"}},
    "luff":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -491,9 +557,12 @@
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -509,9 +578,12 @@
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -527,9 +599,12 @@
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -545,9 +620,12 @@
     "amend": {"key": "founderB"}},
    "companyA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderA"},
     "sensitive": {"key": "founderA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -563,9 +641,12 @@
     "amend": {"key": "founderA"}},
    "agent":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "agentKey"},
     "sensitive": {"level": "sensitive", "account": "mike"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -582,6 +663,7 @@
   "regranted":
   {"venture":
    {"veto": "nobody",
+    "version": 1,
     "use":
     {"either":
      [{"level": "use", "account": "companyA"},
@@ -591,6 +673,8 @@
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -609,9 +693,12 @@
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -627,9 +714,12 @@
     "amend": {"key": "taupeKey"}},
    "project":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -651,9 +741,12 @@
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -669,9 +762,12 @@
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
    {"veto": "nobody",
+    "version": 1,
     "use": "anyone",
     "sensitive": "anyone",
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -687,9 +783,12 @@
     "amend": "anyone"},
    "mike":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "phoneKey"},
     "sensitive": {"key": "phoneKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -717,9 +816,12 @@
     "amend": {"key": "phoneKey"}},
    "luff":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -741,9 +843,12 @@
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -759,9 +864,12 @@
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -777,9 +885,12 @@
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -795,9 +906,12 @@
     "amend": {"key": "founderB"}},
    "companyA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderA"},
     "sensitive": {"key": "founderA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -813,9 +927,114 @@
     "amend": {"key": "founderA"}},
    "agent":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "agentKey"},
     "sensitive": {"level": "sensitive", "account": "mike"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"level": "amend", "account": "mike"}}},
+  "recovery":
+  {"stuck":
+   {"veto": "nobody",
+    "version": 1,
+    "use": {"key": "taupeKey"},
+    "sensitive": {"key": "taupeKey"},
+    "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"of": [{"key": "phoneKey"}, {"key": "laptopKey"}], "atLeast": 3}},
+   "mike":
+   {"veto": "nobody",
+    "version": 1,
+    "use": {"key": "phoneKey"},
+    "sensitive": {"key": "phoneKey"},
+    "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants":
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
+      "id": "g1",
+      "holder": {"level": "use", "account": "taupe"},
+      "acts": ["recordListening", "readHistory", "takeNote"]},
+     {"since": 0,
+      "reach": "use",
+      "passOn": false,
+      "id": "g2",
+      "holder": {"level": "use", "account": "otherPlayer"},
+      "acts": ["readHistory"]}],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"key": "phoneKey"}},
+   "guarded":
+   {"veto": {"key": "laptopKey"},
+    "version": 1,
+    "use": {"key": "phoneKey"},
+    "sensitive": {"key": "phoneKey"},
+    "revision": 0,
+    "recoveryDelay": 10,
+    "recovery":
+    {"of":
+     [{"key": "friendA"},
+      {"key": "friendB"},
+      {"level": "use", "account": "agent"}],
+     "atLeast": 2},
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"key": "phoneKey"}},
+   "agent":
+   {"veto": "nobody",
+    "version": 1,
+    "use": {"key": "agentKey"},
+    "sensitive": {"level": "sensitive", "account": "mike"},
+    "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -832,6 +1051,7 @@
   "projectRevoked":
   {"venture":
    {"veto": "nobody",
+    "version": 1,
     "use":
     {"either":
      [{"level": "use", "account": "companyA"},
@@ -841,6 +1061,8 @@
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -859,9 +1081,12 @@
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -877,9 +1102,12 @@
     "amend": {"key": "taupeKey"}},
    "project":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
     "revision": 1,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -895,9 +1123,12 @@
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -913,9 +1144,12 @@
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
    {"veto": "nobody",
+    "version": 1,
     "use": "anyone",
     "sensitive": "anyone",
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -931,9 +1165,12 @@
     "amend": "anyone"},
    "mike":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "phoneKey"},
     "sensitive": {"key": "phoneKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -961,9 +1198,12 @@
     "amend": {"key": "phoneKey"}},
    "luff":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -985,9 +1225,12 @@
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1003,9 +1246,12 @@
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1021,9 +1267,12 @@
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1039,9 +1288,12 @@
     "amend": {"key": "founderB"}},
    "companyA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderA"},
     "sensitive": {"key": "founderA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1057,9 +1309,96 @@
     "amend": {"key": "founderA"}},
    "agent":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "agentKey"},
     "sensitive": {"level": "sensitive", "account": "mike"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"level": "amend", "account": "mike"}}},
+  "payroll":
+  {"mike":
+   {"veto": "nobody",
+    "version": 1,
+    "use": {"key": "phoneKey"},
+    "sensitive": {"key": "phoneKey"},
+    "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants":
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
+      "id": "g1",
+      "holder": {"level": "use", "account": "taupe"},
+      "acts": ["recordListening", "readHistory", "takeNote"]},
+     {"since": 0,
+      "reach": "use",
+      "passOn": false,
+      "id": "g2",
+      "holder": {"level": "use", "account": "otherPlayer"},
+      "acts": ["readHistory"]}],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"key": "phoneKey"}},
+   "luff":
+   {"veto": "nobody",
+    "version": 1,
+    "use": {"key": "officerKey"},
+    "sensitive": {"key": "officerKey"},
+    "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants":
+    [{"since": 0,
+      "reach": "sensitive",
+      "passOn": false,
+      "id": "pay",
+      "holder": {"level": "use", "account": "agent"},
+      "cap": 100,
+      "budget": 250,
+      "acts": ["preparePayout", "executePayout"]}],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
+   "agent":
+   {"veto": "nobody",
+    "version": 1,
+    "use": {"key": "agentKey"},
+    "sensitive": {"level": "sensitive", "account": "mike"},
+    "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1076,6 +1415,7 @@
   "companyAOpen":
   {"venture":
    {"veto": "nobody",
+    "version": 1,
     "use":
     {"either":
      [{"level": "use", "account": "companyA"},
@@ -1085,6 +1425,8 @@
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1103,9 +1445,12 @@
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1121,9 +1466,12 @@
     "amend": {"key": "taupeKey"}},
    "project":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1145,9 +1493,12 @@
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1163,9 +1514,12 @@
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
    {"veto": "nobody",
+    "version": 1,
     "use": "anyone",
     "sensitive": "anyone",
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1181,9 +1535,12 @@
     "amend": "anyone"},
    "mike":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "phoneKey"},
     "sensitive": {"key": "phoneKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1211,9 +1568,12 @@
     "amend": {"key": "phoneKey"}},
    "luff":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1235,9 +1595,12 @@
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1253,9 +1616,12 @@
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1271,9 +1637,12 @@
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1289,9 +1658,12 @@
     "amend": {"key": "founderB"}},
    "companyA":
    {"veto": "nobody",
+    "version": 1,
     "use": "anyone",
     "sensitive": "anyone",
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1307,9 +1679,12 @@
     "amend": "anyone"},
    "agent":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "agentKey"},
     "sensitive": {"level": "sensitive", "account": "mike"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1326,9 +1701,12 @@
   "chain":
   {"c9":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "c10"},
     "sensitive": {"level": "use", "account": "c10"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1344,9 +1722,12 @@
     "amend": {"level": "use", "account": "c10"}},
    "c8":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "c9"},
     "sensitive": {"level": "use", "account": "c9"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1362,9 +1743,12 @@
     "amend": {"level": "use", "account": "c9"}},
    "c7":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "c8"},
     "sensitive": {"level": "use", "account": "c8"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1380,9 +1764,12 @@
     "amend": {"level": "use", "account": "c8"}},
    "c6":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "c7"},
     "sensitive": {"level": "use", "account": "c7"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1398,9 +1785,12 @@
     "amend": {"level": "use", "account": "c7"}},
    "c5":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "c6"},
     "sensitive": {"level": "use", "account": "c6"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1416,9 +1806,12 @@
     "amend": {"level": "use", "account": "c6"}},
    "c4":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "c5"},
     "sensitive": {"level": "use", "account": "c5"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1434,9 +1827,12 @@
     "amend": {"level": "use", "account": "c5"}},
    "c3":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "c4"},
     "sensitive": {"level": "use", "account": "c4"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1452,9 +1848,12 @@
     "amend": {"level": "use", "account": "c4"}},
    "c2":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "c3"},
     "sensitive": {"level": "use", "account": "c3"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1470,9 +1869,12 @@
     "amend": {"level": "use", "account": "c3"}},
    "c11":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1488,9 +1890,12 @@
     "amend": {"key": "officerKey"}},
    "c10":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "c11"},
     "sensitive": {"level": "use", "account": "c11"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1506,9 +1911,12 @@
     "amend": {"level": "use", "account": "c11"}},
    "c1":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "c2"},
     "sensitive": {"level": "use", "account": "c2"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1524,9 +1932,12 @@
     "amend": {"level": "use", "account": "c2"}},
    "c0":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "c1"},
     "sensitive": {"level": "use", "account": "c1"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1543,21 +1954,14 @@
   "board":
   {"board":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "officerKey"},
     "sensitive":
-    {"either":
-     [{"both":
-       [{"key": "founderA"},
-        {"either":
-         [{"both": [{"key": "founderB"}, "anyone"]},
-          {"either":
-           [{"both": [{"key": "officerKey"}, "anyone"]}, "nobody"]}]}]},
-      {"either":
-       [{"both":
-         [{"key": "founderB"},
-          {"either": [{"both": [{"key": "officerKey"}, "anyone"]}, "nobody"]}]},
-        {"either": [{"both": [{"key": "officerKey"}, "nobody"]}, "nobody"]}]}]},
+    {"of": [{"key": "founderA"}, {"key": "founderB"}, {"key": "officerKey"}],
+     "atLeast": 2},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1571,22 +1975,12 @@
     "defaultLevel": "use",
     "amendDelay": 0,
     "amend":
-    {"either":
-     [{"both":
-       [{"key": "founderA"},
-        {"either":
-         [{"both": [{"key": "founderB"}, "anyone"]},
-          {"either":
-           [{"both": [{"key": "officerKey"}, "anyone"]}, "nobody"]}]}]},
-      {"either":
-       [{"both":
-         [{"key": "founderB"},
-          {"either": [{"both": [{"key": "officerKey"}, "anyone"]}, "nobody"]}]},
-        {"either":
-         [{"both": [{"key": "officerKey"}, "nobody"]}, "nobody"]}]}]}}},
+    {"of": [{"key": "founderA"}, {"key": "founderB"}, {"key": "officerKey"}],
+     "atLeast": 2}}},
   "afterRotation":
   {"venture":
    {"veto": "nobody",
+    "version": 1,
     "use":
     {"either":
      [{"level": "use", "account": "companyA"},
@@ -1596,6 +1990,8 @@
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1614,9 +2010,12 @@
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1632,9 +2031,12 @@
     "amend": {"key": "taupeKey"}},
    "project":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1656,9 +2058,12 @@
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1674,9 +2079,12 @@
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
    {"veto": "nobody",
+    "version": 1,
     "use": "anyone",
     "sensitive": "anyone",
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1692,9 +2100,12 @@
     "amend": "anyone"},
    "mike":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "laptopKey"},
     "sensitive": {"key": "passkey"},
     "revision": 1,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1722,9 +2133,12 @@
     "amend": {"key": "passkey"}},
    "luff":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1746,9 +2160,12 @@
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1764,9 +2181,12 @@
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1782,9 +2202,12 @@
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1800,9 +2223,12 @@
     "amend": {"key": "founderB"}},
    "companyA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderA"},
     "sensitive": {"key": "founderA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1818,9 +2244,12 @@
     "amend": {"key": "founderA"}},
    "agent":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "agentKey"},
     "sensitive": {"level": "sensitive", "account": "mike"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1837,6 +2266,7 @@
   "afterRevoke":
   {"venture":
    {"veto": "nobody",
+    "version": 1,
     "use":
     {"either":
      [{"level": "use", "account": "companyA"},
@@ -1846,6 +2276,8 @@
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1864,9 +2296,12 @@
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1882,9 +2317,12 @@
     "amend": {"key": "taupeKey"}},
    "project":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1906,9 +2344,12 @@
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1924,9 +2365,12 @@
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
    {"veto": "nobody",
+    "version": 1,
     "use": "anyone",
     "sensitive": "anyone",
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1942,9 +2386,12 @@
     "amend": "anyone"},
    "mike":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "phoneKey"},
     "sensitive": {"key": "phoneKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1966,9 +2413,12 @@
     "amend": {"key": "phoneKey"}},
    "luff":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1990,9 +2440,12 @@
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2008,9 +2461,12 @@
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2026,9 +2482,12 @@
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2044,9 +2503,12 @@
     "amend": {"key": "founderB"}},
    "companyA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderA"},
     "sensitive": {"key": "founderA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2062,9 +2524,12 @@
     "amend": {"key": "founderA"}},
    "agent":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "agentKey"},
     "sensitive": {"level": "sensitive", "account": "mike"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2081,6 +2546,7 @@
   "afterRelease":
   {"venture":
    {"veto": "nobody",
+    "version": 1,
     "use":
     {"either":
      [{"level": "use", "account": "companyA"},
@@ -2090,6 +2556,8 @@
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2108,9 +2576,12 @@
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2126,9 +2597,12 @@
     "amend": {"key": "taupeKey"}},
    "project":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2150,9 +2624,12 @@
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2168,9 +2645,12 @@
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
    {"veto": "nobody",
+    "version": 1,
     "use": "anyone",
     "sensitive": "anyone",
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2186,9 +2666,12 @@
     "amend": "anyone"},
    "mike":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "phoneKey"},
     "sensitive": {"key": "phoneKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2216,9 +2699,12 @@
     "amend": {"key": "phoneKey"}},
    "luff":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2240,9 +2726,12 @@
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2258,9 +2747,12 @@
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2276,9 +2768,12 @@
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2294,9 +2789,12 @@
     "amend": {"key": "founderB"}},
    "companyA":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "founderA"},
     "sensitive": {"key": "founderA"},
     "revision": 0,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -2312,9 +2810,12 @@
     "amend": {"key": "founderA"}},
    "agent":
    {"veto": "nobody",
+    "version": 1,
     "use": {"key": "agentKey"},
     "sensitive": {"key": "agentKey"},
     "revision": 1,
+    "recoveryDelay": 0,
+    "recovery": "nobody",
     "levels":
     {"takeNote": "use",
      "recordListening": "use",

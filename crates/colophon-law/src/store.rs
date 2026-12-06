@@ -36,6 +36,10 @@ pub struct KeyInfo {
 pub struct AccountInfo {
     pub name: String,
     pub kind: String,
+    /// the founding law and nonce the id was derived from: the store refuses a law kept under an
+    /// id it does not derive (model README, "Rules a reader might not guess")
+    pub founding: Law,
+    pub nonce: String,
 }
 
 /// Names are what people type: letters, digits, `.`, `_` and `-`, so each is a command-line word
@@ -55,7 +59,7 @@ pub fn check_name(id: &str) -> Result<(), FileError> {
 /// Lean `Creation.lean`: `idOf`. The account id is "a" and the SHA-256, in hex, of the canonical
 /// JSON of `{"domain":"colophon-law/account/v1","law":<founding law>,"nonce":<nonce>}`.
 pub fn account_id(founding: &Law, nonce: &str) -> AccountId {
-    let j = json!({"domain": "colophon-law/account/v1", "law": law_json(founding), "nonce": nonce});
+    let j = json!({"domain": "colophon-law/account/v1", "law": crate::file::law_json_normal(founding), "nonce": nonce});
     format!("a{}", evidence::digest(j.to_string().as_bytes()))
 }
 
@@ -70,6 +74,21 @@ pub struct Store {
     pub accounts: BTreeMap<AccountId, AccountInfo>,
     pub keys: BTreeMap<KeyId, KeyInfo>,
     pub proposals: Vec<Proposal>,
+    /// For each waiting proposal, the evidence entry that recorded it (by target).
+    pub proposed_in: BTreeMap<AccountId, u64>,
+    /// Targets whose waiting proposal is a recovery (`Recovery.lean`), not an amendment.
+    pub recovering: std::collections::BTreeSet<AccountId>,
+    /// What world.json says the evidence log holds: its length and the digest of its last line.
+    /// world.json is the record the log is checked against, so a log cut short or extended
+    /// behind the world's back is caught.
+    pub head: (u64, String),
+}
+
+/// One evidence line read back: the entry, its entry signatures, and the digest of the line.
+pub type LogLine = (Entry, Vec<(KeyId, String)>, String);
+
+fn zero() -> String {
+    "0".repeat(64)
 }
 
 fn io(e: std::io::Error) -> FileError {
@@ -88,8 +107,16 @@ pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn proposal_json(p: &Proposal) -> Value {
-    json!({"target": p.target, "law": law_json(&p.new_law), "keys": p.keys, "madeAt": p.made_at, "revision": p.revision})
+fn proposal_json(p: &Proposal, entry: u64, recovery: bool) -> Value {
+    json!({"target": p.target, "kind": if recovery { "recovery" } else { "amend" }, "law": law_json(&p.new_law), "keys": p.keys, "madeAt": p.made_at, "revision": p.revision, "entry": entry})
+}
+
+fn text_of(v: &Value, what: &str) -> Result<String, FileError> {
+    v.as_str().map(str::to_owned).ok_or_else(|| FileError(format!("world.json is damaged: {what} is not text")))
+}
+
+fn number_of(v: &Value, what: &str) -> Result<u64, FileError> {
+    v.as_u64().ok_or_else(|| FileError(format!("world.json is damaged: {what} is not a whole number")))
 }
 
 impl Store {
@@ -98,7 +125,7 @@ impl Store {
     }
 
     fn empty(dir: &Path) -> Store {
-        Store { dir: dir.to_owned(), world: World::default(), accounts: BTreeMap::new(), keys: BTreeMap::new(), proposals: vec![] }
+        Store { dir: dir.to_owned(), world: World::default(), accounts: BTreeMap::new(), keys: BTreeMap::new(), proposals: vec![], proposed_in: BTreeMap::new(), recovering: Default::default(), head: (0, zero()) }
     }
 
     pub fn init(dir: &Path) -> Result<Store, FileError> {
@@ -124,23 +151,48 @@ impl Store {
             return Err(FileError(format!("{} is damaged: no \"proposals\"", Self::path_world(dir).display())));
         }
         let mut s = Self::empty(dir);
-        let str_of = |v: &Value| v.as_str().unwrap_or_default().to_owned();
         for (id, a) in j["accounts"].as_object().into_iter().flatten() {
             s.world.accounts.insert(id.clone(), parse_law(&a["law"])?);
-            s.accounts.insert(id.clone(), AccountInfo { name: str_of(&a["name"]), kind: str_of(&a["kind"]) });
+            let founding = parse_law(&a["founding"])?;
+            let nonce = text_of(&a["nonce"], "an account's nonce")?;
+            if account_id(&founding, &nonce) != *id {
+                return Err(FileError(format!("world.json is damaged: account {} is not derived from its founding law", short(id))));
+            }
+            s.accounts.insert(id.clone(), AccountInfo { name: text_of(&a["name"], "an account's name")?, kind: text_of(&a["kind"], "an account's kind")?, founding, nonce });
         }
         for (id, k) in j["keys"].as_object().into_iter().flatten() {
-            s.keys.insert(id.clone(), KeyInfo { name: str_of(&k["name"]), made_for: str_of(&k["madeFor"]), public: str_of(&k["public"]) });
+            let public = text_of(&k["public"], "a key's public half")?;
+            if key_id(&public) != *id {
+                return Err(FileError(format!("world.json is damaged: key {} does not match its public half", short(id))));
+            }
+            s.keys.insert(id.clone(), KeyInfo { name: text_of(&k["name"], "a key's name")?, made_for: text_of(&k["madeFor"], "a key's account")?, public });
         }
         for p in j["proposals"].as_array().into_iter().flatten() {
+            let keys = p["keys"]
+                .as_array()
+                .ok_or_else(|| FileError("world.json is damaged: a proposal's keys are not a list".into()))?
+                .iter()
+                .map(|k| text_of(k, "a proposal's key"))
+                .collect::<Result<_, _>>()?;
+            let target = text_of(&p["target"], "a proposal's target")?;
+            s.proposed_in.insert(target.clone(), number_of(&p["entry"], "a proposal's entry")?);
+            match text_of(&p["kind"], "a proposal's kind")?.as_str() {
+                "amend" => {}
+                "recovery" => {
+                    s.recovering.insert(target.clone());
+                }
+                other => return Err(FileError(format!("world.json is damaged: unknown proposal kind \"{other}\""))),
+            }
             s.proposals.push(Proposal {
-                target: str_of(&p["target"]),
+                target,
                 new_law: parse_law(&p["law"])?,
-                keys: p["keys"].as_array().into_iter().flatten().map(str_of).collect(),
-                made_at: p["madeAt"].as_u64().unwrap_or(0),
-                revision: p["revision"].as_u64().unwrap_or(0),
+                keys,
+                made_at: number_of(&p["madeAt"], "a proposal's time")?,
+                revision: number_of(&p["revision"], "a proposal's revision")?,
             });
         }
+        let ev = &j["evidence"];
+        s.head = (number_of(&ev["count"], "the evidence count")?, text_of(&ev["head"], "the evidence head")?);
         Ok(s)
     }
 
@@ -150,17 +202,19 @@ impl Store {
             .accounts
             .iter()
             .map(|(id, law)| {
-                let info = self.accounts.get(id).cloned().unwrap_or(AccountInfo { name: String::new(), kind: String::new() });
-                (id.clone(), json!({"name": info.name, "kind": info.kind, "law": law_json(law)}))
+                let info = self.accounts.get(id).ok_or_else(|| FileError(format!("account {} has no founding record", short(id))))?;
+                Ok((id.clone(), json!({"name": info.name, "kind": info.kind, "law": law_json(law), "founding": law_json(&info.founding), "nonce": info.nonce})))
             })
-            .collect();
+            .collect::<Result<_, FileError>>()?;
         let keys: Map<String, Value> = self
             .keys
             .iter()
             .map(|(id, k)| (id.clone(), json!({"name": k.name, "madeFor": k.made_for, "public": k.public})))
             .collect();
-        let proposals: Vec<Value> = self.proposals.iter().map(proposal_json).collect();
-        serde_json::to_string_pretty(&json!({"accounts": accounts, "keys": keys, "proposals": proposals}))
+        let proposals: Vec<Value> =
+            self.proposals.iter().map(|p| proposal_json(p, self.proposed_in.get(&p.target).copied().unwrap_or(0), self.recovering.contains(&p.target))).collect();
+        let evidence = json!({"count": self.head.0, "head": self.head.1});
+        serde_json::to_string_pretty(&json!({"accounts": accounts, "keys": keys, "proposals": proposals, "evidence": evidence}))
             .map_err(|e| FileError(e.to_string()))
     }
 
@@ -198,15 +252,14 @@ impl Store {
 
     /// The secret half of a key, if this device holds it.
     pub fn secret(&self, id: &str) -> Option<SigningKey> {
-        if !self.keys.contains_key(id) {
-            return None;
-        }
+        let info = self.keys.get(id)?;
         let text = fs::read_to_string(self.dir.join("keys").join(id)).ok()?;
         let t = text.trim();
         let bytes: Option<Vec<u8>> = (0..t.len()).step_by(2).map(|i| u8::from_str_radix(t.get(i..i + 2)?, 16).ok()).collect();
         let sk = SigningKey::from_slice(&bytes?).ok()?;
-        // The file's name is not trusted: the key inside must be the key named.
-        (key_id(&evidence::public_b64(&sk)) == id).then_some(sk)
+        // The file's name is not trusted: the key inside must be the key registered.
+        let public = evidence::public_b64(&sk);
+        (key_id(&public) == id && public == info.public).then_some(sk)
     }
 
     /// Create an account under its founding law (model `create`): its id is derived, never chosen.
@@ -215,13 +268,16 @@ impl Store {
         if self.accounts.values().any(|a| a.name == name) {
             return Err(FileError(format!("\"{name}\" already exists")));
         }
+        if founding.revision != 0 || founding.grants.iter().any(|g| g.since != 0) {
+            return Err(FileError("a founding law claims no history: revision 0, every grant stamped 0".into()));
+        }
         let nonce = evidence::hex(&os_random::<16>()?);
         let id = account_id(&founding, &nonce);
         if self.world.accounts.contains_key(&id) {
             return Err(FileError("that account already exists".into()));
         }
-        self.world.accounts.insert(id.clone(), founding);
-        self.accounts.insert(id.clone(), AccountInfo { name: name.to_owned(), kind: kind.to_owned() });
+        self.world.accounts.insert(id.clone(), founding.clone());
+        self.accounts.insert(id.clone(), AccountInfo { name: name.to_owned(), kind: kind.to_owned(), founding, nonce });
         Ok(id)
     }
 
@@ -315,54 +371,134 @@ impl Store {
         self.dir.join("evidence.jsonl")
     }
 
+    /// The log's complete lines, and a last line left unfinished by a crash, if any. A missing
+    /// log is empty; any other read error is an error, never an empty log.
+    fn evidence_lines(&self) -> Result<(Vec<String>, bool), FileError> {
+        let text = match fs::read(self.evidence_path()) {
+            Ok(b) => String::from_utf8(b).map_err(|_| FileError("evidence.jsonl is not UTF-8".into()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(FileError(format!("cannot read evidence.jsonl: {e}"))),
+        };
+        let unfinished = !text.is_empty() && !text.ends_with('\n');
+        let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+        lines.pop(); // what follows the last newline: empty, or the unfinished line
+        if lines.iter().any(|l| l.trim().is_empty()) {
+            return Err(FileError("evidence.jsonl has an empty line".into()));
+        }
+        Ok((lines, unfinished))
+    }
+
+    fn read_entry(l: &str) -> Result<LogLine, FileError> {
+        let j = parse_json(l)?;
+        let (e, sigs) = Entry::from_json(&j).ok_or_else(|| FileError(format!("unreadable evidence line: {l}")))?;
+        Ok((e, sigs, evidence::line_digest(&j)))
+    }
+
     /// Every entry, with its entry signatures and the digest of its line.
-    pub fn evidence(&self) -> Result<Vec<(Entry, Vec<(KeyId, String)>, String)>, FileError> {
-        let text = fs::read_to_string(self.evidence_path()).unwrap_or_default();
-        text.lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| {
-                let j = parse_json(l)?;
-                let (e, sigs) = Entry::from_json(&j).ok_or_else(|| FileError(format!("unreadable evidence line: {l}")))?;
-                Ok((e, sigs, evidence::line_digest(&j)))
+    pub fn evidence(&self) -> Result<Vec<LogLine>, FileError> {
+        let (lines, unfinished) = self.evidence_lines()?;
+        if unfinished {
+            return Err(FileError("the last evidence line is unfinished: run any writing law command to clear it".into()));
+        }
+        lines.iter().map(|l| Self::read_entry(l)).collect()
+    }
+
+    fn rewrite_log(&self, lines: &[String]) -> Result<(), FileError> {
+        let tmp = self.dir.join("evidence.jsonl.tmp");
+        let mut f = fs::File::create(&tmp).map_err(io)?;
+        for l in lines {
+            writeln!(f, "{l}").map_err(io)?;
+        }
+        f.sync_all().map_err(io)?;
+        fs::rename(tmp, self.evidence_path()).map_err(io)
+    }
+
+    /// Finish or undo an act a crash left half done. world.json is the commit point: an act took
+    /// effect exactly when world.json names its entry as the head. Call it holding the lock.
+    /// Returns what it did, if anything.
+    pub fn recover(&mut self) -> Result<Option<String>, FileError> {
+        let next = self.dir.join("world.json.next");
+        let (lines, unfinished) = self.evidence_lines()?;
+        let n = self.head.0 as usize;
+        let note = if unfinished && lines.len() == n {
+            self.rewrite_log(&lines)?;
+            Some("an interrupted act left half a line of evidence; it never took effect and was removed".to_owned())
+        } else if !unfinished && lines.len() == n + 1 {
+            let (_, _, d) = Self::read_entry(&lines[n])?;
+            let staged = fs::read_to_string(&next).ok().and_then(|t| parse_json(&t).ok());
+            let finished = staged.is_some_and(|j| j["evidence"]["count"].as_u64() == Some(n as u64 + 1) && j["evidence"]["head"].as_str() == Some(&d));
+            if finished {
+                fs::rename(&next, Self::path_world(&self.dir)).map_err(io)?;
+                *self = Self::open(&self.dir)?;
+                Some(format!("finished an act that was interrupted after its evidence (#{}) was written", n + 1))
+            } else {
+                self.rewrite_log(&lines[..n])?;
+                Some(format!("an interrupted act (evidence #{}) never took effect; its entry was removed", n + 1))
+            }
+        } else if !unfinished && lines.len() == n {
+            None
+        } else {
+            return Err(FileError(format!("evidence.jsonl holds {} entries but world.json records {n}: the log was cut or extended", lines.len())));
+        };
+        let _ = fs::remove_file(next);
+        Ok(note)
+    }
+
+    /// Sign the statement with each key. Every key must be on this device: a receipt never
+    /// names less authority than was used.
+    pub fn sign(&self, statement: &Statement, keys: &[KeyId]) -> Result<Vec<(KeyId, String)>, FileError> {
+        keys.iter()
+            .map(|k| {
+                let sk = self.secret(k).ok_or_else(|| FileError(format!("this device does not hold key {} ({})", self.key_name(k), short(k))))?;
+                Ok((k.clone(), evidence::sign(&sk, statement)))
             })
             .collect()
     }
 
-    /// Sign the statement with each key and return the signatures (key, base64).
-    pub fn sign(&self, statement: &Statement, keys: &[KeyId]) -> Vec<(KeyId, String)> {
-        keys.iter().filter_map(|k| self.secret(k).map(|sk| (k.clone(), evidence::sign(&sk, statement)))).collect()
-    }
-
-    /// Record an act: append a signed entry and, if `changed`, save the world, as one step as
-    /// far as a single device can make it: the new world is written beside the old, the entry
-    /// appended, then the new world renamed into place.
-    pub fn commit(&self, statement: Statement, signatures: Vec<(KeyId, String)>, permitted: bool, because: String, changed: bool) -> Result<Entry, FileError> {
+    /// Record an act made at `at` and save the world, as one step. The log is checked first.
+    /// The new world, naming the new entry as the evidence head, is written beside the old; the
+    /// entry is appended; then the new world is renamed into place. A crash in between is
+    /// finished or undone by `recover`.
+    pub fn commit(&mut self, at: u64, statement: Statement, signatures: Vec<(KeyId, String)>, permitted: bool, because: String) -> Result<Entry, FileError> {
         if signatures.is_empty() {
             return Err(FileError("no key signed this act".into()));
         }
-        let log = self.evidence()?;
-        let prev = log.last().map_or_else(|| "0".repeat(64), |(_, _, d)| d.clone());
-        let e = Entry { seq: log.len() as u64 + 1, prev, at: now(), statement, signatures, permitted, because };
-        let entry_sigs: Vec<(KeyId, String)> =
-            e.signatures.iter().filter_map(|(k, _)| self.secret(k).map(|sk| (k.clone(), e.sign_entry(&sk)))).collect();
+        let (count, prev) = self.verify_evidence()?;
+        let e = Entry { seq: count as u64 + 1, prev, at, statement, signatures, permitted, because };
+        let entry_sigs = e
+            .signatures
+            .iter()
+            .map(|(k, _)| self.secret(k).map(|sk| (k.clone(), e.sign_entry(&sk))).ok_or_else(|| FileError(format!("this device does not hold key {}", short(k)))))
+            .collect::<Result<Vec<_>, _>>()?;
+        let line = e.to_json(&entry_sigs);
+        let old_head = std::mem::replace(&mut self.head, (e.seq, evidence::line_digest(&line)));
+        let staged = self.world_text();
+        self.head = old_head.clone();
         let tmp = self.dir.join("world.json.next");
-        if changed {
-            fs::write(&tmp, self.world_text()? + "\n").map_err(io)?;
-        }
+        let mut w = fs::File::create(&tmp).map_err(io)?;
+        w.write_all((staged? + "\n").as_bytes()).map_err(io)?;
+        w.sync_all().map_err(io)?;
         let mut f = fs::OpenOptions::new().append(true).create(true).open(self.evidence_path()).map_err(io)?;
-        writeln!(f, "{}", e.to_json(&entry_sigs)).map_err(io)?;
+        writeln!(f, "{line}").map_err(io)?;
         f.sync_all().map_err(io)?;
-        if changed {
-            fs::rename(tmp, Self::path_world(&self.dir)).map_err(io)?;
+        fs::rename(tmp, Self::path_world(&self.dir)).map_err(io)?;
+        if let Ok(d) = fs::File::open(&self.dir) {
+            let _ = d.sync_all();
         }
+        self.head = (e.seq, evidence::line_digest(&line));
         Ok(e)
     }
 
-    /// Check every entry: the chain is unbroken, every entry is signed, and every signature,
-    /// over the statement and over the whole entry, is genuine for its key.
+    /// Check every entry: the log is exactly what world.json records (its length and head), the
+    /// chain is unbroken, every entry is signed, and every signature, over the statement and
+    /// over the whole entry, is genuine for its registered key.
     pub fn verify_evidence(&self) -> Result<(usize, String), FileError> {
+        let (lines, unfinished) = self.evidence_lines()?;
+        if unfinished || lines.len() == self.head.0 as usize + 1 {
+            return Err(FileError("an act was interrupted: run any writing law command to finish or undo it".into()));
+        }
         let log = self.evidence()?;
-        let mut prev = "0".repeat(64);
+        let mut prev = zero();
         for (e, entry_sigs, d) in &log {
             if e.prev != prev {
                 return Err(FileError(format!("entry {}: chain broken", e.seq)));
@@ -380,7 +516,30 @@ impl Store {
             }
             prev = d.clone();
         }
+        if (log.len() as u64, &prev) != (self.head.0, &self.head.1) {
+            return Err(FileError(format!("evidence.jsonl holds {} entries but world.json records {}: the log was cut, extended or replaced", log.len(), self.head.0)));
+        }
         Ok((log.len(), prev))
+    }
+
+    /// The signed entry that recorded a waiting proposal, checked against the proposal: same
+    /// target, same law, same keys, same time, same revision, and permitted.
+    pub fn check_proposal(&self, p: &Proposal) -> Result<(), FileError> {
+        let seq = *self.proposed_in.get(&p.target).ok_or_else(|| FileError("the proposal names no evidence entry".into()))?;
+        self.verify_evidence()?;
+        let log = self.evidence()?;
+        let (e, _, _) = log.get((seq as usize).wrapping_sub(1)).ok_or_else(|| FileError(format!("the proposal's evidence #{seq} is missing")))?;
+        let mut signed: Vec<&KeyId> = e.signatures.iter().map(|(k, _)| k).collect();
+        let mut claimed: Vec<&KeyId> = p.keys.iter().collect();
+        signed.sort();
+        claimed.sort();
+        let ok = e.permitted
+            && e.statement.target == p.target
+            && e.statement.what == crate::model::What::Amend(evidence::law_digest(&p.new_law))
+            && e.at == p.made_at
+            && e.statement.seen.iter().any(|(a, r)| *a == p.target && *r == p.revision)
+            && signed == claimed;
+        if ok { Ok(()) } else { Err(FileError(format!("the waiting proposal does not match its signed evidence #{seq}"))) }
     }
 
     /// Hold the world for one command, so two commands cannot lose each other's change.

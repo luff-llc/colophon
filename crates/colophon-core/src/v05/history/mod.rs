@@ -150,6 +150,9 @@ struct Checkpoint {
     state: Option<State>,
     objects: Objects,
     conflicts: bool,
+    /// A law entry was set aside. Revisit it on replay so its verdict is preserved.
+    #[serde(default)]
+    law_set_aside: bool,
     /// Earliest time a candidate held at a decided seq comes due (format 2).
     held_until: Option<i64>,
     high_water: Option<(u64, String)>,
@@ -280,6 +283,7 @@ impl Persisted {
                 objects: all,
                 conflicts: !verdict.conflicts.is_empty()
                     || matches!(verdict.stop, Some(Stop::Fork { .. })),
+                law_set_aside: !verdict.set_aside.is_empty(),
                 held_until: verdict.held_until,
                 high_water,
                 head_marks: previous.head_marks.clone(),
@@ -635,15 +639,14 @@ pub fn resumes_unchanged(objects: &Objects, persisted: &Persisted, now_ms: i64) 
 /// The checkpointed state [`replay_resumed`] would resume from and fold nothing onto, when that is
 /// certain without reading a held object: this process folded the checkpoint itself
 /// (`Persisted::folded_here`), nothing comes in with the call (no entry, pending
-/// object or head), the checkpoint has no conflict, held candidate or stop, the clock
-/// has not gone back, and the checkpoint holds exactly one entry per verified seq.
+/// object or head), the checkpoint has no conflict, held candidate, stop or set-aside law entry,
+/// the clock has not gone back, and the checkpoint holds exactly one entry per verified seq.
 ///
 /// Every state a checkpoint holds was verified from the objects it holds (they are merged into
 /// it before the verdict is taken, and none is ever dropped), so each verified seq has at least
 /// one held entry, the one whose digest the history names. That holds for checkpoints this process
 /// folded; one read from bytes may come from another verifier, or be inconsistent, and is never
 /// taken here until it is rebuilt. With as many entries as seqs, every
-/// held entry is that entry: none sits beyond the history, none fails to parse, and none is a
 /// held entry is that entry: none sits beyond the history and none fails to parse.
 fn resume_point<'a>(objects: &Objects, persisted: &'a Persisted, now_ms: i64) -> Option<&'a State> {
     let cp = persisted.checkpoint.as_ref()?;
@@ -653,6 +656,7 @@ fn resume_point<'a>(objects: &Objects, persisted: &'a Persisted, now_ms: i64) ->
         && objects.pending.is_empty()
         && objects.heads.is_empty()
         && !cp.conflicts
+        && !cp.law_set_aside
         && cp.held_until.is_none()
         && cp.stopped.is_none()
         && persisted.stop_floor.is_none()
@@ -780,7 +784,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
             let retained: std::collections::BTreeSet<&Vec<u8>> =
                 cp.objects.entries.iter().collect();
             let safe = !cp.conflicts
-                && cp.objects.entries.len() == saved.history().len()
+                && !cp.law_set_aside
                 && cp.held_until.is_none_or(|t| now_ms < t)
                 && now_ms >= cp.now_ms
                 && incoming.heads.iter().all(|h| cp.objects.heads.contains(h))
@@ -1109,6 +1113,52 @@ mod tests {
         }
     }
     const NOW: i64 = 1_795_132_800_000; // 2026-11-20T00:00:00Z
+
+    #[test]
+    fn checkpoint_resumes_with_a_missing_retained_legacy_entry() {
+        let objects = vector("f2-unknown-kind-single-approve");
+        let mut saved = Persisted::checkpoint(&objects, &Persisted::default(), NOW);
+        let checkpoint = saved.checkpoint.as_mut().unwrap();
+        let history = checkpoint.state.as_ref().unwrap().history().to_vec();
+        checkpoint.objects.entries.clear();
+        let saved = Persisted::from_bytes(&saved.to_bytes().unwrap()).unwrap();
+        let (verdict, resumed) = replay_resumed(&Objects::default(), &saved, NOW);
+        assert!(resumed);
+        assert_eq!(verdict.branch, history);
+        assert!(verdict.stop.is_none());
+    }
+
+    #[test]
+    fn checkpoint_replays_to_report_a_law_entry_set_aside() {
+        use crate::v05::encoding::digest;
+        let mut objects = vector("f2-unknown-kind-single-approve");
+        let initial = verify_history(&objects, &Persisted::default(), NOW)
+            .state
+            .unwrap();
+        objects.entries.retain(|raw| {
+            parse_entry(raw).is_ok_and(|entry| initial.history().contains(&entry.env.digest))
+        });
+        let law = initial.law_in_force();
+        let unsigned = law::signed_body(
+            &initial,
+            law::Change::Amend(law),
+            &law::statement(&initial, law),
+            &[],
+            &BTreeMap::new(),
+            initial.keyring().controllers.keys().next().unwrap(),
+            initial.last_issued_ms(),
+        )
+        .unwrap();
+        let envelope = crate::v05::write::envelope(&unsigned, None, &[], &[]).unwrap();
+        objects.entries.push(envelope.clone());
+        let saved = Persisted::checkpoint(&objects, &Persisted::default(), NOW);
+        let saved = Persisted::from_bytes(&saved.to_bytes().unwrap()).unwrap();
+        let (verdict, resumed) = replay_resumed(&Objects::default(), &saved, NOW);
+        assert!(!resumed);
+        assert!(verdict.set_aside.contains_key(&digest(&envelope)));
+        assert!(verdict.state.is_some());
+        assert!(verdict.stop.is_none());
+    }
 
     /// §1 "A stop": a `newerFormat` authority entry stops the reader at its seq, and the
     /// checkpoint carries it across a save and a load.

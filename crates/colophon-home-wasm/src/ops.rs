@@ -325,7 +325,7 @@ fn status(req: &Value) -> R<Value> {
         .iter()
         .find(|m| m.request.member_id() == l.slot.home)
     {
-        Some(m) if m.revoked_seq.is_some() || !st.member_granted(&l.slot.home, false) => "revoked",
+        Some(_) if !st.member_granted_at(&l.slot.home, false, now_ms) => "revoked",
         Some(m) => match m.home {
             HomeStatus::Home => "home",
             HomeStatus::RevocationPending(_) => "revocationPending",
@@ -348,6 +348,7 @@ fn status(req: &Value) -> R<Value> {
         "history": if policy.history() == HistoryAccess::Public { "public" } else { "members" },
         "headMaxAge": policy.head_max_age(),
         "headQuorum": policy.head_quorum(),
+        "lawWarnings": st.law_warning_codes(),
         "peers": peers,
         "standing": standing,
         "fork": v.fork,
@@ -676,7 +677,7 @@ fn access(req: &Value) -> R<Value> {
         .get("replayRows")
         .and_then(Value::as_u64)
         .map_or(DEFAULT_REPLAY_ROWS, |n| n as usize);
-    let principals = v.state.replay_principal_count();
+    let principals = v.state.replay_principal_count(now_ms);
     let share = (capacity / principals.max(1)).max(MIN_SHARE);
     if live >= share {
         let wait_ms = oldest.map_or(60_000, |o| (o + RETENTION_MS + 1 - now_ms).max(1_000));
@@ -770,8 +771,7 @@ fn standing_of(state: &State, principal: &str, session_nonce: Option<u64>, base:
         return Value::Null;
     };
     let claim = match kind {
-        "controller" => Claim::Controller {
-            roles: &[],
+        "controller" => Claim::CallSigner {
             suspended_ok: false,
         },
         "member" => Claim::Member,
@@ -911,8 +911,8 @@ fn hex_bytes(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Which of `principals` (`controller:<ID>` or `member:<ID>`) are still principals of the
-/// account at the committed history: a controller present and final (suspended or not, any
-/// role), a member current. A home that cannot tell (no verified history, stopped, at a fork)
+/// account at the committed history: a descriptor key present and final (suspended or not),
+/// or a current member. A home that cannot tell (no verified history, stopped, at a fork)
 /// answers true for all, so nothing is dropped on a guess.
 fn principals_current(req: &Value) -> R<Value> {
     let now = i64_of(req, "now")?;
@@ -932,7 +932,7 @@ fn principals_current(req: &Value) -> R<Value> {
         .map(|p| match p.split_once(':') {
             Some(("controller", id)) => v
                 .state
-                .current_principal(id, Claim::Controller { roles: &[], suspended_ok: true }, now)
+                .current_principal(id, Claim::CallSigner { suspended_ok: true }, now)
                 .is_ok(),
             Some(("member", id)) => v.state.current_principal(id, Claim::Member, now).is_ok(),
             _ => false,
@@ -2482,7 +2482,7 @@ fn provision_access(req: &Value) -> R<Value> {
         .get("replayRows")
         .and_then(Value::as_u64)
         .map_or(DEFAULT_REPLAY_ROWS, |n| n as usize);
-    let principals = v.state.replay_principal_count();
+    let principals = v.state.replay_principal_count(now_ms);
     let share = (capacity / principals.max(1)).max(MIN_SHARE);
     if live >= share {
         let wait_ms = oldest.map_or(60_000, |o| (o + RETENTION_MS + 1 - now_ms).max(1_000));
@@ -2510,7 +2510,7 @@ fn provision_members(req: &Value) -> R<Value> {
         .iter()
         .map(|m| {
             json!({"id": m.request.member_id(), "label": m.request.label,
-                   "revoked": m.revoked_seq.is_some() || !v.state.member_granted(&m.request.member_id(), false), "expires": m.expires_ms})
+                   "revoked": !v.state.member_granted_at(&m.request.member_id(), false, now_ms), "expires": m.expires_ms})
         })
         .collect();
     Ok(json!({"members": members}))

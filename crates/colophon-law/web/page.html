@@ -148,14 +148,14 @@ function chips(){
   $("keys").innerHTML = Object.keys(NAMES.keys).map(k => `<button class="chip" data-k="${esc(k)}" aria-pressed="${selected.has(k)}">${esc(nameK(k))}</button>`).join("");
 }
 function ask(){
-  const r = call({op:"permit", world, keys:[...selected], target:$("target").value, act:$("act").value});
+  const r = call({op:"permit", now:Math.floor(Date.now()/1000), world, keys:[...selected], target:$("target").value, act:$("act").value});
   if (r.error){ $("verdict").textContent = "…"; $("why").textContent = r.error; return; }
   $("verdict").textContent = r.permit ? "Permitted" : "Refused";
   $("verdict").className = "verdict " + (r.permit ? "yes" : "no");
   $("why").textContent = (selected.size ? "" : "No key is acting. ") + r.why.charAt(0).toUpperCase() + r.why.slice(1) + ".";
 }
 function matrix(){
-  const r = call({op:"matrix", world, keys:[...selected], acts:ACTS});
+  const r = call({op:"matrix", now:Math.floor(Date.now()/1000), world, keys:[...selected], acts:ACTS});
   const head = `<thead><tr><th>Account</th>${ACTS.map(a => `<th>${esc(a)}</th>`).join("")}<th>change its law</th></tr></thead>`;
   const rows = r.rows.sort((a,b) => nameA(a.target).localeCompare(nameA(b.target))).map(row =>
     `<tr><td>${esc(nameA(row.target))}</td>${row.permits.map(p => `<td class="${p?"y":"n"}">${p?"yes":"·"}</td>`).join("")}<td class="${row.amend?"y":"n"}">${row.amend?"yes":"·"}</td></tr>`).join("");
