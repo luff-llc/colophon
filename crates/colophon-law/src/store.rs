@@ -36,6 +36,10 @@ pub struct KeyInfo {
 pub struct AccountInfo {
     pub name: String,
     pub kind: String,
+    /// the founding law and nonce the id was derived from: the store refuses a law kept under an
+    /// id it does not derive (model README, "Rules a reader might not guess")
+    pub founding: Law,
+    pub nonce: String,
 }
 
 /// Names are what people type: letters, digits, `.`, `_` and `-`, so each is a command-line word
@@ -149,7 +153,12 @@ impl Store {
         let mut s = Self::empty(dir);
         for (id, a) in j["accounts"].as_object().into_iter().flatten() {
             s.world.accounts.insert(id.clone(), parse_law(&a["law"])?);
-            s.accounts.insert(id.clone(), AccountInfo { name: text_of(&a["name"], "an account's name")?, kind: text_of(&a["kind"], "an account's kind")? });
+            let founding = parse_law(&a["founding"])?;
+            let nonce = text_of(&a["nonce"], "an account's nonce")?;
+            if account_id(&founding, &nonce) != *id {
+                return Err(FileError(format!("world.json is damaged: account {} is not derived from its founding law", short(id))));
+            }
+            s.accounts.insert(id.clone(), AccountInfo { name: text_of(&a["name"], "an account's name")?, kind: text_of(&a["kind"], "an account's kind")?, founding, nonce });
         }
         for (id, k) in j["keys"].as_object().into_iter().flatten() {
             let public = text_of(&k["public"], "a key's public half")?;
@@ -193,10 +202,10 @@ impl Store {
             .accounts
             .iter()
             .map(|(id, law)| {
-                let info = self.accounts.get(id).cloned().unwrap_or(AccountInfo { name: String::new(), kind: String::new() });
-                (id.clone(), json!({"name": info.name, "kind": info.kind, "law": law_json(law)}))
+                let info = self.accounts.get(id).ok_or_else(|| FileError(format!("account {} has no founding record", short(id))))?;
+                Ok((id.clone(), json!({"name": info.name, "kind": info.kind, "law": law_json(law), "founding": law_json(&info.founding), "nonce": info.nonce})))
             })
-            .collect();
+            .collect::<Result<_, FileError>>()?;
         let keys: Map<String, Value> = self
             .keys
             .iter()
@@ -259,13 +268,16 @@ impl Store {
         if self.accounts.values().any(|a| a.name == name) {
             return Err(FileError(format!("\"{name}\" already exists")));
         }
+        if founding.revision != 0 || founding.grants.iter().any(|g| g.since != 0) {
+            return Err(FileError("a founding law claims no history: revision 0, every grant stamped 0".into()));
+        }
         let nonce = evidence::hex(&os_random::<16>()?);
         let id = account_id(&founding, &nonce);
         if self.world.accounts.contains_key(&id) {
             return Err(FileError("that account already exists".into()));
         }
-        self.world.accounts.insert(id.clone(), founding);
-        self.accounts.insert(id.clone(), AccountInfo { name: name.to_owned(), kind: kind.to_owned() });
+        self.world.accounts.insert(id.clone(), founding.clone());
+        self.accounts.insert(id.clone(), AccountInfo { name: name.to_owned(), kind: kind.to_owned(), founding, nonce });
         Ok(id)
     }
 

@@ -304,6 +304,9 @@ pub fn parse_law(j: &Value) -> Result<Law, FileError> {
     if ids.windows(2).any(|w| w[0] == w[1]) {
         return err("two grants in one law share an id");
     }
+    if grants.iter().any(|g| g.since > revision) {
+        return err("a grant is stamped later than the law's revision");
+    }
     Ok(Law { use_, sensitive, amend, default_level, levels, grants, revision, amend_delay, veto, recovery, recovery_delay })
 }
 

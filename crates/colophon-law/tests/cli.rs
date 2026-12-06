@@ -243,3 +243,43 @@ fn recovery_and_locked_out() {
     ok(&["evidence", "--verify"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn restamps_and_derived_ids() {
+    let dir = std::env::temp_dir().join(format!("law-cli-s-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ok = |args: &[&str]| {
+        let (ok, out) = law(&dir, args);
+        assert!(ok, "law {args:?} failed:\n{out}");
+        out
+    };
+    ok(&["init"]);
+    ok(&["account", "new", "mike"]);
+    ok(&["account", "new", "taupe", "--kind", "app"]);
+    ok(&["grant", "mike", "taupe", "takeNote,readHistory", "--as", "mike"]);
+    // Reordering a grant's acts changes no answer, but the grant is new: its links end.
+    let draft = dir.join("mike.json");
+    let (_, text) = law(&dir, &["draft", "mike"]);
+    let mut j: serde_json::Value = serde_json::from_str(&text).expect("draft is JSON");
+    j["grants"][0]["acts"] = serde_json::json!(["readHistory", "takeNote"]);
+    std::fs::write(&draft, j.to_string()).expect("write");
+    let p = ok(&["preview", "mike", draft.to_str().expect("path")]);
+    assert!(p.contains("nothing changes for any key") && p.contains("becomes a new grant"), "{p}");
+    // A stamp later than the law's revision is refused.
+    j["grants"][0]["since"] = serde_json::json!(99);
+    std::fs::write(&draft, j.to_string()).expect("write");
+    let (okp, out) = law(&dir, &["preview", "mike", draft.to_str().expect("path")]);
+    assert!(!okp && out.contains("stamped later"), "{out}");
+    // A law kept under an id the store did not derive is refused.
+    let wp = dir.join("world.json");
+    let text = std::fs::read_to_string(&wp).expect("world");
+    let mut w: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let id = w["accounts"].as_object().expect("accounts").iter().find(|(_, a)| a["name"] == "mike").map(|(id, _)| id.clone()).expect("mike");
+    w["accounts"][&id]["nonce"] = serde_json::json!("chosen");
+    std::fs::write(&wp, serde_json::to_string_pretty(&w).expect("json")).expect("tamper");
+    let (oks, out) = law(&dir, &["show", "mike"]);
+    assert!(!oks && out.contains("not derived"), "{out}");
+    std::fs::write(&wp, &text).expect("restore");
+    ok(&["evidence", "--verify"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
