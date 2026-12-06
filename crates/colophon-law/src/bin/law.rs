@@ -413,6 +413,8 @@ fn run(a: &Args) -> Result<(), FileError> {
                 expires,
                 reach: if a.has("--sensitive") { Level::Sensitive } else { Level::Use },
                 since: 0,
+                cap: None,
+                budget: None,
             });
             amend_with(&mut s, &t, law, a.who()?, "grant")?;
         }

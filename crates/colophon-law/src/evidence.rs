@@ -30,7 +30,7 @@ pub fn digest(bytes: &[u8]) -> String {
 }
 
 /// The digest of a law: SHA-256 of its canonical law file in normal form (every field written,
-/// thresholds spelled out, keys sorted).
+/// thresholds kept as written, keys sorted).
 pub fn law_digest(law: &Law) -> String {
     digest(law_json_normal(law).to_string().as_bytes())
 }

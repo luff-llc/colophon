@@ -111,24 +111,6 @@ impl Validator {
         }
     }
 
-    /// The model's own spelling: `atLeast` expanded by its recursion (Lean `atLeast`) into
-    /// both/either. Same answers; used where the model's output shows the tree.
-    pub fn expanded(&self) -> Validator {
-        fn at_least(k: usize, vs: &[Validator]) -> Validator {
-            match (k, vs) {
-                (0, _) => Validator::Anyone,
-                (_, []) => Validator::Nobody,
-                (k, [v, rest @ ..]) => Validator::either(Validator::both(v.expanded(), at_least(k - 1, rest)), at_least(k, rest)),
-            }
-        }
-        match self {
-            Validator::AtLeast(k, vs) => at_least(*k, vs),
-            Validator::Both(x, y) => Validator::both(x.expanded(), y.expanded()),
-            Validator::Either(x, y) => Validator::either(x.expanded(), y.expanded()),
-            other => other.clone(),
-        }
-    }
-
     /// Lean `Graph.lean`: `Validator.sources` (keys first, then accounts).
     pub fn sources(&self) -> Vec<Source> {
         let mut out: Vec<Source> = self.keys().into_iter().map(Source::Key).collect();
@@ -153,12 +135,22 @@ pub struct Grant {
     pub reach: Level,
     /// Lean: `Grant.since`: the revision at which it came to be as it is. Set by `install`.
     pub since: u64,
+    /// Lean `Bounds.lean`: `Grant.cap`: the most one act under this grant may amount to.
+    pub cap: Option<u64>,
+    /// Lean `Bounds.lean`: `Grant.budget`: the most all acts under it may amount to together.
+    pub budget: Option<u64>,
 }
 
 impl Grant {
     /// Lean: `Grant.covers`.
     pub fn covers(&self, lvl: Level, act: &str) -> bool {
         self.acts.iter().any(|a| a == act) && lvl.rank() <= self.reach.rank()
+    }
+
+    /// Lean `Bounds.lean`: `Grant.within`: is this amount within the grant's bounds, given
+    /// what was spent before?
+    pub fn within(&self, amount: u64, spent: u64) -> bool {
+        self.cap.is_none_or(|c| amount <= c) && self.budget.is_none_or(|b| spent.checked_add(amount).is_some_and(|t| t <= b))
     }
 
     /// Lean `Time.lean`: `Grant.live`.
@@ -231,17 +223,6 @@ impl Law {
         Law { revision: r, grants, ..new.clone() }
     }
 
-    /// The model's normal form: every threshold spelled out with both/either.
-    pub fn expanded(&self) -> Law {
-        Law {
-            use_: self.use_.expanded(),
-            sensitive: self.sensitive.expanded(),
-            amend: self.amend.expanded(),
-            veto: self.veto.expanded(),
-            grants: self.grants.iter().map(|g| Grant { holder: g.holder.expanded(), ..g.clone() }).collect(),
-            ..self.clone()
-        }
-    }
 
     /// Lean `Time.lean`: `Law.at`: the grants still alive at `now`.
     pub fn at(&self, now: u64) -> Law {
@@ -291,8 +272,10 @@ impl World {
     }
 
     /// Lean `Evidence.lean`: `fresh`: every account seen is still at the revision seen.
+    /// The list must be in strictly rising order of account id, each account once
+    /// (`seenOrdered`), so the same statement is always the same bytes.
     pub fn fresh(&self, seen: &[(AccountId, u64)]) -> bool {
-        seen.iter().all(|(a, r)| self.law(a).is_some_and(|l| l.revision == *r))
+        seen.windows(2).all(|p| p[0].0 < p[1].0) && seen.iter().all(|(a, r)| self.law(a).is_some_and(|l| l.revision == *r))
     }
 }
 
@@ -663,20 +646,19 @@ pub fn warnings(w: &World, target: &str) -> Vec<Warning> {
     let Some(law) = w.law(target) else { return vec![] };
     let mut out = vec![];
     for g in &law.grants {
-        for key in g.holder.expanded().keys() {
+        for key in g.holder.keys() {
             out.push(Warning::GrantToBareKey { grant: g.id.clone(), key });
         }
     }
-    let amend = law.amend.expanded();
-    if amend == Validator::Nobody {
+    if law.amend == Validator::Nobody {
         out.push(Warning::LawFrozen);
     }
-    if amend == Validator::Anyone {
+    if law.amend == Validator::Anyone {
         out.push(Warning::LawOpen);
     }
     let mut named: Vec<AccountId> = vec![];
     for (_, v) in requirements(w, target) {
-        for (a, _) in v.expanded().accounts() {
+        for (a, _) in v.accounts() {
             if !named.contains(&a) {
                 named.push(a);
             }
@@ -708,4 +690,43 @@ pub fn preview_all(before: &World, after: &World, keys: &[KeyId], acts: &[Act]) 
         })
         .filter(|(_, al, re)| !al.is_empty() || !re.is_empty())
         .collect()
+}
+
+// ---- Lean `Bounds.lean`: how much, not only whether ----
+
+/// What has been spent so far under each grant, by its id and `since`. Lean: `Ledger`. A grant
+/// edited or issued again is a new grant with a fresh count.
+pub type Ledger = BTreeMap<(String, u64), u64>;
+
+/// Lean: `payingGrant`: the first grant in the law that covers the act, is held by these keys
+/// and has room for the amount. Never for an act at the amend level.
+pub fn paying_grant(w: &World, now: u64, keys: &[KeyId], target: &str, act: &str, amount: u64, spent: &Ledger) -> Option<Grant> {
+    let live = w.at(now);
+    let law = live.law(target)?;
+    let lvl = law.level_of(act);
+    if lvl == Level::Amend {
+        return None;
+    }
+    law.grants
+        .iter()
+        .find(|g| {
+            g.covers(lvl, act)
+                && g.within(amount, spent.get(&(g.id.clone(), g.since)).copied().unwrap_or(0))
+                && speaks(&live, keys, &g.holder)
+        })
+        .cloned()
+}
+
+/// Lean: `permitsAmount`: allowed, now, for this amount? Yes if the keys speak for the account at
+/// the act's level (not bounded by its grants), or hold a grant with room for it.
+pub fn permits_amount(w: &World, now: u64, keys: &[KeyId], target: &str, act: &str, amount: u64, spent: &Ledger) -> bool {
+    let live = w.at(now);
+    let Some(law) = live.law(target) else { return false };
+    speaks(&live, keys, law.validator(law.level_of(act))) || paying_grant(w, now, keys, target, act, amount, spent).is_some()
+}
+
+/// Lean: `Ledger.spend`: the ledger after an act of this amount under this grant.
+pub fn spend(spent: &mut Ledger, id: &str, since: u64, amount: u64) {
+    let n = spent.entry((id.to_owned(), since)).or_insert(0);
+    *n = n.saturating_add(amount);
 }
