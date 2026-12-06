@@ -55,7 +55,7 @@ pub fn check_name(id: &str) -> Result<(), FileError> {
 /// Lean `Creation.lean`: `idOf`. The account id is "a" and the SHA-256, in hex, of the canonical
 /// JSON of `{"domain":"colophon-law/account/v1","law":<founding law>,"nonce":<nonce>}`.
 pub fn account_id(founding: &Law, nonce: &str) -> AccountId {
-    let j = json!({"domain": "colophon-law/account/v1", "law": law_json(founding), "nonce": nonce});
+    let j = json!({"domain": "colophon-law/account/v1", "law": crate::file::law_json_normal(founding), "nonce": nonce});
     format!("a{}", evidence::digest(j.to_string().as_bytes()))
 }
 

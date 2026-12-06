@@ -15,7 +15,7 @@ use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::file::{law_json, parse_statement, statement_json};
+use crate::file::{law_json_normal, parse_statement, statement_json};
 use crate::model::{KeyId, Law, Statement};
 
 /// The domain this implementation's statements are made for.
@@ -29,9 +29,10 @@ pub fn digest(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// The digest of a law: SHA-256 of its canonical law file (every field written, keys sorted).
+/// The digest of a law: SHA-256 of its canonical law file in normal form (every field written,
+/// thresholds spelled out, keys sorted).
 pub fn law_digest(law: &Law) -> String {
-    digest(law_json(law).to_string().as_bytes())
+    digest(law_json_normal(law).to_string().as_bytes())
 }
 
 /// The exact bytes a key signs for a statement.

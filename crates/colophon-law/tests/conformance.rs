@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use colophon_law::file::{validator_json, parse_accounts, parse_json, parse_law, parse_link, parse_statement, read_law};
 use colophon_law::model::{
     amend_now, cancel, edges_into, enact, newly_allowed, newly_refused, permits, permits_at,
-    permits_chain, permits_statement, permits_via, preview_all, propose, requirements, warnings, KeyId, Law, Proposal, Reason,
+    amend_statement_at, permits_chain, permits_statement, permits_via, preview_all, propose, requirements, warnings, KeyId, Law, Proposal, Reason,
     Signed, Warning,
     Source, World,
 };
@@ -177,6 +177,23 @@ fn every_vector_matches_the_lean_model() {
                     .map(|e| json!({"account": e["account"], "allowed": e["allowed"], "refused": e["refused"]}).to_string()).collect();
                 dedup(got) == dedup(want)
             }
+            "amendStatement" => {
+                let law = parse_law(&v["law"]).expect("law reads");
+                let d = colophon_law::evidence::law_digest(&law);
+                let fix = |st: &Value| {
+                    let mut st = st.clone();
+                    if st["amend"] == "$LAW" {
+                        st["amend"] = json!(d);
+                    }
+                    parse_statement(&st).expect("statement reads")
+                };
+                let ev: Vec<Signed> = v["evidence"].as_array().expect("evidence").iter()
+                    .map(|e| Signed { key: e["key"].as_str().expect("key").to_owned(), statement: fix(&e["statement"]) })
+                    .collect();
+                amend_statement_at(w(v, "world"), v["now"].as_u64().expect("now"), v["madeAt"].as_u64().expect("madeAt"),
+                    v["domain"].as_str().expect("domain"), &ev, &fix(&v["statement"]), &law, &d).is_some()
+                    == v["expect"].as_bool().expect("expect")
+            }
             "lawcheck" => {
                 let law = read_law(v["text"].as_str().expect("text")).expect("lawcheck text reads");
                 let mut world = World::default();
@@ -201,4 +218,34 @@ fn duplicate_keys_are_refused() {
     // The rule in LawFile.lean; the Lean reader cannot detect it, so there is no generated vector.
     assert!(read_law(r#"{"use":"anyone","use":"nobody","sensitive":"anyone","amend":"anyone","defaultLevel":"use"}"#).is_err());
     assert!(read_law(r#"{"use":"anyone","sensitive":"anyone","amend":"anyone","defaultLevel":"use","levels":{"a":"use","a":"amend"}}"#).is_err());
+}
+
+#[test]
+fn the_three_functions_match_the_models_bindings() {
+    use colophon_law::evidence::{digest, law_digest, statement_bytes};
+    use colophon_law::file::law_json_normal;
+    let mut n = 0;
+    for line in include_str!("../conformance/bindings.jsonl").lines().filter(|l| !l.trim().is_empty()) {
+        let b: Value = serde_json::from_str(line).expect("binding line");
+        match b["kind"].as_str().expect("kind") {
+            "lawDigest" => {
+                let law = parse_law(&b["law"]).expect("law");
+                assert_eq!(law_json_normal(&law).to_string(), b["text"].as_str().expect("text"), "canonical text");
+                assert_eq!(law_digest(&law), b["digest"].as_str().expect("digest"));
+            }
+            "accountId" => {
+                let law = parse_law(&b["law"]).expect("law");
+                assert_eq!(colophon_law::store::account_id(&law, b["nonce"].as_str().expect("nonce")), b["id"].as_str().expect("id"));
+            }
+            "statementBytes" => {
+                let st = parse_statement(&b["statement"]).expect("statement");
+                let bytes = statement_bytes(&st);
+                assert_eq!(String::from_utf8_lossy(&bytes), b["text"].as_str().expect("text"));
+                assert_eq!(digest(&bytes), b["sha256"].as_str().expect("sha256"));
+            }
+            other => panic!("unknown binding {other}"),
+        }
+        n += 1;
+    }
+    assert!(n >= 30);
 }
