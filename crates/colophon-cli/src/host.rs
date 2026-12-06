@@ -106,8 +106,11 @@ impl Env {
 
 /// The software identity expanded from the member's seed (§7.5).
 pub fn identity_of(key: &KeyFile) -> CliResult<SoftwareIdentity> {
-    SoftwareIdentity::from_seed(&key.seed)
-        .map_err(|e| CliError::local(format!("the member key is unusable: {e:?}")))
+    match &key.scalars {
+        Some((signing, agreement)) => SoftwareIdentity::from_scalars(signing, agreement),
+        None => SoftwareIdentity::from_seed(&key.seed),
+    }
+    .map_err(|e| CliError::local(format!("the member key is unusable: {e:?}")))
 }
 
 /// Sign steps that the member key must sign, raw. A step for any other signer, or one that

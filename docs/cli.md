@@ -162,6 +162,21 @@ runs. Keep the directory out of Git. `status` attempts a sync
 and reports its result. `--json` emits JSON on stdout and errors on stderr. In
 watch mode each update is a separate JSON line.
 
+## Keys the JavaScript colophon kept
+
+The JavaScript `colophon` is gone in 0.6.0. A directory it kept (`cli.json`, `member-keys.bin`
+and `records/`) keeps working through this one:
+
+```sh
+colophon migrate ~/path/to/old-dir --as galley-agent
+```
+
+The key and its own signed request are copied into a member directory here, then the library's
+history is read from the home and checked: the member is taken as joined only when that history
+admits exactly this key. One the library has not let in yet waits for approval, as `request`
+does. The old directory is left unchanged; delete it once the new member works. An owner
+directory's owner key is not moved: only its member key is.
+
 ## Import saved articles from Reader
 
 Use Node 24 or later to export the old Reader SQLite database. The export writes

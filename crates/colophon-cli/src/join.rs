@@ -132,7 +132,7 @@ fn parse_invite_at(text: &str, may_read_file: bool) -> CliResult<Invite> {
 /// The account and head a home's public head names (`GET {base}/head`): `(account, seq,
 /// digest, the head's bytes)`. Not trusted: the head is verified with the history later, and the
 /// approving device checks the account the request names.
-fn fetch_head(env: &mut Env, home: &str) -> CliResult<(String, u64, String, Vec<u8>)> {
+pub(crate) fn fetch_head(env: &mut Env, home: &str) -> CliResult<(String, u64, String, Vec<u8>)> {
     let r = env.send(&HttpRequest {
         method: Method::Get,
         url: format!("{home}/head"),

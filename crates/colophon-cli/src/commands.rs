@@ -198,6 +198,11 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             Ok(Reply::ok(json!({"ok": true, "log": items})))
         }
         Command::Leave { yes } => leave(env, wanted, *yes),
+        Command::Migrate { from } => {
+            let (value, text) =
+                crate::migrate::migrate(env, std::path::Path::new(from), wanted)?;
+            Ok(Reply::ok(value).with_text(text))
+        }
         Command::Ext { name, rest } => crate::owner::run(env, wanted, name, rest),
     }
 }

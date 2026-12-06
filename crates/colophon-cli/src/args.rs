@@ -80,6 +80,10 @@ commands:
   log [--mine] [--namespace <namespace>] [--limit <n>]
                       what this member wrote
   leave [--yes]       delete this member's key and replica (a device must still revoke it)
+  migrate <directory> [--as <name>]
+                      keep using a key the JavaScript colophon kept in <directory> (its
+                      --dir): copied here and checked against the library's history; the old
+                      directory is left unchanged
   mcp                 serve this member's tools over MCP on standard input and output
                       (tools/list, tools/call); standard output carries only the protocol
   mcp --relay <origin> [--namespaces a,b]
@@ -287,6 +291,11 @@ pub enum Command {
         /// At most this many entries.
         limit: usize,
     },
+    /// `migrate <directory>`: move a key the JavaScript CLI kept.
+    Migrate {
+        /// The JavaScript CLI's state directory.
+        from: String,
+    },
     /// `leave`.
     Leave {
         /// Confirmed on the command line.
@@ -449,6 +458,13 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
                 namespace,
                 limit,
             }
+        }
+        "migrate" => {
+            let from = c
+                .next()
+                .ok_or_else(|| usage("migrate: name the old colophon directory".to_string()))?;
+            no_more(&mut c)?;
+            Command::Migrate { from }
         }
         "leave" => {
             let mut yes = false;
