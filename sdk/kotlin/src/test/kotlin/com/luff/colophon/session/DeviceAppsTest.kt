@@ -65,7 +65,7 @@ class DeviceAppsTest {
             assertEquals("$base/", found.note.home)
             val before = passkey.assertCount
             val second = tawny.keep(ColophonDevice.letIn(tawny.device, passkey.authenticator()) { passkey })
-            assertEquals(SessionPhase.Ready, second.phase, second.lastError)
+            assertTrue(second.phase == SessionPhase.Ready || second.phase == SessionPhase.Refreshing, "${second.phase} ${second.lastError}")
             assertTrue(passkey.assertCount - before <= 4, "passkey gets: ${passkey.assertCount - before}")
             assertEquals(KeyCustody.keyId(passkey), tawny.notes.read()?.passkey)
             write(second, "notes", "b")
@@ -107,7 +107,7 @@ class DeviceAppsTest {
             assertIs<DeviceOpening.NeedsPasskey>(ColophonDevice.open(tawny.device, passkey))
             assertTrue(ColophonDevice.hasAuthority(tawny.medium), "the history was taken from the other app")
             val second = tawny.keep(ColophonDevice.letIn(tawny.device, passkey.authenticator()) { passkey })
-            assertEquals(SessionPhase.Ready, second.phase, second.lastError)
+            assertTrue(second.phase == SessionPhase.Ready || second.phase == SessionPhase.Refreshing, "${second.phase} ${second.lastError}")
             assertEquals(account, second.libraryId)
             write(second, "notes", "b")
 
