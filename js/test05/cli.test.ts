@@ -56,6 +56,14 @@ test('CLI members join a real home, exchange notes within their grants and lose 
     const created = await success<{ account: string; home: string }>(owner, 'create', '--home', home, '--namespaces', 'notes,reading.books,reading.saved');
     expect(created.home).toBe(home);
 
+    const upload = await fetch(local + home.slice(origin.length) + '/records/blobs/' + '0'.repeat(64), {
+      method: 'PUT', body: new Uint8Array(4 * 1024 * 1024), signal: AbortSignal.timeout(5000),
+    });
+    expect(upload.status).toBe(401);
+    expect(upload.headers.get('connection')).toBe('close');
+    const refusal = await upload.json() as { error: string };
+    expect(refusal.error).toContain('Colophon call');
+
     const request = (dir: string, label: string, ...access: string[]) => success<{ request: string }>(
       dir, 'request', '--account', created.account, '--home', home, '--role', 'agent', '--label', label, ...access);
     const first = await request(reader, 'Reader', '--read', 'notes,reading.saved');

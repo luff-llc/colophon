@@ -975,8 +975,8 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     // Checked before the body is read. A page on an origin not listed is refused here; any page
     // must send application/json, which a browser preflights, and only a listed origin's
     // preflight succeeds.
-    if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) { req.resume(); throw new HttpError(403, 'Requests from this origin are refused'); }
-    if (!isJsonType(req.headers['content-type'])) { req.resume(); throw new HttpError(415, 'Content-Type must be application/json'); }
+    if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) throw new HttpError(403, 'Requests from this origin are refused');
+    if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
     const body = await readBody(req, 4096);
     const asked = parseProvisionBody(body) ?? {};
     const address = clientAddress(req);
@@ -1062,16 +1062,15 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
   async function operator(req, res, url) {
     if (admitOperator && url.pathname === '/v1/operator/slots') return operatorList(req, res, url);
     const m = /^\/v1\/operator\/slots\/([^/]+)(?:\/(suspend|resume|kinds))?$/.exec(url.pathname);
-    if (!admitOperator || !m) { req.resume(); throw new HttpError(404, 'Not found'); }
+    if (!admitOperator || !m) throw new HttpError(404, 'Not found');
     const [, name, sub] = m;
     if (sub === 'kinds') return operatorKinds(req, res, url, name);
     // GET reads the state; DELETE removes the slot; POST .../suspend and .../resume act on it.
     const allow = sub ? 'POST' : 'GET, DELETE';
-    if (!allow.split(', ').includes(req.method)) { req.resume(); throw new HttpError(405, 'Method not allowed', { allow }); }
+    if (!allow.split(', ').includes(req.method)) throw new HttpError(405, 'Method not allowed', { allow });
     const action = sub ?? (req.method === 'DELETE' ? 'delete' : undefined);
     // For an operator's own tools, never a page: a page on an origin not listed is refused.
-    if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) { req.resume(); throw new HttpError(403, 'Requests from this origin are refused'); }
-    req.resume(); // no body is read
+    if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) throw new HttpError(403, 'Requests from this origin are refused');
     const refused = admitOperator({ address: clientAddress(req), authorization: req.headers.authorization });
     if (refused) {
       throw new HttpError(refused.status, 'Refused', refused.retryAfter ? { 'retry-after': String(refused.retryAfter) } : {}, { result: refused.result });
@@ -1127,18 +1126,16 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
    * `refused:staleGeneration`.
    */
   async function operatorKinds(req, res, url, name) {
-    if (req.method !== 'PUT') { req.resume(); throw new HttpError(405, 'Method not allowed', { allow: 'PUT' }); }
-    if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) { req.resume(); throw new HttpError(403, 'Requests from this origin are refused'); }
+    if (req.method !== 'PUT') throw new HttpError(405, 'Method not allowed', { allow: 'PUT' });
+    if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) throw new HttpError(403, 'Requests from this origin are refused');
     const refused = admitOperator({ address: clientAddress(req), authorization: req.headers.authorization });
     if (refused) {
-      req.resume();
       throw new HttpError(refused.status, 'Refused', refused.retryAfter ? { 'retry-after': String(refused.retryAfter) } : {}, { result: refused.result });
     }
-    if (!isJsonType(req.headers['content-type'])) { req.resume(); throw new HttpError(415, 'Content-Type must be application/json'); }
+    if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
     const keys = [...url.searchParams.keys()];
     const generation = url.searchParams.get('generation');
     if (keys.length !== 1 || keys[0] !== 'generation' || !generation) {
-      req.resume();
       throw new HttpError(400, "kinds needs ?generation=<the slot's generation>, from GET /v1/operator/slots/<slot>");
     }
     let kinds;
@@ -1221,9 +1218,8 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
   /** The operator's gate for a request: method, origin, then the token and its share, as for
    * every operator route. Throws the refusal. */
   function operatorAdmit(req, allow) {
-    if (req.method !== allow) { req.resume(); throw new HttpError(405, 'Method not allowed', { allow }); }
-    if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) { req.resume(); throw new HttpError(403, 'Requests from this origin are refused'); }
-    req.resume();
+    if (req.method !== allow) throw new HttpError(405, 'Method not allowed', { allow });
+    if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) throw new HttpError(403, 'Requests from this origin are refused');
     const refused = admitOperator({ address: clientAddress(req), authorization: req.headers.authorization });
     if (refused) {
       throw new HttpError(refused.status, 'Refused', refused.retryAfter ? { 'retry-after': String(refused.retryAfter) } : {}, { result: refused.result });
@@ -1294,7 +1290,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       return failing.length ? send(res, 503, { ok: false, failing }) : send(res, 200, { ok: true });
     }
     if (metricsToken && url.pathname === '/metrics') return serveMetrics(req, res);
-    if (scope !== 'all' && (scope === 'private') !== privatePath(url.pathname)) { req.resume(); throw new HttpError(404, 'Not found'); }
+    if (scope !== 'all' && (scope === 'private') !== privatePath(url.pathname)) throw new HttpError(404, 'Not found');
     if (provisioning.enabled && url.pathname === '/v1/provision') return door(req, res);
     if (url.pathname.startsWith('/v1/operator/')) return operator(req, res, url);
     const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|routes|stream)(?:\/(.*))?)?$/.exec(url.pathname);
@@ -1383,7 +1379,6 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     lagTimer.unref?.();
   }
   function serveMetrics(req, res) {
-    req.resume();
     const match = /^Bearer ([^\s]+)$/.exec(req.headers.authorization ?? '');
     const given = createHash('sha256').update(match ? match[1] : '').digest();
     if (!match || !timingSafeEqual(given, metricsToken)) throw new HttpError(401, 'Unauthorized', { 'www-authenticate': 'Bearer' });
@@ -1496,8 +1491,10 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     const work = { slot: null };
     const settled = handle(req, res, work, scope, listed).catch((error) => {
       if (res.headersSent || res.destroyed) { res.destroy(); return; }
-      if (error instanceof HttpError) send(res, error.status, error.body !== undefined ? error.body : { error: error.message }, error.headers);
-      else { console.error(error); send(res, 500, { error: 'Internal relay error' }); }
+      const upload = typeof req.socket?.end === 'function' && !req.complete && !req.readableEnded
+        && (Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'] !== undefined);
+      if (error instanceof HttpError) send(res, error.status, error.body !== undefined ? error.body : { error: error.message }, error.headers, upload ? req : null);
+      else { console.error(error); send(res, 500, { error: 'Internal relay error' }, {}, upload ? req : null); }
     });
     requests.add(settled);
     settled.finally(() => {
@@ -1694,10 +1691,35 @@ function clampInt(value, fallback, min, max) {
   return Math.max(min, Math.min(max, Number(value)));
 }
 
-function send(res, status, json, headers = {}) {
+function send(res, status, json, headers = {}, unreadUpload = null) {
   const body = Buffer.from(JSON.stringify(json));
-  res.writeHead(status, { 'content-type': 'application/json', 'content-length': body.length, 'cache-control': 'no-store', ...headers });
-  res.end(body);
+  const responseHeaders = { 'content-type': 'application/json', 'content-length': body.length, 'cache-control': 'no-store', ...headers };
+  if (unreadUpload) responseHeaders.connection = 'close';
+  res.writeHead(status, responseHeaders);
+  if (unreadUpload) closeAfterRefusal(unreadUpload, res, body);
+  else res.end(body);
+}
+
+function closeAfterRefusal(req, res, body) {
+  const socket = req.socket;
+  // An HTTP end with Connection: close can destroy the socket with upload bytes still in
+  // flight. Flush the framed reply, then half-close while the client reads it.
+  const timer = setTimeout(() => socket.destroy(), 1000);
+  timer.unref();
+  socket.once('close', () => clearTimeout(timer));
+  let remaining = 64 * 1024;
+  req.on('readable', () => {
+    while (remaining > 0 && req.readableLength > 0) {
+      const chunk = req.read(Math.min(remaining, req.readableLength));
+      if (chunk === null) break;
+      remaining -= chunk.length;
+    }
+  });
+  res.flushHeaders();
+  res.write(body, () => socket.end(() => {
+    if (req.readableEnded) socket.destroy();
+    else req.once('end', () => socket.destroy());
+  }));
 }
 
 /** A home's stream, on Bun's built-in `ws` module, on the same HTTP/TLS listener. A relay with

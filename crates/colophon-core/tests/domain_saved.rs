@@ -114,6 +114,43 @@ fn item_connections_resolve_after_capture_and_keep_full_revisions() {
 }
 
 #[test]
+fn saved_connections_require_distinct_live_item_endpoints() {
+    let (mut s, manifest) = populated();
+    add(&mut s, 3, "capture", json!({"id":"other","title":"Other"}));
+    let item = json!({"kind":"item","item":"item"});
+    let other = json!({"kind":"item","item":"other"});
+    let evidence = json!({"item":"item","source":manifest["id"]});
+    let ambiguous = json!({"kind":"item","item":"item","source":manifest["id"]});
+    let connection = |id: &str, source: &Value, target: &Value| {
+        json!({
+            "id":id, "connection":id, "parents":[], "source":source, "target":target,
+            "relation":"related", "reason":"Context", "retracted":false
+        })
+    };
+    add(&mut s, 4, "reviseConnection", connection("ambiguous", &ambiguous, &other));
+    add(&mut s, 5, "reviseConnection", connection("same-item", &item, &evidence));
+    add(&mut s, 6, "reviseConnection", connection("same-evidence", &evidence, &item));
+    add(&mut s, 7, "reviseConnection", connection("mixed", &evidence, &other));
+    add(&mut s, 8, "delete", json!({"id":"item","expectActivity":"op2"}));
+    add(&mut s, 9, "reviseConnection", connection("deleted-source", &item, &other));
+    add(&mut s, 10, "reviseConnection", connection("deleted-target", &other, &item));
+
+    assert_eq!(q(&s, "connections", json!({}))["total"], 1);
+    let projection = ReadingSaved.query(&s, "read", &json!({})).unwrap();
+    assert_eq!(projection["pendingCount"], 0);
+    assert_eq!(
+        projection["diagnostics"],
+        json!([
+            {"operation":"op4","reason":"invalidPayload"},
+            {"operation":"op5","reason":"identicalEndpoints"},
+            {"operation":"op6","reason":"identicalEndpoints"},
+            {"operation":"op9","reason":"deleted"},
+            {"operation":"op10","reason":"deleted"}
+        ])
+    );
+}
+
+#[test]
 fn independent_heads_conflicts_tombstones_and_extensions() {
     let (mut s, m) = populated();
     add(
