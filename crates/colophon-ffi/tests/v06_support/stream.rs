@@ -401,6 +401,7 @@ pub fn misuse_is_typed() {
         "malformed",
         "not live"
     );
+    // An over-long saved cursor is dropped, not an error: the stream starts without it.
     assert_eq!(
         HomeStream::new(
             "h".into(),
@@ -408,9 +409,9 @@ pub fn misuse_is_typed() {
             stream_default_config(),
             Some("c".repeat(300))
         )
-        .err()
-        .map(|e| e.code()),
-        Some("bound".to_string())
+        .and_then(|s| s.cursor())
+        .ok(),
+        Some(None)
     );
     let cfg = s.config().unwrap();
     assert_eq!(cfg.safety_poll_ms, 60_000);

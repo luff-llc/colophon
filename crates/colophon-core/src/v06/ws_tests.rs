@@ -648,3 +648,77 @@ fn adversarial_heads() {
         assert!(h.reports.len() <= 2);
     }
 }
+
+#[test]
+fn tiny_frames_share_one_budget_per_read() {
+    for opcode in [OP_TEXT, OP_PONG] {
+        let mut h = Host::new(client());
+        h.upgrade();
+        let pair = [0x80 | opcode, 0];
+        h.feed(&pair.repeat(256), T0);
+        assert!(h.c.is_open());
+        let effects = h.c.received(&pair.repeat(512), T0);
+        assert!(effects.len() <= 258);
+        h.take(effects, T0);
+        assert_eq!(h.close_code(), Some(1008));
+    }
+}
+
+#[test]
+fn empty_fragments_are_counted_per_message_however_the_bytes_are_split() {
+    // A text message opened empty, then empty continuations, then a final "x".
+    let message = |empties: usize| {
+        let mut b = vec![OP_TEXT, 0];
+        b.extend([OP_CONT, 0].repeat(empties));
+        b.extend([0x80 | OP_CONT, 1, b'x']);
+        b
+    };
+    // 256 empty frames (the first and 255 continuations) are taken, in one read or split.
+    for split in [None, Some(3), Some(300)] {
+        let mut h = Host::new(client());
+        h.upgrade();
+        let m = message(255);
+        match split {
+            None => h.feed(&m, T0),
+            Some(n) => {
+                h.feed(&m[..n], T0);
+                h.feed(&m[n..], T0);
+            }
+        }
+        assert!(h.c.is_open(), "split {split:?}");
+        assert_eq!(h.close_code(), None, "split {split:?}");
+    }
+    // One more ends the connection, in one read or split.
+    for split in [None, Some(3), Some(300)] {
+        let mut h = Host::new(client());
+        h.upgrade();
+        let m = message(256);
+        match split {
+            None => h.feed(&m, T0),
+            Some(n) => {
+                h.feed(&m[..n], T0);
+                h.feed(&m[n..], T0);
+            }
+        }
+        assert_eq!(h.close_code(), Some(1008), "split {split:?}");
+    }
+    // The count starts again with each message.
+    let mut h = Host::new(client());
+    h.upgrade();
+    h.feed(&message(255), T0);
+    h.feed(&message(255), T0);
+    assert!(h.c.is_open());
+}
+
+#[test]
+fn ticket_stays_out_of_url_and_upgrade_debug() {
+    let url = "wss://h/?/stream?ticket=SECRET&after=a&ticket=SECOND";
+    assert_eq!(crate::v05::engine::stream::redact_url(url),
+               "wss://h/?/stream?ticket=<redacted>&after=a&ticket=<redacted>");
+    let target = WsTarget::parse(url).unwrap();
+    assert!(!format!("{target:?}").contains("SECRET"));
+    let mut c = WsClient::new(&target, [0; 32], T0, WsConfig::default());
+    let effects = c.connected(T0);
+    let debug = format!("{effects:?}");
+    assert!(!debug.contains("83, 69, 67, 82, 69, 84") && !debug.contains("SECRET"));
+}

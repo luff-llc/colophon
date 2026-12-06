@@ -42,7 +42,7 @@ test('CLI: an idle inbox watch spends no signed calls, and waits when the call a
       return answer;
     },
   });
-  const socket: SocketFactory = (url, handlers) => webSocketFactory()(url.replace('wss://' + new URL(origin).host, local.replace(/^http/, 'ws')), handlers);
+  const socket: SocketFactory = (url, handlers) => webSocketFactory(undefined, true)(url.replace('wss://' + new URL(origin).host, local.replace(/^http/, 'ws')), handlers);
   const invoke = async (dir: string, ...args: string[]) => {
     const out: string[] = [];
     const err: string[] = [];
