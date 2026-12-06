@@ -39,6 +39,8 @@ class HomeProblemError extends Error {
 
 export interface ExchangeResult {
   passes: number; faults: HomeFault[]; issues: HomeIssue[]; changed: boolean; unauthorized: boolean;
+  /** An explicit pass limit cut off a follow-up with at least one home. */
+  more?: true;
   /** A pass that did not finish (the engine still waited after its one recovery): the exchange failed. */
   failed: boolean;
   /** The account is stopped (a final layout raise this device verified, spec §1 "A stop"): no pass runs, and a pass that
@@ -1208,13 +1210,14 @@ export class SessionWorker {
     try { return plain<Status>(engine.run(e => e.status())).stopped !== undefined; } catch { return false; }
   }
 
-  async exchange(caller?: AbortSignal): Promise<ExchangeResult> {
+  async exchange(caller?: AbortSignal, maxPasses?: number): Promise<ExchangeResult> {
     // Locking the session ends the pass in flight, as a cancelled caller does.
     const signal = this.waiting(caller);
     await this.gated(async () => { if (!this.engine) await this.reconcile(signal); });
     const result: ExchangeResult = { passes: 0, faults: [], issues: [], changed: false, unauthorized: false, failed: false };
     const engine = this.engine;
     if (!engine) return result;
+    const passLimit = Math.min(maxPasses ?? HomeLimits.passes, HomeLimits.passes);
     const homes = plain<Home[]>(engine.run(e => e.exchange_homes()));
     // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
     let awaitingApproval = false;
@@ -1251,8 +1254,8 @@ export class SessionWorker {
       try {
         let progress = true; let passIndex = 0; let recovered = false;
         // A pass can end before everything moved (the engine plans the next stage from what the home just said): run
-        // passes until one moves nothing, at most HomeLimits.passes.
-        homeLoop: while (progress && passIndex < HomeLimits.passes) {
+        // passes until one moves nothing or the pass limit is reached.
+        homeLoop: while (progress && passIndex < passLimit) {
           progress = false; passIndex++;
           for (let steps = 1; ; steps++) {
             throwIfAborted(signal);
@@ -1366,6 +1369,7 @@ export class SessionWorker {
           result.passes++;
         }
         finished = stopped === undefined && !abandon;
+        if (maxPasses !== undefined && finished && progress && passIndex === passLimit) result.more = true;
       } catch (error) {
         // The pass brought in the final raise that stops this account: the engine then refuses the next step
         // (`unavailable`). That is the stop, not a fault of the exchange.
