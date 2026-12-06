@@ -73,7 +73,8 @@ tested against the owner's own library.
      operation is its own item, never merged). "Latest" is the fold order the core already
      has: clock, then author, then operation ID. `set` and `counter` are not in the format.
    - After 0.6.0, version 2 adds an optional closed `rules` object. `transitions` maps a field
-     to previous values and allowed next values. The empty source means the field is absent.
+     to previous values and allowed next values. The empty source supplies the initial choices
+     when the prior field is absent or holds an empty string. Allowed next values are nonempty.
      `requiredWhen` maps `field=value` to fields that must exist in the resulting record.
      `writers` maps a field to member IDs, `any`, or `controllers`. A member proves controller
      standing with a same-account member link. The authority cited by the operation determines
