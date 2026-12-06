@@ -227,18 +227,13 @@ approval that includes `reading.saved`.
 
 `colophon mcp` serves the granted namespaces' own tools, the ones `colophon tools` lists (for
 example `reading.books__books`, `reading.saved__item`, and suggestions such as
-`reading.books__addBook` for a member that may propose). The curated chat tools below
-(`search_library`, `get_item`, `library_overview`) are still only in the JavaScript CLI in
-`js/`, which stays until the Rust server has them.
-
-`search_library` uses `kind: "all"` by default and accepts `"book"` or
-`"saved"`. It returns books and saved items in their respective `books` and
-`saved` arrays on the same page, with one `nextCursor`. Search matches titles
-and authors, plus URLs for saved items. `status` and `finished_year` filter
-books. Pass the result ID to `get_item`, with `kind` to disambiguate an ID
-shared by both namespaces. Saved details include item metadata and a page of
-note previews. Retained article bodies remain in Colophon source blobs.
-`library_overview` in stdio and HTTP mode includes saved counts under `saved`.
+`reading.books__addBook` for a member that may propose). These are the only tools: one
+vocabulary for the CLI, the apps' gateways and the relay. To find a book, call
+`reading.books__books` with `search` (title, creator or ISBN) and `status` or `year`; read it
+with `reading.books__book` and its notes with `reading.books__bookNotes`, or search notes with
+`reading.books__searchNotes`; shelf counts are `reading.books__bookCounts`. Saved items are
+`reading.saved__items` (its `query` filters and pages) and `reading.saved__item`, with counts in
+`reading.saved__readingCounts`. Messages are in `notes__notes`.
 
 Run the request and MCP commands on the Mac that holds the agent directory.
 For a plain HTTP MCP deployment, put an HTTPS endpoint in front of the Mac's
@@ -310,7 +305,7 @@ seconds for one to arrive. Pass `--code` with the verification code from the
 browser to skip the terminal prompt. Use `mcp-deny` in place of approval to
 reject a pending request. Pending requests expire after ten minutes. Revoke an
 approved pairing by the ID shown by `mcp-pairings`. Approved pairings can call
-`search_library` and `get_item` within the server member's grant. The relay can
+the server member's read tools within its grant. The relay can
 read the calls and replies.
 
 The Ligature Worker seals its OAuth pairing and MCP requests to the device's

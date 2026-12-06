@@ -13,7 +13,7 @@
 //! tools are never served here.
 //!
 //! The wire contract (paths, headers, the `marginalia-sealed-v1` sealing and the pairing proof)
-//! is the relay's, ported from the JavaScript CLI (`js/src/cli/mcp-relay.ts`); its names are
+//! is the relay's (luff-mcp-relay, first written for the JavaScript CLI); its names are
 //! protocol constants, not words a person reads.
 use crate::commands::Reply;
 use crate::dir::{hex, select_member};
