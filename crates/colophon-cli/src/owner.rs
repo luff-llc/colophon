@@ -102,6 +102,10 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "sign" => sign(env, wanted, rest),
         "inbox" => inbox(env, wanted, rest),
         "read" => read_namespace(env, wanted, rest),
+        "law" => {
+            let s = acting(env, wanted)?;
+            crate::law::run(env, s, rest)
+        }
         "import" => {
             // The owner's device when this directory holds a library's key; otherwise the one
             // member here, within its own access.

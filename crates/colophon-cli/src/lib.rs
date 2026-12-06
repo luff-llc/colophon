@@ -14,6 +14,7 @@ pub mod error;
 pub mod host;
 mod import;
 pub mod join;
+pub mod law;
 pub mod mcp;
 pub mod migrate;
 pub mod owner;

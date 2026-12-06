@@ -1199,6 +1199,29 @@ impl Account {
             .collect()
     }
 
+    /// The constitution's world as this account sees it: its own law in force (with its id)
+    /// and the verified laws of the libraries it relies on. For drafting tools: `colophon law`
+    /// previews, checks and draws from it; nothing here signs or changes anything.
+    pub fn law_world(&self) -> (String, colophon_law::World) {
+        let st = self.d.auth.state();
+        (st.account().as_str().to_owned(), st.world())
+    }
+
+    /// A person's label for each key this account knows (controllers and members), by key ID,
+    /// for showing a law in words.
+    pub fn key_labels(&self) -> BTreeMap<String, String> {
+        let st = self.d.auth.state();
+        let mut out: BTreeMap<String, String> = st
+            .members()
+            .iter()
+            .map(|m| (m.request.member_id(), m.request.label.clone()))
+            .collect();
+        for (id, c) in &st.keyring().controllers {
+            out.insert(id.clone(), c.label().to_string());
+        }
+        out
+    }
+
     /// The plain-language story: authority entries in order, then what each member wrote,
     /// with held and refused records marked.
     pub fn ledger(&self) -> Vec<LedgerEntry> {

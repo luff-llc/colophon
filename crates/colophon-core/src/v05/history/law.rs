@@ -327,7 +327,8 @@ impl State {
             .unwrap_or(&self.keyring.controllers)
     }
 
-    fn world(&self) -> World {
+    /// This library's law in force with the verified laws of the libraries it relies on.
+    pub fn world(&self) -> World {
         let mut accounts: BTreeMap<_, _> = self
             .libraries
             .accounts

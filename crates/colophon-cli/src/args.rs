@@ -84,6 +84,12 @@ commands:
                       keep using a key the JavaScript colophon kept in <directory> (its
                       --dir): copied here and checked against the library's history; the old
                       directory is left unchanged
+  law show | law graph
+                      this library's rules in force, in words, or as a graph (Mermaid)
+  law check <file> | law preview <file>
+                      a draft law file (\"-\" reads standard input): its warnings, or what
+                      it would newly allow and refuse for every key this library knows.
+                      Nothing is signed or changed
   mcp                 serve this member's tools over MCP on standard input and output
                       (tools/list, tools/call); standard output carries only the protocol
   mcp --relay <origin> [--namespaces a,b]
@@ -423,7 +429,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "request" | "approve" | "members" | "revoke" | "proposals" | "accept"
         | "decline" | "import" | "namespace" | "namespaces" | "kinds" | "home" | "homes"
-        | "write" | "read" | "say" | "inbox" | "sign" | "mcp-pairings" | "mcp-approve"
+        | "write" | "read" | "law" | "say" | "inbox" | "sign" | "mcp-pairings" | "mcp-approve"
         | "mcp-deny" | "mcp-revoke" | "mcp-code" | "mcp-status" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),
