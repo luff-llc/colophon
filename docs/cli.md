@@ -344,3 +344,20 @@ home the history names. The library's key is one key, so a change to its homes i
 it takes effect. Adding the home from an app with the device and a passkey together (Library >
 Homes > Add a Home) takes effect at once. `docs/self-hosting/second-home.md` runs a home on your
 own computer.
+
+## Install the JavaScript CLI
+
+Use Node 24 or later and Bun. Install the release's `colophon-core-<version>.tgz`
+or a tarball provided with a handoff. Pass its absolute path to Bun.
+
+```sh
+bun add -g /absolute/path/to/colophon-core.tgz
+colophon --help
+```
+
+If your shell cannot find `colophon`, add `$(bun pm bin -g)` to your shell's
+`PATH`. For a project-local install, use `bun add /absolute/path/to/colophon-core.tgz`
+and run `bun run colophon --help` from that project.
+
+To pack from a checkout, run `npm ci --prefix js` and
+`npm run --prefix js build` from the root, then `(cd js && npm pack)`. Use the resulting tarball in the install command.
