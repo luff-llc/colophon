@@ -4,7 +4,7 @@ import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.j
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
-  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type LinkedPerson, type ObservedRevision, type ScannedRequest, type SessionConfiguration, type SessionNotices,
+  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type InvalidOperation, type LinkedPerson, type ObservedRevision, type ScannedRequest, type SessionConfiguration, type SessionNotices,
   type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type WriteReceipt, type ServiceGrant,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
@@ -342,6 +342,14 @@ export class ColophonSession {
     await this.restore();
     if (!this.hasUsableContent) throw new SessionError('notReady');
     try { return this.worker.query(namespace, name, argumentsJson); } catch (error) { this.handleCommandError(error); throw error; }
+  }
+  /** Operations rejected by the current kind fold, in fold order. */
+  async invalidOperations(namespace: string): Promise<InvalidOperation[]> {
+    const result: unknown = JSON.parse(await this.query(namespace, 'invalidOperations'));
+    if (!Array.isArray(result)) {
+      throw new SessionError('invalidCommand', { message: `Cannot read invalid operations for ${namespace}.`, cause: result });
+    }
+    return result as InvalidOperation[];
   }
   /** The verified reason this member may not write a namespace, or undefined when allowed. */
   async writeDenial(namespace: string): Promise<AccountDenial | undefined> {
