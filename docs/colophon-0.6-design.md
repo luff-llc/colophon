@@ -87,7 +87,10 @@ tested against the owner's own library.
      transitions and writers. The merge rule, required fields and existing conditions stay
      fixed. Each operation uses the document at its cited authority. Updates in the v2 format
      can use versions 3 and higher. A v1-only reader answers `newerFormat` on the new entry kinds.
-   - Queries are `read`, `kinds`, `get {kind, id}` and `list {kind, limit, cursor}`.
+   - Queries are `read`, `kinds`, `get {kind, id}`, `list {kind, limit, cursor}` and
+     `invalidOperations {}`. The last query lists each operation the kind fold rejected,
+     with its ID, record, author, kind and reason, in fold order. These results can change
+     when a reader learns of an earlier concurrent operation.
    - The four built-in domains are still compiled into the core and are chosen by namespace
      name when a namespace has no kind documents. Converting them is not done.
    - Examples in use: `docs/domains/board.kinds.json`, `docs/domains/typeset.kinds.json`.

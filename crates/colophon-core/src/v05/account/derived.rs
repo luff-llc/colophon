@@ -547,7 +547,7 @@ impl Derived {
     fn revision_of(fold: &Namespace) -> u64 {
         let prefix = fold.hashes.last().copied().unwrap_or([0; 32]);
         let h = match &fold.state.projection {
-            crate::domain::ProjectionState::Kinds(state)
+            crate::domain::ProjectionState::Kinds { state, .. }
                 if state.kinds().iter().any(|kind| kind.version >= 2) =>
             {
                 use sha2::{Digest, Sha256};
@@ -914,7 +914,7 @@ impl Derived {
             .ok_or_else(|| malformed("the namespace declares no such kind"))?;
         // Generic writes advance past the durable clock. Live heads are only defined for
         // built-in kinds; the namespace's durable projection is the signing basis.
-        let Some(crate::domain::ProjectionState::Kinds(fold)) =
+        let Some(crate::domain::ProjectionState::Kinds { state: fold, .. }) =
             self.folded.get(ns).map(|f| &f.fold.state.projection)
         else {
             return Err(Failure::Unavailable(
@@ -934,7 +934,7 @@ impl Derived {
         if self.auth.kinds(ns).is_none() {
             return Ok(());
         }
-        let Some(crate::domain::ProjectionState::Kinds(fold)) =
+        let Some(crate::domain::ProjectionState::Kinds { state: fold, .. }) =
             self.folded.get(ns).map(|f| &f.fold.state.projection)
         else {
             return Err(Failure::Unavailable(
