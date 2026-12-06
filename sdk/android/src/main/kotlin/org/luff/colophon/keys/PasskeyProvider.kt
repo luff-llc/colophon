@@ -47,6 +47,32 @@ class PasskeyProvider private constructor(descriptor: ByteArray, private val cre
     }
 
     companion object {
+        /**
+         * Registers an ES256 discoverable credential for [rp] (`residentKey: "required"`, user verification required,
+         * the PRF extension asked for) and returns it from the descriptor the core parses out of the attestation object
+         * (`parseRegistration`: the RP ID hash checked, no attestation trust). [userID] is the library ID's UTF-8 bytes
+         * ([userID] below), so a passkey names the library it opens, as on Apple. No registration-time PRF output is kept.
+         */
+        suspend fun register(rp: String, rpName: String, userID: ByteArray, name: String, credentials: CredentialClient,
+                             challenge: ByteArray = ByteArray(32).also(java.security.SecureRandom()::nextBytes)): PasskeyProvider {
+            val request = """{"rp":{"id":${keyQuote(rp)},"name":${keyQuote(rpName)}},"user":{"id":"${url(userID)}","name":${keyQuote(name)},"displayName":${keyQuote(name)}},"challenge":"${url(challenge)}","pubKeyCredParams":[{"type":"public-key","alg":-7}],"attestation":"none","authenticatorSelection":{"userVerification":"required","residentKey":"required","requireResidentKey":true},"extensions":{"prf":{}}}"""
+            val result = keyObject(keyCall { credentials.create(request) }.toByteArray())
+            val attestation = decode(required(obj(result, "response"), "attestationObject"))
+            val descriptor = try { com.luff.colophon.parseRegistration(attestation, rp).toByteArray() } catch (e: com.luff.colophon.AccountException) {
+                keyFailure(KeyOutcome.CREDENTIAL_MISSING, "The registration is not a passkey for $rp")
+            }
+            if (!decode(required(result, "rawId")).contentEquals(Base64.getDecoder().decode(required(keyObject(descriptor), "credential")))) {
+                keyFailure(KeyOutcome.CREDENTIAL_MISSING, "Registration credential does not match attestation")
+            }
+            return PasskeyProvider(descriptor, credentials)
+        }
+
+        /** A library passkey's user handle: the library ID's UTF-8 bytes (Apple: `PasskeyProvider.userID(account:)`). */
+        fun userID(account: String): ByteArray {
+            require(account.length == 64 && account.all { it in '0'..'9' || it in 'a'..'f' }) { "a library ID is 64 hex" }
+            return account.toByteArray(Charsets.UTF_8)
+        }
+
         /** Restore the core-validated descriptor persisted by the host, without registering again. */
         fun restore(descriptor: ByteArray, credentials: CredentialClient): PasskeyProvider {
             require(required(keyObject(descriptor), "form") == "webauthn") { "Expected WebAuthn descriptor" }

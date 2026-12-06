@@ -139,6 +139,73 @@ class DeviceAppsTest {
         }
     }
 
+    /** The shared flow, as an app drives it: the first app opens at once, adds the passkey, a later app asks it once. */
+    @Test(timeout = 600_000)
+    fun theSharedFlow() = runBlocking<Unit> {
+        val relay = RelayHome(base)
+        val apps = ArrayList<App>()
+        val flows = ArrayList<DeviceLibraryFlow>()
+        try {
+            val passkey = TestPasskey()
+            var registeredHandle: ByteArray? = null
+            val passkeys = object : LibraryPasskeys {
+                override suspend fun register(account: String, name: String): RegisteredPasskey {
+                    registeredHandle = account.toByteArray()
+                    assertTrue(name.startsWith("LUFF library, made in Taupe, "), name)
+                    return RegisteredPasskey(passkey, Json.write(mapOf("form" to "webauthn")).toByteArray())
+                }
+                override fun authenticator() = passkey.authenticator()
+                override fun restore(descriptor: ByteArray): AsyncKeyProvider = passkey
+                override fun isCancellation(error: Throwable) = false
+            }
+            fun settings(name: String) = LibraryFlowSettings(appName = name, relyingParty = passkey.rp, homeFor = { "$base/" },
+                homeLabel = "Test home", homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) })
+            fun flow(app: App) = DeviceLibraryFlow(app.device, settings(app.name), passkeys, SoftwareKeys()).also { flows.add(it) }
+
+            // The first app: no prompt, a library at once, no passkey yet (the nudge).
+            val taupe = App("Taupe", "notes", apps, relay).also { apps.add(it) }
+            val first = flow(taupe)
+            first.start()
+            val opened = assertIs<LibraryFlowState.Open>(first.state.value)
+            assertEquals(false, opened.hasPasskey)
+            assertEquals(0, passkey.assertCount)
+            write(opened.session, "notes", "a")
+
+            // A second app before the passkey exists: it knows the library but cannot get in alone.
+            val tawny = App("Tawny", "notes", apps, relay).also { apps.add(it) }
+            val second = flow(tawny)
+            second.start()
+            assertIs<LibraryFlowState.NeedsPasskey>(second.state.value)
+            assertEquals(LibraryFlowNotice.NO_PASSKEY_YET, second.notice.value)
+
+            // The person adds the passkey in the first app: the library gets its home in the same change.
+            first.addPasskey()
+            assertEquals(null, first.notice.value)
+            assertEquals(true, assertIs<LibraryFlowState.Open>(first.state.value).hasPasskey)
+            assertEquals(opened.session.libraryId, registeredHandle?.toString(Charsets.UTF_8), "the passkey's user handle is the library ID")
+            assertEquals("$base/", taupe.notes.read()?.home)
+            settle(opened.session)
+
+            // The second app now: one passkey prompt, then in, and in again at its next launch with no prompt.
+            second.start()
+            assertIs<LibraryFlowState.NeedsPasskey>(second.state.value)
+            second.letIn()
+            val joined = assertIs<LibraryFlowState.Open>(second.state.value, "${second.notice.value}")
+            assertEquals(opened.session.libraryId, joined.session.libraryId)
+            write(joined.session, "notes", "b")
+            joined.session.shutdown()
+            val prompts = passkey.assertCount
+            val relaunch = flow(tawny)
+            relaunch.start()
+            assertIs<LibraryFlowState.Open>(relaunch.state.value)
+            assertEquals(prompts, passkey.assertCount)
+        } finally {
+            flows.forEach { it.session?.shutdown() }
+            apps.forEach { it.close() }
+            relay.stop()
+        }
+    }
+
     private suspend fun refused(block: suspend () -> Unit) {
         try { block(); fail("expected a refusal") } catch (_: SessionError.DestinationChanged) {}
     }

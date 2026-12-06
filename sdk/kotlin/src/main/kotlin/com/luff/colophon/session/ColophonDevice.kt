@@ -116,8 +116,8 @@ sealed class DeviceOpening {
 }
 
 /**
- * Opening the device's library from one LUFF app on Android (Colophon 0.6). The first app creates the library with a
- * passkey; every app installed later finds the library through the apps already installed and is let in by that
+ * Opening the device's library from one LUFF app on Android (Colophon 0.6). The first app creates the library with its
+ * own key and adds the person's passkey; every app installed later finds the library through the apps already installed and is let in by that
  * passkey, once. Each app keeps its own key, records and session files; nothing secret passes between apps.
  */
 object ColophonDevice {
@@ -127,7 +127,8 @@ object ColophonDevice {
      */
     suspend fun open(app: DeviceApp, owner: AsyncKeyProvider): DeviceOpening {
         val siblings = reachable(app)
-        val note = app.notes.read() ?: agreedNote(siblings)?.also { app.notes.write(it) } ?: return DeviceOpening.NoLibrary
+        val known = app.notes.read() ?: agreedNote(siblings)?.also { app.notes.write(it) } ?: return DeviceOpening.NoLibrary
+        val note = caughtUp(app, known, siblings)
         if (!hasAuthority(app.medium)) {
             val home = note.home ?: run {
                 val files = siblings.firstNotNullOfOrNull { s -> attempt { s.authority(note.account) }?.takeIf { it.isNotEmpty() } }
@@ -186,8 +187,10 @@ object ColophonDevice {
     }
 
     /**
-     * Creates a library with this app as its first member and [owner], the person's passkey, as its controller,
-     * appointing [home] when given. Refused when this app or another LUFF app on the device is already in a library.
+     * Creates a library with this app as its first member and [owner] as its controller, appointing [home] when given:
+     * on Android the creating app's own non-exportable owner key (`AndroidDevice.ownerKeys`), so the library is made
+     * without a prompt, as on Apple; the passkey is added after ([addPasskey]), with the library ID as its user handle.
+     * Refused when this app or another LUFF app on the device is already in a library.
      */
     suspend fun create(app: DeviceApp, home: HomeConfiguration?, owner: AsyncKeyProvider, recoveryKeys: AsyncKeyProvider? = null,
                        additionalControllers: List<AdditionalController> = listOf()): ColophonSession {
@@ -201,12 +204,33 @@ object ColophonDevice {
             val account = session.libraryId
             if (session.phase != SessionPhase.Ready || account == null) throw SessionError.NotReady()
             if (app.notes.read() != null) throw SessionError.DestinationChanged()
-            app.notes.write(DeviceNote(account, home?.endpoint, home?.label ?: "", KeyCustody.keyId(owner)))
+            val passkey = if (owner.form == com.luff.colophon.SignForm.WEBAUTHN) KeyCustody.keyId(owner) else null
+            app.notes.write(DeviceNote(account, home?.endpoint, home?.label ?: "", passkey))
             return session
         } catch (e: Exception) {
             session.shutdown()
             throw e
         }
+    }
+
+    /** The roles the library's passkey holds, as on Apple: let in, change who has access, recover. */
+    val OWNER_ROLES = listOf(com.luff.colophon.ControllerRole.APPROVE, com.luff.colophon.ControllerRole.CONTROL, com.luff.colophon.ControllerRole.RECOVER)
+
+    /**
+     * Adds the person's passkey ([key], already registered with the library ID as its user handle) as a controller of
+     * this app's library and, for a library without one, appoints [home] in the same change, as Apple's "Add passkey"
+     * does. Once done, this app's note names the passkey (and the home), so apps installed later are let in by it.
+     */
+    suspend fun addPasskey(app: DeviceApp, session: ColophonSession, key: AsyncKeyProvider, label: String, home: HomeConfiguration?): HomesAppointment {
+        val note = app.notes.read() ?: throw SessionError.DestinationChanged()
+        if (session.libraryId != note.account) throw SessionError.DestinationChanged()
+        if (home != null && (note.home != null || !home.isAllowed)) throw SessionError.InvalidCommand()
+        val outcome = session.appointHomes(listOfNotNull(home), AdditionalController(key, label, OWNER_ROLES))
+        if (outcome is HomesAppointment.Done) {
+            if (app.notes.read() != note) throw SessionError.DestinationChanged()
+            app.notes.write(note.copy(passkey = KeyCustody.keyId(key), home = home?.endpoint ?: note.home, homeLabel = home?.label ?: note.homeLabel))
+        }
+        return outcome
     }
 
     /**
@@ -234,6 +258,22 @@ object ColophonDevice {
     }
 
     private suspend fun reachable(app: DeviceApp): List<DeviceSibling> = attempt { app.siblings() } ?: listOf()
+
+    /**
+     * What another app on the device learned about this library since this app's note was written (the passkey added,
+     * a home appointed), taken into this app's note. The authority objects or the home still decide what holds.
+     */
+    private suspend fun caughtUp(app: DeviceApp, note: DeviceNote, siblings: List<DeviceSibling>): DeviceNote {
+        if (note.home != null && note.passkey != null) return note
+        var merged = note
+        for (s in siblings) {
+            val other = attempt { s.note() }?.takeIf { it.account == note.account } ?: continue
+            if (merged.home == null && other.home != null) merged = merged.copy(home = other.home, homeLabel = other.homeLabel)
+            if (merged.passkey == null && other.passkey != null) merged = merged.copy(passkey = other.passkey)
+        }
+        if (merged != note) app.notes.write(merged)
+        return merged
+    }
 
     /** The library every app that is in one names; none when they name different libraries (never chosen silently). */
     private suspend fun agreedNote(siblings: List<DeviceSibling>): DeviceNote? {
