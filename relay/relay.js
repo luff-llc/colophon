@@ -56,7 +56,7 @@ export function sha256(bytes) { return createHash('sha256').update(bytes).digest
 // decision about a request reads `Origin`; it only chooses which headers decorate the answer.
 const CORS_EXPOSE = 'ETag, Retry-After, WWW-Authenticate';
 const CORS_METHODS = 'GET, POST, PUT, OPTIONS';
-const CORS_HEADERS = 'Authorization, Content-Type, If-Match, If-None-Match';
+const CORS_HEADERS = 'Authorization, Colophon-Call, Content-Type, If-Match, If-None-Match';
 const CORS_MAX_AGE = '600';
 const OPTIONS_ALLOW = 'GET, HEAD, POST, PUT, DELETE, OPTIONS';
 const CACHE_CONTROL = 'no-store, no-transform';
@@ -1082,7 +1082,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (action && (keys.length !== 1 || keys[0] !== 'generation' || !generation)) {
       throw new HttpError(400, `${action} needs ?generation=<the slot's generation>, from GET /v1/operator/slots/<slot>`);
     }
-    if (action === 'delete') return operatorDelete(res, name, generation);
+    if (action === 'delete') return operatorDelete(req, res, name, generation);
     // A slot this home holds as a home slot, configured or provisioned; anything else is unknown.
     // Decided once no release of the name is under way (it may yet be abandoned).
     const held = async () => {
@@ -1104,7 +1104,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
         const kinds = table.get(name)?.by?.kinds;
         return { slot: name, provisioned: table.get(name) !== undefined, suspended: s.home.suspended, generation: generationOf(name), standing, ...(kinds ? { kinds } : {}) };
       });
-      return send(res, 200, state);
+      return send(res, 200, state, {}, ignoredUpload(req));
     }
     // Under the provisioning lock, as a release and a provision are: the generation is compared
     // there, so a command meant for a slot that has since been released and provisioned again
@@ -1114,8 +1114,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       if (generationOf(name) !== generation) throw new HttpError(409, 'The slot has another generation', {}, { result: 'refused:staleGeneration' });
       await s.home.setSuspended(action === 'suspend');
     });
-    res.writeHead(204);
-    return res.end();
+    return endResponse(res, 204, {}, undefined, ignoredUpload(req));
   }
 
   /**
@@ -1167,7 +1166,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
    * the slot drain first; each is bounded by the server's request timeout, and new ones are
    * refused once the release starts.
    */
-  async function operatorDelete(res, name, generation) {
+  async function operatorDelete(req, res, name, generation) {
     // Destructive: served on the private listener only, never on a single public listener.
     if (!privateApi) throw new HttpError(404, 'Not found');
     const started = await afterRelease(name, async () => {
@@ -1193,8 +1192,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     const removed = started ? await started.done : false;
     if (!removed) throw new HttpError(503, 'The slot could not be deleted now; try again', { 'retry-after': '60' }, { result: 'unavailable' });
     await reach(`deleted ${name}`);
-    res.writeHead(204);
-    return res.end();
+    return endResponse(res, 204, {}, undefined, ignoredUpload(req));
   }
 
   /** Finishes a delete that stopped after its slot left dispatch: its directory (if still there)
@@ -1258,7 +1256,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       }
       return { slots: out, next: names.length > limit ? out[out.length - 1].slot : null };
     });
-    return send(res, 200, page);
+    return send(res, 200, page, {}, ignoredUpload(req));
   }
 
   /** Which listener a path belongs to. With a private listener, provisioning and the operator API
@@ -1396,7 +1394,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       // As of each home's last scheduler pass that asked the module.
       stoppedSlots: homes.filter((s) => s.home.lastStatus?.stopped === true).length,
       containerLockAgeSeconds: Number.isFinite(lock?.lastBeatAt) ? Math.max(0, Math.round((Date.now() - lock.lastBeatAt) / 1000)) : null,
-    });
+    }, {}, ignoredUpload(req));
   }
 
   /** `GET`/`HEAD {base}/records/<path>`: the stored file, checked against the index. */
@@ -1491,10 +1489,9 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     const work = { slot: null };
     const settled = handle(req, res, work, scope, listed).catch((error) => {
       if (res.headersSent || res.destroyed) { res.destroy(); return; }
-      const upload = typeof req.socket?.end === 'function' && !req.complete && !req.readableEnded
-        && (Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'] !== undefined);
-      if (error instanceof HttpError) send(res, error.status, error.body !== undefined ? error.body : { error: error.message }, error.headers, upload ? req : null);
-      else { console.error(error); send(res, 500, { error: 'Internal relay error' }, {}, upload ? req : null); }
+      const upload = !req.complete ? ignoredUpload(req) : null;
+      if (error instanceof HttpError) send(res, error.status, error.body !== undefined ? error.body : { error: error.message }, error.headers, upload);
+      else { console.error(error); send(res, 500, { error: 'Internal relay error' }, {}, upload); }
     });
     requests.add(settled);
     settled.finally(() => {
@@ -1694,19 +1691,29 @@ function clampInt(value, fallback, min, max) {
 function send(res, status, json, headers = {}, unreadUpload = null) {
   const body = Buffer.from(JSON.stringify(json));
   const responseHeaders = { 'content-type': 'application/json', 'content-length': body.length, 'cache-control': 'no-store', ...headers };
-  if (unreadUpload) responseHeaders.connection = 'close';
-  res.writeHead(status, responseHeaders);
-  if (unreadUpload) closeAfterRefusal(unreadUpload, res, body);
-  else res.end(body);
+  endResponse(res, status, responseHeaders, body, unreadUpload);
 }
 
-function closeAfterRefusal(req, res, body) {
+function ignoredUpload(req) {
+  return typeof req.socket?.end === 'function' && !req.readableEnded
+    && (Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'] !== undefined)
+    ? req : null;
+}
+
+function endResponse(res, status, headers, body, upload) {
+  res.writeHead(status, upload ? { ...headers, connection: 'close' } : headers);
+  if (!upload) return res.end(body);
+  closeWithUnreadBody(upload, res, body);
+}
+
+function closeWithUnreadBody(req, res, body) {
   const socket = req.socket;
   // An HTTP end with Connection: close can destroy the socket with upload bytes still in
   // flight. Flush the framed reply, then half-close while the client reads it.
   const timer = setTimeout(() => socket.destroy(), 1000);
   timer.unref();
   socket.once('close', () => clearTimeout(timer));
+  req.on('error', () => socket.destroy());
   let remaining = 64 * 1024;
   req.on('readable', () => {
     while (remaining > 0 && req.readableLength > 0) {
@@ -1715,11 +1722,16 @@ function closeAfterRefusal(req, res, body) {
       remaining -= chunk.length;
     }
   });
+  const finish = () => {
+    socket.end(() => {
+      if (req.readableEnded) socket.destroy();
+      else req.once('end', () => socket.destroy());
+    });
+    res.end();
+  };
   res.flushHeaders();
-  res.write(body, () => socket.end(() => {
-    if (req.readableEnded) socket.destroy();
-    else req.once('end', () => socket.destroy());
-  }));
+  if (body === undefined) finish();
+  else res.write(body, finish);
 }
 
 /** A home's stream, on Bun's built-in `ws` module, on the same HTTP/TLS listener. A relay with

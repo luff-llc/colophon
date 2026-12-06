@@ -1818,6 +1818,12 @@ impl Account {
             } else if !kind.starts_with("colophon.") {
                 self.d.check_kind_write(namespace, kind, &payload, &me)?;
             }
+        } else if kind == "reviseConnection" {
+            if let Some(crate::domain::ProjectionState::Saved(state)) =
+                self.d.folded.get(namespace).map(|f| &f.fold.state.projection)
+            {
+                state.check_connection_creation(&payload).map_err(|error| malformed(error.0))?;
+            }
         }
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
         // judgement the account already holds, not from a pass over the held records.

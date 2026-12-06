@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, symlink, writeFile, mkdir, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { createConnection } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, describe, test } from 'node:test';
@@ -73,7 +74,7 @@ describe('reference relay', () => {
   test('put-if-absent, idempotent re-put, 412 on different bytes, exact bytes back', async () => {
     const bytes = Buffer.from('{"body":"AA==","signature":"BB=="}');
     const url = `${relay.home}/records/authority/00000001.json`;
-    assert.equal((await put(url, bytes)).status, 201);
+    assert.equal((await put(url, bytes, { ...auth, 'colophon-call': 'Y2FsbA', 'if-none-match': '*' })).status, 201);
     assert.equal((await put(url, bytes)).status, 200);
     assert.equal((await put(url, Buffer.from('{"different":true}'))).status, 412);
     const got = await fetch(url, { headers: auth });
@@ -169,6 +170,33 @@ describe('reference relay', () => {
       assert.equal((await put(url, Buffer.alloc(2048))).status, 413);
       assert.equal((await fetch(url, { headers: auth })).status, 404);
     } finally { await small.running.close(); }
+  });
+
+  test('an early refusal half-closes an incomplete upload and releases the slot', async () => {
+    const small = await relayAt(path.join(dir, 'half-close'), { limits: { recordBytes: 1024 }, drainMs: 500 });
+    const socket = createConnection({ host: '127.0.0.1', port: small.running.port, allowHalfOpen: true });
+    try {
+      const chunks = [];
+      socket.on('data', (chunk) => chunks.push(chunk));
+      const ended = once(socket, 'end', { signal: AbortSignal.timeout(3000) });
+      socket.write('PUT /v1/libraries/home/records/ops/m/notes/000000000001-big.json HTTP/1.1\r\n'
+        + `Host: localhost\r\nAuthorization: Bearer ${TOKEN}\r\nContent-Length: 4194304\r\n\r\n`
+        + 'partial upload');
+      await ended;
+      assert.equal(socket.writableEnded, false, 'the server sent FIN before the client ended its upload');
+      const answer = Buffer.concat(chunks).toString();
+      const [headers, body] = answer.split('\r\n\r\n');
+      assert.match(headers, /^HTTP\/1\.1 413\b/);
+      assert.match(headers, /\r\nconnection: close\r\n/i);
+      assert.equal(Number(/\r\ncontent-length: (\d+)/i.exec(headers)?.[1]), Buffer.byteLength(body));
+      assert.deepEqual(JSON.parse(body), { error: 'Record exceeds the relay limit' });
+      // Keep the client write side open. The response must release its slot before
+      // the upload's one-second cleanup timer closes the socket.
+      await small.running.relay.close();
+    } finally {
+      socket.destroy();
+      await small.running.close();
+    }
   });
 });
 

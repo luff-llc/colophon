@@ -114,9 +114,8 @@ fn item_connections_resolve_after_capture_and_keep_full_revisions() {
 }
 
 #[test]
-fn saved_connections_require_distinct_live_item_endpoints() {
-    let (mut s, manifest) = populated();
-    add(&mut s, 3, "capture", json!({"id":"other","title":"Other"}));
+fn saved_connection_history_survives_the_new_write_checks() {
+    let manifest = manifest(1, false);
     let item = json!({"kind":"item","item":"item"});
     let other = json!({"kind":"item","item":"other"});
     let evidence = json!({"item":"item","source":manifest["id"]});
@@ -127,27 +126,37 @@ fn saved_connections_require_distinct_live_item_endpoints() {
             "relation":"related", "reason":"Context", "retracted":false
         })
     };
-    add(&mut s, 4, "reviseConnection", connection("ambiguous", &ambiguous, &other));
-    add(&mut s, 5, "reviseConnection", connection("same-item", &item, &evidence));
-    add(&mut s, 6, "reviseConnection", connection("same-evidence", &evidence, &item));
-    add(&mut s, 7, "reviseConnection", connection("mixed", &evidence, &other));
-    add(&mut s, 8, "delete", json!({"id":"item","expectActivity":"op2"}));
-    add(&mut s, 9, "reviseConnection", connection("deleted-source", &item, &other));
-    add(&mut s, 10, "reviseConnection", connection("deleted-target", &other, &item));
-
-    assert_eq!(q(&s, "connections", json!({}))["total"], 1);
-    let projection = ReadingSaved.query(&s, "read", &json!({})).unwrap();
+    let mut concurrent = op(7, "reviseConnection", connection("concurrent", &item, &other));
+    concurrent.clock = 6;
+    concurrent.author = "other-device".into();
+    let mut history = vec![
+        op(1, "capture", json!({"id":"item","title":"Document"})),
+        op(2, "retainSource", json!({"id":manifest["id"],"item":"item","manifest":manifest})),
+        op(3, "capture", json!({"id":"other","title":"Other"})),
+        op(4, "reviseConnection", connection("ambiguous", &ambiguous, &other)),
+        op(5, "reviseConnection", connection("same-item", &item, &evidence)),
+        op(6, "delete", json!({"id":"item","expectActivity":"op2"})),
+        concurrent,
+        op(8, "reviseConnection", connection("after-delete", &other, &item)),
+        op(9, "reviseConnection", connection("after-delete-evidence", &evidence, &other)),
+    ];
+    let mut retraction = connection("retraction", &item, &evidence);
+    retraction["connection"] = json!("same-item");
+    retraction["parents"] = json!(["same-item"]);
+    retraction["retracted"] = json!(true);
+    history.push(op(10, "reviseConnection", retraction));
+    let projection = ReadingSaved.fold(&history);
     assert_eq!(projection["pendingCount"], 0);
+    assert_eq!(projection["diagnostics"], json!([]));
+    assert_eq!(projection["connections"].as_object().unwrap().len(), 5);
     assert_eq!(
-        projection["diagnostics"],
-        json!([
-            {"operation":"op4","reason":"invalidPayload"},
-            {"operation":"op5","reason":"identicalEndpoints"},
-            {"operation":"op6","reason":"identicalEndpoints"},
-            {"operation":"op9","reason":"deleted"},
-            {"operation":"op10","reason":"deleted"}
-        ])
+        projection["connections"]["ambiguous"]["nodes"]["ambiguous"]["source"],
+        json!({"item":"item","source":manifest["id"],"extensions":{"kind":"item"}})
     );
+    assert_eq!(projection["connections"]["same-item"]["nodes"]["retraction"]["retracted"], true);
+    assert!(projection["items"].as_array().unwrap().iter().any(|item| item["deleted"] == true));
+    history.swap(5, 6);
+    assert_eq!(ReadingSaved.fold(&history), projection, "a concurrent delete and connection commute");
 }
 
 #[test]

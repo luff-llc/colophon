@@ -100,11 +100,10 @@ fn evidence() -> Value {
     )
 }
 fn endpoint() -> Value {
-    let mut evidence = schema(
+    let evidence = schema(
         &[("item", id()), ("source", id()), ("annotation", id())],
         &["item", "source"],
     );
-    evidence["not"] = json!({"required":["kind"]});
     let mut item = schema(
         &[("item", id()), ("kind", json!({"const":"item"}))],
         &["item", "kind"],
@@ -438,7 +437,7 @@ pub(super) fn operations() -> Vec<Spec> {
         ),
         operation(
             "reviseConnection",
-            "Retain a relation revision with immutable item or exact evidence endpoints",
+            "Retain a relation revision with immutable endpoints. New connections use distinct live items or exact evidence; only item-only endpoints carry kind",
             vec![
                 ("id", id()),
                 ("connection", id()),
