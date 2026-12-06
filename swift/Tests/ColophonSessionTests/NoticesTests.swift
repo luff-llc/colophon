@@ -1,6 +1,5 @@
 import Foundation
 import Testing
-import ColophonSessionUI
 @testable import ColophonSession
 
 @MainActor struct NoticesTests {

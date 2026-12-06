@@ -7,7 +7,7 @@ use crate::v05::encoding::{bounds, Obj};
 use crate::v05::ids::{key_id, AccountId};
 use crate::v05::kinds::Kinds;
 use crate::v05::members::{
-    parse_epochs, AuthorityHeader, Grant, GrantContext, Renew, Request, Revoke,
+    parse_epochs, AuthorityHeader, Grant, GrantContext, Renew, Request, Revoke, Widen,
 };
 use crate::v05::signature::{
     verify_authority_signature_with, AuthorityRule, Checked, PreparedKeys, RawEnvelope,
@@ -48,6 +48,8 @@ pub struct MemberRecord {
     pub expires_ms: Option<i64>,
     /// `(seq, expiry)` of each renewal.
     pub renewals: Vec<(u64, i64)>,
+    /// The previous record entry for each namespace changed by a widen, in authority order.
+    record_widens: Vec<(u64, String, Option<crate::v05::terms::RecordsEntry>)>,
     /// Seqs of `endSessions`.
     pub end_sessions: Vec<u64>,
     /// Revocation seq.
@@ -62,6 +64,60 @@ pub struct MemberRecord {
     /// Home status.
     pub home: HomeStatus,
 }
+impl MemberRecord {
+    /// The record grant in force at the authority sequence cited by a record.
+    pub(crate) fn record_entry_at(
+        &self,
+        namespace: &str,
+        seq: u64,
+    ) -> Option<&crate::v05::terms::RecordsEntry> {
+        if seq < self.granted_seq {
+            return None;
+        }
+        if let Some((_, _, previous)) = self.record_widens.iter()
+            .find(|(at, ns, _)| *at > seq && ns == namespace)
+        {
+            return previous.as_ref();
+        }
+        self.terms.records()?.iter().find(|e| e.namespace == namespace)
+    }
+
+    /// Validate the proposed changes and return exactly the namespaces newly readable.
+    pub(crate) fn check_widen<'a>(
+        &self,
+        issued: i64,
+        namespaces: &[String],
+        records: &'a [crate::v05::terms::RecordsEntry],
+    ) -> Result<Vec<&'a str>> {
+        use crate::v05::require;
+        require(
+            self.revoked_seq.is_none() && self.provisional.is_none()
+                && self.expires_ms.is_none_or(|e| issued <= e),
+            "widen: the member is not current",
+        )?;
+        let mut added = Vec::new();
+        for entry in records {
+            require(namespaces.contains(&entry.namespace), "widen: undeclared namespace")?;
+            if let Some(prior) = self.record_entry_at(&entry.namespace, u64::MAX) {
+                let (covers, adds) = match (&prior.kinds, &entry.kinds) {
+                    (None, None) => (true, false),
+                    (None, Some(_)) => (false, false),
+                    (Some(_), None) => (true, true),
+                    (Some(old), Some(new)) => (
+                        old.iter().all(|k| new.contains(k)),
+                        new.len() > old.len(),
+                    ),
+                };
+                require(entry.access >= prior.access && covers, "widen: access would narrow")?;
+                require(entry.access > prior.access || adds, "widen: no change")?;
+            } else {
+                added.push(entry.namespace.as_str());
+            }
+        }
+        Ok(added)
+    }
+}
+
 /// A home's status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HomeStatus {
@@ -2036,6 +2092,7 @@ fn member_record(request: Request, terms: Terms, seq: u64, home: bool) -> Member
         terms,
         granted_seq: seq,
         renewals: Vec::new(),
+                record_widens: Vec::new(),
         end_sessions: Vec::new(),
         revoked_seq: None,
         provisional: Some(seq),
@@ -2209,7 +2266,7 @@ pub(crate) fn apply(
         "suspend" => suspend(s, e),
         "vault" => vault_entry(s, e),
         "genesis" => return Err(malformed("a second genesis").into()),
-        "grant" | "renew" | "revoke" | "endSessions" | "rekey"
+        "grant" | "renew" | "widen" | "revoke" | "endSessions" | "rekey"
             if s.keyring.policy.member_rule() == crate::v05::descriptor::MemberRule::Single
                 || (e.kind == "endSessions" && !s.keyring.controllers.contains_key(&e.by)) =>
         {
@@ -2934,7 +2991,7 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
         .ok_or_else(|| bad_signature("by is not a controller"))?;
     let rule_for_sig = match e.kind.as_str() {
         "keyring" => AuthorityRule::KeyringEntry,
-        "grant" | "renew" | "revoke" | "endSessions" | "rekey"
+        "grant" | "renew" | "widen" | "revoke" | "endSessions" | "rekey"
             if s.keyring.policy.member_rule() == crate::v05::descriptor::MemberRule::Single =>
         {
             AuthorityRule::Single
@@ -2986,7 +3043,7 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
     let single = signers.len() == 1 && by.has(&Role::Approve);
     let member_rule_control = k.policy.member_rule() == crate::v05::descriptor::MemberRule::Control;
     let rule_ok = match e.kind.as_str() {
-        "grant" | "renew" | "revoke" | "endSessions" => {
+        "grant" | "renew" | "widen" | "revoke" | "endSessions" => {
             if member_rule_control {
                 control_rule
             } else {
@@ -3036,6 +3093,7 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
                 terms: g.terms,
                 granted_seq: e.seq,
                 renewals: Vec::new(),
+                record_widens: Vec::new(),
                 end_sessions: Vec::new(),
                 revoked_seq: None,
                 provisional: None,
@@ -3090,6 +3148,40 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
                     }
                 }
             }
+        }
+        "widen" => {
+            super::prescan("widen", v).check()?;
+            let (_, fields) = AuthorityHeader::split(v.clone())?;
+            let w = Widen::parse(fields)?;
+            let m = n.members.iter_mut().find(|m| m.request.member_id() == w.member)
+                .ok_or_else(|| malformed("widen of an unknown member"))?;
+            let added = m.check_widen(e.issued, &s.namespaces, &w.records)?;
+            let mut seen = BTreeSet::new();
+            for share in &w.shares {
+                crate::v05::require(
+                    added.contains(&share.namespace.as_str())
+                        && s.epochs.get(&share.namespace).is_some_and(|last| share.epoch <= *last)
+                        && share.recipients.len() == 1 && share.recipients.contains(&w.member)
+                        && seen.insert((share.namespace.clone(), share.epoch)),
+                    "widen: shares must seal existing epochs of newly readable namespaces once, only to the member",
+                )?;
+            }
+            let expected: u64 = added.iter().map(|ns| s.epochs.get(*ns).copied().unwrap_or(0)).sum();
+            crate::v05::require(seen.len() as u64 == expected, "widen: missing historical shares")?;
+            m.sealed.extend(seen);
+            let mut records = m.terms.records().unwrap_or_default().to_vec();
+            for entry in w.records {
+                let namespace = entry.namespace.clone();
+                let previous = if let Some(prior) = records.iter_mut().find(|r| r.namespace == namespace) {
+                    Some(std::mem::replace(prior, entry))
+                } else {
+                    records.push(entry);
+                    None
+                };
+                m.record_widens.push((e.seq, namespace, previous));
+            }
+            m.terms.replace_records(records);
+            charge_rate(&mut n, e, false)?;
         }
         "revoke" => {
             super::prescan("revoke", v).check()?;

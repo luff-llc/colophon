@@ -1,0 +1,224 @@
+//! Answering a chat app's MCP messages from an app (docs/agent-access.md §5): the protocol is the
+//! core's (`colophon_core::gateway::mcp`), the same one `colophon mcp` serves, so a chat app paired
+//! through the gateway sees the same tools, names, schemas and outcomes whoever answers it.
+//!
+//! The app's session is asynchronous, so a message is a pair: [`library_tools_begin`] reads it and
+//! either answers it at once or names the call to make; the app makes the call through its own
+//! session (a query for a read, a proposal for an operation) and passes the outcome to
+//! [`library_tools_read`], [`library_tools_proposed`] or [`library_tools_failed`], which give the
+//! JSON-RPC answer to send. Nothing is kept between messages.
+use super::fault::AccountError;
+use super::guard;
+use colophon_core::domain::{Effect, Spec};
+use colophon_core::gateway::mcp::{pairing_tools, Called, PendingCall, Server, Step, Surface};
+use serde_json::{json, Value};
+
+macro_rules! free_fn {
+    ($($item:item)*) => {
+        $(
+            #[cfg_attr(feature = "native05", uniffi::export)]
+            #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+            $item
+        )*
+    };
+}
+
+record! {
+    js = "ToolsStep";
+    /// What one MCP message needs. With `answer`, send it (empty: send nothing, as for a
+    /// notification) and stop. Otherwise make the call: a read (`propose` false) is the query
+    /// `name` in `namespace` with `input_json` as its arguments (`read` is the namespace's view);
+    /// an operation (`propose` true) is a proposal of kind `name` in `namespace` with
+    /// `input_json` as its payload. Then pass `call_id_json` and `tool` to a finish function.
+    #[derive(Debug)]
+    pub struct ToolsStep {
+        pub answered: bool,
+        pub answer: String,
+        pub call_id_json: String,
+        pub tool: String,
+        pub namespace: String,
+        pub name: String,
+        pub propose: bool,
+        pub input_json: String,
+        pub request_id: Option<String>,
+    }
+}
+
+/// Lists the pairing's tools; calls never reach it ([`Server::begin`] hands them back).
+struct Listed(Vec<Spec>);
+impl Surface for Listed {
+    fn list(&mut self) -> Vec<Spec> {
+        self.0.clone()
+    }
+    fn call(&mut self, _: &str, _: Value, _: Option<&str>) -> Called {
+        Called::Unknown
+    }
+}
+
+fn answered(answer: Option<Value>) -> ToolsStep {
+    ToolsStep {
+        answered: true,
+        answer: answer.map(|v| v.to_string()).unwrap_or_default(),
+        call_id_json: String::new(),
+        tool: String::new(),
+        namespace: String::new(),
+        name: String::new(),
+        propose: false,
+        input_json: String::new(),
+        request_id: None,
+    }
+}
+
+fn pending(call_id_json: &str, tool: &str) -> Result<PendingCall, AccountError> {
+    let id: Value =
+        serde_json::from_str(call_id_json).map_err(|_| AccountError::bad("call ID JSON"))?;
+    Ok(PendingCall {
+        id,
+        tool: tool.to_string(),
+        input: Value::Null,
+        request_id: None,
+    })
+}
+
+/// The step for one message, over the device's tool list.
+pub(crate) fn begin(body: &[u8], device: &[Spec], may_propose: bool) -> ToolsStep {
+    let visible = pairing_tools(device, may_propose, None);
+    let call = match Server::initialized(Listed(visible.clone())).begin(body) {
+        Step::Done(answer) => return answered(answer),
+        Step::Call(call) => call,
+    };
+    let Some(spec) = visible.iter().find(|s| s.name == call.tool) else {
+        let called = if device.iter().any(|s| s.name == call.tool) {
+            Called::refused("outOfScope", "This tool is not offered to this pairing")
+        } else {
+            Called::Unknown
+        };
+        return answered(Some(Server::<Listed>::finish(call, called)));
+    };
+    let (namespace, name) = call
+        .tool
+        .split_once("__")
+        .unwrap_or((call.tool.as_str(), ""));
+    ToolsStep {
+        answered: false,
+        answer: String::new(),
+        call_id_json: call.id.to_string(),
+        tool: call.tool.clone(),
+        namespace: namespace.to_string(),
+        name: name.to_string(),
+        propose: spec.effect.unwrap_or(Effect::Read) != Effect::Read,
+        input_json: call.input.to_string(),
+        request_id: call.request_id.clone(),
+    }
+}
+
+free_fn! {
+    /// Read one MCP message (`body`, a JSON-RPC object) from a chat app paired through the
+    /// gateway. `tools_json` is the device's own tool list (the engine's `tools_json`); the
+    /// pairing sees its reads and, when `may_propose`, its operations as proposals, never a write.
+    pub fn library_tools_begin(body: Vec<u8>, tools_json: String, may_propose: bool) -> Result<ToolsStep, AccountError> {
+        guard(|| {
+            let device: Vec<Spec> = serde_json::from_str(&tools_json).map_err(|_| AccountError::bad("tools JSON"))?;
+            Ok(begin(&body, &device, may_propose))
+        })
+    }
+
+    /// The answer to a read: `value_json` is the query's value.
+    pub fn library_tools_read(call_id_json: String, tool: String, value_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let value: Value = serde_json::from_str(&value_json).map_err(|_| AccountError::bad("value JSON"))?;
+            let reply = json!({"ok": true, "tool": tool, "result": {"effect": "read", "value": value}});
+            Ok(Server::<Listed>::finish(pending(&call_id_json, &tool)?, Called::Reply(reply)).to_string())
+        })
+    }
+
+    /// The answer to a proposal made in `namespace`: `proposal` is its operation ID.
+    pub fn library_tools_proposed(call_id_json: String, tool: String, namespace: String, proposal: String) -> Result<String, AccountError> {
+        guard(|| {
+            let reply = json!({"ok": true, "tool": tool, "result": {"effect": "proposed", "namespace": namespace, "proposal": proposal}});
+            Ok(Server::<Listed>::finish(pending(&call_id_json, &tool)?, Called::Reply(reply)).to_string())
+        })
+    }
+
+    /// The answer to a call that failed: a reason code and a detail.
+    pub fn library_tools_failed(call_id_json: String, tool: String, reason: String, detail: String) -> Result<String, AccountError> {
+        guard(|| {
+            Ok(Server::<Listed>::finish(pending(&call_id_json, &tool)?, Called::refused(&reason, &detail)).to_string())
+        })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn device() -> Vec<Spec> {
+        let spec = |name: &str, effect| Spec {
+            name: name.into(),
+            description: String::new(),
+            input_schema: json!({"type": "object"}),
+            effect: Some(effect),
+        };
+        vec![
+            spec("reading.books__list", Effect::Read),
+            spec("reading.books__setPlan", Effect::Write),
+        ]
+    }
+
+    fn call(tool: &str) -> Vec<u8> {
+        json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": tool, "arguments": {"a": 1}}})
+            .to_string()
+            .into_bytes()
+    }
+
+    #[test]
+    fn a_read_is_handed_back_and_answered_in_the_cli_shape() {
+        let step = begin(&call("reading.books__list"), &device(), false);
+        assert!(!step.answered);
+        assert_eq!(
+            (step.namespace.as_str(), step.name.as_str(), step.propose),
+            ("reading.books", "list", false)
+        );
+        assert_eq!(step.input_json, r#"{"a":1}"#);
+        let answer: Value = serde_json::from_str(
+            &library_tools_read(step.call_id_json, step.tool, "[1]".into()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(answer["id"], 7);
+        assert_eq!(
+            answer["result"]["structuredContent"]["result"],
+            json!({"effect": "read", "value": [1]})
+        );
+        assert_eq!(answer["result"]["isError"], false);
+    }
+
+    #[test]
+    fn an_operation_is_a_proposal_only_when_the_pairing_may_propose() {
+        let step = begin(&call("reading.books__setPlan"), &device(), true);
+        assert!(!step.answered && step.propose);
+        let refused = begin(&call("reading.books__setPlan"), &device(), false);
+        let answer: Value = serde_json::from_str(&refused.answer).unwrap();
+        assert_eq!(
+            answer["result"]["structuredContent"]["reason"],
+            "outOfScope"
+        );
+        let unknown = begin(&call("reading.books__nope"), &device(), true);
+        let answer: Value = serde_json::from_str(&unknown.answer).unwrap();
+        assert_eq!(answer["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn the_list_shows_reads_and_proposals_and_a_notification_needs_nothing() {
+        let list = br#"{"jsonrpc":"2.0","id":"l","method":"tools/list"}"#;
+        let step = begin(list, &device(), false);
+        let answer: Value = serde_json::from_str(&step.answer).unwrap();
+        assert_eq!(answer["result"]["tools"].as_array().unwrap().len(), 1);
+        let note = begin(
+            br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            &device(),
+            true,
+        );
+        assert!(note.answered && note.answer.is_empty());
+    }
+}

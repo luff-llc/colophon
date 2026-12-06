@@ -370,6 +370,10 @@ pub enum TermsKind {
 }
 
 impl Terms {
+    pub(crate) fn replace_records(&mut self, records: Vec<RecordsEntry>) {
+        self.records = Some(records);
+    }
+
     /// Parse terms. Unknown terms, values and condition operators are kept in the value
     /// ([`Terms::unknown`]).
     pub fn parse(value: Value, kind: TermsKind) -> Result<Self> {

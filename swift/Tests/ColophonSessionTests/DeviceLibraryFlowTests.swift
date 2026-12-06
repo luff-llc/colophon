@@ -329,6 +329,29 @@ import ColophonKeys
         #expect(try !app.keychain.hasMemberKey())
     }
 
+    @Test func quietPasskeyFailureStillCreatesTheLibrary() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First", transport: OfflineHome())
+        let ceremonies = FlowPasskey(passkey: TestPasskey(), handle: nil, quietFailure: .presenceFailed)
+        let flow = fixture.flow(app, named: "First", ceremonies: ceremonies)
+        await flow.start()
+        #expect(flow.state == .open(.created))
+        #expect(flow.notice == nil)
+        #expect(await ceremonies.quietRequests == [true])
+        await flow.session?.lock()
+    }
+
+    @Test func quietPasskeyThatIsNotALibrarysStillCreatesTheLibraryAndSaysSo() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First", transport: OfflineHome())
+        let ceremonies = FlowPasskey(passkey: TestPasskey(rp: "example.org"), handle: Data(repeating: 7, count: 32))
+        let flow = fixture.flow(app, named: "First", ceremonies: ceremonies)
+        await flow.start()
+        #expect(flow.state == .open(.created))
+        #expect(flow.notice?.kind == .passkeyNotForLibrary)
+        await flow.session?.lock()
+    }
+
     @Test func quietSignInApprovesTheNewDeviceWithTheVerifiedPasskey() async throws {
         let fixture = try Fixture()
         let passkey = TestPasskey(rp: "example.org")
@@ -431,6 +454,7 @@ import ColophonKeys
         })
         await flow.start()
         let session = try #require(flow.session)
+        try await session.ensureCatalog() // the open declares the catalog in the background: let it land first
         let before = try app.keychain.account()
         let head = try await session.acceptedAuthorityHead()
         let keys = flow.keys
@@ -454,6 +478,7 @@ import ColophonKeys
         let flow = fixture.flow(app, named: "First", ceremonies: ceremonies)
         await flow.start()
         let session = try #require(flow.session)
+        try await session.ensureCatalog() // the open declares the catalog in the background: let it land first
         let before = try app.keychain.account()
         let head = try await session.acceptedAuthorityHead()
 
@@ -640,6 +665,41 @@ import ColophonKeys
         await session.lock()
     }
 
+    /// Step 2 of the full-system path: the phone lets an agent in from the line the `colophon` CLI prints (base64url of the
+    /// signed request), with an end it chooses, and the agent then shows under Access with that end.
+    @Test func letsAnAgentInFromItsRequestLineWithAnEnd() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First")
+        let flow = fixture.flow(app, named: "First")
+        await flow.start()
+        let session = try #require(flow.session)
+        let account = try #require(session.libraryID)
+        let agent = fixture.app("Agent", items: MemoryKeychainItems())
+        let base = agent.configuration(home: nil)
+        let configuration = SessionConfiguration(memberLabel: "Claude Code", memberKind: .agent, namespaces: base.namespaces,
+                                                 requestNamespaces: base.requestNamespaces, access: [.read],
+                                                 libraryNamespaces: base.libraryNamespaces, location: base.location,
+                                                 privateContainer: base.privateContainer, keys: base.keys,
+                                                 ownerController: base.ownerController, createWithoutHome: true)
+        let raw = try await OwnRequest.make(configuration, keys: agent.keychain.keys, account: account,
+                                            nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        let line = SessionWorker.base64url(raw)
+        #expect(DeviceLibraryFlow.requestEnvelope("  \(line)\n") == raw)
+        #expect(DeviceLibraryFlow.requestEnvelope("not a request") == nil)
+        var asking = try #require(await flow.read(code: line))
+        #expect(asking.kind == .agent)
+        #expect(asking.changes.isEmpty)
+        let end = Date().addingTimeInterval(86_400)
+        asking.ends = end
+        await flow.allow(asking)
+        #expect(flow.notice == nil)
+        let entry = try #require(flow.access.first { $0.id == asking.id })
+        let ends = try #require(entry.ends)
+        #expect(abs(ends.timeIntervalSince(end)) < 2)
+        #expect(!flow.devices.contains { $0.id == asking.id })
+        await session.lock()
+    }
+
     @Test func nudgesPersistAndLeavingKeepsLocalRecordsAndTheLastOwner() async throws {
         let fixture = try Fixture()
         let app = fixture.app("First", folder: true)
@@ -693,6 +753,8 @@ import ColophonKeys
         let cancelNewAssertion: Bool
         /// iOS returns no user handle when the request names its credentials.
         let omitsHandleWhenListed: Bool
+        /// What a quiet request fails with when no passkey answers it (a simulator gives `presenceFailed`).
+        let quietFailure: KeyProviderError
         private(set) var handle: Data?
         private(set) var quietRequests: [Bool] = []
         private(set) var allowedRequests: [[Data]] = []
@@ -702,8 +764,10 @@ import ColophonKeys
         nonisolated var supportsSecurityKeys: Bool { false }
 
         init(passkey: TestPasskey, handle: Data?, admission: FlowHome? = nil,
-             replacement: TestPasskey? = nil, cancelNewAssertion: Bool = false, omitsHandleWhenListed: Bool = false) {
+             replacement: TestPasskey? = nil, cancelNewAssertion: Bool = false, omitsHandleWhenListed: Bool = false,
+             quietFailure: KeyProviderError = .credentialMissing) {
             self.omitsHandleWhenListed = omitsHandleWhenListed
+            self.quietFailure = quietFailure
             self.passkey = passkey
             self.handle = handle
             self.admission = admission
@@ -756,7 +820,7 @@ import ColophonKeys
                                 preferImmediatelyAvailableCredentials: Bool) async throws -> AssertionResult {
             quietRequests.append(preferImmediatelyAvailableCredentials)
             guard handle != nil else {
-                throw preferImmediatelyAvailableCredentials ? KeyProviderError.credentialMissing : KeyProviderError.cancelled
+                throw preferImmediatelyAvailableCredentials ? quietFailure : KeyProviderError.cancelled
             }
             return try await assert(kind: .passkey, rpID: rpID, credential: passkey.credential,
                                     challenge: challenge, prfSalt: nil, requireVerification: requireVerification)

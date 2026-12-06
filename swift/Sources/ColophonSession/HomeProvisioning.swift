@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A reference home's own provisioning API: libraries live at `<origin>/v1/libraries/<library>`, and
@@ -7,10 +8,21 @@ public struct HomeProvisioning: Sendable {
     public let origin: URL
     /// Sent as `Authorization: Bearer` when the home's door is gated. Apps pass one only in debug builds.
     public let bearerToken: String?
+    /// The library's proof of purchase (an App Store transaction JWS), sent as `X-Colophon-Entitlement` so a paid home
+    /// can check, through luff.works, that the library is covered. Opaque here; called on each request.
+    public let entitlement: (@Sendable () async -> String?)?
 
-    public init(origin: URL, bearerToken: String? = nil) {
+    public init(origin: URL, bearerToken: String? = nil, entitlement: (@Sendable () async -> String?)? = nil) {
         self.origin = origin
         self.bearerToken = bearerToken
+        self.entitlement = entitlement
+    }
+
+    /// The `appAccountToken` an app sets on a purchase made for `libraryID`, so a paid service can tell which library a
+    /// purchase covers without trusting the device: the first 16 bytes of SHA-256("luff-library:" + libraryID).
+    public static func purchaseToken(libraryID: String) -> UUID {
+        let d = Array(SHA256.hash(data: Data(("luff-library:" + libraryID).utf8)))
+        return UUID(uuid: (d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]))
     }
 
     /// The prefix every library's home address on this home starts with; the library's ID follows it.
@@ -31,6 +43,9 @@ public struct HomeProvisioning: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let bearerToken, !bearerToken.isEmpty {
             request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        }
+        if let entitlement, let jws = await entitlement(), !jws.isEmpty {
+            request.setValue(jws, forHTTPHeaderField: "X-Colophon-Entitlement")
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: ["slot": account, "base": base, "account": account])
         let configuration = URLSessionConfiguration.ephemeral

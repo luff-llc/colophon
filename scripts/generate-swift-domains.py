@@ -111,10 +111,11 @@ def models(domain, definitions, queries):
     QUERIES[domain]=dict(pair.split(':',1) for pair in queries.split())
 
 models('Books', '''
-BookRow id:String title:String creator:String isbn:String? coverID:Int? status:String page:Int? pages:Int? fraction:Double started:String? finished:String? noteCount:Int conflictCount:Int revision:String
-BookDetail book:BookValue heads:BookHeads currentReading:ReadingRow loan:LoanValue? extensions:[String:DomainJSON]
+BookRow id:String title:String creator:String isbn:String? coverID:Int? status:String page:Int? pages:Int? fraction:Double started:String? finished:String? noteCount:Int conflictCount:Int revision:String holding:BookHolding?
+BookDetail book:BookValue heads:BookHeads currentReading:ReadingRow loan:LoanValue? holding:BookHolding? extensions:[String:DomainJSON]
+BookHolding ownership:String format:String? via:String?
 BookValue id:String title:String creator:String isbn:String? catalogKey:String? pages:Int? coverID:Int? publicationYear:Int? fraction:Double? page:Int? revision:String author:String authorLabel:String origin:String clock:Int
-BookHeads metadata:String? plan:String? progress:String? loan:String? activity:String?
+BookHeads metadata:String? plan:String? progress:String? loan:String? holding:String? activity:String?
 LoanValue status:String requestID:String reflection:String? proposal:DomainJSON? revision:String? author:String? authorLabel:String? origin:String? clock:Int?
 ReadingRow id:String status:String started:String? finished:String? revision:String
 BookCounts total:Int byStatus:[String:Int] finishedYears:[FinishedYearCount] conflicts:Int
@@ -140,7 +141,7 @@ PodcastNoteRow id:String episode:String seconds:Double? textPreview:String quote
 NoteDetail note:Attribution text:String quote:String? anchor:TranscriptAnchor? capture:CaptureDescriptor? creationRevision:String creation:Attribution? lastTextEditor:Attribution alternativeCount:Int
 TranscriptReference transcript:String revision:String blob:BlobDescriptor episode:String? show:String? libraryID:String?
 TranscriptAnchor reference:TranscriptReference startUTF16:Int lengthUTF16:Int quote:String
-CaptureDescriptor requestID:String originalText:String voice:BlobDescriptor? voiceMimeType:String? surroundingText:String? targetAgentID:String?
+CaptureDescriptor requestID:String originalText:String? voice:BlobDescriptor? voiceMimeType:String? surroundingText:String? targetAgentID:String?
 RecordingPage head:String? source:String? contentOrigin:String? page:DomainPage<RecordingRow>
 RecordingSummary episode:String show:String? recording:String kind:String head:String? source:String? contentOrigin:String? personReviewed:Bool? count:Int
 PreferenceRow key:String scope:String target:String? field:String value:DomainJSON? revision:String author:String authorLabel:String origin:String

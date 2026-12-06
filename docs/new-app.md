@@ -1,13 +1,12 @@
 # A new Apple app on Colophon 0.5
 
 You need Xcode 26 with the iOS and visionOS SDKs, Swift 6.2, and a built framework (`bash scripts/build-apple.sh`, see
-[native-bindings.md](native-bindings.md)). No third-party Swift dependency. The first app is Later (`reading.saved`).
+[native-bindings.md](native-bindings.md)). The SDK supports iOS 17, macOS 14 and visionOS 26.
 
 ## 1. Add the package
 
-Depend on the root package `ColophonSDK` and on the products you use: `ColophonSession`, `ColophonSessionUI`, `ColophonKeys`,
-one domain kit (`ColophonSavedKit`, `ColophonBooksKit`, `ColophonListeningKit`, `ColophonNotesKit`). The package builds in Swift 6
-language mode with strict concurrency and has no warnings on macOS, iOS and visionOS (`scripts/check-apple-swift.sh`).
+Depend on `ColophonSDK` and the products your app uses, such as `ColophonSession`, `ColophonKeys`
+and a domain kit (`ColophonSavedKit`, `ColophonBooksKit`, `ColophonListeningKit` or `ColophonNotesKit`).
 
 ## 2. One session per process
 
@@ -77,33 +76,51 @@ with `retention: .released` (`CaptureRetention.released`), list the shelf with `
 
 ## 4. The gate and what it shows
 
-`LibraryFlowGate` (in `ColophonSessionUI`) renders a `LibraryFlow`: the SDK decides the state, the gate shows it. It starts the
-flow, shows the app's own welcome while the device is read or a passkey is asked for, the content once the library is open, and one
-screen (a title, a sentence or two, a primary and a quiet button) for each other state: records of a library with no key here,
-records of another library, waiting for another device (the code as a QR at full brightness, checked again by itself), removed,
-and a home that does not answer. Over the content it shows the one moment an arrival earns (the second-app sheet, or "Welcome
-back"), notices as a dismissible line, and, from the open session, `NoticesView`: pending changes with a Veto, activations this
-device did not sign, changes that did not take hold, the removal follow-up. It locks the session when the scene leaves the front
-(`backgroundLock:` `.immediately` by default, `.after(delay)` or `.never`) and unlocks on return.
-
-The app adds `LibrarySignInControl` to its welcome, `LibraryPasskeyNudge` to its main list and `LibraryPage` to its Settings.
-`PreviewLibraryFlow` is an in-memory flow for previews.
+Colophon is headless. LUFF’s own apps get their screens from a private suite package. Your app owns
+its SwiftUI views. Use `LibraryFlow` for state and actions, `LibraryFlowScreen.decide` to pick a
+screen, and `LibraryFlowWords` for copy.
 
 ```swift
-@main struct ShelfApp: App {
-    @State private var flow = DeviceLibraryFlow(app: shelfDeviceApp(), settings: shelfLibrarySettings())
-    var body: some Scene {
-        WindowGroup {
-            LibraryFlowGate(flow: flow, presentation: .shelf) { ShelfWelcome(flow: flow) } content: { ShelfContent(flow: flow) }
+import SwiftUI
+import ColophonSession
+
+struct ShelfGate: View {
+    let flow: any LibraryFlow
+    let words = LibraryFlowWords(appName: "Shelf", collection: "reading list", items: "books", device: "iPhone")
+    let choose: (LibraryFlowAction) -> Void
+
+    var body: some View {
+        Group {
+            switch LibraryFlowScreen.decide(flow.state, words: words, canAskAnotherDevice: flow.canAskAnotherDevice) {
+            case .welcome:
+                Text("Welcome to Shelf")
+            case .content:
+                Text("Your reading list")
+            case .waiting(let request):
+                Text(words.waiting(request).title)
+            case .message(let message):
+                VStack {
+                    Text(message.title)
+                    ForEach(message.lines, id: \.self) { Text($0) }
+                    ForEach(message.controls) { control in
+                        Button(control.title) { choose(control.action) }
+                    }
+                }
+            }
         }
+        .task { await flow.start() }
     }
 }
 ```
 
+Render the request code in the waiting screen. In `choose`, confirm set-aside and leave actions
+before calling `action.perform(on: flow)`.
+
 ## 5. A second device
 
-The new device shows a code (`LibraryFlow.askAnotherDevice()`); a device that has the library scans it in Library, Let a Device In,
-and allows it. With a passkey, the new device signs in instead. See [session.md](session.md).
+On the new device, call `LibraryFlow.askAnotherDevice()` to prepare a request code. On a device that
+already has the library, read the code with `LibraryFlow.read(code:)` and ask the user before calling
+`allow(_:)`. A device with a passkey can call `signInWithPasskey()`. See [session.md](session.md).
 
 ## 6. Tests
 

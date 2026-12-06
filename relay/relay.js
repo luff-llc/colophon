@@ -11,7 +11,7 @@ import { HomeKey, HomeModule, HomeSlot, ModuleError, SUSPENSION_FILE, isCanonica
 import { streamOptions } from './stream.js';
 import {
   ProvisionReplay, ProvisionTable, REPLAY_DIR, TABLE_FILE, clientAddressConfig, tableKind, clientAddressResolver, isJsonType, memberRequest,
-  checkPrivateListen, grantLimits, operatorGate, parseProvisionBody, provisionConfig, provisionGate, provisionRoute,
+  checkPrivateListen, grantLimits, operatorGate, parseProvisionBody, provisionConfig, provisionGate, provisionRoute, validKinds,
 } from './provision.js';
 import path from 'node:path';
 
@@ -560,6 +560,9 @@ async function serveBatch(res, slot, decisions) {
  * Creates the relay. `libraries` maps slot names to `{ tokenSha256 }`, `{ token }` or
  * `{ open: true }` (no bearer token; local testing only).
  */
+/** Slot passes a timed scheduler pass keeps in flight at once. */
+const TICK_CONCURRENCY = 16;
+
 export async function createRelay({ dataDir, libraries, limits = {}, home, clock = Date.now, resolve, tickMs = 0, tracing = false, cors, provision, clientAddress: addressConfig, crashAt, hook, stream: streamOptionsIn = {}, drainMs = DRAIN_MS, metrics, privateApi = false }) {
   if (!dataDir) throw new Error('dataDir is required');
   const metricsToken = metricsConfig(metrics);
@@ -707,7 +710,9 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
           s.home = new HomeSlot({
             slot: s, wasm: homeModule, key: homeKey, base: homeSlots.get(name).base, account: homeSlots.get(name).account,
             clock, resolve, tracing, stream: streamOptions(streamOptionsIn), scheduled: tickMs > 0,
-            deps: { HttpError, send, readBody, readBatchBody, serveBatch, clampInt, clientAddress, isJsonType, reach, firstChanges, serveChanges, serveRecord, forwarding },
+            deps: { HttpError, send, readBody, readBatchBody, serveBatch, clampInt, clientAddress, isJsonType, reach, firstChanges, serveChanges, serveRecord, forwarding,
+              // A paid slot's kinds of data (its provisioning row's `by.kinds`); undefined is every kind.
+              kinds: () => table.get(name)?.by?.kinds },
             limits: { ...effective, requestsPerMinute: effective.requestsPerMinute ?? 0 },
           });
           await s.home.open();
@@ -1056,9 +1061,10 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
 
   async function operator(req, res, url) {
     if (admitOperator && url.pathname === '/v1/operator/slots') return operatorList(req, res, url);
-    const m = /^\/v1\/operator\/slots\/([^/]+)(?:\/(suspend|resume))?$/.exec(url.pathname);
+    const m = /^\/v1\/operator\/slots\/([^/]+)(?:\/(suspend|resume|kinds))?$/.exec(url.pathname);
     if (!admitOperator || !m) { req.resume(); throw new HttpError(404, 'Not found'); }
     const [, name, sub] = m;
+    if (sub === 'kinds') return operatorKinds(req, res, url, name);
     // GET reads the state; DELETE removes the slot; POST .../suspend and .../resume act on it.
     const allow = sub ? 'POST' : 'GET, DELETE';
     if (!allow.split(', ').includes(req.method)) { req.resume(); throw new HttpError(405, 'Method not allowed', { allow }); }
@@ -1096,7 +1102,8 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
         // account's own removal of this home, which only its controllers can sign.
         const st = s.home.status();
         const standing = !st.appointed ? 'unappointed' : typeof st.standing === 'string' ? st.standing : 'unknown';
-        return { slot: name, provisioned: table.get(name) !== undefined, suspended: s.home.suspended, generation: generationOf(name), standing };
+        const kinds = table.get(name)?.by?.kinds;
+        return { slot: name, provisioned: table.get(name) !== undefined, suspended: s.home.suspended, generation: generationOf(name), standing, ...(kinds ? { kinds } : {}) };
       });
       return send(res, 200, state);
     }
@@ -1107,6 +1114,44 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       const s = await held();
       if (generationOf(name) !== generation) throw new HttpError(409, 'The slot has another generation', {}, { result: 'refused:staleGeneration' });
       await s.home.setSuspended(action === 'suspend');
+    });
+    res.writeHead(204);
+    return res.end();
+  }
+
+  /**
+   * `PUT /v1/operator/slots/<slot>/kinds?generation=<g>` with `{"kinds": [...]}`: the kinds of data
+   * a provisioned slot's library has paid for (`["*"]` for the whole library), set by the
+   * operator's provisioner when a purchase is added, narrowed or rented. Data writes outside them
+   * are refused `refused:noEntitlement`; authority, receipts and heads never are. 204, or 409
+   * `refused:staleGeneration`.
+   */
+  async function operatorKinds(req, res, url, name) {
+    if (req.method !== 'PUT') { req.resume(); throw new HttpError(405, 'Method not allowed', { allow: 'PUT' }); }
+    if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) { req.resume(); throw new HttpError(403, 'Requests from this origin are refused'); }
+    const refused = admitOperator({ address: clientAddress(req), authorization: req.headers.authorization });
+    if (refused) {
+      req.resume();
+      throw new HttpError(refused.status, 'Refused', refused.retryAfter ? { 'retry-after': String(refused.retryAfter) } : {}, { result: refused.result });
+    }
+    if (!isJsonType(req.headers['content-type'])) { req.resume(); throw new HttpError(415, 'Content-Type must be application/json'); }
+    const keys = [...url.searchParams.keys()];
+    const generation = url.searchParams.get('generation');
+    if (keys.length !== 1 || keys[0] !== 'generation' || !generation) {
+      req.resume();
+      throw new HttpError(400, "kinds needs ?generation=<the slot's generation>, from GET /v1/operator/slots/<slot>");
+    }
+    let kinds;
+    try {
+      const v = JSON.parse((await readBody(req, 4096)).toString('utf8'));
+      if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).join() === 'kinds' && validKinds(v.kinds)) kinds = [...new Set(v.kinds)].sort();
+    } catch { /* malformed below */ }
+    if (!kinds) throw new HttpError(400, 'The body is {"kinds": [<1 to 16 kinds, or "*">]}', {}, { result: 'malformed' });
+    await afterRelease(name, async () => {
+      const entry = SLOT.test(name) ? table.get(name) : undefined;
+      if (!entry || !homeSlots.has(name)) throw notProvisioned();
+      if (generationOf(name) !== generation) throw new HttpError(409, 'The slot has another generation', {}, { result: 'refused:staleGeneration' });
+      await table.write(name, { ...entry, by: { ...(entry.by ?? { gate: 'token' }), kinds } });
     });
     res.writeHead(204);
     return res.end();
@@ -1470,18 +1515,46 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
   // Slots tick concurrently (each runs one pass at a time), so one slot never waits on another.
   // Each pass starts from the next slot in turn, so the same slots do not always ask first for
   // the home-wide forwarding budget (`forwardPasses`).
+  //
+  // A timed pass is paced: it starts slots for at most half the tick and keeps at most
+  // TICK_CONCURRENCY in flight, and the next pass starts from the first slot this one did not
+  // reach. The module runs on this thread, so ticking every slot at once held the event loop
+  // for seconds with a few thousand slots (record_due and head signing for each), delaying
+  // every request. A pass called directly (`tickAll()`, tests and the operator) reaches every slot.
   let tickRound = 0;
-  const tickAll = async () => {
+  const tickSlot = async (name) => {
+    let s;
+    try { s = await slot(name); } catch { return; }
+    if (s.closing || s.releasing || s.released) return;
+    enter(s);
+    try { await s.home.tick(); } catch (error) { console.error(`home tick failed for slot ${name}: ${error.message}`); } finally { leave(s); }
+  };
+  const tickAll = async ({ budgetMs = Infinity } = {}) => {
     const names = [...homeSlots.keys()];
-    const start = names.length ? tickRound++ % names.length : 0;
-    const order = [...names.slice(start), ...names.slice(0, start)];
-    await Promise.all(order.map(async (name) => {
-      let s;
-      try { s = await slot(name); } catch { return; }
-      if (s.closing || s.releasing || s.released) return;
-      enter(s);
-      try { await s.home.tick(); } catch (error) { console.error(`home tick failed for slot ${name}: ${error.message}`); } finally { leave(s); }
-    }));
+    if (!names.length) return;
+    if (budgetMs === Infinity) {
+      const start = tickRound++ % names.length;
+      await Promise.all([...names.slice(start), ...names.slice(0, start)].map(tickSlot));
+      return;
+    }
+    const begun = performance.now();
+    const start = tickRound % names.length;
+    const running = new Set();
+    let reached = 0;
+    while (reached < names.length && performance.now() - begun < budgetMs) {
+      const p = tickSlot(names[(start + reached) % names.length]);
+      reached += 1;
+      running.add(p);
+      p.finally(() => running.delete(p));
+      if (running.size >= TICK_CONCURRENCY) await Promise.race(running);
+    }
+    tickRound = start + reached;
+    await Promise.all(running);
+  };
+  let timedPass = null;
+  const timedTick = () => {
+    if (timedPass) return; // the last timed pass is still running: this tick is skipped
+    timedPass = tickAll({ budgetMs: tickMs / 2 }).finally(() => { timedPass = null; });
   };
   let timer = null;
   for (const name of configured) if (homeSlots.has(name)) await slot(name);
@@ -1492,7 +1565,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
   if (table.size > 0) await sweepUnclaimed();
   // The timer runs whenever a home slot may exist: provisioning adds slots at run time, and
   // `tickAll` reads the slot table on every pass.
-  if ((homeSlots.size > 0 || provisioning.enabled) && tickMs > 0) { timer = setInterval(() => { tickAll(); }, tickMs); timer.unref?.(); }
+  if ((homeSlots.size > 0 || provisioning.enabled) && tickMs > 0) { timer = setInterval(timedTick, tickMs); timer.unref?.(); }
 
   let closePromise;
   return { listener, privateListener, upgrade, homes: homeModule !== null, limits: effective, slot, tickAll, close: () => {

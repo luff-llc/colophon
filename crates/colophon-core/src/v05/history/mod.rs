@@ -137,7 +137,8 @@ pub struct Persisted {
 /// 9: the state holds namespaces declared after creation and their kind documents, and an
 /// older build stopped at `namespace.add`, so its checkpoints (and the stop they hold) are
 /// rebuilt.
-const CHECKPOINT_VERSION: u32 = 9;
+/// 10: record grants retain their history across `widen`, and pre-widen stops are rebuilt.
+const CHECKPOINT_VERSION: u32 = 10;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {

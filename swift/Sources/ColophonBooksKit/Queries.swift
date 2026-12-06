@@ -5,6 +5,18 @@ import Foundation
 public protocol BooksDomainQuery: TypedDomainQuery {}
 extension BooksDomainQuery { public static var namespace: String { "reading.books" } }
 
+public enum BooksQueryFields: String, Codable, Hashable, Sendable {
+    case compact = "compact"
+}
+
+public enum BooksQueryOwnership: String, Codable, Hashable, Sendable {
+    case owned = "owned"
+    case borrowed = "borrowed"
+    case library = "library"
+    case service = "service"
+    case none = "none"
+}
+
 public enum BooksQueryStatus: String, Codable, Hashable, Sendable {
     case unplanned = "unplanned"
     case wantToRead = "wantToRead"
@@ -19,30 +31,38 @@ public struct BooksQuery: BooksDomainQuery, PagedDomainQuery {
     public static let name = "books"
     public typealias Value = DomainPage<BookRow>
     public var cursor: String?
+    public var fields: BooksQueryFields?
     public var finishedYear: DomainNullable<Int>?
     public var limit: Int?
+    public var ownership: BooksQueryOwnership?
     public var search: String?
     public var status: BooksQueryStatus?
-    public init(cursor: String? = nil, finishedYear: DomainNullable<Int>? = nil, limit: Int? = nil, search: String? = nil, status: BooksQueryStatus? = nil) {
+    public init(cursor: String? = nil, fields: BooksQueryFields? = nil, finishedYear: DomainNullable<Int>? = nil, limit: Int? = nil, ownership: BooksQueryOwnership? = nil, search: String? = nil, status: BooksQueryStatus? = nil) {
         self.cursor = cursor
+        self.fields = fields
         self.finishedYear = finishedYear
         self.limit = limit
+        self.ownership = ownership
         self.search = search
         self.status = status
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
+        fields = c.contains(.init("fields")) ? try c.decode(BooksQueryFields.self, forKey: .init("fields")) : nil
         finishedYear = c.contains(.init("finishedYear")) ? try c.decode(DomainNullable<Int>.self, forKey: .init("finishedYear")) : nil
         limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
+        ownership = c.contains(.init("ownership")) ? try c.decode(BooksQueryOwnership.self, forKey: .init("ownership")) : nil
         search = c.contains(.init("search")) ? try c.decode(String.self, forKey: .init("search")) : nil
         status = c.contains(.init("status")) ? try c.decode(BooksQueryStatus.self, forKey: .init("status")) : nil
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
         try c.encodeIfPresent(cursor, forKey: .init("cursor"))
+        try c.encodeIfPresent(fields, forKey: .init("fields"))
         try c.encodeIfPresent(finishedYear, forKey: .init("finishedYear"))
         try c.encodeIfPresent(limit, forKey: .init("limit"))
+        try c.encodeIfPresent(ownership, forKey: .init("ownership"))
         try c.encodeIfPresent(search, forKey: .init("search"))
         try c.encodeIfPresent(status, forKey: .init("status"))
     }

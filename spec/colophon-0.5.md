@@ -1267,6 +1267,32 @@ In both forms, each share names exactly one recipient, the renewed member, and a
 `shares` seals every epoch in the member's `records` scope it lacks, including epochs introduced
 while it was expired or provisional. Nothing else changes.
 
+### 9.4a Widen
+
+Added 5 December 2026 (0.6 line). `widen` gives a current member access to more of the account
+with its existing key:
+
+```json
+{"kind":"widen","member":"<32 hex>","records":[{"namespace":"connections","access":"write"}],
+ "shares":[{"namespace":"connections","epoch":1,"seals":{"<member id>":{…}}}]}
+```
+
+- Signed under the member rule, as a `grant` (§8.4). A member never signs it.
+- `member` MUST be current at `issued`: not revoked, not provisional, not expired.
+- `records` is 1–64 `records` entries (§10.1), each for a declared namespace. Each either names
+  a namespace the member has no entry for, or raises the entry it has: `access` equal or higher
+  and, if the entry had `kinds`, a superset of them (no `kinds` covers every kind), changing at
+  least one of the two. An entry that would lower access or drop kinds, or that changes
+  nothing, makes the entry `malformed`. To narrow, revoke.
+- `shares` seals, once each and only to `member`, every introduced epoch of every namespace the
+  entry makes newly readable, and nothing else; a missing or extra share is `malformed`.
+- `serves`, `services`, `import`, `expires`, `writes`, `depth` and `conditions` are unchanged.
+- A record is judged by the member's entry for its namespace **at the authority sequence the
+  record cites**: a widen never admits a record that cites an earlier sequence. A later
+  `revoke` (§9.5) introduces a new epoch in every namespace the member could read, widened ones
+  included.
+- A build that does not know `widen` stops at it (`newerFormat`, §1).
+
 ### 9.5 Revoke
 
 `revoke` ends `member`. `epochs` introduces a new epoch in every namespace the member could read

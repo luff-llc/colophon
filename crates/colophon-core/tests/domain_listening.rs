@@ -1150,3 +1150,14 @@ fn inline_source_bytes_are_rejected_and_prefix_binding_invalidates_cursors() {
     );
     assert_eq!(full(&s)["invalid"], json!(["op-0003", "op-0004"]));
 }
+
+#[test]
+fn marks_lists_notes_at_their_second_with_agent_attribution() {
+    let mut s = PodcastsState::default();
+    agent(&mut s, 1, "addNote", json!({"id":"n","episode":"e","show":"show","text":"worth a look","seconds":751.5,"quote":"the line"}));
+    let page = ListeningPodcasts.query(&s, "marks", &json!({})).unwrap();
+    let n = &page["items"][0];
+    assert_eq!(n["ref"], json!({"namespace":"listening.podcasts","kind":"episode","id":"e","anchor":{"seconds":751.5}}));
+    assert_eq!((n["place"].as_str(), n["quote"].as_str(), n["note"].as_str()), (Some("12:31"), Some("the line"), Some("worth a look")));
+    assert_eq!((n["authorKind"].as_str(), n["author"].as_str()), (Some("agent"), Some("agent")));
+}
