@@ -385,7 +385,7 @@ impl AccountView {
             .as_ref()
             .ok_or_else(|| Failure::Unavailable("no verified history".into()))?;
         let mut statuses: BTreeMap<String, ControllerStatus> = BTreeMap::new();
-        for id in st.keyring().controllers.keys() {
+        for id in st.signer_directory().keys() {
             if st.controller_provisional(id).is_some() {
                 statuses.insert(id.clone(), ControllerStatus::AddedNotFinal);
             }
@@ -431,7 +431,7 @@ impl AccountView {
                 .flatten()
             {
                 if let Ok(c) = Controller::parse(c.clone(), "add") {
-                    if !st.keyring().controllers.contains_key(&c.id()) {
+                    if !st.controller_in_law(&c.id()) {
                         pending_add.push(c.id());
                     }
                 }
@@ -563,9 +563,10 @@ impl AccountView {
         }
         match claim {
             Claim::Controller {
-                roles,
                 suspended_ok,
-            } => {
+                ..
+            }
+            | Claim::CallSigner { suspended_ok } => {
                 let c = self
                     .v
                     .controllers
@@ -581,8 +582,10 @@ impl AccountView {
                     }
                     _ => {}
                 }
-                if !roles.is_empty() && !roles.iter().any(|r| latest.has(r)) {
-                    return Err(NotCurrent::Role);
+                if let Claim::Controller { roles, .. } = claim {
+                    if !roles.is_empty() && !roles.iter().any(|r| latest.has(r)) {
+                        return Err(NotCurrent::Role);
+                    }
                 }
                 Ok(())
             }
@@ -1236,6 +1239,16 @@ pub(crate) fn check_link_chain(
             principals: &view.v.principal_points,
             future_not_before: true,
         },
+    )?;
+    check_law_delegation(view, member, now_ms)
+}
+
+fn check_law_delegation(view: &AccountView, id: &str, now_ms: i64) -> Result<()> {
+    require_refused(
+        view.state
+            .as_ref()
+            .is_none_or(|s| s.member_granted_at(id, true, now_ms)),
+        Reason::NotNarrower,
     )
 }
 
@@ -1750,16 +1763,22 @@ fn verify_parsed(
             // suspended key may make. Roles are judged below, at S and latest together.
             view.principal(
                 id,
-                Claim::Controller {
-                    roles: &[],
+                Claim::CallSigner {
                     suspended_ok: call.purpose == HISTORY_READ || (at_home && mode.route_write),
                 },
                 cfg.now_ms,
             )
             .map_err(|_| revoked())?;
             // Route upkeep is open to any controller at its own home (see `Mode::route_write`).
-            let role_ok = (at_home && mode.route_write)
-                || controller_allows_call(at_s, latest, &call.audience, &call.purpose);
+            let role_ok = match view.state.as_deref().filter(|st| st.adopted()) {
+                Some(st) => {
+                    st.controller_allows_call(latest, &call.audience, &call.purpose, cfg.now_ms)
+                }
+                None => {
+                    (at_home && mode.route_write)
+                        || controller_allows_call(at_s, latest, &call.audience, &call.purpose)
+                }
+            };
             require_refused(role_ok, Reason::OutOfScope)?;
             require_sig(
                 latest.key().signing() == call.key.as_slice()
@@ -1848,6 +1867,9 @@ fn verify_parsed(
                 future_not_before: false,
             },
         )?;
+    }
+    if let Some(m) = member.filter(|_| !call.links.is_empty()) {
+        check_law_delegation(view, &m.id, cfg.now_ms)?;
     }
     // 7. Purpose. Conditions are three-valued: false refuses, unknown waits for step 8.
     let mut condition_unknown = false;

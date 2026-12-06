@@ -489,6 +489,42 @@ impl Account {
     pub fn suggest_signers(&self, available: &[String], need: SignerChoice) -> Result<Vec<String>> {
         let k = self.d.auth.state().keyring();
         let st = self.d.auth.state();
+        if st.adopted() {
+            let act = match need {
+                SignerChoice::Member => "grant",
+                SignerChoice::Rekey => "rekey",
+                SignerChoice::Control | SignerChoice::Recovery => "transition",
+                SignerChoice::KeyringAdd => "keyring",
+                SignerChoice::Veto => "veto",
+            };
+            let mut keys: Vec<_> = available
+                .iter()
+                .filter(|id| {
+                    st.signer_directory().contains_key(*id)
+                        && st.controller_provisional(id).is_none()
+                        && !st.suspended(id, self.now_ms)
+                })
+                .cloned()
+                .collect();
+            keys.sort();
+            keys.dedup();
+            if keys.is_empty() || !st.permits_at(&keys, act, self.now_ms) {
+                return Err(Failure::BadSignature(
+                    "no available signers meet the law".into(),
+                ));
+            }
+            // Validators are monotone. Drop redundant votes without enumerating subsets.
+            for i in (0..keys.len()).rev() {
+                if keys.len() == 1 {
+                    break;
+                }
+                let key = keys.remove(i);
+                if !st.permits_at(&keys, act, self.now_ms) {
+                    keys.insert(i, key);
+                }
+            }
+            return Ok(keys);
+        }
         let usable: Vec<&Controller> = available
             .iter()
             .filter_map(|id| k.controllers.get(id))

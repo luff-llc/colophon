@@ -5,7 +5,7 @@ use super::{
     envelope, format_date, transition_body, unavailable, veto_body, Header, Kind, Records,
     Signature, SignatureResult, SigningStep, StepRole,
 };
-use crate::v05::descriptor::{Controller, KeyDescriptor, MemberRule, Role};
+use crate::v05::descriptor::{Controller, KeyDescriptor, Role};
 use crate::v05::encoding::{
     bounds, canonical, decode_base64, digest, encode_base64, parse_date, Obj,
 };
@@ -238,21 +238,12 @@ fn recovery_rule(k: &Keyring, signers: &[String]) -> bool {
         && units(k, signers, Some(&Role::Recover)).len() as u64 >= k.recover_threshold
 }
 
-/// The single rule: exactly one signer holding `approve`.
-fn single_rule(k: &Keyring, signers: &[String]) -> bool {
-    signers.len() == 1
-        && k.controllers
-            .get(&signers[0])
-            .is_some_and(|c| c.has(&Role::Approve))
-}
-
 fn check_signers_current(state: &State, signers: &[String], at_ms: i64) -> Result<()> {
     require(!signers.is_empty(), "at least one signer")?;
     let distinct: BTreeSet<&String> = signers.iter().collect();
     require(distinct.len() == signers.len(), "a signer appears twice")?;
     for id in signers {
-        if !state.keyring().controllers.contains_key(id)
-            || state.controller_provisional(id).is_some()
+        if !state.signer_directory().contains_key(id) || state.controller_provisional(id).is_some()
         {
             return Err(bad_signature("a signer is not a current controller"));
         }
@@ -265,8 +256,7 @@ fn check_signers_current(state: &State, signers: &[String], at_ms: i64) -> Resul
 
 fn controller<'a>(state: &'a State, id: &str) -> Result<&'a Controller> {
     state
-        .keyring()
-        .controllers
+        .signer_directory()
         .get(id)
         .ok_or_else(|| bad_signature("a signer is not a controller"))
 }
@@ -280,44 +270,29 @@ fn immediate_rule(
 ) -> Result<AuthorityRule> {
     check_signers_current(state, signers, issued_ms)?;
     let k = state.keyring();
-    let control_member = k.policy.member_rule() == MemberRule::Control;
     let unmet = || bad_signature("the entry's rule is not met by these signers");
     match kind {
         Kind::Grant { .. }
         | Kind::Renew { .. }
         | Kind::Widen { .. }
         | Kind::Revoke { .. }
-        | Kind::EndSessions { .. } => {
-            if control_member {
-                control_rule(k, signers, k.threshold)
-                    .then_some(AuthorityRule::Control)
-                    .ok_or_else(unmet)
-            } else {
-                single_rule(k, signers)
-                    .then_some(AuthorityRule::Single)
-                    .ok_or_else(unmet)
-            }
-        }
-        Kind::Rekey { .. } => {
-            if control_member {
-                control_rule(k, signers, k.threshold)
-                    .then_some(AuthorityRule::Control)
-                    .ok_or_else(unmet)
-            } else {
-                let one_control = signers.len() == 1
-                    && controller(state, &signers[0])
-                        .is_ok_and(|c| c.has(&Role::Control) || c.has(&Role::Recover));
-                (single_rule(k, signers) || one_control)
-                    .then_some(AuthorityRule::Single)
-                    .ok_or_else(unmet)
-            }
-        }
-        Kind::AddNamespaces { .. }
+        | Kind::EndSessions { .. }
+        | Kind::Rekey { .. }
+        | Kind::AddNamespaces { .. }
         | Kind::AddNamespacesV2 { .. }
         | Kind::UpdateKind { .. }
-        | Kind::LinkMember { .. } => control_rule(k, signers, k.threshold)
-            .then_some(AuthorityRule::Control)
-            .ok_or_else(unmet),
+        | Kind::LinkMember { .. } => {
+            state.check_immediate_votes(kind.name(), signers, issued_ms)?;
+            Ok(state.immediate_signature_rule(kind.name()))
+        }
+        Kind::Keyring { .. } | Kind::Vault { .. } | Kind::Suspend { .. } if state.adopted() => {
+            state.check_immediate_votes(kind.name(), signers, issued_ms)?;
+            Ok(if matches!(kind, Kind::Suspend { .. }) {
+                AuthorityRule::Suspend
+            } else {
+                AuthorityRule::KeyringEntry
+            })
+        }
         Kind::Keyring { keyring } => {
             let all_control = signers
                 .iter()
@@ -923,23 +898,33 @@ fn transition_batch(
         ));
     }
     check_signers_current(state, &p.signers, i64::MAX)?;
-    let k = state.keyring();
-    let new_threshold = p
-        .change
-        .get("keyring")
-        .and_then(|k| k.get("threshold"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let met = match p.rule {
-        TransitionRule::Control => control_rule(k, &p.signers, k.threshold.max(new_threshold)),
-        TransitionRule::Recovery => recovery_rule(k, &p.signers),
-    };
-    if !met {
-        return Err(bad_signature(
-            "the transition's rule is not met by these signers",
-        ));
+    if state.adopted() {
+        state.check_law_transition(
+            &p.signers,
+            p.change
+                .as_object()
+                .ok_or_else(|| malformed("change must be an object"))?,
+            p.issued_ms,
+        )?;
+    } else {
+        let k = state.keyring();
+        let new_threshold = p
+            .change
+            .get("keyring")
+            .and_then(|k| k.get("threshold"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let met = match p.rule {
+            TransitionRule::Control => control_rule(k, &p.signers, k.threshold.max(new_threshold)),
+            TransitionRule::Recovery => recovery_rule(k, &p.signers),
+        };
+        if !met {
+            return Err(bad_signature(
+                "the transition's rule is not met by these signers",
+            ));
+        }
+        transition_components_allowed(state, &p.signers, p.rule, &p.change)?;
     }
-    transition_components_allowed(state, &p.signers, p.rule, &p.change)?;
     let (a_seq, a_digest) = match &p.anchor {
         Some((s, d)) => (*s, d.clone()),
         None => (
@@ -1213,10 +1198,13 @@ pub fn prepare_veto(objects: &Objects, now_ms: i64, p: &VetoParams) -> Result<Pe
     super::check_issued(p.issued_ms)?;
     let state = head_state(objects, now_ms)?;
     check_signers_current(&state, &p.signers, i64::MAX)?;
+    if state.adopted() && !state.permits_at(&p.signers, "veto", p.issued_ms) {
+        return Err(bad_signature("law does not authorize the veto"));
+    }
     for id in &p.signers {
         let c = controller(&state, id)?;
         require(
-            c.has(&Role::Control) || c.has(&Role::Recover),
+            state.adopted() || c.has(&Role::Control) || c.has(&Role::Recover),
             "a vetoer holds neither control nor recover",
         )?;
     }

@@ -241,8 +241,20 @@ impl HomeState {
         serving: Vec<ServingInterval>,
         now_ms: i64,
     ) -> Result<Self> {
+        Self::new_with_libraries(home, objects, serving, now_ms, &Default::default())
+    }
+
+    /// Start a home with a snapshot of its other verified libraries.
+    pub fn new_with_libraries(
+        home: String,
+        objects: &Objects,
+        serving: Vec<ServingInterval>,
+        now_ms: i64,
+        libraries: &super::law::VerifiedLibraries,
+    ) -> Result<Self> {
+        let initial = Persisted::from_libraries(libraries);
         check_intervals(&serving)?;
-        let v = verify_history(objects, &Persisted::default(), now_ms);
+        let v = verify_history(objects, &initial, now_ms);
         require(
             v.stop.is_none() && v.state.is_some(),
             "home needs a complete verified history",
@@ -260,7 +272,7 @@ impl HomeState {
         let mut state = Self {
             version: STATE_VERSION,
             home,
-            checkpoint_bytes: Persisted::checkpoint(objects, &Persisted::default(), now_ms).to_bytes()?,
+            checkpoint_bytes: Persisted::checkpoint(objects, &initial, now_ms).to_bytes()?,
             pending: Vec::new(),
             next_cursor: 1,
             facts: BTreeMap::new(),
@@ -885,8 +897,10 @@ fn admit_full(
                 }
                 return Ok(());
             }
-            if env.value.get("protocol").and_then(Value::as_str) == Some("colophon/authority/5")
-                && prefix.history().contains(&env.digest)
+            if matches!(
+                env.value.get("protocol").and_then(Value::as_str),
+                Some("colophon/authority/5" | super::law::PROTOCOL)
+            ) && prefix.history().contains(&env.digest)
             {
                 return Ok(());
             }
@@ -1071,8 +1085,7 @@ fn admit_full(
                 let units: BTreeSet<_> = env
                     .signer_ids()
                     .iter()
-                    .filter_map(|id| st.keyring.controllers.get(id))
-                    .map(|c| st.keyring.unit_of(c))
+                    .filter_map(|id| st.unit(id))
                     .collect();
                 let vetoes: Vec<_> = next
                     .pending
@@ -1250,7 +1263,7 @@ fn admit_full(
                 // Kept or pruned with the other heads below ([`refresh_checkpoint`]).
                 admitted_head = Some(incoming.to_vec());
             }
-            "colophon/authority/5" => {
+            "colophon/authority/5" | super::law::PROTOCOL => {
                 notices.extend(admit_entry(&mut next, &persisted, &st, &env, incoming, now_ms, fork, later)?);
             }
             _ => return Err(malformed("unknown home object protocol").into()),
@@ -1495,6 +1508,12 @@ fn admit_entry(
     };
     // Verify authority and schema before home-side refusals; no invalid bytes enter storage.
     let verdict = verify_history(&objects, persisted, now_ms.max(entry.issued));
+    if let Some(failure) = verdict
+        .set_aside
+        .get(&crate::v05::encoding::digest(incoming))
+    {
+        return Err(failure.clone().into());
+    }
     if let Some(stop) = verdict.stop {
         // An entry this home cannot read, at N+1 on our own head, is set aside: refused and not
         // retained, and the home is NOT stopped (galley issue 178, gap 1). One unreadable entry
@@ -1518,7 +1537,9 @@ fn admit_entry(
             return Err(stop_failure(stop).into());
         }
     }
-    if entry.issued > now_ms.saturating_add(60_000) {
+    if entry.issued > now_ms.saturating_add(60_000)
+        || (entry.is_enactment() && entry.issued > now_ms)
+    {
         return Err(Refusal::Early);
     }
     let mut full = false;
@@ -1701,7 +1722,9 @@ fn admit_candidate(
     let Some(parent) = entry.previous.as_ref().filter(|p| held.iter().any(|e| &e.env.digest == *p)) else {
         return Err(Refusal::Conflict);
     };
-    if entry.issued > now_ms.saturating_add(60_000) {
+    if entry.issued > now_ms.saturating_add(60_000)
+        || (entry.is_enactment() && entry.issued > now_ms)
+    {
         return Err(Refusal::Early);
     }
     let pending: Vec<Vec<u8>> = next.pending.iter().map(|p| p.envelope.clone()).collect();
@@ -1715,9 +1738,15 @@ fn admit_candidate(
             pending: pending.clone(),
             heads: heads.clone(),
         },
-        &Persisted::default(),
+        &Persisted {
+            libraries: persisted.libraries.clone(),
+            ..Default::default()
+        },
         now_ms.max(entry.issued),
     );
+    if let Some(failure) = own.set_aside.get(&crate::v05::encoding::digest(incoming)) {
+        return Err(failure.clone().into());
+    }
     let stops_here = own.stopped.is_some()
         && own.state.as_ref().is_some_and(|s| s.history().last() == Some(&entry.env.digest));
     if let Some(stop) = own.stop {
@@ -1908,7 +1937,10 @@ fn branch_state(persisted: &Persisted, anchor: &str, now_ms: i64) -> Result<Stat
             pending: o.pending,
             heads: o.heads,
         },
-        &Persisted::default(),
+        &Persisted {
+            libraries: persisted.libraries.clone(),
+            ..Default::default()
+        },
         now_ms,
     );
     if let Some(stop) = v.stop {
@@ -2008,6 +2040,18 @@ pub fn admit_first(
     incoming: &[u8],
     now: &str,
 ) -> AdmitResult<FirstUpload> {
+    admit_first_with_libraries(home, account, held, incoming, now, &Default::default())
+}
+
+/// Verify a first upload against the other libraries already verified by this home.
+pub fn admit_first_with_libraries(
+    home: &str,
+    account: &str,
+    held: &[Vec<u8>],
+    incoming: &[u8],
+    now: &str,
+    libraries: &super::law::VerifiedLibraries,
+) -> AdmitResult<FirstUpload> {
     let now_ms = date(now, "home clock")?;
     let entry = parse_entry(incoming)?;
     let have = held.len() as u64;
@@ -2018,7 +2062,7 @@ pub fn admit_first(
         }
         // The same entry again: what is held may have become this home's appointment since
         // (an entry held for its time is decided once the clock reaches it, §8.1).
-        return first_upload(home, held.to_vec(), now_ms);
+        return first_upload(home, held.to_vec(), now_ms, libraries);
     }
     if entry.seq != have + 1 {
         return Err(Refusal::Conflict);
@@ -2032,19 +2076,29 @@ pub fn admit_first(
     }
     let mut entries = held.to_vec();
     entries.push(incoming.to_vec());
-    first_upload(home, entries, now_ms)
+    first_upload(home, entries, now_ms, libraries)
 }
 
 /// The entries of a first upload judged at the home's clock (§8.1: an entry more than 60 s
 /// ahead of it, or one waiting for a due time, is held until it is not), the same clock
 /// [`HomeState::new`] judges them at: this home is a home from the first time the history it
 /// holds names it as current at that clock, and until then holds the entries.
-fn first_upload(home: &str, entries: Vec<Vec<u8>>, now_ms: i64) -> AdmitResult<FirstUpload> {
+fn first_upload(
+    home: &str,
+    entries: Vec<Vec<u8>>,
+    now_ms: i64,
+    libraries: &super::law::VerifiedLibraries,
+) -> AdmitResult<FirstUpload> {
     let objects = Objects {
         entries,
         ..Default::default()
     };
-    let verdict = verify_history(&objects, &Persisted::default(), now_ms);
+    let verdict = verify_history(&objects, &Persisted::from_libraries(libraries), now_ms);
+    if let Some(failure) = objects.entries.last().and_then(|entry| {
+        verdict.set_aside.get(&crate::v05::encoding::digest(entry))
+    }) {
+        return Err(failure.clone().into());
+    }
     if let Some(stop) = verdict.stop {
         return Err(stop_failure(stop).into());
     }
@@ -2060,11 +2114,12 @@ fn first_upload(home: &str, entries: Vec<Vec<u8>>, now_ms: i64) -> AdmitResult<F
         from_ms: now_ms,
         through_ms: None,
     }];
-    Ok(FirstUpload::Home(Box::new(HomeState::new(
+    Ok(FirstUpload::Home(Box::new(HomeState::new_with_libraries(
         home.to_string(),
         &objects,
         serving,
         now_ms,
+        libraries,
     )?)))
 }
 
