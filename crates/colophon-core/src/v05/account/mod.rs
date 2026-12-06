@@ -1219,6 +1219,9 @@ impl Account {
         if s.stopped.is_none() {
             s.stopped = self.floor();
         }
+        if s.stopped.is_some() {
+            s.detail = Some(self.stopped_write_message());
+        }
         s
     }
     /// `Some` when this reader is **stopped** for the account (§1 "A stop"): a final layout
@@ -1250,14 +1253,19 @@ impl Account {
     /// §1 "A stop": a stopped reader's host builds no entry, transition, veto, record or move
     /// step and asks to be updated: `newerFormat`.
     pub(crate) fn refuse_if_stopped(&self) -> Result<()> {
-        match self.stop_seq() {
-            Some(seq) => Err(crate::v05::Failure::NewerFormat(format!(
-                "Update to a newer Colophon to keep writing to this library: entry {seq} is in a \
-                 format Colophon {} cannot read. What this device holds stays readable.",
-                env!("CARGO_PKG_VERSION")
-            ))),
-            None => Ok(()),
+        if self.stop_seq().is_some() {
+            return Err(crate::v05::Failure::NewerFormat(self.stopped_write_message()));
         }
+        Ok(())
+    }
+
+    fn stopped_write_message(&self) -> String {
+        let release = self
+            .d
+            .verdict
+            .required_version
+            .map_or_else(|| "a newer Colophon".into(), |v| format!("Colophon {v}"));
+        format!("Update to {release} to keep writing to this library. What this device holds stays readable.")
     }
     /// §1 "A stop", §12.3 step 4: a stopped reader builds no link or call and runs no exchange
     /// pass, whatever S would be: `unavailable`.

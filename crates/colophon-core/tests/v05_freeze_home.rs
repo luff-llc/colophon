@@ -88,7 +88,10 @@ fn authenticated_unknown_entry_is_set_aside_and_never_stops_the_home() {
     let a = admit(&home, &entry, &format_date(NOW));
     let refused = a.result.unwrap_err();
     assert_eq!(refused.code(), "newerFormat");
-    assert!(format!("{refused:?}").contains("keeps working"), "{refused:?}");
+    assert_eq!(refused, colophon_core::v05::history::home::Refusal::UnreadableEntry {
+        kind: "later".into(),
+        version: None,
+    });
     assert!(a.receipts.is_empty());
     assert_eq!(a.state.to_bytes().unwrap(), home.to_bytes().unwrap());
     let home = HomeState::from_bytes(&a.state.to_bytes().unwrap()).unwrap();

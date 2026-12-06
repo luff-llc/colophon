@@ -522,6 +522,16 @@ testHome('an entry the home cannot read is set aside: it stops nothing and close
   const response = await request('/authority', 'POST', JSON.stringify({ from: fixture.asOf.seq + 1, entries: [entry], receipts: [] }));
   assert.equal(response.status, 422, await response.clone().text());
   assert.deepEqual(await response.json(), { result: 'newerFormat' });
+  const diagnostic = response.headers.get('colophon-diagnostic');
+  assert.match(diagnostic, /^Home https:\/\/[^/ ]+ runs an older Colophon and cannot read this futureControl\. Upgrade the home to a newer Colophon\. Nothing was stored\. Upload the entry again after upgrading\.$/);
+  assert.equal(response.headers.get('colophon-required-version'), null);
+  const batch = await request('/authority', 'POST', JSON.stringify({
+    from: fixture.asOf.seq + 1,
+    entries: [entry, entry],
+    receipts: [],
+  }));
+  assert.equal(batch.status, 422);
+  assert.match(batch.headers.get('colophon-diagnostic'), /The refused entry was not stored\./);
   const head = await request('/head', 'GET');
   assert.equal(head.status, 200, await head.clone().text());
   const settled = await Promise.race([a.closed.then(() => 'closed'), b.closed.then(() => 'closed'), Promise.resolve('open')]);

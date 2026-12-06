@@ -25,6 +25,13 @@ const WEEK: i64 = 7 * 86_400_000;
 pub enum Refusal {
     /// A parse, authentication or authority failure.
     Verification(Failure),
+    /// A verified candidate at the head whose format this home cannot read, left with its uploader.
+    UnreadableEntry {
+        /// The kind of the refused authority entry.
+        kind: String,
+        /// The first release that reads its declared format, when known.
+        version: Option<&'static str>,
+    },
     /// `refused:early`.
     Early,
     /// `refused:late` (including a persisted permanent late-activation decision).
@@ -45,6 +52,7 @@ impl Refusal {
     pub fn code(&self) -> String {
         match self {
             Self::Verification(f) => f.code(),
+            Self::UnreadableEntry { .. } => "newerFormat".into(),
             Self::Early => "refused:early".into(),
             Self::Late => "refused:late".into(),
             Self::ProposerFull => "refused:proposerFull".into(),
@@ -1503,12 +1511,10 @@ fn admit_entry(
         if verdict.stopped == Some(entry.seq)
             && verdict.state.as_ref().is_some_and(|s| s.history() == st.history())
         {
-            return Err(Failure::NewerFormat(format!(
-                "this home cannot read entry {} yet: update the home to take it; the library \
-                 keeps working meanwhile",
-                entry.seq
-            ))
-            .into());
+            return Err(Refusal::UnreadableEntry {
+                version: super::entry_format_version(&entry.kind),
+                kind: entry.kind.clone(),
+            });
         }
         // The entry making a layout raise final is verified and retained. The next entry
         // will be refused by the stopped-home gate, including in the same upload.

@@ -54,7 +54,7 @@ export function sha256(bytes) { return createHash('sha256').update(bytes).digest
 
 // Cross-origin answers (operator behaviour, not protocol). CORS is not access control: no
 // decision about a request reads `Origin`; it only chooses which headers decorate the answer.
-const CORS_EXPOSE = 'ETag, Retry-After, WWW-Authenticate';
+const CORS_EXPOSE = 'ETag, Retry-After, WWW-Authenticate, Colophon-Required-Version, Colophon-Diagnostic';
 const CORS_METHODS = 'GET, POST, PUT, OPTIONS';
 const CORS_HEADERS = 'Authorization, Content-Type, If-Match, If-None-Match';
 const CORS_MAX_AGE = '600';

@@ -1233,6 +1233,10 @@ fn refusal(r: &Refusal) -> Value {
     match r {
         Refusal::Conflict => json!({"outcome": "conflict"}),
         Refusal::PrimaryRequired(e) => json!({"outcome": "primary", "endpoints": e}),
+        Refusal::UnreadableEntry { kind, version } => json!({
+            "outcome": "refused", "result": r.code(),
+            "unreadableKind": kind, "requiredVersion": version,
+        }),
         other => json!({"outcome": "refused", "result": other.code()}),
     }
 }
@@ -1312,8 +1316,6 @@ fn post_authority(req: &Value) -> R<Value> {
                 let later: Vec<Vec<u8>> =
                     entries[i + 1..].iter().filter_map(|e| canonical(e).ok()).collect();
                 let a = admit_with(&h, &b, &later, &now);
-                // A refused authenticated unknown-format entry carries the permanent stop
-                // in a.state, with no entry to store. Return it for commit before the 422.
                 l.home = Some(a.state);
                 sign.extend(signs(&a.receipts));
                 notify.extend(a.notices);
@@ -1372,6 +1374,9 @@ fn post_authority(req: &Value) -> R<Value> {
     }
     let after = files_before(&l)?;
     let mut out = outcome;
+    if out.get("unreadableKind").is_some() {
+        out["singleEntry"] = json!(entries.len() == 1);
+    }
     out["state"] = json!(l.dump()?);
     out["store"] = json!(new_files(&before, &after, now_ms)?);
     out["sign"] = json!(sign);

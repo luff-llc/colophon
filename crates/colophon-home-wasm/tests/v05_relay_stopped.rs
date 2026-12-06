@@ -358,6 +358,7 @@ fn missing_or_corrupt_checkpoint_cannot_unstop() {
         w.relay.stop();
         let data = w.scratch.path().join("data");
         let checkpoint = data.join("home/home-state.json");
+        let startup_errors = w.scratch.path().join("checkpoint-startup.stderr");
         let backup = std::fs::read(&checkpoint).unwrap();
         std::fs::write(data.join("home/tmp/keep-me"), b"untouched").unwrap();
         for damaged in [
@@ -382,7 +383,9 @@ fn missing_or_corrupt_checkpoint_cannot_unstop() {
                 .env("COLOPHON_RELAY_CLOCK_FILE", w.scratch.path().join("clock"))
                 .env("COLOPHON_RELAY_TICK_MS", "0")
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
+                // The parent waits for the listener line or EOF before checking stderr.
+                // A startup error must be able to write its diagnostic before it exits.
+                .stderr(std::fs::File::create(&startup_errors).unwrap())
                 .spawn()
                 .unwrap();
             let mut line = String::new();
@@ -394,10 +397,10 @@ fn missing_or_corrupt_checkpoint_cannot_unstop() {
             if !line.is_empty() {
                 child.kill().unwrap();
             }
-            let output = child.wait_with_output().unwrap();
+            let status = child.wait().unwrap();
             assert!(line.is_empty(), "stopped={stopped}, damaged={damaged:?}: served {line}");
-            assert!(!output.status.success(), "a bad checkpoint must fail startup");
-            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(!status.success(), "a bad checkpoint must fail startup");
+            let error = std::fs::read_to_string(&startup_errors).unwrap();
             assert!(
                 error.contains("Home slot home") && error.contains("home-state.json"),
                 "{error}"

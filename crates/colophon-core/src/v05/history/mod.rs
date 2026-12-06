@@ -487,6 +487,8 @@ pub struct Verdict {
     /// before may stay on screen, marked as from a stopped account. A home follows §13.6.
     /// Derived from [`Verdict::stop`]; [`Persisted`] carries it in the checkpoint.
     pub stopped: Option<u64>,
+    /// The release that introduced the authenticated entry's declared format, when known.
+    pub(crate) required_version: Option<&'static str>,
 }
 impl Verdict {
     /// Input for a local action builder. The complete set stays held for reporting and replay.
@@ -548,7 +550,15 @@ pub(crate) struct Entry {
     pub raw: Vec<u8>,
 }
 
-fn parse_entry(bytes: &[u8]) -> Result<Entry, Failure> {
+/// Release names for formats whose first reader is known. A kind suffix is not a release number.
+pub(crate) fn entry_format_version(kind: &str) -> Option<&'static str> {
+    match kind {
+        "namespace.add.v2" | "kind.update" | "member.link" => Some("0.6.0"),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_entry(bytes: &[u8]) -> Result<Entry, Failure> {
     use crate::v05::encoding::bounds::AUTHORITY_BODY;
     let env = AuthEnvelope::parse(
         bytes,
@@ -637,6 +647,7 @@ fn resume_unchanged(objects: &Objects, persisted: &Persisted, now_ms: i64) -> Op
         conflicts: Vec::new(),
         held_until: None,
         stopped: None,
+        required_version: None,
     };
     let mut st = saved.clone();
     st.prepared = crate::v05::signature::PreparedKeys::default();
@@ -658,6 +669,7 @@ fn finish_verdict(verdict: &mut Verdict, st: Option<State>, persisted: &Persiste
     // whatever entry follows it (§1 "A stop", §20). The branch and the state run through the
     // entry that made the raise final; the stop names the raise.
     if let Some(r) = st.as_ref().and_then(State::stopped_at) {
+        verdict.required_version = None;
         verdict.unverified_suffix = false;
         verdict.stop = Some(Stop::Failed {
             seq: r,
@@ -723,6 +735,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         conflicts: Vec::new(),
         held_until: None,
         stopped: None,
+        required_version: None,
     };
     let mut st: Option<State> = None;
     let mut resumed = false;
@@ -897,6 +910,9 @@ impl Folder<'_> {
             let chosen = match valid.len() {
                 0 => {
                     verdict.unverified_suffix = first_failure.is_none() && unverified.is_some();
+                    verdict.required_version = first_failure.as_ref().and_then(|(stop, entry)| {
+                        stopped_at(&Some(stop.clone())).and_then(|_| entry_format_version(&entry.kind))
+                    });
                     verdict.stop = first_failure.map(|(s, _)| s).or(unverified);
                     break;
                 }
@@ -979,6 +995,7 @@ impl Folder<'_> {
                 conflicts: Vec::new(),
                 held_until: None,
                 stopped: None,
+                required_version: None,
             };
             sub.branch.push(e.env.digest.clone());
             let end = self.run(Some(next.clone()), &mut sub, false);

@@ -223,11 +223,11 @@ fn notebook_titles(a: &Account) -> Vec<String> {
         panic!("the notes are readable");
     };
     assert!(!view.admitted.is_empty(), "the held notes are admitted");
-    let text = serde_json::to_string(&view.state).unwrap();
-    ["Before the stop", "After"]
+    view.state["notebooks"]
+        .as_array()
+        .unwrap()
         .iter()
-        .filter(|t| text.contains(*t))
-        .map(|t| t.to_string())
+        .map(|notebook| notebook["title"].as_str().unwrap().to_string())
         .collect()
 }
 
@@ -280,6 +280,87 @@ fn assert_actions_refused(a: &Account, d: &str, host: &mut Host) {
         as_of: None,
     };
     assert_eq!(code(a.begin_home_call(&key, &home, [8; 32])), "unavailable");
+}
+
+#[test]
+fn unreadable_entry_never_widens() {
+    let f = fixture();
+    let mut reader = member_session(&f, None);
+    let before = reader.head();
+    let namespaces = reader.declared_namespaces();
+    let members = serde_json::to_value(reader.members()).unwrap();
+    let notes = notebook_titles(&reader);
+    let attempted = f.host.ids[&f.d].public().signing;
+    let raw = canonical(&json!({
+        "protocol": "colophon/authority/5", "kind": "synthetic.futureGrant",
+        "seq": before.0 + 1, "previous": before.1, "by": f.d,
+        "issued": format_date(reader.now_ms()),
+        "member": f.member,
+        "terms": {"records": [{"namespace": "private", "access": "write"}]},
+        "signing": STANDARD.encode(attempted)
+    })).unwrap();
+    let envelope = canonical(&json!({
+        "body": STANDARD.encode(&raw),
+        "signature": STANDARD.encode(f.host.ids[&f.d].sign(&raw)),
+    })).unwrap();
+    reader.merge(Incoming {
+        objects: Objects { entries: vec![envelope], ..Default::default() },
+        records: Vec::new(),
+    }, f.account.now_ms()).unwrap();
+    assert_eq!(reader.stopped(), Some(Stopped { seq: before.0 + 1, layout: None }));
+    assert_eq!(reader.head(), before);
+    assert_eq!(reader.declared_namespaces(), namespaces);
+    assert_eq!(serde_json::to_value(reader.members()).unwrap(), members);
+    assert!(reader.access("private").is_some());
+    assert_eq!(notebook_titles(&reader), notes);
+    for id in ["after-1", "after-2"] {
+        let error = reader.begin_write(
+            "notes", "createNotebook", json!({"id": id, "title": "After"}), Level::Write, [10; 32],
+        ).err().unwrap();
+        assert_eq!(error.code(), "newerFormat");
+        assert_eq!(error.detail(), "Update to a newer Colophon to keep writing to this library. What this device holds stays readable.");
+        assert_eq!(reader.status().detail.as_deref(), Some(error.detail()));
+    }
+}
+
+#[test]
+fn owner_signed_namespace_add_v2_preserves_existing_member_writes() {
+    use colophon_core::v05::write::records::NamespaceDeclaration;
+
+    let mut f = fixture();
+    let mut reader = member_session(&f, None);
+    let action = f.account.begin_add_namespaces(
+        &[NamespaceDeclaration {
+            namespace: "work".into(),
+            kinds: vec![json!({"name": "task", "version": 2, "merge": "replace",
+                "maxBytes": 120, "required": ["status"], "fields": {"status": {"type": "string"}}})],
+            members: Vec::new(),
+        }],
+        std::slice::from_ref(&f.d),
+        f.host.fresh(),
+    ).unwrap();
+    let done = run(&mut f.account, &f.host, action);
+    let entry = done.entries[0].1.clone();
+    let envelope: Value = serde_json::from_slice(&entry).unwrap();
+    let raw = STANDARD.decode(envelope["body"].as_str().unwrap()).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&raw).unwrap()["kind"], "namespace.add.v2");
+    reader.merge(Incoming {
+        objects: Objects { entries: vec![entry], ..Default::default() },
+        records: Vec::new(),
+    }, f.account.now_ms()).unwrap();
+    assert!(reader.status().is_clean());
+    assert!(reader.stopped().is_none());
+    assert_eq!(notebook_titles(&reader), vec!["Before the stop".to_string()]);
+    for (id, title) in [("nb2", "After one"), ("nb3", "After two")] {
+        let action = reader.begin_write(
+            "notes", "createNotebook", json!({"id": id, "title": title}),
+            Level::Write, f.host.fresh(),
+        ).unwrap().unwrap();
+        run(&mut reader, &f.host, action);
+    }
+    let mut titles = notebook_titles(&reader);
+    titles.sort();
+    assert_eq!(titles, ["After one", "After two", "Before the stop"]);
 }
 
 #[test]

@@ -33,6 +33,7 @@ const BASE: &str = "https://home.example";
 struct World {
     f: Fixture,
     sim: SimHome,
+    defer_authority: bool,
 }
 
 struct SimTransport {
@@ -53,6 +54,13 @@ impl Transport for SimTransport {
             if authorized { " (call)" } else { "" }
         ));
         let w = &mut *self.world.borrow_mut();
+        if w.defer_authority && req.method == Method::Post && req.url == format!("{BASE}/authority") {
+            return Ok(Response {
+                status: 422,
+                headers: Vec::new(),
+                body: br#"{"result":"newerFormat"}"#.to_vec(),
+            });
+        }
         let r = Request {
             ticket: 0,
             home: String::new(),
@@ -94,7 +102,7 @@ impl Rig {
         ));
         let _ = std::fs::remove_dir_all(&root);
         Self {
-            world: Rc::new(RefCell::new(World { f, sim })),
+            world: Rc::new(RefCell::new(World { f, sim, defer_authority: false })),
             clock: Rc::new(Cell::new(now)),
             sent: Rc::new(RefCell::new(Vec::new())),
             diag: Rc::new(RefCell::new(Vec::new())),
@@ -594,6 +602,82 @@ impl Rig {
             .filter(|p| p.starts_with("ops/"))
             .count()
     }
+}
+
+#[test]
+fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
+    use colophon_core::v05::write::records::NamespaceDeclaration;
+
+    let rig = Rig::new();
+    rig.joined("helper", "write");
+    let (seq, entry) = {
+        let mut world = rig.world.borrow_mut();
+        world.defer_authority = true;
+        let f = &mut world.f;
+        f.account.advance(rig.clock.get()).unwrap();
+        let action = f.account.begin_add_namespaces(
+            &[NamespaceDeclaration {
+                namespace: "work".into(),
+                kinds: vec![json!({"name": "task", "version": 2, "merge": "replace",
+                    "maxBytes": 120, "required": ["status"], "fields": {"status": {"type": "string"}}})],
+                members: Vec::new(),
+            }],
+            std::slice::from_ref(&f.d),
+            f.host.fresh(),
+        ).unwrap();
+        let done = run_action(&mut f.account, &f.host, action);
+        let entry = done.entries[0].1.clone();
+        (entry_seq(&entry), entry)
+    };
+    let dir = colophon_cli::dir::select_member(&rig.root, Some("helper")).unwrap();
+    let replica = colophon_cli::dir::Replica::open(&dir).unwrap();
+    replica.store(&[(format!("authority/{seq:08}.json"), entry.clone())]).unwrap();
+
+    for id in ["first", "second"] {
+        let input = json!({"id": id, "title": id, "creator": "Test writer"}).to_string();
+        let wrote = rig.ok(&["--as", "helper", "call", "addBook", "--input", &input]);
+        assert_eq!(wrote["published"], true);
+    }
+    let synced = rig.ok(&["--as", "helper", "sync"]);
+    assert_eq!(synced["faults"], json!([]));
+    assert_eq!(synced["warnings"], json!([
+        "Home https://home.example needs Colophon 0.6.0 or later to read the refused entry. This device will retry the upload."
+    ]));
+    assert_eq!(rig.home_ops().len(), 2);
+    assert!(rig.world.borrow().sim.entries.get(&seq).is_none());
+    assert!(rig.ok(&["--as", "helper", "query", "books"]).to_string().contains("second"));
+
+    rig.world.borrow_mut().defer_authority = false;
+    assert_eq!(rig.ok(&["--as", "helper", "sync"])["warnings"], json!([]));
+    assert_eq!(rig.world.borrow().sim.entries.get(&seq), Some(&entry));
+
+    // The next signed entry is genuinely unreadable by this client. Its read commands still
+    // use the verified replica and never attempt to exchange at the stopped head.
+    let raw = {
+        let world = rig.world.borrow();
+        colophon_core::v05::encoding::canonical(&json!({
+            "protocol": "colophon/authority/5", "kind": "synthetic.futureGrant",
+            "seq": seq + 1, "previous": world.f.account.head().1,
+            "by": world.f.d, "issued": format_date(rig.clock.get()),
+        })).unwrap()
+    };
+    let signature = {
+        let world = rig.world.borrow();
+        b64(&world.f.host.ids[&world.f.d].sign(&raw))
+    };
+    let envelope = colophon_core::v05::encoding::canonical(&json!({
+        "body": b64(&raw), "signature": signature,
+    })).unwrap();
+    replica.store(&[(format!("authority/{:08}.json", seq + 1), envelope)]).unwrap();
+    let contacted = rig.sent.borrow().len();
+    assert!(rig.ok(&["--as", "helper", "read", NS]).to_string().contains("second"));
+    assert!(rig.ok(&["--as", "helper", "call", "books"]).to_string().contains("second"));
+    assert_eq!(rig.ok(&["--as", "helper", "inbox"])["ok"], true);
+    let refused = rig.cli(&["--as", "helper", "call", "addBook", "--input",
+        r#"{"id":"third","title":"Third","creator":"Test writer"}"#]).unwrap_err();
+    assert_eq!(refused.reason(), "newerFormat");
+    assert!(refused.detail().starts_with("Update to a newer Colophon to keep writing to this library"));
+    assert_eq!(rig.sent.borrow().len(), contacted);
 }
 
 #[test]

@@ -170,6 +170,13 @@ pub enum Fault {
         /// The code.
         code: String,
     },
+    /// A home cannot yet read an authority upload; the verified local entry waits for another pass.
+    AuthorityDeferred {
+        /// The home that refused the upload.
+        home: String,
+        /// The warning for the person running the sync.
+        detail: String,
+    },
     /// An immutable path holds different bytes on the home (412): reported, never overwritten.
     Conflict {
         /// The home.
@@ -2211,6 +2218,10 @@ impl<S: RecordSource> Engine<S> {
                             .or_else(|| v["result"].as_str().map(str::to_string))
                     })
                     .unwrap_or_else(|| "refused".into());
+                if code == "newerFormat" {
+                    self.defer_authority(home, r, report);
+                    return Ok(());
+                }
                 report.faults.push(Fault::Refused {
                     home: home.into(),
                     what: "authority".into(),
@@ -2227,6 +2238,38 @@ impl<S: RecordSource> Engine<S> {
             }
         }
         Ok(())
+    }
+
+    fn defer_authority(&mut self, home: &str, r: &Response, report: &mut Report) {
+        let h = self.home_mut(home);
+        // A later batch depends on the refused entry. Keep the acknowledgement at the last
+        // confirmed entry so the next pass retries from the home's actual prefix.
+        h.queue.retain(|(tag, ..)| !matches!(tag, Tag::PushAuthority { .. }));
+        let declared_version = h.last_item.take()
+            .and_then(|(_, _, _, body, _)| serde_json::from_slice::<Value>(&body).ok())
+            .and_then(|body| {
+                let [entry] = body.get("entries")?.as_array()?.as_slice() else { return None };
+                let bytes = canonical(entry).ok()?;
+                let entry = crate::v05::history::parse_entry(&bytes).ok()?;
+                crate::v05::history::entry_format_version(&entry.kind)
+            });
+        let version = r.headers.iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("Colophon-Required-Version"))
+            .map(|(_, value)| value.as_str())
+            .filter(|v| is_release_version(v))
+            .or(declared_version);
+        let release = version.map_or_else(|| "a newer Colophon".into(), |v| format!("Colophon {v} or later"));
+        let endpoint = self.account.homes().into_iter()
+            .find(|h| h.id == home)
+            .and_then(|h| h.endpoints.into_iter().next())
+            .unwrap_or_else(|| home.to_string());
+        let origin = endpoint.find("://").and_then(|i| {
+            endpoint[i + 3..].find('/').map(|n| &endpoint[..i + 3 + n])
+        }).unwrap_or(&endpoint);
+        report.faults.push(Fault::AuthorityDeferred {
+            home: home.into(),
+            detail: format!("Home {origin} needs {release} to read the refused entry. This device will retry the upload."),
+        });
     }
 
     /// A receipt counts when this account's current home signed it for exactly that object and
@@ -3212,6 +3255,15 @@ fn refusal_result(body: &[u8]) -> Option<String> {
         && first.is_ascii_lowercase()
         && chars.all(|c| c.is_ascii_alphanumeric()))
     .then(|| r.to_string())
+}
+
+/// A refusal's display-only version is bounded to a release number. No remote prose is used.
+fn is_release_version(text: &str) -> bool {
+    text.len() <= 32
+        && text.split('.').count() == 3
+        && text.split('.').all(|part| {
+            !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 #[cfg(test)]

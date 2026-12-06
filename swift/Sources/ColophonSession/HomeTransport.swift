@@ -132,6 +132,8 @@ public enum HomeProblem: Error, Equatable, Sendable {
     /// pass; any other refusal lets it go on. `retryAfterSeconds` is the home's `Retry-After`, honoured: the home is not
     /// contacted again before then.
     case remoteCallRefused(code: String, retryAfterSeconds: Int? = nil)
+    /// The home needs an upgrade to take this authority entry. The rest of sync continues.
+    case authorityDeferred(warning: String)
     /// The home answered `503 {"result":"unavailable"}`: the home is not available (a stopped home answers so, §13.6). It
     /// says nothing about this device or the account; the exchange is retried with backoff (and not before
     /// `retryAfterSeconds`, when the home sent `Retry-After`).

@@ -1159,7 +1159,10 @@ export class SessionWorker {
       const fresh = await this.reconcile(signal);
       const engine = this.engine; const custody = this.memberCustody;
       // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
-      if (fresh.phase.kind === 'stopped') throw new SessionRefusal(fresh, new SessionError('notReady', { message: UPDATE_TO_WRITE }));
+      if (fresh.phase.kind === 'stopped') {
+        const detail = engine && plain<Status>(engine.run(e => e.status())).detail;
+        throw new SessionRefusal(fresh, new SessionError('notReady', { message: detail ?? UPDATE_TO_WRITE }));
+      }
       if (fresh.phase.kind !== 'ready' || !engine || !custody) throw new SessionRefusal(fresh, new SessionError('notReady'));
       if (observed !== this.revision) throw new SessionRefusal(fresh, new SessionError('staleRevision'));
       if (!this.configuration.namespaces.includes(command.namespace) || !this.access.includes('write')) throw new SessionError('invalidCommand');
@@ -1290,7 +1293,6 @@ export class SessionWorker {
               if (!other || !other.isAllowed || !publicHead) { stopped = { kind: 'callNotBound', why: 'a request for another host than the configured home' }; break homeLoop; }
               target = other;
             }
-            if (request.method !== glue.HttpMethod.Get) progress = true;
             // The exchange deadline covers the transport, whatever the transport does with its signal.
             const deadline = new AbortController();
             const timer = setTimeout(() => deadline.abort(), Math.max(1, this.exchangeTimeMs - elapsed()));
@@ -1311,12 +1313,13 @@ export class SessionWorker {
             } finally { clearTimeout(timer); }
             const limit = HomeLimits.responseBytes(request.url);
             if (answer.body.length > limit) { stopped = { kind: 'responseTooLarge', limit }; break homeLoop; }
+            if (request.method !== glue.HttpMethod.Get && answer.status < 400) progress = true;
             // A home's answer that carries a §1 result (spec §14, §19): read only the `result`, validated against the result
             // grammar and bounded (`homeRefusal`), never any other byte of the body. It is the home's word about one
             // request, not a verified state of the account.
             let refusedCall: HomeProblem | undefined;
             const refusal = request.home === home.id ? homeRefusal(answer) : undefined;
-            if (refusal) {
+            if (refusal && !(refusal.status === 422 && refusal.code === 'newerFormat' && outgoing.method === 'POST' && request.url.endsWith('/authority'))) {
               if (refusal.retryAfterSeconds !== undefined) this.notBefore.set(home.id, this.nowMs + refusal.retryAfterSeconds * 1000);
               const retry = refusal.retryAfterSeconds !== undefined ? { retryAfterSeconds: refusal.retryAfterSeconds } : {};
               if (refusal.status === 503 && refusal.code === 'unavailable') {
@@ -1357,6 +1360,13 @@ export class SessionWorker {
               return r;
             });
             for (const fault of report.faults) {
+              if (fault.code === 'newerFormat' && fault.what === 'authority' && fault.why) {
+                const warning = fault.why;
+                if (!result.issues.some(i => i.home === home.id && i.problem.kind === 'authorityDeferred' && i.problem.warning === warning)) {
+                  result.issues.push({ home: home.id, problem: { kind: 'authorityDeferred', warning } });
+                }
+                continue;
+              }
               result.faults.push({ home: home.id, fault });
               if (fault.kind === glue.ExchangeFaultKind.Unauthorized) result.unauthorized = true;
             }

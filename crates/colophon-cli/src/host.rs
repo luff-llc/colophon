@@ -142,6 +142,10 @@ pub struct Synced {
     pub changed: Vec<String>,
     /// What the homes did that was not followed, in words.
     pub faults: Vec<String>,
+    /// Deferred authority uploads, which leave the rest of the pass available.
+    pub warnings: Vec<String>,
+    /// The local stop's update message, when this account cannot run an exchange.
+    pub stopped: Option<String>,
     /// The first of those that means the sync did not do its work: a sync with one fails.
     pub failure: Option<CliError>,
 }
@@ -450,14 +454,20 @@ impl Session {
     /// that the home does not. Honours a home's `Retry-After`.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
         let now = env.now();
+        self.engine.advance(now)?;
+        self.engine.refresh(self.replica.listing()?)?;
+        let mut out = Synced::default();
+        if self.engine.stopped().is_some() {
+            out.stopped = self.engine.status().detail;
+            self.persist()?;
+            return Ok(out);
+        }
         if let Some(until) = self.state.backoff_until_ms.filter(|u| *u > now) {
             return Err(CliError::Transport {
                 detail: "the home asked us to wait before calling again".into(),
                 retry_after: Some(((until - now) as u64).div_ceil(1000)),
             });
         }
-        self.engine.advance(now)?;
-        self.engine.refresh(self.replica.listing()?)?;
         let homes: Vec<String> = self
             .engine
             .exchange_homes()
@@ -471,13 +481,16 @@ impl Session {
                 "the account names no home",
             ));
         }
-        let mut out = Synced::default();
         let mut outcome = Ok(());
         'homes: for home in &homes {
             for _ in 0..MAX_PASSES {
                 match self.pass(env, home, &mut out) {
                     Ok(true) => continue,
                     Ok(false) => break,
+                    Err(_) if self.engine.stopped().is_some() => {
+                        out.stopped = self.engine.status().detail;
+                        break 'homes;
+                    }
                     Err(e) => {
                         outcome = Err(e);
                         break 'homes;
@@ -485,7 +498,7 @@ impl Session {
                 }
             }
         }
-        if outcome.is_ok() {
+        if outcome.is_ok() && out.stopped.is_none() {
             // A feed left for the next sync may hold one of our records: release nothing then.
             let complete = !out.faults.iter().any(|f| f.starts_with("more of"));
             self.settle_after_sync(complete);
@@ -494,6 +507,9 @@ impl Session {
         }
         // What was verified and stored is committed even when a pass failed.
         self.persist()?;
+        for warning in &out.warnings {
+            env.say(&format!("Warning: {warning}"));
+        }
         outcome?;
         if let Some(e) = out.failure.take() {
             return Err(e);
@@ -562,6 +578,12 @@ impl Session {
                         }
                     }
                     for f in &report.faults {
+                        if let Fault::AuthorityDeferred { detail, .. } = f {
+                            if !out.warnings.contains(detail) {
+                                out.warnings.push(detail.clone());
+                            }
+                            continue;
+                        }
                         out.faults.push(describe(f));
                         if out.failure.is_none() {
                             out.failure = failure_of(f);
@@ -731,6 +753,7 @@ fn failure_of(f: &Fault) -> Option<CliError> {
                  ended. Ask the library's owner"
             ),
         )),
-        Fault::More { .. } | Fault::CursorReset { .. } | Fault::Race { .. } => None,
+        Fault::More { .. } | Fault::CursorReset { .. } | Fault::Race { .. }
+        | Fault::AuthorityDeferred { .. } => None,
     }
 }
