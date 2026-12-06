@@ -149,13 +149,12 @@ impl Rules {
             if from == to {
                 continue;
             }
-            let allowed = match from {
+            let allowed = match from.filter(|value| value.as_str() != Some("")) {
                 None => transitions.get(""),
-                Some(v) if v.as_str() != Some("") => transitions
+                Some(v) => transitions
                     .iter()
                     .find(|(key, _)| matches(v, key))
                     .map(|(_, set)| set),
-                Some(_) => None,
             };
             if !to
                 .zip(allowed)
@@ -202,5 +201,42 @@ impl Rules {
                 .required_when
                 .keys()
                 .all(|test| old.required_when.contains_key(test) || !fields.contains_key(&test.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v05::kinds::{Kind, KindState, Kinds, OperationView};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[test]
+    fn an_empty_transition_source_uses_the_initial_choices() {
+        let mut document = json!({
+            "name": "task", "version": 2, "merge": "fields", "maxBytes": 120,
+            "fields": {"status": {"type": "string"}}, "required": ["status"],
+        });
+        let kinds = Arc::new(Kinds::parse(vec![document.clone()]).expect("unrestricted kind"));
+        let mut state = KindState::new(kinds);
+        state.apply(&OperationView {
+            id: "a".into(),
+            kind: "task".into(),
+            author: "writer".into(),
+            author_label: "Writer".into(),
+            origin: "person".into(),
+            clock: 1,
+            authority: None,
+            created: "2026-12-05T00:00:00Z".into(),
+            payload: json!({"id": "x", "status": ""}),
+        });
+        assert_eq!(state.records["task"]["x"].fields["status"].0, "");
+        document["rules"] = json!({"transitions": {"status": {"": ["open"], "open": ["done"]}}});
+        let kind = Kind::parse(document).expect("kind with transition rules");
+        let check = |status| {
+            state.validate(&kind, &json!({"id": "x", "status": status}), "writer", false)
+        };
+        assert!(check("open").is_ok());
+        assert!(check("done").is_err());
     }
 }
