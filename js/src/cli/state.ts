@@ -173,7 +173,8 @@ export async function sync(session: ColophonSession, home: string, attempts = 3,
     const code = syncRefusal(session);
     if (!code && ok && !session.homeIssues.length && !session.homeFaults.length) return;
     if (attempt + 1 === attempts || (code && code !== 'unavailable')) {
-      throw new CliError(code ?? 'syncFailed', 'The home exchange did not complete.');
+      const state = session.state.syncState;
+      throw new CliError(code ?? 'syncFailed', state.kind === 'error' ? state.reason : 'The home exchange did not complete.');
     }
     await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
   }

@@ -214,6 +214,16 @@ pub enum Kind {
     },
 }
 
+/// The feature that requires a home to advertise authority v2 before receiving this entry.
+pub fn authority_v2_feature(kind: &str) -> Option<&'static str> {
+    match kind {
+        "namespace.add.v2" => Some("Colophon kind documents v2 or sealed namespace.add"),
+        "kind.update" => Some("kind.update"),
+        "member.link" => Some("member.link"),
+        _ => None,
+    }
+}
+
 fn embed(list: &[Vec<u8>]) -> Value {
     Value::Array(
         list.iter()

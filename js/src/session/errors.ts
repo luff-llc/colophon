@@ -13,7 +13,7 @@ export class StorageError extends Error {
   static limitExceeded(): StorageError { return new StorageError('limitExceeded', 'Storage limit exceeded'); }
 }
 
-export type SessionErrorCode = 'notReady' | 'staleRevision' | 'destinationChanged' | 'invalidCommand' | 'noHome' | 'ownerRequired' | 'noOwnerController' | 'insecureHome' | 'cancelled';
+export type SessionErrorCode = 'notReady' | 'staleRevision' | 'destinationChanged' | 'invalidCommand' | 'noHome' | 'ownerRequired' | 'noOwnerController' | 'insecureHome' | 'unsupportedHomeAuthority' | 'cancelled';
 const sessionMessages: Record<SessionErrorCode, string> = {
   notReady: 'The library is not ready. Restore access and retry.',
   staleRevision: 'The library changed while this action was open. Review the current values and try again.',
@@ -23,6 +23,7 @@ const sessionMessages: Record<SessionErrorCode, string> = {
   ownerRequired: "This step needs the account owner's key.",
   noOwnerController: 'No owner controller is configured.',
   insecureHome: 'A home must be reached over HTTPS. This one is not, so it was not used.',
+  unsupportedHomeAuthority: 'This home does not support the requested authority feature. No authority entry was signed or sent.',
   cancelled: 'The operation was cancelled.',
 };
 export class SessionError extends Error {

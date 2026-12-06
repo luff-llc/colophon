@@ -435,7 +435,7 @@ never for access.
 **CORS and caching.** Every answer, whoever writes it, carries `Cache-Control: no-store,
 no-transform` and no `Content-Encoding`; with a CORS list, `Vary: Origin`, and for a listed
 origin `Access-Control-Allow-Origin` and `Access-Control-Expose-Headers: ETag, Retry-After,
-WWW-Authenticate` (never `Allow-Credentials`). `OPTIONS` is answered before any slot, call or
+WWW-Authenticate, Colophon-Authority` (never `Allow-Credentials`). `OPTIONS` is answered before any slot, call or
 rate work: 204, with the allowed methods (`GET, POST, PUT, OPTIONS`) and headers
 (`Authorization, Content-Type, If-Match, If-None-Match`) and `Access-Control-Max-Age: 600` for a
 listed origin's preflight.
@@ -463,6 +463,13 @@ A container image configured by environment variables, with its key, token and d
 volume, is described in [`docs/self-hosting/docker.md`](../docs/self-hosting/docker.md).
 
 ## What a home serves
+
+The public `GET {base}/head` response advertises `Colophon-Authority: 2` when the
+loaded home module supports v2 kind documents, sealed namespace declarations,
+`kind.update` and `member.link`. A provisioned slot can advertise support while
+its first head is still missing. With no advertisement the client uses v1
+authority. Clients and peer homes send batches containing v2 entries to
+`POST {base}/authority/v2`. Older homes refuse this path before admission.
 
 At `{base}` (`/v1/libraries/<slot>`), a home adds the endpoints from 0.5 §14 and the
 proposed 0.6 batch read to the 0.3 endpoints (`changes`, `records/...`).

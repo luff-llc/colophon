@@ -54,7 +54,7 @@ export function sha256(bytes) { return createHash('sha256').update(bytes).digest
 
 // Cross-origin answers (operator behaviour, not protocol). CORS is not access control: no
 // decision about a request reads `Origin`; it only chooses which headers decorate the answer.
-const CORS_EXPOSE = 'ETag, Retry-After, WWW-Authenticate';
+const CORS_EXPOSE = 'ETag, Retry-After, WWW-Authenticate, Colophon-Authority';
 const CORS_METHODS = 'GET, POST, PUT, OPTIONS';
 const CORS_HEADERS = 'Authorization, Content-Type, If-Match, If-None-Match';
 const CORS_MAX_AGE = '600';
@@ -628,6 +628,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     homeModule = home.wasm instanceof HomeModule ? home.wasm : await HomeModule.load(home.wasm, { resetBytes: moduleMemoryBytes(home.moduleMemoryMB) });
     homeKey = await HomeKey.fromJwk(home.key, homeModule);
   }
+  const authorityVersion = homeModule?.call({ op: 'limits' }).authorityVersion;
   // Every row against this relay's settings and key, through the module. Nothing is repaired.
   table.validate(provisioning, (slot, e) => homeModule.call({ op: 'member_request', account: e.account,
     signing: homeKey.point.toString('base64'), endpoint: `${e.base}/`, request: e.request }));
@@ -706,7 +707,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
         if (isHome) {
           s.home = new HomeSlot({
             slot: s, wasm: homeModule, key: homeKey, base: homeSlots.get(name).base, account: homeSlots.get(name).account,
-            clock, resolve, tracing, stream: streamOptions(streamOptionsIn), scheduled: tickMs > 0,
+            clock, resolve, tracing, authorityVersion, stream: streamOptions(streamOptionsIn), scheduled: tickMs > 0,
             deps: { HttpError, send, readBody, readBatchBody, serveBatch, clampInt, clientAddress, isJsonType, reach, firstChanges, serveChanges, serveRecord, forwarding },
             limits: { ...effective, requestsPerMinute: effective.requestsPerMinute ?? 0 },
           });

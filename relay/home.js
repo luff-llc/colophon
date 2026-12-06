@@ -995,6 +995,9 @@ export class HomeSlot {
       throw new HttpError(400, 'Noncanonical home path');
     }
     await this.rateGate(req, section, rest);
+    if (section === 'head' && rest === undefined && req.method === 'GET' && !url.search && this.authorityVersion === 2) {
+      res.setHeader('colophon-authority', '2');
+    }
     if (section === 'routes') {
       if (req.url.includes('?')) {
         throw new HttpError(400, 'Invalid notice route URL');
@@ -1396,7 +1399,8 @@ export class HomeSlot {
       response = await new Promise((resolve, reject) => {
         const req = https.request({ hostname: addresses[0].address, servername: url.hostname,
           path: url.pathname, method: init.method, agent: false, rejectUnauthorized: true, signal,
-          headers: { ...init.headers, host: url.host, 'content-length': Buffer.byteLength(init.body) } }, res => {
+          headers: { ...init.headers, host: url.host,
+            ...(init.body === undefined ? {} : { 'content-length': Buffer.byteLength(init.body) }) } }, res => {
           resolve({ status: res.statusCode, headers: new Headers(res.headers), body: Readable.toWeb(res) });
         });
         req.on('error', reject);
@@ -1553,12 +1557,27 @@ export class HomeSlot {
       const fwd = this.wasm.call({ op: 'forward_entries', state: this.state, now: this.clock(), peer: peerId });
       return { fwd, head };
     });
+    const mark = fwd.entries.length ? `${fwd.from}:${fwd.entries.length}:${sha(fwd.entries.at(-1))}` : null;
+    const recent = (now) => mark === row.entries && now >= (row.entriesAt ?? 0) && now - (row.entriesAt ?? 0) < ENTRIES_RESEND_MS;
+    if (fwd.authorityV2) {
+      if (recent(Date.now())) return true;
+      const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
+      if (timeout <= 0) return true;
+      const peerHead = await this.fetchPeer(`${base}/head`, {
+        signal: this.peerSignal(timeout), method: 'GET', headers: { 'cache-control': 'no-cache' },
+      });
+      await peerHead.body?.cancel().catch(() => {});
+      if (![200, 404].includes(peerHead.status) || peerHead.headers.get('colophon-authority') !== '2') {
+        row.entries = mark; row.entriesAt = Date.now();
+        await this.saveForward();
+        this.note(`entries ${peerId}`, `Home ${base} does not advertise Colophon authority v2. No authority entries were forwarded.`);
+        return true;
+      }
+    }
     const sendEntries = async (force) => {
       if (!fwd.entries.length) return 0;
-      const mark = `${fwd.from}:${fwd.entries.length}:${sha(fwd.entries[fwd.entries.length - 1])}`;
       const now = Date.now();
-      const at = row.entriesAt ?? 0;
-      if (!force && mark === row.entries && now >= at && now - at < ENTRIES_RESEND_MS) return 0;
+      if (!force && recent(now)) return 0;
       if (now >= deadline) return 0;
       row.entries = mark; row.entriesAt = now;
       await this.saveForward();
@@ -1568,7 +1587,8 @@ export class HomeSlot {
       const body = JSON.stringify({ from, entries, receipts: [] });
       const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
       if (timeout <= 0) return 0;
-      const r = await this.fetchPeer(`${base}/authority`, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      const path = fwd.authorityV2 ? '/authority/v2' : '/authority';
+      const r = await this.fetchPeer(base + path, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body });
       if (r.status === 413 && entries.length > 1) {
         await r.body?.cancel().catch(() => {});
         const half = Math.floor(entries.length / 2);

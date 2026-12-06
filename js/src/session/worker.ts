@@ -1027,15 +1027,51 @@ export class SessionWorker {
     }
   }
 
+  /** Check every appointed home, using the primary endpoint that exchange writes to. */
+  private async requireAuthorityV2(owner: ColophonEngine, feature: string, signal: AbortSignal): Promise<void> {
+    for (const home of plain<Home[]>(owner.run(e => e.exchange_homes()))) {
+      const endpoint = home.endpoints[0];
+      const configured = endpoint && this.homes.find(config => base(config.endpoint) === base(endpoint));
+      let supported = false;
+      if (configured && configured.isAllowed) {
+        throwIfAborted(signal);
+        const waiting = AbortSignal.any([signal, AbortSignal.timeout(Math.min(this.exchangeTimeMs, HomeLimits.requestTimeMs))]);
+        try {
+          const answer = await raceAbort(configured.transport.send({
+            method: 'GET', url: base(configured.endpoint) + '/head', headers: [], body: NOTHING,
+          }, waiting), waiting);
+          const advertised = answer.headers.filter(header => header.name.toLowerCase() === 'colophon-authority');
+          supported = answer.status === 200 && advertised.length === 1 && advertised[0]!.value.trim() === '2';
+        } catch {
+          throwIfAborted(signal);
+        }
+      }
+      if (!supported) throw new SessionError('unsupportedHomeAuthority', {
+        message: `Home ${endpoint ? base(endpoint) : home.label} does not advertise support for ${feature}. No authority entry was signed or sent.`,
+      });
+    }
+  }
+
   /** Declares namespaces with their kinds and optional member grants. */
   addNamespaces(declarationsJson: string, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      const declarations = JSON.parse(declarationsJson) as { kinds?: { version?: unknown }[]; members?: unknown[] }[];
+      const features: string[] = [];
+      if (Array.isArray(declarations)) {
+        if (declarations.some(d => Array.isArray(d?.kinds) && d.kinds.some(kind => kind &&
+          (Object.hasOwn(kind, 'rules') || (typeof kind.version === 'number' && kind.version >= 2))))) {
+          features.push('kind rules (Colophon kind documents v2)');
+        }
+        if (declarations.some(d => Array.isArray(d?.members) && d.members.length)) features.push('sealed namespace.add to existing members');
+      }
+      if (features.length) await this.requireAuthorityV2(owner, features.join(' and '), waiting);
       const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
       await owner.execute(custody, e => withEntropy(32, entropy => e.begin_add_namespaces(declarationsJson, signers, entropy)), this.persistOn(owner), waiting);
     });
   }
   updateKind(namespace: string, document: string, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      await this.requireAuthorityV2(owner, 'kind.update', waiting);
       const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
       await owner.execute(custody, e => e.begin_update_kind(namespace, document, signers, NOTHING), this.persistOn(owner), waiting);
     });
@@ -1065,6 +1101,7 @@ export class SessionWorker {
   linkMember(proof: Uint8Array, transport: HomeTransport | undefined, signal: AbortSignal): Promise<SessionSnapshot> {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(proof);
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      await this.requireAuthorityV2(owner, 'member.link', waiting);
       const claim = this.memberLinkClaim(text);
       if (claim.project !== this.accountId) throw makeFault('Malformed', 'malformed', 'The proof names another project.');
       await this.verifyMemberLink(text, claim, transport, waiting);

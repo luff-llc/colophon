@@ -40,7 +40,7 @@ use colophon_core::v05::write::calls::{
     prepare_receipt, HeadSpec,
 };
 use colophon_core::v05::write::authority::VerifiedObjects;
-use colophon_core::v05::write::{format_date, SignatureResult};
+use colophon_core::v05::write::{authority_v2_feature, format_date, SignatureResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -243,6 +243,7 @@ fn identity(req: &Value) -> R<Value> {
 fn limits() -> Value {
     json!({
         "layouts": [2],
+        "authorityVersion": 2,
         "retentionMs": RETENTION_MS,
         "firstUploadEntries": MAX_FIRST_UPLOAD,
         "replayRows": DEFAULT_REPLAY_ROWS,
@@ -517,6 +518,10 @@ fn access(req: &Value) -> R<Value> {
             "GET" => Class::History,
             "POST" => Class::Admit,
             _ => return not_allowed("GET, POST"),
+        },
+        ("authority", Some("v2")) => match method {
+            "POST" => Class::Admit,
+            _ => return not_allowed("POST"),
         },
         ("pending", Some(d)) => match method {
             "GET" if d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()) => Class::History,
@@ -1834,13 +1839,16 @@ fn forward_entries(req: &Value) -> R<Value> {
     let Some(objects) = v.persisted.objects() else {
         return Ok(none);
     };
-    let by_digest: BTreeMap<String, &Vec<u8>> = objects
+    let by_digest: BTreeMap<_, _> = objects
         .entries
         .iter()
         .filter_map(|e| {
             AuthEnvelope::parse(e, bounds::AUTHORITY_BODY, bounds::AUTHORITY_BODY * 2, false)
                 .ok()
-                .map(|env| (env.digest, e))
+                .map(|env| {
+                    let feature = env.value["kind"].as_str().and_then(authority_v2_feature);
+                    (env.digest, (e, feature))
+                })
         })
         .collect();
     // Each held entry's seq and `previous`, by digest.
@@ -1908,13 +1916,15 @@ fn forward_entries(req: &Value) -> R<Value> {
     if from as usize > history.len() {
         return Ok(none);
     }
-    let entries: Vec<String> = history
+    let offered: Vec<_> = history
         .iter()
         .skip(from as usize - 1)
         .take(64)
-        .filter_map(|d| by_digest.get(d).map(|b| b64(b)))
+        .filter_map(|d| by_digest.get(d))
         .collect();
-    Ok(json!({"from": from, "entries": entries, "exchange": exchange}))
+    let entries: Vec<_> = offered.iter().map(|(bytes, _)| b64(bytes)).collect();
+    let authority_v2 = offered.iter().any(|(_, feature)| feature.is_some());
+    Ok(json!({"from": from, "entries": entries, "exchange": exchange, "authorityV2": authority_v2}))
 }
 
 /// Whether a peer's answer to `POST {peer}/pending` with one object delivered it: a 200, or a

@@ -32,7 +32,8 @@ use crate::v05::calls::{
 use crate::v05::encoding::{canonical, encode_base64url};
 use crate::v05::history::{Claim, Objects, Principal};
 use crate::v05::records::HeldRecord;
-use crate::v05::{malformed, require, Result};
+use crate::v05::write::authority_v2_feature;
+use crate::v05::{malformed, require, Failure, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -396,6 +397,8 @@ struct Home {
     ahead: Option<Vec<u8>>,
     /// The seq this pass's head covers, when the account accepted it (it is on our branch).
     head_seq: Option<u64>,
+    /// The endpoint advertised authority v2 on this pass's public head.
+    authority_v2: bool,
     /// The request in flight, and whether it carried a call (for the 401 retry).
     last_item: Option<Queued>,
     carried_call: bool,
@@ -448,6 +451,7 @@ impl Default for Home {
             provided: None,
             ahead: None,
             head_seq: None,
+            authority_v2: false,
             last_item: None,
             carried_call: false,
             pass_pages: 0,
@@ -747,6 +751,7 @@ impl<S: RecordSource> Engine<S> {
             if phase == Phase::Head {
                 h.ahead = None;
                 h.head_seq = None;
+                h.authority_v2 = false;
                 h.pass_pages = 0;
                 h.pass_entries = 0;
                 h.pass_seen.clear();
@@ -894,7 +899,7 @@ impl<S: RecordSource> Engine<S> {
                     vec![],
                 );
             }
-            Phase::PushAuthority => self.plan_push_authority(home)?,
+            Phase::PushAuthority => self.plan_push_authority(home, endpoint)?,
             Phase::Pending => {
                 let h = self.home_mut(home);
                 if std::mem::take(&mut h.retry_pending) {
@@ -948,14 +953,15 @@ impl<S: RecordSource> Engine<S> {
         p
     }
 
-    fn plan_push_authority(&mut self, home: &str) -> Result<()> {
-        let acked = self.home_mut(home).acked;
+    fn plan_push_authority(&mut self, home: &str, endpoint: &str) -> Result<()> {
+        let h = self.home_mut(home);
+        let (acked, supports_v2) = (h.acked, h.authority_v2);
         let verified = self.account.head().0;
         if acked >= verified {
             return Ok(());
         }
         let branch = self.account.branch_digests().to_vec();
-        let mut by_digest: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let mut by_digest = BTreeMap::new();
         for e in &self.account.objects().entries {
             if let Ok(env) = crate::v05::history::envelope::AuthEnvelope::parse(
                 e,
@@ -963,20 +969,37 @@ impl<S: RecordSource> Engine<S> {
                 crate::v05::encoding::bounds::AUTHORITY_BODY.saturating_mul(2),
                 false,
             ) {
-                by_digest.entry(env.digest).or_insert_with(|| e.clone());
+                let feature = env.value["kind"].as_str().and_then(authority_v2_feature);
+                by_digest
+                    .entry(env.digest)
+                    .or_insert_with(|| (e.clone(), feature));
+            }
+        }
+        if !supports_v2 {
+            let missing = branch
+                .iter()
+                .skip(acked as usize)
+                .find_map(|digest| by_digest.get(digest).and_then(|(_, feature)| *feature));
+            if let Some(feature) = missing {
+                self.halt(home);
+                return Err(Failure::Unavailable(format!(
+                    "Home {endpoint} does not support {feature}. No authority entries were sent."
+                )));
             }
         }
         let mut seq = acked + 1;
         while seq <= verified {
             let mut entries: Vec<Value> = Vec::new();
+            let mut batch_v2 = false;
             let from = seq;
             while seq <= verified && entries.len() < PAGE {
-                let Some(b) = branch
+                let Some((b, feature)) = branch
                     .get((seq - 1) as usize)
                     .and_then(|d| by_digest.get(d))
                 else {
                     break;
                 };
+                batch_v2 |= feature.is_some();
                 entries.push(serde_json::from_slice(b).map_err(|e| malformed(e.to_string()))?);
                 seq += 1;
             }
@@ -988,7 +1011,12 @@ impl<S: RecordSource> Engine<S> {
                 home,
                 Tag::PushAuthority { last: seq - 1 },
                 Method::Post,
-                "/authority".into(),
+                if batch_v2 {
+                    "/authority/v2"
+                } else {
+                    "/authority"
+                }
+                .into(),
                 body,
                 json_post(),
             );
@@ -1832,6 +1860,14 @@ impl<S: RecordSource> Engine<S> {
     }
 
     fn on_head(&mut self, home: &str, r: &Response, report: &mut Report) -> Result<()> {
+        // A provisioned empty slot has no signed head yet but can advertise its loaded reader.
+        let mut advertised = r
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("colophon-authority"));
+        self.home_mut(home).authority_v2 = matches!(r.status, 200 | 404)
+            && advertised.next().is_some_and(|(_, value)| value.trim() == "2")
+            && advertised.next().is_none();
         match r.status {
             404 => {}
             200 => {

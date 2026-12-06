@@ -48,6 +48,26 @@ describe('offering entries to a peer', () => {
   });
   afterEach(() => { Date.now = realNow; globalThis.fetch = realFetch; });
 
+  test('a v2 authority batch only goes to a peer that advertises support', async () => {
+    const h = slot();
+    const call = h.wasm.call;
+    h.wasm.call = req => req.op === 'forward_entries' ? { ...call(req), authorityV2: true } : call(req);
+    const row = { after: 0, retry: [], head: '' };
+    const requests = [];
+    let advertise = false;
+    now = 1_000;
+    globalThis.fetch = async (url, init) => {
+      requests.push([init.method, new URL(url).pathname]);
+      return { status: 200, headers: new Headers(advertise ? { 'colophon-authority': '2' } : {}) };
+    };
+    await h.forwardTo('http://peer.test', row, PEER);
+    assert.deepEqual(requests, [['GET', '/head']]);
+    advertise = true;
+    now += 2_000;
+    await h.forwardTo('http://peer.test', row, PEER);
+    assert.deepEqual(requests, [['GET', '/head'], ['GET', '/head'], ['POST', '/authority/v2']]);
+  });
+
   test('the time of the last offer is saved with the forwarding state', async () => {
     const h = slot();
     const row = (h.forward.peers[PEER] = { after: 0, retry: [], head: '' });

@@ -9,7 +9,17 @@ test('both members see which concurrent transition their kind fold dropped', asy
   await init();
   const host = new BunRelayHost();
   const relay = await RelayHome.make(host, `https://home.test/v1/accounts/kind-race-${crypto.randomUUID()}`);
-  const home = { endpoint: `${relay.base}/`, transport: relay.transport() };
+  const upstream = relay.transport();
+  let advertise = true;
+  let uploads = 0;
+  const home = { endpoint: `${relay.base}/`, transport: {
+    async send(...args: Parameters<typeof upstream.send>) {
+      if (args[0].method === 'POST' && /\/authority(?:\/v2)?$/.test(args[0].url)) uploads++;
+      const answer = await upstream.send(...args);
+      if (!advertise) answer.headers = answer.headers.filter(header => header.name.toLowerCase() !== 'colophon-authority');
+      return answer;
+    },
+  } };
   const devices: Device[] = [];
   const write = async (session: ColophonSession, status: string) => {
     const receipt = await session.perform({ namespace: 'work', kind: 'task', payloadJson: JSON.stringify({ id: 'x', status }) }, session.observedRevision);
@@ -28,10 +38,30 @@ test('both members see which concurrent transition their kind fold dropped', asy
     devices.push(owner);
     await owner.session.create();
     owner.session.stopSync();
-    await owner.session.addNamespaces([{ namespace: 'work', kinds: [{
+    const declaration = [{ namespace: 'work', kinds: [{
       name: 'task', version: 2, merge: 'fields', fields: { status: { type: 'string' } }, required: ['status'], maxBytes: 120,
       rules: { transitions: { status: { '': ['open'], open: ['done', 'cancelled'] } } },
-    }] }]);
+    }] }];
+    assert(await settle(owner), () => owner.describe());
+    const uploadsBefore = uploads;
+    let signatures = 0;
+    const sign = owner.owner.sign;
+    owner.owner.sign = (...args) => { signatures++; return sign.apply(owner.owner, args); };
+    advertise = false;
+    try {
+      await expect(owner.session.addNamespaces(declaration)).rejects.toThrow('No authority entry was signed or sent.');
+      expect(signatures).toBe(0);
+      expect(uploads).toBe(uploadsBefore);
+    } finally { owner.owner.sign = sign; }
+    advertise = true;
+    await owner.session.addNamespaces(declaration);
+    advertise = false;
+    expect(await owner.session.syncNow()).toBe(false);
+    const state = owner.session.state.syncState;
+    assert(state.kind === 'error', () => owner.describe());
+    expect(state.reason).toContain(`Home ${relay.base} does not support Colophon kind documents v2`);
+    expect(uploads).toBe(uploadsBefore);
+    advertise = true;
     assert(await settle(owner), () => owner.describe());
 
     const joinWriter = async () => {

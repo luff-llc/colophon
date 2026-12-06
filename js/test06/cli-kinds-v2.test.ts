@@ -1,6 +1,6 @@
 // The v2 kind and member-link commands against two accounts served by a real local relay.
 import { beforeAll, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run } from '../src/cli/index.js';
@@ -20,10 +20,21 @@ test('CLI: v2 rules, additive updates, existing-member grants and a verified per
   const prefix = origin + '/v1/libraries/';
   const local = new URL(relay.local(port)).origin;
   const fetcher = new FetchHomeTransport({ allowingLoopbackHttp: true });
+  let advertise = true;
+  const authorityUploads: { path: string; kinds: string[] }[] = [];
   const transport: HomeTransport = {
     send: async (request, signal) => {
       await relay.touchClock(port);
-      return fetcher.send({ ...request, url: local + request.url.slice(origin.length) }, signal);
+      if (request.method === 'POST' && /\/authority(?:\/v2)?$/.test(request.url)) {
+        const { entries } = JSON.parse(new TextDecoder().decode(request.body)) as { entries: { body: string }[] };
+        authorityUploads.push({
+          path: new URL(request.url).pathname,
+          kinds: entries.map(entry => JSON.parse(atob(entry.body)).kind as string),
+        });
+      }
+      const answer = await fetcher.send({ ...request, url: local + request.url.slice(origin.length) }, signal);
+      if (!advertise) answer.headers = answer.headers.filter(header => header.name.toLowerCase() !== 'colophon-authority');
+      return answer;
     },
   };
   const invoke = async (directory: string, ...args: string[]) => {
@@ -56,6 +67,37 @@ test('CLI: v2 rules, additive updates, existing-member grants and a verified per
     };
     const kinds = join(root, 'kinds.json');
     writeFileSync(kinds, JSON.stringify([document]));
+    const next = join(root, 'next.json');
+    writeFileSync(next, JSON.stringify({ ...document, version: 3, maxBytes: 200,
+      rules: { ...document.rules, transitions: { status: { '': ['open'], open: ['done', 'doing'] } } } }));
+    const proof = await ok<{ proof: string }>(person, 'members', 'link', admitted.member, '--project', account);
+    const plainKinds = join(root, 'plain.json');
+    const { rules: _rules, ...plain } = document;
+    writeFileSync(plainKinds, JSON.stringify([{ ...plain, version: 1 }]));
+    const plainUpdate = join(root, 'plain-update.json');
+    writeFileSync(plainUpdate, JSON.stringify({ ...plain, maxBytes: 200 }));
+    advertise = false;
+    // Plain v1 namespace declarations still work with no advertisement.
+    await ok(project, 'namespace', 'add', 'plain', '--kinds', plainKinds);
+    const authorityDir = join(project, 'records', 'authority');
+    const held = readdirSync(authorityDir).sort();
+    const uploadsBefore = authorityUploads.length;
+    for (const [feature, args] of [
+      ['kind rules', ['namespace', 'add', 'work', '--kinds', kinds]],
+      ['sealed namespace.add', ['namespaces', 'add', 'sealed', '--kinds', plainKinds, '--members', `${admitted.member}=write`]],
+      ['kind.update', ['kinds', 'update', 'plain', plainUpdate]],
+      ['member.link', ['members', 'link', admitted.member, '--proof', proof.proof]],
+    ] as const) {
+      const rejected = await invoke(project, ...args);
+      expect(rejected.code).toBe(1);
+      const failure = JSON.parse(rejected.errors[0]!);
+      expect(failure.code).toBe('unsupportedHomeAuthority');
+      expect(failure.message).toContain(`Home ${prefix}project1 does not advertise support for ${feature}`);
+      expect(readdirSync(authorityDir).sort()).toEqual(held);
+      expect(authorityUploads.length).toBe(uploadsBefore);
+    }
+    advertise = true;
+    await ok(project, 'namespaces', 'add', 'sealed', '--kinds', plainKinds, '--members', `${admitted.member}=write`);
     const before = await ok<{ member: string }>(project, 'status');
     const after = await ok<{ member: string }>(project, 'namespaces', 'add', 'work', '--kinds', kinds, '--members', `${admitted.member}=write`);
     expect(after.member).toBe(before.member);
@@ -66,17 +108,17 @@ test('CLI: v2 rules, additive updates, existing-member grants and a verified per
     expect(failure.code).toBe('malformed');
     expect(failure.message).toContain('requiredWhen');
 
-    const next = join(root, 'next.json');
-    writeFileSync(next, JSON.stringify({ ...document, version: 3, maxBytes: 200,
-      rules: { ...document.rules, transitions: { status: { '': ['open'], open: ['done', 'doing'] } } } }));
     await ok(project, 'kinds', 'update', 'work', next);
     await ok(member, 'write', 'work', 'task', '{"id":"x","status":"doing"}');
     const read = await ok<{ value: { status: string }; updated: { author: string } }>(
       project, 'read', 'work', 'get', '{"kind":"task","id":"x"}');
     expect(read).toMatchObject({ value: { status: 'doing' }, updated: { author: admitted.member } });
 
-    const proof = await ok<{ proof: string }>(person, 'members', 'link', admitted.member, '--project', account);
     await ok(project, 'members', 'link', admitted.member, '--proof', proof.proof);
+    for (const kind of ['namespace.add.v2', 'kind.update', 'member.link']) {
+      expect(new Set(authorityUploads.filter(upload => upload.kinds.includes(kind)).map(upload => upload.path)))
+        .toEqual(new Set(['/v1/libraries/project1/authority/v2']));
+    }
     const listed = await ok<{ member: string; linkedPerson?: { account: string } }[]>(member, 'members', 'list');
     expect(listed.find(entry => entry.member === admitted.member)?.linkedPerson?.account).toBe(personal.account);
   } finally {
