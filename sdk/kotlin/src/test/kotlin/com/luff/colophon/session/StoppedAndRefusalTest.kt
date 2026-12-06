@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.AccountException
 import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpMethod
@@ -71,7 +72,9 @@ class StoppedAccountTest {
             assertTrue(device.session.hasUsableContent)
             assertEquals(1, items(device.session))
             // A write is refused, and the phase stays.
-            assertFails { note(device.session, "after") }
+            val refusal = assertFailsWith<AccountException.NewerFormat> { note(device.session, "after") }
+            assertEquals("newerFormat", refusal.code)
+            assertEquals("Update to a newer Colophon to keep writing to this library", refusal.detail)
             assertTrue(device.session.phase.isStopped, device.describe())
             assertEquals(1, device.medium.listing().count { it.path.startsWith("ops/") }, "nothing new was written")
             // No exchange runs: not a failure, and no home is contacted.

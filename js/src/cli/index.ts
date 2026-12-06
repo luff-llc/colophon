@@ -49,14 +49,21 @@ async function publish(session: ColophonSession, home: string, value: unknown): 
   return value;
 }
 
+async function connectForCommand(session: ColophonSession, config: Configuration, command: string): Promise<void> {
+  try { await connect(session, config); }
+  catch (error) {
+    if (command !== 'read' || session.phase.kind !== 'stopped' || !(error instanceof CliError) || error.code !== 'newerFormat') throw error;
+  }
+}
+
 async function status(session: ColophonSession, config: Configuration) {
-  let lastSync: { ok: boolean; code?: string; at?: number; retryAt?: string };
+  let lastSync: { ok: boolean; code?: string; message?: string; at?: number; retryAt?: string };
   try {
     await connect(session, config);
     lastSync = { ok: true, at: session.state.lastSyncedMs };
   } catch (error) {
-    const { code, retryAt } = errorInfo(error);
-    lastSync = { ok: false, code, ...(retryAt === undefined ? {} : { retryAt }) };
+    const { code, message, retryAt } = errorInfo(error);
+    lastSync = { ok: false, code, ...(code === 'newerFormat' ? { message } : {}), ...(retryAt === undefined ? {} : { retryAt }) };
   }
   const member = session.members.find(m => m.id === session.memberId);
   return {
@@ -199,10 +206,10 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
 
     // A watch waits for the home's call allowance; every other command reports when to retry.
     let refused: CliError | undefined;
-    try { await connect(session, config); }
+    try { await connectForCommand(session, config, command); }
     catch (error) {
-      if (!(command === 'inbox' && flags.has('watch') && error instanceof CliError && error.retryAt !== undefined)) throw error;
-      refused = error;
+      if (command === 'inbox' && flags.has('watch') && error instanceof CliError && error.retryAt !== undefined) refused = error;
+      else throw error;
     }
     const [first, second, third] = positionals;
     // A namespace declaration can grant access to this existing key. Open that verified scope
@@ -216,7 +223,7 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
         session = (await open(directory, config, options)).session;
         await session.restore();
         session.stopSync();
-        await connect(session, config);
+        await connectForCommand(session, config, command);
       }
     }
     switch (command) {

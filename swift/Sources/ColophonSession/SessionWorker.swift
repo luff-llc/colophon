@@ -66,7 +66,7 @@ func memberReadiness(_ member: AccountMember?, nowMs: Int64, namespaces: [String
 }
 
 /// A refusal that carries the fresh snapshot so the facade shows what the person must now see.
-struct SessionRefusal: Error { let snapshot: SessionSnapshot; let error: SessionError }
+struct SessionRefusal: Error { let snapshot: SessionSnapshot; let error: any Error }
 
 /// A batch write stopped at `index`: `receipts` are the durable commands before it, `snapshot` the one built after them
 /// or the error that kept it from being built (nil when nothing was written and the engine is unchanged).
@@ -1666,12 +1666,26 @@ actor SessionWorker {
     /// Reconciles and checks a write may go ahead (inside the gate): the session is ready and `observed` is the current
     /// revision. Only a refusal builds the full snapshot it carries.
     private func writable(observed: UInt64) async throws -> (ColophonEngine, KeyCustody) {
-        if let settled = try await reconcileEngine() { throw SessionRefusal(snapshot: settled, error: .notReady) }
+        if let settled = try await reconcileEngine() { throw try await writeRefusal(settled) }
         guard try await readyForWrite(), let engine, let custody = memberCustody else {
-            throw SessionRefusal(snapshot: try await build(), error: .notReady)
+            throw try await writeRefusal(build())
         }
-        guard observed == revision else { throw SessionRefusal(snapshot: try await build(), error: .staleRevision) }
+        guard observed == revision else { throw SessionRefusal(snapshot: try await build(), error: SessionError.staleRevision) }
         return (engine, custody)
+    }
+
+    private func writeRefusal(_ snapshot: SessionSnapshot) async throws -> SessionRefusal {
+        guard snapshot.phase.isStopped || snapshot.phase == .updateRequired else {
+            return SessionRefusal(snapshot: snapshot, error: SessionError.notReady)
+        }
+        return SessionRefusal(snapshot: snapshot, error: try await writingUpdateError())
+    }
+
+    func writingUpdateError() async throws -> ColophonError {
+        let status = try await engine?.run { try $0.status() }
+        return ColophonError.newerFormat(
+            code: "newerFormat", detail: status?.detail ?? "Update to a newer Colophon to keep writing to this library"
+        )
     }
 
     /// A command this session may write: a configured namespace, write access, and a payload within its ceiling.

@@ -487,13 +487,14 @@ export class ColophonSession {
     try {
       const result = await this.worker.exchange(signal);
       if (result.stopped) { this.set({ syncState: { kind: 'disabled' } }); await this.refreshKeeping(true); return true; }
+      const lastError = result.faults.find(({ fault }) => fault.code === 'newerFormat')?.fault.why;
       // A home that answered `503 {"result":"unavailable"}` is not available: shown so, retried with backoff (never as this
       // device being stopped, which only its own verified history decides).
       if (result.homeUnavailable && !result.changed) {
-        this.set({ homeFaults: result.faults, homeIssues: result.issues, syncState: { kind: 'offline', reason: HomeWords.unavailable } });
+        this.set({ homeFaults: result.faults, homeIssues: result.issues, lastError, syncState: { kind: 'offline', reason: HomeWords.unavailable } });
         return false;
       }
-      this.set({ homeFaults: result.faults, homeIssues: result.issues, lastSyncedMs: Date.now(),
+      this.set({ homeFaults: result.faults, homeIssues: result.issues, lastError, lastSyncedMs: Date.now(),
         syncState: result.unauthorized ? { kind: 'unauthorized' } : result.failed ? { kind: 'error', reason: 'a pass could not finish: the engine was still waiting' } : { kind: 'idle' } });
       if (result.changed || this.phase.kind !== 'ready') await this.refreshKeeping(true);
       else { try { this.apply(await this.worker.currentSnapshot()); } catch { /* the next refresh shows it */ } }
@@ -564,7 +565,9 @@ export class ColophonSession {
     this.set({
       phase: s.phase, revision: s.revision, namespaceRevisions: s.namespaceRevisions, libraryId: s.libraryId ?? this.current.libraryId,
       memberId: s.memberId ?? this.current.memberId, members: s.members, requests: s.requests, notices: s.notices, homes: s.homes, setupPending: s.setupPending,
-      duties: { ...s.duties, submissions: this.sortedSubmissions() }, lastError: undefined,
+      duties: { ...s.duties, submissions: this.sortedSubmissions() },
+      lastError: s.phase.kind === 'stopped' && s.phase.layout !== undefined ? undefined : s.updateMessage
+        ?? (lost ? undefined : this.current.homeFaults.find(({ fault }) => fault.code === 'newerFormat')?.fault.why),
     });
     this.usable = !lost;
     if (!lost) this.scheduleCheckpoint();

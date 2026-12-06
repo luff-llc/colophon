@@ -169,6 +169,8 @@ pub enum Fault {
         what: String,
         /// The code.
         code: String,
+        /// An actionable diagnostic synthesized from the request and the result.
+        detail: Option<String>,
     },
     /// An immutable path holds different bytes on the home (412): reported, never overwritten.
     Conflict {
@@ -307,6 +309,7 @@ enum Tag {
     PullAuthority,
     PushAuthority {
         last: u64,
+        kind: Option<String>,
     },
     PullPending,
     PushPending {
@@ -955,7 +958,7 @@ impl<S: RecordSource> Engine<S> {
             return Ok(());
         }
         let branch = self.account.branch_digests().to_vec();
-        let mut by_digest: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let mut by_digest = BTreeMap::new();
         for e in &self.account.objects().entries {
             if let Ok(env) = crate::v05::history::envelope::AuthEnvelope::parse(
                 e,
@@ -963,21 +966,24 @@ impl<S: RecordSource> Engine<S> {
                 crate::v05::encoding::bounds::AUTHORITY_BODY.saturating_mul(2),
                 false,
             ) {
-                by_digest.entry(env.digest).or_insert_with(|| e.clone());
+                let kind = env.value["kind"].as_str().map(str::to_owned);
+                by_digest.entry(env.digest).or_insert_with(|| (e.clone(), kind));
             }
         }
         let mut seq = acked + 1;
         while seq <= verified {
             let mut entries: Vec<Value> = Vec::new();
+            let mut kind = None;
             let from = seq;
             while seq <= verified && entries.len() < PAGE {
-                let Some(b) = branch
+                let Some((b, entry_kind)) = branch
                     .get((seq - 1) as usize)
                     .and_then(|d| by_digest.get(d))
                 else {
                     break;
                 };
                 entries.push(serde_json::from_slice(b).map_err(|e| malformed(e.to_string()))?);
+                kind = if entries.len() == 1 { entry_kind.clone() } else { None };
                 seq += 1;
             }
             if entries.is_empty() {
@@ -986,7 +992,7 @@ impl<S: RecordSource> Engine<S> {
             let body = canonical(&json!({"from": from, "entries": entries, "receipts": []}))?;
             self.enqueue(
                 home,
-                Tag::PushAuthority { last: seq - 1 },
+                Tag::PushAuthority { last: seq - 1, kind },
                 Method::Post,
                 "/authority".into(),
                 body,
@@ -1591,6 +1597,7 @@ impl<S: RecordSource> Engine<S> {
                         home: home.into(),
                         what: item.as_ref().map(|i| format!("{} {}", i.1.as_str(), i.2)).unwrap_or_default(),
                         code,
+                        detail: None,
                     });
                     return Ok(report);
                 }
@@ -1626,8 +1633,8 @@ impl<S: RecordSource> Engine<S> {
             Tag::Head => self.on_head(home, &response, &mut report)?,
             Tag::PeerHead { .. } => {}
             Tag::PullAuthority => self.on_pull_authority(home, &response, &mut report)?,
-            Tag::PushAuthority { last } => {
-                self.on_push_authority(home, last, &response, &mut report)?
+            Tag::PushAuthority { last, kind } => {
+                self.on_push_authority(home, last, kind.as_deref(), &response, &mut report)?
             }
             Tag::PullPending => self.on_pull_pending(home, &response, &mut report)?,
             Tag::PushPending { digests, receipts } => {
@@ -2080,6 +2087,7 @@ impl<S: RecordSource> Engine<S> {
         &mut self,
         home: &str,
         last: u64,
+        kind: Option<&str>,
         r: &Response,
         report: &mut Report,
     ) -> Result<()> {
@@ -2147,12 +2155,30 @@ impl<S: RecordSource> Engine<S> {
                             .or_else(|| v["result"].as_str().map(str::to_string))
                     })
                     .unwrap_or_else(|| "refused".into());
+                let detail = if code == "newerFormat" {
+                    // The remaining uploads depend on the refused entry. Pending and record
+                    // exchange can still use the authority already acknowledged by this home.
+                    self.home_mut(home).queue.retain(|item| !matches!(item.0, Tag::PushAuthority { .. }));
+                    let endpoint = self.account.homes().into_iter().find(|h| h.id == home)
+                        .and_then(|h| h.endpoints.first().map(|e| base_of(e)))
+                        .unwrap_or_else(|| home.to_owned());
+                    let (entry, stored) = match kind {
+                        Some(kind) => (format!("this {kind} entry"), "Nothing was stored."),
+                        None => ("an authority entry in this upload".into(), "The refused entry was not stored."),
+                    };
+                    Some(format!("Home {endpoint} runs an older Colophon and cannot read {entry}. \
+                        Upgrade the home to Colophon {} or later. {stored} Upload the entry again after upgrading.",
+                        env!("CARGO_PKG_VERSION")))
+                } else {
+                    self.halt(home);
+                    None
+                };
                 report.faults.push(Fault::Refused {
                     home: home.into(),
                     what: "authority".into(),
                     code,
+                    detail,
                 });
-                self.halt(home);
             }
             s => {
                 report.faults.push(Fault::Status {
@@ -2468,6 +2494,7 @@ impl<S: RecordSource> Engine<S> {
                     home: home.into(),
                     what: digests.join(","),
                     code,
+                    detail: None,
                 });
             }
             s => report.faults.push(Fault::Status {
@@ -2967,6 +2994,7 @@ impl<S: RecordSource> Engine<S> {
                 home: home.into(),
                 what: path.into(),
                 code: "a live slot needs a condition".into(),
+                detail: None,
             }),
             s => report.faults.push(Fault::Status {
                 home: home.into(),

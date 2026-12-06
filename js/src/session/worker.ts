@@ -22,6 +22,7 @@ const methodName = (m: glue.HttpMethod): 'GET' | 'POST' | 'PUT' => m === glue.Ht
 const base = (text: string): string => text.endsWith('/') ? text.slice(0, -1) : text;
 const trimSlashes = (text: string): string => text.replace(/^\/+|\/+$/g, '');
 const keepEverything = (): glue.RevokeKeep => new glue.RevokeKeep(glue.KeepMode.Everything, [], []);
+const updateMessage = 'Update to a newer Colophon to keep writing to this library';
 
 /** One operation at a time, in arrival order, across awaits. */
 class Gate {
@@ -181,7 +182,7 @@ export class SessionWorker {
     try {
       if (!this.engine) await this.openEngine(entries, signal); else await this.refreshEngine(entries, signal);
     } catch (error) {
-      if (isAccountFault(error) && error.kind === 'NewerFormat') { this.engine?.discard(); this.engine = undefined; return this.snapshot({ kind: 'updateRequired' }); }
+      if (isAccountFault(error) && error.kind === 'NewerFormat') { this.engine?.discard(); this.engine = undefined; return this.snapshot({ kind: 'updateRequired' }, { updateMessage }); }
       if (isAccountFault(error) && error.kind === 'Integrity') { this.engine?.discard(); this.engine = undefined; }
       throw error;
     }
@@ -273,7 +274,7 @@ export class SessionWorker {
     this.lastPhase = phase; this.lastRevisions = revisions;
     return { phase, revision: this.revision, namespaceRevisions: revisions, libraryId: this.accountId, memberId: this.memberId,
       members: more.members ?? [], requests: more.requests ?? [], notices: more.notices ?? emptyNotices, homes: more.homes ?? [], duties: more.duties ?? noDuties,
-      setupPending: this.journal.setupPending };
+      setupPending: this.journal.setupPending, updateMessage: more.updateMessage };
   }
 
   /**
@@ -281,7 +282,7 @@ export class SessionWorker {
    * stop (revisions are published for the namespaces this member may read); no notices or duties are computed: a
    * stopped reader answers no question of currency, and the host builds nothing.
    */
-  private async stoppedSnapshot(engine: ColophonEngine, stop: AccountStop, standing: Standing): Promise<SessionSnapshot> {
+  private async stoppedSnapshot(engine: ColophonEngine, stop: AccountStop, standing: Standing, detail?: string): Promise<SessionSnapshot> {
     // The moment the stop is verified it is persisted (the sealed saved state carries it as a floor).
     if (this.lastPhase.kind !== 'stopped' && this.accountId !== undefined) await this.persistSaved(engine, this.accountId);
     const members = plain<AccountMember[]>(engine.run(e => e.members()));
@@ -294,7 +295,7 @@ export class SessionWorker {
       if (Object.keys(revisions).length > 0) revisions['colophon.authority'] = engine.run(e => e.head_seq());
     }
     const phase: SessionPhase = stop.layout === undefined ? { kind: 'stopped', seq: Number(stop.seq) } : { kind: 'stopped', seq: Number(stop.seq), layout: Number(stop.layout) };
-    return this.snapshot(phase, { members, namespaceRevisions: revisions, homes });
+    return this.snapshot(phase, { members, namespaceRevisions: revisions, homes, updateMessage: detail ?? updateMessage });
   }
 
   private async build(): Promise<SessionSnapshot> {
@@ -302,8 +303,8 @@ export class SessionWorker {
     if (!engine) return this.snapshot(this.lockedFlag ? { kind: 'locked' } : { kind: 'noLibrary' });
     const standing = plain<Standing>(engine.run(e => e.me()));
     const status = plain<Status>(engine.run(e => e.status()));
-    if (status.stopped) return await this.stoppedSnapshot(engine, status.stopped, standing);
-    if (status.kind === glue.StatusKind.NewerFormat) return this.snapshot({ kind: 'updateRequired' });
+    if (status.stopped) return await this.stoppedSnapshot(engine, status.stopped, standing, status.detail);
+    if (status.kind === glue.StatusKind.NewerFormat) return this.snapshot({ kind: 'updateRequired' }, { updateMessage });
     const members = plain<AccountMember[]>(engine.run(e => e.members()));
     const requests = this.pendingRequests(members);
     const homes = plain<Home[]>(engine.run(e => e.homes()));
@@ -1158,6 +1159,7 @@ export class SessionWorker {
     return this.gated(async () => {
       const fresh = await this.reconcile(signal);
       const engine = this.engine; const custody = this.memberCustody;
+      if (fresh.updateMessage) throw new SessionRefusal(fresh, makeFault('NewerFormat', 'newerFormat', fresh.updateMessage));
       if (fresh.phase.kind !== 'ready' || !engine || !custody) throw new SessionRefusal(fresh, new SessionError('notReady'));
       if (observed !== this.revision) throw new SessionRefusal(fresh, new SessionError('staleRevision'));
       if (!this.configuration.namespaces.includes(command.namespace) || !this.access.includes('write')) throw new SessionError('invalidCommand');

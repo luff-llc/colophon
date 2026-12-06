@@ -214,7 +214,7 @@ checkpoint reports the same. A raise that is still provisional, or that a `vetoe
 A stopped engine keeps reading what it holds, as of the stop: `members`, `controllers`, `view_json`, `query_json`,
 blobs, `slots` and the unlock calls. It builds nothing new, and refuses before any signature is asked for: every
 `begin_*` that writes authority or records, `transfer_seed`, `accept_seed_transfer` return
-`NewerFormat`; `begin_link`, `begin_call`, `exchange_next` and `exchange_begin_call` return `Unavailable` (§12.3 step
+`NewerFormat` with an update message; `begin_link`, `begin_call`, `exchange_next` and `exchange_begin_call` return `Unavailable` (§12.3 step
 4). `record_due` records the activate that makes a raise final (before that a 0.5 reader records it as any
 activation, §13.6) and nothing after it. The sessions show this as their stopped phase.
 
@@ -236,7 +236,7 @@ and the manifest still needs a write that is refused.
 **The stop is a floor.** `save` persists a verified stop in the sealed saved state, with its seq and layout. An engine
 opened from that state reports `stopped` and builds nothing, even when its store no longer holds the raise: evidence that
 goes missing never undoes a stop on that device. (A final activation is never displaced, so the floor is never cleared.)
-`Status.code` is then the verdict's own; `Status.stopped` comes from the floor. The sessions save the moment they first
+`Status.code` is `newerFormat` and `Status.stopped` comes from the floor. The sessions save the moment they first
 see the stop, and they save in the stopped phase as well as in ready.
 
 **A 403 that names a refusal.** A home's `403 {"result":"refused:<name>"}` to a request that carried no call refuses that

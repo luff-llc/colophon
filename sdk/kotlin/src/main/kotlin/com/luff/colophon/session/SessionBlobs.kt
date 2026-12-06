@@ -77,6 +77,7 @@ suspend fun ColophonSession.putBlob(file: File, namespace: String, mediaType: St
 
 private suspend fun ColophonSession.putBlob(input: () -> InputStream, namespace: String, mediaType: String, reference: String, required: Boolean): ColophonBlob {
     restore()
+    if (phase.isStopped || phase == SessionPhase.UpdateRequired) throw worker.writingUpdateError()
     if (phase != SessionPhase.Ready && phase != SessionPhase.Refreshing) throw SessionError.NotReady()
     val lease = context
     val (digest, size) = withContext(Dispatchers.IO) {
@@ -135,7 +136,7 @@ suspend fun ColophonSession.setBlobReference(blob: ColophonBlob, reference: Stri
 suspend fun ColophonSession.blobAvailability(namespace: String, digest: String): BlobAvailabilityState {
     restore()
     facade { blobDownloads[digest] }?.let { return it }
-    if (phase != SessionPhase.Ready && phase != SessionPhase.Refreshing) return BlobAvailabilityState.Inaccessible("The library is not ready")
+    if (phase != SessionPhase.Ready && phase != SessionPhase.Refreshing && !phase.isStopped) return BlobAvailabilityState.Inaccessible("The library is not ready")
     return try { workerAvailability(namespace, digest) } catch (e: Exception) { BlobAvailabilityState.Inaccessible(e.message ?: "not readable") }
 }
 
@@ -162,11 +163,12 @@ private suspend fun ColophonSession.workerAvailability(namespace: String, digest
  */
 suspend fun ColophonSession.blobData(namespace: String, digest: String, maximumBytes: Long = 16L * 1024 * 1024): ByteArray {
     restore()
-    if (phase != SessionPhase.Ready && phase != SessionPhase.Refreshing) throw SessionError.NotReady()
+    if (phase != SessionPhase.Ready && phase != SessionPhase.Refreshing && !phase.isStopped) throw SessionError.NotReady()
     val lease = context
     val manifest = manifest(namespace, digest)
     if (manifest.size > maximumBytes) throw BlobException.TooLarge()
-    if (workerAvailability(namespace, digest) is BlobAvailabilityState.Missing) fetch(namespace, digest)
+    val availability = workerAvailability(namespace, digest)
+    if (!phase.isStopped && availability is BlobAvailabilityState.Missing) fetch(namespace, digest)
     val engine = worker.requireEngine()
     val out = java.io.ByteArrayOutputStream(manifest.size.toInt())
     val sha = MessageDigest.getInstance("SHA-256")

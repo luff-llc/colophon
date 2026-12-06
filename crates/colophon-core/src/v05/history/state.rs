@@ -3146,6 +3146,10 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
     if !rule_ok {
         return Err(bad_signature("the entry's rule is not met").into());
     }
+    #[cfg(test)]
+    if e.kind == "namespace.add.v2" && super::V1_NAMESPACE_READER.get() {
+        return Err(Failure::NewerFormat("unknown kind namespace.add.v2".into()).into());
+    }
     let mut n = s.clone();
     match e.kind.as_str() {
         "grant" => {

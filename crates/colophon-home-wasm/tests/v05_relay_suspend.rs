@@ -306,7 +306,7 @@ fn a_suspended_slot_refuses_writes_with_subscription_lapsed_serves_every_read_an
     assert!(
         matches!(
             faults.as_slice(),
-            [Fault::Refused { home, what, code }]
+            [Fault::Refused { home, what, code, .. }]
                 if home == &keys.id
                     && what.starts_with("PUT /records/ops/")
                     && code == "refused:subscriptionLapsed"

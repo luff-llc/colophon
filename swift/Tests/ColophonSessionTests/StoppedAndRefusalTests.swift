@@ -57,7 +57,9 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(device.session.hasUsableContent)
         #expect(try await savedItems(device.session).contains("Before the stop"))
         // A write is refused, and the phase stays: the stop is not a new fault.
-        await #expect(throws: (any Error).self) {
+        await #expect(throws: ColophonError.newerFormat(
+            code: "newerFormat", detail: "Update to a newer Colophon to keep writing to this library"
+        )) {
             try await device.session.perform(try .saveLink(url: URL(string: "https://example.org/after")!, title: "After"),
                                              observed: device.session.observedRevision)
         }

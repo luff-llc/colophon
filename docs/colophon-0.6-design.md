@@ -99,7 +99,13 @@ tested against the owner's own library.
    documents and can also grant existing current members access to the new namespace. Each
    declaration lists its members and their access, with one matching epoch seal per recipient
    and the vault seal. The normal control rule applies. Existing grants on other namespaces
-   retain their bounds. An older reader stops at the new entry with `newerFormat`.
+   retain their bounds. An older reader that receives the entry under the control rule keeps its
+   verified reads and refuses writes with `newerFormat` and an update message. An older home that
+   refuses the upload and stores no entry keeps serving its verified history and records.
+
+   On open, a home checks saved stops against the authority it holds. It applies retained entries
+   it can now read and clears stops for refused entries that were never stored. The sender asks
+   for refused entries to be uploaded again after upgrading.
 
    A project also stores a controller-approved `member.link` attestation. The person's controller
    signs the person and project account IDs, the project member ID, and a pin to the person's

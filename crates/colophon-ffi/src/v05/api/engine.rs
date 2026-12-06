@@ -136,11 +136,12 @@ pub(crate) fn fault_of(f: &Fault) -> ExchangeFault {
                 Some(path.clone()),
             )
         }
-        Fault::Refused { home, what, code } => {
+        Fault::Refused { home, what, code, detail } => {
             o.kind = ExchangeFaultKind::Refused;
             o.home = home.clone();
             o.what = Some(what.clone());
             o.code = Some(code.clone());
+            o.why = detail.clone();
         }
         Fault::Conflict { home, path } => {
             (o.kind, o.home, o.path) = (

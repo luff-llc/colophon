@@ -502,11 +502,12 @@ testHome('ending the member\'s sessions closes its link-key stream and refuses t
   assert.deepEqual(await again.json(), { result: 'refused:ended' });
 });
 
-testHome('a home that stops closes every stream', async ({ request, open, advance, now }) => {
+testHome('refusing unreadable authority leaves other members’ streams open', async ({ request, open, advance, now }) => {
   const [a, b] = [await open('a'), await open('b')];
+  assert.equal((await subscribe(b)).type, 'subscribed');
   advance();
   // The fixture's Mac controller (the software identity from seed [10; 32]) meets the
-  // control rule on its own. An unknown authority kind signed by it stops the home.
+  // control rule on its own. The home refuses the unknown entry without storing it.
   const genesis = JSON.parse(Buffer.from(fixture.entries[0].body, 'base64'));
   const controllerKey = {
     kty: 'EC', crv: 'P-256',
@@ -521,5 +522,9 @@ testHome('a home that stops closes every stream', async ({ request, open, advanc
   const response = await request('/authority', 'POST', JSON.stringify({ from: fixture.asOf.seq + 1, entries: [entry], receipts: [] }));
   assert.equal(response.status, 422, await response.clone().text());
   assert.deepEqual(await response.json(), { result: 'newerFormat' });
-  assert.deepEqual([(await a.closed).code, (await b.closed).code], [1008, 1008]);
+  const sent = frame('a');
+  a.send({ type: 'session', frame: sent });
+  assert.deepEqual((await b.next('session')).frame, sent);
+  const d = await open('d');
+  assert.equal((await subscribe(d)).type, 'subscribed');
 });

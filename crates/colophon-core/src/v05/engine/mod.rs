@@ -1342,8 +1342,8 @@ impl<S: RecordSource> Engine<S> {
         claimed_ms: Option<i64>,
         seed: [u8; 32],
     ) -> Result<std::result::Result<crate::v05::account::PendingAction, Denial>> {
-        self.check_ready()?;
         self.account.refuse_if_stopped()?;
+        self.check_ready()?;
         if let Some(d) = self.partial_budget_denial() {
             return Ok(Err(d));
         }

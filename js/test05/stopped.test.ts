@@ -7,6 +7,7 @@ import {
 } from '../src/session/index.js';
 import { admitted, Device, note, RelayHome } from './support.ts';
 import { BunRelayHost } from './relay-bun.ts';
+import { canonicalJson } from '../src/session/worker.js';
 
 const host = new BunRelayHost();
 beforeAll(async () => { await init(); });
@@ -165,6 +166,60 @@ describe("a home's refusals", () => {
     const transport: HomeTransport = { send: async (request, signal) => { sent.n++; return answer.fn?.(request) ?? inner.send(request, signal); } };
     return { relay, transport, answer, sent };
   }
+
+  test('6 Dec: the home refusal leaves records syncing and an older client keeps reading', async () => {
+    const { relay, transport, answer } = await world();
+    const endpoint = `${relay.base}/`;
+    const writer = await Device.make({ homes: [{ endpoint, transport, request: async account => {
+      await relay.start(account, []); return relay.memberRequest(account);
+    } }], history: 'public' });
+    try {
+      await writer.session.create();
+      writer.session.stopSync();
+      await note(writer.session, 'before');
+      expect(await writer.session.syncNow()).toBe(true);
+
+      const medium = new MemoryMedium();
+      await medium.write(writer.medium.listing().map(({ path }) => ({ path, bytes: writer.medium.read(path) })));
+      const reader = await Device.make({ medium, member: writer.member, owner: writer.owner, homes: [{ endpoint, transport }] });
+      try {
+        await reader.session.restore();
+        reader.session.stopSync();
+        expect(await admitted(reader.session)).toBe(1);
+        const member = writer.session.memberId!;
+        let declaration: Record<string, unknown> | undefined;
+        let readChanges = false;
+        answer.fn = request => {
+          if (request.url.includes('/changes?')) readChanges = true;
+          if (request.method !== 'POST' || !request.url.endsWith('/authority')) return;
+          const upload = JSON.parse(new TextDecoder().decode(request.body)) as { entries: { body: string }[] };
+          declaration = JSON.parse(atob(upload.entries[0]!.body)) as Record<string, unknown>;
+          return { status: 422, headers: [], body: refusalBody('newerFormat') };
+        };
+        await writer.session.addNamespaces([{ namespace: 'wb.docs', kinds: [], members: [{ member, access: 'write' }] }]);
+        expect(await writer.session.syncNow()).toBe(true);
+        expect(declaration).toMatchObject({ kind: 'namespace.add.v2', namespaces: [{ members: [{ member }] }], epochs: [{ seals: { [member]: {} } }] });
+        expect(readChanges).toBe(true);
+        expect(writer.session.homeFaults[0]?.fault.code).toBe('newerFormat');
+        expect(writer.session.lastError).toContain(`Home ${relay.base} runs an older Colophon and cannot read this namespace.add.v2 entry.`);
+        expect(writer.session.lastError).toContain('Upload the entry again after upgrading.');
+
+        // Use the same declaration and seals with a kind this WASM build cannot read.
+        const body = utf8(canonicalJson({ ...declaration, kind: 'namespace.add.v3' }));
+        const entry = { body: b64(body), signature: b64(await writer.owner.sign(body)) };
+        answer.fn = request => request.url.endsWith('/head') ? { status: 404, headers: [], body: new Uint8Array() }
+          : request.url.includes('/authority?') ? { status: 200, headers: [], body: utf8(JSON.stringify({ entries: [entry], receipts: [], more: false })) }
+          : undefined;
+        await reader.session.syncNow();
+        expect(reader.session.phase.kind).toBe('stopped');
+        expect(await admitted(reader.session)).toBe(1);
+        const message = 'Update to a newer Colophon to keep writing to this library';
+        expect(reader.session.lastError).toBe(message);
+        await expect(note(reader.session, 'after')).rejects.toMatchObject({ code: 'newerFormat', message });
+        expect(await admitted(reader.session)).toBe(1);
+      } finally { reader.close(); }
+    } finally { writer.close(); }
+  });
 
   test('unknown and reserved names refuse only that request; Retry-After is honoured; a 503 is an unavailable home', async () => {
     const { relay, transport, answer, sent } = await world();

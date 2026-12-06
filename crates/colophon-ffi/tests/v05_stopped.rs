@@ -143,6 +143,8 @@ fn the_status_reports_the_stop_reads_go_on_and_nothing_is_built() {
         .err()
         .unwrap();
     assert_eq!(kind(&err), "newerFormat", "{err:?}");
+    assert!(matches!(err, AccountError::NewerFormat { ref detail, .. }
+        if detail == "Update to a newer Colophon to keep writing to this library"));
     let key = host.keys[&d].public().signing;
     let err = e
         .begin_call(

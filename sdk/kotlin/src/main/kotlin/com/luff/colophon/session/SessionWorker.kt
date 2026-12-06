@@ -110,7 +110,7 @@ internal suspend fun memberReadiness(member: AccountMember?, nowMs: Long, namesp
 }
 
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */
-internal class SessionRefusal(val snapshot: SessionSnapshot, val error: SessionError) : Exception(error.message)
+internal class SessionRefusal(val snapshot: SessionSnapshot, val error: Exception) : Exception(error.message)
 
 /**
  * Every engine call, key ceremony, file operation and HTTP request runs here, off the main thread. The gate (a
@@ -1017,6 +1017,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (claimedMs != null && !claimable(claimedMs, nowMs)) throw SessionError.InvalidCommand()
         val fresh = reconcile()
         val engine = engine; val custody = memberCustody
+        if (fresh.phase.isStopped || fresh.phase == SessionPhase.UpdateRequired) {
+            throw SessionRefusal(fresh, writingUpdateError())
+        }
         if (fresh.phase != SessionPhase.Ready || engine == null || custody == null) throw SessionRefusal(fresh, SessionError.NotReady())
         if (observed != revision) throw SessionRefusal(fresh, SessionError.StaleRevision())
         if (command.namespace !in configuration.namespaces || AccessKind.WRITE !in configuration.access) throw SessionError.InvalidCommand()
@@ -1027,6 +1030,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             else e.beginWrite(command.namespace, command.kind, command.payloadJson, it)
         } }
         WriteReceipt.Saved(operationId(written.stores) ?: "") to build()
+    }
+
+    suspend fun writingUpdateError(): AccountException.NewerFormat = onLane {
+        val status = engine?.run { it.status() }
+        AccountException.NewerFormat("newerFormat",
+            status?.detail ?: "Update to a newer Colophon to keep writing to this library")
     }
 
     suspend fun query(namespace: String, name: String, argumentsJson: String): String = onLane {
