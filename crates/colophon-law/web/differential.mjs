@@ -24,7 +24,7 @@ for(let i=0;i<4000;i++){
   const W=C.parseWorld(raw);
   for(let j=0;j<10;j++){
     const keys=KEYS.filter(()=>rnd(2)), t=pick([...ACC,'zz']), act=pick(ACTS);
-    const js=C.permits(W,keys,t,act); const rs=call({op:'permit',world:raw,keys,target:t,act});
+    const js=C.permits(W,keys,t,act); const rs=call({op:'permit',now:0,world:raw,keys,target:t,act});
     n++; if(js!==rs.permit){ diff++; if(diff<4) console.log('DIFF', JSON.stringify({raw,keys,t,act,js,rs})); }
     const ja=C.mayPropose(W,keys,t); const ra=call({op:'amend',world:raw,keys,target:t,law:raw[t]||law()}).ok;
     n++; if(ja!==!!ra){ diff++; if(diff<4) console.log('DIFFA', JSON.stringify({raw,keys,t,ja,ra})); }
