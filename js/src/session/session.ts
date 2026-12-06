@@ -5,7 +5,7 @@ import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTr
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
   type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type InvalidOperation, type LinkedPerson, type ObservedRevision, type ScannedRequest, type SessionConfiguration, type SessionNotices,
-  type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type WriteReceipt, type ServiceGrant,
+  type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type WriteReceipt, type ServiceGrant,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
 import { canonicalJson, narrowedTerms, SessionWorker } from './worker.js';
@@ -466,44 +466,65 @@ export class ColophonSession {
   // Exchange with the homes
 
   /**
-   * Runs one exchange with every home now and refreshes when something arrived. False when it failed. Passes never
-   * overlap: callers queue. Aborting `signal` ends the pass in flight; the engine is left ready for the next one.
+   * Limits passes per home. Requires a positive integer for `maxPasses`.
+   * A result with `more: true` means a home reached the limit and its exchange may still need a follow-up.
    */
-  syncNow(signal?: AbortSignal): Promise<boolean> {
-    if (!this.homesConfigured) return Promise.resolve(false);
-    const run = this.syncTail.then(() => this.runSync(signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal));
+  syncNow(options: SyncNowOptions): Promise<SyncNowResult>;
+  /**
+   * Exchanges with every home now, repeating each home's pass until it makes no progress, up to four passes.
+   * Refreshes when something arrives and returns false if the exchange fails. Calls queue and can be aborted.
+   */
+  syncNow(signal?: AbortSignal | null): Promise<boolean>;
+  syncNow(signalOrOptions?: AbortSignal | SyncNowOptions | null): Promise<boolean | SyncNowResult> {
+    const input = signalOrOptions ?? undefined;
+    if (input !== undefined && typeof input !== 'object') {
+      return Promise.reject(new TypeError('syncNow expects an AbortSignal or sync options'));
+    }
+    const limited = input !== undefined && !('aborted' in input);
+    const maxPasses = limited ? input.maxPasses : undefined;
+    const signal = limited ? input.signal : input;
+    if (limited && (maxPasses === undefined || !Number.isInteger(maxPasses) || maxPasses < 1)) {
+      return Promise.reject(new RangeError('maxPasses must be a positive integer'));
+    }
+    if (!this.homesConfigured) return Promise.resolve(limited ? { ok: false, more: false } : false);
+    const run = this.syncTail.then(async () => {
+      const cancel = signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal;
+      const result = await this.runSync(cancel, maxPasses);
+      return limited ? result : result.ok;
+    });
     this.syncTail = run.catch(() => {});
     return run;
   }
-  private async runSync(signal: AbortSignal): Promise<boolean> {
+  private async runSync(signal: AbortSignal, maxPasses?: number): Promise<SyncNowResult> {
     await this.restore();
-    if (signal.aborted) return false;
+    if (signal.aborted) return { ok: false, more: false };
     // With no library there is nothing to exchange. A pass here would refresh to `noLibrary` and erase what a failed
     // `create()` just published (its `failed` phase and error), which an app would see as a missing error.
-    if (this.current.libraryId === undefined) return false;
+    if (this.current.libraryId === undefined) return { ok: false, more: false };
     // A stopped account runs no exchange (spec §1 "A stop"): not a failure, and nothing to retry.
-    if (this.phase.kind === 'stopped') { this.set({ syncState: { kind: 'disabled' } }); return true; }
+    if (this.phase.kind === 'stopped') { this.set({ syncState: { kind: 'disabled' } }); return { ok: true, more: false }; }
     this.set({ syncState: { kind: 'syncing' } });
+    let more = false;
     try {
-      const result = await this.worker.exchange(signal);
-      if (result.stopped) { this.set({ syncState: { kind: 'disabled' } }); await this.refreshKeeping(true); return true; }
+      const result = await this.worker.exchange(signal, maxPasses, () => { more = true; });
+      if (result.stopped) { this.set({ syncState: { kind: 'disabled' } }); await this.refreshKeeping(true); return { ok: true, more }; }
       // A home that answered `503 {"result":"unavailable"}` is not available: shown so, retried with backoff (never as this
       // device being stopped, which only its own verified history decides).
       if (result.homeUnavailable && !result.changed) {
         this.set({ homeFaults: result.faults, homeIssues: result.issues, syncState: { kind: 'offline', reason: HomeWords.unavailable } });
-        return false;
+        return { ok: false, more };
       }
       this.set({ homeFaults: result.faults, homeIssues: result.issues, lastSyncedMs: Date.now(),
         syncState: result.unauthorized ? { kind: 'unauthorized' } : result.failed ? { kind: 'error', reason: 'a pass could not finish: the engine was still waiting' } : { kind: 'idle' } });
       if (result.changed || this.phase.kind !== 'ready') await this.refreshKeeping(true);
       else { try { this.apply(await this.worker.currentSnapshot()); } catch { /* the next refresh shows it */ } }
-      return !result.unauthorized && !result.failed;
+      return { ok: !result.unauthorized && !result.failed, more };
     } catch (error) {
-      if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' } }); return false; }
-      if (error instanceof HomeTransportError) { this.set({ syncState: { kind: 'offline', reason: error.message } }); return false; }
+      if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' } }); return { ok: false, more }; }
+      if (error instanceof HomeTransportError) { this.set({ syncState: { kind: 'offline', reason: error.message } }); return { ok: false, more }; }
       this.set({ syncState: { kind: 'error', reason: describe(error) } });
       if (isAccountFault(error) && (error.kind === 'NewerFormat' || error.kind === 'Locked')) this.fail(error);
-      return false;
+      return { ok: false, more };
     }
   }
 

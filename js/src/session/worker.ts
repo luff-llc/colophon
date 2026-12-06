@@ -1213,13 +1213,14 @@ export class SessionWorker {
     try { return plain<Status>(engine.run(e => e.status())).stopped !== undefined; } catch { return false; }
   }
 
-  async exchange(caller?: AbortSignal): Promise<ExchangeResult> {
+  async exchange(caller?: AbortSignal, maxPasses?: number, reportMore?: () => void): Promise<ExchangeResult> {
     // Locking the session ends the pass in flight, as a cancelled caller does.
     const signal = this.waiting(caller);
     await this.gated(async () => { if (!this.engine) await this.reconcile(signal); });
     const result: ExchangeResult = { passes: 0, faults: [], issues: [], changed: false, unauthorized: false, failed: false };
     const engine = this.engine;
     if (!engine) return result;
+    const passLimit = Math.min(maxPasses ?? HomeLimits.passes, HomeLimits.passes);
     const homes = plain<Home[]>(engine.run(e => e.exchange_homes()));
     // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
     let awaitingApproval = false;
@@ -1255,10 +1256,11 @@ export class SessionWorker {
       let abandon = false;
       try {
         let progress = true; let passIndex = 0; let recovered = false;
+        let followUp = false;
         // A pass can end before everything moved (the engine plans the next stage from what the home just said): run
-        // passes until one moves nothing, at most HomeLimits.passes.
-        homeLoop: while (progress && passIndex < HomeLimits.passes) {
-          progress = false; passIndex++;
+        // passes until one moves nothing or the pass limit is reached.
+        homeLoop: while (progress && passIndex < passLimit) {
+          progress = false; followUp = false; passIndex++;
           for (let steps = 1; ; steps++) {
             throwIfAborted(signal);
             if (steps > HomeLimits.stepsPerPass) { stopped = { kind: 'tooManySteps', steps: HomeLimits.stepsPerPass }; break homeLoop; }
@@ -1271,7 +1273,7 @@ export class SessionWorker {
               // cannot finish: a failed exchange, never "done".
               await this.abortPass(engine, home.id);
               if (recovered) { stopped = { kind: 'stillWaiting' }; break homeLoop; }
-              recovered = true; progress = true;
+              recovered = true; progress = true; followUp = true;
               break;
             }
             if (step.kind === glue.ExchangeStepKind.NeedCall) {
@@ -1359,6 +1361,14 @@ export class SessionWorker {
               await this.persist(r.store);
               return r;
             });
+            if (request.method === glue.HttpMethod.Put) {
+              // The changes pull comes before record PUTs. A new record or a live replacement may leave unread
+              // changes in the feed. A 200 for an immutable path only confirms the bytes were already present.
+              const path = request.url.slice(base(target.endpoint).length);
+              if (path.startsWith('/records/') && (answer.status === 201 || (answer.status === 200 && path.startsWith('/records/state/')))) {
+                followUp = true;
+              }
+            }
             for (const fault of report.faults) {
               if (fault.code === 'newerFormat' && fault.what === 'authority' && fault.why) {
                 const warning = fault.why;
@@ -1369,15 +1379,19 @@ export class SessionWorker {
               }
               result.faults.push({ home: home.id, fault });
               if (fault.kind === glue.ExchangeFaultKind.Unauthorized) result.unauthorized = true;
+              if (fault.kind === glue.ExchangeFaultKind.More) followUp = true;
             }
             if (report.store.length > 0 || report.changes.authorityToSeq !== report.changes.authorityFromSeq || report.changes.namespaces.length > 0) {
-              result.changed = true; progress = true;
+              result.changed = true; progress = true; followUp = true;
             }
             if (refusedCall) { stopped = refusedCall; result.unauthorized = true; break homeLoop; }
           }
           result.passes++;
+          if (maxPasses !== undefined && followUp) progress = true;
         }
         finished = stopped === undefined && !abandon;
+        // Publish each capped home's result before a later home can throw or stop the exchange.
+        if (maxPasses !== undefined && finished && followUp && passIndex === passLimit) reportMore?.();
       } catch (error) {
         // The pass brought in the final raise that stops this account: the engine then refuses the next step
         // (`unavailable`). That is the stop, not a fault of the exchange.

@@ -188,6 +188,16 @@ nothing is sent. A request for another home is sent only if it is that home's pu
 Passes repeat until one moves nothing (at most four). A home is held to 20,000 steps a pass and to `exchangeTimeMs`,
 which covers the transport whatever the transport does with its signal.
 
+Use `syncNow({ maxPasses: 1 })` to run at most one pass per home and skip the confirming pull after a busy pass.
+`maxPasses` must be a positive integer, and the four-pass ceiling still applies. Pass `signal` in the options to cancel.
+This form returns `{ ok, more }`. `ok` has the same meaning as the boolean from `syncNow(signal?)`. `more: true` means a
+home reached the limit and a follow-up may find more work. This includes newly received changes, a feed or batch limit,
+and a new record or live replacement accepted after the changes pull. The write acknowledgement confirms the upload.
+Checking for changes published after the pull takes another pull. An acknowledgement that identical immutable bytes
+were already present does not on its own set `more`. The result retains `more` if a later home fails or the account stops.
+A successful bounded exchange publishes the changes it received and updates `lastSyncedMs` even when a follow-up may
+find more. The background loop uses the default exchange behavior.
+
 **However a pass ends that is not `Done`, it ends in `exchange_abort`:** a transport failure, an engine error, a bound,
 the deadline, an aborted `signal`, a cancellation that arrives after the home answered and before the engine has the
 answer, or the session being locked. The next pass never finds the engine waiting for an answer nobody will give; if it
