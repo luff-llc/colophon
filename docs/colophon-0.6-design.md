@@ -99,7 +99,9 @@ tested against the owner's own library.
    documents and can also grant existing current members access to the new namespace. Each
    declaration lists its members and their access, with one matching epoch seal per recipient
    and the vault seal. The normal control rule applies. Existing grants on other namespaces
-   retain their bounds. An older reader stops at the new entry with `newerFormat`.
+   retain their bounds. An older reader that receives the entry under the control rule keeps its
+   verified reads and refuses writes with `newerFormat` and an update message. An older home that
+   refuses the upload and stores no entry keeps serving its verified history and records.
 
    ```json
    {"kind": "namespace.add",
@@ -110,8 +112,9 @@ tested against the owner's own library.
    Both forms are refused while the vault is retiring. The original form accepts only the vault
    seal. Kind documents ride in the entry, so they follow the same history for every member and
    home. The list may be empty for a namespace a reader knows by name. Checkpoint format 11
-   replays saved stops on devices. A home folds what it holds when it loads the new module.
-   Upload any entries the older home refused again.
+   replays saved stops on devices. On open, a home checks saved stops against the authority it
+   holds. It applies retained entries it can now read and clears stops for refused entries that
+   were never stored. The sender asks for refused entries to be uploaded again after upgrading.
 
    An existing member reaches the new namespace through a `widen` entry (5 December 2026,
    spec 0.5 section 9.4a): same signers as a grant, it adds or raises `records` entries and seals

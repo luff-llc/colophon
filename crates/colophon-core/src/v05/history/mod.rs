@@ -141,6 +141,12 @@ pub struct Persisted {
 /// 11: replay authority entries for v2 kinds, namespace grants, and member links.
 const CHECKPOINT_VERSION: u32 = 11;
 
+#[cfg(test)]
+std::thread_local! {
+    // Exercise the verifier without the v2 namespace handler, after the usual control rule.
+    static V1_NAMESPACE_READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
     version: u32,
@@ -190,6 +196,24 @@ impl Persisted {
             self.stop_floor = Some((seq, layout));
         }
         self
+    }
+
+    /// Homes keep their authority entries. Replay a saved stop under this build at the saved
+    /// clock, so a clock reset cannot hide a final raise. A refusal at the next sequence has
+    /// no stored evidence and contributes no stop. Retained authority can become readable.
+    fn recheck_home_stop(&self) -> Self {
+        let Some(cp) = &self.checkpoint else { return self.clone() };
+        let mut previous = self.without_checkpoint();
+        previous.stop_floor = None;
+        let rebuilt = Self::checkpoint(&cp.objects, &previous, cp.now_ms);
+        let last = rebuilt.checkpoint.as_ref().and_then(|cp| cp.state.as_ref()).map_or(0, State::seq);
+        let still_held = self.stopped().or_else(|| self.stop_floor.map(|(seq, _)| seq)).filter(|seq| {
+            last < *seq && cp.objects.entries.iter().any(|bytes| parse_entry(bytes).is_ok_and(|entry| entry.seq == *seq))
+        });
+        match rebuilt.stopped().or(still_held) {
+            Some(seq) => rebuilt.with_stop_floor(seq, None),
+            None => rebuilt,
+        }
     }
 
     /// This verifier's high-water mark for `home`: the highest head `(seq, digest)` it accepted.
@@ -377,7 +401,7 @@ impl Persisted {
     /// A stored checkpoint of another format, folded again from the objects it holds itself and
     /// at its own verifier clock: for a home, which keeps its objects nowhere else. As with
     /// [`Persisted::rebuild`], head marks and a stop floor of another format are not carried
-    /// over. A checkpoint of the current format is never rebuilt here: its refusal stands.
+    /// over. A checkpoint of the current format is checked separately on home open.
     pub(crate) fn refold_other_format(bytes: &[u8]) -> crate::v05::Result<Self> {
         let unknown = || crate::v05::malformed("unknown checkpoint version");
         let saved: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| unknown())?;

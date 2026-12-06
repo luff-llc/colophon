@@ -2035,7 +2035,12 @@ only while its clock is between the object's `issued` and 300 s after it. It is 
 ### 13.6 A stopped home
 
 A home is **stopped** as §1 says: let N be the last entry it applied (the entry before a
-`newerFormat` one, or the entry at which a layout raise became final). **Before a raise is final a
+`newerFormat` one it already holds, or the entry at which a layout raise became final). A home
+that refuses an uploaded entry with `newerFormat` and stores none of that entry keeps serving and
+judging requests from its verified history. Only an entry that meets the control rule can stop a
+reader as `newerFormat`. On open, the home checks saved stops against retained authority. A stop
+with no stored entry clears, and a retained entry applies as soon as the verifier can read it.
+**Before a raise is final a
 0.5 home is not stopped:** it treats the raise as any pending or provisional transition, receipting
 it, recording its `activate`, signing heads over it, and receipting and recording a veto of it and
 the `vetoed` that displaces it. After N it cannot judge anything, and an entry after N may remove a
@@ -2049,8 +2054,14 @@ devices and homes are not blocked.
 | **Receipts** | a veto whose transition's anchor is at or before N, and a removal-only transition (§8.7) anchored at or before N, each judged at its last verified state, within 300 s of the object's `issued` (§13.5): a receipt only witnesses when the object reached the home, and every reader judges the veto's or transition's signers itself at the entry that records it, so a receipt can never make an invalid object count. Refusing them would let a hostile stop suppress a veto or a revocation for readers that understand the newer format. |
 | **Must not** | sign any head after the stop, not even a fresh one for N (a fresh old head would let an old reader trust state the entry after N may have changed; `GET {base}/head` then fails as §13.3 says); store, vouch for or record any authority entry after N; receipt anything else (an additive transition, a successor genesis); admit a new pending object other than the receipts above (422 `newerFormat`); verify a call (every request that needs one is answered 503 `{"result":"unavailable"}`), so it serves nothing under `members` and stores no new record or live value; take any other security decision. |
 
-A newer device reads and writes through the account's other homes meanwhile; a host told by a home
-that it is stopped (422 `newerFormat` at `POST {base}/authority`, 503 `unavailable` to a call) offers
+A sender receiving 422 `newerFormat` at `POST {base}/authority` skips the remaining authority
+uploads to that home in the pass. It continues record exchange using the authority that home
+already acknowledged and continues exchanging with other homes. The sender names the home, the
+entry kind when it sent one entry, and a Colophon build that supports the upload. It asks the
+operator to upload the refused entry again after upgrading. Ordinary admission windows still apply.
+
+A newer device reads and writes through the account's other homes meanwhile; a host whose home
+is stopped (503 `unavailable` to a call) offers
 to update it or, if the operator does not, to revoke it (§8.7 "Revoking a home": a home that cannot
 witness its own removal needs the stronger authority). A stopped home that is the primary blocks
 immediate entries until then, as any home that refuses them does.

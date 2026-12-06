@@ -3,7 +3,7 @@ import type { BlobAvailability, BlobChunk, Home } from './records.js';
 import { withEntropy } from './secrets.js';
 import type { ColophonSession } from './session.js';
 import type { WriteReceipt } from './types.js';
-import { glue, isAccountFault, plain } from './wasm.js';
+import { glue, isAccountFault, makeFault, plain } from './wasm.js';
 
 /** A published blob. */
 export interface ColophonBlob { namespace: string; digest: string; size: number; mediaType: string; receipt: WriteReceipt }
@@ -56,6 +56,9 @@ function availability(session: ColophonSession, namespace: string, digest: strin
  */
 export async function putBlob(session: ColophonSession, data: Uint8Array, options: { namespace: string; mediaType: string; reference: string; required?: boolean }): Promise<ColophonBlob> {
   await session.restore();
+  if (session.phase.kind === 'stopped' || session.phase.kind === 'updateRequired') {
+    throw makeFault('NewerFormat', 'newerFormat', session.lastError ?? 'Update to a newer Colophon to keep writing to this library');
+  }
   if (!ready(session)) throw new SessionError('notReady');
   const lease = session.context;
   const { namespace, mediaType, reference } = options; const required = options.required ?? false;
@@ -102,7 +105,7 @@ export async function blobAvailability(session: ColophonSession, namespace: stri
   await session.restore();
   const downloading = session.blobDownloads.get(digest);
   if (downloading) return { kind: 'downloading', completedChunks: downloading.completed, totalChunks: downloading.total };
-  if (!ready(session)) return { kind: 'inaccessible', reason: 'The library is not ready' };
+  if (!ready(session) && session.phase.kind !== 'stopped') return { kind: 'inaccessible', reason: 'The library is not ready' };
   try { return availability(session, namespace, digest); } catch (error) { return { kind: 'inaccessible', reason: error instanceof Error ? error.message : 'not readable' }; }
 }
 
@@ -112,11 +115,11 @@ export async function blobAvailability(session: ColophonSession, namespace: stri
  */
 export async function blobData(session: ColophonSession, namespace: string, digest: string, maximumBytes = 16 * 1024 * 1024): Promise<Uint8Array> {
   await session.restore();
-  if (!ready(session)) throw new SessionError('notReady');
+  if (!ready(session) && session.phase.kind !== 'stopped') throw new SessionError('notReady');
   const lease = session.context;
   const manifest = manifestOf(session, namespace, digest);
   if (manifest.size > maximumBytes) throw new BlobError('tooLarge', 'The blob is larger than the caller allows.');
-  if (availability(session, namespace, digest).kind === 'missing') await fetchBlob(session, namespace, digest);
+  if (session.phase.kind !== 'stopped' && availability(session, namespace, digest).kind === 'missing') await fetchBlob(session, namespace, digest);
   if (lease !== session.context) throw new SessionError('destinationChanged');
   const out = new Uint8Array(manifest.size);
   let at = 0;

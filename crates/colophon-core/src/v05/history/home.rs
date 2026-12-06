@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+#[path = "component_one_tests.rs"]
+mod component_one_tests;
+
 const WINDOW: i64 = 300_000;
 /// The persisted format of [`HomeState`]: 2 stores bytes as base64 and keeps the checkpoint's
 /// pending objects and heads replaced, not merged.
@@ -328,7 +332,7 @@ impl HomeState {
         self.checkpoint_bytes = bytes;
         self.parsed = None;
     }
-    /// A permanent format stop, derived from the stored history and stop floor on open (§13.6).
+    /// A format stop, derived from the stored history (§13.6).
     pub fn is_stopped(&self, now_ms: i64) -> Result<bool> {
         Ok(self.verified_history(now_ms)?.1.is_stopped())
     }
@@ -339,8 +343,7 @@ impl HomeState {
     pub fn verified_history(&self, now_ms: i64) -> Result<(Persisted, Verdict)> {
         let p = self.persisted()?;
         let mut v = verify_history(&Objects::default(), &p, verification_clock(&p, now_ms));
-        // Like the device reader, a home keeps a verified stop even without its evidence.
-        // In particular, an unknown entry is refused rather than retained in the object store.
+        // A floor preserves a stop on stored history when pruning removes some of its evidence.
         if let Some((seq, _)) = p.stop_floor() {
             v.stopped = Some(seq);
             v.stop = Some(Stop::Failed {
@@ -365,6 +368,11 @@ impl HomeState {
         // device rebuilds its own: the home's admissions, cursors and receipts are kept, and a
         // stop an older build recorded for a format this build reads is gone.
         let parsed = match Persisted::from_bytes(&state.checkpoint_bytes) {
+            Ok(p) if p.stopped().is_some() || p.stop_floor().is_some() => {
+                let p = p.recheck_home_stop();
+                state.checkpoint_bytes = p.to_bytes()?;
+                p
+            }
             Ok(p) => p,
             Err(refused) => {
                 let Ok(p) = Persisted::refold_other_format(&state.checkpoint_bytes) else {
@@ -1496,14 +1504,7 @@ fn admit_entry(
     // Verify authority and schema before home-side refusals; no invalid bytes enter storage.
     let verdict = verify_history(&objects, persisted, now_ms.max(entry.issued));
     if let Some(stop) = verdict.stop {
-        // Only a verifier stop at this authenticated N+1, on our own head, can set the
-        // floor. The verified history still ends at N; retain none of the refused entry.
-        // Keep the reader's stop-seq convention (the unknown entry's seq, N+1).
-        if verdict.stopped == Some(entry.seq)
-            && verdict.state.as_ref().is_some_and(|s| s.history() == st.history())
-        {
-            next.set_checkpoint(persisted.clone().with_stop_floor(entry.seq, None).to_bytes()?);
-        }
+        // A refusal changes no authority history. Only a stop on stored history can gate the slot.
         // The entry making a layout raise final is verified and retained. The next entry
         // will be refused by the stopped-home gate, including in the same upload.
         if !(verdict.stopped.is_some()

@@ -197,88 +197,31 @@ fn unknown_entry(w: &World, seq: u64) -> Vec<u8> {
 }
 
 #[test]
-fn unknown_authenticated_entry_stops_home_permanently() {
+fn refused_unknown_entry_leaves_home_serving_other_members_across_restart() {
     let Some(mut w) = world("h4-unknown-format", "public") else {
         return;
     };
     let n = w.f.account.head().0;
-    let target = transition(&w.f, json!({"policy":{"callWindow":600}}), &w.f.k, NOW);
-    assert_eq!(post_object(&w.relay, &target).0, 200);
     let before = json_get(&w.relay, "/authority").1;
     let checkpoint = w.scratch.path().join("data/home/home-state.json");
     let old_state = std::fs::read(&checkpoint).unwrap();
     let entry = unknown_entry(&w, n + 1);
     assert_eq!(
-        w.relay.post(
-            "/authority",
-            &json!({"from":n+1,
-        "entries":[value(&entry)], "receipts":[]})
-        ),
+        w.relay.post("/authority", &json!({"from":n+1, "entries":[value(&entry)], "receipts":[]})),
         (422, json!({"result":"newerFormat"}))
     );
-    assert_ne!(
-        std::fs::read(&checkpoint).unwrap(),
-        old_state,
-        "stop is committed before the 422"
-    );
+    assert_eq!(std::fs::read(&checkpoint).unwrap(), old_state);
+    let member = support::member_session(&w.f, &w.member);
     for restarted in [false, true] {
         if restarted {
             w.relay = w.relay.restart(&w.keys, NOW, &[]);
         }
-        assert_head_unavailable(&w.relay, &w.keys.id);
-        for headers in [
-            vec![],
-            vec![("Authorization".into(), "Colophon not-a-call".into())],
-            auth(&own_call(&w, "GET", "/changes", b"")),
-        ] {
-            assert_unavailable(&w.relay, "GET", "/changes", &headers, b"");
-        }
+        assert_eq!(w.relay.get("/head").0, 200);
+        let path = "/changes";
+        let signed = home_call(&w.f.host, &member, BASE_A, "GET", path, b"", NOW, fresh_request_id());
+        assert_eq!(http(w.relay.port, "GET", &w.relay.url(path), &auth(&signed), b"").0, 200);
         assert_eq!(json_get(&w.relay, "/authority").1, before);
-        assert_eq!(
-            w.relay.get(&format!("/records/authority/{n:08}.json")).0,
-            200
-        );
-        assert_eq!(
-            w.relay
-                .get(&format!("/records/authority/{:08}.json", n + 1))
-                .0,
-            404
-        );
-        assert!(!w
-            .scratch
-            .path()
-            .join(format!("data/home/records/authority/{:08}.json", n + 1))
-            .exists());
-        assert_eq!(
-            w.relay
-                .get(&format!("/pending/{}", object_digest(&target)))
-                .0,
-            200
-        );
-        if !restarted {
-            continue;
-        }
-        let v = veto(&w.f, &target, &w.f.d, NOW);
-        let (status, reply) = post_object(&w.relay, &v);
-        assert_eq!(status, 200, "{reply}");
-        assert_eq!(reply["receipts"].as_array().unwrap().len(), 1);
-        assert_eq!(
-            w.relay
-                .get(&format!("/records/vetoes/{}.json", object_digest(&v)))
-                .0,
-            200
-        );
-        assert_eq!(
-            w.relay
-                .get(&format!(
-                    "/records/receipts/{}/{}.receipt.json",
-                    object_digest(&v),
-                    w.keys.id
-                ))
-                .0,
-            200
-        );
-        assert_head_unavailable(&w.relay, &w.keys.id);
+        assert_eq!(w.relay.get(&format!("/records/authority/{:08}.json", n + 1)).0, 404);
     }
 }
 

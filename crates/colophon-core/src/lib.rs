@@ -2,6 +2,18 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+#[cfg(test)]
+extern crate self as colophon_core;
+#[cfg(test)]
+#[path = "../tests/v05_engine_support/mod.rs"]
+mod support;
+#[cfg(test)]
+#[path = "../../colophon-home-wasm/tests/support_relay/mod.rs"]
+mod support_relay;
+#[cfg(test)]
+#[path = "../tests/v05_stopped_support/mod.rs"]
+mod v05_stopped_support;
+
 pub mod blobs;
 pub mod crypto;
 pub mod domain;

@@ -434,6 +434,7 @@ impl Session {
     /// Catch up with every current home of the account and publish what this member holds
     /// that the home does not. Honours a home's `Retry-After`.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
+        self.engine.require_current_authority()?;
         let now = env.now();
         if let Some(until) = self.state.backoff_until_ms.filter(|u| *u > now) {
             return Err(CliError::Transport {
@@ -443,6 +444,7 @@ impl Session {
         }
         self.engine.advance(now)?;
         self.engine.refresh(self.replica.listing()?)?;
+        self.engine.require_current_authority()?;
         let homes: Vec<String> = self
             .engine
             .exchange_homes()
@@ -490,6 +492,10 @@ impl Session {
     fn pass(&mut self, env: &mut Env, home: &str, out: &mut Synced) -> CliResult<bool> {
         let mut moved = false;
         for _ in 0..MAX_STEPS {
+            if let Err(e) = self.engine.require_current_authority() {
+                self.abort(home);
+                return Err(e.into());
+            }
             let step = match self.engine.exchange_next(home) {
                 Ok(s) => s,
                 Err(e) => {
@@ -548,7 +554,7 @@ impl Session {
                     }
                     for f in &report.faults {
                         out.faults.push(describe(f));
-                        if out.failure.is_none() {
+                        if out.failure.is_none() || matches!(f, Fault::Refused { detail: Some(_), .. }) {
                             out.failure = failure_of(f);
                         }
                     }
@@ -660,7 +666,9 @@ pub fn standing_json(s: &Standing) -> Option<Value> {
 
 fn describe(f: &Fault) -> String {
     match f {
-        Fault::Refused { what, code, .. } => format!("refused {what}: {code}"),
+        Fault::Refused { what, code, detail, .. } => {
+            detail.clone().unwrap_or_else(|| format!("refused {what}: {code}"))
+        }
         Fault::Unauthorized { purpose, .. } => format!("the home wants a call for {purpose}"),
         Fault::Status { status, .. } => format!("the home answered {status}"),
         Fault::More { feed, .. } => format!("more of the {feed} feed waits for the next sync"),
@@ -675,9 +683,10 @@ fn describe(f: &Fault) -> String {
 fn failure_of(f: &Fault) -> Option<CliError> {
     let refused = |code: &str, what: &str| Some(CliError::refused(code, what));
     match f {
-        Fault::Refused { what, code, .. } => {
+        Fault::Refused { what, code, detail, .. } => {
             let reason = code.strip_prefix("refused:").unwrap_or(code);
-            refused(reason, &format!("the home refused {what}: {code}"))
+            let detail = detail.clone().unwrap_or_else(|| format!("the home refused {what}: {code}"));
+            refused(reason, &detail)
         }
         Fault::Rollback { .. } => refused("rollback", "the home serves less than it did"),
         Fault::Fork { .. } => refused("fork", "the home's head forks the history"),

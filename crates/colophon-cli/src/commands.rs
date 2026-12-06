@@ -126,7 +126,11 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             let input = read_input(input)?;
             let mut s = crate::join::open(env, select_member(&env.root, wanted)?)?;
             if !no_sync {
-                s.sync(env)?;
+                if let Err(error) = s.sync(env) {
+                    if !read_only || error.reason() != "newerFormat" || s.engine.stopped().is_none() {
+                        return Err(error);
+                    }
+                }
             }
             let tool = resolve_tool(&s, tool)?;
             if *read_only && s.effect_of(&tool).is_some_and(|e| e != Effect::Read) {

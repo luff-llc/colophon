@@ -1303,7 +1303,7 @@ export class HomeSlot {
     const { send } = this.deps;
     this.refuseIfHistoryFull(body.length);
     const r = this.wasm.call({ op: 'post_authority', state: this.state, now: this.clock(), body: b64(body) });
-    await this.commit(r.state, r.notify); // even a refusal changes state (§13.1)
+    await this.commit(r.state, r.notify); // a partial upload may have admitted a prefix (§13.1)
     await this.deps.reach?.('authority committed'); // a test hook (traced builds only)
     // The first successful appointment in a committed upload is permanent for this slot.
     if (r.appointed) this.appointed = true;

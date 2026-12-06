@@ -94,7 +94,7 @@ entry `newerFormat`, the engine's status carries `stopped` and the session's pha
 `.stopped(seq:layout:)`, Kotlin `SessionPhase.Stopped(seq, layout)`, JS `{ kind: 'stopped', seq, layout? }`): this app must
 be updated to continue with this account. It comes only from the verified status, never from a home's answer or a
 refusal. What the device holds stays readable (`hasUsableContent` is true, as of the stop); every write is refused by the
-core (`newerFormat`) and the phase stays, with no fault shown; no exchange runs (`syncState` is disabled, the loop waits
+core (`newerFormat`, with an update message) and the phase stays; no exchange runs (`syncState` is disabled, the loop waits
 for an event with no timer or backoff, and no home is contacted); it persists across relaunch; lock, unlock and sign-out
 work. The gate shows the content with a status line, or the screen `library.stopped` ("Update to continue"), with no retry.
 While stopped the session does not refresh content: what it held when the stop was verified stays readable, and records

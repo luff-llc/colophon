@@ -41,7 +41,7 @@ fn unknown_entry(f: &support::Fixture, seq: u64, previous: &str) -> Vec<u8> {
 }
 
 #[test]
-fn authenticated_unknown_entry_stops_at_the_held_prefix_without_storing_the_entry() {
+fn authentic_unknown_entry_stops_the_reader_but_leaves_the_home_serving() {
     let keys = HomeKeys::new(0x77);
     let f = fixture("public", &[(&keys, BASE_A)]);
     let home = HomeState::new(keys.id.clone(), f.account.objects(), vec![], NOW).unwrap();
@@ -88,52 +88,26 @@ fn authenticated_unknown_entry_stops_at_the_held_prefix_without_storing_the_entr
     let a = admit(&home, &entry, &format_date(NOW));
     assert_eq!(a.result.unwrap_err().code(), "newerFormat");
     assert!(a.receipts.is_empty());
-    let mut home = HomeState::from_bytes(&a.state.to_bytes().unwrap()).unwrap();
-    assert_eq!(home.persisted().unwrap().stop_floor(), Some((n + 1, None)));
+    let reopened = HomeState::from_bytes(&a.state.to_bytes().unwrap()).unwrap();
+    assert_eq!(reopened.persisted().unwrap().stop_floor(), None);
+    assert!(!reopened.is_stopped(NOW).unwrap());
     assert_eq!(
-        serde_json::to_value(home.persisted().unwrap().objects().unwrap()).unwrap(),
+        serde_json::to_value(reopened.persisted().unwrap().objects().unwrap()).unwrap(),
         serde_json::to_value(&before).unwrap()
     );
-    let (_, verdict) = home.verified_history(support::T0).unwrap();
-    assert!(
-        verdict.is_stopped(),
-        "even a clock reset must keep the floor"
-    );
-    let st = verdict.state.unwrap();
-    assert_eq!(st.history().len() as u64, n);
-    assert!(home
-        .guard_head(n, &previous, &format_date(NOW), &format_date(NOW))
-        .is_err());
-    assert!(home
-        .pending_object(&object_digest(&target), NOW)
-        .unwrap()
-        .is_some());
-    // Its receipt rebuilds the checkpoint without the unknown entry's evidence.
-    home = take(home, &keys, &veto(&f, &target, &f.d, NOW), NOW);
-    home = HomeState::from_bytes(&home.to_bytes().unwrap()).unwrap();
-    assert_eq!(
-        home.persisted().unwrap().objects().unwrap().entries,
-        before.entries
-    );
-    assert!(home.is_stopped(NOW).unwrap());
+    reopened.guard_head(n, &previous, &format_date(NOW), &format_date(NOW)).unwrap();
 
-    // A stop is kept under the format that recorded it. A checkpoint of an earlier format is
-    // folded again from the objects it holds: the floor is gone, the admitted history is not.
+    // Older homes recorded a floor for a refused entry without keeping the entry.
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     let mut stored: serde_json::Value = serde_json::from_slice(&home.to_bytes().unwrap()).unwrap();
-    let held = STANDARD.decode(stored["checkpoint"].as_str().unwrap()).unwrap();
-    let mut checkpoint: serde_json::Value = serde_json::from_slice(&held).unwrap();
-    checkpoint["version"] = json!(checkpoint["version"].as_u64().unwrap() - 1);
-    stored["checkpoint"] = json!(STANDARD.encode(serde_json::to_vec(&checkpoint).unwrap()));
-    let upgraded = HomeState::from_bytes(&serde_json::to_vec(&stored).unwrap()).unwrap();
-    assert_eq!(upgraded.persisted().unwrap().stop_floor(), None);
-    let (_, verdict) = upgraded.verified_history(NOW).unwrap();
-    assert!(!verdict.is_stopped());
-    assert_eq!(verdict.state.unwrap().history().len() as u64, n);
-    assert_eq!(
-        upgraded.persisted().unwrap().objects().unwrap().entries,
-        before.entries
-    );
+    let checkpoint = STANDARD.decode(stored["checkpoint"].as_str().unwrap()).unwrap();
+    let legacy = Persisted::from_bytes(&checkpoint).unwrap().with_stop_floor(n + 1, None);
+    stored["checkpoint"] = json!(STANDARD.encode(legacy.to_bytes().unwrap()));
+    let reopened = HomeState::from_bytes(&serde_json::to_vec(&stored).unwrap()).unwrap();
+    assert_eq!(reopened.persisted().unwrap().stop_floor(), None);
+    assert!(!reopened.is_stopped(NOW).unwrap());
+    assert_eq!(reopened.persisted().unwrap().objects().unwrap().entries, before.entries);
+
 }
 
 fn setup() -> Stopped {

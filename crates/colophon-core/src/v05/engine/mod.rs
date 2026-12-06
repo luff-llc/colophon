@@ -1087,6 +1087,10 @@ impl<S: RecordSource> Engine<S> {
     pub fn stopped(&self) -> Option<crate::v05::account::Stopped> {
         self.account.stopped()
     }
+    /// Refuse an action that requires current authority with the same update error as writes.
+    pub fn require_current_authority(&self) -> Result<()> {
+        self.account.refuse_if_stopped()
+    }
     /// Members whose `writes` budget spans namespaces this replica does not read (0.3 §4,
     /// `budgetScopeUnavailable`): a budget is counted across all of a member's namespaces, so
     /// a partial replica cannot tell how much of it is spent. This replica refuses local
@@ -1280,8 +1284,8 @@ impl<S: RecordSource> Engine<S> {
         claimed_ms: Option<i64>,
         seed: [u8; 32],
     ) -> Result<std::result::Result<crate::v05::account::PendingAction, Denial>> {
-        self.check_ready()?;
         self.account.refuse_if_stopped()?;
+        self.check_ready()?;
         if let Some(d) = self.partial_budget_denial() {
             return Ok(Err(d));
         }

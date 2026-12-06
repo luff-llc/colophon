@@ -164,7 +164,7 @@ use crate::v05::history::{Objects, Persisted, Stop, Verdict};
 use crate::v05::ids::{is_key_id, AccountId};
 use crate::v05::records::HeldRecord;
 use crate::v05::write::{SignatureResult, SigningStep};
-use crate::v05::{require, Result};
+use crate::v05::{require, Failure, Result};
 use derived::{Derived, Inputs};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -251,6 +251,10 @@ impl Status {
     fn of(v: &Verdict, objects: &Objects) -> Self {
         let (stop_seq, detail) = match &v.stop {
             None => (None, None),
+            Some(Stop::Failed {
+                seq,
+                failure: Failure::NewerFormat(reason),
+            }) => (Some(*seq), Some(authority_update_message(Some(reason)))),
             Some(Stop::Failed { seq, failure }) => (Some(*seq), Some(failure.detail().to_string())),
             Some(Stop::Held { seq, why }) => (Some(*seq), Some(why.clone())),
             Some(Stop::Fork { seq }) => (Some(*seq), None),
@@ -263,6 +267,16 @@ impl Status {
             rollback: v.rollback,
             stopped: stopped_of(v, objects),
         }
+    }
+}
+
+fn authority_update_message(reason: Option<&str>) -> String {
+    match reason {
+        Some("unknown kind namespace.add.v2") => format!(
+            "Update to Colophon {} to keep writing to this library",
+            env!("CARGO_PKG_VERSION")
+        ),
+        _ => "Update to a newer Colophon to keep writing to this library".into(),
     }
 }
 
@@ -1178,6 +1192,11 @@ impl Account {
         let mut s = Status::of(&self.d.verdict, &self.d.effective);
         if s.stopped.is_none() {
             s.stopped = self.floor();
+            if let Some(stop) = s.stopped {
+                s.code = "newerFormat".into();
+                s.stop_seq = Some(stop.seq);
+                s.detail = Some(authority_update_message(None));
+            }
         }
         s
     }
@@ -1210,12 +1229,17 @@ impl Account {
     /// §1 "A stop": a stopped reader's host builds no entry, transition, veto, record or move
     /// step and asks to be updated: `newerFormat`.
     pub(crate) fn refuse_if_stopped(&self) -> Result<()> {
-        match self.stop_seq() {
-            Some(seq) => Err(crate::v05::Failure::NewerFormat(format!(
-                "stopped for the account at seq {seq}: update to continue"
-            ))),
-            None => Ok(()),
+        if self.stop_seq().is_none() {
+            return Ok(());
         }
+        let reason = match &self.d.verdict.stop {
+            Some(Stop::Failed {
+                failure: Failure::NewerFormat(reason),
+                ..
+            }) => Some(reason.as_str()),
+            _ => None,
+        };
+        Err(Failure::NewerFormat(authority_update_message(reason)))
     }
     /// §1 "A stop", §12.3 step 4: a stopped reader builds no link or call and runs no exchange
     /// pass, whatever S would be: `unavailable`.

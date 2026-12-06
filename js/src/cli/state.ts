@@ -114,6 +114,7 @@ export async function open(directory: SecretDirectory, config: Configuration, op
 
 function syncRefusal(session: ColophonSession): string | undefined {
   if (session.phase.kind === 'stopped' || session.phase.kind === 'updateRequired') return 'newerFormat';
+  if (session.homeFaults.some(({ fault }) => fault.code === 'newerFormat')) return 'newerFormat';
   const me = session.members.find(m => m.id === session.memberId);
   if (me?.revokedAt !== undefined || me?.provisional) return 'refused:revoked';
   if (me?.expiresMs !== undefined && BigInt(Date.now()) > me.expiresMs) return 'refused:expired';
@@ -121,7 +122,16 @@ function syncRefusal(session: ColophonSession): string | undefined {
     if (problem.kind === 'remoteCallRefused' || problem.kind === 'callRefused') return problem.code;
     if (problem.kind === 'waitingForApproval') return 'waitingForApproval';
   }
-  return session.homeFaults.find(f => f.fault.code?.startsWith('refused:'))?.fault.code;
+  return session.homeFaults.find(({ fault }) => fault.code?.startsWith('refused:'))?.fault.code;
+}
+
+function syncFailure(session: ColophonSession, code?: string): CliError {
+  if (code === 'newerFormat') {
+    const local = session.phase.kind === 'stopped' || session.phase.kind === 'updateRequired';
+    const detail = local ? session.lastError : session.homeFaults.find(({ fault }) => fault.code === code)?.fault.why;
+    return new CliError(code, detail ?? 'Update to a newer Colophon to keep writing to this library');
+  }
+  return new CliError(code ?? 'syncFailed', 'The home exchange did not complete.');
 }
 
 /**
@@ -162,7 +172,7 @@ export function idleIntervalMs(namespaces: number): number { return 450_000 * (1
 export async function sync(session: ColophonSession, home: string, attempts = 3, signal?: AbortSignal): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     if (session.phase.kind === 'stopped' || session.phase.kind === 'updateRequired') {
-      throw new CliError('newerFormat', 'This account requires a newer Colophon client.');
+      throw syncFailure(session, 'newerFormat');
     }
     if (!session.homes.some(entry => entry.status === glue.HomeStatus.Home && entry.endpoints.some(url => url.replace(/\/+$/, '') === home))) {
       throw new CliError('noHome', 'The configured home is absent from the verified account.');
@@ -173,21 +183,24 @@ export async function sync(session: ColophonSession, home: string, attempts = 3,
     const code = syncRefusal(session);
     if (!code && ok && !session.homeIssues.length && !session.homeFaults.length) return;
     if (attempt + 1 === attempts || (code && code !== 'unavailable')) {
-      throw new CliError(code ?? 'syncFailed', 'The home exchange did not complete.');
+      throw syncFailure(session, code);
     }
     await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
   }
 }
 
 export async function connect(session: ColophonSession, config: Configuration, attempts = 3, signal?: AbortSignal): Promise<void> {
-  if (config.account && !session.libraryId && !await session.join(config.account, signal)) {
-    throw new CliError('waitingForApproval', 'The owner’s approval has not reached this home yet.');
+  if (config.account && !session.libraryId && session.phase.kind !== 'updateRequired') {
+    if (!await session.join(config.account, signal)) {
+      throw new CliError('waitingForApproval', 'The owner’s approval has not reached this home yet.');
+    }
   }
+  if (config.account && session.libraryId && session.libraryId !== config.account) {
+    throw new CliError('destinationChanged', 'The local account differs from the requested account.');
+  }
+  if (session.phase.kind === 'stopped' || session.phase.kind === 'updateRequired') throw syncFailure(session, 'newerFormat');
   if (!session.libraryId || session.state.setupPending) {
     throw new CliError('notReady', session.lastError ?? 'Account setup has not completed.');
-  }
-  if (config.account && session.libraryId !== config.account) {
-    throw new CliError('destinationChanged', 'The local account differs from the requested account.');
   }
   await sync(session, config.home, attempts, signal);
 }

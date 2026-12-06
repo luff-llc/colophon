@@ -4,7 +4,7 @@ import type { RecordMedium } from './medium.js';
 import type { DeviceSecretStore, PrivateStore } from './private.js';
 import type { AccountMember, ExchangeFault, Home, Notices, Owed, Pending, SeenActivation } from './records.js';
 import { FetchHomeTransport, HomeLimits, type HomeIssue, type HomeSyncState, type HomeTransport } from './transport.js';
-import { glue } from './wasm.js';
+import { glue, type AccountFault } from './wasm.js';
 
 /** Where the session stands. The engine decides every verdict; the session only chooses what to show. */
 export type SessionPhase =
@@ -247,8 +247,9 @@ export interface SessionState {
 export interface SessionSnapshot {
   phase: SessionPhase; revision: number; namespaceRevisions: Record<string, bigint>; libraryId?: string; memberId?: string;
   members: AccountMember[]; requests: AccessRequest[]; notices: SessionNotices; homes: Home[]; duties: HostDuties; setupPending: boolean;
+  updateMessage?: string;
 }
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */
 export class SessionRefusal extends Error {
-  constructor(readonly snapshot: SessionSnapshot, readonly error: SessionError) { super(error.message); this.name = 'SessionRefusal'; }
+  constructor(readonly snapshot: SessionSnapshot, readonly error: SessionError | AccountFault) { super(error.message); this.name = 'SessionRefusal'; }
 }

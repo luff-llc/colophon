@@ -342,6 +342,10 @@ every account that opts in stops its 0.5 readers and homes at the raise.
 
 ### The stopped home (spec §13.6), and the veto question
 
+The stop applies to stored authority. A `newerFormat` refusal of an upload leaves the home
+serving its verified history and records. On open, the home checks for the stop in its stored
+history and applies retained authority that the current build can read.
+
 Keeps and serves what it holds (what needs no call); forwards every pending object it holds; signs no
 head after the stop, not even a fresh one at N−1; stores and vouches for no authority at or after N;
 verifies no call (503 `unavailable`), so it serves nothing under `members` and stores nothing new.

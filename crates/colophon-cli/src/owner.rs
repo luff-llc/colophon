@@ -1304,7 +1304,12 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
 
 fn read_namespace(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &[], &[])?;
-    let s = acting(env, wanted)?;
+    let mut s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
+    if let Err(error) = s.sync(env) {
+        if error.reason() != "newerFormat" || s.engine.stopped().is_none() {
+            return Err(error);
+        }
+    }
     let value = match o.positionals.as_slice() {
         [ns] => {
             serde_json::to_value(s.engine.view(ns)?).map_err(|e| CliError::local(e.to_string()))?

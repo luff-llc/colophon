@@ -106,6 +106,7 @@ extension ColophonSession {
     private func putBlob(_ input: BlobInput, namespace: String, mediaType: String, reference: String, required: Bool,
                          progress: (@Sendable (BlobProgress) -> Void)?) async throws -> ColophonBlob {
         await restore()
+        if phase.isStopped || phase == .updateRequired { throw try await worker.writingUpdateError() }
         guard phase == .ready || phase == .refreshing else { throw SessionError.notReady }
         let lease = context
         let address = try await BlobIO.address(input, progress: progress)
@@ -146,7 +147,7 @@ extension ColophonSession {
     public func blobAvailability(namespace: String, digest: String) async -> BlobAvailability {
         await restore()
         if let progress = blobDownloads[digest] { return progress }
-        guard phase == .ready || phase == .refreshing else { return .inaccessible(reason: "The library is not ready") }
+        guard phase == .ready || phase == .refreshing || phase.isStopped else { return .inaccessible(reason: "The library is not ready") }
         do { return try await worker.blobAvailability(namespace: namespace, digest: digest) }
         catch let error as BlobError {
             if case .inaccessible(let reason) = error { return .inaccessible(reason: reason) }
@@ -185,11 +186,13 @@ extension ColophonSession {
     /// The checks a read starts with, on the main actor: ready, and the context it is fenced to. Fetches missing chunks.
     func beginRead(namespace: String, digest: String, maximumBytes: Int) async throws -> (lease: UUID, manifest: BlobManifestInfo) {
         await restore()
-        guard phase == .ready || phase == .refreshing else { throw SessionError.notReady }
+        guard phase == .ready || phase == .refreshing || phase.isStopped else { throw SessionError.notReady }
         let lease = context
         let manifest = try await worker.blobManifest(namespace: namespace, digest: digest)
         guard manifest.size <= UInt64(max(0, maximumBytes)) else { throw BlobError.tooLarge }
-        if case .missing = try await worker.blobAvailability(namespace: namespace, digest: digest) { try await fetch(namespace: namespace, digest: digest) }
+        if !phase.isStopped, case .missing = try await worker.blobAvailability(namespace: namespace, digest: digest), !phase.isStopped {
+            try await fetch(namespace: namespace, digest: digest)
+        }
         return (lease, manifest)
     }
 

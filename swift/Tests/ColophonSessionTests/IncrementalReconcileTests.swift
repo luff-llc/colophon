@@ -52,7 +52,7 @@ import ColophonSavedKit
             _ = try await worker.write(try link("after-outside"), observed: revision)
             Issue.record("the outside operation was not seen")
         } catch let refusal as SessionRefusal {
-            #expect(refusal.error == .staleRevision)
+            #expect((refusal.error as? SessionError) == .staleRevision)
             revision = refusal.snapshot.revision
         }
         revision = try await worker.write(try link("after-outside"), observed: revision).1.revision
