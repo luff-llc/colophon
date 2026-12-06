@@ -108,6 +108,18 @@ struct Graph {
     item: String,
     source: String,
 }
+impl Graph {
+    fn revision(&self, revision: Option<&str>) -> Option<&Value> {
+        match revision {
+            Some(revision) => self
+                .nodes
+                .get(revision)
+                .or_else(|| self.nodes.values().find(|v| v["revision"] == revision)),
+            None if self.heads.len() == 1 => self.heads.first().and_then(|id| self.nodes.get(id)),
+            None => None,
+        }
+    }
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Feed {
     value: Value,
@@ -926,10 +938,6 @@ impl SavedState {
         }
         Ok(())
     }
-    fn endpoint(&self, e: &Value) -> Result<()> {
-        self.source(strv(e, "source"), strv(e, "item"))?;
-        self.evidence(e)
-    }
 }
 fn order(v: &Value) -> (u64, &str, &str) {
     (
@@ -1057,13 +1065,25 @@ impl SavedState {
             }
         } else if o.kind == "reviseConnection" {
             ensure(p["source"] != p["target"], "identicalEndpoints")?;
-            for e in [&p["source"], &p["target"]] {
-                if !self.sources.contains_key(strv(e, "source")) {
-                    return self.defer(o, &dependency("source", strv(e, "source")));
+            let endpoints = [&p["source"], &p["target"]];
+            for endpoint in endpoints {
+                let item = strv(endpoint, "item");
+                match endpoint["source"].as_str() {
+                    Some(source) if !self.sources.contains_key(source) => {
+                        return self.defer(o, &dependency("source", source));
+                    }
+                    None if !self.items.contains_key(item) => {
+                        return self.defer(o, &dependency("item", item));
+                    }
+                    _ => {}
                 }
             }
-            self.endpoint(&p["source"])?;
-            self.endpoint(&p["target"])?;
+            for endpoint in endpoints {
+                if let Some(source) = endpoint["source"].as_str() {
+                    self.source(source, strv(endpoint, "item"))?;
+                    self.evidence(endpoint)?;
+                }
+            }
             if let Some(g) = self.connections.get(root) {
                 if let Some(n) = g.nodes.values().next() {
                     ensure(

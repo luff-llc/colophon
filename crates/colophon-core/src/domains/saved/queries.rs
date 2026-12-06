@@ -289,15 +289,7 @@ pub(super) fn query(s: &SavedState, name: &str, args: &Value) -> Result<Value> {
         "annotation" => match s.annotations.get(strv(args, "thread")) {
             None => missing(false),
             Some(g) => {
-                let node = if let Some(rev) = args["revision"].as_str() {
-                    g.nodes
-                        .get(rev)
-                        .or_else(|| g.nodes.values().find(|v| v["revision"] == rev))
-                } else if g.heads.len() == 1 {
-                    g.heads.first().and_then(|id| g.nodes.get(id))
-                } else {
-                    None
-                };
+                let node = g.revision(args["revision"].as_str());
                 if args.get("revision").is_some() && node.is_none() {
                     missing(false)
                 } else {
@@ -465,6 +457,17 @@ pub(super) fn query(s: &SavedState, name: &str, args: &Value) -> Result<Value> {
             let rows:Vec<_>=graphs.into_iter().filter_map(|(id,g)|{let n=g.heads.first().and_then(|h|g.nodes.get(h))?;if (!item.is_empty() && n["source"]["item"]!=item && n["target"]["item"]!=item) || (args["includeRetracted"]!=true && g.heads.len()==1 && n["retracted"]==true){return None;}Some(json!({"id":id,"source":n["source"],"target":n["target"],"relation":if g.heads.len()==1{n["relation"].clone()}else{Value::Null},"reasonPreview":if g.heads.len()==1{preview(strv(n,"reason"))}else{Value::Null},"retracted":if g.heads.len()==1{n["retracted"].clone()}else{Value::Null},"heads":g.heads.iter().take(100).collect::<Vec<_>>(),"headCount":g.heads.len(),"conflicted":g.heads.len()>1}))}).collect();
             page(s, name, args, rows.into_iter())?
         }
+        "connection" => match s.connections.get(id) {
+            None => missing(false),
+            Some(g) => {
+                let node = g.revision(args["revision"].as_str());
+                if args.get("revision").is_some() && node.is_none() {
+                    missing(false)
+                } else {
+                    json!({"current":node,"heads":g.heads.iter().take(100).collect::<Vec<_>>(),"headCount":g.heads.len(),"conflicted":g.heads.len()>1})
+                }
+            }
+        },
         "subscriptions" => page(
             s,
             name,
