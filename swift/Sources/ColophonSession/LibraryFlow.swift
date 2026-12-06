@@ -252,6 +252,10 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent to
     /// name this library. Nil without an open library and a home.
     var libraryAddress: String? { get }
+    /// Whether this device may switch to a library it already has elsewhere (`useLibrary(address:)`).
+    /// A requirement, not only an extension member: screens hold `any LibraryFlow`, and an extension-only member
+    /// would always answer the default there.
+    var canUseAnotherLibrary: Bool { get }
 
     /// Reads the device and settles `state`. On a device with nothing, makes the library
     /// silently and ends in `.open(.created)`. If a passkey for a library is immediately
@@ -306,6 +310,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func setAsideAndContinue() async
     /// Leaves the library on this device. Records that never reached a home are kept aside.
     func leave() async
+    /// Asks to join the library named by `address`; see the extension's documentation.
+    func useLibrary(address: String) async
 }
 
 public extension LibraryFlow {

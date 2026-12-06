@@ -689,6 +689,10 @@ import ColophonKeys
         let session = try #require(flow.session)
         #expect(session.members.contains { $0.home && $0.revokedAt == nil })
         #expect(flow.canUseAnotherLibrary)
+        // Screens hold `any LibraryFlow`: the answer must come from the flow, not the protocol's default.
+        let screenFlow: any LibraryFlow = flow
+        let offered = screenFlow.canUseAnotherLibrary
+        #expect(offered)
         await session.lock()
     }
 
