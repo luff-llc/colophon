@@ -12,7 +12,7 @@ use base64::engine::general_purpose::STANDARD;
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{Account, Identity, RevokeKeep};
 use colophon_core::v05::encoding::canonical;
-use colophon_core::v05::engine::exchange::{Method, Request, Response, Step};
+use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response, Step};
 use colophon_core::v05::engine::{Engine, EngineOptions, OpenMode};
 use colophon_core::v05::records::{judge_records, HeldRecord, Level};
 use serde_json::{json, Value};
@@ -121,6 +121,59 @@ fn admitted_ids(e: &Engine<MemSource>, ns: &str) -> Vec<String> {
                 .collect()
         }
         Outcome::Failure { reason, .. } => panic!("{reason}"),
+    }
+}
+
+#[test]
+fn saved_connection_creation_checks_the_writers_observed_items() {
+    const NS: &str = "reading.saved";
+    let (mut s, members) = setup(NS, &[("Phone", 31, "write")]);
+    let src = device_source(&s);
+    let mut engine = member_engine(&s.f, &s.f.host, &src, &members[0], NOW);
+    let host = &mut s.f.host;
+    for id in ["source", "target"] {
+        engine_write(&mut engine, host, &src, NS, "capture", json!({"id":id,"title":id}));
+    }
+    let item = json!({"kind":"item","item":"source"});
+    let other = json!({"kind":"item","item":"target"});
+    let evidence = json!({"item":"source","source":"exact-source"});
+    let ambiguous = json!({"kind":"item","item":"source","source":"exact-source"});
+    let edge = |id: &str, source: &Value, target: &Value| json!({
+        "id":id,"connection":id,"source":source,"target":target,"parents":[],
+        "relation":"related","reason":"Context","retracted":false
+    });
+    let reject = |engine: &Engine<MemSource>, payload, detail: &str| {
+        let error = engine.begin_write(NS, "reviseConnection", payload, Level::Write, [7; 32])
+            .expect_err("refuse before requesting a signature");
+        assert!(error.to_string().contains(detail), "{error}");
+    };
+    for payload in [edge("ambiguous", &ambiguous, &other), edge("mixed", &item, &evidence)] {
+        reject(&engine, payload, "operation schema");
+    }
+
+    let mut revision = edge("edge", &item, &other);
+    engine_write(&mut engine, host, &src, NS, "reviseConnection", revision.clone());
+    let Outcome::Success { value, .. } = engine.query(NS, "item", json!({"id":"source"})).unwrap() else {
+        panic!("source item is readable");
+    };
+    let activity = &value["value"]["heads"]["activity"];
+    assert!(activity.is_string());
+    engine_write(&mut engine, host, &src, NS, "delete", json!({"id":"source","expectActivity":activity}));
+
+    for endpoint in [&item, &evidence] {
+        reject(&engine, edge("deleted-source", endpoint, &other), "endpoint item is deleted");
+        reject(&engine, edge("deleted-target", &other, endpoint), "endpoint item is deleted");
+    }
+    for (id, parent, retracted) in [("edit", "edge", false), ("retract", "edit", true)] {
+        revision["id"] = json!(id);
+        revision["parents"] = json!([parent]);
+        revision["retracted"] = json!(retracted);
+        engine_write(&mut engine, host, &src, NS, "reviseConnection", revision.clone());
+        let Outcome::Success { value, .. } = engine.query(NS, "connection", json!({"id":"edge"})).unwrap() else {
+            panic!("connection is readable");
+        };
+        assert_eq!(value["value"]["current"]["id"], id);
+        assert_eq!(value["value"]["current"]["retracted"], retracted);
     }
 }
 
@@ -240,6 +293,58 @@ fn home_world() -> HomeWorld {
     );
     assert!(f.is_empty(), "{f:?}");
     w
+}
+
+#[test]
+fn signed_put_reports_a_named_refusal_and_the_pass_continues() {
+    let mut w = home_world();
+    let home = w.s.home.clone();
+    for show in ["first", "second"] {
+        engine_write(
+            &mut w.phone, &mut w.host, &w.phone_src, LISTEN, "follow",
+            json!({"id":show,"url":format!("https://example.org/{show}"),"title":show}),
+        );
+    }
+    let now = NOW + 1000;
+    w.phone.advance(now).unwrap();
+    w.phone.refresh(w.phone_src.listing()).unwrap();
+    let mut puts = 0;
+    for _ in 0..2000 {
+        match w.phone.exchange_next(&home).unwrap() {
+            Step::Done => {
+                assert_eq!(puts, 2, "a refused PUT does not stop the next write");
+                return;
+            }
+            Step::Waiting => panic!("every request is answered"),
+            Step::NeedCall(need) => w.phone.exchange_provide_call(&home, need.ticket, b"call").unwrap(),
+            Step::Request(request) => {
+                let refusal = if request.method == Method::Put {
+                    assert!(request.headers.iter().any(|(name, value)|
+                        name == "Authorization" && value == "Colophon Y2FsbA"));
+                    assert!(!format!("{request:?}").contains("Y2FsbA"));
+                    puts += 1;
+                    puts == 1
+                } else {
+                    false
+                };
+                let answer = if refusal {
+                    resp(403, json!({"result":"refused:outOfScope"}))
+                } else {
+                    w.s.sim.call(&w.host, &request, now)
+                };
+                let report = w.phone.exchange_answer(&home, request.ticket, answer).unwrap();
+                if refusal {
+                    assert!(matches!(
+                        report.faults.as_slice(),
+                        [Fault::Refused { code, .. }] if code == "refused:outOfScope"
+                    ));
+                } else {
+                    assert!(report.faults.is_empty(), "{:?}", report.faults);
+                }
+            }
+        }
+    }
+    panic!("the pass completes");
 }
 
 /// Drive at most `max` steps of one pass. Returns (requests sent, finished).

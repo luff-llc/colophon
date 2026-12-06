@@ -1,0 +1,268 @@
+import ColophonKit
+import Foundation
+import Security
+
+/// Lets chat apps reach the library through a relay (Ligature), with pairings the person approves
+/// on this device. The protocol is the core's (`LibraryGateway`, the same code `colophon mcp --relay`
+/// runs); this type only carries frames over a WebSocket, keeps the gateway's small store in a file,
+/// and asks the app to answer each tool call.
+///
+/// The app answers tool calls from its own session, so a chat app reads only what this device's key
+/// reads: `answer` gets the JSON-RPC message, the pairing, and whether that pairing may suggest
+/// changes, and returns the JSON-RPC response (nil for a notification). When this device's own access
+/// changes, call `endPairings(after:)` so no pairing outlives it.
+///
+/// Own one per relay for the life of the process. `start()` connects and reconnects with backoff until
+/// `stop()`.
+public actor ChatGateway {
+    /// What the app shows: the selection code a chat app uses to find this device, a chat app asking
+    /// to pair (the person compares `code` with the one the chat app shows), or a pairing that read.
+    public enum Notice: Sendable, Equatable {
+        case selectionCode(String)
+        case pairingRequested(name: String, client: String, code: String)
+        case used(pairing: String)
+        case connected(Bool)
+    }
+
+    /// A pairing as the device keeps it.
+    public struct Pairing: Sendable, Equatable, Identifiable {
+        public let id: String
+        public let name: String
+        public let client: String
+        /// "pending" or "approved".
+        public let state: String
+        /// Shown while pending, for the person to match.
+        public let code: String?
+        public let mayPropose: Bool
+        /// The end, as the core formats it (ISO 8601), while approved.
+        public let ends: String?
+        public let lastUsed: String?
+    }
+
+    public typealias Answer = @Sendable (_ body: Data, _ pairing: String, _ mayPropose: Bool) async -> Data?
+
+    private let gateway: LibraryGateway
+    private let storeURL: URL
+    private let platform: String
+    private let library: String?
+    private let answer: Answer
+    private let notices: AsyncStream<Notice>.Continuation
+    /// Notices, in order.
+    public nonisolated let noticeStream: AsyncStream<Notice>
+    private var socket: URLSessionWebSocketTask?
+    private var running = false
+
+    /// A gateway at `relay` (its https origin). `app` names this app on the relay's paths
+    /// (`taupe` → `/taupe/mcp`). The store is kept at `store` (a file only this app reads; made on
+    /// first use, with the device's relay identity). `library`, the library's ID, is sent as `X-Colophon-Library` on
+    /// connect so a paid relay can check that the library's purchase covers what this app serves.
+    public init(relay: URL, app: String, store: URL, platform: String = ChatGateway.defaultPlatform, library: String? = nil,
+                answer: @escaping Answer) throws {
+        let saved = (try? Data(contentsOf: store)).flatMap(Self.decode) ?? []
+        gateway = try LibraryGateway(origin: relay.absoluteString, app: app, entries: saved, random: try Self.random())
+        storeURL = store
+        self.platform = platform
+        self.library = library
+        self.answer = answer
+        let stream = AsyncStream.makeStream(of: Notice.self)
+        noticeStream = stream.stream
+        notices = stream.continuation
+        try Self.save(gateway.entries(), to: store)
+    }
+
+    public static var defaultPlatform: String {
+        #if os(macOS)
+        "macOS"
+        #elseif os(visionOS)
+        "visionOS"
+        #else
+        "iOS"
+        #endif
+    }
+
+    /// Where chat apps find this device on the relay (the tunnel's ID).
+    public func tunnel() throws -> String { try gateway.tunnel() }
+
+    // MARK: Pairings
+
+    /// Pending and approved pairings.
+    public func pairings() throws -> [Pairing] {
+        let json = try gateway.pairingsJson(nowMs: Self.now())
+        let list = (try JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]] ?? []
+        return list.map {
+            Pairing(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "",
+                    client: $0["client"] as? String ?? "", state: $0["state"] as? String ?? "",
+                    code: $0["code"] as? String, mayPropose: $0["propose"] as? Bool ?? false,
+                    ends: $0["ends"] as? String, lastUsed: $0["lastUsed"] as? String)
+        }
+    }
+
+    /// Approves the pending pairing showing `code` until `ends` (never later than this device's own
+    /// access: the app passes the earlier of the two). `mayPropose` lets it suggest changes.
+    public func approve(code: String, mayPropose: Bool, ends: Date) throws {
+        _ = try gateway.decide(code: code, approve: true, propose: mayPropose,
+                               endsMs: Int64(ends.timeIntervalSince1970 * 1000), nowMs: Self.now())
+        try persist()
+    }
+
+    /// Denies the pending pairing showing `code`.
+    public func deny(code: String) throws {
+        _ = try gateway.decide(code: code, approve: false, propose: false, endsMs: 0, nowMs: Self.now())
+        try persist()
+    }
+
+    /// Ends an approved pairing now.
+    public func remove(pairing id: String) throws {
+        _ = try gateway.revoke(id: id, nowMs: Self.now())
+        try persist()
+    }
+
+    /// This device's own access changed: pairings that would outlive it end now (all of them when
+    /// `ends` is nil because the device lost access).
+    @discardableResult
+    public func endPairings(after ends: Date?) throws -> Int {
+        let n = try gateway.clamp(endsMs: ends.map { Int64($0.timeIntervalSince1970 * 1000) }, nowMs: Self.now())
+        try persist()
+        return Int(n)
+    }
+
+    /// Asks the relay for a new selection code.
+    public func newSelectionCode() async {
+        guard let frames = try? gateway.askCode(nowMs: Self.now()) else { return }
+        await send(frames)
+    }
+
+    /// Sets the proof of purchase the relay asks of chat apps: for Apple apps a StoreKit
+    /// transaction's `jwsRepresentation`. Colophon passes it through unread. It is kept and sent
+    /// after every connect, and at once when connected; nil stops sending it.
+    public func entitlement(jws: String?) async {
+        guard let frames = try? gateway.entitlement(jws: jws) else { return }
+        await send(frames)
+    }
+
+    // MARK: Connection
+
+    /// Connects, and reconnects with backoff (1 s doubling to 60 s), until `stop()`.
+    public func start() {
+        guard !running else { return }
+        running = true
+        Task { await self.run() }
+    }
+
+    public func stop() {
+        running = false
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+    }
+
+    private func run() async {
+        var backoff: UInt64 = 1_000
+        while running {
+            let opened = await connectOnce()
+            if opened { backoff = 1_000 }
+            guard running else { break }
+            try? await Task.sleep(nanoseconds: backoff * 1_000_000)
+            backoff = min(backoff * 2, 60_000)
+        }
+    }
+
+    /// One connection, until it closes. True when it opened.
+    private func connectOnce() async -> Bool {
+        guard let urlString = try? gateway.connectUrl(), let url = URL(string: urlString),
+              let headers = try? gateway.connectHeaders(platform: platform) else { return false }
+        var request = URLRequest(url: url)
+        for h in headers { request.setValue(h.value, forHTTPHeaderField: h.name) }
+        if let library, !library.isEmpty { request.setValue(library, forHTTPHeaderField: "X-Colophon-Library") }
+        let task = URLSession.shared.webSocketTask(with: request)
+        socket = task
+        task.resume()
+        guard let first = try? gateway.opened(nowMs: Self.now()) else { return false }
+        await send(first)
+        notices.yield(.connected(true))
+        let ticker = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, await self.tick() else { break }
+            }
+        }
+        defer {
+            ticker.cancel()
+            try? gateway.closed()
+            notices.yield(.connected(false))
+        }
+        while running, socket === task {
+            guard let message = try? await task.receive() else { return true }
+            guard case .string(let text) = message else { continue }
+            await handle(text)
+        }
+        return true
+    }
+
+    /// Pings and code retries; false when the relay stopped answering (the socket is closed).
+    private func tick() async -> Bool {
+        do {
+            await send(try gateway.tick(nowMs: Self.now()))
+            return true
+        } catch {
+            socket?.cancel(with: .goingAway, reason: nil)
+            return false
+        }
+    }
+
+    private func handle(_ text: String) async {
+        guard let seed = try? Self.random(),
+              let step = try? gateway.receive(text: text, nowMs: Self.now(), random: seed) else { return }
+        if step.storeChanged { try? persist() }
+        for n in step.notices {
+            switch n.kind {
+            case .selectionCode: if let c = n.code { notices.yield(.selectionCode(c)) }
+            case .pairingRequested:
+                notices.yield(.pairingRequested(name: n.name ?? "", client: n.client ?? "", code: n.code ?? ""))
+            case .used: if let p = n.pairing { notices.yield(.used(pairing: p)) }
+            }
+        }
+        await send(step.frames)
+        for call in step.calls {
+            let reply = await answer(call.body, call.pairing, call.propose)
+            let json = reply.map { String(decoding: $0, as: UTF8.self) }
+            if let seed = try? Self.random(), let frame = try? gateway.answer(call: call.call, replyJson: json, random: seed) {
+                await send([frame])
+            }
+        }
+    }
+
+    private func send(_ frames: [String]) async {
+        guard let socket else { return }
+        for f in frames { try? await socket.send(.string(f)) }
+    }
+
+    // MARK: Store
+
+    private func persist() throws { try Self.save(gateway.entries(), to: storeURL) }
+
+    private static func save(_ entries: [GatewayEntry], to url: URL) throws {
+        let object = Dictionary(uniqueKeysWithValues: entries.map { ($0.name, $0.bytes.base64EncodedString()) })
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #if os(macOS)
+        try data.write(to: url, options: [.atomic])
+        #else
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #endif
+    }
+
+    private static func decode(_ data: Data) -> [GatewayEntry]? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return nil }
+        return object.compactMap { name, b64 in Data(base64Encoded: b64).map { GatewayEntry(name: name, bytes: $0) } }
+    }
+
+    private static func now() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    private struct RandomUnavailable: Error {}
+
+    private static func random() throws -> Data {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { throw RandomUnavailable() }
+        return Data(bytes)
+    }
+}

@@ -91,10 +91,11 @@ impl Namespace {
         &mut self,
         digest: &str,
         op: &OperationView,
-        kind: Option<crate::domain::AuthorContext>,
+        context: Option<crate::domain::AuthorContext>,
+        kind: crate::v05::kinds::FoldContext<'_>,
         policy: &CheckpointPolicy,
     ) {
-        self.state.apply_with_context(op, kind.as_ref());
+        self.state.apply_with_context(op, context.as_ref(), kind);
         self.applied += 1;
         self.clock = self.clock.max(op.clock);
         self.order.push(digest.into());

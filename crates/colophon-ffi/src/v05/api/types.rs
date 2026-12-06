@@ -102,7 +102,7 @@ cenum! {
     pub enum ActionKind {
         Approve, Renew, RenewShares, Revoke, EndSessions, EndMySessions, Rekey, Keyring,
         AddController, AddSlot, RotateVault, RemoveController, Transition, Veto, Suspend, Resolve,
-        Write, Propose, Resolution, Import, Link, Call, AddNamespaces
+        Write, Propose, Resolution, Import, Link, Call, AddNamespaces, Widen, UpdateKind, MemberLinkProof, LinkMember
     }
 }
 cenum! {

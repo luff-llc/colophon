@@ -55,6 +55,48 @@ pub struct PodcastsState {
     memberships: BTreeMap<String, Vec<(String, String)>>,
 }
 impl PodcastsState {
+    /// Every live note (transcript highlights and episode notes) as a shared mark
+    /// (`domains::marks`). The reference is the episode, anchored at its second when known.
+    pub(crate) fn marks(&self) -> Vec<crate::domains::marks::Mark> {
+        use crate::domains::marks::{mark, Attribution};
+        self.notes
+            .iter()
+            .filter(|(_, v)| v["deleted"] != true && v["creation"].is_object())
+            .map(|(id, v)| {
+                let creation = &v["creation"];
+                let seconds = v["seconds"].as_f64().filter(|s| s.is_finite() && *s >= 0.0);
+                let mut reference =
+                    json!({"namespace": "listening.podcasts", "kind": "episode", "id": text(v, "episode")});
+                if let Some(seconds) = seconds {
+                    reference["anchor"] = json!({"seconds": seconds});
+                }
+                let place = seconds.map(|s| {
+                    let s = s as u64;
+                    if s >= 3600 {
+                        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+                    } else {
+                        format!("{}:{:02}", s / 60, s % 60)
+                    }
+                });
+                mark(
+                    reference,
+                    id,
+                    v["quote"].as_str(),
+                    v["text"].as_str(),
+                    place,
+                    None,
+                    Attribution {
+                        author: text(creation, "author"),
+                        author_label: &creation["authorLabel"],
+                        origin: text(creation, "origin"),
+                        clock: creation["clock"].as_u64().unwrap_or(0),
+                        at: v.get("created").cloned().unwrap_or(Value::Null),
+                    },
+                )
+            })
+            .collect()
+    }
+
     pub(crate) fn playback_revision_is(&self, episode: &str, revision: &str) -> bool {
         self.episodes.get(episode).is_some_and(|row| {
             row["positionRevision"] == revision || row["stateRevision"] == revision
@@ -244,11 +286,49 @@ impl DomainModule for ListeningPodcasts {
             _ => ("contribution", "contributions"),
         }
     }
+    fn agent_policies(&self) -> &'static [(&'static str, crate::domain::AgentPolicy)] {
+        use crate::domain::AgentPolicy::Allowed;
+        // No podcast kind is role-fenced: every kind stays offered to agents.
+        &[
+            ("follow", Allowed),
+            ("unfollow", Allowed),
+            ("editShow", Allowed),
+            ("setPreferences", Allowed),
+            ("setState", Allowed),
+            ("position", Allowed),
+            ("recoverPosition", Allowed),
+            ("queue", Allowed),
+            ("episode", Allowed),
+            ("completePlayback", Allowed),
+            ("addNote", Allowed),
+            ("editNote", Allowed),
+            ("resolveNote", Allowed),
+            ("deleteNote", Allowed),
+            ("setSegments", Allowed),
+            ("saveTranscript", Allowed),
+            ("setChapters", Allowed),
+            ("savePlaylist", Allowed),
+            ("saveAnswer", Allowed),
+            ("requestTranscript", Allowed),
+            ("cancelTranscript", Allowed),
+            ("supplyTranscript", Allowed),
+            ("askQuestion", Allowed),
+            ("answerQuestion", Allowed),
+            ("cancelQuestion", Allowed),
+            ("acceptAnswer", Allowed),
+            ("respondCapture", Allowed),
+            ("cancelCapture", Allowed),
+            ("proposeContext", Allowed),
+            ("acceptContext", Allowed),
+        ]
+    }
     fn operations(&self) -> Vec<Spec> {
         operation_specs().to_vec()
     }
     fn queries(&self) -> Vec<Spec> {
-        specs::queries()
+        let mut specs = specs::queries();
+        specs.push(crate::domains::marks::spec());
+        specs
     }
     fn fold(&self, ops: &[AdmittedOperation]) -> Value {
         let mut state = PodcastsState::default();
@@ -264,6 +344,9 @@ impl Reducer for ListeningPodcasts {
         self.apply_with_context(state, op, ApplyContext::default());
     }
     fn query(&self, state: &PodcastsState, name: &str, args: &Value) -> crate::Result<Value> {
+        if name == "marks" {
+            return Ok(crate::domains::marks::page(state.marks(), args));
+        }
         query::query(state, name, args)
     }
 }
@@ -1214,6 +1297,7 @@ mod prefix_tests {
                 author: "author".into(),
                 author_label: "Writer".into(),
                 clock: u64::MAX,
+                authority: None,
                 created: "time".into(),
                 origin: "person".into(),
                 payload,

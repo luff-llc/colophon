@@ -1,0 +1,291 @@
+package com.luff.colophon.session
+
+import com.luff.colophon.GatewayEntry
+import com.luff.colophon.GatewayNoticeKind
+import com.luff.colophon.LibraryGateway
+import com.luff.colophon.hosts.ColophonWebSocketFactory
+import com.luff.colophon.hosts.HostSocket
+import com.luff.colophon.HttpAnswer
+import com.luff.colophon.hosts.SocketHandlers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.security.SecureRandom
+import java.util.Base64
+
+/**
+ * Lets chat apps reach the library through a relay (Ligature), with pairings the person approves on this device: the
+ * Kotlin twin of the Swift SDK's `ChatGateway`. The protocol is the core's (`LibraryGateway`, the same code
+ * `colophon mcp --relay` runs); this class only carries frames over the core's WebSocket client
+ * ([ColophonWebSocketFactory], `wss` only), keeps the gateway's small store in a file, and asks the app to answer each
+ * tool call.
+ *
+ * The app answers tool calls from its own session, so a chat app reads only what this device's key reads: [answer] gets
+ * the JSON-RPC message, the pairing, and whether that pairing may suggest changes, and returns the JSON-RPC response
+ * (null for a notification). When this device's own access changes, call [endPairings] so no pairing outlives it.
+ *
+ * Own one per relay for the life of the process. [start] connects and reconnects with backoff until [stop].
+ *
+ * @param relay the relay's https origin.
+ * @param app names this app on the relay's paths (`taupe` → `/taupe/mcp`).
+ * @param store a file only this app reads (on Android under `noBackupFilesDir`): made on first use, with the device's
+ *   relay identity, a credential. A store made for another relay is refused.
+ * @param library the library's ID, sent as `X-Colophon-Library` on connect so a paid relay can check that the
+ *   library's purchase covers what this app serves.
+ */
+class ChatGateway @JvmOverloads constructor(
+    relay: String,
+    app: String,
+    private val store: File,
+    private val scope: CoroutineScope,
+    private val platform: String = "Android",
+    private val library: String? = null,
+    private val answer: suspend (body: ByteArray, pairing: String, mayPropose: Boolean) -> ByteArray?,
+) {
+    /** What the app shows. */
+    sealed interface Notice {
+        /** The selection code a chat app uses to find this device. */
+        data class SelectionCode(val code: String) : Notice
+        /** A chat app asks to pair: the person compares [code] with the one the chat app shows. */
+        data class PairingRequested(val name: String, val client: String, val code: String) : Notice
+        /** A pairing read the library. */
+        data class Used(val pairing: String) : Notice
+        data class Connected(val connected: Boolean) : Notice
+    }
+
+    /** A pairing as the device keeps it. */
+    data class Pairing(
+        val id: String,
+        val name: String,
+        val client: String,
+        /** "pending" or "approved". */
+        val state: String,
+        /** Shown while pending, for the person to match. */
+        val code: String?,
+        val mayPropose: Boolean,
+        /** The end, as the core formats it (ISO 8601), while approved. */
+        val ends: String?,
+        val lastUsed: String?,
+    )
+
+    private val gateway: LibraryGateway
+    /** Every call into [gateway] holds this: the core refuses a second caller rather than queueing it. */
+    private val lock = Any()
+    private var sockets: ColophonWebSocketFactory = ColophonWebSocketFactory()
+    internal var now: () -> Long = System::currentTimeMillis
+    private val notices = MutableSharedFlow<Notice>(extraBufferCapacity = 64)
+    /** Notices, in order. */
+    val noticeFlow: SharedFlow<Notice> = notices.asSharedFlow()
+
+    @Volatile private var job: Job? = null
+    @Volatile private var socket: HostSocket? = null
+
+    init {
+        val saved = decode(store)
+        gateway = LibraryGateway(relay, app, saved, random())
+        save()
+    }
+
+    /** Tests only: the loopback socket factory. */
+    internal constructor(
+        relay: String, app: String, store: File, scope: CoroutineScope, sockets: ColophonWebSocketFactory,
+        library: String?, answer: suspend (ByteArray, String, Boolean) -> ByteArray?,
+    ) : this(relay, app, store, scope, "Android", library, answer) {
+        this.sockets = sockets
+    }
+
+    private fun <T> g(body: LibraryGateway.() -> T): T = synchronized(lock) { gateway.body() }
+
+    /** Where chat apps find this device on the relay (the tunnel's ID). */
+    fun tunnel(): String = g { tunnel() }
+
+    // Pairings
+
+    /** Pending and approved pairings. */
+    fun pairings(): List<Pairing> {
+        val list = Json.parse(g { pairingsJson(now()) }) as? List<*> ?: return emptyList()
+        return list.mapNotNull { it as? Map<*, *> }.map {
+            Pairing(
+                id = it["id"] as? String ?: "", name = it["name"] as? String ?: "",
+                client = it["client"] as? String ?: "", state = it["state"] as? String ?: "",
+                code = it["code"] as? String, mayPropose = it["propose"] as? Boolean ?: false,
+                ends = it["ends"] as? String, lastUsed = it["lastUsed"] as? String,
+            )
+        }
+    }
+
+    /**
+     * Approves the pending pairing showing [code] until [endsMs] (never later than this device's own access: the app
+     * passes the earlier of the two). [mayPropose] lets it suggest changes.
+     */
+    fun approve(code: String, mayPropose: Boolean, endsMs: Long) {
+        g { decide(code, true, mayPropose, endsMs, now()) }
+        save()
+    }
+
+    /** Denies the pending pairing showing [code]. */
+    fun deny(code: String) {
+        g { decide(code, false, false, 0, now()) }
+        save()
+    }
+
+    /** Ends an approved pairing now. */
+    fun remove(pairing: String) {
+        g { revoke(pairing, now()) }
+        save()
+    }
+
+    /**
+     * This device's own access changed: pairings that would outlive it end now (all of them when [endsMs] is null
+     * because the device lost access). Returns how many ended.
+     */
+    fun endPairings(endsMs: Long?): Int {
+        val n = g { clamp(endsMs, now()) }
+        save()
+        return n.toInt()
+    }
+
+    /** Asks the relay for a new selection code. */
+    fun newSelectionCode() {
+        send(try { g { askCode(now()) } } catch (_: Exception) { return })
+    }
+
+    /**
+     * Sets the proof of purchase the relay asks of chat apps (on Android, what the relay accepts from Play Billing).
+     * Colophon passes it through unread. It is kept and sent after every connect, and at once when connected; null
+     * stops sending it.
+     */
+    fun entitlement(proof: String?) {
+        send(try { g { entitlement(proof) } } catch (_: Exception) { return })
+    }
+
+    // Connection
+
+    /** Connects, and reconnects with backoff (1 s doubling to 60 s), until [stop]. */
+    @Synchronized fun start() {
+        if (job?.isActive == true) return
+        job = scope.launch {
+            var backoff = 1_000L
+            while (isActive) {
+                if (connectOnce()) backoff = 1_000L
+                if (!isActive) break
+                delay(backoff)
+                backoff = minOf(backoff * 2, 60_000L)
+            }
+        }
+    }
+
+    @Synchronized fun stop() {
+        job?.cancel()
+        job = null
+        socket?.close(1000)
+        socket = null
+    }
+
+    private sealed interface Event {
+        data object Open : Event
+        data class Message(val text: String) : Event
+        data object Tick : Event
+        data object Ended : Event
+    }
+
+    /** One connection, until it closes. True when it opened. */
+    private suspend fun connectOnce(): Boolean {
+        val events = Channel<Event>(Channel.UNLIMITED)
+        val headers = try {
+            g { connectHeaders(platform) }.map { it.name to it.value } +
+                listOfNotNull(library?.takeIf { it.isNotEmpty() }?.let { "X-Colophon-Library" to it })
+        } catch (_: Exception) { return false }
+        val url = try { g { connectUrl() } } catch (_: Exception) { return false }
+        val opened = try {
+            sockets.open(url, headers, object : SocketHandlers {
+                override fun open() { events.trySend(Event.Open) }
+                override fun message(text: String) { events.trySend(Event.Message(text)) }
+                override fun refused(answer: HttpAnswer) { events.trySend(Event.Ended) }
+                override fun closed(code: Int?) { events.trySend(Event.Ended) }
+            })
+        } catch (_: Exception) { return false }
+        socket = opened
+        if (events.receive() != Event.Open) { opened.close(1000); socket = null; return false }
+        val ticker = scope.launch { while (isActive) { delay(1_000); events.trySend(Event.Tick) } }
+        try {
+            send(g { opened(now()) })
+            notices.tryEmit(Notice.Connected(true))
+            while (true) {
+                when (val e = events.receive()) {
+                    is Event.Message -> handle(e.text)
+                    Event.Tick -> try { send(g { tick(now()) }) } catch (_: Exception) { break }
+                    Event.Ended -> break
+                    Event.Open -> {}
+                }
+            }
+        } finally {
+            ticker.cancel()
+            try { g { closed() } } catch (_: Exception) {}
+            opened.close(1000)
+            if (socket === opened) socket = null
+            notices.tryEmit(Notice.Connected(false))
+        }
+        return true
+    }
+
+    private fun handle(text: String) {
+        val step = try { g { receive(text, now(), random()) } } catch (_: Exception) { return }
+        if (step.storeChanged) save()
+        for (n in step.notices) {
+            when (n.kind) {
+                GatewayNoticeKind.SELECTION_CODE -> n.code?.let { notices.tryEmit(Notice.SelectionCode(it)) }
+                GatewayNoticeKind.PAIRING_REQUESTED ->
+                    notices.tryEmit(Notice.PairingRequested(n.name ?: "", n.client ?: "", n.code ?: ""))
+                GatewayNoticeKind.USED -> n.pairing?.let { notices.tryEmit(Notice.Used(it)) }
+            }
+        }
+        send(step.frames)
+        // Calls are answered side by side, so a slow answer never holds the relay's pings.
+        for (call in step.calls) {
+            scope.launch {
+                val reply = try { answer(call.body, call.pairing, call.propose) } catch (_: Exception) { null }
+                val frame = try { g { answer(call.call, reply?.toString(Charsets.UTF_8), random()) } } catch (_: Exception) { null }
+                if (frame != null) send(listOf(frame))
+            }
+        }
+    }
+
+    private fun send(frames: List<String>) {
+        val s = socket ?: return
+        for (f in frames) try { s.send(f) {} } catch (_: Exception) { return }
+    }
+
+    // Store
+
+    private fun save() {
+        val entries = g { entries() }
+        val enc = Base64.getEncoder()
+        val text = Json.write(entries.associate { it.name to enc.encodeToString(it.bytes) })
+        store.parentFile?.mkdirs()
+        val tmp = File(store.parentFile, "${store.name}.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(store)) { store.delete(); check(tmp.renameTo(store)) { "the gateway store could not be saved" } }
+    }
+
+    private companion object {
+        val secure = SecureRandom()
+        fun random(): ByteArray = ByteArray(32).also { secure.nextBytes(it) }
+
+        fun decode(file: File): List<GatewayEntry> {
+            val text = try { file.readText() } catch (_: Exception) { return emptyList() }
+            val obj = Json.obj(text) ?: return emptyList()
+            val dec = Base64.getDecoder()
+            return obj.mapNotNull { (name, value) ->
+                (value as? String)?.let { v -> try { GatewayEntry(name, dec.decode(v)) } catch (_: IllegalArgumentException) { null } }
+            }
+        }
+    }
+}

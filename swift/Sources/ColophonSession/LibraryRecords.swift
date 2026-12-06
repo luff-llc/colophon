@@ -19,7 +19,9 @@ struct LibraryRecords: Sendable {
         let localOnly = report?.account != nil && files.keys.allSatisfy {
             !$0.hasPrefix("heads/") && !$0.hasPrefix("receipts/")
         } && files.filter { $0.key.hasPrefix("authority/") }.values.allSatisfy(noHomeAppointment)
-        return Self(account: report?.account, hasRecords: !entries.isEmpty, unsentItems: localOnly ? items : 0,
+        // This device's own join request (`requests/`) is not a library's records: a device waiting for approval has only that.
+        let hasRecords = entries.contains { !$0.path.hasPrefix("requests/") }
+        return Self(account: report?.account, hasRecords: hasRecords, unsentItems: localOnly ? items : 0,
                     unsentItemsKnown: localOnly || (report?.account != nil && items == 0), localOnly: localOnly)
     }
 
@@ -108,7 +110,8 @@ struct LibraryRecords: Sendable {
         return change["homes"] == nil
     }
 
-    @concurrent static func setAside(_ location: StorageLocation, privateContainer: URL, now: Date, finish: @Sendable () throws -> Void = {}) async throws {
+    @concurrent static func setAside(_ location: StorageLocation, privateContainer: URL, now: Date,
+                                     keepingSource: Bool = false, finish: @Sendable () throws -> Void = {}) async throws {
         guard let medium = try location.resolve() as? FolderMedium else { throw SessionError.invalidCommand }
         let timestamp = ISO8601DateFormatter().string(from: now).replacingOccurrences(of: ":", with: "-")
         let suffix = " set aside " + timestamp + " " + UUID().uuidString
@@ -117,6 +120,17 @@ struct LibraryRecords: Sendable {
         let journal = privateContainer.appendingPathComponent("session.json")
         let savedJournal = privateContainer.appendingPathComponent("session" + suffix + ".json")
         let files = FileManager.default
+        if keepingSource {
+            // The old session still needs this store to admit the shared identity.
+            do {
+                try files.copyItem(at: source, to: destination)
+                try finish()
+            } catch {
+                try? files.removeItem(at: destination)
+                throw error
+            }
+            return
+        }
         let journalMovesWithRecords = journal.standardizedFileURL.path.hasPrefix(source.standardizedFileURL.path + "/")
         let moveJournal = !journalMovesWithRecords && files.fileExists(atPath: journal.path)
         if moveJournal { try files.moveItem(at: journal, to: savedJournal) }

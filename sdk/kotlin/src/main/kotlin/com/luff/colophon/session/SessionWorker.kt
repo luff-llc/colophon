@@ -1017,6 +1017,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (claimedMs != null && !claimable(claimedMs, nowMs)) throw SessionError.InvalidCommand()
         val fresh = reconcile()
         val engine = engine; val custody = memberCustody
+        // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
+        if (fresh.phase.isStopped) throw SessionRefusal(fresh, SessionError.NotReady("Update to a newer Colophon to keep writing to this library. What this device holds stays readable."))
         if (fresh.phase != SessionPhase.Ready || engine == null || custody == null) throw SessionRefusal(fresh, SessionError.NotReady())
         if (observed != revision) throw SessionRefusal(fresh, SessionError.StaleRevision())
         if (command.namespace !in configuration.namespaces || AccessKind.WRITE !in configuration.access) throw SessionError.InvalidCommand()
@@ -1079,7 +1081,6 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             }
             waitingIssue.remove(home.id)
             if (!configured.isAllowed) { result.issues.add(HomeIssue(home.id, HomeProblem.InsecureEndpoint(configured.endpoint))); continue }
-            configured.bearerToken?.let { token -> engine.run { it.exchangeSetBearer(home.id, token) } }
             // The pass starts from fresh local state.
             gated {
                 val list = listed(storage().listing()); val at = nowMs

@@ -49,10 +49,14 @@ were built ([release packaging](docs/release-packaging.md)); they are unsigned.
 
 The root Swift package is **ColophonSDK**. It expects the framework at
 `sdk/apple/ColophonFFI.xcframework`: unzip the release's framework there, or build it with
-`bash scripts/build-apple.sh`. Its products are `ColophonSession`, `ColophonSessionUI`,
+`bash scripts/build-apple.sh`. Its products are `ColophonSession`, `ColophonHosts`,
 `ColophonKeys`, `ColophonKit`, `ColophonKitStorage`, `ColophonFFI` (the
 framework itself) and one kit per domain
 (`ColophonSavedKit`, `ColophonBooksKit`, `ColophonListeningKit`, `ColophonNotesKit`).
+
+Colophon is headless. LUFF’s own apps use a private suite package for their screens. Outside apps
+build their own screens on `LibraryFlow`, `LibraryFlowScreen.decide` and `LibraryFlowWords`. See the
+[SwiftUI gate sketch](docs/new-app.md#4-the-gate-and-what-it-shows).
 
 The four domains are specified in [docs/domains](docs/domains/README.md):
 [`reading.saved`](docs/domains/reading.saved.md), [`reading.books`](docs/domains/reading.books.md),
@@ -87,7 +91,6 @@ covers the crates and dependency pins, and
 | `js/` | `@colophon/core`, the JavaScript session |
 | `conformance/` | Vectors for 0.3, 0.4 and 0.5; the keys in it are test keys, never for a real library |
 | `apps/`, `examples/`, `playground/` | Test apps, a sample app and the historical 0.4 browser playground |
-| `reference/swift` | The independent Swift reference implementation of 0.1, kept for migration |
 
 ## Why
 

@@ -172,12 +172,28 @@ pub fn prepare_rekey(
 }
 
 /// One namespace to declare with [`prepare_add_namespaces`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NamespaceDeclaration {
     /// The new namespace's name.
     pub namespace: String,
     /// Its kind documents, sorted by name. Empty for a namespace the reader knows by name.
     pub kinds: Vec<Value>,
+    /// Existing, current members who receive epoch 1 and a grant on the new namespace. Apps
+    /// leave it empty: `Account::begin_add_namespaces` refuses it, and a new namespace opens to
+    /// a member with `widen` afterwards. Readers still accept entries that carry it.
+    #[serde(default)]
+    pub members: Vec<NamespaceGrant>,
+}
+
+/// Access granted to an existing member within a namespace declaration.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamespaceGrant {
+    /// The member key ID.
+    pub member: String,
+    /// Read, propose, or write.
+    pub access: String,
 }
 
 /// `namespace.add`: declare namespaces after the genesis. Each carries its kind documents and
@@ -206,6 +222,7 @@ pub fn prepare_add_namespaces(
     let mut namespaces = Vec::new();
     let mut epochs = Vec::new();
     let mut keys = EpochKeys::new();
+    let mut v2 = false;
     for d in &declarations {
         let mut bytes = entropy.take::<32>().map_err(entropy_error)?;
         let key = EpochKey::from_secret(auth.account(), &d.namespace, 1, bytes);
@@ -215,23 +232,41 @@ pub fn prepare_add_namespaces(
         // Documents go in by name, as the verifier requires.
         let mut kinds = d.kinds.clone();
         kinds.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-        namespaces.push(json!({"namespace": d.namespace, "kinds": kinds}));
-        epochs.push(json!({"namespace": d.namespace, "epoch": 1, "seals": {vault.id(): seal}}));
+        v2 |= kinds
+            .iter()
+            .any(|kind| kind["version"].as_u64().is_some_and(|v| v >= 2));
+        let mut declaration = json!({"namespace": d.namespace, "kinds": kinds});
+        let mut seals = serde_json::Map::new();
+        seals.insert(vault.id(), seal);
+        if !d.members.is_empty() {
+            v2 = true;
+            let mut members = d.members.clone();
+            members.sort_by(|a, b| a.member.cmp(&b.member));
+            for grant in &members {
+                let member = auth
+                    .member(&grant.member)
+                    .ok_or_else(|| malformed("namespace.add: unknown member"))?;
+                let seal = seal_json(
+                    auth.account(),
+                    &key,
+                    &grant.member,
+                    &member.request.agreement,
+                    &mut entropy,
+                )?;
+                seals.insert(grant.member.clone(), seal);
+            }
+            declaration["members"] = json!(members);
+        }
+        namespaces.push(declaration);
+        epochs.push(json!({"namespace": d.namespace, "epoch": 1, "seals": seals}));
         keys.insert(key)?;
     }
-    // The verifier's own check of the fields, before anyone is asked to sign.
-    let fields = crate::v05::encoding::Obj::new(
-        json!({"namespaces": namespaces, "epochs": epochs}),
-        "",
-    )?;
-    auth.state().check_namespace_add(fields)?;
-    let batch = prepare_signed(
-        objects,
-        now_ms,
-        Kind::AddNamespaces { namespaces, epochs },
-        issued_ms,
-        signers,
-    )?;
+    let kind = if v2 {
+        Kind::AddNamespacesV2 { namespaces, epochs }
+    } else {
+        Kind::AddNamespaces { namespaces, epochs }
+    };
+    let batch = prepare_signed(objects, now_ms, kind, issued_ms, signers)?;
     Ok((batch, keys))
 }
 
@@ -372,6 +407,34 @@ pub fn prepare_renew_shares(
             shares,
         },
         issued_ms,
+        signers,
+    )
+}
+
+/// Prepare a controller-signed widen and seal every epoch of newly readable namespaces.
+pub fn prepare_widen(
+    objects: &Objects,
+    now_ms: i64,
+    signers: &[String],
+    member: &str,
+    records: &[Value],
+    keys: &EpochKeys,
+    seed: [u8; 32],
+) -> Result<PendingBatch> {
+    let auth = RecordAuthority::from_objects(objects, now_ms)?;
+    auth.require_clean()?;
+    let m = auth.member(member).ok_or_else(|| malformed("the member does not exist"))?;
+    let parsed = crate::v05::members::Widen::parse_records(json!(records))?;
+    let added = m.check_widen(now_ms, auth.namespaces(), &parsed)?;
+    let wanted = added.into_iter().flat_map(|ns| {
+        (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch))
+    }).collect();
+    let shares = shares_for(&auth, keys, member, &m.request.agreement, &wanted, seed)?;
+    prepare_signed(
+        objects,
+        now_ms,
+        Kind::Widen { member: member.to_string(), records: records.to_vec(), shares },
+        now_ms,
         signers,
     )
 }

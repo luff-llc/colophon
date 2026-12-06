@@ -467,9 +467,19 @@ uint64_t uniffi_colophon_ffi_fn_method_accountengine_begin_import(uint64_t ptr, 
 uint64_t uniffi_colophon_ffi_fn_method_accountengine_begin_keyring(uint64_t ptr, RustBuffer add_controllers, RustBuffer add_slots_json, RustBuffer policy_json, RustBuffer signers, RustBuffer entropy, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_LINK_MEMBER
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_LINK_MEMBER
+uint64_t uniffi_colophon_ffi_fn_method_accountengine_begin_link_member(uint64_t ptr, RustBuffer proof_json, RustBuffer signers, RustBuffer entropy, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_LIVE_WRITE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_LIVE_WRITE
 uint64_t uniffi_colophon_ffi_fn_method_accountengine_begin_live_write(uint64_t ptr, RustBuffer namespace, RustBuffer kind, RustBuffer payload_json, RustBuffer entropy, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_MEMBER_LINK_PROOF
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_MEMBER_LINK_PROOF
+uint64_t uniffi_colophon_ffi_fn_method_accountengine_begin_member_link_proof(uint64_t ptr, RustBuffer project, RustBuffer member, RustBuffer home, RustBuffer entropy, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_PROPOSE
@@ -537,9 +547,19 @@ RustBuffer uniffi_colophon_ffi_fn_method_accountengine_begin_unlock_epochs(uint6
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_begin_unlock_slot(uint64_t ptr, uint64_t index, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_UPDATE_KIND
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_UPDATE_KIND
+uint64_t uniffi_colophon_ffi_fn_method_accountengine_begin_update_kind(uint64_t ptr, RustBuffer namespace, RustBuffer document_json, RustBuffer signers, RustBuffer entropy, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_VETO
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_VETO
 uint64_t uniffi_colophon_ffi_fn_method_accountengine_begin_veto(uint64_t ptr, RustBuffer transition, RustBuffer signers, RustBuffer entropy, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_WIDEN
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_WIDEN
+uint64_t uniffi_colophon_ffi_fn_method_accountengine_begin_widen(uint64_t ptr, RustBuffer member, RustBuffer records_json, RustBuffer signers, RustBuffer entropy, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_WRITE
@@ -595,11 +615,6 @@ RustBuffer uniffi_colophon_ffi_fn_method_accountengine_exchange_next(uint64_t pt
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_EXCHANGE_PROVIDE_CALL
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_EXCHANGE_PROVIDE_CALL
 void uniffi_colophon_ffi_fn_method_accountengine_exchange_provide_call(uint64_t ptr, RustBuffer home, uint64_t ticket, RustBuffer call, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_EXCHANGE_SET_BEARER
-#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_EXCHANGE_SET_BEARER
-void uniffi_colophon_ffi_fn_method_accountengine_exchange_set_bearer(uint64_t ptr, RustBuffer home, RustBuffer token, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_EXCHANGE_WANT_BLOB
@@ -695,6 +710,11 @@ RustBuffer uniffi_colophon_ffi_fn_method_accountengine_load(uint64_t ptr, RustCa
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_ME
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_ME
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_me(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_MEMBER_LINK_PROOF_JSON
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_MEMBER_LINK_PROOF_JSON
+RustBuffer uniffi_colophon_ffi_fn_method_accountengine_member_link_proof_json(uint64_t ptr, RustBuffer member, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_MEMBERS
@@ -960,6 +980,96 @@ RustBuffer uniffi_colophon_ffi_fn_method_accountlivewrite_state_path(uint64_t pt
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTLIVEWRITE_STEP
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTLIVEWRITE_STEP
 RustBuffer uniffi_colophon_ffi_fn_method_accountlivewrite_step(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_CLONE_LIBRARYGATEWAY
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_CLONE_LIBRARYGATEWAY
+uint64_t uniffi_colophon_ffi_fn_clone_librarygateway(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FREE_LIBRARYGATEWAY
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FREE_LIBRARYGATEWAY
+void uniffi_colophon_ffi_fn_free_librarygateway(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_CONSTRUCTOR_LIBRARYGATEWAY_NEW
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_CONSTRUCTOR_LIBRARYGATEWAY_NEW
+uint64_t uniffi_colophon_ffi_fn_constructor_librarygateway_new(RustBuffer origin, RustBuffer app, RustBuffer entries, RustBuffer random, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ANSWER
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ANSWER
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_answer(uint64_t ptr, uint64_t call, RustBuffer reply_json, RustBuffer random, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ASK_CODE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ASK_CODE
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_ask_code(uint64_t ptr, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_CLAMP
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_CLAMP
+uint32_t uniffi_colophon_ffi_fn_method_librarygateway_clamp(uint64_t ptr, RustBuffer ends_ms, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_CLOSED
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_CLOSED
+void uniffi_colophon_ffi_fn_method_librarygateway_closed(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_CONNECT_HEADERS
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_CONNECT_HEADERS
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_connect_headers(uint64_t ptr, RustBuffer platform, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_CONNECT_URL
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_CONNECT_URL
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_connect_url(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_DECIDE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_DECIDE
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_decide(uint64_t ptr, RustBuffer code, int8_t approve, int8_t propose, int64_t ends_ms, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ENTITLEMENT
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ENTITLEMENT
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_entitlement(uint64_t ptr, RustBuffer jws, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ENTRIES
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ENTRIES
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_entries(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_OPENED
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_OPENED
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_opened(uint64_t ptr, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_PAIRINGS_JSON
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_PAIRINGS_JSON
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_pairings_json(uint64_t ptr, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_RECEIVE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_RECEIVE
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_receive(uint64_t ptr, RustBuffer text, int64_t now_ms, RustBuffer random, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_REVOKE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_REVOKE
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_revoke(uint64_t ptr, RustBuffer id, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_TICK
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_TICK
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_tick(uint64_t ptr, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_TUNNEL
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_TUNNEL
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_tunnel(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_CLONE_ACCOUNTHISTORYREAD
@@ -1598,6 +1708,11 @@ void uniffi_colophon_ffi_fn_free_websocketclient(uint64_t handle, RustCallStatus
 uint64_t uniffi_colophon_ffi_fn_constructor_websocketclient_new(RustBuffer url, RustBuffer random, int64_t now_ms, RustBuffer config, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_WEBSOCKETCLIENT_ADD_HEADER
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_WEBSOCKETCLIENT_ADD_HEADER
+void uniffi_colophon_ffi_fn_method_websocketclient_add_header(uint64_t ptr, RustBuffer name, RustBuffer value, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_WEBSOCKETCLIENT_CONNECTED
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_WEBSOCKETCLIENT_CONNECTED
 RustBuffer uniffi_colophon_ffi_fn_method_websocketclient_connected(uint64_t ptr, int64_t now_ms, RustCallStatus *_Nonnull out_status
@@ -1674,6 +1789,11 @@ RustBuffer uniffi_colophon_ffi_fn_func_account_history_page(RustBuffer body, Rus
 RustBuffer uniffi_colophon_ffi_fn_func_account_history_page_path(uint64_t after, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_MEMBER_LINK_CLAIM
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_MEMBER_LINK_CLAIM
+RustBuffer uniffi_colophon_ffi_fn_func_account_member_link_claim(RustBuffer proof_json, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_PASSKEY_POINTS
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_PASSKEY_POINTS
 RustBuffer uniffi_colophon_ffi_fn_func_account_passkey_points(RustBuffer body, RustBuffer rp, RustBuffer authenticator_data, RustBuffer client_data, RustBuffer signature, RustBuffer key_id, RustCallStatus *_Nonnull out_status
@@ -1682,6 +1802,11 @@ RustBuffer uniffi_colophon_ffi_fn_func_account_passkey_points(RustBuffer body, R
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_VERIFY_AT_HEAD
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_VERIFY_AT_HEAD
 RustBuffer uniffi_colophon_ffi_fn_func_account_verify_at_head(RustBuffer account, uint64_t seq, RustBuffer head, RustBuffer member, RustBuffer request, RustBuffer base, RustBuffer signed_head, RustBuffer entries, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_VERIFY_MEMBER_LINK
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_VERIFY_MEMBER_LINK
+void uniffi_colophon_ffi_fn_func_account_verify_member_link(RustBuffer proof_json, RustBuffer signed_head, RustBuffer entries, int64_t now_ms, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_VERIFY_WITH_PASSKEY
@@ -1729,6 +1854,26 @@ RustBuffer uniffi_colophon_ffi_fn_func_stream_default_config(RustCallStatus *_No
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_STREAM_REDACT_URL
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_STREAM_REDACT_URL
 RustBuffer uniffi_colophon_ffi_fn_func_stream_redact_url(RustBuffer url, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_BEGIN
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_BEGIN
+RustBuffer uniffi_colophon_ffi_fn_func_library_tools_begin(RustBuffer body, RustBuffer tools_json, int8_t may_propose, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_FAILED
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_FAILED
+RustBuffer uniffi_colophon_ffi_fn_func_library_tools_failed(RustBuffer call_id_json, RustBuffer tool, RustBuffer reason, RustBuffer detail, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_PROPOSED
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_PROPOSED
+RustBuffer uniffi_colophon_ffi_fn_func_library_tools_proposed(RustBuffer call_id_json, RustBuffer tool, RustBuffer namespace, RustBuffer proposal, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_READ
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_READ
+RustBuffer uniffi_colophon_ffi_fn_func_library_tools_read(RustBuffer call_id_json, RustBuffer tool, RustBuffer value_json, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_FORMAT_DATE
@@ -2072,6 +2217,12 @@ uint16_t uniffi_colophon_ffi_checksum_func_account_history_page_path(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_MEMBER_LINK_CLAIM
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_MEMBER_LINK_CLAIM
+uint16_t uniffi_colophon_ffi_checksum_func_account_member_link_claim(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_PASSKEY_POINTS
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_PASSKEY_POINTS
 uint16_t uniffi_colophon_ffi_checksum_func_account_passkey_points(void
@@ -2081,6 +2232,12 @@ uint16_t uniffi_colophon_ffi_checksum_func_account_passkey_points(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_VERIFY_AT_HEAD
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_VERIFY_AT_HEAD
 uint16_t uniffi_colophon_ffi_checksum_func_account_verify_at_head(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_VERIFY_MEMBER_LINK
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_VERIFY_MEMBER_LINK
+uint16_t uniffi_colophon_ffi_checksum_func_account_verify_member_link(void
     
 );
 #endif
@@ -2135,6 +2292,30 @@ uint16_t uniffi_colophon_ffi_checksum_func_stream_default_config(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_STREAM_REDACT_URL
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_STREAM_REDACT_URL
 uint16_t uniffi_colophon_ffi_checksum_func_stream_redact_url(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_LIBRARY_TOOLS_BEGIN
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_LIBRARY_TOOLS_BEGIN
+uint16_t uniffi_colophon_ffi_checksum_func_library_tools_begin(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_LIBRARY_TOOLS_FAILED
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_LIBRARY_TOOLS_FAILED
+uint16_t uniffi_colophon_ffi_checksum_func_library_tools_failed(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_LIBRARY_TOOLS_PROPOSED
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_LIBRARY_TOOLS_PROPOSED
+uint16_t uniffi_colophon_ffi_checksum_func_library_tools_proposed(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_LIBRARY_TOOLS_READ
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_LIBRARY_TOOLS_READ
+uint16_t uniffi_colophon_ffi_checksum_func_library_tools_read(void
     
 );
 #endif
@@ -2378,9 +2559,21 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_LINK_MEMBER
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_LINK_MEMBER
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_begin_link_member(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_LIVE_WRITE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_LIVE_WRITE
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_MEMBER_LINK_PROOF
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_MEMBER_LINK_PROOF
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_begin_member_link_proof(void
     
 );
 #endif
@@ -2462,9 +2655,21 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_slot(voi
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_UPDATE_KIND
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_UPDATE_KIND
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_begin_update_kind(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_VETO
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_VETO
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_begin_veto(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_WIDEN
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_WIDEN
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_begin_widen(void
     
 );
 #endif
@@ -2531,12 +2736,6 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_exchange_next(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_EXCHANGE_PROVIDE_CALL
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_EXCHANGE_PROVIDE_CALL
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_EXCHANGE_SET_BEARER
-#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_EXCHANGE_SET_BEARER
-uint16_t uniffi_colophon_ffi_checksum_method_accountengine_exchange_set_bearer(void
     
 );
 #endif
@@ -2651,6 +2850,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_load(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_ME
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_ME
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_me(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_MEMBER_LINK_PROOF_JSON
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_MEMBER_LINK_PROOF_JSON
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_member_link_proof_json(void
     
 );
 #endif
@@ -2957,6 +3162,96 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountlivewrite_state_path(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTLIVEWRITE_STEP
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTLIVEWRITE_STEP
 uint16_t uniffi_colophon_ffi_checksum_method_accountlivewrite_step(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_ANSWER
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_ANSWER
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_answer(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_ASK_CODE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_ASK_CODE
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_ask_code(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_CLAMP
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_CLAMP
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_clamp(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_CLOSED
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_CLOSED
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_closed(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_CONNECT_HEADERS
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_CONNECT_HEADERS
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_connect_headers(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_CONNECT_URL
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_CONNECT_URL
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_connect_url(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_DECIDE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_DECIDE
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_decide(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_ENTITLEMENT
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_ENTITLEMENT
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_entitlement(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_ENTRIES
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_ENTRIES
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_entries(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_OPENED
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_OPENED
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_opened(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_PAIRINGS_JSON
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_PAIRINGS_JSON
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_pairings_json(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_RECEIVE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_RECEIVE
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_receive(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_REVOKE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_REVOKE
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_revoke(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_TICK
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_TICK
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_tick(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_TUNNEL
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_LIBRARYGATEWAY_TUNNEL
+uint16_t uniffi_colophon_ffi_checksum_method_librarygateway_tunnel(void
     
 );
 #endif
@@ -3512,6 +3807,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountrequest_step(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_WEBSOCKETCLIENT_ADD_HEADER
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_WEBSOCKETCLIENT_ADD_HEADER
+uint16_t uniffi_colophon_ffi_checksum_method_websocketclient_add_header(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_WEBSOCKETCLIENT_CONNECTED
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_WEBSOCKETCLIENT_CONNECTED
 uint16_t uniffi_colophon_ffi_checksum_method_websocketclient_connected(void
@@ -3575,6 +3876,12 @@ uint16_t uniffi_colophon_ffi_checksum_constructor_accountcreation_begin(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_CONSTRUCTOR_ACCOUNTENGINE_OPEN
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_CONSTRUCTOR_ACCOUNTENGINE_OPEN
 uint16_t uniffi_colophon_ffi_checksum_constructor_accountengine_open(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_CONSTRUCTOR_LIBRARYGATEWAY_NEW
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_CONSTRUCTOR_LIBRARYGATEWAY_NEW
+uint16_t uniffi_colophon_ffi_checksum_constructor_librarygateway_new(void
     
 );
 #endif

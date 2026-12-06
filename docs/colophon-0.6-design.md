@@ -54,10 +54,7 @@ tested against the owner's own library.
    call checking are on this branch; the join request from an identifier is not.)
 3. **Record kinds outside the core.** A kind is a document: name, version, typed fields with
    bounds, required fields, a size bound and one merge rule. The core validates and merges by
-   rule name. No code runs from a kind document.
-   *In the core, wasm, the JS session and the CLI (3 December). The Swift and Kotlin bindings
-   export the engine calls (`beginAddNamespaces`, `namespacesJson`); their sessions have no
-   method for adding a namespace yet.* The format, closed (an unknown field, type or rule is `malformed`):
+   rule name. No code runs from a kind document. The original version 1 is closed:
 
    ```json
    {"name": "item", "version": 1, "merge": "fields",
@@ -75,19 +72,36 @@ tested against the owner's own library.
      carried it; the record is listed once it holds every required field) and `append` (every
      operation is its own item, never merged). "Latest" is the fold order the core already
      has: clock, then author, then operation ID. `set` and `counter` are not in the format.
-   - A namespace declared with kinds folds through one reducer. An operation of a kind the
-     namespace does not declare, or with a payload outside its document, is refused before
-     signing; one signed anyway is counted (`invalid`) and changes nothing.
-   - Queries: `read`, `kinds`, `get {kind, id}` and `list {kind, limit, cursor}`.
-   - Kind documents are fixed when their namespace is declared. Changing a kind, deleting a
-     record and the `export` of kind documents are not built.
+   - After 0.6.0, version 2 adds an optional closed `rules` object. `transitions` maps a field
+     to previous values and allowed next values. The empty source supplies the initial choices
+     when the prior field is absent or holds an empty string. Allowed next values are nonempty.
+     `requiredWhen` maps `field=value` to fields that must exist in the resulting record.
+     `writers` maps a field to member IDs, `any`, or `controllers`. A member proves controller
+     standing with a same-account member link. The authority cited by the operation determines
+     that standing. A replace cannot clear a transition field or bypass its writer rule.
+   - Every reader with the namespace key checks the rules at the operation's position in fold order. An SDK
+     refuses an invalid write before signing. An invalid signed payload increments `invalid`
+     and leaves the record alone. Homes verify the signed kind authority without opening records.
+   - `kind.update` needs the control rule and carries the namespace and complete replacement
+     document. A higher version can add optional fields, widen bounds, or add allowed
+     transitions and writers. The merge rule, required fields and existing conditions stay
+     fixed. Each operation uses the document at its cited authority. Updates in the v2 format
+     can use versions 3 and higher. A v1-only reader answers `newerFormat` on the new entry kinds.
+   - Queries are `read`, `kinds`, `get {kind, id}`, `list {kind, limit, cursor}` and
+     `invalidOperations {}`. The last query lists each operation the kind fold rejected,
+     with its ID, record, author, kind and reason, in fold order. These results can change
+     when a reader learns of an earlier concurrent operation.
    - The four built-in domains are still compiled into the core and are chosen by namespace
      name when a namespace has no kind documents. Converting them is not done.
    - Examples in use: `docs/domains/board.kinds.json`, `docs/domains/typeset.kinds.json`.
-4. **Namespaces after creation.** A controller-signed `namespace.add` entry adds namespaces,
-   each with its kind documents, and starts each key line at epoch 1 sealed to the vault and to
-   no member. Existing members get it only by a new grant.
-   *Built (3 December), in the current authority format: there is no layout raise.* The entry:
+4. **Namespaces after creation.** A controller-signed `namespace.add` starts each new namespace at
+   epoch 1, sealed to the vault. The version-2 authority form, `namespace.add.v2`, carries v2 kind
+   documents. Its format can also grant existing current members access to the new namespace
+   (each declaration lists its members and their access, with one matching epoch seal per
+   recipient and the vault seal), and readers accept that, but writers no longer produce it:
+   a new namespace opens to an existing member with `widen` after it is declared (working
+   choice, 6 December 2026, so there is one way to do it). The normal control rule applies. Existing grants on other namespaces
+   retain their bounds. An older reader stops at the new entry with `newerFormat`.
 
    ```json
    {"kind": "namespace.add",
@@ -105,8 +119,18 @@ tested against the owner's own library.
    loads, so the recorded stop is gone after the update. An operator deploys the new home
    module and does nothing else. The home kept nothing of the entry it refused, so that
    entry has to be uploaded to it again.
-   A grant is never widened, so a member that should reach the new namespace asks again with a
-   fresh key. The CLI does this for the owner's own directory (`docs/cli.md`).
+   An existing member reaches the new namespace through a `widen` entry (5 December 2026,
+   spec 0.5 section 9.4a): same signers as a grant, it adds or raises `records` entries and seals
+   every epoch of each newly readable namespace to the member. It never narrows (to narrow,
+   revoke) and needs no new key, so an app that adds a kind of data costs no re-approval on
+   every device. A record is judged by the access in force at the authority sequence it cites,
+   so a later widen never admits an earlier write.
+   A project also stores a controller-approved `member.link` attestation. The person's controller
+   signs the person and project account IDs, the project member ID, and a pin to the person's
+   history. The project fold stores foreign links unverified. Only verified same-account links
+   can establish `controllers` writer standing. Before showing a foreign link, the JS session's
+   `linkedPerson(memberId)` must verify the proof against the person's history and a fresh
+   signed head from the person's home. The CLI shows the verified link in `members`.
 5. **Live cells in apps.** The 0.6 sessions, cells and stream already exist; 0.6 ships them in
    use: now playing in Taupe, reading now in Tawny, presence and claims for agents.
 6. **Export.** One command and one SDK call writes the authority history, the decrypted records
@@ -146,7 +170,7 @@ removing it removes every app on it.
 | Platform | Where the device key lives | Reach |
 | --- | --- | --- |
 | iOS, iPadOS, visionOS, macOS (signed) | One Keychain access group, `<team>.works.luff.device`, named in each app's `keychain-access-groups` entitlement. Items are this-device-only and never synchronised. The signing and agreement keys are Secure Enclave keys; the Keychain item holds their handles. Simulator and debug builds hold software keys in the same group | Any app signed by the team. No App Group, no other app installed |
-| Android | Not possible in the same form: a Keystore key belongs to one app, and `sharedUserId` is deprecated and cannot be added to an app that has shipped. Each app keeps its own hardware key and is its own member, labelled with the device, admitted by the person's passkey inside that app (one system prompt, no other app). The member list groups those members under one device by a device identifier the apps share through a signature-protected provider; removing the device revokes the group | Per app |
+| Android | Not possible in the same form: a Keystore key belongs to one app, and `sharedUserId` is deprecated and cannot be added to an app that has shipped. Each app keeps its own non-exportable Keystore key and is its own member, labelled "<app> on <device>". The first app makes the library at once with its own Keystore owner key, as on Apple; the person's passkey, added after, gives the library its home and lets each later app in once (one system prompt in that app). Apps find the device's library through the other LUFF apps installed, over a provider that answers only apps signed with the same certificate; it passes the library ID, home and passkey ID, and for a library without a home its authority objects, which the receiver verifies. No key passes between apps (`ColophonDevice`, `AndroidDevice`; decided 5 December 2026, below) | Per app |
 | CLI, server, agent | Unchanged: a file in a private directory | One process |
 
 The access group holds three things: the device key, the per-account key that seals saved state,
@@ -191,9 +215,12 @@ Decided by default on 3 December (the first option of each); the owner may revis
 
 1. Device grant: every namespace the publisher's apps use, narrowed by the approver if wanted;
    or only what the first app needs, widened by a second approval when another app arrives.
-2. Android: per-app members grouped under a device, as above; or one app holds the device key
-   and signs for the others through a bound service, which brings back "another app must be
-   installed".
+2. Android: per-app members, each let in by the passkey. Decided by the owner on 5 December 2026: "Each app would
+   have app key, but the master key that grants the permission should be the passkey". Not taken: one software key
+   sealed in each app and copied between apps (no hardware binding); a Keystore key lent by the first app with Android
+   16's `KeyStoreManager.grantKeyAccess` (Android 16 only, and every app loses the library when the first is removed);
+   one app signing for the others through a bound service. The member list groups nothing: removing the phone means
+   removing each app's row. A security key added as a second controller hardens the synced passkey.
 3. Whether the member list should say which apps use a device. It would need each app to write
    a small record; nothing needs it today.
 
@@ -202,6 +229,12 @@ Decided by default on 3 December (the first option of each); the owner may revis
 - A format version is closed. An unknown field under a known version is `malformed`. A new field
   needs a new version, and a reader that meets a version it does not know answers `newerFormat`.
   Only controllers can raise the version, so a member can never stop other readers.
+- One unreadable entry never stops a library (6 December 2026, galley issue 178). A home that
+  cannot read an authenticated authority entry sets it aside: it refuses it with `newerFormat`,
+  keeps none of it and is not stopped, so every other device keeps working; it takes the entry
+  once it is updated. This replaces 0.5 §13.6's permanent stop for an unknown entry; a final
+  layout raise still stops a home. A device stopped for the account keeps its reads, and a write
+  says "Update to a newer Colophon to keep writing to this library".
 - Every signed object names its algorithms. Nothing is implied by the version alone.
 - Identifiers are derived from keys and content, never assigned by a host.
 

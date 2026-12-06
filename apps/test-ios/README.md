@@ -26,12 +26,11 @@ so a new Swift file needs no project edit. It depends on the repository's root p
 ## Point it at a home
 
 A 0.5 home slot is provisioned for one account, and the account does not exist until the app creates it. So creating an
-account needs a **home service** that provisions the slot and answers with the home's signed member request. For this
-Mac that is `apps/test-home`:
+account needs a home whose **door** provisions the slot and answers with the home's signed member request. On this
+Mac that is the reference relay with its door on (`relay/README.md`, "Provisioning"), started by:
 
 ```sh
-cargo build --target wasm32-unknown-unknown --release -p colophon-home-wasm
-swift run --package-path apps/test-home colophon-test-home      # home service on :8791, relay on :8790
+bash scripts/local-home.sh      # the relay on :8790, door at /v1/provision; prints the door's token
 ```
 
 The setup screen has three settings, prefilled from `Config/TestApp.xcconfig` (override any on the xcodebuild command
@@ -41,12 +40,12 @@ line or with the `COLOPHON_*` environment variables the build script passes thro
 | --- | --- | --- |
 | Home URL prefix | `https://home.test/v1/libraries/` | The `https` name the account appoints; a new account's slot `t…` is appended. |
 | Reach over | `http://127.0.0.1:8790/v1/libraries/` | Where the home's requests go instead (the relay on this Mac). Empty: sent as named. Plain `http` only to loopback. |
-| Home service | `http://127.0.0.1:8791/provision` | Provisions a new account's slot. |
-| Home service token | (none) | The token `colophon-test-home` prints at start-up; it refuses requests without it. |
+| Home service | `http://127.0.0.1:8790/v1/provision` | Provisions a new account's slot. |
+| Home service token | (none) | The token `scripts/local-home.sh` prints at start-up; the door refuses requests without it. |
 
 "Use staging" fills `https://colophon.toolsperson.com/v1/libraries/` (`COLOPHON_STAGING_PREFIX`), empties "Reach
 over" and sets "Home service" to `https://colophon.toolsperson.com/v1/provision` (`COLOPHON_STAGING_PROVISIONER`), which
-takes the same `{"slot","base","account"}` request as `apps/test-home` and gives the same answer. Requests carry
+is the same door. Requests carry
 `Content-Length` (the staging home refuses a chunked body with 411). These apps have not yet been run against staging.
 
 ## Use it

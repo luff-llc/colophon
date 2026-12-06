@@ -491,8 +491,7 @@ fn a_home_that_wants_a_call_is_asked_once_per_request_and_the_engine_signs_nothi
     let mut w = world();
     let home = w.s.home.clone();
     w.laptop.advance(NOW + 2_000).unwrap();
-    w.laptop.exchange_set_bearer(&home, Some("token".into()));
-    // The home answers 401 to everything: the first request is asked again with a call, and a
+    // The home answers 401 after the public head: the request is asked again with a call, and a
     // call that is still refused ends the pass with the fault.
     let mut wire = Wrapped {
         inner: &mut w.s.sim,
@@ -527,17 +526,21 @@ fn a_home_that_wants_a_call_is_asked_once_per_request_and_the_engine_signs_nothi
     // The purposes a call can be for are two; the engine has no way to attach a call to any
     // request but the one it was asked for (a wrong ticket is refused).
     assert!(w.laptop.exchange_provide_call(&home, 99_999, b"x").is_err());
-    let auth = wire
-        .seen
-        .iter()
-        .filter_map(|r| r.headers.iter().find(|(k, _)| k == "Authorization"))
-        .map(|(_, v)| v.clone())
-        .collect::<Vec<_>>();
-    assert!(
-        auth.iter().any(|a| a.starts_with("Bearer "))
-            && auth.iter().any(|a| a.starts_with("Colophon ")),
-        "{auth:?}"
-    );
+    let authorization = |r: &Request| {
+        r.headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .map(|(_, value)| value.clone())
+    };
+    let [head, first, retry] = wire.seen.as_slice() else {
+        panic!("expected a head, challenged read, and retry: {:?}", wire.seen);
+    };
+    assert!(head.url.ends_with("/head"));
+    assert_eq!(first.url, retry.url);
+    assert_eq!(authorization(head), None);
+    assert_eq!(authorization(first), None);
+    let call = colophon_core::v05::encoding::encode_base64url(b"{\"call\":\"opaque\"}");
+    assert_eq!(authorization(retry), Some(format!("Colophon {call}")));
 }
 
 #[test]

@@ -285,6 +285,7 @@ fn immediate_rule(
     match kind {
         Kind::Grant { .. }
         | Kind::Renew { .. }
+        | Kind::Widen { .. }
         | Kind::Revoke { .. }
         | Kind::EndSessions { .. } => {
             if control_member {
@@ -311,7 +312,10 @@ fn immediate_rule(
                     .ok_or_else(unmet)
             }
         }
-        Kind::AddNamespaces { .. } => control_rule(k, signers, k.threshold)
+        Kind::AddNamespaces { .. }
+        | Kind::AddNamespacesV2 { .. }
+        | Kind::UpdateKind { .. }
+        | Kind::LinkMember { .. } => control_rule(k, signers, k.threshold)
             .then_some(AuthorityRule::Control)
             .ok_or_else(unmet),
         Kind::Keyring { keyring } => {
@@ -519,6 +523,26 @@ pub fn prepare_signed(
     let rule = immediate_rule(&state, &kind, signers, issued_ms)?;
     let header = next_header(&state, issued_ms, &signers[0])?;
     let body = kind.body(&header)?;
+    let fields = || {
+        crate::v05::members::AuthorityHeader::split(crate::v05::encoding::strict_parse(&body)?)
+            .map(|(_, fields)| fields)
+    };
+    match &kind {
+        Kind::AddNamespaces { .. } | Kind::AddNamespacesV2 { .. } => {
+            state.check_namespace_add(
+                fields()?,
+                matches!(kind, Kind::AddNamespacesV2 { .. }),
+                issued_ms,
+            )?;
+        }
+        Kind::UpdateKind { .. } => {
+            state.check_kind_update(fields()?)?;
+        }
+        Kind::LinkMember { .. } => {
+            state.check_member_link(fields()?, issued_ms)?;
+        }
+        _ => {}
+    }
     let path = authority_path(header.seq);
     let mut steps = Vec::new();
     for (i, id) in signers.iter().enumerate() {

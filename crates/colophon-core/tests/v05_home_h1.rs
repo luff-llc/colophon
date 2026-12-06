@@ -198,3 +198,36 @@ fn a_first_upload_is_bound_to_its_account_and_accepts_an_old_history() {
         Refusal::Conflict
     );
 }
+
+/// A first upload is judged at the home's clock, the clock the home state it becomes is judged
+/// at (§8.1: an entry more than 60 s ahead of the verifier's clock, or an `activate` before its
+/// due time, is held until it is not; §13.1 "Clock": a home refuses an entry more than 60 s
+/// ahead of its clock). An appointing entry that reaches a home a little before its clock does
+/// is answered `unavailable`, to be sent again, never `malformed`; the same entry once the clock
+/// has passed makes the slot a home.
+#[test]
+fn a_first_upload_ahead_of_the_home_clock_is_retried_then_appoints() {
+    use colophon_core::v05::history::home::{admit_first, FirstUpload};
+    let name = "t-remove-after-delay";
+    let e1 = fixture(name, "records/authority/00000001.json");
+    let e2 = fixture(name, "records/authority/00000002.json");
+    let at = time(&e2);
+    let (account, home_id, _) = ids(name, at);
+    let held = match admit_first(&home_id, &account, &[], &e1, &stamp(at - 30_000)).unwrap() {
+        FirstUpload::Held(h) => h,
+        FirstUpload::Home(_) => panic!("not yet appointed"),
+    };
+    // 30 s before the appointing entry, which comes due only then: within the 60 s allowance,
+    // so not refused for good.
+    let early = admit_first(&home_id, &account, &held, &e2, &stamp(at - 30_000));
+    assert_eq!(early.unwrap_err().code(), "unavailable", "held, to be sent again");
+    assert!(matches!(
+        admit_first(&home_id, &account, &held, &e2, &stamp(at)).unwrap(),
+        FirstUpload::Home(_)
+    ), "the same entry once the clock passed appoints the home");
+    // More than 60 s ahead is refused (§13.1).
+    assert_eq!(
+        admit_first(&home_id, &account, &held, &e2, &stamp(at - 61_000)).unwrap_err(),
+        Refusal::Early
+    );
+}

@@ -713,9 +713,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_history_page_path(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_member_link_claim(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_passkey_points(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_verify_at_head(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_verify_member_link(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_verify_with_passkey(
     ): Int
@@ -735,6 +739,14 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_stream_redact_url(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_library_tools_begin(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_library_tools_failed(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_library_tools_proposed(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_library_tools_read(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_format_date(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_key_id(
@@ -748,6 +760,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_func_account_webauthn_check(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_parse_registration(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_websocket_default_config(
     ): Int
@@ -813,7 +827,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_link_member(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_member_link_proof(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_propose(
     ): Int
@@ -841,7 +859,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_slot(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_update_kind(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_veto(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_widen(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_write(
     ): Int
@@ -864,8 +886,6 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_next(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call(
-    ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_set_bearer(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_want_blob(
     ): Int
@@ -904,6 +924,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_load(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_me(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_member_link_proof_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_members(
     ): Int
@@ -1006,6 +1028,36 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountlivewrite_state_path(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountlivewrite_step(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_answer(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_ask_code(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_clamp(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_closed(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_connect_headers(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_connect_url(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_decide(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_entitlement(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_entries(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_opened(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_pairings_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_receive(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_revoke(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_tick(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_tunnel(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accounthistoryread_finish(
     ): Int
@@ -1191,6 +1243,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountrequest_step(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_websocketclient_add_header(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_websocketclient_connected(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_websocketclient_deadline(
@@ -1212,6 +1266,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_constructor_accountcreation_begin(
     ): Int
     external fun uniffi_colophon_ffi_checksum_constructor_accountengine_open(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_constructor_librarygateway_new(
     ): Int
     external fun uniffi_colophon_ffi_checksum_constructor_accounthistoryread_prepare(
     ): Int
@@ -1348,7 +1404,11 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_keyring(`ptr`: Long,`addControllers`: RustBuffer.ByValue,`addSlotsJson`: RustBuffer.ByValue,`policyJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_link_member(`ptr`: Long,`proofJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_live_write(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_member_link_proof(`ptr`: Long,`project`: RustBuffer.ByValue,`member`: RustBuffer.ByValue,`home`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_propose(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -1376,7 +1436,11 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_unlock_slot(`ptr`: Long,`index`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_update_kind(`ptr`: Long,`namespace`: RustBuffer.ByValue,`documentJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_veto(`ptr`: Long,`transition`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_widen(`ptr`: Long,`member`: RustBuffer.ByValue,`recordsJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_write(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -1399,8 +1463,6 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_next(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_provide_call(`ptr`: Long,`home`: RustBuffer.ByValue,`ticket`: Long,`call`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_set_bearer(`ptr`: Long,`home`: RustBuffer.ByValue,`token`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_want_blob(`ptr`: Long,`home`: RustBuffer.ByValue,`namespace`: RustBuffer.ByValue,`digest`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -1439,6 +1501,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_load(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_me(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_member_link_proof_json(`ptr`: Long,`member`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_members(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1545,6 +1609,42 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountlivewrite_state_path(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountlivewrite_step(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_clone_librarygateway(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_free_librarygateway(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_colophon_ffi_fn_constructor_librarygateway_new(`origin`: RustBuffer.ByValue,`app`: RustBuffer.ByValue,`entries`: RustBuffer.ByValue,`random`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_answer(`ptr`: Long,`call`: Long,`replyJson`: RustBuffer.ByValue,`random`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_ask_code(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_clamp(`ptr`: Long,`endsMs`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Int
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_closed(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_connect_headers(`ptr`: Long,`platform`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_connect_url(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_decide(`ptr`: Long,`code`: RustBuffer.ByValue,`approve`: Byte,`propose`: Byte,`endsMs`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_entitlement(`ptr`: Long,`jws`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_entries(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_opened(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_pairings_json(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_receive(`ptr`: Long,`text`: RustBuffer.ByValue,`nowMs`: Long,`random`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_revoke(`ptr`: Long,`id`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_tick(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_tunnel(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_clone_accounthistoryread(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -1800,6 +1900,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_colophon_ffi_fn_constructor_websocketclient_new(`url`: RustBuffer.ByValue,`random`: RustBuffer.ByValue,`nowMs`: Long,`config`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_websocketclient_add_header(`ptr`: Long,`name`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_websocketclient_connected(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_websocketclient_deadline(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1830,10 +1932,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_history_page_path(`after`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_member_link_claim(`proofJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_passkey_points(`body`: RustBuffer.ByValue,`rp`: RustBuffer.ByValue,`authenticatorData`: RustBuffer.ByValue,`clientData`: RustBuffer.ByValue,`signature`: RustBuffer.ByValue,`keyId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_verify_at_head(`account`: RustBuffer.ByValue,`seq`: Long,`head`: RustBuffer.ByValue,`member`: RustBuffer.ByValue,`request`: RustBuffer.ByValue,`base`: RustBuffer.ByValue,`signedHead`: RustBuffer.ByValue,`entries`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_verify_member_link(`proofJson`: RustBuffer.ByValue,`signedHead`: RustBuffer.ByValue,`entries`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_func_account_verify_with_passkey(`account`: RustBuffer.ByValue,`seq`: Long,`head`: RustBuffer.ByValue,`signing`: RustBuffer.ByValue,`base`: RustBuffer.ByValue,`signedHead`: RustBuffer.ByValue,`entries`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_now_playing_decode_anchor(`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1852,6 +1958,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_stream_redact_url(`url`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_library_tools_begin(`body`: RustBuffer.ByValue,`toolsJson`: RustBuffer.ByValue,`mayPropose`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_library_tools_failed(`callIdJson`: RustBuffer.ByValue,`tool`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,`detail`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_library_tools_proposed(`callIdJson`: RustBuffer.ByValue,`tool`: RustBuffer.ByValue,`namespace`: RustBuffer.ByValue,`proposal`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_library_tools_read(`callIdJson`: RustBuffer.ByValue,`tool`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_format_date(`ms`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_key_id(`signing`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1865,6 +1979,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_func_account_webauthn_check(`descriptor`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`derSignature`: RustBuffer.ByValue,`authenticatorData`: RustBuffer.ByValue,`clientData`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_webauthn_prf_input(`salt`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_parse_registration(`attestationObject`: RustBuffer.ByValue,`rp`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_websocket_default_config(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2004,10 +2120,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_account_history_page_path() and 0xFFFF) != 51785) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_member_link_claim() and 0xFFFF) != 15066) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_passkey_points() and 0xFFFF) != 34570) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_verify_at_head() and 0xFFFF) != 18815) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_verify_member_link() and 0xFFFF) != 63793) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_verify_with_passkey() and 0xFFFF) != 25943) {
@@ -2037,6 +2159,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_stream_redact_url() and 0xFFFF) != 1125) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_begin() and 0xFFFF) != 55329) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_failed() and 0xFFFF) != 20880) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_proposed() and 0xFFFF) != 31880) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_read() and 0xFFFF) != 53839) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_format_date() and 0xFFFF) != 57652) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2056,6 +2190,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input() and 0xFFFF) != 20595) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_parse_registration() and 0xFFFF) != 15451) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_websocket_default_config() and 0xFFFF) != 22133) {
@@ -2124,7 +2261,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_controller() and 0xFFFF) != 49895) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces() and 0xFFFF) != 55744) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces() and 0xFFFF) != 54885) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_slot() and 0xFFFF) != 16458) {
@@ -2154,7 +2291,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() and 0xFFFF) != 44477) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_link_member() and 0xFFFF) != 37001) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write() and 0xFFFF) != 36796) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_member_link_proof() and 0xFFFF) != 45810) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_propose() and 0xFFFF) != 18993) {
@@ -2196,7 +2339,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_slot() and 0xFFFF) != 56991) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_update_kind() and 0xFFFF) != 23029) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_veto() and 0xFFFF) != 32511) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_widen() and 0xFFFF) != 43773) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_write() and 0xFFFF) != 50503) {
@@ -2230,9 +2379,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call() and 0xFFFF) != 55178) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_set_bearer() and 0xFFFF) != 32032) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_want_blob() and 0xFFFF) != 40897) {
@@ -2290,6 +2436,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_me() and 0xFFFF) != 55437) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_member_link_proof_json() and 0xFFFF) != 11109) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_members() and 0xFFFF) != 26822) {
@@ -2443,6 +2592,51 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountlivewrite_step() and 0xFFFF) != 52482) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_answer() and 0xFFFF) != 28453) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_ask_code() and 0xFFFF) != 37484) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_clamp() and 0xFFFF) != 10829) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_closed() and 0xFFFF) != 10066) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_connect_headers() and 0xFFFF) != 32235) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_connect_url() and 0xFFFF) != 41661) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_decide() and 0xFFFF) != 30618) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_entitlement() and 0xFFFF) != 12684) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_entries() and 0xFFFF) != 7134) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_opened() and 0xFFFF) != 58649) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_pairings_json() and 0xFFFF) != 46694) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_receive() and 0xFFFF) != 32263) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_revoke() and 0xFFFF) != 65354) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_tick() and 0xFFFF) != 11863) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_tunnel() and 0xFFFF) != 54735) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accounthistoryread_finish() and 0xFFFF) != 33385) {
@@ -2721,6 +2915,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountrequest_step() and 0xFFFF) != 26769) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_add_header() and 0xFFFF) != 5529) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_connected() and 0xFFFF) != 52102) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2730,7 +2927,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_eof() and 0xFFFF) != 25145) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_received() and 0xFFFF) != 21253) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_received() and 0xFFFF) != 26097) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_send_close() and 0xFFFF) != 49912) {
@@ -2752,6 +2949,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_constructor_accountengine_open() and 0xFFFF) != 59431) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_constructor_librarygateway_new() and 0xFFFF) != 52654) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_constructor_accounthistoryread_prepare() and 0xFFFF) != 18393) {
@@ -4406,10 +4606,8 @@ public interface AccountEngineInterface {
     fun `beginAddController`(`controller`: ControllerSpec, `mode`: AddMode, `signers`: List<kotlin.String>, `rule`: RuleKind, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
-     * Declare namespaces after the genesis (`namespace.add`). `declarations_json` is an array
-     * of `{"namespace": name, "kinds": [kind documents]}`. Each namespace starts at epoch 1,
-     * sealed to the vault only; a member reaches it under a grant made afterwards. The signers
-     * must meet the control rule. 32 bytes of entropy.
+     * Declare namespaces with their kinds and optional grants to existing members.
+     * Requires control. 32 bytes of entropy.
      */
     fun `beginAddNamespaces`(`declarationsJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
@@ -4468,9 +4666,19 @@ public interface AccountEngineInterface {
     fun `beginKeyring`(`addControllers`: List<ControllerSpec>, `addSlotsJson`: List<kotlin.String>, `policyJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
+     * Store a member-link proof in the project under its control rule. No entropy.
+     */
+    fun `beginLinkMember`(`proofJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
      * Prepare a live write (a passive position sample). 32 fresh bytes.
      */
     fun `beginLiveWrite`(`namespace`: kotlin.String, `kind`: kotlin.String, `payloadJson`: kotlin.String, `entropy`: kotlin.ByteArray): AccountLiveWrite
+    
+    /**
+     * Prepare this person's controller signature on a project member-link proof. No entropy.
+     */
+    fun `beginMemberLinkProof`(`project`: kotlin.String, `member`: kotlin.String, `home`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
      * A proposal (§11.6). 32 bytes of entropy.
@@ -4541,9 +4749,22 @@ public interface AccountEngineInterface {
     fun `beginUnlockSlot`(`index`: kotlin.ULong): List<UnlockInput>
     
     /**
+     * Replace one kind with an additive higher version. Requires control. No entropy.
+     */
+    fun `beginUpdateKind`(`namespace`: kotlin.String, `documentJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
      * A veto of a pending transition. No entropy.
      */
     fun `beginVeto`(`transition`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
+     * Give a current member access to more of the library (`widen`): `records_json` is an array
+     * of `{"namespace", "access", "kinds"?}` entries, each adding a declared namespace or
+     * raising access in one; never lowering. Seals every epoch of each newly readable namespace
+     * to the member. Same signers as a grant. 32 bytes of entropy.
+     */
+    fun `beginWiden`(`member`: kotlin.String, `recordsJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
      * A record write; `payload_json` is the domain payload. The engine retains the live heads
@@ -4606,11 +4827,6 @@ public interface AccountEngineInterface {
      * Give the call the host built for a `NeedCall` step. It is bound to that ticket.
      */
     fun `exchangeProvideCall`(`home`: kotlin.String, `ticket`: kotlin.ULong, `call`: kotlin.ByteArray)
-    
-    /**
-     * Set (or clear, with an empty string) the storage bearer token for a home.
-     */
-    fun `exchangeSetBearer`(`home`: kotlin.String, `token`: kotlin.String)
     
     /**
      * Queue the pulls of the chunks of a blob this device lacks. Returns how many.
@@ -4711,6 +4927,11 @@ public interface AccountEngineInterface {
      * What this session is in the verified history.
      */
     fun `me`(): Standing
+    
+    /**
+     * The stored proof for one member, pending verification against the person's home.
+     */
+    fun `memberLinkProofJson`(`member`: kotlin.String): kotlin.String?
     
     /**
      * Members with their terms and standing.
@@ -5181,10 +5402,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Declare namespaces after the genesis (`namespace.add`). `declarations_json` is an array
-     * of `{"namespace": name, "kinds": [kind documents]}`. Each namespace starts at epoch 1,
-     * sealed to the vault only; a member reaches it under a grant made afterwards. The signers
-     * must meet the control rule. 32 bytes of entropy.
+     * Declare namespaces with their kinds and optional grants to existing members.
+     * Requires control. 32 bytes of entropy.
      */
     @Throws(AccountException::class)override fun `beginAddNamespaces`(`declarationsJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
             return FfiConverterTypeAccountAction.lift(
@@ -5399,6 +5618,26 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Store a member-link proof in the project under its control rule. No entropy.
+     */
+    @Throws(AccountException::class)override fun `beginLinkMember`(`proofJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_link_member(
+        it,
+        
+        FfiConverterString.lower(`proofJson`),
+        FfiConverterSequenceString.lower(`signers`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Prepare a live write (a passive position sample). 32 fresh bytes.
      */
     @Throws(AccountException::class)override fun `beginLiveWrite`(`namespace`: kotlin.String, `kind`: kotlin.String, `payloadJson`: kotlin.String, `entropy`: kotlin.ByteArray): AccountLiveWrite {
@@ -5411,6 +5650,27 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterString.lower(`namespace`),
         FfiConverterString.lower(`kind`),
         FfiConverterString.lower(`payloadJson`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Prepare this person's controller signature on a project member-link proof. No entropy.
+     */
+    @Throws(AccountException::class)override fun `beginMemberLinkProof`(`project`: kotlin.String, `member`: kotlin.String, `home`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_member_link_proof(
+        it,
+        
+        FfiConverterString.lower(`project`),
+        FfiConverterString.lower(`member`),
+        FfiConverterString.lower(`home`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
     }
@@ -5692,6 +5952,27 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Replace one kind with an additive higher version. Requires control. No entropy.
+     */
+    @Throws(AccountException::class)override fun `beginUpdateKind`(`namespace`: kotlin.String, `documentJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_update_kind(
+        it,
+        
+        FfiConverterString.lower(`namespace`),
+        FfiConverterString.lower(`documentJson`),
+        FfiConverterSequenceString.lower(`signers`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * A veto of a pending transition. No entropy.
      */
     @Throws(AccountException::class)override fun `beginVeto`(`transition`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
@@ -5702,6 +5983,30 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterString.lower(`transition`),
+        FfiConverterSequenceString.lower(`signers`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Give a current member access to more of the library (`widen`): `records_json` is an array
+     * of `{"namespace", "access", "kinds"?}` entries, each adding a declared namespace or
+     * raising access in one; never lowering. Seals every epoch of each newly readable namespace
+     * to the member. Same signers as a grant. 32 bytes of entropy.
+     */
+    @Throws(AccountException::class)override fun `beginWiden`(`member`: kotlin.String, `recordsJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_widen(
+        it,
+        
+        FfiConverterString.lower(`member`),
+        FfiConverterString.lower(`recordsJson`),
         FfiConverterSequenceString.lower(`signers`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
@@ -5921,24 +6226,6 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterString.lower(`home`),
         FfiConverterULong.lower(`ticket`),
         FfiConverterByteArray.lower(`call`),_status)
-}
-    }
-    
-    
-
-    
-    /**
-     * Set (or clear, with an empty string) the storage bearer token for a home.
-     */
-    @Throws(AccountException::class)override fun `exchangeSetBearer`(`home`: kotlin.String, `token`: kotlin.String)
-        = 
-    callWithHandle {
-    uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_set_bearer(
-        it,
-        
-        FfiConverterString.lower(`home`),
-        FfiConverterString.lower(`token`),_status)
 }
     }
     
@@ -6280,6 +6567,24 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_me(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The stored proof for one member, pending verification against the person's home.
+     */
+    @Throws(AccountException::class)override fun `memberLinkProofJson`(`member`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_member_link_proof_json(
+        it,
+        
+        FfiConverterString.lower(`member`),_status)
 }
     }
     )
@@ -9620,6 +9925,635 @@ public object FfiConverterTypeHomeStream: FfiConverter<HomeStream, Long> {
 
 
 /**
+ * One device's gateway at one relay. Calls are serialised: a second thread is refused
+ * (`gateway:busy`), never queued.
+ */
+public interface LibraryGatewayInterface {
+    
+    /**
+     * The answer to a tool call (the JSON-RPC response, or none for a notification): the frame
+     * to send.
+     */
+    fun `answer`(`call`: kotlin.ULong, `replyJson`: kotlin.String?, `random`: kotlin.ByteArray): kotlin.String
+    
+    /**
+     * Ask the relay for a new selection code.
+     */
+    fun `askCode`(`nowMs`: kotlin.Long): List<kotlin.String>
+    
+    /**
+     * The device's own access changed: ends every pairing later than `ends_ms`, or every one when
+     * none (the device lost access). Returns how many ended. Save `entries` after.
+     */
+    fun `clamp`(`endsMs`: kotlin.Long?, `nowMs`: kotlin.Long): kotlin.UInt
+    
+    /**
+     * The socket closed: waiting tool calls can no longer be answered.
+     */
+    fun `closed`()
+    
+    /**
+     * The headers to send with the upgrade. `platform` is the relay's label ("iOS", "macOS").
+     */
+    fun `connectHeaders`(`platform`: kotlin.String): List<GatewayHeader>
+    
+    /**
+     * The WebSocket URL to open.
+     */
+    fun `connectUrl`(): kotlin.String
+    
+    /**
+     * The person approves (with `propose` and an end, never past the device's own) or denies the
+     * pending pairing showing `code`. Save `entries` after.
+     */
+    fun `decide`(`code`: kotlin.String, `approve`: kotlin.Boolean, `propose`: kotlin.Boolean, `endsMs`: kotlin.Long, `nowMs`: kotlin.Long): kotlin.String
+    
+    /**
+     * Sets the proof of purchase the relay asks of chat apps (opaque here; for Apple apps a
+     * StoreKit transaction's JWS), kept and sent after every ready; None stops it. Returns the
+     * frame to send now when the socket is open.
+     */
+    fun `entitlement`(`jws`: kotlin.String?): List<kotlin.String>
+    
+    /**
+     * The whole store, to save.
+     */
+    fun `entries`(): List<GatewayEntry>
+    
+    /**
+     * The socket opened: frames to send now.
+     */
+    fun `opened`(`nowMs`: kotlin.Long): List<kotlin.String>
+    
+    /**
+     * Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, ends,
+     * lastUsed}]`.
+     */
+    fun `pairingsJson`(`nowMs`: kotlin.Long): kotlin.String
+    
+    /**
+     * One text frame from the relay.
+     */
+    fun `receive`(`text`: kotlin.String, `nowMs`: kotlin.Long, `random`: kotlin.ByteArray): GatewayStep
+    
+    /**
+     * Ends an approved pairing now. Save `entries` after.
+     */
+    fun `revoke`(`id`: kotlin.String, `nowMs`: kotlin.Long): kotlin.String
+    
+    /**
+     * About once a second: frames to send. An error means the relay stopped answering: close and
+     * reconnect.
+     */
+    fun `tick`(`nowMs`: kotlin.Long): List<kotlin.String>
+    
+    /**
+     * The tunnel's ID (shown to the person as where chat apps find this device).
+     */
+    fun `tunnel`(): kotlin.String
+    
+    companion object
+}
+
+/**
+ * One device's gateway at one relay. Calls are serialised: a second thread is refused
+ * (`gateway:busy`), never queued.
+ */
+open class LibraryGateway: Disposable, AutoCloseable, LibraryGatewayInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+    /**
+     * A gateway at the relay `origin` (https, or http on this machine). `app` names the app on
+     * the relay's paths (`/taupe/mcp`); `entries` is the store the host saved (empty the first
+     * time: the identity is made then); `random` is 32 random bytes.
+     */
+    constructor(`origin`: kotlin.String, `app`: kotlin.String?, `entries`: List<GatewayEntry>, `random`: kotlin.ByteArray) :
+        this(UniffiWithHandle, 
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_constructor_librarygateway_new(
+    
+        
+        FfiConverterString.lower(`origin`),
+        FfiConverterOptionalString.lower(`app`),
+        FfiConverterSequenceTypeGatewayEntry.lower(`entries`),
+        FfiConverterByteArray.lower(`random`),_status)
+}
+    )
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_colophon_ffi_fn_free_librarygateway(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_colophon_ffi_fn_clone_librarygateway(handle, status)
+        }
+    }
+
+    
+    /**
+     * The answer to a tool call (the JSON-RPC response, or none for a notification): the frame
+     * to send.
+     */
+    @Throws(AccountException::class)override fun `answer`(`call`: kotlin.ULong, `replyJson`: kotlin.String?, `random`: kotlin.ByteArray): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_answer(
+        it,
+        
+        FfiConverterULong.lower(`call`),
+        FfiConverterOptionalString.lower(`replyJson`),
+        FfiConverterByteArray.lower(`random`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Ask the relay for a new selection code.
+     */
+    @Throws(AccountException::class)override fun `askCode`(`nowMs`: kotlin.Long): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_ask_code(
+        it,
+        
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The device's own access changed: ends every pairing later than `ends_ms`, or every one when
+     * none (the device lost access). Returns how many ended. Save `entries` after.
+     */
+    @Throws(AccountException::class)override fun `clamp`(`endsMs`: kotlin.Long?, `nowMs`: kotlin.Long): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_clamp(
+        it,
+        
+        FfiConverterOptionalLong.lower(`endsMs`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The socket closed: waiting tool calls can no longer be answered.
+     */
+    @Throws(AccountException::class)override fun `closed`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_closed(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The headers to send with the upgrade. `platform` is the relay's label ("iOS", "macOS").
+     */
+    @Throws(AccountException::class)override fun `connectHeaders`(`platform`: kotlin.String): List<GatewayHeader> {
+            return FfiConverterSequenceTypeGatewayHeader.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_connect_headers(
+        it,
+        
+        FfiConverterString.lower(`platform`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The WebSocket URL to open.
+     */
+    @Throws(AccountException::class)override fun `connectUrl`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_connect_url(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The person approves (with `propose` and an end, never past the device's own) or denies the
+     * pending pairing showing `code`. Save `entries` after.
+     */
+    @Throws(AccountException::class)override fun `decide`(`code`: kotlin.String, `approve`: kotlin.Boolean, `propose`: kotlin.Boolean, `endsMs`: kotlin.Long, `nowMs`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_decide(
+        it,
+        
+        FfiConverterString.lower(`code`),
+        FfiConverterBoolean.lower(`approve`),
+        FfiConverterBoolean.lower(`propose`),
+        FfiConverterLong.lower(`endsMs`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Sets the proof of purchase the relay asks of chat apps (opaque here; for Apple apps a
+     * StoreKit transaction's JWS), kept and sent after every ready; None stops it. Returns the
+     * frame to send now when the socket is open.
+     */
+    @Throws(AccountException::class)override fun `entitlement`(`jws`: kotlin.String?): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_entitlement(
+        it,
+        
+        FfiConverterOptionalString.lower(`jws`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The whole store, to save.
+     */
+    @Throws(AccountException::class)override fun `entries`(): List<GatewayEntry> {
+            return FfiConverterSequenceTypeGatewayEntry.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_entries(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The socket opened: frames to send now.
+     */
+    @Throws(AccountException::class)override fun `opened`(`nowMs`: kotlin.Long): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_opened(
+        it,
+        
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, ends,
+     * lastUsed}]`.
+     */
+    @Throws(AccountException::class)override fun `pairingsJson`(`nowMs`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_pairings_json(
+        it,
+        
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * One text frame from the relay.
+     */
+    @Throws(AccountException::class)override fun `receive`(`text`: kotlin.String, `nowMs`: kotlin.Long, `random`: kotlin.ByteArray): GatewayStep {
+            return FfiConverterTypeGatewayStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_receive(
+        it,
+        
+        FfiConverterString.lower(`text`),
+        FfiConverterLong.lower(`nowMs`),
+        FfiConverterByteArray.lower(`random`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Ends an approved pairing now. Save `entries` after.
+     */
+    @Throws(AccountException::class)override fun `revoke`(`id`: kotlin.String, `nowMs`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_revoke(
+        it,
+        
+        FfiConverterString.lower(`id`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * About once a second: frames to send. An error means the relay stopped answering: close and
+     * reconnect.
+     */
+    @Throws(AccountException::class)override fun `tick`(`nowMs`: kotlin.Long): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_tick(
+        it,
+        
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The tunnel's ID (shown to the person as where chat apps find this device).
+     */
+    @Throws(AccountException::class)override fun `tunnel`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_tunnel(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLibraryGateway: FfiConverter<LibraryGateway, Long> {
+    override fun lower(value: LibraryGateway): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): LibraryGateway {
+        return LibraryGateway(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): LibraryGateway {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: LibraryGateway) = 8UL
+
+    override fun write(value: LibraryGateway, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
  * One device's now-playing machine. Calls never interleave: a call made while another runs (on
  * any thread, or from inside one) is refused with `nowPlaying:busy` (or `reentered`) and changes
  * nothing; the adapter runs one serialised loop. It holds no
@@ -12379,6 +13313,12 @@ public object FfiConverterTypeSessionEndpoint: FfiConverter<SessionEndpoint, Lon
 public interface WebSocketClientInterface {
     
     /**
+     * Adds a header to the upgrade request, before `connected` (a relay's device connection
+     * signs in with headers). Names the client writes itself, and control characters, are refused.
+     */
+    fun `addHeader`(`name`: kotlin.String, `value`: kotlin.String)
+    
+    /**
      * The host connected (TCP, and TLS for a secure target): the upgrade request is written.
      */
     fun `connected`(`nowMs`: kotlin.Long): List<WebSocketEffect>
@@ -12394,7 +13334,7 @@ public interface WebSocketClientInterface {
     fun `eof`(`nowMs`: kotlin.Long): List<WebSocketEffect>
     
     /**
-     * Bytes arrived (any chunk, at most 1 MiB).
+     * Bytes arrived (any chunk, at most 64 KiB).
      */
     fun `received`(`bytes`: kotlin.ByteArray, `nowMs`: kotlin.Long): List<WebSocketEffect>
     
@@ -12551,6 +13491,25 @@ open class WebSocketClient: Disposable, AutoCloseable, WebSocketClientInterface
 
     
     /**
+     * Adds a header to the upgrade request, before `connected` (a relay's device connection
+     * signs in with headers). Names the client writes itself, and control characters, are refused.
+     */
+    @Throws(AccountException::class)override fun `addHeader`(`name`: kotlin.String, `value`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_websocketclient_add_header(
+        it,
+        
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`value`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * The host connected (TCP, and TLS for a secure target): the upgrade request is written.
      */
     @Throws(AccountException::class)override fun `connected`(`nowMs`: kotlin.Long): List<WebSocketEffect> {
@@ -12604,7 +13563,7 @@ open class WebSocketClient: Disposable, AutoCloseable, WebSocketClientInterface
 
     
     /**
-     * Bytes arrived (any chunk, at most 1 MiB).
+     * Bytes arrived (any chunk, at most 64 KiB).
      */
     @Throws(AccountException::class)override fun `received`(`bytes`: kotlin.ByteArray, `nowMs`: kotlin.Long): List<WebSocketEffect> {
             return FfiConverterSequenceTypeWebSocketEffect.lift(
@@ -14371,6 +15330,250 @@ public object FfiConverterTypeForkCandidate: FfiConverterRustBuffer<ForkCandidat
             FfiConverterULong.write(value.`seq`, buf)
             FfiConverterString.write(value.`first`, buf)
             FfiConverterString.write(value.`second`, buf)
+    }
+}
+
+
+
+/**
+ * One entry of the gateway's store: a name and its bytes (at most 8 KiB).
+ */
+data class GatewayEntry (
+    val `name`: kotlin.String
+    , 
+    val `bytes`: kotlin.ByteArray
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeGatewayEntry: FfiConverterRustBuffer<GatewayEntry> {
+    override fun read(buf: ByteBuffer): GatewayEntry {
+        return GatewayEntry(
+            FfiConverterString.read(buf),
+            FfiConverterByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: GatewayEntry) = (
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterByteArray.allocationSize(value.`bytes`)
+    )
+
+    override fun write(value: GatewayEntry, buf: ByteBuffer) {
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterByteArray.write(value.`bytes`, buf)
+    }
+}
+
+
+
+/**
+ * One header of the WebSocket upgrade.
+ */
+data class GatewayHeader (
+    val `name`: kotlin.String
+    , 
+    val `value`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeGatewayHeader: FfiConverterRustBuffer<GatewayHeader> {
+    override fun read(buf: ByteBuffer): GatewayHeader {
+        return GatewayHeader(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: GatewayHeader) = (
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`value`)
+    )
+
+    override fun write(value: GatewayHeader, buf: ByteBuffer) {
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`value`, buf)
+    }
+}
+
+
+
+/**
+ * Something the host shows or logs: the relay's selection code (`code`); a chat app asking
+ * to pair (`name`, `client` and the `code` the person matches); a pairing that called the
+ * library (`pairing`).
+ */
+data class GatewayNotice (
+    val `kind`: GatewayNoticeKind
+    , 
+    val `code`: kotlin.String?
+    , 
+    val `name`: kotlin.String?
+    , 
+    val `client`: kotlin.String?
+    , 
+    val `pairing`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeGatewayNotice: FfiConverterRustBuffer<GatewayNotice> {
+    override fun read(buf: ByteBuffer): GatewayNotice {
+        return GatewayNotice(
+            FfiConverterTypeGatewayNoticeKind.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: GatewayNotice) = (
+            FfiConverterTypeGatewayNoticeKind.allocationSize(value.`kind`) +
+            FfiConverterOptionalString.allocationSize(value.`code`) +
+            FfiConverterOptionalString.allocationSize(value.`name`) +
+            FfiConverterOptionalString.allocationSize(value.`client`) +
+            FfiConverterOptionalString.allocationSize(value.`pairing`)
+    )
+
+    override fun write(value: GatewayNotice, buf: ByteBuffer) {
+            FfiConverterTypeGatewayNoticeKind.write(value.`kind`, buf)
+            FfiConverterOptionalString.write(value.`code`, buf)
+            FfiConverterOptionalString.write(value.`name`, buf)
+            FfiConverterOptionalString.write(value.`client`, buf)
+            FfiConverterOptionalString.write(value.`pairing`, buf)
+    }
+}
+
+
+
+/**
+ * What one frame produced: frames to send in order, notices, tool calls to answer, and
+ * whether the store changed (save `entries`).
+ */
+data class GatewayStep (
+    val `frames`: List<kotlin.String>
+    , 
+    val `notices`: List<GatewayNotice>
+    , 
+    val `calls`: List<GatewayToolCall>
+    , 
+    val `storeChanged`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeGatewayStep: FfiConverterRustBuffer<GatewayStep> {
+    override fun read(buf: ByteBuffer): GatewayStep {
+        return GatewayStep(
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceTypeGatewayNotice.read(buf),
+            FfiConverterSequenceTypeGatewayToolCall.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: GatewayStep) = (
+            FfiConverterSequenceString.allocationSize(value.`frames`) +
+            FfiConverterSequenceTypeGatewayNotice.allocationSize(value.`notices`) +
+            FfiConverterSequenceTypeGatewayToolCall.allocationSize(value.`calls`) +
+            FfiConverterBoolean.allocationSize(value.`storeChanged`)
+    )
+
+    override fun write(value: GatewayStep, buf: ByteBuffer) {
+            FfiConverterSequenceString.write(value.`frames`, buf)
+            FfiConverterSequenceTypeGatewayNotice.write(value.`notices`, buf)
+            FfiConverterSequenceTypeGatewayToolCall.write(value.`calls`, buf)
+            FfiConverterBoolean.write(value.`storeChanged`, buf)
+    }
+}
+
+
+
+/**
+ * A tool call for the host to answer with `answer(call, …)`: the JSON-RPC message (`body`),
+ * the pairing that made it, and whether that pairing may suggest changes.
+ */
+data class GatewayToolCall (
+    val `call`: kotlin.ULong
+    , 
+    val `pairing`: kotlin.String
+    , 
+    val `propose`: kotlin.Boolean
+    , 
+    val `body`: kotlin.ByteArray
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeGatewayToolCall: FfiConverterRustBuffer<GatewayToolCall> {
+    override fun read(buf: ByteBuffer): GatewayToolCall {
+        return GatewayToolCall(
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: GatewayToolCall) = (
+            FfiConverterULong.allocationSize(value.`call`) +
+            FfiConverterString.allocationSize(value.`pairing`) +
+            FfiConverterBoolean.allocationSize(value.`propose`) +
+            FfiConverterByteArray.allocationSize(value.`body`)
+    )
+
+    override fun write(value: GatewayToolCall, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`call`, buf)
+            FfiConverterString.write(value.`pairing`, buf)
+            FfiConverterBoolean.write(value.`propose`, buf)
+            FfiConverterByteArray.write(value.`body`, buf)
     }
 }
 
@@ -18014,6 +19217,86 @@ public object FfiConverterTypeStreamStep: FfiConverterRustBuffer<StreamStep> {
 
 
 /**
+ * What one MCP message needs. With `answer`, send it (empty: send nothing, as for a
+ * notification) and stop. Otherwise make the call: a read (`propose` false) is the query
+ * `name` in `namespace` with `input_json` as its arguments (`read` is the namespace's view);
+ * an operation (`propose` true) is a proposal of kind `name` in `namespace` with
+ * `input_json` as its payload. Then pass `call_id_json` and `tool` to a finish function.
+ */
+data class ToolsStep (
+    val `answered`: kotlin.Boolean
+    , 
+    val `answer`: kotlin.String
+    , 
+    val `callIdJson`: kotlin.String
+    , 
+    val `tool`: kotlin.String
+    , 
+    val `namespace`: kotlin.String
+    , 
+    val `name`: kotlin.String
+    , 
+    val `propose`: kotlin.Boolean
+    , 
+    val `inputJson`: kotlin.String
+    , 
+    val `requestId`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeToolsStep: FfiConverterRustBuffer<ToolsStep> {
+    override fun read(buf: ByteBuffer): ToolsStep {
+        return ToolsStep(
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ToolsStep) = (
+            FfiConverterBoolean.allocationSize(value.`answered`) +
+            FfiConverterString.allocationSize(value.`answer`) +
+            FfiConverterString.allocationSize(value.`callIdJson`) +
+            FfiConverterString.allocationSize(value.`tool`) +
+            FfiConverterString.allocationSize(value.`namespace`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterBoolean.allocationSize(value.`propose`) +
+            FfiConverterString.allocationSize(value.`inputJson`) +
+            FfiConverterOptionalString.allocationSize(value.`requestId`)
+    )
+
+    override fun write(value: ToolsStep, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`answered`, buf)
+            FfiConverterString.write(value.`answer`, buf)
+            FfiConverterString.write(value.`callIdJson`, buf)
+            FfiConverterString.write(value.`tool`, buf)
+            FfiConverterString.write(value.`namespace`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterBoolean.write(value.`propose`, buf)
+            FfiConverterString.write(value.`inputJson`, buf)
+            FfiConverterOptionalString.write(value.`requestId`, buf)
+    }
+}
+
+
+
+/**
  * One route of a slot the host answers: `Ecdh` against `enc`, or `Prf` with `salt`.
  */
 data class UnlockInput (
@@ -19154,7 +20437,11 @@ enum class ActionKind {
     IMPORT,
     LINK,
     CALL,
-    ADD_NAMESPACES;
+    ADD_NAMESPACES,
+    WIDEN,
+    UPDATE_KIND,
+    MEMBER_LINK_PROOF,
+    LINK_MEMBER;
 
     
 
@@ -19502,6 +20789,44 @@ public object FfiConverterTypeExchangeStepKind: FfiConverterRustBuffer<ExchangeS
     override fun allocationSize(value: ExchangeStepKind) = 4UL
 
     override fun write(value: ExchangeStepKind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * What a `GatewayNotice` reports.
+ */
+
+enum class GatewayNoticeKind {
+    
+    SELECTION_CODE,
+    PAIRING_REQUESTED,
+    USED;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeGatewayNoticeKind: FfiConverterRustBuffer<GatewayNoticeKind> {
+    override fun read(buf: ByteBuffer) = try {
+        GatewayNoticeKind.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: GatewayNoticeKind) = 4UL
+
+    override fun write(value: GatewayNoticeKind, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -21693,6 +23018,118 @@ public object FfiConverterSequenceTypeForkCandidate: FfiConverterRustBuffer<List
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeGatewayEntry: FfiConverterRustBuffer<List<GatewayEntry>> {
+    override fun read(buf: ByteBuffer): List<GatewayEntry> {
+        val len = buf.getInt()
+        return List<GatewayEntry>(len) {
+            FfiConverterTypeGatewayEntry.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<GatewayEntry>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeGatewayEntry.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<GatewayEntry>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeGatewayEntry.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeGatewayHeader: FfiConverterRustBuffer<List<GatewayHeader>> {
+    override fun read(buf: ByteBuffer): List<GatewayHeader> {
+        val len = buf.getInt()
+        return List<GatewayHeader>(len) {
+            FfiConverterTypeGatewayHeader.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<GatewayHeader>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeGatewayHeader.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<GatewayHeader>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeGatewayHeader.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeGatewayNotice: FfiConverterRustBuffer<List<GatewayNotice>> {
+    override fun read(buf: ByteBuffer): List<GatewayNotice> {
+        val len = buf.getInt()
+        return List<GatewayNotice>(len) {
+            FfiConverterTypeGatewayNotice.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<GatewayNotice>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeGatewayNotice.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<GatewayNotice>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeGatewayNotice.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeGatewayToolCall: FfiConverterRustBuffer<List<GatewayToolCall>> {
+    override fun read(buf: ByteBuffer): List<GatewayToolCall> {
+        val len = buf.getInt()
+        return List<GatewayToolCall>(len) {
+            FfiConverterTypeGatewayToolCall.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<GatewayToolCall>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeGatewayToolCall.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<GatewayToolCall>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeGatewayToolCall.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeHeadRef: FfiConverterRustBuffer<List<HeadRef>> {
     override fun read(buf: ByteBuffer): List<HeadRef> {
         val len = buf.getInt()
@@ -22748,6 +24185,21 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
 
         /**
+         * The signed claim's destination and claimed person, before home verification.
+         */
+    @Throws(AccountException::class) fun `accountMemberLinkClaim`(`proofJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_member_link_claim(
+    
+        
+        FfiConverterString.lower(`proofJson`),_status)
+}
+    )
+    }
+    
+
+        /**
          * The signing points a passkey assertion over `body` could have been made by, for `rp`
          * (core `v05::join::passkey_points`): the assertion must pass §4.3 steps 1 to 3 for `rp`
          * (`webauthn.get`, the challenge of `body`, the relying-party hash, UP) and step 5's DER
@@ -22805,6 +24257,23 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
 }
     )
     }
+    
+
+        /**
+         * Verify a member-link proof against a fresh signed head and its home history.
+         */
+    @Throws(AccountException::class) fun `accountVerifyMemberLink`(`proofJson`: kotlin.String, `signedHead`: kotlin.ByteArray, `entries`: List<ByteString>, `nowMs`: kotlin.Long)
+        = 
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_verify_member_link(
+    
+        
+        FfiConverterString.lower(`proofJson`),
+        FfiConverterByteArray.lower(`signedHead`),
+        FfiConverterSequenceTypeByteString.lower(`entries`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    
     
 
         /**
@@ -22965,6 +24434,78 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
 
         /**
+         * Read one MCP message (`body`, a JSON-RPC object) from a chat app paired through the
+         * gateway. `tools_json` is the device's own tool list (the engine's `tools_json`); the
+         * pairing sees its reads and, when `may_propose`, its operations as proposals, never a write.
+         */
+    @Throws(AccountException::class) fun `libraryToolsBegin`(`body`: kotlin.ByteArray, `toolsJson`: kotlin.String, `mayPropose`: kotlin.Boolean): ToolsStep {
+            return FfiConverterTypeToolsStep.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_library_tools_begin(
+    
+        
+        FfiConverterByteArray.lower(`body`),
+        FfiConverterString.lower(`toolsJson`),
+        FfiConverterBoolean.lower(`mayPropose`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The answer to a call that failed: a reason code and a detail.
+         */
+    @Throws(AccountException::class) fun `libraryToolsFailed`(`callIdJson`: kotlin.String, `tool`: kotlin.String, `reason`: kotlin.String, `detail`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_library_tools_failed(
+    
+        
+        FfiConverterString.lower(`callIdJson`),
+        FfiConverterString.lower(`tool`),
+        FfiConverterString.lower(`reason`),
+        FfiConverterString.lower(`detail`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The answer to a proposal made in `namespace`: `proposal` is its operation ID.
+         */
+    @Throws(AccountException::class) fun `libraryToolsProposed`(`callIdJson`: kotlin.String, `tool`: kotlin.String, `namespace`: kotlin.String, `proposal`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_library_tools_proposed(
+    
+        
+        FfiConverterString.lower(`callIdJson`),
+        FfiConverterString.lower(`tool`),
+        FfiConverterString.lower(`namespace`),
+        FfiConverterString.lower(`proposal`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The answer to a read: `value_json` is the query's value.
+         */
+    @Throws(AccountException::class) fun `libraryToolsRead`(`callIdJson`: kotlin.String, `tool`: kotlin.String, `valueJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_library_tools_read(
+    
+        
+        FfiConverterString.lower(`callIdJson`),
+        FfiConverterString.lower(`tool`),
+        FfiConverterString.lower(`valueJson`),_status)
+}
+    )
+    }
+    
+
+        /**
          * The §2.2 date text of a millisecond time.
          */
     @Throws(AccountException::class) fun `accountFormatDate`(`ms`: kotlin.Long): kotlin.String {
@@ -23076,6 +24617,22 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
         
         FfiConverterByteArray.lower(`salt`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Check registration RP binding and extract descriptor JSON without attestation trust.
+         */
+    @Throws(AccountException::class) fun `parseRegistration`(`attestationObject`: kotlin.ByteArray, `rp`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_parse_registration(
+    
+        
+        FfiConverterByteArray.lower(`attestationObject`),
+        FfiConverterString.lower(`rp`),_status)
 }
     )
     }

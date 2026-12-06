@@ -220,6 +220,22 @@ pub(super) fn payload(op: &AdmittedOperation) -> Result<()> {
     }
     Ok(())
 }
+
+pub(super) fn connection_creation(p: &Value) -> Result<()> {
+    if !arr(&p["parents"]).is_empty() {
+        return Ok(());
+    }
+    let (source, target) = (&p["source"], &p["target"]);
+    let exact = |endpoint: &Value| endpoint.get("source").is_some();
+    for endpoint in [source, target] {
+        ensure(!exact(endpoint) || endpoint.get("kind").is_none(), "invalidPayload")?;
+    }
+    ensure(
+        source != target
+            && (source["item"] != target["item"] || (exact(source) && exact(target))),
+        "identicalEndpoints",
+    )
+}
 pub(super) fn unique(v: &Value, key: &str) -> Result<()> {
     let mut ids = BTreeSet::new();
     for v in arr(v) {

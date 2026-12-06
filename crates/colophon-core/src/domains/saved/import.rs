@@ -267,6 +267,7 @@ pub fn translate(op: &VerifiedLegacyOperation, c: &ImportContext) -> ImportResul
             author_label: "Importer".into(),
             origin: "person".into(),
             clock: 1,
+            authority: None,
             created: "2026-11-06T00:00:00Z".into(),
             payload: cmd.payload.clone(),
         };

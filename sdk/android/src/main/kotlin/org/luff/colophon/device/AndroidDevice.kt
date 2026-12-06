@@ -1,0 +1,155 @@
+package org.luff.colophon.device
+
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.database.Cursor
+import android.net.Uri
+import android.os.Binder
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import com.luff.colophon.session.AsyncKeyProvider
+import com.luff.colophon.session.DeviceApp
+import com.luff.colophon.session.DeviceLibraryFlow
+import com.luff.colophon.session.LibraryFlowSettings
+import org.luff.colophon.keys.CredentialClient
+import com.luff.colophon.session.DeviceAuthority
+import com.luff.colophon.session.DeviceNote
+import com.luff.colophon.session.DeviceSibling
+import com.luff.colophon.session.DeviceSiblingAnswers
+import com.luff.colophon.session.FileDeviceNote
+import com.luff.colophon.session.HomeTransport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.luff.colophon.session.AndroidSession
+import java.io.File
+import java.security.MessageDigest
+
+/**
+ * One LUFF app on this Android device, ready for `ColophonDevice` (Colophon 0.6). The app's member key is its own
+ * non-exportable Android Keystore key; its records, session files and note are in app-private storage outside backups.
+ * Other LUFF apps on the device are found through [DeviceLibraryProvider], which this library's manifest declares in
+ * every app that links it, and are trusted only when signed with this app's own certificate.
+ */
+object AndroidDevice {
+    /** The library folder every LUFF app uses for the device's library (`AndroidSession.medium`). */
+    const val LIBRARY = "device"
+    internal const val ACTION = "org.luff.colophon.DEVICE_LIBRARY"
+    private const val KEY_ALIAS = "org.luff.colophon.device.member"
+    private const val OWNER_ALIAS = "org.luff.colophon.device.owner"
+
+    fun app(
+        context: Context,
+        appName: String,
+        namespaces: List<String>,
+        libraryNamespaces: List<String> = namespaces,
+        deviceLabel: String = deviceName(context),
+        homeTransport: HomeTransport? = null,
+    ): DeviceApp {
+        val app = context.applicationContext
+        return DeviceApp(appName = appName, deviceLabel = deviceLabel, namespaces = namespaces, libraryNamespaces = libraryNamespaces,
+            medium = AndroidSession.medium(app, LIBRARY), privateDirectory = AndroidSession.privateDirectory(app, LIBRARY),
+            memberKeys = memberKeys(app), deviceSecrets = AndroidSession.deviceSecrets(app), notes = notes(app),
+            siblings = { siblings(app) }, homeTransport = homeTransport)
+    }
+
+    /** This app's member key: made on first use in Android Keystore (StrongBox first, then the TEE), never exported. */
+    fun memberKeys(context: Context): AsyncKeyProvider = AndroidSession.memberKeys(context, KEY_ALIAS)
+
+    /**
+     * This app's owner key: the controller of a library this app makes, so the library is made without a prompt, as on
+     * Apple. Android Keystore (StrongBox first, then the TEE), never exported, used without asking the person.
+     */
+    fun ownerKeys(context: Context): AsyncKeyProvider = AndroidSession.memberKeys(context, OWNER_ALIAS)
+
+    /** The shared library flow for this app: `start()` at launch, then show its state. */
+    fun flow(context: Context, app: DeviceApp, settings: LibraryFlowSettings, credentials: CredentialClient): DeviceLibraryFlow =
+        DeviceLibraryFlow(app, settings, AndroidLibraryPasskeys(context, settings.relyingParty, credentials), ownerKeys(context.applicationContext))
+
+    /** The name the person gave the device, else its model ("Pixel 9"). */
+    fun deviceName(context: Context): String =
+        Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() } ?: Build.MODEL
+
+    internal fun notes(context: Context) = FileDeviceNote(File(context.noBackupFilesDir, "colophon/$LIBRARY/note.json"))
+
+    /** The other LUFF apps installed, each signed with every certificate this app is signed with. */
+    suspend fun siblings(context: Context): List<DeviceSibling> = withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        val mine = Signers.of(context)
+        pm.queryIntentContentProviders(Intent(ACTION), 0).mapNotNull { it.providerInfo }
+            .filter { it.packageName != context.packageName && Signers.sameAs(pm, it.packageName, mine) }
+            .map { ProviderSibling(context, it.packageName, it.authority) }
+    }
+
+    /** Another LUFF app's provider, called through the content resolver; the system starts that app if needed. */
+    private class ProviderSibling(private val context: Context, override val name: String, authority: String) : DeviceSibling {
+        private val uri = Uri.parse("content://$authority")
+        private suspend fun call(method: String, arg: String?): Bundle? = withContext(Dispatchers.IO) {
+            withTimeout(5_000) { context.contentResolver.call(uri, method, arg, null) }
+        }
+        override suspend fun note(): DeviceNote? = call(DeviceLibraryProvider.NOTE, null)?.getByteArray(DeviceLibraryProvider.VALUE)?.let(DeviceNote::decode)
+        override suspend fun authority(account: String): Map<String, ByteArray> =
+            call(DeviceLibraryProvider.AUTHORITY, account)?.getByteArray(DeviceLibraryProvider.VALUE)?.let(DeviceAuthority::unpack) ?: mapOf()
+    }
+}
+
+/**
+ * Answers other LUFF apps on this device: which library this app is in, and, for a library without a home, its
+ * authority objects (which the caller verifies). It holds and hands over no key. Every call is refused unless the
+ * calling app is signed with every certificate this app is signed with; the provider is exported for that reason
+ * only. Declared by this library's manifest under `${applicationId}.colophon.device`.
+ */
+class DeviceLibraryProvider : ContentProvider() {
+    override fun onCreate() = true
+
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        val context = context ?: return null
+        val uid = Binder.getCallingUid()
+        if (uid != android.os.Process.myUid() && !Signers.callerIsSameAs(context.packageManager, uid, Signers.of(context))) {
+            throw SecurityException("not a LUFF app")
+        }
+        val answers = DeviceSiblingAnswers(AndroidDevice.notes(context), AndroidSession.medium(context, AndroidDevice.LIBRARY))
+        val value: ByteArray? = when (method) {
+            NOTE -> answers.note()?.encoded()
+            AUTHORITY -> {
+                val account = arg?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } } ?: return null
+                DeviceAuthority.pack(answers.authority(account))
+            }
+            else -> return null
+        }
+        return Bundle().apply { putByteArray(VALUE, value) }
+    }
+
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+    override fun getType(uri: Uri): String? = null
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+
+    internal companion object {
+        const val NOTE = "note"
+        const val AUTHORITY = "authority"
+        const val VALUE = "value"
+    }
+}
+
+/** This app's signing certificates (SHA-256), and whether another app holds every one of them. */
+internal object Signers {
+    fun of(context: Context): List<ByteArray> {
+        val info = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
+            ?: throw SecurityException("this app has no signing information")
+        val signers = if (info.hasMultipleSigners()) info.apkContentsSigners else info.signingCertificateHistory.takeLast(1).toTypedArray()
+        check(signers.isNotEmpty()) { "this app has no signer" }
+        return signers.map { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()) }
+    }
+
+    fun sameAs(pm: PackageManager, packageName: String, mine: List<ByteArray>): Boolean =
+        mine.all { pm.hasSigningCertificate(packageName, it, PackageManager.CERT_INPUT_SHA256) }
+
+    fun callerIsSameAs(pm: PackageManager, uid: Int, mine: List<ByteArray>): Boolean =
+        mine.all { pm.hasSigningCertificate(uid, it, PackageManager.CERT_INPUT_SHA256) }
+}

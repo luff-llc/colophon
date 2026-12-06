@@ -31,6 +31,7 @@ mod convert;
 mod create;
 mod engine;
 mod fault;
+mod gateway;
 mod join;
 mod pairing;
 mod session;
@@ -38,6 +39,7 @@ mod session;
 mod sessions;
 mod now_playing;
 mod stream;
+mod tools;
 mod verify;
 mod websocket;
 
@@ -45,6 +47,7 @@ pub use action::AccountAction;
 pub use create::{account_default_policy, AccountCreation};
 pub use engine::{AccountBlobWriter, AccountEngine, AccountLiveWrite};
 pub use fault::{AccountError, REFUSAL_REASONS};
+pub use gateway::*;
 pub use join::*;
 pub use now_playing::*;
 pub use pairing::{AccountPairing, PairingFailureLimiter, PairingTransferKey};
@@ -53,6 +56,7 @@ pub use sessions::{
     SessionEndpoint,
 };
 pub use stream::{stream_default_config, stream_redact_url, HomeStream};
+pub use tools::*;
 pub use types::*;
 #[cfg(feature = "web05")]
 pub(crate) use {convert::authority_objects, session::target_of};

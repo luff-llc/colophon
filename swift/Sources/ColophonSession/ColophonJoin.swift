@@ -129,6 +129,13 @@ public struct ColophonJoin: Sendable {
         return raw
     }
 
+    /// Stores an admitted history (from `fetchHistory()`) in this join's storage beside this device's request, so a
+    /// `ColophonSession` opened on the same configuration restores the library. An app that joins with its own keys (not
+    /// the shared device flow) calls this once, then opens the session. An entry already stored must hold the same bytes.
+    public func store(_ history: AdmittedHistory) async throws {
+        try await Self.store(history.files, request: history.request, member: try await memberID(), medium: try configuration.location.resolve())
+    }
+
     /// Fetch and verify the history. `.notAdmitted` while this member is not (or no longer) admitted; `JoinError` for any
     /// other refusal or a history that is not accepted; a transport failure is thrown as it came (`HomeTransportError`).
     /// A home whose signed head moved while the history was read (`unavailable`: behind; `refused:rollback`: beyond what

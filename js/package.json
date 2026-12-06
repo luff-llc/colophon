@@ -3,9 +3,6 @@
   "version": "0.6.0-dev",
   "description": "Colophon for JavaScript: the Rust core in WebAssembly with host-owned WebCrypto keys, the 0.5 session, the 0.6 hosts and the now-playing cell",
   "type": "module",
-  "bin": {
-    "colophon": "./dist/cli/bin.js"
-  },
   "license": "Apache-2.0",
   "exports": {
     ".": {
@@ -38,6 +35,7 @@
   ],
   "scripts": {
     "build": "bash scripts/build.sh",
+    "prepack": "bash scripts/build.sh",
     "test:session": "bash ../scripts/test-js.sh",
     "test:hosts": "bash scripts/test-hosts.sh"
   },
