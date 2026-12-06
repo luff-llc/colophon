@@ -389,9 +389,8 @@ struct Home {
     /// A foreign library, a rollback or a refusal: the rest of the pass is skipped.
     halted: bool,
     bearer: Option<String>,
-    /// Learned from a 401: reads (or writes) of this home need a call each.
+    /// Learned from a challenge: reads from this home need a call each.
     require_read: bool,
-    require_write: bool,
     /// A request waiting for its call, and the call given for it.
     awaiting: Option<(u64, Queued)>,
     provided: Option<(u64, String)>,
@@ -449,7 +448,6 @@ impl Default for Home {
             halted: false,
             bearer: None,
             require_read: false,
-            require_write: false,
             awaiting: None,
             provided: None,
             ahead: None,
@@ -735,15 +733,10 @@ impl<S: RecordSource> Engine<S> {
                 h.phase = Phase::Done;
             }
             if let Some(item) = h.queue.pop_front() {
-                // A batch always carries its own `colophon.home.read` call (0.6 W1), whatever
-                // single reads need.
+                // Batch reads and non-public writes always carry a call. Single reads can
+                // start without one until challenged.
                 let needs = matches!(item.0, Tag::PullBatch { .. })
-                    || (!is_public(&item.0)
-                        && if item.1 == Method::Get {
-                            h.require_read
-                        } else {
-                            h.require_write
-                        });
+                    || (!is_public(&item.0) && (item.1 != Method::Get || h.require_read));
                 let ticket = self.exchange.next_ticket;
                 self.exchange.next_ticket += 1;
                 if needs {
@@ -1593,9 +1586,7 @@ impl<S: RecordSource> Engine<S> {
         };
         let mut report = Report::default();
         let pulls = matches!(tag, Tag::PullRecord { .. } | Tag::PullBatch { .. });
-        // A 401/403: a home that wants a call for this kind of request says so once; the
-        // request is asked again with a fresh call. A request that carried a call and was
-        // refused, or a public one, ends the pass.
+        // A 401/403 can challenge a single read. Retry that read with a fresh call.
         if let Tag::PeerHead { peer, .. } = &tag {
             self.home_mut(home).last_item = None;
             self.on_peer_head(peer, &response, &mut report)?;
@@ -1620,15 +1611,13 @@ impl<S: RecordSource> Engine<S> {
                     return Ok(report);
                 }
             }
-            if let (Some(item), false, false) = (item.clone(), carried, is_public(&tag)) {
-                let h = self.home_mut(home);
+            if let (Some(item), false, false) = (item.as_ref(), carried, is_public(&tag)) {
                 if item.1 == Method::Get {
+                    let h = self.home_mut(home);
                     h.require_read = true;
-                } else {
-                    h.require_write = true;
+                    h.queue.push_front(item.clone());
+                    return Ok(report);
                 }
-                h.queue.push_front(item);
-                return Ok(report);
             }
             let method = item.map_or(Method::Get, |i| i.1);
             let audience = self

@@ -154,6 +154,10 @@ fn pass(w: &mut World, engine: &AccountEngine, src: &MemSource, me: &str) -> Vec
                         HttpMethod::Put => "PUT",
                     };
                     let headers: Vec<(String, String)> = r.headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect();
+                    if method == "PUT" {
+                        assert!(headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("authorization") && value.starts_with("Colophon ")),
+                            "every engine PUT must carry a call: {}", r.url);
+                    }
                     let (status, body) = w.relay_for(&r.url).send(method, &r.url, &headers, &r.body, now);
                     if status == 403 {
                         let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -364,6 +368,13 @@ fn journey(history: &str, homes: u8) {
     }
     clean(sync(&mut w, &dev1, &mac, &m1), "");
     assert_eq!(w.unbuilt, Vec::<String>::new(), "every call was built");
+    if homes == 2 {
+        let relay = &w.relays[0];
+        let url = format!("{}/records/blobs/{}", relay.base, "0".repeat(64));
+        let (status, body) = relay.send("PUT", &url, &[], &vec![0; 4 * 1024 * 1024], w.now);
+        assert_eq!(status, 401, "an unsigned upload gets the challenge before size validation");
+        assert!(serde_json::from_slice::<Value>(&body).unwrap()["error"].is_string());
+    }
 
     // --- Device two holds the history from before its approval, asks, and is approved.
     let phone = MemSource::new();

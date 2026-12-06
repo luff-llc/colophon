@@ -100,10 +100,11 @@ fn evidence() -> Value {
     )
 }
 fn endpoint() -> Value {
-    let evidence = schema(
+    let mut evidence = schema(
         &[("item", id()), ("source", id()), ("annotation", id())],
         &["item", "source"],
     );
+    evidence["not"] = json!({"required":["kind"]});
     let mut item = schema(
         &[("item", id()), ("kind", json!({"const":"item"}))],
         &["item", "kind"],

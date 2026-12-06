@@ -985,7 +985,6 @@ impl SavedState {
                 return self.defer(o, &dependency("answer", root));
             }
         } else if o.kind == "reviseConnection" {
-            ensure(p["source"] != p["target"], "identicalEndpoints")?;
             let endpoints = [&p["source"], &p["target"]];
             for endpoint in endpoints {
                 let item = strv(endpoint, "item");
@@ -993,8 +992,11 @@ impl SavedState {
                     Some(source) if !self.sources.contains_key(source) => {
                         return self.defer(o, &dependency("source", source));
                     }
-                    None if !self.items.contains_key(item) => {
-                        return self.defer(o, &dependency("item", item));
+                    None => {
+                        let Some(saved) = self.items.get(item) else {
+                            return self.defer(o, &dependency("item", item));
+                        };
+                        ensure(saved.value["deleted"] != true, "deleted")?;
                     }
                     _ => {}
                 }

@@ -36,7 +36,7 @@ const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
  */
 async function carriesNoBody(req) {
   const declared = req.headers['content-length'];
-  if (declared !== undefined && declared !== '0') { req.resume(); return false; }
+  if (declared !== undefined && declared !== '0') return false;
   if (!req.headers['transfer-encoding']) return true;
   return await new Promise((resolve) => {
     const done = (empty) => {
@@ -977,7 +977,6 @@ export class HomeSlot {
     const { HttpError } = this.deps;
     await this.keepLease();
     if (section === 'records' && rest === 'batch' && !this.appointed) {
-      req.resume();
       throw new HttpError(404, 'Not found');
     }
     if (!this.rate.take(this.deps.clientAddress(req), this.clock())) {
@@ -1003,7 +1002,6 @@ export class HomeSlot {
     if (section === 'records' && rest === 'batch') {
       const call = colophonCall(req);
       if (req.method === 'POST' && !call) {
-        req.resume();
         throw new HttpError(401, 'A Colophon call is required', { 'www-authenticate': 'Colophon' });
       }
       const body = await this.deps.readBatchBody(req, url);

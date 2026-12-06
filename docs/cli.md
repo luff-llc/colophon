@@ -14,8 +14,13 @@ If your shell cannot find `colophon`, add `$(bun pm bin -g)` to your shell's
 `PATH`. For a project-local install, use `bun add /absolute/path/to/colophon-core.tgz`
 and run `bun run colophon --help` from that project.
 
-To pack from a checkout, run the JS build below and then
-`(cd js && npm pack)`. Use the resulting tarball in the install command.
+From a checkout, install the build dependencies with `npm ci --prefix js`
+and run `(cd js && npm pack)`. Packing builds the package. You can also
+run the CLI directly after `npm run --prefix js build`.
+
+```sh
+node js/dist/cli/bin.js --help
+```
 
 ## Fifteen minutes on a local home
 
