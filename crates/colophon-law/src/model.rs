@@ -231,6 +231,18 @@ impl Law {
         Law { revision: r, grants, ..new.clone() }
     }
 
+    /// The model's normal form: every threshold spelled out with both/either.
+    pub fn expanded(&self) -> Law {
+        Law {
+            use_: self.use_.expanded(),
+            sensitive: self.sensitive.expanded(),
+            amend: self.amend.expanded(),
+            veto: self.veto.expanded(),
+            grants: self.grants.iter().map(|g| Grant { holder: g.holder.expanded(), ..g.clone() }).collect(),
+            ..self.clone()
+        }
+    }
+
     /// Lean `Time.lean`: `Law.at`: the grants still alive at `now`.
     pub fn at(&self, now: u64) -> Law {
         Law { grants: self.grants.iter().filter(|g| g.live(now)).cloned().collect(), ..self.clone() }
@@ -597,10 +609,20 @@ pub fn permits_statement(w: &World, now: u64, domain: &str, ev: &[Signed], s: &S
         }
 }
 
-/// Lean: `amendStatement`. The statement must name this exact law by digest.
+/// Lean: `amendStatement` for a change made at once (no wait): the same as
+/// `amend_statement_at` with the proposal recorded now.
 pub fn amend_statement(w: &World, domain: &str, ev: &[Signed], s: &Statement, new_law: &Law, digest: &str) -> Option<World> {
+    amend_statement_at(w, 0, 0, domain, ev, s, new_law, digest)
+}
+
+/// Lean: `amendStatement`. The statement must name this exact law by digest, list the target at
+/// its current revision, and nothing it saw may have moved; a law with a delay takes effect only
+/// once `made_at + amendDelay <= now`, where `made_at` is when the place recorded the proposal.
+#[allow(clippy::too_many_arguments)]
+pub fn amend_statement_at(w: &World, now: u64, made_at: u64, domain: &str, ev: &[Signed], s: &Statement, new_law: &Law, digest: &str) -> Option<World> {
     let law = w.law(&s.target)?;
-    let ok = s.domain == domain
+    let ok = made_at.saturating_add(law.amend_delay) <= now
+        && s.domain == domain
         && w.fresh(&s.seen)
         && s.seen.contains(&(s.target.clone(), law.revision))
         && s.what == What::Amend(digest.to_owned())

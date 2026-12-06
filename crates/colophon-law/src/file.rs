@@ -89,8 +89,56 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
 }
 
-/// Parse JSON text, refusing duplicate keys.
+/// One reading of the text (model `LawFile.lean`, 6 Dec 2026): a key may not be written with a
+/// backslash escape, and a number is plain digits (no sign, fraction or exponent) no larger than
+/// 2^53 - 1, so every JSON reader in every language reads it the same.
+fn scan(text: &str) -> Result<(), FileError> {
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let start = i;
+                let mut escaped = false;
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    if b[i] == b'\\' {
+                        escaped = true;
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+                let mut j = i;
+                while j < b.len() && b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if escaped && j < b.len() && b[j] == b':' {
+                    return err(format!("a key is written with an escape: {}", &text[start..i.min(text.len())]));
+                }
+            }
+            c if c == b'-' || c.is_ascii_digit() => {
+                let start = i;
+                while i < b.len() && (b[i].is_ascii_digit() || matches!(b[i], b'-' | b'+' | b'.' | b'e' | b'E')) {
+                    i += 1;
+                }
+                let tok = &text[start..i];
+                if !tok.bytes().all(|c| c.is_ascii_digit()) {
+                    return err(format!("{tok} is not a plain whole number"));
+                }
+                if tok.parse::<u64>().map_or(true, |n| n > 9_007_199_254_740_991) {
+                    return err(format!("{tok} is larger than 2^53 - 1"));
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
+/// Parse JSON text, refusing duplicate keys, escaped keys and numbers that are not plain.
 pub fn parse_json(text: &str) -> Result<Value, FileError> {
+    scan(text)?;
     serde_json::from_str::<Strict>(text)
         .map(|s| s.0)
         .map_err(|e| FileError(format!("not readable JSON: {e}")))
@@ -349,6 +397,12 @@ pub fn world_json(w: &World) -> Value {
     json!({ "accounts": accounts })
 }
 
+/// The law in the model's normal form: thresholds spelled out with both/either. Digests and
+/// account ids are taken of this.
+pub fn law_json_normal(l: &Law) -> Value {
+    law_json(&l.expanded())
+}
+
 /// A law written for people: pretty JSON.
 pub fn write_law(l: &Law) -> String {
     serde_json::to_string_pretty(&law_json(l)).unwrap_or_default()
@@ -386,8 +440,11 @@ pub fn parse_statement(j: &Value) -> Result<crate::model::Statement, FileError> 
     })
 }
 
+/// The statement as written; `seen` is sorted by account so the signed bytes have one form.
 pub fn statement_json(s: &crate::model::Statement) -> Value {
-    let seen: Vec<Value> = s.seen.iter().map(|(a, r)| json!({"account": a, "revision": r})).collect();
+    let mut sorted = s.seen.clone();
+    sorted.sort();
+    let seen: Vec<Value> = sorted.iter().map(|(a, r)| json!({"account": a, "revision": r})).collect();
     let mut j = json!({"domain": s.domain, "target": s.target, "seen": seen});
     if let Some(m) = j.as_object_mut() {
         match &s.what {
