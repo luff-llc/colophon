@@ -47,10 +47,6 @@ were built ([release packaging](docs/release-packaging.md)); they are unsigned.
 | JavaScript package | `colophon-core-<version>.tgz` | [The JavaScript session](docs/js-session.md) |
 | Home bundle (Bun or Node) | `colophon-home-<version>.tar.gz` | [Reference relay and home](relay/README.md) |
 
-The JavaScript package also contains the `colophon` command. With Node 24 and Bun,
-install the tarball using `bun add -g /absolute/path/to/colophon-core-<version>.tgz`
-and verify it with `colophon --help`. See the [CLI install guide](docs/cli.md#install-the-cli).
-
 The root Swift package is **ColophonSDK**. It expects the framework at
 `sdk/apple/ColophonFFI.xcframework`: unzip the release's framework there, or build it with
 `bash scripts/build-apple.sh`. Its products are `ColophonSession`, `ColophonHosts`,

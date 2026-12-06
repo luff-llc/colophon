@@ -35,7 +35,6 @@ mkdir -p js/.conformance
 wasm-bindgen --target web --out-dir js/.conformance --out-name colophon_conformance "$target/wasm32-unknown-unknown/release-wasm/colophon_conformance_wasm.wasm"
 npm ci --prefix js --no-audit --no-fund
 (cd js && ./node_modules/.bin/tsc -p tsconfig.json && ./node_modules/.bin/tsc -p test05/tsconfig.json && ./node_modules/.bin/tsc -p test06/tsconfig.json)
-chmod +x js/dist/cli/bin.js
 echo "test-js: TypeScript built (strict), tests typechecked"
 
 # The tests' relays run with a data directory named colophon-js-relay-<pid>-..., the browser with a profile under
