@@ -1067,7 +1067,8 @@ export class SessionWorker {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
       const claim = this.memberLinkClaim(text);
       if (claim.project !== this.accountId) throw makeFault('Malformed', 'malformed', 'The proof names another project.');
-      await this.verifyMemberLink(text, claim, transport, waiting);
+      // The core verifies same-account links against the history it already holds.
+      if (claim.account !== claim.project) await this.verifyMemberLink(text, claim, transport, waiting);
       const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
       await owner.execute(custody, e => e.begin_link_member(text, signers, NOTHING), this.persistOn(owner), waiting);
     });

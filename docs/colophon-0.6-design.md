@@ -242,6 +242,13 @@ Decided by default on 3 December (the first option of each); the owner may revis
 - Every signed object names its algorithms. Nothing is implied by the version alone.
 - Identifiers are derived from keys and content, never assigned by a host.
 
+## Display names
+
+An account can declare the catalog namespace `library.names` and publish its `names` record.
+The default kinds-v2 writer rule lets a member with write access and a verified local controller
+link change labels. Readers need ordinary read access to this namespace. Account IDs, key IDs,
+grants and trust records keep their existing meanings when a label changes.
+
 ## Compatibility with wider standards
 
 We are not the only ones building this. The plan is to keep our own formats small and leave

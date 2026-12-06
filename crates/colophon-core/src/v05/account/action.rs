@@ -1787,7 +1787,7 @@ impl Account {
         &self,
         namespace: &str,
         kind: &str,
-        payload: Value,
+        mut payload: Value,
         level: Level,
         claimed_ms: Option<i64>,
         seed: [u8; 32],
@@ -1836,6 +1836,9 @@ impl Account {
             }));
         }
         if declared {
+            if namespace == crate::v05::names::NAMESPACE && kind == crate::v05::names::RECORD {
+                crate::v05::names::normalize_payload(&mut payload)?;
+            }
             if kind == "colophon.accept" {
                 let targets = crate::v05::records::resolution_targets(
                     &json!({"kind": kind, "payload": payload}),

@@ -287,6 +287,21 @@ transition.
 
 **Known gap: the spec §6.4 warnings before creation.** This session does not yet give the §6.4 warnings before the genesis is written: it exposes `soleDevice` after creation. The warnings stay normative for a host (a person must see them before an account is created). Until the session gives them, an app checks these conditions from the creation parameters: no home, a separate recovery unit and no home, one home, every control key on one device, exactly one recovery unit and warns before it calls create. Spec §21.1 lists this among what 0.5.0 does not do.
 
+### Display names
+
+With `library.names` in the session's configured namespaces and an ordinary read grant,
+`await session.displayName(id)` reads a label and falls back to the eight-character ID.
+Show both when a person confirms an identity. `await session.rename(id, name)` takes a full
+account, controller or member ID and writes the labels record through the usual revision check.
+The acting member needs write access and a verified local controller link.
+
+The account owner declares the namespace with [the catalog kind](../kinds/library.names.kinds.json),
+opens it to the devices that should read it, and attests their own writing member with the existing
+same-account member-link action. These are separate authority actions. Swift and Kotlin expose
+the same pair of helpers for sessions configured with the namespace. On Swift,
+`ensureCatalog([LibraryCatalog.displayNames])` declares it and gives the owner's device
+an ordinary namespace write grant. The controller link is still a separate authority action.
+
 ## Services and calls: provisioning a test rig by grant
 
 A session may ask for **services** (spec §10.1) beside or instead of namespaces: `services: [{ audience, purposes }]` in

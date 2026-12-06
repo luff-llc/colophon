@@ -351,6 +351,31 @@ export class ColophonSession {
     }
     return result as InvalidOperation[];
   }
+  /** Writes a display label after this member has write access and a local controller link. */
+  async rename(id: string, name: string): Promise<WriteReceipt> {
+    await this.restore();
+    const observed = this.observedRevision;
+    const record: { ok?: boolean; value?: { labels?: Record<string, string> } } | null =
+      JSON.parse(await this.query('library.names', 'get', '{"kind":"names","id":"names"}'));
+    if (record?.ok === false) throw new SessionError('invalidCommand', { message: 'This device cannot read library.names.' });
+    return this.perform({
+      namespace: 'library.names', kind: 'names',
+      payloadJson: JSON.stringify({ id: 'names', labels: { ...record?.value?.labels, [id]: name } }),
+    }, observed);
+  }
+
+  /** A verified display label or the short ID. Keep the ID visible when confirming an identity. */
+  async displayName(id: string): Promise<string> {
+    await this.restore();
+    const fallback = [...id].slice(0, 8).join('');
+    if (!this.hasUsableContent) return fallback;
+    try {
+      const result: { name?: string } = JSON.parse(this.worker.query('library.names', 'displayName', JSON.stringify({ id })));
+      return result.name ?? fallback;
+    } catch {
+      return fallback;
+    }
+  }
   /** The verified reason this member may not write a namespace, or undefined when allowed. */
   async writeDenial(namespace: string): Promise<AccountDenial | undefined> {
     await this.restore();

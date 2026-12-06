@@ -935,3 +935,93 @@ fn an_older_home_gets_only_records_independent_of_the_refused_authority() {
     assert!(sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 123 * SEC).is_empty());
     assert!(wire.inner.files.contains_key(&updated));
 }
+
+#[test]
+fn display_names_sync_as_records_and_leave_verified_permissions_alone() {
+    use colophon_core::model::Outcome;
+    use colophon_core::v05::{names, records::Level, write::records::NamespaceDeclaration, Failure};
+
+    let mut f = create_with_owner_label(&["notes"], 0, "Owner");
+    let home = appoint_home(&mut f);
+    let declaration = NamespaceDeclaration {
+        namespace: names::NAMESPACE.into(),
+        kinds: serde_json::from_str(include_str!("../../../kinds/library.names.kinds.json")).unwrap(),
+        members: Vec::new(),
+    };
+    let add = f.account.begin_add_namespaces(
+        &[declaration],
+        std::slice::from_ref(&f.d),
+        f.host.fresh(),
+    ).unwrap();
+    run(&mut f.account, &f.host, add);
+    let owner = f.host.identity(30);
+    let writer = f.host.identity(31);
+    let reader = f.host.identity(32);
+    for (member, label, access) in [
+        (&owner, "Owner device", "write"),
+        (&writer, "Writer", "write"),
+        (&reader, "Second device", "read"),
+    ] {
+        let terms = terms_for(&[(names::NAMESPACE, access), ("notes", access)]);
+        admit(&mut f, member, label, "device", terms.clone(), terms);
+    }
+    let account = f.account.id().as_str().to_owned();
+    let proof = f.account.begin_member_link_proof(&account, &owner, "https://home.example").unwrap();
+    let proof = run(&mut f.account, &f.host, proof).artifact.unwrap();
+    let link = f.account.begin_link_member(
+        serde_json::from_slice(&proof).unwrap(),
+        std::slice::from_ref(&f.d),
+    ).unwrap();
+    run(&mut f.account, &f.host, link);
+    let mut sim = SimHome::new(&f, &home, "https://home.example", NOW);
+    let (owner_src, writer_src, reader_src, old_src) =
+        (MemSource::new(), MemSource::new(), MemSource::new(), MemSource::new());
+    for source in [&owner_src, &writer_src, &reader_src, &old_src] {
+        source.store_account(&f.account);
+    }
+    let mut device = member_engine(&f, &f.host, &owner_src, &owner, NOW);
+    let writer = member_engine(&f, &f.host, &writer_src, &writer, NOW);
+    let mut second = member_engine(&f, &f.host, &reader_src, &reader, NOW);
+    // This reader opens only the existing namespace and never queries or downloads names.
+    let mut old_reader = member_engine(&f, &f.host, &old_src, &reader, NOW);
+    old_reader.set_read_scope(vec!["notes".into()]).unwrap();
+    let controller = f.d.clone();
+    assert!(second.account().controllers().iter().any(|c| c.id == controller && c.label == "Owner"));
+    let display = |e: &Engine<MemSource>| {
+        match e.query(names::NAMESPACE, "displayName", json!({"id": controller})).unwrap() {
+            Outcome::Success { value, .. } => value["name"].as_str().unwrap().to_owned(),
+            other => panic!("displayName: {other:?}"),
+        }
+    };
+    assert_eq!(display(&second), &controller[..8]);
+    let payload = json!({"id":"names","labels":{(&controller): "Mike"}});
+    let denied = writer.begin_write(
+        names::NAMESPACE, names::RECORD, payload.clone(), Level::Write, f.host.fresh(),
+    );
+    assert!(matches!(denied, Err(Failure::Malformed(detail)) if detail.contains("writers: labels")));
+
+    let note = engine_write(&mut device, &mut f.host, &owner_src, "notes", "note.put",
+        json!({"id":"before","text":"Verified before the rename"}));
+    assert!(sync_pass(&mut device, &owner_src, &home, &mut sim, &f.host, NOW).is_empty());
+    assert!(sync_pass(&mut old_reader, &old_src, &home, &mut sim, &f.host, NOW).is_empty());
+    let before = serde_json::to_value(old_reader.view("notes").unwrap()).unwrap();
+    assert!(old_src.listing().contains(&note.stores[0].0));
+    let permissions = |e: &Engine<MemSource>| {
+        serde_json::to_value(["notes", names::NAMESPACE].map(|ns| (
+            e.access(ns).unwrap(), e.account().write_denial(ns),
+        ))).unwrap()
+    };
+    let permission_before = permissions(&second);
+    let head_before = second.account().head();
+    let renamed = engine_write(&mut device, &mut f.host, &owner_src, names::NAMESPACE,
+        names::RECORD, payload);
+    assert!(sync_pass(&mut device, &owner_src, &home, &mut sim, &f.host, NOW + SEC).is_empty());
+    assert!(sync_pass(&mut second, &reader_src, &home, &mut sim, &f.host, NOW + SEC).is_empty());
+    assert!(sync_pass(&mut old_reader, &old_src, &home, &mut sim, &f.host, NOW + SEC).is_empty());
+    assert_eq!(display(&second), "Mike");
+    assert!(second.account().controllers().iter().any(|c| c.id == controller && c.label == "Owner"));
+    assert_eq!(second.account().head(), head_before);
+    assert_eq!(permissions(&second), permission_before);
+    assert_eq!(serde_json::to_value(old_reader.view("notes").unwrap()).unwrap(), before);
+    assert!(!old_src.listing().contains(&renamed.stores[0].0));
+}

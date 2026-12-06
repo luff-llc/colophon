@@ -24,6 +24,7 @@ use crate::transport::{home_result, HttpRequest};
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use colophon_core::domain::NAMESPACES;
+use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
     finish_request, prepare_request, request_info, Account, Change, CreateParams, CreateProgress,
     Creation, Identity, RevokeKeep,
@@ -34,6 +35,7 @@ use colophon_core::v05::engine::paths::pending_path;
 use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::join::{check_history_size, history_page_path, parse_history_page};
 use colophon_core::v05::member_link::{verify_at_home, MemberLink};
+use colophon_core::v05::names;
 use colophon_core::v05::pairing::{scanned_request, FailureLimiter};
 use colophon_core::v05::slots::SlotPlan;
 use colophon_core::v05::terms::valid_namespace;
@@ -98,6 +100,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         }
         "home" => home_command(env, wanted, rest),
         "write" => write_record(env, wanted, rest),
+        "rename" => rename(env, wanted, rest),
         "say" => say(env, wanted, rest),
         "sign" => sign(env, wanted, rest),
         "inbox" => inbox(env, wanted, rest),
@@ -1305,6 +1308,47 @@ fn acting(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
     Ok(s)
 }
 
+fn rename(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    const HELP: &str = "colophon rename <id> <name>\n\
+        A write-level change to library.names by a controller-linked member. \
+        Undo it by renaming again.";
+    if matches!(rest, [help] if help == "help") {
+        return Ok(ok(json!({"ok": true, "usage": HELP}), HELP.into()));
+    }
+    let [id, name] = rest else {
+        return Err(usage(HELP));
+    };
+    let name = names::normalize(name)?;
+    let mut s = acting(env, wanted)?;
+    let record = match s.engine.query(names::NAMESPACE, "get", names::record_args())? {
+        Outcome::Success { value, .. } => value,
+        Outcome::Failure { reason, detail, .. } => {
+            return Err(CliError::refused(&reason, &detail));
+        }
+    };
+    let mut labels = record["value"]["labels"].as_object().cloned().unwrap_or_default();
+    labels.insert(id.clone(), json!(name));
+    let payload = json!({"id": names::RECORD, "labels": labels});
+    let level = colophon_core::v05::records::Level::Write;
+    let action = match s.engine.begin_write(names::NAMESPACE, names::RECORD, payload, level, fresh()?)? {
+        Ok(action) => action,
+        Err(denial) => return Err(CliError::refused(&denial.reason, &denial.detail)),
+    };
+    s.act(action)?;
+    let published = match s.sync(env) {
+        Ok(_) => true,
+        Err(e) => {
+            env.say(&format!("renamed on this device; publication failed: {}", e.detail()));
+            false
+        }
+    };
+    let short: String = id.chars().take(8).collect();
+    Ok(ok(
+        json!({"ok": true, "id": id, "name": name, "published": published}),
+        format!("Named {short} “{name}”{}.", if published { "" } else { " on this device" }),
+    ))
+}
+
 fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &[], &["--propose"])?;
     let [ns, kind, payload] = o.positionals.as_slice() else {
@@ -1695,7 +1739,9 @@ fn member_link(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResul
                     "the proof names another member of this library",
                 ));
             }
-            verify_link_at_home(env, &proof)?;
+            if link.person != link.project {
+                verify_link_at_home(env, &proof)?;
+            }
             let me = s.id().to_string();
             let action = s.engine.account().begin_link_member(proof, &[me])?;
             s.act(action)?;

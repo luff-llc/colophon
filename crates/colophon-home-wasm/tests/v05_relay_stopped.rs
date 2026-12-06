@@ -198,8 +198,9 @@ fn unknown_entry(w: &World, seq: u64) -> Vec<u8> {
 
 #[test]
 fn unknown_authenticated_entry_is_set_aside_and_never_stops_the_home() {
-    // Galley issue 178, gap 1: an authenticated entry the home cannot read is refused and not
-    // kept, and the home is not stopped: every other device keeps working, across a restart.
+    // The home keeps only a timely sighting of the signed body. It keeps serving the library
+    // across a restart and asks the uploader to send the entry again after upgrading.
+    use base64::engine::general_purpose::STANDARD;
     let Some(mut w) = world("h4-unknown-format", "public") else {
         return;
     };
@@ -208,8 +209,18 @@ fn unknown_authenticated_entry_is_set_aside_and_never_stops_the_home() {
     assert_eq!(post_object(&w.relay, &target).0, 200);
     let before = json_get(&w.relay, "/authority").1;
     let checkpoint = w.scratch.path().join("data/home/home-state.json");
-    let old_state = std::fs::read(&checkpoint).unwrap();
+    let state = || -> Value {
+        let file = std::fs::read(&checkpoint).unwrap();
+        let outer: String = serde_json::from_slice(&file).unwrap();
+        let slot: Value = serde_json::from_slice(&STANDARD.decode(outer).unwrap()).unwrap();
+        let home = STANDARD.decode(slot["home_state"].as_str().unwrap()).unwrap();
+        serde_json::from_slice(&home).unwrap()
+    };
     let entry = unknown_entry(&w, n + 1);
+    let mut expected = state();
+    expected["facts"][format!("authority:{}", object_digest(&entry))] = json!({
+        "first_seen_ms": NOW, "serving": [], "refuse_activation": false,
+    });
     assert_eq!(
         w.relay.post(
             "/authority",
@@ -218,11 +229,7 @@ fn unknown_authenticated_entry_is_set_aside_and_never_stops_the_home() {
         ),
         (422, json!({"result":"newerFormat"}))
     );
-    assert_eq!(
-        std::fs::read(&checkpoint).unwrap(),
-        old_state,
-        "nothing is committed for an entry set aside"
-    );
+    assert!(state() == expected, "only the first sighting is committed");
     for restarted in [false, true] {
         if restarted {
             w.relay = w.relay.restart(&w.keys, NOW, &[]);

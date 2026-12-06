@@ -1,0 +1,11 @@
+[
+  {
+    "name": "names",
+    "version": 2,
+    "merge": "replace",
+    "maxBytes": 65536,
+    "required": ["labels"],
+    "fields": { "labels": { "type": "json", "max": 65000 } },
+    "rules": { "writers": { "labels": ["controllers"] } }
+  }
+]
