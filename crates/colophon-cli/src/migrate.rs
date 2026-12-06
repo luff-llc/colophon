@@ -9,7 +9,7 @@
 //! joined member is opened: the history is read from the home and checked, and the member is
 //! taken as joined only when that history admits exactly this key and request. Nothing in the
 //! old directory is changed, and the library is not asked for anything new.
-use crate::dir::{list_members, Dir, MemberDir};
+use crate::dir::{list_members, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::host::{identity_of, Env};
 use crate::state::{KeyFile, MemberFile, ScalarPair};
@@ -57,21 +57,95 @@ fn read_key_pair(bytes: &[u8]) -> CliResult<ScalarPair> {
     ))
 }
 
-/// Open a directory to read from: it must exist, and be private to this user.
-fn source(path: &Path) -> CliResult<Dir> {
-    if !path.is_dir() {
-        return Err(CliError::Usage(format!(
-            "{} is not a directory the JavaScript colophon kept",
+/// A file of the old directory, read without following a symbolic link anywhere on the way
+/// from `from`; none when it is not there. The old CLI made its subfolders mode 755, so only
+/// the key file is required to be private (checked by the caller).
+fn read_old(from: &Path, rel: &str, max: u64) -> CliResult<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut path = from.to_path_buf();
+    for part in rel.split('/') {
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(CliError::local(format!(
+                    "{} is a symbolic link; not followed",
+                    path.display()
+                )))
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(CliError::local(format!(
+                    "cannot read {}: {e}",
+                    path.display()
+                )))
+            }
+        }
+    }
+    let meta = std::fs::symlink_metadata(&path)
+        .map_err(|e| CliError::local(format!("cannot read {}: {e}", path.display())))?;
+    if !meta.is_file() || meta.len() > max {
+        return Err(CliError::local(format!(
+            "{} is not a file of the expected size",
             path.display()
         )));
     }
-    Dir::root(path)
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .and_then(|f| f.take(max + 1).read_to_end(&mut bytes))
+        .map_err(|e| CliError::local(format!("cannot read {}: {e}", path.display())))?;
+    Ok(Some(bytes))
+}
+
+/// The key file must be readable by this user only.
+fn private_key_file(path: &Path) -> CliResult<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let m = std::fs::symlink_metadata(path)
+        .map_err(|e| CliError::local(format!("cannot read {}: {e}", path.display())))?;
+    if m.permissions().mode() & 0o077 != 0 || m.uid() != rustix::process::getuid().as_raw() {
+        return Err(CliError::local(format!(
+            "{} can be read by other users; it must be mode 600 and yours",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The member's own signed request: `records/requests/<member>.json`, or where the old CLI kept
+/// it while joining, `private/join-<account>.request`.
+fn old_request(from: &Path, member: &str, account: Option<&str>) -> CliResult<Option<Vec<u8>>> {
+    if let Some(r) = read_old(from, &format!("records/requests/{member}.json"), 64 * 1024)? {
+        return Ok(Some(r));
+    }
+    let mut names: Vec<String> = match account {
+        Some(a) if is_lower_hex(a, 64) => vec![format!("join-{a}.request")],
+        _ => std::fs::read_dir(from.join("private"))
+            .map(|d| {
+                d.flatten()
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter(|n| n.starts_with("join-") && n.ends_with(".request"))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    names.sort();
+    for n in names {
+        if let Some(r) = read_old(from, &format!("private/{n}"), 64 * 1024)? {
+            return Ok(Some(r));
+        }
+    }
+    Ok(None)
 }
 
 /// `migrate`.
 pub fn migrate(env: &mut Env, from: &Path, name: Option<&str>) -> CliResult<(Value, String)> {
-    let root = source(from)?;
-    let config_bytes = root.read("cli.json", 32 * 1024)?.ok_or_else(|| {
+    if !from.is_dir() {
+        return Err(CliError::Usage(format!(
+            "{} is not a directory the JavaScript colophon kept",
+            from.display()
+        )));
+    }
+    let config_bytes = read_old(from, "cli.json", 32 * 1024)?.ok_or_else(|| {
         CliError::Usage(format!(
             "{} has no cli.json: it is not a directory the JavaScript colophon kept",
             from.display()
@@ -88,13 +162,16 @@ pub fn migrate(env: &mut Env, from: &Path, name: Option<&str>) -> CliResult<(Val
         .as_str()
         .unwrap_or("Migrated key")
         .to_string();
-    let keys_dir = match config["memberKeys"].as_str() {
-        Some(sub) => root.sub(sub, false)?,
-        None => source(from)?,
+    let key_rel = match config["memberKeys"].as_str() {
+        Some(sub) if !sub.contains('/') && !sub.starts_with('.') => {
+            format!("{sub}/member-keys.bin")
+        }
+        Some(_) => return Err(CliError::local("the old cli.json names an odd key folder")),
+        None => "member-keys.bin".to_string(),
     };
-    let mut raw = keys_dir
-        .read("member-keys.bin", 1024)?
+    let mut raw = read_old(from, &key_rel, 1024)?
         .ok_or_else(|| CliError::local("the old directory holds no member key"))?;
+    private_key_file(&from.join(&key_rel))?;
     let pair = read_key_pair(&raw);
     raw.zeroize();
     let (signing, agreement) = pair?;
@@ -102,14 +179,11 @@ pub fn migrate(env: &mut Env, from: &Path, name: Option<&str>) -> CliResult<(Val
     drop((signing, agreement));
     let identity = identity_of(&key)?;
     let member_id = identity.id();
-    let request_bytes = root
-        .sub("records", false)
-        .and_then(|r| r.sub("requests", false))
-        .and_then(|r| r.read(&format!("{member_id}.json"), 64 * 1024))?
-        .ok_or_else(|| {
+    let request_bytes =
+        old_request(from, &member_id, config["account"].as_str())?.ok_or_else(|| {
             CliError::local(
-                "the old directory does not hold this key's own request (records/requests); \
-                 ask to join again with `colophon request` instead",
+                "the old directory does not hold this key's own request (records/requests or \
+             private/join-<library>.request); ask to join again with `colophon request` instead",
             )
         })?;
     let request = Request::parse(&request_bytes, false)

@@ -66,7 +66,7 @@ fn private_file(p: &Path, bytes: &[u8]) {
 
 /// A JavaScript CLI directory for `account` at `home`, with a fresh key and its signed request.
 /// Returns the request line the owner approves.
-fn old_directory(dir: &Path, account: &str, home: &str, seed: u8) -> String {
+fn old_directory(dir: &Path, account: &str, home: &str, seed: u8, joining: bool) -> String {
     let s: [u8; 32] = std::array::from_fn(|i| seed.wrapping_add(i as u8) | 1);
     let a: [u8; 32] = std::array::from_fn(|i| seed.wrapping_mul(3).wrapping_add(i as u8) | 1);
     let identity = SoftwareIdentity::from_scalars(&s, &a).unwrap();
@@ -93,7 +93,14 @@ fn old_directory(dir: &Path, account: &str, home: &str, seed: u8) -> String {
     let sig =
         colophon_cli::host::sign_steps(&identity, std::slice::from_ref(prepared.step())).unwrap();
     let request = finish_request(&prepared, &sig[0]).unwrap();
-    private_dir(&dir.join("records/requests"));
+    // As the old CLI left them: the top folder private, its subfolders mode 755.
+    private_dir(dir);
+    for sub in ["records", "records/requests", "private"] {
+        std::fs::DirBuilder::new()
+            .mode(0o755)
+            .create(dir.join(sub))
+            .unwrap();
+    }
     private_file(
         &dir.join("cli.json"),
         json!({"role": "agent", "label": "Old agent", "home": home, "account": account,
@@ -107,10 +114,13 @@ fn old_directory(dir: &Path, account: &str, home: &str, seed: u8) -> String {
     keys.extend_from_slice(&ds);
     keys.extend_from_slice(&da);
     private_file(&dir.join("member-keys.bin"), &keys);
-    private_file(
-        &dir.join(format!("records/requests/{}.json", request.member)),
-        &request.raw,
-    );
+    // A key still joining kept its request at private/join-<account>.request.
+    let at = if joining {
+        dir.join(format!("private/join-{account}.request"))
+    } else {
+        dir.join(format!("records/requests/{}.json", request.member))
+    };
+    private_file(&at, &request.raw);
     encode_base64url(&request.raw)
 }
 
@@ -136,7 +146,7 @@ fn a_key_the_javascript_cli_kept_moves_and_acts_and_an_unknown_one_is_refused() 
 
     // A key the library has not let in: moved, and waiting for approval (exit 3).
     let stranger = tmp.join("stranger");
-    old_directory(&stranger, &account, &home, 0x51);
+    old_directory(&stranger, &account, &home, 0x51, false);
     let e = cli(&["migrate", stranger.to_str().unwrap(), "--as", "stranger"]).unwrap_err();
     assert_eq!(e.exit_code(), 3, "{e}");
     let status = cli(&["status"]).unwrap();
@@ -148,7 +158,7 @@ fn a_key_the_javascript_cli_kept_moves_and_acts_and_an_unknown_one_is_refused() 
 
     // An approved one moves, and reads at once.
     let old = tmp.join("old");
-    let line = old_directory(&old, &account, &home, 0x23);
+    let line = old_directory(&old, &account, &home, 0x23, true);
     own(&[
         "approve",
         "--request",
