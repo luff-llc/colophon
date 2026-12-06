@@ -1,0 +1,297 @@
+//! A law as a file. Follows `docs/constitution/lean/Constitution/LawFile.lean`: the same JSON
+//! shape, and anything unreadable is an error with a reason, never a guess.
+//!
+//! Two places where this reader is stricter than the Lean one today (both raised with the
+//! model's owner on 6 Dec 2026, Article 9 "nothing is ambiguous"): a JSON object with the same
+//! key twice is refused, and a field this reader does not know is refused.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::{json, Map, Value};
+
+use crate::model::{AccountId, Grant, Law, Level, Link, Validator, World};
+
+/// Why a file could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileError(pub String);
+
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FileError {}
+
+fn err<T>(msg: impl Into<String>) -> Result<T, FileError> {
+    Err(FileError(msg.into()))
+}
+
+/// JSON that refuses an object holding the same key twice.
+struct Strict(Value);
+
+impl<'de> Deserialize<'de> for Strict {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(StrictVisitor)
+    }
+}
+
+struct StrictVisitor;
+
+impl<'de> Visitor<'de> for StrictVisitor {
+    type Value = Strict;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JSON")
+    }
+    fn visit_bool<E>(self, v: bool) -> Result<Strict, E> {
+        Ok(Strict(Value::Bool(v)))
+    }
+    fn visit_i64<E>(self, v: i64) -> Result<Strict, E> {
+        Ok(Strict(Value::from(v)))
+    }
+    fn visit_u64<E>(self, v: u64) -> Result<Strict, E> {
+        Ok(Strict(Value::from(v)))
+    }
+    fn visit_f64<E>(self, v: f64) -> Result<Strict, E> {
+        Ok(Strict(json!(v)))
+    }
+    fn visit_str<E>(self, v: &str) -> Result<Strict, E> {
+        Ok(Strict(Value::String(v.to_owned())))
+    }
+    fn visit_string<E>(self, v: String) -> Result<Strict, E> {
+        Ok(Strict(Value::String(v)))
+    }
+    fn visit_unit<E>(self) -> Result<Strict, E> {
+        Ok(Strict(Value::Null))
+    }
+    fn visit_none<E>(self) -> Result<Strict, E> {
+        Ok(Strict(Value::Null))
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Strict, A::Error> {
+        let mut out = vec![];
+        while let Some(Strict(v)) = seq.next_element()? {
+            out.push(v);
+        }
+        Ok(Strict(Value::Array(out)))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Strict, A::Error> {
+        let mut out = Map::new();
+        while let Some(k) = map.next_key::<String>()? {
+            let Strict(v) = map.next_value()?;
+            if out.insert(k.clone(), v).is_some() {
+                return Err(de::Error::custom(format!("the key \"{k}\" appears twice")));
+            }
+        }
+        Ok(Strict(Value::Object(out)))
+    }
+}
+
+/// Parse JSON text, refusing duplicate keys.
+pub fn parse_json(text: &str) -> Result<Value, FileError> {
+    serde_json::from_str::<Strict>(text)
+        .map(|s| s.0)
+        .map_err(|e| FileError(format!("not readable JSON: {e}")))
+}
+
+fn obj<'a>(j: &'a Value, what: &str) -> Result<&'a Map<String, Value>, FileError> {
+    j.as_object().ok_or_else(|| FileError(format!("{what} must be an object, got {j}")))
+}
+
+fn only_fields(m: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), FileError> {
+    for k in m.keys() {
+        if !allowed.contains(&k.as_str()) {
+            return err(format!("unknown field \"{k}\" in {what}: expected {}", allowed.join(", ")));
+        }
+    }
+    Ok(())
+}
+
+fn nat(j: &Value, what: &str) -> Result<u64, FileError> {
+    j.as_u64().ok_or_else(|| FileError(format!("{what} must be a whole number, got {j}")))
+}
+
+pub fn parse_level(j: &Value) -> Result<Level, FileError> {
+    let s = j.as_str().ok_or_else(|| FileError(format!("a level must be a string, got {j}")))?;
+    Level::from_name(s).ok_or_else(|| {
+        FileError(format!("unknown level \"{s}\": expected use, sensitive or amend"))
+    })
+}
+
+pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
+    match j {
+        Value::String(s) if s == "anyone" => Ok(Validator::Anyone),
+        Value::String(s) if s == "nobody" => Ok(Validator::Nobody),
+        Value::Object(m) => {
+            if let Some(k) = m.get("key") {
+                only_fields(m, &["key"], "a key validator")?;
+                Ok(Validator::Key(nat(k, "\"key\"")?))
+            } else if let Some(a) = m.get("account") {
+                only_fields(m, &["account", "level"], "an account validator")?;
+                let lvl = m
+                    .get("level")
+                    .ok_or_else(|| FileError("an account validator needs a \"level\"".into()))?;
+                Ok(Validator::Account(nat(a, "\"account\"")?, parse_level(lvl)?))
+            } else if let Some(b) = m.get("both") {
+                only_fields(m, &["both"], "\"both\"")?;
+                let (v, w) = pair(b, "both")?;
+                Ok(Validator::both(v, w))
+            } else if let Some(e) = m.get("either") {
+                only_fields(m, &["either"], "\"either\"")?;
+                let (v, w) = pair(e, "either")?;
+                Ok(Validator::either(v, w))
+            } else {
+                err(format!("unknown validator: {j}"))
+            }
+        }
+        _ => err(format!("unknown validator: {j}")),
+    }
+}
+
+fn pair(j: &Value, name: &str) -> Result<(Validator, Validator), FileError> {
+    match j.as_array().map(Vec::as_slice) {
+        Some([v, w]) => Ok((parse_validator(v)?, parse_validator(w)?)),
+        _ => err(format!("\"{name}\" takes exactly two validators")),
+    }
+}
+
+fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> {
+    let arr = j.as_array().ok_or_else(|| FileError(format!("{what} must be a list")))?;
+    arr.iter()
+        .map(|a| {
+            a.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| FileError(format!("{what} must hold names, got {a}")))
+        })
+        .collect()
+}
+
+pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
+    let m = obj(j, "a grant")?;
+    only_fields(m, &["holder", "acts", "passOn"], "a grant")?;
+    let holder =
+        parse_validator(m.get("holder").ok_or_else(|| FileError("a grant needs a \"holder\"".into()))?)?;
+    let acts = str_list(m.get("acts").ok_or_else(|| FileError("a grant needs \"acts\"".into()))?, "\"acts\"")?;
+    let pass_on = match m.get("passOn") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(other) => return err(format!("\"passOn\" must be true or false, got {other}")),
+    };
+    Ok(Grant { holder, acts, pass_on })
+}
+
+pub fn parse_law(j: &Value) -> Result<Law, FileError> {
+    let m = obj(j, "a law")?;
+    only_fields(m, &["use", "sensitive", "amend", "defaultLevel", "levels", "grants"], "a law")?;
+    let need = |k: &str| m.get(k).ok_or_else(|| FileError(format!("a law needs \"{k}\"")));
+    let use_ = parse_validator(need("use")?)?;
+    let sensitive = parse_validator(need("sensitive")?)?;
+    let amend = parse_validator(need("amend")?)?;
+    let default_level = parse_level(need("defaultLevel")?)?;
+    let mut levels = BTreeMap::new();
+    match m.get("levels") {
+        None => {}
+        Some(Value::Object(kvs)) => {
+            for (name, l) in kvs {
+                levels.insert(name.clone(), parse_level(l)?);
+            }
+        }
+        Some(other) => return err(format!("\"levels\" must be an object, got {other}")),
+    }
+    let grants = match m.get("grants") {
+        None => vec![],
+        Some(g) => g
+            .as_array()
+            .ok_or_else(|| FileError("\"grants\" must be a list".into()))?
+            .iter()
+            .map(parse_grant)
+            .collect::<Result<_, _>>()?,
+    };
+    Ok(Law { use_, sensitive, amend, default_level, levels, grants })
+}
+
+/// Read a law from text. Lean: `LawFile.read`.
+pub fn read_law(text: &str) -> Result<Law, FileError> {
+    parse_law(&parse_json(text)?)
+}
+
+pub fn parse_link(j: &Value) -> Result<Link, FileError> {
+    let m = obj(j, "a link")?;
+    only_fields(m, &["issuer", "to", "acts"], "a link")?;
+    let issuer = m
+        .get("issuer")
+        .and_then(Value::as_array)
+        .ok_or_else(|| FileError("a link needs \"issuer\", a list of keys".into()))?
+        .iter()
+        .map(|k| nat(k, "an issuer key"))
+        .collect::<Result<_, _>>()?;
+    let to = nat(m.get("to").ok_or_else(|| FileError("a link needs \"to\"".into()))?, "\"to\"")?;
+    let acts = str_list(m.get("acts").ok_or_else(|| FileError("a link needs \"acts\"".into()))?, "\"acts\"")?;
+    Ok(Link { issuer, to, acts })
+}
+
+/// A world file: `{"accounts": {"<id>": <law>, ...}}`.
+pub fn parse_world(j: &Value) -> Result<World, FileError> {
+    let m = obj(j, "a world")?;
+    only_fields(m, &["accounts"], "a world")?;
+    parse_accounts(m.get("accounts").ok_or_else(|| FileError("a world needs \"accounts\"".into()))?)
+}
+
+/// `{"<id>": <law>, ...}`, as in the model's `conformance/worlds.json`.
+pub fn parse_accounts(j: &Value) -> Result<World, FileError> {
+    let accts = obj(j, "\"accounts\"")?;
+    let mut world = World::default();
+    for (id, law) in accts {
+        let id: AccountId = id
+            .parse()
+            .map_err(|_| FileError(format!("account id \"{id}\" is not a whole number")))?;
+        let law = parse_law(law).map_err(|e| FileError(format!("account {id}: {e}")))?;
+        world.accounts.insert(id, law);
+    }
+    Ok(world)
+}
+
+pub fn level_json(l: Level) -> Value {
+    Value::String(l.name().into())
+}
+
+pub fn validator_json(v: &Validator) -> Value {
+    match v {
+        Validator::Key(k) => json!({ "key": k }),
+        Validator::Account(a, l) => json!({ "account": a, "level": l.name() }),
+        Validator::Both(x, y) => json!({ "both": [validator_json(x), validator_json(y)] }),
+        Validator::Either(x, y) => json!({ "either": [validator_json(x), validator_json(y)] }),
+        Validator::Anyone => json!("anyone"),
+        Validator::Nobody => json!("nobody"),
+    }
+}
+
+pub fn grant_json(g: &Grant) -> Value {
+    json!({ "holder": validator_json(&g.holder), "acts": g.acts, "passOn": g.pass_on })
+}
+
+pub fn law_json(l: &Law) -> Value {
+    let levels: Map<String, Value> =
+        l.levels.iter().map(|(k, v)| (k.clone(), level_json(*v))).collect();
+    json!({
+        "use": validator_json(&l.use_),
+        "sensitive": validator_json(&l.sensitive),
+        "amend": validator_json(&l.amend),
+        "defaultLevel": level_json(l.default_level),
+        "levels": levels,
+        "grants": l.grants.iter().map(grant_json).collect::<Vec<_>>(),
+    })
+}
+
+pub fn world_json(w: &World) -> Value {
+    let accounts: Map<String, Value> =
+        w.accounts.iter().map(|(id, l)| (id.to_string(), law_json(l))).collect();
+    json!({ "accounts": accounts })
+}
+
+/// A law written for people: pretty JSON.
+pub fn write_law(l: &Law) -> String {
+    serde_json::to_string_pretty(&law_json(l)).unwrap_or_default()
+}
