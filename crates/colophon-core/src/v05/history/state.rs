@@ -459,8 +459,15 @@ impl State {
                 ..
             }
             | Claim::CallSigner { suspended_ok } => {
-                let c = self.signer_directory().get(id).ok_or(NotCurrent::Absent)?;
-                if matches!(claim, Claim::Controller { .. }) && !self.controller_in_law(id) {
+                let (id, c) = self
+                    .signer_directory()
+                    .get_key_value(id)
+                    .ok_or(NotCurrent::Absent)?;
+                let in_law = match claim {
+                    Claim::Controller { .. } => self.controller_in_law(id),
+                    _ => self.call_signer_in_law(id, at_ms),
+                };
+                if !in_law {
                     return Err(NotCurrent::Absent);
                 }
                 if self.meta.get(id).is_some_and(|m| m.provisional.is_some()) {

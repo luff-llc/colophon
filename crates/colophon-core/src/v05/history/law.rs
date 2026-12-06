@@ -415,6 +415,24 @@ impl State {
         if !self.adopted() {
             return self.signer_directory().keys().cloned().collect();
         }
+        self.law_call_signers(at_ms, self.signer_directory().keys())
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn call_signer_in_law(&self, id: &String, at_ms: i64) -> bool {
+        !self.adopted()
+            || !self
+                .law_call_signers(Some(at_ms), std::iter::once(id))
+                .is_empty()
+    }
+
+    fn law_call_signers<'a>(
+        &self,
+        at_ms: Option<i64>,
+        candidates: impl Iterator<Item = &'a String>,
+    ) -> Vec<&'a String> {
         let mut world = self.world();
         if let Some(ms) = at_ms {
             world = world.at(model_time(ms));
@@ -435,14 +453,12 @@ impl State {
             .map(|level| law.validator(level))
             .chain(grant_holders.map(|grant| &grant.holder))
             .collect();
-        self.signer_directory()
-            .keys()
+        candidates
             .filter(|id| {
                 let keys = std::slice::from_ref(*id);
                 let speakers = colophon_law::exact::Speakers::compute(&world, keys);
                 validators.iter().any(|v| speakers.speaks(keys, v))
             })
-            .cloned()
             .collect()
     }
 
@@ -635,22 +651,7 @@ impl State {
             (entry, operation, fields)
         };
         let law = match operation.as_str() {
-            "amend" | "propose" => {
-                let value = fields.value("law")?;
-                let text = serde_json::to_string(&value).map_err(|e| malformed(e.to_string()))?;
-                match file::open_law(&text) {
-                    file::Reading::Law(law) => {
-                        require(file::law_json(&law) == value, "expected the canonical law file")?;
-                        Some(*law)
-                    }
-                    file::Reading::UpdateRequired(version) => {
-                        return Err(Failure::Unavailable(format!(
-                            "law language version {version} requires an update"
-                        )));
-                    }
-                    file::Reading::Malformed(detail) => return Err(malformed(detail)),
-                }
-            }
+            "amend" | "propose" => Some(fields.value("law")?),
             "cancel" => None,
             _ => return Err(malformed("unreadable law operation")),
         };
@@ -694,7 +695,34 @@ impl State {
         let keys = model::keys_for(&signed, &statement);
         fields.finish_closed()?;
         let installed = match law {
-            Some(law) => {
+            Some(value) => {
+                let text = serde_json::to_string(&value).map_err(|e| malformed(e.to_string()))?;
+                let amend = &self.law_in_force().amend;
+                let may_amend = || model::speaks(&world.restrict(&statement.seen), &keys, amend);
+                let law = match file::open_law(&text) {
+                    file::Reading::Law(law) => {
+                        require(file::law_json(&law) == value, "expected the canonical law file")?;
+                        law
+                    }
+                    file::Reading::UpdateRequired(version) => {
+                        // The signed statement must bind the exact file even when
+                        // this reader cannot interpret the replacement law.
+                        require(
+                            statement.what == model::What::Amend(evidence::digest(text.as_bytes())),
+                            "the statement does not name the law",
+                        )?;
+                        if !may_amend() {
+                            return Err(bad_signature(format!(
+                                "{:?}",
+                                model::Refusal::NotAtAmendLevel(amend.clone())
+                            )));
+                        }
+                        return Err(Failure::Unavailable(format!(
+                            "law language version {version} requires an update"
+                        )));
+                    }
+                    file::Reading::Malformed(detail) => return Err(malformed(detail)),
+                };
                 // Measure enactment from the signed proposal instant so fractional dates
                 // still wait the entire delay. A proposal checks everything except the wait.
                 let elapsed = if enact {
@@ -714,8 +742,7 @@ impl State {
                     &law,
                 )
                 .ok_or_else(|| {
-                    let amend = &self.law_in_force().amend;
-                    if model::speaks(&world.restrict(&statement.seen), &keys, amend) {
+                    if may_amend() {
                         bad_signature("the signed law or amendment timing does not match")
                     } else {
                         bad_signature(format!(

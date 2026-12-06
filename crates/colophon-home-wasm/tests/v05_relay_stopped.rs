@@ -14,9 +14,13 @@ mod stopped_support;
 #[path = "../../colophon-core/tests/v05_engine_support/mod.rs"]
 mod support;
 mod support_relay;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine as _,
+};
 use colophon_core::v05::account::Incoming;
 use colophon_core::v05::encoding::{canonical, digest};
+use colophon_core::v05::history::home::HomeState;
 use colophon_core::v05::history::Objects;
 use colophon_core::v05::write::format_date;
 use serde_json::{json, Value};
@@ -206,7 +210,17 @@ fn unknown_authenticated_entry_stops_home_permanently() {
     assert_eq!(post_object(&w.relay, &target).0, 200);
     let before = json_get(&w.relay, "/authority").1;
     let checkpoint = w.scratch.path().join("data/home/home-state.json");
-    let old_state = std::fs::read(&checkpoint).unwrap();
+    let stop_floor = || {
+        let slot: String = serde_json::from_slice(&std::fs::read(&checkpoint).unwrap()).unwrap();
+        let slot = value(&STANDARD.decode(slot).unwrap());
+        let state = STANDARD.decode(slot["home_state"].as_str().unwrap()).unwrap();
+        HomeState::from_bytes(&state)
+            .unwrap()
+            .persisted()
+            .unwrap()
+            .stop_floor()
+    };
+    assert_eq!(stop_floor(), None);
     let entry = unknown_entry(&w, n + 1);
     assert_eq!(
         w.relay.post(
@@ -216,9 +230,9 @@ fn unknown_authenticated_entry_stops_home_permanently() {
         ),
         (422, json!({"result":"newerFormat"}))
     );
-    assert_ne!(
-        std::fs::read(&checkpoint).unwrap(),
-        old_state,
+    assert_eq!(
+        stop_floor(),
+        Some((n + 1, None)),
         "stop is committed before the 422"
     );
     for restarted in [false, true] {

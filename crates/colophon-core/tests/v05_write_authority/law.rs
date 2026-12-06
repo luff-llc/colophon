@@ -273,6 +273,9 @@ fn unreadable_law_leaves_the_home_serving() {
 fn update_only_law_keeps_answers_and_writes_nothing_at_the_home() {
     let f = fixture();
     let (mut chain, h, _) = account_with_home(&f);
+    let mut guarded = chain.state().law_in_force().clone();
+    guarded.amend = Validator::Key(f.a.id.clone());
+    adopt(&mut chain, &guarded, &[], &[&f.a]);
     let before = chain.state();
     let home = home::HomeState::new(h.id, &chain.objects, vec![], chain.now).unwrap();
     let open = entry(&before, &Law::single(Validator::Anyone), &[], &[&f.a]);
@@ -280,6 +283,16 @@ fn update_only_law_keeps_answers_and_writes_nothing_at_the_home() {
     let mut body: Value =
         serde_json::from_slice(&STANDARD.decode(env["body"].as_str().unwrap()).unwrap()).unwrap();
     body["law"]["version"] = json!(file::LANGUAGE_VERSION + 1);
+    let original_statement = file::parse_statement(&body["statement"]).unwrap();
+    let mut statement = original_statement.clone();
+    statement.what = colophon_law::model::What::Amend(evidence::digest(
+        body["law"].to_string().as_bytes(),
+    ));
+    body["statement"] = file::statement_json(&statement);
+    body["evidence"] = json!(BTreeMap::from([(
+        f.a.id.clone(),
+        evidence::sign(&f.a.sk, &statement),
+    )]));
     let update = sign_body(&canonical(&body).unwrap(), &[&f.a]);
     let clock = format_date(before.last_issued_ms());
     let refused = home::admit(&home, &update, &clock);
@@ -290,13 +303,42 @@ fn update_only_law_keeps_answers_and_writes_nothing_at_the_home() {
     ));
     assert_eq!(home.to_bytes().unwrap(), refused.state.to_bytes().unwrap());
 
-    chain.objects.entries.push(update.clone());
+    let unsigned = envelope(&canonical(&body).unwrap(), None, &[], &[]).unwrap();
+    // A valid envelope signature with an unrelated statement proof is insufficient.
+    body["evidence"][&f.a.id] = json!(evidence::sign(&f.a.sk, &original_statement));
+    let wrong_proof = sign_body(&canonical(&body).unwrap(), &[&f.a]);
+    body["statement"] = file::statement_json(&original_statement);
+    let wrong_law = sign_body(&canonical(&body).unwrap(), &[&f.a]);
+    // B has a descriptor in the directory and a valid proof, but no amendment permission.
+    body["by"] = json!(f.b.id);
+    body["statement"] = file::statement_json(&statement);
+    body["evidence"] = json!(BTreeMap::from([(
+        f.b.id.clone(),
+        evidence::sign(&f.b.sk, &statement),
+    )]));
+    let unapproved = sign_body(&canonical(&body).unwrap(), &[&f.b]);
+
+    chain.objects.entries.extend([
+        update.clone(),
+        unsigned.clone(),
+        wrong_proof.clone(),
+        wrong_law.clone(),
+        unapproved.clone(),
+    ]);
     let verdict = chain.verdict();
     assert!(verdict.stop.is_none());
     assert!(matches!(
         &verdict.set_aside[&digest(&update)],
         Failure::Unavailable(_)
     ));
+    for entry in [&unsigned, &wrong_proof, &wrong_law, &unapproved] {
+        let failure = &verdict.set_aside[&digest(entry)];
+        assert!(
+            matches!(failure, Failure::Malformed(_) | Failure::BadSignature(_)),
+            "{failure:?}"
+        );
+    }
+
     let retained = verdict.state.unwrap();
     assert_eq!(retained.history(), before.history());
     assert_eq!(retained.law_in_force(), before.law_in_force());
@@ -305,6 +347,36 @@ fn update_only_law_keeps_answers_and_writes_nothing_at_the_home() {
 
     let valid = entry(&before, before.law_in_force(), &[], &[&f.a]);
     assert!(home::admit(&refused.state, &valid, &clock).result.is_ok());
+}
+
+#[test]
+fn legacy_checkpoint_revisits_a_set_aside_law_at_a_decided_sequence() {
+    let owner = key(1);
+    let mut chain = account("checkpoint", &owner);
+    let before = chain.state();
+    let law = before.law_in_force();
+    let signed = entry(&before, law, &[], &[&owner]);
+    let unsigned_body = authority::signed_body(
+        &before,
+        authority::Change::Amend(law),
+        &authority::statement(&before, law),
+        &[],
+        &BTreeMap::new(),
+        &owner.id,
+        before.last_issued_ms(),
+    )
+    .unwrap();
+    let unsigned = envelope(&unsigned_body, None, &[], &[]).unwrap();
+    chain.objects.entries.extend([signed, unsigned.clone()]);
+    let baseline = chain.verdict();
+    assert!(baseline.set_aside.contains_key(&digest(&unsigned)));
+    let checkpoint = Persisted::checkpoint(&chain.objects, &Persisted::default(), chain.now);
+    let mut bytes: Value = serde_json::from_slice(&checkpoint.to_bytes().unwrap()).unwrap();
+    bytes.as_object_mut().unwrap().remove("law_set_aside");
+    let legacy = Persisted::from_bytes(&serde_json::to_vec(&bytes).unwrap()).unwrap();
+    let resumed = verify_history(&Objects::default(), &legacy, chain.now);
+    assert_eq!(resumed.branch, baseline.branch);
+    assert_eq!(resumed.set_aside, baseline.set_aside);
 }
 
 #[test]
@@ -495,6 +567,20 @@ fn delayed_amendment_survives_checkpoint_and_veto_invalidates_it() {
     expected.revision += 1;
     assert_eq!(cancelled.law_in_force(), &expected);
     assert!(authority::enact_body(&cancelled, &id, due).is_err());
+
+    let repeated = vote(
+        &cancelled,
+        authority::Change::Propose(&wanted),
+        &statement,
+        &descriptors,
+        &a,
+    );
+    chain.objects.entries.push(repeated.clone());
+    let verdict = chain.verdict();
+    assert!(verdict.set_aside[&digest(&repeated)]
+        .detail()
+        .contains("revisions are stale"));
+    assert_eq!(verdict.branch, cancelled.history());
 }
 
 #[test]
@@ -682,13 +768,20 @@ fn a_revoked_member_loses_standing_even_while_its_law_grant_remains() {
 #[test]
 fn call_signers_and_controllers_have_distinct_standing() {
     use colophon_core::v05::calls::{AccountView, CallConfig};
-    use colophon_core::v05::descriptor::Controller;
+    use colophon_core::v05::descriptor::{Controller, Role};
     use colophon_core::v05::write::calls::{finish_call, prepare_call, CallSignerSpec, CallSpec};
 
     let f = fixture();
     let (mut chain, home, _) = account_with_home(&f);
     let (reader, grant, veto, recovery) = (key(51), key(53), key(55), key(57));
     let mut law = chain.state().law_in_force().clone();
+    let call_signer = Claim::CallSigner {
+        suspended_ok: false,
+    };
+    assert!(chain
+        .state()
+        .current_principal(&f.b.id, call_signer, chain.now)
+        .is_ok());
     law.grants.retain(|grant| grant.id == home.id);
     law.use_ = Validator::Key(reader.id.clone());
     law.sensitive = Validator::Key(f.a.id.clone());
@@ -718,7 +811,7 @@ fn call_signers_and_controllers_have_distinct_standing() {
     adopt(&mut chain, &law, &descriptors, &[&f.a]);
     let state = chain.state();
     let controller = Claim::Controller {
-        roles: &[],
+        roles: &[Role::Control],
         suspended_ok: false,
     };
     assert!(state
@@ -777,6 +870,26 @@ fn call_signers_and_controllers_have_distinct_standing() {
     }
     assert_eq!(state.replay_principal_count(chain.now), 4);
     assert_eq!(state.replay_principal_count(chain.now + SEC), 3);
+    for k in [&f.a, &reader, &grant] {
+        assert!(state
+            .current_principal(&k.id, call_signer, chain.now)
+            .is_ok());
+    }
+    for k in [&f.b, &veto, &recovery] {
+        assert!(state
+            .current_principal(&k.id, call_signer, chain.now)
+            .is_err());
+    }
+    assert!(state
+        .current_principal(&grant.id, call_signer, chain.now + SEC)
+        .is_err());
+
+    law.grants.retain(|g| g.id != "publish");
+    adopt(&mut chain, &law, &[], &[&f.a]);
+    assert!(chain
+        .state()
+        .current_principal(&grant.id, call_signer, chain.now)
+        .is_err());
 }
 
 #[test]

@@ -718,14 +718,32 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
     let incoming = objects;
     let all_objects = merged_objects(objects, persisted);
     let objects = &all_objects;
+    let checkpoint = persisted
+        .checkpoint
+        .as_ref()
+        .and_then(|cp| cp.state.as_ref().map(|saved| (cp, saved)));
+    let mut retained_folded = true;
     // Parse every entry; group candidates by (seq, previous). Unparseable entries are kept as
     // failures at their seq when nothing valid stands there.
     let mut by_seq: BTreeMap<u64, Vec<Result<Entry, Failure>>> = BTreeMap::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut parse_failures: BTreeMap<u64, (String, Failure)> = BTreeMap::new();
     let mut set_aside = BTreeMap::new();
-    for bytes in &objects.entries {
-        match parse_entry(bytes) {
+    for (index, bytes) in objects.entries.iter().enumerate() {
+        let parsed = parse_entry(bytes);
+        // Merging appends new objects after the retained ones. A saved history
+        // may have fewer retained envelopes, but each must name a folded body.
+        if let Some((cp, saved)) = checkpoint {
+            if index < cp.objects.entries.len() {
+                retained_folded &= parsed.as_ref().is_ok_and(|entry| {
+                    usize::try_from(entry.seq - 1)
+                        .ok()
+                        .and_then(|i| saved.history().get(i))
+                        == Some(&entry.env.digest)
+                });
+            }
+        }
+        match parsed {
             Ok(e) => {
                 // One body under several envelopes is one object (§2.2); every envelope is
                 // kept and judged, in byte order, so that a keyless envelope over a real
@@ -779,24 +797,22 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
     // Fast path: append to the verified folded state. An earlier candidate, new head,
     // prior conflict, or backwards clock requires replay of the retained objects. In
     // particular a high-water marker never freezes a provisional branch.
-    if let Some(cp) = &persisted.checkpoint {
-        if let Some(saved) = &cp.state {
-            let retained: std::collections::BTreeSet<&Vec<u8>> =
-                cp.objects.entries.iter().collect();
-            let safe = !cp.conflicts
-                && !cp.law_set_aside
-                && cp.held_until.is_none_or(|t| now_ms < t)
-                && now_ms >= cp.now_ms
-                && incoming.heads.iter().all(|h| cp.objects.heads.contains(h))
-                && incoming.entries.iter().all(|b| {
-                    retained.contains(b)
-                        || parse_entry(b).is_ok_and(|e| e.seq > saved.history().len() as u64)
-                });
-            if safe {
-                verdict.branch = saved.history().to_vec();
-                st = Some(saved.clone());
-                resumed = true;
-            }
+    if let Some((cp, saved)) = checkpoint {
+        let retained: std::collections::BTreeSet<&Vec<u8>> = cp.objects.entries.iter().collect();
+        let safe = retained_folded
+            && !cp.conflicts
+            && !cp.law_set_aside
+            && cp.held_until.is_none_or(|t| now_ms < t)
+            && now_ms >= cp.now_ms
+            && incoming.heads.iter().all(|h| cp.objects.heads.contains(h))
+            && incoming.entries.iter().all(|b| {
+                retained.contains(b)
+                    || parse_entry(b).is_ok_and(|e| e.seq > saved.history().len() as u64)
+            });
+        if safe {
+            verdict.branch = saved.history().to_vec();
+            st = Some(saved.clone());
+            resumed = true;
         }
     }
     if let Some(s) = &mut st {
