@@ -5344,6 +5344,49 @@ fn widen_opens_a_new_namespace_to_an_existing_member_with_its_history() {
     assert!(widen(&mut f, &device, json!([{"namespace": "connections", "access": "write"}])).is_err());
 }
 
+#[test]
+fn a_kind_namespace_offers_search_and_a_write_tool_per_kind_by_grant() {
+    let mut f = create(&["notes"]);
+    let seed = f.host.fresh();
+    let action = f.account.begin_add_namespaces(&[catalog("reading.projects")], &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    let writer = f.host.identity(60);
+    admit(&mut f, &writer, "Agent", "agent", ns_terms("reading.projects", "write"), ns_terms("reading.projects", "write"));
+    let suggester = f.host.identity(61);
+    admit(&mut f, &suggester, "Chat", "agent", ns_terms("reading.projects", "propose"), ns_terms("reading.projects", "propose"));
+
+    let effects = |a: &Account| -> Vec<(String, String)> {
+        a.tools()
+            .into_iter()
+            .filter(|t| t.name.starts_with("reading.projects__"))
+            .map(|t| (t.name, format!("{:?}", t.effect.unwrap())))
+            .collect()
+    };
+    let mut w = member_session(&f, &writer);
+    let listed = effects(&w);
+    for (tool, effect) in [("search", "Read"), ("list", "Read"), ("get", "Read"), ("kinds", "Read"), ("project", "Write"), ("entry", "Write")] {
+        assert!(listed.contains(&(format!("reading.projects__{tool}"), effect.to_string())), "{tool}: {listed:?}");
+    }
+    let p = member_session(&f, &suggester);
+    assert!(effects(&p).contains(&("reading.projects__project".to_string(), "Propose".to_string())));
+
+    // A write with no id makes one; a payload the kind refuses is refused before signing.
+    let made = call_tool(&mut w, &mut f.host, "reading.projects__project", json!({"name": "Slow Tolstoy", "form": "ordered"}), None);
+    let id = match made {
+        colophon_core::model::Outcome::Success { value: CallResult::Written { id: Some(id), .. }, .. } => id,
+        other => panic!("expected a write with an id: {other:?}"),
+    };
+    let wrong = call_tool(&mut w, &mut f.host, "reading.projects__project", json!({"name": 7}), None);
+    assert_eq!(refused(wrong), "invalidPayload");
+    let found = call_tool(&mut w, &mut f.host, "reading.projects__search", json!({"text": "tolstoy"}), None);
+    match found {
+        colophon_core::model::Outcome::Success { value: CallResult::Read { value }, .. } => {
+            assert_eq!(value["items"][0]["id"], json!(id), "{value}");
+        }
+        other => panic!("expected search results: {other:?}"),
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // reading.projects (kinds/): a reading project and its entries, references to books only.
 

@@ -279,6 +279,23 @@ pub(super) fn query_specs(module: &dyn domain::DomainModule) -> Vec<Spec> {
         .collect()
 }
 
+/// One write tool per kind document: its name is the kind's, its input one operation's payload.
+pub(super) fn kind_operation_specs(kinds: &crate::v05::kinds::Kinds) -> Vec<Spec> {
+    kinds
+        .iter()
+        .map(|k| Spec {
+            name: k.name.clone(),
+            description: format!(
+                "Write one {} record ({} merge). Fields left out keep their values only under the fields merge.",
+                k.name,
+                k.merge.name()
+            ),
+            input_schema: k.tool_schema(),
+            effect: None,
+        })
+        .collect()
+}
+
 fn creates_book_object(ns: &str, name: &str) -> bool {
     ns == "reading.books" && matches!(name, "addBook" | "addNote")
 }
@@ -364,9 +381,13 @@ impl Account {
         let Some((ns, name)) = tool.split_once("__") else {
             return Ok(deny("unavailable", "Unknown tool"));
         };
-        let Some(module) = domain::module(ns) else {
+        // A namespace declared with kind documents offers the generic kind tools, even when a
+        // built-in domain has its name (the core folds it by its kinds then).
+        let kinds = self.d.auth.kinds(ns).cloned();
+        let module = domain::module(ns);
+        if kinds.is_none() && module.is_none() {
             return Ok(deny("unavailable", "Unknown tool"));
-        };
+        }
         if !input.is_object() {
             return Ok(deny("invalidPayload", "Tool input must be an object"));
         }
@@ -380,8 +401,11 @@ impl Account {
                 "The input is too large or nests more than 63 levels deep",
             ));
         };
-        let queries = query_specs(module.as_ref());
-        let operations = module.operations();
+        let (queries, operations) = match (&kinds, &module) {
+            (Some(k), _) => (crate::v05::kinds::query_specs(), kind_operation_specs(k)),
+            (None, Some(m)) => (query_specs(m.as_ref()), m.operations()),
+            (None, None) => return Ok(deny("unavailable", "Unknown tool")),
+        };
         let spec = match resolve(&queries, &operations, name) {
             None => return Ok(deny("unavailable", "Unknown tool")),
             Some(Resolved::Query(spec)) => {
@@ -434,7 +458,8 @@ impl Account {
                 "This tool is not offered to this member",
             ));
         };
-        let record_id = if creates_book_object(ns, name) {
+        let keyed_kind = kinds.as_ref().and_then(|k| k.get(name)).map(|k| k.keyed());
+        let record_id = if creates_book_object(ns, name) || keyed_kind == Some(true) {
             if input.get("id").is_none() {
                 input["id"] = json!(new_object_id(seed));
                 if canonical_bounded_at(&input, MAX_TOOL_INPUT_BYTES, MAX_TOOL_INPUT_DEPTH).is_err() {
@@ -450,6 +475,11 @@ impl Account {
                 "invalidPayload",
                 "The input does not match the tool's schema",
             ));
+        }
+        if let Some(kind) = kinds.as_ref().and_then(|k| k.get(name)) {
+            if let Err(why) = kind.check(&input) {
+                return Ok(deny("invalidPayload", why));
+            }
         }
         let level = match effect {
             Effect::Propose => Level::Propose,

@@ -1068,6 +1068,9 @@ impl Account {
     pub fn tools(&self) -> Vec<Spec> {
         let mut tools = Vec::new();
         for ns in domain::NAMESPACES {
+            if self.d.auth.kinds(ns).is_some() {
+                continue;
+            }
             let Some(module) = domain::module(ns) else {
                 continue;
             };
@@ -1083,6 +1086,31 @@ impl Account {
             for mut spec in super::tool_call::operation_specs(module.as_ref()) {
                 // A name a query also uses is the query's (the dispatcher resolves it so).
                 if query_names.contains(&spec.name) {
+                    continue;
+                }
+                let Some(effect) = self.operation_effect(ns, &spec.name) else {
+                    continue;
+                };
+                spec.name = format!("{ns}__{}", spec.name);
+                spec.effect = Some(effect);
+                tools.push(spec);
+            }
+        }
+        // Namespaces declared with kind documents: the generic queries where the grant reads,
+        // and one write tool per kind where it writes or proposes.
+        for ns in self.d.auth.namespaces() {
+            let Some(kinds) = self.d.auth.kinds(ns) else {
+                continue;
+            };
+            if self.authorize(ns, Access::Read).is_none() {
+                for mut spec in crate::v05::kinds::query_specs() {
+                    spec.name = format!("{ns}__{}", spec.name);
+                    spec.effect = Some(Effect::Read);
+                    tools.push(spec);
+                }
+            }
+            for mut spec in super::tool_call::kind_operation_specs(kinds) {
+                if matches!(spec.name.as_str(), "kinds" | "list" | "get" | "search" | "read") {
                     continue;
                 }
                 let Some(effect) = self.operation_effect(ns, &spec.name) else {
@@ -1122,6 +1150,15 @@ impl Account {
             .is_some_and(|k| !k.iter().any(|x| x == kind))
         {
             return None;
+        }
+        // A kind-document namespace has no role fence or agent policy: its kinds' own rules
+        // are checked by every reader, and the grant's access is the whole answer.
+        if self.d.auth.kinds(namespace).is_some() {
+            return Some(if access == Access::Write {
+                Effect::Write
+            } else {
+                Effect::Propose
+            });
         }
         let role = model_kind(&member.request.kind);
         if !domain::role_allows(namespace, kind, role) {
