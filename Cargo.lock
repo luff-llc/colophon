@@ -248,6 +248,7 @@ dependencies = [
  "base64 0.22.1",
  "colophon-cli",
  "colophon-core",
+ "colophon-law",
  "getrandom 0.4.3",
  "hkdf",
  "hmac",
