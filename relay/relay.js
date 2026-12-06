@@ -56,7 +56,7 @@ export function sha256(bytes) { return createHash('sha256').update(bytes).digest
 // decision about a request reads `Origin`; it only chooses which headers decorate the answer.
 const CORS_EXPOSE = 'ETag, Retry-After, WWW-Authenticate';
 const CORS_METHODS = 'GET, POST, PUT, OPTIONS';
-const CORS_HEADERS = 'Authorization, Colophon-Call, Content-Type, If-Match, If-None-Match';
+const CORS_HEADERS = 'Authorization, Content-Type, If-Match, If-None-Match';
 const CORS_MAX_AGE = '600';
 const OPTIONS_ALLOW = 'GET, HEAD, POST, PUT, DELETE, OPTIONS';
 const CACHE_CONTROL = 'no-store, no-transform';

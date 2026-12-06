@@ -19,11 +19,10 @@
 //! only when the home's numbers are strictly increasing. What a home does that cannot be
 //! followed is reported as a [`Fault`], never followed.
 //!
-//! **Credentials.** A bearer token is storage access only (0.3 §8.1). Where a home demands an
-//! `Authorization: Colophon <call>` (§13.4, §14), a 401 or 403 is reported as
-//! [`Fault::Unauthorized`] naming the audience and purpose; the host builds the call with
-//! [`Account::begin_call`](crate::v05::account::Account::begin_call) (it holds the signing keys)
-//! and gives it to [`Engine::exchange_authorize`]. The engine never signs.
+//! **Credentials.** A home uses `Authorization: Colophon <call>` (§13.4, §14). The engine asks
+//! for a call for requests that need one, including reads challenged by the home. The host uses
+//! [`Engine::exchange_begin_call`] to prepare the call, signs it with its own keys, and passes it
+//! to [`Engine::exchange_provide_call`].
 use super::{paths, Engine, Have, RecordSource};
 use crate::v05::account::intake::{receipt, Intake};
 use crate::v05::account::{Changes, Identity, Incoming};
@@ -68,8 +67,7 @@ pub enum Method {
     /// PUT.
     Put,
 }
-/// A request for the host to send. Its `Debug` shows `Authorization` as `<redacted>`: a call or
-/// a bearer token is a credential and must not reach logs.
+/// A request for the host to send. Its `Debug` redacts the `Authorization` header.
 #[derive(Clone)]
 pub struct Request {
     /// The ticket to answer with.
@@ -82,7 +80,7 @@ pub struct Request {
     /// account (public, carrying no credential), fetched when `headQuorum` is above 1 because a
     /// call needs that many homes' fresh heads: the host sends it to the home its URL names.
     pub url: String,
-    /// Headers, including `Authorization` and, with both credentials, `Colophon-Call`.
+    /// Headers, including `Authorization` when a request carries a call.
     pub headers: Vec<(String, String)>,
     /// The body (empty for a GET).
     pub body: Vec<u8>,
@@ -93,7 +91,7 @@ impl std::fmt::Debug for Request {
             .headers
             .iter()
             .map(|(k, v)| {
-                let shown = if k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("colophon-call") {
+                let shown = if k.eq_ignore_ascii_case("authorization") {
                     "<redacted>"
                 } else {
                     v.as_str()
@@ -388,7 +386,6 @@ struct Home {
     stalls: u8,
     /// A foreign library, a rollback or a refusal: the rest of the pass is skipped.
     halted: bool,
-    bearer: Option<String>,
     /// Learned from a challenge: reads from this home need a call each.
     require_read: bool,
     /// A request waiting for its call, and the call given for it.
@@ -446,7 +443,6 @@ impl Default for Home {
             inflight: None,
             stalls: 0,
             halted: false,
-            bearer: None,
             require_read: false,
             awaiting: None,
             provided: None,
@@ -599,15 +595,6 @@ impl<S: RecordSource> Engine<S> {
     /// The homes this account names and their endpoints, as the verified state has them.
     pub fn exchange_homes(&self) -> Vec<crate::v05::account::HomeInfo> {
         self.account.homes()
-    }
-
-    /// Set the bearer token (storage access only) for a home.
-    pub fn exchange_set_bearer(&mut self, home: &str, token: Option<String>) {
-        self.exchange
-            .homes
-            .entry(home.to_string())
-            .or_default()
-            .bearer = token;
     }
 
     /// Give the engine the call the host built for the request `NeedCall` named. It is bound to
@@ -825,18 +812,10 @@ impl<S: RecordSource> Engine<S> {
             Tag::PeerHead { base, .. } => base.clone(),
             _ => endpoint.to_string(),
         };
-        let h = self.home_mut(home);
-        // Another home's public head gets neither of this home's credentials.
-        if !matches!(tag, Tag::PeerHead { .. }) {
-            if let Some(b) = &h.bearer {
-                headers.push(("Authorization".into(), format!("Bearer {b}")));
-                if let Some(c) = &call {
-                    headers.push(("Colophon-Call".into(), c.clone()));
-                }
-            } else if let Some(c) = &call {
-                headers.push(("Authorization".into(), format!("Colophon {c}")));
-            }
+        if let Some(c) = &call {
+            headers.push(("Authorization".into(), format!("Colophon {c}")));
         }
+        let h = self.home_mut(home);
         h.carried_call = call.is_some();
         h.last_item = Some(item);
         h.inflight = Some((ticket, tag));

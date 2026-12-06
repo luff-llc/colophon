@@ -1233,8 +1233,6 @@ export class SessionWorker {
       }
       this.waitingIssue.delete(home.id);
       if (!configured.isAllowed) { result.issues.push({ home: home.id, problem: { kind: 'insecureEndpoint', url: configured.endpoint } }); continue; }
-      const token = configured.configuration.bearerToken;
-      if (token !== undefined) engine.run(e => e.exchange_set_bearer(home.id, token));
       // The pass starts from fresh local state.
       await this.gated(async () => {
         plain(engine.run(e => e.advance(BigInt(this.nowMs))));
@@ -1333,8 +1331,7 @@ export class SessionWorker {
                 // keeps that result; `refused:notGranted` is reserved): it is waiting for approval.
                 const problem: HomeProblem = code === 'refused:revoked' && awaitingApproval
                   ? { kind: 'waitingForApproval' } : { kind: 'remoteCallRefused', code, ...retry };
-                const signed = request.headers.some(h => h.name.toLowerCase() === 'colophon-call'
-                  || (h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon ')));
+                const signed = request.headers.some(h => h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon '));
                 if (answer.status === 401) {
                   // The challenge for a call: the engine asks for one.
                 } else if (answer.status === 403 && signed && request.method !== glue.HttpMethod.Put) {

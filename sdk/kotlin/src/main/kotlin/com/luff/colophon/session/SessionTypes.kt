@@ -100,8 +100,6 @@ class HomeConfiguration(
      * creates the account. The session calls it with the new account's ID. Null: the home is not appointed here.
      */
     val request: (suspend (account: String) -> ByteArray)? = null,
-    /** Storage bearer token (access to the home's store only, never membership). */
-    val bearerToken: String? = null,
     transport: HomeTransport? = null,
     /** Testing option: allow a plain `http` endpoint on a loopback address. */
     val allowsLoopbackHttp: Boolean = false,

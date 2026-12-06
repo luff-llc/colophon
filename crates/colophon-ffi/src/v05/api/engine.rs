@@ -1441,16 +1441,6 @@ impl AccountEngine {
     pub fn exchange_homes(&self) -> Result<Vec<Home>, AccountError> {
         self.run(|e| Ok(e.exchange_homes().iter().map(cv::home).collect()))
     }
-    /// Set (or clear, with an empty string) the storage bearer token for a home.
-    pub fn exchange_set_bearer(&self, home: String, token: String) -> Result<(), AccountError> {
-        if token.len() > 8192 {
-            return Err(AccountError::bound("a bearer token is at most 8 KiB"));
-        }
-        self.run(|e| {
-            e.exchange_set_bearer(&home, (!token.is_empty()).then_some(token));
-            Ok(())
-        })
-    }
     /// The next step of a pass with `home`: a request to send, a request that needs a fresh
     /// call, a request to wait for, or done.
     pub fn exchange_next(&self, home: String) -> Result<ExchangeStep, AccountError> {
