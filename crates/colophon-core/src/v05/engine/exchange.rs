@@ -27,9 +27,7 @@
 use super::{paths, Engine, Have, RecordSource};
 use crate::v05::account::intake::{receipt, Intake};
 use crate::v05::account::{Changes, Identity, Incoming};
-use crate::v05::calls::{
-    controller_allows_call, home_record_writes, member_allows_home_write, HOME_WRITE,
-};
+use crate::v05::calls::{home_record_writes, member_allows_home_write, HOME_WRITE};
 use crate::v05::encoding::{canonical, encode_base64url};
 use crate::v05::history::{Claim, Objects, Principal};
 use crate::v05::records::HeldRecord;
@@ -1165,7 +1163,9 @@ impl<S: RecordSource> Engine<S> {
                     .unwrap_or_default();
                 member_allows_home_write(identity.id(), &m.terms, endpoint, &writes)
             }
-            Ok(Principal::Controller(c)) => controller_allows_call(c, c, endpoint, HOME_WRITE),
+            Ok(Principal::Controller(c)) => {
+                state.controller_allows_call(c, endpoint, HOME_WRITE, self.account.now_ms())
+            }
             _ => false,
         }
     }

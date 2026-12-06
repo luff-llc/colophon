@@ -13,6 +13,7 @@ parallel = []
 work-counters = []
 
 [dependencies]
+colophon-law = { path = "../colophon-law" }
 zeroize.workspace = true
 p256.workspace = true
 aes-gcm.workspace = true

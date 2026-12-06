@@ -14,7 +14,7 @@ use colophon_core::v05::calls::{
     verify_home_request_parsed, AccountView, Call, CallConfig, CallSigner, HomeRequest, HomeWrite,
     ParsedCall,
 };
-use colophon_core::v05::descriptor::{HistoryAccess, Role};
+use colophon_core::v05::descriptor::HistoryAccess;
 use colophon_core::v05::encoding::{bounds, canonical, digest, is_digest, parse_date, strict_parse};
 use colophon_core::v05::engine::paths::{self, Kind};
 use colophon_core::v05::heads::HeadContext;
@@ -325,7 +325,7 @@ fn status(req: &Value) -> R<Value> {
         .iter()
         .find(|m| m.request.member_id() == l.slot.home)
     {
-        Some(m) if m.revoked_seq.is_some() => "revoked",
+        Some(m) if m.revoked_seq.is_some() || !st.member_granted(&l.slot.home, false) => "revoked",
         Some(m) => match m.home {
             HomeStatus::Home => "home",
             HomeStatus::RevocationPending(_) => "revocationPending",
@@ -676,12 +676,7 @@ fn access(req: &Value) -> R<Value> {
         .get("replayRows")
         .and_then(Value::as_u64)
         .map_or(DEFAULT_REPLAY_ROWS, |n| n as usize);
-    let principals = v.state.keyring().controllers.len()
-        + v.state
-            .members()
-            .iter()
-            .filter(|m| m.revoked_seq.is_none())
-            .count();
+    let principals = v.state.replay_principal_count();
     let share = (capacity / principals.max(1)).max(MIN_SHARE);
     if live >= share {
         let wait_ms = oldest.map_or(60_000, |o| (o + RETENTION_MS + 1 - now_ms).max(1_000));
@@ -776,7 +771,7 @@ fn standing_of(state: &State, principal: &str, session_nonce: Option<u64>, base:
     };
     let claim = match kind {
         "controller" => Claim::Controller {
-            roles: &[Role::Approve, Role::Control, Role::Sign],
+            roles: &[],
             suspended_ok: false,
         },
         "member" => Claim::Member,
@@ -784,9 +779,12 @@ fn standing_of(state: &State, principal: &str, session_nonce: Option<u64>, base:
     };
     match state.current_principal(id, claim, now) {
         Ok(Principal::Controller(c))
-            if c.has(&Role::Approve)
-                || c.has(&Role::Control)
-                || c.audiences().is_some_and(|a| a.iter().any(|audience| audience == base)) =>
+            if state.controller_allows_call(
+                c,
+                base,
+                colophon_core::v05::calls::HOME_STREAM,
+                now,
+            ) =>
         {
             json!({"expiresAt": null, "namespaces": []})
         }
@@ -2484,12 +2482,7 @@ fn provision_access(req: &Value) -> R<Value> {
         .get("replayRows")
         .and_then(Value::as_u64)
         .map_or(DEFAULT_REPLAY_ROWS, |n| n as usize);
-    let principals = v.state.keyring().controllers.len()
-        + v.state
-            .members()
-            .iter()
-            .filter(|m| m.revoked_seq.is_none())
-            .count();
+    let principals = v.state.replay_principal_count();
     let share = (capacity / principals.max(1)).max(MIN_SHARE);
     if live >= share {
         let wait_ms = oldest.map_or(60_000, |o| (o + RETENTION_MS + 1 - now_ms).max(1_000));
@@ -2517,7 +2510,7 @@ fn provision_members(req: &Value) -> R<Value> {
         .iter()
         .map(|m| {
             json!({"id": m.request.member_id(), "label": m.request.label,
-                   "revoked": m.revoked_seq.is_some(), "expires": m.expires_ms})
+                   "revoked": m.revoked_seq.is_some() || !v.state.member_granted(&m.request.member_id(), false), "expires": m.expires_ms})
         })
         .collect();
     Ok(json!({"members": members}))

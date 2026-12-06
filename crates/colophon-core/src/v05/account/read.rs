@@ -277,8 +277,7 @@ pub(super) fn verified_pending_transitions(
     }
     let label = |id: &str| -> String {
         state
-            .keyring()
-            .controllers
+            .signer_directory()
             .get(id)
             .map(|c| c.label().to_string())
             .or_else(|| {
@@ -434,8 +433,9 @@ impl Account {
             .filter(|s| *s > 1)
             .collect();
         let signers = self.entry_signers(&added);
-        k.controllers
+        st.signer_directory()
             .values()
+            .filter(|c| st.controller_in_law(&c.id()))
             .map(|c| ControllerInfo {
                 id: c.id(),
                 key: c.key().clone(),
@@ -631,6 +631,14 @@ impl Account {
             .state()
             .members()
             .iter()
+            .filter(|m| {
+                m.revoked_seq.is_some()
+                    || self
+                        .d
+                        .auth
+                        .state()
+                        .member_granted(&m.request.member_id(), false)
+            })
             .map(|m| {
                 let id = m.request.member_id();
                 MemberInfo {
@@ -675,7 +683,11 @@ impl Account {
         let primary = st.keyring().policy.primary_home().map(str::to_string);
         st.members()
             .iter()
-            .filter(|m| m.home != HomeStatus::NotHome && m.revoked_seq.is_none())
+            .filter(|m| {
+                m.home != HomeStatus::NotHome
+                    && m.revoked_seq.is_none()
+                    && st.member_granted(&m.request.member_id(), false)
+            })
             .map(|m| HomeInfo {
                 id: m.request.member_id(),
                 label: m.request.label.clone(),
@@ -736,8 +748,7 @@ impl Account {
             Identity::Member(_) => Vec::new(),
         };
         let may_veto = mine.iter().any(|id| {
-            st.keyring()
-                .controllers
+            st.signer_directory()
                 .get(*id)
                 .is_some_and(|c| c.has(&Role::Control) || c.has(&Role::Recover))
         });
@@ -887,7 +898,7 @@ impl Account {
         }
         match &self.me {
             Identity::Controller(id) => {
-                if !self.d.auth.state().keyring().controllers.contains_key(id) {
+                if !self.d.auth.state().controller_may_read(id, self.now_ms) {
                     return deny("notGranted", "This key is not a controller of the account");
                 }
                 if need == Access::Read {
@@ -900,7 +911,13 @@ impl Account {
                 let Some(m) = self.d.auth.member(id) else {
                     return deny("notGranted", "This key is not a member of the account");
                 };
-                if m.revoked_seq.is_some() {
+                if m.revoked_seq.is_some()
+                    || !self
+                        .d
+                        .auth
+                        .state()
+                        .member_granted_at(id, false, self.now_ms)
+                {
                     return deny("revoked", "This member's access was ended");
                 }
                 if m.expires_ms.is_some_and(|e| self.now_ms > e) {
@@ -1112,8 +1129,7 @@ impl Account {
     pub fn ledger(&self) -> Vec<LedgerEntry> {
         let st = self.d.auth.state();
         let label_of = |id: &str| -> String {
-            st.keyring()
-                .controllers
+            st.signer_directory()
                 .get(id)
                 .map(|c| c.label().to_string())
                 .or_else(|| {
@@ -1295,7 +1311,7 @@ impl Account {
 
     /// Whether this session's identity may read `namespace` at all (not whether it holds keys).
     pub fn may_read(&self, namespace: &str) -> bool {
-        readable(&self.d.auth, &self.me, namespace)
+        readable(&self.d.auth, &self.me, namespace, self.now_ms)
             && self.authorize(namespace, Access::Read).is_none()
     }
 

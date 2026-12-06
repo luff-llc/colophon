@@ -144,6 +144,8 @@ struct Retiring {
 pub struct State {
     #[serde(skip)]
     pub(super) prepared: PreparedKeys,
+    pub(super) constitution: super::law::Constitution,
+    pub(super) libraries: super::law::LibrarySnapshot,
     pub(crate) account: AccountId,
     pub(crate) digests: Vec<String>,
     pub(crate) issued: Vec<i64>,
@@ -378,20 +380,22 @@ impl State {
     }
     /// A controller counts: present and not added by a provisional activation.
     fn current(&self, id: &str) -> Option<&Controller> {
-        let c = self.keyring.controllers.get(id)?;
+        let c = self.signer_directory().get(id)?;
+        if !self.controller_in_law(id) {
+            return None;
+        }
         if self.meta.get(id).is_some_and(|m| m.provisional.is_some()) {
             return None;
         }
         Some(c)
     }
-    fn suspended(&self, id: &str, at_ms: i64) -> bool {
+    pub(crate) fn suspended(&self, id: &str, at_ms: i64) -> bool {
         self.suspensions
             .iter()
             .any(|s| s.key == id && at_ms <= s.ends_ms())
     }
-    fn unit(&self, id: &str) -> Option<String> {
-        self.keyring
-            .controllers
+    pub(crate) fn unit(&self, id: &str) -> Option<String> {
+        self.signer_directory()
             .get(id)
             .map(|c| self.keyring.unit_of(c))
     }
@@ -405,6 +409,7 @@ impl State {
                     && m.provisional.is_none()
                     && m.revoked_seq.is_none()
                     && !self.excused.contains(&m.request.member_id())
+                    && self.member_granted(&m.request.member_id(), false)
             })
             .collect()
     }
@@ -453,7 +458,10 @@ impl State {
                 roles,
                 suspended_ok,
             } => {
-                let c = self.keyring.controllers.get(id).ok_or(NotCurrent::Absent)?;
+                let c = self.signer_directory().get(id).ok_or(NotCurrent::Absent)?;
+                if !self.controller_in_law(id) {
+                    return Err(NotCurrent::Absent);
+                }
                 if self.meta.get(id).is_some_and(|m| m.provisional.is_some()) {
                     return Err(NotCurrent::Provisional);
                 }
@@ -473,7 +481,7 @@ impl State {
                     .rev()
                     .find(|m| m.request.member_id() == id)
                     .ok_or(NotCurrent::Absent)?;
-                if m.revoked_seq.is_some() {
+                if m.revoked_seq.is_some() || !self.member_granted_at(id, false, at_ms) {
                     return Err(NotCurrent::Revoked);
                 }
                 if m.provisional.is_some() {
@@ -546,12 +554,15 @@ impl NotCurrent {
 }
 
 /// Seq of a raw entry, for reporting an entry whose header doesn't parse.
-pub(crate) fn raw_seq(bytes: &[u8]) -> Option<u64> {
+pub(super) fn raw_body(bytes: &[u8]) -> Option<Value> {
     let v: Value = serde_json::from_slice(bytes).ok()?;
     let b = crate::v05::encoding::decode_base64(v.get("body")?.as_str()?, bounds::AUTHORITY_BODY)
         .ok()?;
-    let body: Value = serde_json::from_slice(&b).ok()?;
-    body.get("seq")?.as_u64()
+    serde_json::from_slice(&b).ok()
+}
+
+pub(crate) fn raw_seq(bytes: &[u8]) -> Option<u64> {
+    raw_body(bytes)?.get("seq")?.as_u64()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -655,12 +666,6 @@ fn units(k: &Keyring, ids: &[String], role: &Role) -> BTreeSet<String> {
     ids.iter()
         .filter_map(|i| k.controllers.get(i))
         .filter(|c| c.has(role))
-        .map(|c| k.unit_of(c))
-        .collect()
-}
-fn all_units(k: &Keyring, ids: &[String]) -> BTreeSet<String> {
-    ids.iter()
-        .filter_map(|i| k.controllers.get(i))
         .map(|c| k.unit_of(c))
         .collect()
 }
@@ -829,6 +834,8 @@ pub(crate) fn genesis(
     let policy = keyring.policy.clone();
     let epochs = namespaces.iter().map(|n| (n.clone(), 0)).collect();
     Ok(State {
+        constitution: super::law::Constitution::derive(&keyring),
+        libraries: Default::default(),
         prepared: prepared.clone(),
         account: AccountId::of_genesis(&e.env.body),
         digests: vec![e.env.digest.clone()],
@@ -1306,8 +1313,7 @@ pub(crate) fn check_transition(
     let mut undecidable = false;
     for item in env.primary.iter().chain(&env.cosignatures) {
         let c = s
-            .keyring
-            .controllers
+            .signer_directory()
             .get(&item.signer)
             .ok_or_else(|| bad_signature("transition signer is not a controller"))?;
         check_item(
@@ -1361,45 +1367,15 @@ pub(crate) fn check_transition(
         }
     }
     let k = &s.keyring;
-    let all = all_units(k, &signers);
-    let control = units(k, &signers, &Role::Control);
-    let recover = units(k, &signers, &Role::Recover);
-    let all_control_or_recover = signers
-        .iter()
-        .all(|id| k.controllers[id].has(&Role::Control) || k.controllers[id].has(&Role::Recover));
-    let all_recover = signers
-        .iter()
-        .all(|id| k.controllers[id].has(&Role::Recover));
-    let need = cls.new_threshold.unwrap_or(k.threshold).max(k.threshold);
-    let control_met = all_control_or_recover && control.len() as u64 >= need;
-    let recovery_met =
-        k.recover_threshold > 0 && all_recover && recover.len() as u64 >= k.recover_threshold;
-    let current_ids: Vec<&String> = k
-        .controllers
-        .keys()
-        .filter(|id| s.current(id).is_some())
-        .collect();
-    let every = |role: &Role| {
-        current_ids
-            .iter()
-            .filter(|id| k.controllers[**id].has(role))
-            .all(|id| signers.contains(id))
-    };
-    let full_a = all.len() >= 2 && recovery_met && every(&Role::Recover);
-    let consent_met =
-        k.recover_threshold == 0 || !cls.consent || recover.len() as u64 >= k.recover_threshold;
-    let full_b = all.len() >= 2
-        && control_met
-        && every(&Role::Control)
-        && (!cls.consent || every(&Role::Recover));
-    let control_permits = control_met && cls.control_ok && consent_met;
-    let recovery_permits = recovery_met && (cls.recovery_ok || (full_a && cls.recovery_ok_if_full));
-    let rule = if control_permits {
-        Rule::Control
-    } else if recovery_permits {
-        Rule::Recovery
+    let all: BTreeSet<_> = signers.iter().filter_map(|id| s.unit(id)).collect();
+    let (rule, full_set) = if s.adopted() {
+        s.check_law_transition(&signers, &change, issued)?;
+        // A /5 full-set shortcut waives witnesses. Under a constitution it requires
+        // all named controllers as well as authority at the amend level.
+        let full = all.len() >= 2 && s.all_controllers_signed(&signers);
+        (Rule::Control, full)
     } else {
-        return Err(bad_signature("the transition's rule or consent is not met"));
+        legacy_transition_votes(s, &cls, &signers, &all)?
     };
     // `resolve` needs BOTH the ordinary control rule in S (above: the keyring of the branch the
     // activation is recorded on) AND the control rule of the keyring before the fork (§8.4):
@@ -1415,10 +1391,6 @@ pub(crate) fn check_transition(
             }
         }
     }
-    // A full set when either definition holds and the rule it belongs to may make this
-    // transition (§8.7 "Full set"), whichever rule the transition is otherwise judged under: a
-    // full set (a) whose signers also meet the control rule is still a full set.
-    let full_set = (full_a && recovery_permits) || (full_b && control_permits);
     let max_v = all
         .iter()
         .map(|u| s.v.get(u).copied().unwrap_or(0))
@@ -1483,11 +1455,7 @@ pub(crate) fn check_transition(
     } else {
         issued.saturating_add(RECEIPT_WINDOW).saturating_add(delay)
     };
-    let proposer = k
-        .controllers
-        .get(&by)
-        .map(|c| k.unit_of(c))
-        .unwrap_or_default();
+    let proposer = s.unit(&by).unwrap_or_default();
     Ok(TCheck {
         digest: env.digest.clone(),
         by,
@@ -1504,6 +1472,59 @@ pub(crate) fn check_transition(
         undecidable,
         unknown,
     })
+}
+
+fn legacy_transition_votes(
+    s: &State,
+    cls: &Classified,
+    signers: &[String],
+    all: &BTreeSet<String>,
+) -> Result<(Rule, bool)> {
+    let k = &s.keyring;
+    let control = units(k, signers, &Role::Control);
+    let recover = units(k, signers, &Role::Recover);
+    let all_control_or_recover = signers
+        .iter()
+        .all(|id| k.controllers[id].has(&Role::Control) || k.controllers[id].has(&Role::Recover));
+    let all_recover = signers
+        .iter()
+        .all(|id| k.controllers[id].has(&Role::Recover));
+    let need = cls.new_threshold.unwrap_or(k.threshold).max(k.threshold);
+    let control_met = all_control_or_recover && control.len() as u64 >= need;
+    let recovery_met =
+        k.recover_threshold > 0 && all_recover && recover.len() as u64 >= k.recover_threshold;
+    let current_ids: Vec<&String> = k
+        .controllers
+        .keys()
+        .filter(|id| s.current(id).is_some())
+        .collect();
+    let every = |role: &Role| {
+        current_ids
+            .iter()
+            .filter(|id| k.controllers[**id].has(role))
+            .all(|id| signers.contains(id))
+    };
+    let full_a = all.len() >= 2 && recovery_met && every(&Role::Recover);
+    let consent_met =
+        k.recover_threshold == 0 || !cls.consent || recover.len() as u64 >= k.recover_threshold;
+    let full_b = all.len() >= 2
+        && control_met
+        && every(&Role::Control)
+        && (!cls.consent || every(&Role::Recover));
+    let control_permits = control_met && cls.control_ok && consent_met;
+    let recovery_permits = recovery_met && (cls.recovery_ok || (full_a && cls.recovery_ok_if_full));
+    let rule = if control_permits {
+        Rule::Control
+    } else if recovery_permits {
+        Rule::Recovery
+    } else {
+        return Err(bad_signature("the transition's rule or consent is not met"));
+    };
+    // A full set when either definition holds and the rule it belongs to may make this
+    // transition (§8.7 "Full set"), whichever rule the transition is otherwise judged under: a
+    // full set (a) whose signers also meet the control rule is still a full set.
+    let full_set = (full_a && recovery_permits) || (full_b && control_permits);
+    Ok((rule, full_set))
 }
 
 /// The homes an activation of a transition leaves out of its witnesses (§8.7 "Revoking a
@@ -2203,6 +2224,15 @@ pub(crate) fn apply(
         return Err(malformed("issued earlier than the preceding entry's").into());
     }
     let result: Step<State> = match e.kind.as_str() {
+        "law" if e.is_law() => {
+            crate::v05::require(
+                e.seq != 2 || s.namespaces.is_empty(),
+                "seq 2 must introduce epochs",
+            )?;
+            let mut n = s.apply_law(e)?;
+            charge_rate(&mut n, e, true)?;
+            Ok(n)
+        }
         "activate" => activate(s, e, now_ms),
         "vetoed" => vetoed(s, e),
         "final" => final_entry(s, e, &all),
@@ -2210,13 +2240,16 @@ pub(crate) fn apply(
         "vault" => vault_entry(s, e),
         "genesis" => return Err(malformed("a second genesis").into()),
         "grant" | "renew" | "revoke" | "endSessions" | "rekey"
-            if s.keyring.policy.member_rule() == crate::v05::descriptor::MemberRule::Single
-                || (e.kind == "endSessions" && !s.keyring.controllers.contains_key(&e.by)) =>
+            if s.immediate_signature_rule(&e.kind) == AuthorityRule::Single
+                || (e.kind == "endSessions" && !s.controller_in_law(&e.by)) =>
         {
             immediate(s, e).map_err(limited_rule_error)
         }
         _ => immediate(s, e),
     };
+    if e.is_enactment() && result.is_ok() && e.issued > now_ms {
+        return Err(Outcome::Held("law enactment is in the future".into()));
+    }
     if e.issued > now_ms.saturating_add(60 * SEC)
         && matches!(&result, Ok(_) | Err(Outcome::Fail(Failure::NewerFormat(_))))
     {
@@ -2241,6 +2274,7 @@ pub(crate) fn apply(
         i += 1;
         keep[i - 1]
     });
+    n.update_law_after(s, e.issued)?;
     n.digests.push(e.env.digest.clone());
     n.issued.push(e.issued);
     n.keyring_at
@@ -2252,13 +2286,20 @@ pub(crate) fn apply(
         n.policies.push((e.seq, p));
     }
     // Track every controller ever present.
-    for (id, c) in &n.keyring.controllers {
-        let list = n.ever.entry(id.clone()).or_default();
-        if list.last().and_then(|(_, x)| x.as_ref()) != Some(c) {
-            list.push((e.seq, Some(c.clone())));
+    let controllers = n.controller_ids();
+    let current: Vec<_> = n
+        .signer_directory()
+        .iter()
+        .filter(|(id, _)| controllers.contains(*id))
+        .map(|(id, c)| (id.clone(), c.clone()))
+        .collect();
+    let present: BTreeSet<_> = current.iter().map(|(id, _)| id.clone()).collect();
+    for (id, c) in current {
+        let list = n.ever.entry(id).or_default();
+        if list.last().and_then(|(_, x)| x.as_ref()) != Some(&c) {
+            list.push((e.seq, Some(c)));
         }
     }
-    let present: BTreeSet<String> = n.keyring.controllers.keys().cloned().collect();
     for (id, list) in n.ever.iter_mut() {
         if !present.contains(id) && list.last().is_some_and(|(_, c)| c.is_some()) {
             list.push((e.seq, None));
@@ -2400,8 +2441,7 @@ fn check_veto(
     let mut undecidable = t.undecidable;
     for item in veto.primary.iter().chain(&veto.cosignatures) {
         let c = s
-            .keyring
-            .controllers
+            .signer_directory()
             .get(&item.signer)
             .ok_or_else(|| bad_signature("veto signer is not a controller"))?;
         check_item(
@@ -2424,11 +2464,14 @@ fn check_veto(
         let c = s
             .current(id)
             .ok_or_else(|| malformed("a vetoer is not current"))?;
-        if !(c.has(&Role::Control) || c.has(&Role::Recover)) {
+        if !s.adopted() && !(c.has(&Role::Control) || c.has(&Role::Recover)) {
             return Err(malformed("a vetoer holds neither control nor recover").into());
         }
     }
-    let v_units = all_units(k, &signers);
+    if s.adopted() && !s.permits_at(&signers, "veto", v_issued) {
+        return Err(bad_signature("law does not authorize the veto").into());
+    }
+    let v_units: BTreeSet<_> = signers.iter().filter_map(|id| s.unit(id)).collect();
     if v_units.len() < t.units.len() {
         return Err(malformed("the veto has fewer units than the transition").into());
     }
@@ -2633,8 +2676,7 @@ fn mark_witnessed(n: &mut State, seq: u64) {
 fn suspend(s: &State, e: &Entry) -> Step<State> {
     let v = &e.env.value;
     let by = s
-        .keyring
-        .controllers
+        .signer_directory()
         .get(&e.by)
         .ok_or_else(|| bad_signature("by is not a controller"))?;
     let primary = e
@@ -2682,6 +2724,9 @@ fn suspend(s: &State, e: &Entry) -> Step<State> {
         roles: &[],
         suspended_ok: false,
     };
+    if s.adopted() && !s.permits_at(std::slice::from_ref(&e.by), "suspend", e.issued) {
+        return Err(bad_signature("law does not authorize suspension").into());
+    }
     if let Err(n) = s.current_principal(&e.by, claim, e.issued) {
         return Err(bad_signature(format!("the suspending key is not current: {n:?}")).into());
     }
@@ -2749,8 +2794,7 @@ fn suspend(s: &State, e: &Entry) -> Step<State> {
 fn vault_entry(s: &State, e: &Entry) -> Step<State> {
     let v = &e.env.value;
     let by = s
-        .keyring
-        .controllers
+        .signer_directory()
         .get(&e.by)
         .ok_or_else(|| bad_signature("by is not a controller"))?;
     let primary = e
@@ -2768,10 +2812,15 @@ fn vault_entry(s: &State, e: &Entry) -> Step<State> {
         &s.prepared,
     )?;
     let claim = Claim::Controller {
-        roles: &[Role::Control, Role::Recover],
+        roles: if s.adopted() {
+            &[]
+        } else {
+            &[Role::Control, Role::Recover]
+        },
         suspended_ok: false,
     };
-    let ok = s.current_principal(&e.by, claim, e.issued).is_ok()
+    let ok = (!s.adopted() || s.permits_at(std::slice::from_ref(&e.by), "vault", e.issued))
+        && s.current_principal(&e.by, claim, e.issued).is_ok()
         && s.retiring
             .as_ref()
             .is_some_and(|r| r.current_at_anchor.contains(&e.by));
@@ -2891,7 +2940,7 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
     // endSessions by the member itself (member rule). A `by` that names a member must be a
     // current principal (§8.5): an expired, provisional or revoked member's `endSessions` is
     // `badSignature`, before its content is looked at.
-    if e.kind == "endSessions" && !s.keyring.controllers.contains_key(&e.by) {
+    if e.kind == "endSessions" && !s.controller_in_law(&e.by) {
         let m = match s.current_principal(&e.by, Claim::Member, e.issued) {
             Ok(Principal::Member(m)) => Some(m),
             Ok(_) => None,
@@ -2928,19 +2977,10 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
         }
     }
     let by = s
-        .keyring
-        .controllers
+        .signer_directory()
         .get(&e.by)
-        .ok_or_else(|| bad_signature("by is not a controller"))?;
-    let rule_for_sig = match e.kind.as_str() {
-        "keyring" => AuthorityRule::KeyringEntry,
-        "grant" | "renew" | "revoke" | "endSessions" | "rekey"
-            if s.keyring.policy.member_rule() == crate::v05::descriptor::MemberRule::Single =>
-        {
-            AuthorityRule::Single
-        }
-        _ => AuthorityRule::Control,
-    };
+        .ok_or_else(|| bad_signature("unknown signer"))?;
+    let rule_for_sig = s.immediate_signature_rule(&e.kind);
     check_item(
         by,
         &e.env.body,
@@ -2951,8 +2991,7 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
     )?;
     for c in &e.env.cosignatures {
         let k = s
-            .keyring
-            .controllers
+            .signer_directory()
             .get(&c.signer)
             .ok_or_else(|| bad_signature("foreign cosigner"))?;
         check_item(
@@ -2966,45 +3005,12 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
     }
     let signers = e.env.signer_ids();
     for id in &signers {
-        let claim = Claim::Controller {
-            roles: &[],
-            suspended_ok: false,
-        };
-        if s.current_principal(id, claim, e.issued).is_err() {
-            return Err(bad_signature(
-                "a signer is not current, is suspended or was added provisionally",
-            )
-            .into());
+        if s.controller_provisional(id).is_some() || s.suspended(id, e.issued) {
+            return Err(bad_signature("a signer is provisional or suspended").into());
         }
     }
-    let k = &s.keyring;
-    let control = units(k, &signers, &Role::Control);
-    let control_rule = signers
-        .iter()
-        .all(|id| k.controllers[id].has(&Role::Control) || k.controllers[id].has(&Role::Recover))
-        && control.len() as u64 >= k.threshold;
-    let single = signers.len() == 1 && by.has(&Role::Approve);
-    let member_rule_control = k.policy.member_rule() == crate::v05::descriptor::MemberRule::Control;
-    let rule_ok = match e.kind.as_str() {
-        "grant" | "renew" | "revoke" | "endSessions" => {
-            if member_rule_control {
-                control_rule
-            } else {
-                single
-            }
-        }
-        "rekey" => {
-            if member_rule_control {
-                control_rule
-            } else {
-                single || (signers.len() == 1 && (by.has(&Role::Control) || by.has(&Role::Recover)))
-            }
-        }
-        "keyring" => true, // checked with the change below
-        _ => control_rule,
-    };
-    if !rule_ok {
-        return Err(bad_signature("the entry's rule is not met").into());
+    if e.kind != "keyring" || s.adopted() {
+        s.check_immediate_votes(&e.kind, &signers, e.issued)?;
     }
     let mut n = s.clone();
     match e.kind.as_str() {
@@ -3056,7 +3062,15 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
             let (_, fields) = AuthorityHeader::split(v.clone())?;
             let member = fields_member(v)?;
             let m = s.members.iter().find(|m| m.request.member_id() == member);
-            let current = m.is_some_and(|m| m.revoked_seq.is_none() && m.provisional.is_none());
+            let current = m.is_some_and(|m| {
+                m.revoked_seq.is_none()
+                    && m.provisional.is_none()
+                    && s.member_granted_at(&member, false, e.issued)
+            });
+            crate::v05::require(
+                m.is_none() || s.member_granted_at(&member, false, e.issued) || !s.adopted(),
+                "renew: law does not grant membership",
+            )?;
             if m.is_some_and(|m| m.home != HomeStatus::NotHome) {
                 return Err(malformed("renewing a home is a transition").into());
             }
@@ -3443,8 +3457,8 @@ fn keyring_entry(
             .iter()
             .all(|sl| Keyring::slot_ids(sl) == [by.clone()])
         && signers.len() == 1
-        && !s.keyring.controllers[by].has(&Role::Sign);
-    if !self_slot {
+        && old.controllers.get(by).is_some_and(|c| !c.has(&Role::Sign));
+    if !self_slot && !s.adopted() {
         let control = units(old, signers, &Role::Control);
         let ok = signers
             .iter()
@@ -3557,6 +3571,9 @@ fn due_and_object(s: &State, e: &Entry) -> (i64, String) {
 /// issued-ahead release and (for an `activate`) its due time. A lower bound is safe; it only
 /// brings a replay forward.
 pub(crate) fn release_time(s: Option<&State>, e: &Entry) -> i64 {
+    if e.is_enactment() {
+        return e.issued;
+    }
     let ahead = e.issued.saturating_sub(60 * SEC);
     match (s, e.kind.as_str()) {
         (Some(s), "activate") => ahead.min(due_and_object(s, e).0),

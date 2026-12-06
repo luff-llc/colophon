@@ -1151,7 +1151,10 @@ impl Account {
         let ids = |s: &crate::v05::history::State, revoked: bool| -> BTreeSet<String> {
             s.members()
                 .iter()
-                .filter(|m| m.revoked_seq.is_some() == revoked)
+                .filter(|m| {
+                    (m.revoked_seq.is_some() || !s.member_granted(&m.request.member_id(), false))
+                        == revoked
+                })
                 .map(|m| m.request.member_id())
                 .collect()
         };
@@ -1161,7 +1164,11 @@ impl Account {
             .collect();
         c.authority.members_revoked = ids(ns, true).difference(&ids(os, true)).cloned().collect();
         let ctl = |s: &crate::v05::history::State| -> BTreeSet<String> {
-            s.keyring().controllers.keys().cloned().collect()
+            s.signer_directory()
+                .keys()
+                .filter(|id| s.controller_in_law(id))
+                .cloned()
+                .collect()
         };
         c.authority.controllers_added = ctl(ns).difference(&ctl(os)).cloned().collect();
         c.authority.controllers_removed = ctl(os).difference(&ctl(ns)).cloned().collect();

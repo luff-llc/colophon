@@ -392,7 +392,7 @@ impl Derived {
                     keys.insert(k)?;
                     continue;
                 }
-                if !readable(&auth, inputs.me, ns) {
+                if !readable(&auth, inputs.me, ns, inputs.now_ms) {
                     continue;
                 }
                 for seed in inputs.seeds.iter() {
@@ -1001,7 +1001,7 @@ impl Derived {
         let library = account.as_str().chars().take(32).collect::<String>();
         let namespaces: Vec<String> = self.auth.namespaces().to_vec();
         for ns in namespaces {
-            if !readable(&self.auth, inputs.me, &ns)
+            if !readable(&self.auth, inputs.me, &ns, inputs.now_ms)
                 || inputs.scope.as_ref().is_some_and(|s| !s.contains(&ns))
             {
                 continue;
@@ -1109,11 +1109,17 @@ impl Derived {
 
 /// Whether `me` may hold keys for `namespace` at all: a controller reads through the vault, a
 /// member through the shares of its `records` terms.
-pub(super) fn readable(auth: &RecordAuthority, me: &Identity, namespace: &str) -> bool {
+pub(super) fn readable(
+    auth: &RecordAuthority,
+    me: &Identity,
+    namespace: &str,
+    now_ms: i64,
+) -> bool {
     match me {
-        Identity::Controller(_) => true,
+        Identity::Controller(id) => auth.state().controller_may_read(id, now_ms),
         Identity::Member(id) => auth.member(id).is_some_and(|m| {
             m.revoked_seq.is_none()
+                && auth.state().member_granted_at(id, false, now_ms)
                 && m.terms
                     .records()
                     .is_some_and(|r| r.iter().any(|e| e.namespace == namespace))

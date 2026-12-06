@@ -871,7 +871,8 @@ impl RecordAuthority {
     pub fn owed_shares(&self) -> Vec<OwedShare> {
         let mut out = Vec::new();
         for m in self.state.members() {
-            if m.revoked_seq.is_some() {
+            if m.revoked_seq.is_some() || !self.state.member_granted(&m.request.member_id(), false)
+            {
                 continue;
             }
             let id = m.request.member_id();
@@ -924,6 +925,7 @@ impl RecordAuthority {
                 .records()
                 .is_some_and(|r| r.iter().any(|e| e.namespace == namespace));
             if reads
+                && self.state.member_granted_at(&id, false, at_ms)
                 && m.revoked_seq.is_none()
                 && m.provisional.is_none()
                 && m.expires_ms.is_none_or(|e| at_ms <= e)
@@ -1550,6 +1552,14 @@ fn judge_candidate(
         j.outcome = Outcome::Refused("notGranted");
         return j;
     };
+    if member.revoked_seq.is_none()
+        && !auth
+            .state()
+            .member_granted_at(&hd.author, false, hd.created.1)
+    {
+        j.outcome = Outcome::Refused("notGranted");
+        return j;
+    }
     let entry = member
         .terms
         .records()
