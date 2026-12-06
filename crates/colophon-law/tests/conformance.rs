@@ -3,9 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use colophon_law::file::{parse_accounts, parse_json, parse_law, parse_link, read_law};
+use colophon_law::file::{validator_json, parse_accounts, parse_json, parse_law, parse_link, parse_statement, read_law};
 use colophon_law::model::{
-    amend, edges_into, newly_allowed, newly_refused, permits, permits_via, KeyId, Reason,
+    amend_now, cancel, edges_into, enact, newly_allowed, newly_refused, permits, permits_at,
+    permits_chain, permits_statement, permits_via, preview_all, propose, requirements, warnings, KeyId, Law, Proposal, Reason,
+    Signed, Warning,
     Source, World,
 };
 use serde_json::{json, Value};
@@ -81,7 +83,7 @@ fn every_vector_matches_the_lean_model() {
             }
             "amend" => {
                 let law = parse_law(&v["law"]).expect("law reads");
-                amend(w(v, "world"), &keys(&v["keys"]), v["target"].as_str().expect("target"), law)
+                amend_now(w(v, "world"), 0, &keys(&v["keys"]), v["target"].as_str().expect("target"), law)
                     .is_some()
                     == v["expect"].as_bool().expect("expect")
             }
@@ -106,6 +108,74 @@ fn every_vector_matches_the_lean_model() {
                 let acts = strs(&v["acts"]);
                 newly_allowed(b, a, &ks, t, &acts) == strs(&v["allowed"])
                     && newly_refused(b, a, &ks, t, &acts) == strs(&v["refused"])
+            }
+            "permitAt" => {
+                permits_at(w(v, "world"), v["now"].as_u64().expect("now"), &keys(&v["keys"]), v["target"].as_str().expect("target"), v["act"].as_str().expect("act"))
+                    == v["expect"].as_bool().expect("expect")
+            }
+            "chain" => {
+                let chain: Vec<_> = v["chain"].as_array().expect("chain").iter().map(|l| parse_link(l).expect("link reads")).collect();
+                permits_chain(w(v, "world"), v["now"].as_u64().expect("now"), &keys(&v["keys"]), &chain, v["target"].as_str().expect("target"), v["act"].as_str().expect("act"))
+                    == v["expect"].as_bool().expect("expect")
+            }
+            "install" => {
+                let world = w(v, "world");
+                let old = world.law(v["target"].as_str().expect("target")).expect("target exists");
+                let installed: Law = old.install(&parse_law(&v["law"]).expect("law reads"));
+                installed == parse_law(&v["expect"]).expect("expected law reads")
+            }
+            "propose" => {
+                let world = w(v, "world");
+                let t = v["target"].as_str().expect("target");
+                let law = world.law(t).cloned().unwrap_or_else(|| Law::single(colophon_law::Validator::Nobody));
+                propose(world, 0, &keys(&v["keys"]), t, law).is_some() == v["expect"].as_bool().expect("expect")
+            }
+            "cancel" => cancel(w(v, "world"), &keys(&v["keys"]), v["target"].as_str().expect("target")).is_some() == v["expect"].as_bool().expect("expect"),
+            "enact" => {
+                let p = &v["proposal"];
+                let prop = Proposal {
+                    target: p["target"].as_str().expect("target").to_owned(),
+                    new_law: parse_law(&p["law"]).expect("law reads"),
+                    keys: keys(&p["keys"]),
+                    made_at: p["madeAt"].as_u64().expect("madeAt"),
+                    revision: p["revision"].as_u64().expect("revision"),
+                };
+                enact(w(v, "world"), v["now"].as_u64().expect("now"), &prop).is_some() == v["expect"].as_bool().expect("expect")
+            }
+            "statement" => {
+                let ev: Vec<Signed> = v["evidence"].as_array().expect("evidence").iter()
+                    .map(|e| Signed { key: e["key"].as_str().expect("key").to_owned(), statement: parse_statement(&e["statement"]).expect("statement reads") })
+                    .collect();
+                let st = parse_statement(&v["statement"]).expect("statement reads");
+                permits_statement(w(v, "world"), v["now"].as_u64().expect("now"), v["domain"].as_str().expect("domain"), &ev, &st) == v["expect"].as_bool().expect("expect")
+            }
+            "requirements" => {
+                let got: Vec<Value> = requirements(w(v, "world"), v["target"].as_str().expect("target"))
+                    .iter()
+                    .map(|(r, val)| json!({"reason": reason_json(r), "requires": validator_json(&val.expanded())}))
+                    .collect();
+                Value::Array(got) == v["expect"]
+            }
+            "warnings" => {
+                let got: Vec<Value> = warnings(w(v, "world"), v["target"].as_str().expect("target"))
+                    .into_iter()
+                    .map(|x| match x {
+                        Warning::GrantToBareKey { grant, key } => json!({"grantToBareKey": {"grant": grant, "key": key}}),
+                        Warning::LawFrozen => json!("lawFrozen"),
+                        Warning::LawOpen => json!("lawOpen"),
+                        Warning::NamesMissingAccount(a) => json!({"namesMissingAccount": a}),
+                    })
+                    .collect();
+                Value::Array(got) == v["expect"]
+            }
+            "previewAll" => {
+                let got: Vec<String> = preview_all(w(v, "before"), w(v, "after"), &keys(&v["keys"]), &strs(&v["acts"]))
+                    .into_iter()
+                    .map(|(a, al, re)| json!({"account": a, "allowed": al, "refused": re}).to_string())
+                    .collect();
+                let want: Vec<String> = v["expect"].as_array().expect("expect").iter()
+                    .map(|e| json!({"account": e["account"], "allowed": e["allowed"], "refused": e["refused"]}).to_string()).collect();
+                dedup(got) == dedup(want)
             }
             "lawcheck" => {
                 let law = read_law(v["text"].as_str().expect("text")).expect("lawcheck text reads");

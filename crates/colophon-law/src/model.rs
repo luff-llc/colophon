@@ -34,6 +34,15 @@ impl Level {
         }
     }
 
+    /// Lean: `Level.rank`.
+    pub fn rank(self) -> u8 {
+        match self {
+            Level::Use => 0,
+            Level::Sensitive => 1,
+            Level::Amend => 2,
+        }
+    }
+
     pub fn from_name(s: &str) -> Option<Level> {
         match s {
             "use" => Some(Level::Use),
@@ -102,6 +111,24 @@ impl Validator {
         }
     }
 
+    /// The model's own spelling: `atLeast` expanded by its recursion (Lean `atLeast`) into
+    /// both/either. Same answers; used where the model's output shows the tree.
+    pub fn expanded(&self) -> Validator {
+        fn at_least(k: usize, vs: &[Validator]) -> Validator {
+            match (k, vs) {
+                (0, _) => Validator::Anyone,
+                (_, []) => Validator::Nobody,
+                (k, [v, rest @ ..]) => Validator::either(Validator::both(v.expanded(), at_least(k - 1, rest)), at_least(k, rest)),
+            }
+        }
+        match self {
+            Validator::AtLeast(k, vs) => at_least(*k, vs),
+            Validator::Both(x, y) => Validator::both(x.expanded(), y.expanded()),
+            Validator::Either(x, y) => Validator::either(x.expanded(), y.expanded()),
+            other => other.clone(),
+        }
+    }
+
     /// Lean `Graph.lean`: `Validator.sources` (keys first, then accounts).
     pub fn sources(&self) -> Vec<Source> {
         let mut out: Vec<Source> = self.keys().into_iter().map(Source::Key).collect();
@@ -120,8 +147,24 @@ pub struct Grant {
     pub acts: Vec<Act>,
     /// may the holder hand part of it on to a session key?
     pub pass_on: bool,
-    /// Lean: `Grant.expires`. Read and kept; not yet used by the model.
+    /// Lean: `Grant.expires`: the last moment it holds.
     pub expires: Option<u64>,
+    /// Lean: `Grant.reach`: the highest level of act it covers. Never amend, whatever is written.
+    pub reach: Level,
+    /// Lean: `Grant.since`: the revision at which it came to be as it is. Set by `install`.
+    pub since: u64,
+}
+
+impl Grant {
+    /// Lean: `Grant.covers`.
+    pub fn covers(&self, lvl: Level, act: &str) -> bool {
+        self.acts.iter().any(|a| a == act) && lvl.rank() <= self.reach.rank()
+    }
+
+    /// Lean `Time.lean`: `Grant.live`.
+    pub fn live(&self, now: u64) -> bool {
+        self.expires.is_none_or(|e| now <= e)
+    }
 }
 
 /// An account's law. Lean: `Law`, with `levelOf` written as the law file writes it: a default
@@ -134,6 +177,12 @@ pub struct Law {
     pub default_level: Level,
     pub levels: BTreeMap<Act, Level>,
     pub grants: Vec<Grant>,
+    /// Lean: `Law.revision`: how many times this law has been changed.
+    pub revision: u64,
+    /// Lean: `Law.amendDelay`: how long a change waits between proposal and effect.
+    pub amend_delay: u64,
+    /// Lean: `Law.veto`: who may cancel a waiting change, besides those who may amend.
+    pub veto: Validator,
 }
 
 impl Law {
@@ -160,7 +209,31 @@ impl Law {
             default_level: Level::Use,
             levels: BTreeMap::new(),
             grants: vec![],
+            revision: 0,
+            amend_delay: 0,
+            veto: Validator::Nobody,
         }
+    }
+
+    /// Lean: `Law.install`: what is installed when `new` replaces `self`. The next revision,
+    /// and every grant stamped: one exactly as it was keeps its `since`, any other is new as of
+    /// this revision. The author's own `revision` and `since` are ignored.
+    pub fn install(&self, new: &Law) -> Law {
+        let r = self.revision + 1;
+        let grants = new
+            .grants
+            .iter()
+            .map(|g| match self.grants.iter().find(|o| o.id == g.id) {
+                Some(o) if Grant { since: o.since, ..g.clone() } == *o => o.clone(),
+                _ => Grant { since: r, ..g.clone() },
+            })
+            .collect();
+        Law { revision: r, grants, ..new.clone() }
+    }
+
+    /// Lean `Time.lean`: `Law.at`: the grants still alive at `now`.
+    pub fn at(&self, now: u64) -> Law {
+        Law { grants: self.grants.iter().filter(|g| g.live(now)).cloned().collect(), ..self.clone() }
     }
 
     /// Every act this law names, in a stable order: the level table, then grants.
@@ -186,6 +259,28 @@ pub struct World {
 impl World {
     pub fn law(&self, a: &str) -> Option<&Law> {
         self.accounts.get(a)
+    }
+
+    /// Lean `Time.lean`: `World.at`.
+    pub fn at(&self, now: u64) -> World {
+        World { accounts: self.accounts.iter().map(|(a, l)| (a.clone(), l.at(now))).collect() }
+    }
+
+    /// Lean `Evidence.lean`: `restrict`: only the accounts a statement vouches for.
+    pub fn restrict(&self, seen: &[(AccountId, u64)]) -> World {
+        World {
+            accounts: self
+                .accounts
+                .iter()
+                .filter(|(a, _)| seen.iter().any(|(s, _)| s == *a))
+                .map(|(a, l)| (a.clone(), l.clone()))
+                .collect(),
+        }
+    }
+
+    /// Lean `Evidence.lean`: `fresh`: every account seen is still at the revision seen.
+    pub fn fresh(&self, seen: &[(AccountId, u64)]) -> bool {
+        seen.iter().all(|(a, r)| self.law(a).is_some_and(|l| l.revision == *r))
     }
 }
 
@@ -220,7 +315,7 @@ pub fn permits_because(w: &World, keys: &[KeyId], target: &str, act: &str) -> Op
     }
     law.grants
         .iter()
-        .position(|g| g.acts.iter().any(|a| a == act) && s.speaks(keys, &g.holder))
+        .position(|g| g.covers(lvl, act) && s.speaks(keys, &g.holder))
         .map(Because::Grant)
 }
 
@@ -239,9 +334,18 @@ pub struct Link {
     pub issuer: Vec<KeyId>,
     pub to: KeyId,
     pub acts: Vec<Act>,
-    /// Lean: `Link.passOn`, `Link.expires`. Read and kept; for chains of links and time, next.
+    /// the `since` of that grant when the link was made
+    pub since: u64,
+    /// may the receiver hand part of it on again? (chains, Lean `Time.lean`)
     pub pass_on: bool,
+    /// the last moment it holds
     pub expires: Option<u64>,
+}
+
+impl Link {
+    pub fn live(&self, now: u64) -> bool {
+        self.expires.is_none_or(|e| now <= e)
+    }
 }
 
 /// An act done through a link. Lean: `permitsVia`. Counts only against the one grant of the one
@@ -250,14 +354,16 @@ pub fn permits_via(w: &World, keys: &[KeyId], link: &Link, target: &str, act: &s
     let Some(law) = w.law(target) else {
         return false;
     };
+    let lvl = law.level_of(act);
     keys.contains(&link.to)
         && link.target == target
-        && law.level_of(act) != Level::Amend
+        && lvl != Level::Amend
         && link.acts.iter().any(|a| a == act)
         && law.grants.iter().any(|g| {
             g.id == link.grant
+                && g.since == link.since
                 && g.pass_on
-                && g.acts.iter().any(|a| a == act)
+                && g.covers(lvl, act)
                 && speaks(w, &link.issuer, &g.holder)
         })
 }
@@ -277,12 +383,14 @@ pub fn amend_checked(w: &World, keys: &[KeyId], target: &str, new_law: Law) -> R
     if !speaks(w, keys, &law.amend) {
         return Err(Refusal::NotAtAmendLevel(law.amend.clone()));
     }
+    let installed = law.install(&new_law);
     let mut next = w.clone();
-    next.accounts.insert(target.to_owned(), new_law);
+    next.accounts.insert(target.to_owned(), installed);
     Ok(next)
 }
 
-/// Lean: `amend`, as an option.
+/// Lean: `amend` (the bare transition), as an option. Callers usually want `amend_now`, which
+/// also honours a delay.
 pub fn amend(w: &World, keys: &[KeyId], target: &str, new_law: Law) -> Option<World> {
     amend_checked(w, keys, target, new_law).ok()
 }
@@ -363,4 +471,219 @@ pub fn edges_into(w: &World, target: &str) -> Vec<Edge> {
 /// The graph over the accounts listed. Lean `Graph.lean`: `graph`.
 pub fn graph(w: &World, accounts: &[AccountId]) -> Vec<Edge> {
     accounts.iter().flat_map(|a| edges_into(w, a)).collect()
+}
+
+/// An act done through a chain of links. Lean `Time.lean`: `chainOk` and `permitsChain`.
+pub fn chain_ok(now: u64, keys: &[KeyId], act: &str, chain: &[Link]) -> bool {
+    match chain {
+        [] => false,
+        [l] => keys.contains(&l.to) && l.acts.iter().any(|a| a == act) && l.live(now),
+        [l, next, ..] => {
+            l.pass_on
+                && l.acts.iter().any(|a| a == act)
+                && l.live(now)
+                && next.issuer.contains(&l.to)
+                && next.target == l.target
+                && next.grant == l.grant
+                && next.since == l.since
+                && chain_ok(now, keys, act, &chain[1..])
+        }
+    }
+}
+
+pub fn permits_chain(w: &World, now: u64, keys: &[KeyId], chain: &[Link], target: &str, act: &str) -> bool {
+    match chain.first() {
+        None => false,
+        Some(first) => {
+            chain_ok(now, keys, act, chain) && permits_via(&w.at(now), std::slice::from_ref(&first.to), first, target, act)
+        }
+    }
+}
+
+/// "Is it allowed, now?" Lean `Time.lean`: `permitsAt`.
+pub fn permits_at(w: &World, now: u64, keys: &[KeyId], target: &str, act: &str) -> bool {
+    permits(&w.at(now), keys, target, act)
+}
+
+/// A proposed change of law, waiting. Lean `Guards.lean`: `Proposal`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Proposal {
+    pub target: AccountId,
+    pub new_law: Law,
+    pub keys: Vec<KeyId>,
+    pub made_at: u64,
+    pub revision: u64,
+}
+
+/// Lean `Guards.lean`: `propose`. Only those who may amend can.
+pub fn propose(w: &World, now: u64, keys: &[KeyId], target: &str, new_law: Law) -> Option<Proposal> {
+    let law = w.law(target)?;
+    speaks(w, keys, &law.amend).then(|| Proposal {
+        target: target.to_owned(),
+        new_law,
+        keys: keys.to_vec(),
+        made_at: now,
+        revision: law.revision,
+    })
+}
+
+/// Lean `Guards.lean`: `enact`. The delay has passed, the law has not moved, and the proposers
+/// can still amend.
+pub fn enact(w: &World, now: u64, p: &Proposal) -> Option<World> {
+    let law = w.law(&p.target)?;
+    if law.revision == p.revision && p.made_at.saturating_add(law.amend_delay) <= now {
+        amend(w, &p.keys, &p.target, p.new_law.clone())
+    } else {
+        None
+    }
+}
+
+/// Lean `Guards.lean`: `cancel`: the law moves to its next revision unchanged, so everything
+/// proposed against the old one is dead.
+pub fn cancel(w: &World, keys: &[KeyId], target: &str) -> Option<World> {
+    let law = w.law(target)?;
+    if speaks(w, keys, &law.amend) || speaks(w, keys, &law.veto) {
+        let mut next = w.clone();
+        next.accounts.insert(target.to_owned(), Law { revision: law.revision + 1, ..law.clone() });
+        Some(next)
+    } else {
+        None
+    }
+}
+
+/// Lean `Guards.lean`: `amendNow`: propose and enact in the same moment. Works exactly when the
+/// keys may amend and the law asks for no delay. This is what "amend" means to a caller.
+pub fn amend_now(w: &World, now: u64, keys: &[KeyId], target: &str, new_law: Law) -> Option<World> {
+    enact(w, now, &propose(w, now, keys, target, new_law)?)
+}
+
+/// What a statement asks for. Lean `Evidence.lean`: `What`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum What {
+    Act(Act),
+    /// an amendment to the law with this digest, and no other
+    Amend(String),
+}
+
+/// What a key signs. Lean `Evidence.lean`: `Statement`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Statement {
+    pub domain: String,
+    pub target: AccountId,
+    pub what: What,
+    /// every account relied on, with the revision of its law
+    pub seen: Vec<(AccountId, u64)>,
+}
+
+/// One key's signature over one statement (the signature itself is checked before this).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signed {
+    pub key: KeyId,
+    pub statement: Statement,
+}
+
+/// Lean: `keysFor`: the keys that signed exactly this statement.
+pub fn keys_for(ev: &[Signed], s: &Statement) -> Vec<KeyId> {
+    ev.iter().filter(|e| e.statement == *s).map(|e| e.key.clone()).collect()
+}
+
+/// Lean: `permitsStatement`.
+pub fn permits_statement(w: &World, now: u64, domain: &str, ev: &[Signed], s: &Statement) -> bool {
+    s.domain == domain
+        && w.fresh(&s.seen)
+        && match &s.what {
+            What::Act(a) => permits_at(&w.restrict(&s.seen), now, &keys_for(ev, s), &s.target, a),
+            What::Amend(_) => false,
+        }
+}
+
+/// Lean: `amendStatement`. The statement must name this exact law by digest.
+pub fn amend_statement(w: &World, domain: &str, ev: &[Signed], s: &Statement, new_law: &Law, digest: &str) -> Option<World> {
+    let law = w.law(&s.target)?;
+    let ok = s.domain == domain
+        && w.fresh(&s.seen)
+        && s.seen.contains(&(s.target.clone(), law.revision))
+        && s.what == What::Amend(digest.to_owned())
+        && speaks(&w.restrict(&s.seen), &keys_for(ev, s), &law.amend);
+    ok.then(|| {
+        let mut next = w.clone();
+        next.accounts.insert(s.target.clone(), law.install(new_law));
+        next
+    })
+}
+
+/// Why one part of a law exists, with the whole validator it asks for. Lean `Tools`:
+/// `requirements` (each level, then each grant), the tree the graph is a projection of.
+pub fn requirements(w: &World, target: &str) -> Vec<(Reason, Validator)> {
+    let Some(law) = w.law(target) else { return vec![] };
+    let mut out: Vec<(Reason, Validator)> = Level::ALL.iter().map(|l| (Reason::Level(*l), law.validator(*l).clone())).collect();
+    for g in &law.grants {
+        out.push((Reason::Grant { acts: g.acts.clone(), pass_on: g.pass_on }, g.holder.clone()));
+    }
+    out
+}
+
+/// Something about a law an owner may want to know. Not a refusal: every law is legal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Warning {
+    /// a grant held by a bare key: if the key is lost, only a change of law replaces it
+    GrantToBareKey { grant: String, key: KeyId },
+    /// nobody can ever change this law
+    LawFrozen,
+    /// anyone can change this law
+    LawOpen,
+    /// the law names an account this world does not hold
+    NamesMissingAccount(AccountId),
+}
+
+/// Lean `Tools`: `warnings`, in the model's order (validators written as the model spells them).
+pub fn warnings(w: &World, target: &str) -> Vec<Warning> {
+    let Some(law) = w.law(target) else { return vec![] };
+    let mut out = vec![];
+    for g in &law.grants {
+        for key in g.holder.expanded().keys() {
+            out.push(Warning::GrantToBareKey { grant: g.id.clone(), key });
+        }
+    }
+    let amend = law.amend.expanded();
+    if amend == Validator::Nobody {
+        out.push(Warning::LawFrozen);
+    }
+    if amend == Validator::Anyone {
+        out.push(Warning::LawOpen);
+    }
+    let mut named: Vec<AccountId> = vec![];
+    for (_, v) in requirements(w, target) {
+        for (a, _) in v.expanded().accounts() {
+            if !named.contains(&a) {
+                named.push(a);
+            }
+        }
+    }
+    for a in named {
+        if w.law(&a).is_none() {
+            out.push(Warning::NamesMissingAccount(a));
+        }
+    }
+    out
+}
+
+/// Lean `Tools`: `previewAll`: for every account in either world, what these keys newly may and
+/// may not do. Accounts with no change are left out.
+pub fn preview_all(before: &World, after: &World, keys: &[KeyId], acts: &[Act]) -> Vec<(AccountId, Vec<Act>, Vec<Act>)> {
+    let mut names: Vec<AccountId> = before.accounts.keys().cloned().collect();
+    for a in after.accounts.keys() {
+        if !names.contains(a) {
+            names.push(a.clone());
+        }
+    }
+    names
+        .into_iter()
+        .map(|a| {
+            let al = newly_allowed(before, after, keys, &a, acts);
+            let re = newly_refused(before, after, keys, &a, acts);
+            (a, al, re)
+        })
+        .filter(|(_, al, re)| !al.is_empty() || !re.is_empty())
+        .collect()
 }

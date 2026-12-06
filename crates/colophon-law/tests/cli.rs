@@ -40,7 +40,8 @@ fn a_personal_library_an_agent_and_a_venture() {
     let draft = dir.join("mike.json");
     let (_, text) = law(&dir, &["draft", "mike"]);
     let mut j: serde_json::Value = serde_json::from_str(&text).expect("draft is JSON");
-    j["grants"].as_array_mut().expect("grants").retain(|g| g["holder"]["account"] != "player");
+    // Account ids are derived; the player's grant is the one that lists only readHistory.
+    j["grants"].as_array_mut().expect("grants").retain(|g| g["acts"] != serde_json::json!(["readHistory"]));
     std::fs::write(&draft, j.to_string()).expect("write draft");
     let p = ok(&["preview", "mike", draft.to_str().expect("path")]);
     assert!(p.contains("player-device: newly refused: readHistory"), "{p}");
@@ -68,7 +69,23 @@ fn a_personal_library_an_agent_and_a_venture() {
     // Tamper with the log: verification fails.
     let log = dir.join("evidence.jsonl");
     let text = std::fs::read_to_string(&log).expect("log");
-    std::fs::write(&log, text.replacen("\"takeNote\"", "\"publish\"", 1)).expect("tamper");
+    std::fs::write(&log, text.replacen("\"permitted\":false", "\"permitted\":true", 1)).expect("tamper");
     no(&["evidence", "--verify"]);
+    std::fs::write(&log, &text).expect("restore");
+    ok(&["evidence", "--verify"]);
+    // A delay: changes to Mike's law now wait, and the veto may cancel.
+    let (_, text) = law(&dir, &["draft", "mike"]);
+    let mut j: serde_json::Value = serde_json::from_str(&text).expect("draft is JSON");
+    j["amendDelay"] = serde_json::json!(3600);
+    std::fs::write(&draft, j.to_string()).expect("write draft");
+    ok(&["adopt", "mike", draft.to_str().expect("path"), "--as", "mike"]);
+    j["amendDelay"] = serde_json::json!(0);
+    std::fs::write(&draft, j.to_string()).expect("write draft");
+    no(&["adopt", "mike", draft.to_str().expect("path"), "--as", "mike"]);
+    ok(&["propose", "mike", draft.to_str().expect("path"), "--as", "mike"]);
+    no(&["enact", "mike"]);
+    no(&["cancel", "mike", "--as", "taupe"]);
+    ok(&["cancel", "mike", "--as", "mike"]);
+    no(&["enact", "mike"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
