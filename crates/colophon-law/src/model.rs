@@ -111,6 +111,31 @@ impl Validator {
         }
     }
 
+    /// Lean `Tools.lean`: `Validator.open`: accepts someone holding nothing, with every other
+    /// account saying no. However it is written: `anyone`, "at least 0 of ...".
+    pub fn open(&self) -> bool {
+        self.speaks_with(&[], &|_, _| false)
+    }
+
+    /// Lean `Tools.lean`: `Validator.closed`: refuses even someone holding every key it names,
+    /// with every account saying yes. `nobody`, "at least 1 of none", "3 of 2".
+    pub fn closed(&self) -> bool {
+        !self.speaks_with(&self.keys(), &|_, _| true)
+    }
+
+    /// Lean: `speaksWith`: does it accept these keys, given an answer for every account?
+    pub fn speaks_with(&self, keys: &[KeyId], hop: &dyn Fn(&str, Level) -> bool) -> bool {
+        match self {
+            Validator::Key(k) => keys.contains(k),
+            Validator::Account(a, l) => hop(a, *l),
+            Validator::Both(x, y) => x.speaks_with(keys, hop) && y.speaks_with(keys, hop),
+            Validator::Either(x, y) => x.speaks_with(keys, hop) || y.speaks_with(keys, hop),
+            Validator::AtLeast(k, vs) => vs.iter().filter(|v| v.speaks_with(keys, hop)).count() >= *k,
+            Validator::Anyone => true,
+            Validator::Nobody => false,
+        }
+    }
+
     /// Lean `Graph.lean`: `Validator.sources` (keys first, then accounts).
     pub fn sources(&self) -> Vec<Source> {
         let mut out: Vec<Source> = self.keys().into_iter().map(Source::Key).collect();
@@ -175,6 +200,11 @@ pub struct Law {
     pub amend_delay: u64,
     /// Lean: `Law.veto`: who may cancel a waiting change, besides those who may amend.
     pub veto: Validator,
+    /// Lean `Recovery.lean`: `Law.recovery`: who may replace the law when those who may amend
+    /// cannot. `Nobody` is no second door.
+    pub recovery: Validator,
+    /// Lean: `Law.recoveryDelay`: how long a recovery waits; amend or veto may cancel meanwhile.
+    pub recovery_delay: u64,
 }
 
 impl Law {
@@ -204,6 +234,8 @@ impl Law {
             revision: 0,
             amend_delay: 0,
             veto: Validator::Nobody,
+            recovery: Validator::Nobody,
+            recovery_delay: 0,
         }
     }
 
@@ -430,6 +462,8 @@ pub enum Source {
 pub enum Reason {
     Level(Level),
     Grant { acts: Vec<Act>, pass_on: bool },
+    /// the law's recovery validator (`Recovery.lean`)
+    Recovery,
 }
 
 /// One arrow. Lean `Graph.lean`: `Edge`.
@@ -459,6 +493,9 @@ pub fn edges_into(w: &World, target: &str) -> Vec<Edge> {
                 reason: Reason::Grant { acts: g.acts.clone(), pass_on: g.pass_on },
             });
         }
+    }
+    for s in law.recovery.sources() {
+        out.push(Edge { source: s, target: target.to_owned(), reason: Reason::Recovery });
     }
     out
 }
@@ -625,6 +662,7 @@ pub fn requirements(w: &World, target: &str) -> Vec<(Reason, Validator)> {
     for g in &law.grants {
         out.push((Reason::Grant { acts: g.acts.clone(), pass_on: g.pass_on }, g.holder.clone()));
     }
+    out.push((Reason::Recovery, law.recovery.clone()));
     out
 }
 
@@ -639,6 +677,8 @@ pub enum Warning {
     LawOpen,
     /// the law names an account this world does not hold
     NamesMissingAccount(AccountId),
+    /// no key named anywhere in this world can change this law, by amendment or by recovery
+    LockedOut,
 }
 
 /// Lean `Tools`: `warnings`, in the model's order (validators written as the model spells them).
@@ -650,10 +690,10 @@ pub fn warnings(w: &World, target: &str) -> Vec<Warning> {
             out.push(Warning::GrantToBareKey { grant: g.id.clone(), key });
         }
     }
-    if law.amend == Validator::Nobody {
+    if law.amend.closed() {
         out.push(Warning::LawFrozen);
     }
-    if law.amend == Validator::Anyone {
+    if law.amend.open() {
         out.push(Warning::LawOpen);
     }
     let mut named: Vec<AccountId> = vec![];
@@ -669,7 +709,52 @@ pub fn warnings(w: &World, target: &str) -> Vec<Warning> {
             out.push(Warning::NamesMissingAccount(a));
         }
     }
+    if locked_out(w, target) {
+        out.push(Warning::LockedOut);
+    }
     out
+}
+
+/// Lean `Recovery.lean`: `Law.keys`: every key a law names, anywhere in it.
+pub fn law_keys(l: &Law) -> Vec<KeyId> {
+    let mut out = vec![];
+    for v in [&l.use_, &l.sensitive, &l.amend, &l.recovery, &l.veto] {
+        out.extend(v.keys());
+    }
+    for g in &l.grants {
+        out.extend(g.holder.keys());
+    }
+    out
+}
+
+/// Lean `Recovery.lean`: `lockedOut`: all the keys named in the whole world, held together, can
+/// neither amend this law nor recover it. Legal; a drafting tool says so before adoption.
+pub fn locked_out(w: &World, target: &str) -> bool {
+    let Some(law) = w.law(target) else { return false };
+    let mut keys: Vec<KeyId> = w.accounts.values().flat_map(law_keys).collect();
+    keys.sort();
+    keys.dedup();
+    let s = crate::exact::Speakers::compute(w, &keys);
+    !s.speaks(&keys, &law.amend) && !s.speaks(&keys, &law.recovery)
+}
+
+/// Lean `Recovery.lean`: `proposeRecovery`. Only those the law names for recovery can.
+pub fn propose_recovery(w: &World, now: u64, keys: &[KeyId], target: &str, new_law: Law) -> Option<Proposal> {
+    let law = w.law(target)?;
+    speaks(w, keys, &law.recovery).then(|| Proposal { target: target.to_owned(), new_law, keys: keys.to_vec(), made_at: now, revision: law.revision })
+}
+
+/// Lean `Recovery.lean`: `recover`: the recovery delay has passed, the law has not moved, and the
+/// proposers still speak for recovery. Installs like an amendment; `cancel` kills it.
+pub fn recover(w: &World, now: u64, p: &Proposal) -> Option<World> {
+    let law = w.law(&p.target)?;
+    if law.revision == p.revision && p.made_at.checked_add(law.recovery_delay).is_some_and(|t| t <= now) && speaks(w, &p.keys, &law.recovery) {
+        let mut next = w.clone();
+        next.accounts.insert(p.target.clone(), law.install(&p.new_law));
+        Some(next)
+    } else {
+        None
+    }
 }
 
 /// Lean `Tools`: `previewAll`: for every account in either world, what these keys newly may and
@@ -729,4 +814,63 @@ pub fn permits_amount(w: &World, now: u64, keys: &[KeyId], target: &str, act: &s
 pub fn spend(spent: &mut Ledger, id: &str, since: u64, amount: u64) {
     let n = spent.entry((id.to_owned(), since)).or_insert(0);
     *n = n.saturating_add(amount);
+}
+
+// ---- Lean `Layers.lean`: laws on laws ----
+
+/// A law with gaps: a charter, a product's law, or an account's own layer. Lean: `Layer`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Layer {
+    pub use_: Option<Validator>,
+    pub sensitive: Option<Validator>,
+    pub amend: Option<Validator>,
+    pub veto: Option<Validator>,
+    pub recovery: Option<Validator>,
+    pub amend_delay: Option<u64>,
+    pub recovery_delay: Option<u64>,
+    pub default_level: Option<Level>,
+    pub levels: BTreeMap<Act, Level>,
+    pub grants: Vec<Grant>,
+    /// ids of grants from farther layers that this layer removes
+    pub drop: Vec<String>,
+}
+
+/// Lean: `layeredGrants`: nearest first; a farther grant survives unless a nearer layer grants
+/// the same id (replacing it) or drops it.
+pub fn layered_grants(layers: &[Layer]) -> Vec<Grant> {
+    match layers {
+        [] => vec![],
+        [l, rest @ ..] => {
+            let mut out = l.grants.clone();
+            out.extend(layered_grants(rest).into_iter().filter(|g| !l.grants.iter().any(|h| h.id == g.id) && !l.drop.contains(&g.id)));
+            out
+        }
+    }
+}
+
+/// Lean: `resolve`: fold layers, nearest first, into one ordinary law at revision 0, or nothing
+/// when no layer says who may use, do sensitive things, amend, or what an unlisted act costs.
+pub fn resolve(layers: &[Layer]) -> Option<Law> {
+    fn first<T: Clone>(layers: &[Layer], f: impl Fn(&Layer) -> &Option<T>) -> Option<T> {
+        layers.iter().find_map(|l| f(l).clone())
+    }
+    let mut levels = BTreeMap::new();
+    for l in layers.iter().rev() {
+        for (a, lvl) in &l.levels {
+            levels.insert(a.clone(), *lvl);
+        }
+    }
+    Some(Law {
+        use_: first(layers, |l| &l.use_)?,
+        sensitive: first(layers, |l| &l.sensitive)?,
+        amend: first(layers, |l| &l.amend)?,
+        default_level: first(layers, |l| &l.default_level)?,
+        levels,
+        grants: layered_grants(layers),
+        revision: 0,
+        amend_delay: first(layers, |l| &l.amend_delay).unwrap_or(0),
+        veto: first(layers, |l| &l.veto).unwrap_or(Validator::Nobody),
+        recovery: first(layers, |l| &l.recovery).unwrap_or(Validator::Nobody),
+        recovery_delay: first(layers, |l| &l.recovery_delay).unwrap_or(0),
+    })
 }

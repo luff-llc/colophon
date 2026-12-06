@@ -72,6 +72,8 @@ pub struct Store {
     pub proposals: Vec<Proposal>,
     /// For each waiting proposal, the evidence entry that recorded it (by target).
     pub proposed_in: BTreeMap<AccountId, u64>,
+    /// Targets whose waiting proposal is a recovery (`Recovery.lean`), not an amendment.
+    pub recovering: std::collections::BTreeSet<AccountId>,
     /// What world.json says the evidence log holds: its length and the digest of its last line.
     /// world.json is the record the log is checked against, so a log cut short or extended
     /// behind the world's back is caught.
@@ -101,8 +103,8 @@ pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn proposal_json(p: &Proposal, entry: u64) -> Value {
-    json!({"target": p.target, "law": law_json(&p.new_law), "keys": p.keys, "madeAt": p.made_at, "revision": p.revision, "entry": entry})
+fn proposal_json(p: &Proposal, entry: u64, recovery: bool) -> Value {
+    json!({"target": p.target, "kind": if recovery { "recovery" } else { "amend" }, "law": law_json(&p.new_law), "keys": p.keys, "madeAt": p.made_at, "revision": p.revision, "entry": entry})
 }
 
 fn text_of(v: &Value, what: &str) -> Result<String, FileError> {
@@ -119,7 +121,7 @@ impl Store {
     }
 
     fn empty(dir: &Path) -> Store {
-        Store { dir: dir.to_owned(), world: World::default(), accounts: BTreeMap::new(), keys: BTreeMap::new(), proposals: vec![], proposed_in: BTreeMap::new(), head: (0, zero()) }
+        Store { dir: dir.to_owned(), world: World::default(), accounts: BTreeMap::new(), keys: BTreeMap::new(), proposals: vec![], proposed_in: BTreeMap::new(), recovering: Default::default(), head: (0, zero()) }
     }
 
     pub fn init(dir: &Path) -> Result<Store, FileError> {
@@ -165,6 +167,13 @@ impl Store {
                 .collect::<Result<_, _>>()?;
             let target = text_of(&p["target"], "a proposal's target")?;
             s.proposed_in.insert(target.clone(), number_of(&p["entry"], "a proposal's entry")?);
+            match text_of(&p["kind"], "a proposal's kind")?.as_str() {
+                "amend" => {}
+                "recovery" => {
+                    s.recovering.insert(target.clone());
+                }
+                other => return Err(FileError(format!("world.json is damaged: unknown proposal kind \"{other}\""))),
+            }
             s.proposals.push(Proposal {
                 target,
                 new_law: parse_law(&p["law"])?,
@@ -194,7 +203,7 @@ impl Store {
             .map(|(id, k)| (id.clone(), json!({"name": k.name, "madeFor": k.made_for, "public": k.public})))
             .collect();
         let proposals: Vec<Value> =
-            self.proposals.iter().map(|p| proposal_json(p, self.proposed_in.get(&p.target).copied().unwrap_or(0))).collect();
+            self.proposals.iter().map(|p| proposal_json(p, self.proposed_in.get(&p.target).copied().unwrap_or(0), self.recovering.contains(&p.target))).collect();
         let evidence = json!({"count": self.head.0, "head": self.head.1});
         serde_json::to_string_pretty(&json!({"accounts": accounts, "keys": keys, "proposals": proposals, "evidence": evidence}))
             .map_err(|e| FileError(e.to_string()))
