@@ -688,7 +688,7 @@ import ColophonKeys
         let account = try #require(ownerSession.libraryID)
         let address = try #require(owner.libraryAddress)
 
-        let joinerApp = fixture.app("Joiner", items: MemoryKeychainItems(), transport: fixture.home)
+        let joinerApp = fixture.app("Joiner", folder: true, items: MemoryKeychainItems(), transport: fixture.home)
         let joiner = fixture.flow(joinerApp, named: "Joiner")
         await joiner.start()
         #expect(joiner.state == .open(.created))
