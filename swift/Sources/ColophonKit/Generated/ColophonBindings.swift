@@ -1277,10 +1277,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginAddController(controller: ControllerSpec, mode: AddMode, signers: [String], rule: RuleKind, entropy: Data) throws  -> AccountAction
     
     /**
-     * Declare namespaces after the genesis (`namespace.add`). `declarations_json` is an array
-     * of `{"namespace": name, "kinds": [kind documents]}`. Each namespace starts at epoch 1,
-     * sealed to the vault only; a member reaches it under a grant made afterwards. The signers
-     * must meet the control rule. 32 bytes of entropy.
+     * Declare namespaces with their kinds and optional grants to existing members.
+     * Requires control. 32 bytes of entropy.
      */
     func beginAddNamespaces(declarationsJson: String, signers: [String], entropy: Data) throws  -> AccountAction
     
@@ -1339,9 +1337,19 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginKeyring(addControllers: [ControllerSpec], addSlotsJson: [String], policyJson: String, signers: [String], entropy: Data) throws  -> AccountAction
     
     /**
+     * Store a member-link proof in the project under its control rule. No entropy.
+     */
+    func beginLinkMember(proofJson: String, signers: [String], entropy: Data) throws  -> AccountAction
+    
+    /**
      * Prepare a live write (a passive position sample). 32 fresh bytes.
      */
     func beginLiveWrite(namespace: String, kind: String, payloadJson: String, entropy: Data) throws  -> AccountLiveWrite
+    
+    /**
+     * Prepare this person's controller signature on a project member-link proof. No entropy.
+     */
+    func beginMemberLinkProof(project: String, member: String, home: String, entropy: Data) throws  -> AccountAction
     
     /**
      * A proposal (§11.6). 32 bytes of entropy.
@@ -1410,6 +1418,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * The work to open slot `index`: ECDH and PRF inputs, in answer order.
      */
     func beginUnlockSlot(index: UInt64) throws  -> [UnlockInput]
+    
+    /**
+     * Replace one kind with an additive higher version. Requires control. No entropy.
+     */
+    func beginUpdateKind(namespace: String, documentJson: String, signers: [String], entropy: Data) throws  -> AccountAction
     
     /**
      * A veto of a pending transition. No entropy.
@@ -1585,6 +1598,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * What this session is in the verified history.
      */
     func me() throws  -> Standing
+    
+    /**
+     * The stored proof for one member, pending verification against the person's home.
+     */
+    func memberLinkProofJson(member: String) throws  -> String?
     
     /**
      * Members with their terms and standing.
@@ -2004,10 +2022,8 @@ open func beginAddController(controller: ControllerSpec, mode: AddMode, signers:
 }
     
     /**
-     * Declare namespaces after the genesis (`namespace.add`). `declarations_json` is an array
-     * of `{"namespace": name, "kinds": [kind documents]}`. Each namespace starts at epoch 1,
-     * sealed to the vault only; a member reaches it under a grant made afterwards. The signers
-     * must meet the control rule. 32 bytes of entropy.
+     * Declare namespaces with their kinds and optional grants to existing members.
+     * Requires control. 32 bytes of entropy.
      */
 open func beginAddNamespaces(declarationsJson: String, signers: [String], entropy: Data)throws  -> AccountAction  {
     return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -2172,6 +2188,21 @@ open func beginKeyring(addControllers: [ControllerSpec], addSlotsJson: [String],
 }
     
     /**
+     * Store a member-link proof in the project under its control rule. No entropy.
+     */
+open func beginLinkMember(proofJson: String, signers: [String], entropy: Data)throws  -> AccountAction  {
+    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_link_member(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(proofJson),
+        FfiConverterSequenceString.lower(signers),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Prepare a live write (a passive position sample). 32 fresh bytes.
      */
 open func beginLiveWrite(namespace: String, kind: String, payloadJson: String, entropy: Data)throws  -> AccountLiveWrite  {
@@ -2182,6 +2213,22 @@ open func beginLiveWrite(namespace: String, kind: String, payloadJson: String, e
         FfiConverterString.lower(namespace),
         FfiConverterString.lower(kind),
         FfiConverterString.lower(payloadJson),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Prepare this person's controller signature on a project member-link proof. No entropy.
+     */
+open func beginMemberLinkProof(project: String, member: String, home: String, entropy: Data)throws  -> AccountAction  {
+    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_member_link_proof(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(project),
+        FfiConverterString.lower(member),
+        FfiConverterString.lower(home),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
 })
@@ -2390,6 +2437,22 @@ open func beginUnlockSlot(index: UInt64)throws  -> [UnlockInput]  {
     uniffi_colophon_ffi_fn_method_accountengine_begin_unlock_slot(
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(index),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Replace one kind with an additive higher version. Requires control. No entropy.
+     */
+open func beginUpdateKind(namespace: String, documentJson: String, signers: [String], entropy: Data)throws  -> AccountAction  {
+    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_update_kind(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(documentJson),
+        FfiConverterSequenceString.lower(signers),
+        FfiConverterData.lower(entropy),uniffiCallStatus
     )
 })
 }
@@ -2832,6 +2895,19 @@ open func me()throws  -> Standing  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_me(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The stored proof for one member, pending verification against the person's home.
+     */
+open func memberLinkProofJson(member: String)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_member_link_proof_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(member),uniffiCallStatus
     )
 })
 }
@@ -7176,7 +7252,7 @@ public protocol WebSocketClientProtocol: AnyObject, Sendable {
     func eof(nowMs: Int64) throws  -> [WebSocketEffect]
     
     /**
-     * Bytes arrived (any chunk, at most 1 MiB).
+     * Bytes arrived (any chunk, at most 64 KiB).
      */
     func received(bytes: Data, nowMs: Int64) throws  -> [WebSocketEffect]
     
@@ -7334,7 +7410,7 @@ open func eof(nowMs: Int64)throws  -> [WebSocketEffect]  {
 }
     
     /**
-     * Bytes arrived (any chunk, at most 1 MiB).
+     * Bytes arrived (any chunk, at most 64 KiB).
      */
 open func received(bytes: Data, nowMs: Int64)throws  -> [WebSocketEffect]  {
     return try  FfiConverterSequenceTypeWebSocketEffect.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -15614,6 +15690,9 @@ public enum ActionKind: Equatable, Hashable {
     case call
     case addNamespaces
     case widen
+    case updateKind
+    case memberLinkProof
+    case linkMember
 
 
 
@@ -15682,6 +15761,12 @@ public struct FfiConverterTypeActionKind: FfiConverterRustBuffer {
         case 23: return .addNamespaces
         
         case 24: return .widen
+        
+        case 25: return .updateKind
+        
+        case 26: return .memberLinkProof
+        
+        case 27: return .linkMember
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -15785,6 +15870,18 @@ public struct FfiConverterTypeActionKind: FfiConverterRustBuffer {
         
         case .widen:
             writeInt(&buf, Int32(24))
+        
+        
+        case .updateKind:
+            writeInt(&buf, Int32(25))
+        
+        
+        case .memberLinkProof:
+            writeInt(&buf, Int32(26))
+        
+        
+        case .linkMember:
+            writeInt(&buf, Int32(27))
         
         }
     }
@@ -21039,6 +21136,17 @@ public func accountHistoryPagePath(after: UInt64) -> String  {
 })
 }
 /**
+ * The signed claim's destination and claimed person, before home verification.
+ */
+public func accountMemberLinkClaim(proofJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_member_link_claim(
+        FfiConverterString.lower(proofJson),uniffiCallStatus
+    )
+})
+}
+/**
  * The signing points a passkey assertion over `body` could have been made by, for `rp`
  * (core `v05::join::passkey_points`): the assertion must pass §4.3 steps 1 to 3 for `rp`
  * (`webauthn.get`, the challenge of `body`, the relying-party hash, UP) and step 5's DER
@@ -21089,6 +21197,19 @@ public func accountVerifyAtHead(account: String, seq: UInt64, head: String, memb
         FfiConverterInt64.lower(nowMs),uniffiCallStatus
     )
 })
+}
+/**
+ * Verify a member-link proof against a fresh signed head and its home history.
+ */
+public func accountVerifyMemberLink(proofJson: String, signedHead: Data, entries: [ByteString], nowMs: Int64)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_verify_member_link(
+        FfiConverterString.lower(proofJson),
+        FfiConverterData.lower(signedHead),
+        FfiConverterSequenceTypeByteString.lower(entries),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+}
 }
 /**
  * Accept a history a device that is not a member yet read with a passkey's
@@ -21424,10 +21545,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_account_history_page_path() != 51785) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_func_account_member_link_claim() != 15066) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_func_account_passkey_points() != 34570) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_verify_at_head() != 18815) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_verify_member_link() != 63793) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_verify_with_passkey() != 25943) {
@@ -21559,7 +21686,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_add_controller() != 49895) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces() != 55744) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces() != 54885) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_add_slot() != 16458) {
@@ -21589,7 +21716,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() != 44477) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_link_member() != 37001) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write() != 36796) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_member_link_proof() != 45810) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_propose() != 18993) {
@@ -21629,6 +21762,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_slot() != 56991) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_update_kind() != 23029) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_veto() != 32511) {
@@ -21725,6 +21861,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_me() != 55437) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_member_link_proof_json() != 11109) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_members() != 26822) {
@@ -22213,7 +22352,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_websocketclient_eof() != 25145) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_websocketclient_received() != 21253) {
+    if (uniffi_colophon_ffi_checksum_method_websocketclient_received() != 26097) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_websocketclient_send_close() != 49912) {

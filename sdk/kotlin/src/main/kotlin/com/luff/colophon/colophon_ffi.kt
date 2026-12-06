@@ -713,9 +713,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_history_page_path(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_member_link_claim(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_passkey_points(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_verify_at_head(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_verify_member_link(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_verify_with_passkey(
     ): Int
@@ -823,7 +827,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_link_member(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_member_link_proof(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_propose(
     ): Int
@@ -850,6 +858,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_epochs(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_slot(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_update_kind(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_veto(
     ): Int
@@ -914,6 +924,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_load(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_me(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_member_link_proof_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_members(
     ): Int
@@ -1392,7 +1404,11 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_keyring(`ptr`: Long,`addControllers`: RustBuffer.ByValue,`addSlotsJson`: RustBuffer.ByValue,`policyJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_link_member(`ptr`: Long,`proofJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_live_write(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_member_link_proof(`ptr`: Long,`project`: RustBuffer.ByValue,`member`: RustBuffer.ByValue,`home`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_propose(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -1420,6 +1436,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_unlock_slot(`ptr`: Long,`index`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_update_kind(`ptr`: Long,`namespace`: RustBuffer.ByValue,`documentJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_veto(`ptr`: Long,`transition`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_widen(`ptr`: Long,`member`: RustBuffer.ByValue,`recordsJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1483,6 +1501,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_load(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_me(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_member_link_proof_json(`ptr`: Long,`member`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_members(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1912,10 +1932,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_history_page_path(`after`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_member_link_claim(`proofJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_passkey_points(`body`: RustBuffer.ByValue,`rp`: RustBuffer.ByValue,`authenticatorData`: RustBuffer.ByValue,`clientData`: RustBuffer.ByValue,`signature`: RustBuffer.ByValue,`keyId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_verify_at_head(`account`: RustBuffer.ByValue,`seq`: Long,`head`: RustBuffer.ByValue,`member`: RustBuffer.ByValue,`request`: RustBuffer.ByValue,`base`: RustBuffer.ByValue,`signedHead`: RustBuffer.ByValue,`entries`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_verify_member_link(`proofJson`: RustBuffer.ByValue,`signedHead`: RustBuffer.ByValue,`entries`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_func_account_verify_with_passkey(`account`: RustBuffer.ByValue,`seq`: Long,`head`: RustBuffer.ByValue,`signing`: RustBuffer.ByValue,`base`: RustBuffer.ByValue,`signedHead`: RustBuffer.ByValue,`entries`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_now_playing_decode_anchor(`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2096,10 +2120,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_account_history_page_path() and 0xFFFF) != 51785) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_member_link_claim() and 0xFFFF) != 15066) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_passkey_points() and 0xFFFF) != 34570) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_verify_at_head() and 0xFFFF) != 18815) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_verify_member_link() and 0xFFFF) != 63793) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_verify_with_passkey() and 0xFFFF) != 25943) {
@@ -2231,7 +2261,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_controller() and 0xFFFF) != 49895) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces() and 0xFFFF) != 55744) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces() and 0xFFFF) != 54885) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_slot() and 0xFFFF) != 16458) {
@@ -2261,7 +2291,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() and 0xFFFF) != 44477) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_link_member() and 0xFFFF) != 37001) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write() and 0xFFFF) != 36796) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_member_link_proof() and 0xFFFF) != 45810) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_propose() and 0xFFFF) != 18993) {
@@ -2301,6 +2337,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_slot() and 0xFFFF) != 56991) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_update_kind() and 0xFFFF) != 23029) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_veto() and 0xFFFF) != 32511) {
@@ -2397,6 +2436,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_me() and 0xFFFF) != 55437) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_member_link_proof_json() and 0xFFFF) != 11109) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_members() and 0xFFFF) != 26822) {
@@ -2885,7 +2927,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_eof() and 0xFFFF) != 25145) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_received() and 0xFFFF) != 21253) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_received() and 0xFFFF) != 26097) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_send_close() and 0xFFFF) != 49912) {
@@ -4564,10 +4606,8 @@ public interface AccountEngineInterface {
     fun `beginAddController`(`controller`: ControllerSpec, `mode`: AddMode, `signers`: List<kotlin.String>, `rule`: RuleKind, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
-     * Declare namespaces after the genesis (`namespace.add`). `declarations_json` is an array
-     * of `{"namespace": name, "kinds": [kind documents]}`. Each namespace starts at epoch 1,
-     * sealed to the vault only; a member reaches it under a grant made afterwards. The signers
-     * must meet the control rule. 32 bytes of entropy.
+     * Declare namespaces with their kinds and optional grants to existing members.
+     * Requires control. 32 bytes of entropy.
      */
     fun `beginAddNamespaces`(`declarationsJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
@@ -4626,9 +4666,19 @@ public interface AccountEngineInterface {
     fun `beginKeyring`(`addControllers`: List<ControllerSpec>, `addSlotsJson`: List<kotlin.String>, `policyJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
+     * Store a member-link proof in the project under its control rule. No entropy.
+     */
+    fun `beginLinkMember`(`proofJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
      * Prepare a live write (a passive position sample). 32 fresh bytes.
      */
     fun `beginLiveWrite`(`namespace`: kotlin.String, `kind`: kotlin.String, `payloadJson`: kotlin.String, `entropy`: kotlin.ByteArray): AccountLiveWrite
+    
+    /**
+     * Prepare this person's controller signature on a project member-link proof. No entropy.
+     */
+    fun `beginMemberLinkProof`(`project`: kotlin.String, `member`: kotlin.String, `home`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
      * A proposal (§11.6). 32 bytes of entropy.
@@ -4697,6 +4747,11 @@ public interface AccountEngineInterface {
      * The work to open slot `index`: ECDH and PRF inputs, in answer order.
      */
     fun `beginUnlockSlot`(`index`: kotlin.ULong): List<UnlockInput>
+    
+    /**
+     * Replace one kind with an additive higher version. Requires control. No entropy.
+     */
+    fun `beginUpdateKind`(`namespace`: kotlin.String, `documentJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
      * A veto of a pending transition. No entropy.
@@ -4872,6 +4927,11 @@ public interface AccountEngineInterface {
      * What this session is in the verified history.
      */
     fun `me`(): Standing
+    
+    /**
+     * The stored proof for one member, pending verification against the person's home.
+     */
+    fun `memberLinkProofJson`(`member`: kotlin.String): kotlin.String?
     
     /**
      * Members with their terms and standing.
@@ -5342,10 +5402,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Declare namespaces after the genesis (`namespace.add`). `declarations_json` is an array
-     * of `{"namespace": name, "kinds": [kind documents]}`. Each namespace starts at epoch 1,
-     * sealed to the vault only; a member reaches it under a grant made afterwards. The signers
-     * must meet the control rule. 32 bytes of entropy.
+     * Declare namespaces with their kinds and optional grants to existing members.
+     * Requires control. 32 bytes of entropy.
      */
     @Throws(AccountException::class)override fun `beginAddNamespaces`(`declarationsJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
             return FfiConverterTypeAccountAction.lift(
@@ -5560,6 +5618,26 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Store a member-link proof in the project under its control rule. No entropy.
+     */
+    @Throws(AccountException::class)override fun `beginLinkMember`(`proofJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_link_member(
+        it,
+        
+        FfiConverterString.lower(`proofJson`),
+        FfiConverterSequenceString.lower(`signers`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Prepare a live write (a passive position sample). 32 fresh bytes.
      */
     @Throws(AccountException::class)override fun `beginLiveWrite`(`namespace`: kotlin.String, `kind`: kotlin.String, `payloadJson`: kotlin.String, `entropy`: kotlin.ByteArray): AccountLiveWrite {
@@ -5572,6 +5650,27 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterString.lower(`namespace`),
         FfiConverterString.lower(`kind`),
         FfiConverterString.lower(`payloadJson`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Prepare this person's controller signature on a project member-link proof. No entropy.
+     */
+    @Throws(AccountException::class)override fun `beginMemberLinkProof`(`project`: kotlin.String, `member`: kotlin.String, `home`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_member_link_proof(
+        it,
+        
+        FfiConverterString.lower(`project`),
+        FfiConverterString.lower(`member`),
+        FfiConverterString.lower(`home`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
     }
@@ -5845,6 +5944,27 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterULong.lower(`index`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Replace one kind with an additive higher version. Requires control. No entropy.
+     */
+    @Throws(AccountException::class)override fun `beginUpdateKind`(`namespace`: kotlin.String, `documentJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_update_kind(
+        it,
+        
+        FfiConverterString.lower(`namespace`),
+        FfiConverterString.lower(`documentJson`),
+        FfiConverterSequenceString.lower(`signers`),
+        FfiConverterByteArray.lower(`entropy`),_status)
 }
     }
     )
@@ -6447,6 +6567,24 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_me(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The stored proof for one member, pending verification against the person's home.
+     */
+    @Throws(AccountException::class)override fun `memberLinkProofJson`(`member`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_member_link_proof_json(
+        it,
+        
+        FfiConverterString.lower(`member`),_status)
 }
     }
     )
@@ -13196,7 +13334,7 @@ public interface WebSocketClientInterface {
     fun `eof`(`nowMs`: kotlin.Long): List<WebSocketEffect>
     
     /**
-     * Bytes arrived (any chunk, at most 1 MiB).
+     * Bytes arrived (any chunk, at most 64 KiB).
      */
     fun `received`(`bytes`: kotlin.ByteArray, `nowMs`: kotlin.Long): List<WebSocketEffect>
     
@@ -13425,7 +13563,7 @@ open class WebSocketClient: Disposable, AutoCloseable, WebSocketClientInterface
 
     
     /**
-     * Bytes arrived (any chunk, at most 1 MiB).
+     * Bytes arrived (any chunk, at most 64 KiB).
      */
     @Throws(AccountException::class)override fun `received`(`bytes`: kotlin.ByteArray, `nowMs`: kotlin.Long): List<WebSocketEffect> {
             return FfiConverterSequenceTypeWebSocketEffect.lift(
@@ -20300,7 +20438,10 @@ enum class ActionKind {
     LINK,
     CALL,
     ADD_NAMESPACES,
-    WIDEN;
+    WIDEN,
+    UPDATE_KIND,
+    MEMBER_LINK_PROOF,
+    LINK_MEMBER;
 
     
 
@@ -24044,6 +24185,21 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
 
         /**
+         * The signed claim's destination and claimed person, before home verification.
+         */
+    @Throws(AccountException::class) fun `accountMemberLinkClaim`(`proofJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_member_link_claim(
+    
+        
+        FfiConverterString.lower(`proofJson`),_status)
+}
+    )
+    }
+    
+
+        /**
          * The signing points a passkey assertion over `body` could have been made by, for `rp`
          * (core `v05::join::passkey_points`): the assertion must pass §4.3 steps 1 to 3 for `rp`
          * (`webauthn.get`, the challenge of `body`, the relying-party hash, UP) and step 5's DER
@@ -24101,6 +24257,23 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
 }
     )
     }
+    
+
+        /**
+         * Verify a member-link proof against a fresh signed head and its home history.
+         */
+    @Throws(AccountException::class) fun `accountVerifyMemberLink`(`proofJson`: kotlin.String, `signedHead`: kotlin.ByteArray, `entries`: List<ByteString>, `nowMs`: kotlin.Long)
+        = 
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_verify_member_link(
+    
+        
+        FfiConverterString.lower(`proofJson`),
+        FfiConverterByteArray.lower(`signedHead`),
+        FfiConverterSequenceTypeByteString.lower(`entries`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    
     
 
         /**
