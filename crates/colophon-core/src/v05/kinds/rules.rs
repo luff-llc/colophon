@@ -1,8 +1,9 @@
 //! Closed, data-only constraints on a kind's folded records.
-use super::{Field, FieldType, Merge, Record};
+use super::{valid_id, Field, FieldType, FoldContext, KindState, Merge, Record};
+use crate::model::OperationView;
 use crate::v05::encoding::{is_lower_hex, Obj};
 use crate::v05::{malformed, require, Result};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Choices = BTreeSet<String>;
@@ -204,10 +205,51 @@ impl Rules {
     }
 }
 
+impl KindState {
+    pub(crate) fn apply_with_rejection(
+        &mut self,
+        operation: &OperationView,
+        context: FoldContext<'_>,
+    ) -> Option<Value> {
+        let before = self.invalid;
+        let FoldContext { kind, controller, .. } = context;
+        self.apply_version(operation, context);
+        if self.invalid == before {
+            return None;
+        }
+
+        // Rejected operations leave the record unchanged, so the same checks can explain
+        // the rejection without repeating validation on the successful path.
+        let reason = match kind {
+            None => json!({"code": "unknownKind"}),
+            Some(kind) => match kind.check(&operation.payload) {
+                Err(detail) => json!({"code": "payload", "detail": detail}),
+                Ok(()) => {
+                    let detail = self
+                        .validate(kind, &operation.payload, &operation.author, controller)
+                        .err()?;
+                    json!({"code": "rule", "detail": detail})
+                }
+            },
+        };
+        let record = kind
+            .filter(|kind| kind.merge.keyed())
+            .and_then(|_| operation.payload.get("id")?.as_str())
+            .filter(|id| valid_id(id));
+        Some(json!({
+            "operation": operation.id,
+            "record": record,
+            "author": operation.author,
+            "kind": operation.kind,
+            "reason": reason,
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::v05::kinds::{Kind, KindState, Kinds, OperationView};
+    use super::{KindState, OperationView};
+    use crate::v05::kinds::{Kind, Kinds};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -234,7 +276,12 @@ mod tests {
         document["rules"] = json!({"transitions": {"status": {"": ["open"], "open": ["done"]}}});
         let kind = Kind::parse(document).expect("kind with transition rules");
         let check = |status| {
-            state.validate(&kind, &json!({"id": "x", "status": status}), "writer", false)
+            state.validate(
+                &kind,
+                &json!({"id": "x", "status": status}),
+                "writer",
+                false,
+            )
         };
         assert!(check("open").is_ok());
         assert!(check("done").is_err());

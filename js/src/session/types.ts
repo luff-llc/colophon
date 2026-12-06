@@ -50,6 +50,15 @@ export type WriteReceipt =
   | { kind: 'saved'; operationId: string }
   | { kind: 'queued' };
 
+/** An admitted operation that the namespace's kind fold rejected. */
+export interface InvalidOperation {
+  operation: string;
+  record: string | null;
+  author: string;
+  kind: string;
+  reason: { code: 'rule' | 'payload'; detail: string } | { code: 'unknownKind' };
+}
+
 /** A delivery route a host registers with each home (§17.5: at least two, on different devices or services). */
 export interface DeliveryRoute { kind: 'push' | 'email' | 'sms' | 'webhook' | 'other'; address: string; reaches: string }
 
