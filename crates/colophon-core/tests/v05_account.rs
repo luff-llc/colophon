@@ -4556,6 +4556,56 @@ fn kinds_v2_member_link_checks_the_persons_home_and_destination() {
 }
 
 #[test]
+fn kinds_v2_foreign_member_link_grants_no_writer_authority() {
+    let mut project = create(&["notes"]);
+    kinds_v2_declare(&mut project, vec![]);
+    let member = project.host.identity(30);
+    admit(
+        &mut project,
+        &member,
+        "Writer",
+        "device",
+        ns_terms("work", "write"),
+        ns_terms("work", "write"),
+    );
+    let mut person = create_v(&["notes"], 1);
+    let home = appoint_home(&mut person);
+    let sign = person
+        .account
+        .begin_member_link_proof(
+            project.account.id().as_str(),
+            &member,
+            "https://home.example",
+        )
+        .unwrap();
+    let proof = run(&mut person.account, &person.host, sign)
+        .artifact
+        .unwrap();
+    let proof: Value = serde_json::from_slice(&proof).unwrap();
+    let now = person.account.now_ms();
+    let head = head_of(&person.account, &person.host, &home, now);
+    colophon_core::v05::member_link::verify_at_home(
+        &proof,
+        &head,
+        person.account.objects().entries.clone(),
+        now,
+    )
+    .unwrap();
+    let link = project
+        .account
+        .begin_link_member(proof, &[project.d.clone()])
+        .unwrap();
+    run(&mut project.account, &project.host, link);
+
+    let writer = member_session(&project, &member);
+    let payload = json!({"id":"x","status":"open","priority":7});
+    let refused = writer.begin_write("work", "task", payload, Level::Write, project.host.fresh());
+    assert!(
+        matches!(refused, Err(Failure::Malformed(detail)) if detail == "kind task: writers: priority")
+    );
+}
+
+#[test]
 fn kinds_v2_controllers_writer_uses_a_local_controller_attestation() {
     let mut project = create(&["notes"]);
     kinds_v2_declare(&mut project, vec![]);

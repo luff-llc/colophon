@@ -100,9 +100,10 @@ tested against the owner's own library.
 
    A project also stores a controller-approved `member.link` attestation. The person's controller
    signs the person and project account IDs, the project member ID, and a pin to the person's
-   history. Readers verify the proof against the person's history and a fresh signed head from
-   the named home. A remote reader needs access to that history. The JS session exposes
-   `linkedPerson(memberId)` and the CLI shows verified links in `members`.
+   history. The project fold stores foreign links unverified. Only verified same-account links
+   can establish `controllers` writer standing. Before showing a foreign link, the JS session's
+   `linkedPerson(memberId)` must verify the proof against the person's history and a fresh
+   signed head from the person's home. The CLI shows the verified link in `members`.
 5. **Live cells in apps.** The 0.6 sessions, cells and stream already exist; 0.6 ships them in
    use: now playing in Taupe, reading now in Tawny, presence and claims for agents.
 6. **Export.** One command and one SDK call writes the authority history, the decrypted records
