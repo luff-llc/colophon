@@ -45,6 +45,8 @@ The tool name on MCP and in `colophon call` stays `<namespace>__<operation>`, as
 | `<ns>.write` | use | yes (records are edits) | "Change your books" |
 | `<ns>.accept` | use | yes | "Accept" / "Decline" on a suggestion |
 
+Namespace `machines` (disk care, Pressroom): one `fields` status record per build machine, keyed by the machine's account id. Readers trust it only when its id equals the account that last wrote it, so no input condition is needed. The words are "See your machines" (`machines.read`), "Ask a machine for room or a job" (`machines.propose`) and "Accept" / "Decline" on a delete suggestion (`machines.accept`).
+
 ## Law acts (each an amendment of the library's law)
 
 | Code name | What the law change is | Undo | Words |
@@ -62,6 +64,8 @@ The tool name on MCP and in `colophon call` stays `<namespace>__<operation>`, as
 | `agent.remove` | Drops the grant. New epoch | yes | "Remove Claude's access" |
 | `exit.allow` | A grant for the relay's device half to answer a chat app: which namespaces, read or propose, until when. This replaces pairing scopes | **no**: data leaves the library | "Let ChatGPT see your books until …" |
 | `exit.end` | Drops that grant | yes | "Stop ChatGPT's access" |
+| `machine.add` | Creates an account owned by the library whose law names only the machine's key, granted `machines.read` and `machines.write`. Not `device.add`, which would let it read every namespace | yes, by `machine.remove` | "Let your Mac mini report to your library" |
+| `machine.remove` | Drops that account's grant | yes, by adding it again | "Remove your Mac mini" |
 | `home.add` | Adds a place to the law's places (see "Not in the model yet") | yes | "Add a home" |
 | `home.main` | Makes a home the one that orders changes and stamps receipts | yes | "Use this home first" |
 | `home.remove` | Drops a home | yes, by adding it again | "Remove this home" |
@@ -91,6 +95,13 @@ Guards from the model, applied to every law act:
 | `link.make` | use (within the holder's own grant) | yes, it expires | "Let this session use … until …" (a shorter, narrower key for a browser tab or a chat) |
 | `rekey` | sensitive | no | not shown; runs after a removal |
 | `export` | sensitive | **no**: everything leaves | "Take your library with you" |
+
+## Later, not in 0.7 unless Mike asks
+
+| Code name | What the law change is | Undo | Words |
+| --- | --- | --- | --- |
+| `machine.offer` | On the machine's own account: grants `machines.jobs.propose` to an account in another library, with an expiry. Jobs live in their own namespace, so the grant needs no input condition | yes, by `machine.withdraw` | "Let Dana run builds on your Mac mini until …" |
+| `machine.withdraw` | Drops that grant | yes | "Stop Dana's builds" |
 
 ## What this asks of the model
 
