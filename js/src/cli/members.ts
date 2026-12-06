@@ -24,7 +24,9 @@ export function accountConfiguration(command: 'create' | 'request', flags: Reado
     if (!/^\/v1\/libraries\/[a-z0-9][a-z0-9._-]{0,63}$/.test(new URL(home).pathname)) {
       usage('Create needs a home URL ending in /v1/libraries/<slot>.');
     }
-    return { role: 'owner', label, home, records: namespaces(flags.get('namespaces') ?? 'notes').map(namespace => ({ namespace, access: 'write' })) };
+    const history = flags.get('history');
+    if (history !== undefined && history !== 'public' && history !== 'members') usage('Expected --history public or members.');
+    return { role: 'owner', label, home, ...(history ? { history } : {}), records: namespaces(flags.get('namespaces') ?? 'notes').map(namespace => ({ namespace, access: 'write' })) };
   }
   const role = required(flags, 'role');
   if (role !== 'agent' && role !== 'device' && role !== 'server') usage('Expected --role agent, device or server.');
@@ -47,12 +49,12 @@ export function encodeRequest(bytes: Uint8Array): string {
   return btoa(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function decodeRequest(text: string): Uint8Array {
-  if (text.length > 128 * 1024 || !/^[a-zA-Z0-9_-]+$/.test(text)) usage('Expected a pasteable join request.');
+export function decodeRequest(text: string, what = "join request"): Uint8Array {
+  if (text.length > 128 * 1024 || !/^[a-zA-Z0-9_-]+$/.test(text)) usage(`Expected a pasteable ${what}.`);
   let bytes: Uint8Array;
   try { bytes = Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)); }
-  catch { usage('Invalid join request encoding.'); }
-  if (encodeRequest(bytes) !== text) usage('Invalid join request encoding.');
+  catch { usage(`Invalid ${what} encoding.`); }
+  if (encodeRequest(bytes) !== text) usage(`Invalid ${what} encoding.`);
   return bytes;
 }
 

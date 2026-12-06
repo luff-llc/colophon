@@ -4859,6 +4859,7 @@ fn declaration(name: &str) -> NamespaceDeclaration {
     NamespaceDeclaration {
         namespace: name.into(),
         kinds: kinds_file(name),
+        members: Vec::new(),
     }
 }
 
@@ -5232,6 +5233,7 @@ fn catalog(name: &str) -> NamespaceDeclaration {
     NamespaceDeclaration {
         namespace: name.into(),
         kinds: serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap(),
+        members: Vec::new(),
     }
 }
 
@@ -5375,4 +5377,507 @@ fn library_purchases_is_declared_and_a_member_keeps_a_proof() {
     let proof = json!({"id": "2000000123", "app": "org.luff.taupe", "product": "org.luff.taupe.tunnel.yearly", "jws": "h.p.s"});
     let held = write_as(&mut f, &mut a, "library.purchases", "purchase", proof);
     assert!(!held.is_empty());
+}
+
+fn kinds_v2_vector(name: &str) -> Value {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/0.6-kinds-v2");
+    serde_json::from_slice(&std::fs::read(root.join(format!("{name}.json"))).unwrap()).unwrap()
+}
+
+fn kinds_v2_declare(
+    f: &mut Fixture,
+    members: Vec<colophon_core::v05::write::records::NamespaceGrant>,
+) -> Finished {
+    let declaration = NamespaceDeclaration {
+        namespace: "work".into(),
+        kinds: vec![kinds_v2_vector("rules")["document"].clone()],
+        members,
+    };
+    let action = f
+        .account
+        .begin_add_namespaces(&[declaration], &[f.d.clone()], f.host.fresh())
+        .unwrap();
+    run(&mut f.account, &f.host, action)
+}
+
+fn kinds_v2_read(account: &Account) -> Value {
+    match account.query("work", "read", json!({})).unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn kinds_v2_sign_anyway(f: &mut Fixture, member: &str, payload: Value) -> HeldRecord {
+    let now = f.account.now_ms();
+    let auth = RecordAuthority::from_objects(f.account.objects(), now).unwrap();
+    let request = auth.epoch_seal_request("work", 1, member).unwrap();
+    let dh = f.host.ids[member].agree(&request.enc).unwrap();
+    let mut keys = EpochKeys::new();
+    keys.insert(auth.open_epoch("work", 1, member, &dh).unwrap())
+        .unwrap();
+    let prepared = prepare_operation(
+        f.account.objects(),
+        f.account.records(),
+        &keys,
+        now,
+        &OperationSpec {
+            namespace: "work",
+            author: member,
+            level: Level::Write,
+            kind: "task",
+            payload,
+            clock: None,
+        },
+        f.host.fresh(),
+    )
+    .unwrap();
+    let signature = f.host.sign(&[prepared.step().clone()]).remove(0);
+    let record = prepared.finish(signature).unwrap();
+    HeldRecord {
+        path: record.path,
+        bytes: record.envelope,
+    }
+}
+
+fn kinds_v2_merge(f: &mut Fixture, record: HeldRecord) {
+    f.account
+        .merge(
+            Incoming {
+                records: vec![record],
+                ..Default::default()
+            },
+            f.account.now_ms(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn kinds_v2_rules_refuse_and_fold_in_order() {
+    let vector = kinds_v2_vector("rules");
+    let mut f = create(&["notes"]);
+    kinds_v2_declare(&mut f, vec![]);
+    let member = f.host.identity(30);
+    admit(
+        &mut f,
+        &member,
+        "Writer",
+        "device",
+        ns_terms("work", "write"),
+        ns_terms("work", "write"),
+    );
+    for item in vector["operations"].as_array().unwrap() {
+        let payload = item["payload"].clone();
+        let mut session = member_session(&f, &member);
+        let action = session.begin_write(
+            "work",
+            "task",
+            payload.clone(),
+            Level::Write,
+            f.host.fresh(),
+        );
+        let record = match item["refusal"].as_str() {
+            Some(rule) => {
+                assert!(
+                    matches!(action, Err(Failure::Malformed(ref detail)) if detail.contains(rule)),
+                    "{action:?}"
+                );
+                kinds_v2_sign_anyway(&mut f, &member, payload)
+            }
+            None => run(&mut session, &f.host, action.unwrap().unwrap())
+                .records
+                .remove(0),
+        };
+        kinds_v2_merge(&mut f, record);
+    }
+    let expected = kinds_v2_read(&f.account);
+    assert_eq!(expected["invalid"], vector["invalid"]);
+    assert_eq!(expected["records"]["task"][0]["value"], vector["expected"]);
+    let mut reversed = f.account.records().to_vec();
+    reversed.reverse();
+    let mut reader = Account::open(
+        f.account.objects().clone(),
+        vec![],
+        None,
+        Identity::Member(member.clone()),
+        f.account.now_ms(),
+    )
+    .unwrap();
+    let secrets = f.host.answer_epochs(&member, reader.begin_unlock_epochs());
+    reader.finish_unlock_epochs(secrets).unwrap();
+    for record in reversed {
+        reader
+            .merge(
+                Incoming {
+                    records: vec![record],
+                    ..Default::default()
+                },
+                f.account.now_ms(),
+            )
+            .unwrap();
+    }
+    assert_eq!(kinds_v2_read(&reader), expected);
+}
+
+#[test]
+fn kinds_v2_update_uses_the_cited_document() {
+    let vector = kinds_v2_vector("kind-update");
+    let mut f = create(&["notes"]);
+    let mut prefix = f.account.objects().clone();
+    let entry = kinds_v2_declare(&mut f, vec![]);
+    let mut old_wire = body_of(&entry.entries[0].1);
+    old_wire["kind"] = json!("namespace.add");
+    let body = canonical(&old_wire).unwrap();
+    let signature = f.host.ids[&f.d].sign(&body);
+    prefix
+        .entries
+        .push(canonical(&json!({"body": b64(&body), "signature": b64(&signature)})).unwrap());
+    assert_eq!(
+        verify_history(&prefix, &Persisted::default(), T0).code(),
+        vector["legacyFormat"]
+    );
+
+    let member = f.host.identity(30);
+    admit(
+        &mut f,
+        &member,
+        "Writer",
+        "device",
+        ns_terms("work", "write"),
+        ns_terms("work", "write"),
+    );
+    let initial = kinds_v2_sign_anyway(&mut f, &member, json!({"id":"x","status":"open"}));
+    kinds_v2_merge(&mut f, initial);
+    let before = kinds_v2_sign_anyway(&mut f, &member, vector["oldPayload"].clone());
+
+    let patch = &vector["patch"];
+    let mut next = kinds_v2_vector("rules")["document"].clone();
+    next["version"] = patch["version"].clone();
+    next["maxBytes"] = patch["maxBytes"].clone();
+    next["fields"]["summary"]["max"] = patch["summaryMax"].clone();
+    next["fields"][patch["optional"].as_str().unwrap()] = json!({"type":"integer"});
+    next["rules"]["transitions"]["status"]["open"] = patch["openNext"].clone();
+    next["rules"]["writers"]["priority"] = patch["writers"].clone();
+    for invalid in vector["malformed"].as_array().unwrap() {
+        let mut bad = next.clone();
+        match invalid.as_str().unwrap() {
+            "narrowerMax" => bad["fields"]["summary"]["max"] = json!(20),
+            "narrowerTransition" => {
+                bad["rules"]["transitions"]["status"]["open"] = json!(["doing"])
+            }
+            "removedField" => {
+                bad["fields"].as_object_mut().unwrap().remove("priority");
+            }
+            "newRequired" => bad["required"] = json!(["estimate", "status"]),
+            "changedMerge" => bad["merge"] = json!("replace"),
+            other => panic!("unknown input {other}"),
+        }
+        assert!(matches!(
+            f.account.begin_update_kind("work", bad, &[f.d.clone()]),
+            Err(Failure::Malformed(_))
+        ));
+    }
+    let home_id = appoint_home(&mut f);
+    let home =
+        colophon_core::v05::history::home::HomeState::new(home_id, f.account.objects(), vec![], T0)
+            .unwrap();
+    let update = f
+        .account
+        .begin_update_kind("work", next.clone(), &[f.d.clone()])
+        .unwrap();
+    let signed = run(&mut f.account, &f.host, update);
+    let home_result = colophon_core::v05::history::home::admit(
+        &home,
+        &signed.entries[0].1,
+        &colophon_core::v05::write::format_date(T0),
+    );
+    assert!(home_result.result.is_ok(), "{:?}", home_result.result);
+    kinds_v2_merge(&mut f, before);
+    let mut session = member_session(&f, &member);
+    let write = session
+        .begin_write(
+            "work",
+            "task",
+            vector["newPayload"].clone(),
+            Level::Write,
+            f.host.fresh(),
+        )
+        .unwrap()
+        .unwrap();
+    let new = run(&mut session, &f.host, write).records.remove(0);
+    kinds_v2_merge(&mut f, new);
+    let read = kinds_v2_read(&f.account);
+    assert_eq!(read["invalid"], vector["invalid"]);
+    assert_eq!(
+        read["records"]["task"][0]["value"],
+        json!({"status":"doing","priority":2,"estimate":1})
+    );
+    assert_eq!(f.account.declared_namespaces()[1]["kinds"][0], next);
+}
+
+#[test]
+fn kinds_v2_namespace_seals_are_atomic_grants() {
+    use colophon_core::v05::write::records::NamespaceGrant;
+    let vector = kinds_v2_vector("namespace-add");
+    let mut f = create(&["notes"]);
+    let mut grants = Vec::new();
+    for recipient in vector["recipients"].as_array().unwrap() {
+        let member = f
+            .host
+            .identity(recipient["seedByte"].as_u64().unwrap() as u8);
+        admit(
+            &mut f,
+            &member,
+            "Existing",
+            "device",
+            agent_terms("write"),
+            agent_terms("write"),
+        );
+        grants.push(NamespaceGrant {
+            member,
+            access: recipient["access"].as_str().unwrap().into(),
+        });
+    }
+    let excluded = f
+        .host
+        .identity(vector["excludedSeedByte"].as_u64().unwrap() as u8);
+    admit(
+        &mut f,
+        &excluded,
+        "Excluded",
+        "device",
+        agent_terms("write"),
+        agent_terms("write"),
+    );
+    let mut prefix = f.account.objects().clone();
+    let entry = kinds_v2_declare(&mut f, grants.clone());
+    let body = body_of(&entry.entries[0].1);
+    assert_eq!(body["kind"], vector["wireKind"]);
+    assert_eq!(body["epochs"][0]["epoch"], vector["epoch"]);
+    assert_eq!(body["epochs"][0]["seals"].as_object().unwrap().len(), 3);
+    let auth = RecordAuthority::from_objects(f.account.objects(), T0).unwrap();
+    for grant in &grants {
+        assert!(auth.epoch_seal_request("work", 1, &grant.member).is_some());
+        let session = member_session(&f, &grant.member);
+        let write = session
+            .begin_write(
+                "work",
+                "task",
+                json!({"id":"x","status":"open"}),
+                Level::Write,
+                f.host.fresh(),
+            )
+            .unwrap();
+        assert_eq!(write.is_ok(), grant.access == "write");
+    }
+    assert!(auth.epoch_seal_request("work", 1, &excluded).is_none());
+    let ungranted = member_session(&f, &excluded);
+    let denial = ungranted
+        .begin_write(
+            "work",
+            "task",
+            json!({"id":"x","status":"open"}),
+            Level::Write,
+            f.host.fresh(),
+        )
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(denial.reason, vector["missingGrant"]);
+    let mut bad = body;
+    bad["epochs"][0]["seals"]
+        .as_object_mut()
+        .unwrap()
+        .remove(&grants[0].member);
+    let body = canonical(&bad).unwrap();
+    prefix.entries.push(
+        canonical(&json!({"body": b64(&body), "signature": b64(&f.host.ids[&f.d].sign(&body))}))
+            .unwrap(),
+    );
+    assert_eq!(
+        verify_history(&prefix, &Persisted::default(), T0).code(),
+        vector["sealMismatch"]
+    );
+}
+
+#[test]
+fn kinds_v2_member_link_checks_the_persons_home_and_destination() {
+    use colophon_core::v05::member_link::verify_at_home;
+    let vector = kinds_v2_vector("member-link");
+    let mut project = create(&["notes"]);
+    let member = project
+        .host
+        .identity(vector["seedByte"].as_u64().unwrap() as u8);
+    admit(
+        &mut project,
+        &member,
+        "Writer",
+        "device",
+        agent_terms("write"),
+        agent_terms("write"),
+    );
+    let mut person = create_v(&["notes"], vector["personVariant"].as_u64().unwrap() as u8);
+    let home = appoint_home(&mut person);
+    let endpoint = vector["home"].as_str().unwrap();
+    let proof = person
+        .account
+        .begin_member_link_proof(project.account.id().as_str(), &member, endpoint)
+        .unwrap();
+    let proof: Value = serde_json::from_slice(
+        &run(&mut person.account, &person.host, proof)
+            .artifact
+            .unwrap(),
+    )
+    .unwrap();
+    let now = person.account.now_ms();
+    let head = head_of(&person.account, &person.host, &home, now);
+    let entries = person.account.objects().entries.clone();
+    let checked = verify_at_home(&proof, &head, entries.clone(), now).unwrap();
+    assert_eq!(&checked.person, person.account.id());
+    assert_eq!(checked.member, member);
+    let store = project
+        .account
+        .begin_link_member(proof.clone(), &[project.d.clone()])
+        .unwrap();
+    run(&mut project.account, &project.host, store);
+    assert_eq!(project.account.status().code, vector["valid"]);
+    assert_eq!(project.account.member_link_proof(&member), Some(&proof));
+
+    let foreign = create_v(&["notes"], 2);
+    assert_eq!(
+        foreign
+            .account
+            .begin_link_member(proof.clone(), &[foreign.d])
+            .unwrap_err()
+            .code(),
+        vector["wrongProject"]
+    );
+    assert_eq!(
+        verify_at_home(
+            &proof,
+            &head,
+            project.account.objects().entries.clone(),
+            now
+        )
+        .unwrap_err()
+        .code(),
+        vector["foreignHistory"]
+    );
+    let mut bad = proof.clone();
+    bad["signature"] = json!(b64(&[0; 64]));
+    assert_eq!(
+        verify_at_home(&bad, &head, entries.clone(), now)
+            .unwrap_err()
+            .code(),
+        vector["wrongSignature"]
+    );
+    assert_eq!(
+        verify_at_home(&proof, &head, entries, now + 2 * 24 * HOUR)
+            .unwrap_err()
+            .code(),
+        vector["staleHead"]
+    );
+}
+
+#[test]
+fn kinds_v2_foreign_member_link_grants_no_writer_authority() {
+    let mut project = create(&["notes"]);
+    kinds_v2_declare(&mut project, vec![]);
+    let member = project.host.identity(30);
+    admit(
+        &mut project,
+        &member,
+        "Writer",
+        "device",
+        ns_terms("work", "write"),
+        ns_terms("work", "write"),
+    );
+    let mut person = create_v(&["notes"], 1);
+    let home = appoint_home(&mut person);
+    let sign = person
+        .account
+        .begin_member_link_proof(
+            project.account.id().as_str(),
+            &member,
+            "https://home.example",
+        )
+        .unwrap();
+    let proof = run(&mut person.account, &person.host, sign)
+        .artifact
+        .unwrap();
+    let proof: Value = serde_json::from_slice(&proof).unwrap();
+    let now = person.account.now_ms();
+    let head = head_of(&person.account, &person.host, &home, now);
+    colophon_core::v05::member_link::verify_at_home(
+        &proof,
+        &head,
+        person.account.objects().entries.clone(),
+        now,
+    )
+    .unwrap();
+    let link = project
+        .account
+        .begin_link_member(proof, &[project.d.clone()])
+        .unwrap();
+    run(&mut project.account, &project.host, link);
+
+    let writer = member_session(&project, &member);
+    let payload = json!({"id":"x","status":"open","priority":7});
+    let refused = writer.begin_write("work", "task", payload, Level::Write, project.host.fresh());
+    assert!(
+        matches!(refused, Err(Failure::Malformed(detail)) if detail == "kind task: writers: priority")
+    );
+}
+
+#[test]
+fn kinds_v2_controllers_writer_uses_a_local_controller_attestation() {
+    let mut project = create(&["notes"]);
+    kinds_v2_declare(&mut project, vec![]);
+    let member = project.host.identity(30);
+    admit(
+        &mut project,
+        &member,
+        "Owner device",
+        "device",
+        ns_terms("work", "write"),
+        ns_terms("work", "write"),
+    );
+    let payload = json!({"id":"x","status":"open","priority":7});
+    let denied = member_session(&project, &member).begin_write(
+        "work",
+        "task",
+        payload.clone(),
+        Level::Write,
+        project.host.fresh(),
+    );
+    assert!(matches!(denied, Err(Failure::Malformed(detail)) if detail.contains("writers")));
+    let sign = project
+        .account
+        .begin_member_link_proof(
+            project.account.id().as_str(),
+            &member,
+            "https://home.example",
+        )
+        .unwrap();
+    let proof = run(&mut project.account, &project.host, sign)
+        .artifact
+        .unwrap();
+    let store = project
+        .account
+        .begin_link_member(
+            serde_json::from_slice(&proof).unwrap(),
+            &[project.d.clone()],
+        )
+        .unwrap();
+    run(&mut project.account, &project.host, store);
+    let mut writer = member_session(&project, &member);
+    let action = writer
+        .begin_write("work", "task", payload, Level::Write, project.host.fresh())
+        .unwrap()
+        .unwrap();
+    let record = run(&mut writer, &project.host, action).records.remove(0);
+    kinds_v2_merge(&mut project, record);
+    assert_eq!(
+        kinds_v2_read(&project.account)["records"]["task"][0]["value"]["priority"],
+        7
+    );
 }

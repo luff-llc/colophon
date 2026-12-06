@@ -38,6 +38,7 @@
   ],
   "scripts": {
     "build": "bash scripts/build.sh",
+    "prepack": "bash scripts/build.sh",
     "test:session": "bash ../scripts/test-js.sh",
     "test:hosts": "bash scripts/test-hosts.sh"
   },

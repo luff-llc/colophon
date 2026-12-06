@@ -28,6 +28,7 @@ fn op(n: usize, kind: &str, payload: Value) -> OperationView {
         author_label: "Owner".into(),
         origin: "person".into(),
         clock: n as u64,
+        authority: None,
         created: "2026-11-06T00:00:00Z".into(),
         payload,
     }
@@ -54,6 +55,108 @@ fn populated() -> (SavedState, Value) {
         json!({"id":m["id"],"item":"item","manifest":m,"select":true,"expect":null}),
     );
     (s, m)
+}
+
+#[test]
+fn item_connections_resolve_after_capture_and_keep_full_revisions() {
+    let mut s = SavedState::default();
+    let mut connection = json!({
+        "id":"edge-1", "connection":"edge", "parents":[],
+        "source":{"kind":"item","item":"note"},
+        "target":{"kind":"item","item":"article"},
+        "relation":"related", "reason":"Follow up", "retracted":false,
+        "toolspersonLink":{"type":"response-to","note":"Follow up"}
+    });
+    add(&mut s, 1, "reviseConnection", connection.clone());
+    assert_eq!(q(&s, "connections", json!({}))["total"], 0);
+    add(&mut s, 2, "capture", json!({"id":"note","title":"Draft"}));
+    assert_eq!(q(&s, "connections", json!({}))["total"], 0);
+    add(
+        &mut s,
+        3,
+        "capture",
+        json!({"id":"article","url":"https://example.org/story"}),
+    );
+    let edge = q(&s, "connection", json!({"id":"edge"}));
+    assert_eq!(edge["current"]["source"], connection["source"]);
+    assert_eq!(
+        edge["current"]["extensions"]["toolspersonLink"],
+        connection["toolspersonLink"]
+    );
+    assert_eq!(q(&s, "connections", json!({"item":"article"}))["total"], 1);
+
+    connection["id"] = json!("edge-2");
+    connection["parents"] = json!(["edge-1"]);
+    connection["retracted"] = json!(true);
+    add(&mut s, 4, "reviseConnection", connection.clone());
+    assert_eq!(q(&s, "connections", json!({"item":"note"}))["total"], 0);
+    assert_eq!(
+        q(&s, "connection", json!({"id":"edge","revision":"op1"}))["current"]["reason"],
+        "Follow up"
+    );
+
+    connection["id"] = json!("edge-3");
+    connection["parents"] = json!(["edge-2"]);
+    connection["target"] = json!({"kind":"item","item":"note"});
+    connection["source"] = json!({"kind":"item","item":"article"});
+    add(&mut s, 5, "reviseConnection", connection.clone());
+    connection["target"] = json!({"kind":"item","item":"note","annotation":"a"});
+    add(&mut s, 6, "reviseConnection", connection);
+    let projection = ReadingSaved.query(&s, "read", &json!({})).unwrap();
+    assert_eq!(projection["pendingCount"], 0);
+    assert_eq!(
+        projection["diagnostics"],
+        json!([
+            {"operation":"op5","reason":"immutableEndpoints"},
+            {"operation":"op6","reason":"invalidPayload"}
+        ])
+    );
+}
+
+#[test]
+fn saved_connection_history_survives_the_new_write_checks() {
+    let manifest = manifest(1, false);
+    let item = json!({"kind":"item","item":"item"});
+    let other = json!({"kind":"item","item":"other"});
+    let evidence = json!({"item":"item","source":manifest["id"]});
+    let ambiguous = json!({"kind":"item","item":"item","source":manifest["id"]});
+    let connection = |id: &str, source: &Value, target: &Value| {
+        json!({
+            "id":id, "connection":id, "parents":[], "source":source, "target":target,
+            "relation":"related", "reason":"Context", "retracted":false
+        })
+    };
+    let mut concurrent = op(7, "reviseConnection", connection("concurrent", &item, &other));
+    concurrent.clock = 6;
+    concurrent.author = "other-device".into();
+    let mut history = vec![
+        op(1, "capture", json!({"id":"item","title":"Document"})),
+        op(2, "retainSource", json!({"id":manifest["id"],"item":"item","manifest":manifest})),
+        op(3, "capture", json!({"id":"other","title":"Other"})),
+        op(4, "reviseConnection", connection("ambiguous", &ambiguous, &other)),
+        op(5, "reviseConnection", connection("same-item", &item, &evidence)),
+        op(6, "delete", json!({"id":"item","expectActivity":"op2"})),
+        concurrent,
+        op(8, "reviseConnection", connection("after-delete", &other, &item)),
+        op(9, "reviseConnection", connection("after-delete-evidence", &evidence, &other)),
+    ];
+    let mut retraction = connection("retraction", &item, &evidence);
+    retraction["connection"] = json!("same-item");
+    retraction["parents"] = json!(["same-item"]);
+    retraction["retracted"] = json!(true);
+    history.push(op(10, "reviseConnection", retraction));
+    let projection = ReadingSaved.fold(&history);
+    assert_eq!(projection["pendingCount"], 0);
+    assert_eq!(projection["diagnostics"], json!([]));
+    assert_eq!(projection["connections"].as_object().unwrap().len(), 5);
+    assert_eq!(
+        projection["connections"]["ambiguous"]["nodes"]["ambiguous"]["source"],
+        json!({"item":"item","source":manifest["id"],"extensions":{"kind":"item"}})
+    );
+    assert_eq!(projection["connections"]["same-item"]["nodes"]["retraction"]["retracted"], true);
+    assert!(projection["items"].as_array().unwrap().iter().any(|item| item["deleted"] == true));
+    history.swap(5, 6);
+    assert_eq!(ReadingSaved.fold(&history), projection, "a concurrent delete and connection commute");
 }
 
 #[test]

@@ -53,19 +53,27 @@ test('CLI members join a real home, exchange notes within their grants and lose 
     // BunRelayHost starts with a slot called home. The CLI provisions its own slot through the real door.
     await host.start({ port, account: 'ab'.repeat(32), base: prefix + 'home', jwk: { kty, crv, x, y, d }, peers: [],
       config: { provision: { enabled: true, prefix, gate: 'open' } } });
-    const created = await success<{ account: string; home: string }>(owner, 'create', '--home', home, '--namespaces', 'notes,reading.books');
+    const created = await success<{ account: string; home: string }>(owner, 'create', '--home', home, '--namespaces', 'notes,reading.books,reading.saved');
     expect(created.home).toBe(home);
+
+    const upload = await fetch(local + home.slice(origin.length) + '/records/blobs/' + '0'.repeat(64), {
+      method: 'PUT', body: new Uint8Array(4 * 1024 * 1024), signal: AbortSignal.timeout(5000),
+    });
+    expect(upload.status).toBe(401);
+    expect(upload.headers.get('connection')).toBe('close');
+    const refusal = await upload.json() as { error: string };
+    expect(refusal.error).toContain('Colophon call');
 
     const request = (dir: string, label: string, ...access: string[]) => success<{ request: string }>(
       dir, 'request', '--account', created.account, '--home', home, '--role', 'agent', '--label', label, ...access);
-    const first = await request(reader, 'Reader', '--read', 'notes');
+    const first = await request(reader, 'Reader', '--read', 'notes,reading.saved');
     expect(/^[a-zA-Z0-9_-]+$/.test(first.request)).toBe(true);
     await refused(reader, 'waitingForApproval', 'read', 'notes');
     await refused(owner, 'invalidArguments', 'approve', first.request, '--read', 'notes', '--read', 'reading.books');
     await refused(owner, 'invalidArguments', 'approve', first.request, '--writ', 'notes');
     const approved = await success<{ member: string; grant: { records: unknown[] } }>(
-      owner, 'approve', first.request, '--write', 'notes,reading.books');
-    expect(approved.grant.records).toEqual([{ namespace: 'notes', access: 'read' }]);
+      owner, 'approve', first.request, '--write', 'notes,reading.books,reading.saved');
+    expect(approved.grant.records).toEqual([{ namespace: 'notes', access: 'read' }, { namespace: 'reading.saved', access: 'read' }]);
 
     const empty = await success<{ value: { admitted: unknown[] } }>(reader, 'read', 'notes');
     expect(empty.value.admitted).toEqual([]);
@@ -74,6 +82,30 @@ test('CLI members join a real home, exchange notes within their grants and lose 
     const received = await success<{ cursor: string; messages: { text: string; to: string }[] }>(reader, 'inbox');
     expect(received.messages).toMatchObject([{ text: 'Hello from the owner', to: approved.member }]);
     expect(await success(reader, 'inbox', '--since', received.cursor)).toMatchObject({ messages: [] });
+
+    const collector = { type: 'quote', body: 'A synthetic quote.', sourceText: 'Notebook 1' };
+    const assessment = { text: 'Revisit', score: 0, fields: { selected: false } };
+    const link = { type: 'responds-to', note: 'A synthetic link note.' };
+    const save = (kind: string, payload: object) => success(owner, 'write', 'reading.saved', kind, JSON.stringify(payload));
+    await save('capture', { id: 'quote', title: 'Synthetic quote', toolspersonItem: collector });
+    await save('capture', { id: 'article', url: 'https://example.org/article' });
+    await save('editMetadata', { id: 'quote', tags: ['Fiction'], toolspersonAssessments: [assessment] });
+    const source = { kind: 'item', item: 'quote' };
+    const target = { kind: 'item', item: 'article' };
+    await save('reviseConnection', { id: 'revision-1', connection: 'edge', parents: [], source, target,
+      relation: 'related', reason: link.note, retracted: false, toolspersonLink: link });
+    expect(await success(reader, 'read', 'reading.saved', 'item', '{"id":"quote"}')).toMatchObject({
+      value: {
+        item: { title: 'Synthetic quote', tags: ['Fiction'] }, selectedSource: null,
+        extensions: { toolspersonItem: collector, toolspersonAssessments: [assessment] },
+      },
+    });
+    expect(await success(reader, 'read', 'reading.saved', 'connections', '{"item":"article"}')).toMatchObject({
+      value: { total: 1, rows: [{ id: 'edge', source, target }] },
+    });
+    expect(await success(reader, 'read', 'reading.saved', 'connection', '{"id":"edge"}')).toMatchObject({
+      value: { current: { source, target, reason: link.note, extensions: { toolspersonLink: link } } },
+    });
 
     const second = await request(writer, 'Writer', '--write', 'notes');
     const admitted = await success<{ member: string }>(owner, 'approve', second.request, '--expires', '7d');

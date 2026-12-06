@@ -1,5 +1,27 @@
 # Colophon CLI
 
+## Install the CLI
+
+Use Node 24 or later and Bun. Install the release's `colophon-core-<version>.tgz`
+or a tarball provided with a handoff. Pass its absolute path to Bun.
+
+```sh
+bun add -g /absolute/path/to/colophon-core.tgz
+colophon --help
+```
+
+If your shell cannot find `colophon`, add `$(bun pm bin -g)` to your shell's
+`PATH`. For a project-local install, use `bun add /absolute/path/to/colophon-core.tgz`
+and run `bun run colophon --help` from that project.
+
+From a checkout, install the build dependencies with `npm ci --prefix js`
+and run `(cd js && npm pack)`. Packing builds the package. You can also
+run the CLI directly after `npm run --prefix js build`.
+
+```sh
+node js/dist/cli/bin.js --help
+```
+
 ## Fifteen minutes on a local home
 
 `colophon` is one Rust binary (`crates/colophon-cli`). Use Rust with its wasm target and
@@ -30,7 +52,7 @@ COLOPHON_HOME_WASM="${CARGO_TARGET_DIR:-$PWD/target}/wasm32-unknown-unknown/rele
   bun relay/server.js --config .cli-relay/relay.json
 ```
 
-In another shell at the checkout root:
+Install the package as shown above. In another shell at the checkout root:
 
 ```sh
 export SSL_CERT_FILE="$PWD/.cli-relay/tls.crt"   # trust the local home's certificate
