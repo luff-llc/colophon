@@ -9,7 +9,7 @@
 //!   `query` and `mcp` act as it when the directory holds no other member.
 //!
 //! `request` makes a new member key and prints its signed request as one line (base64url of
-//! the request envelope, no padding). The phone's "Let an App or Agent In" and `approve` read
+//! the request envelope, no padding). The phone's "Give an App or Agent Access" and `approve` read
 //! that line; the requester's next command reads the history and is admitted by itself.
 //!
 //! Keys are software keys in mode-0600 files. Ported from `examples/rehearsal_owner.rs`, which
@@ -82,6 +82,11 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             namespaces_list(env, wanted)
         }
         "namespace" => namespace_add(env, wanted, rest),
+        "homes" => {
+            no_more(rest)?;
+            homes_list(env, wanted)
+        }
+        "home" => home_command(env, wanted, rest),
         "write" => write_record(env, wanted, rest),
         "say" => say(env, wanted, rest),
         "sign" => sign(env, wanted, rest),
@@ -470,6 +475,122 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
                "namespaces": spaces, "seq": seq, "head": head}),
         format!("Made library {account_id} at {home}."),
     ))
+}
+
+// ---------------------------------------------------------------------------------------------
+// homes (as the library's key)
+
+fn homes_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    // A home that is down must not hide the list: show what this machine last verified.
+    let fault = s.sync(env).err().map(|e| e.to_string());
+    let homes = s.engine.account().homes();
+    let list: Vec<Value> = homes
+        .iter()
+        .map(|h| json!({"id": h.id, "label": h.label, "status": h.status, "endpoints": h.endpoints, "main": h.primary}))
+        .collect();
+    let mut text: Vec<String> = homes
+        .iter()
+        .map(|h| {
+            let main = if h.primary { " (main)" } else { "" };
+            let state = if h.status == "home" { "" } else { " (being removed)" };
+            format!("{}{main}{state}  {}", h.endpoints.join(" "), h.id)
+        })
+        .collect();
+    if let Some(f) = &fault {
+        text.push(format!("Not every home answered just now: {f}"));
+    }
+    Ok(ok(json!({"ok": true, "homes": list, "syncFault": fault}), text.join("\n")))
+}
+
+/// `home add <https://host/v1/libraries/<slot>>`: asks that home for a place for this library
+/// (its provisioning door; `COLOPHON_PROVISION_TOKEN` is its setup code when it has one), then
+/// appoints it with the library's key. Every member then syncs with every home the history
+/// names (docs/self-hosting/second-home.md).
+fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(rest, &[], &[])?;
+    let [verb, address] = o.positionals.as_slice() else {
+        return Err(usage("home add https://host/v1/libraries/<slot>"));
+    };
+    if verb != "add" {
+        return Err(usage(format!("unknown home command `{verb}` (home add)")));
+    }
+    let home = address.trim_end_matches('/').to_string();
+    let (origin, slot) = split_home(&home)?;
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    s.sync(env)?;
+    let before = s.engine.account().homes();
+    if before.iter().any(|h| h.endpoints.iter().any(|e| e.trim_end_matches('/') == home)) {
+        return Err(usage(format!("{home} is already one of this library's homes")));
+    }
+    if before.len() >= 8 {
+        return Err(CliError::refused("tooManyHomes", "a library has at most eight homes"));
+    }
+    let account = s.engine.account().id().as_str().to_string();
+    // An appointment of this home already waiting: report it rather than sign a second one.
+    if let Some(p) = waiting_appointment(&s, &home) {
+        return Ok(waiting_reply(&home, &account, p.due_ms));
+    }
+    let request = provision(env, &origin, &slot, &home, &account)?;
+    let me = s.id().to_string();
+    let change = Change::homes(json!({"appoint": [{
+        "request": STANDARD.encode(&request), "terms": {"serves": ["home"]}}]}));
+    let action = s
+        .engine
+        .account()
+        .begin_transition(&change, std::slice::from_ref(&me), TransitionRule::Control)?;
+    s.act(action)?;
+    // The current homes receipt the appointment, then it is recorded and the new home catches up.
+    let mut added = false;
+    for _ in 0..4 {
+        s.sync(env)?;
+        let _ = s.act_due()?;
+        if s.engine.account().homes().len() > before.len() {
+            s.sync(env)?;
+            added = true;
+            break;
+        }
+    }
+    if !added {
+        let due = waiting_appointment(&s, &home).and_then(|p| p.due_ms);
+        return Ok(waiting_reply(&home, &account, due));
+    }
+    Ok(ok(
+        json!({"ok": true, "home": home, "homes": s.engine.account().homes().len()}),
+        format!("Added {home} as a home of library {account}."),
+    ))
+}
+
+/// A change to this library's homes that is waiting to take effect, if any. (One at a time is
+/// enough: a second would only wait as long.)
+fn waiting_appointment(s: &Session, _home: &str) -> Option<colophon_core::v05::account::PendingTransition> {
+    s.engine
+        .account()
+        .pending()
+        .into_iter()
+        .find(|p| p.components.iter().any(|c| c == "homes"))
+}
+
+/// A home whose appointment waits: with only the library's one key, a change to the homes is
+/// not a full set (spec §8.7) and waits the library's recovery delay. A device and a passkey
+/// together (an app's Library > Homes > Add a Home) make it take effect at once.
+fn waiting_reply(home: &str, account: &str, due_ms: Option<i64>) -> Reply {
+    let when = due_ms.map(colophon_core::v05::write::format_date);
+    let text = match &when {
+        Some(w) => format!(
+            "{home} becomes a home of library {account} at {w}. With one key, a new home waits the \
+             library's recovery delay; adding it from an app with the device and a passkey takes \
+             effect at once."
+        ),
+        None => format!("{home} is waiting to become a home of library {account}: run `colophon homes` later."),
+    };
+    Reply {
+        value: json!({"ok": true, "home": home, "waiting": true, "dueAt": when}),
+        text: Some(text),
+        exit: 0,
+    }
 }
 
 /// A device member for this machine with write on `spaces`, let in by the library's key and

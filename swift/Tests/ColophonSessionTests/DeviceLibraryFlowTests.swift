@@ -666,7 +666,7 @@ import ColophonKeys
     }
 
     /// Step 2 of the full-system path: the phone lets an agent in from the line the `colophon` CLI prints (base64url of the
-    /// signed request), with an end it chooses, and the agent then shows under Apps & agents with that end.
+    /// signed request), with an end it chooses, and the agent then shows under Access with that end.
     @Test func letsAnAgentInFromItsRequestLineWithAnEnd() async throws {
         let fixture = try Fixture()
         let app = fixture.app("First")

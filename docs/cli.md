@@ -333,3 +333,14 @@ WantedBy=default.target
 
 Start with `systemctl --user enable --now colophon-mcp.service`. Read the log with
 `journalctl --user -u colophon-mcp.service`.
+
+## A second home
+
+`colophon homes` lists the library's homes. `colophon home add https://host/v1/libraries/<slot>`
+asks that home's provisioning door for a place (`COLOPHON_PROVISION_TOKEN` is its setup code when
+the door is token-gated) and appoints it with the library's key. Every member then syncs with every
+home the history names. The library's key is one key, so a change to its homes is not a full set
+(spec §8.7): it waits the library's recovery delay (3 days by default), and `home add` says when
+it takes effect. Adding the home from an app with the device and a passkey together (Library >
+Homes > Add a Home) takes effect at once. `docs/self-hosting/second-home.md` runs a home on your
+own computer.

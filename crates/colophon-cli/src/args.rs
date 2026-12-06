@@ -24,6 +24,10 @@ a library's owner (in its own --dir):
                       declare a namespace with your own record kinds (a JSON array of kind
                       documents); this machine's device gets a fresh key that writes it
   namespaces          the library's namespaces and their kinds
+  homes               the library's homes
+  home add <https://host/v1/libraries/<slot>>
+                      ask another home for a place and appoint it (COLOPHON_PROVISION_TOKEN is
+                      its setup code); with this key alone it waits the recovery delay
   write <namespace> <kind> <json> [--propose]
                       write one record as the acting member (a suggestion with --propose)
   say <text> [--to <member>]   a short message in notes (anyone reading notes reads it)
@@ -398,7 +402,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "request" | "approve" | "members" | "revoke" | "proposals" | "accept"
-        | "decline" | "import" | "namespace" | "namespaces" | "write" | "read" | "say"
+        | "decline" | "import" | "namespace" | "namespaces" | "home" | "homes" | "write" | "read" | "say"
         | "inbox" | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke"
         | "mcp-code" | "mcp-status" => Command::Ext {
             name: name.clone(),

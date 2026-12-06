@@ -217,9 +217,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let row = "Library"
         public static let keys = "Keys"
         public static let devices = "Devices"
-        public static let access = "Apps & agents"
+        public static let access = "Access"
         public static let letIn = "Let a Device In"
-        public static let letAgentIn = "Let an App or Agent In"
+        public static let letAgentIn = "Give an App or Agent Access"
         public static let advanced = "Advanced"
         public static let home = "Home"
         public static let homes = "Homes"
@@ -305,7 +305,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     public enum LetIn {
         public static let title = "Let a Device In"
-        public static let agentTitle = "Let an App or Agent In"
+        public static let agentTitle = "Give an App or Agent Access"
         public static let agentScanLine = "Point this camera at the code the app or agent shows, or paste its line."
         public static let endTitle = "Access"
         public static let endDay = "For a day"

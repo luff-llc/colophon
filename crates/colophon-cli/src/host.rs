@@ -359,6 +359,17 @@ impl Session {
         Ok(stores)
     }
 
+    /// Record the transitions that are due now (after a sync brought their receipts).
+    pub fn act_due(&mut self) -> CliResult<usize> {
+        let mut n = 0;
+        for w in self.engine.record_due()? {
+            self.replica.store(&w.stores)?;
+            n += 1;
+        }
+        self.persist()?;
+        Ok(n)
+    }
+
     /// Store blob chunks this member sealed in its replica; the next sync uploads them.
     pub fn store_chunks(&self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
         self.replica.store(stores)
