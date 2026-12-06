@@ -439,17 +439,16 @@ no-transform` and no `Content-Encoding`; with a CORS list, `Vary: Origin`, and f
 origin `Access-Control-Allow-Origin` and `Access-Control-Expose-Headers: ETag, Retry-After,
 WWW-Authenticate` (never `Allow-Credentials`). `OPTIONS` is answered before any slot, call or
 rate work: 204, with the allowed methods (`GET, POST, PUT, OPTIONS`) and headers
-(`Authorization, Colophon-Call, Content-Type, If-Match, If-None-Match`) and `Access-Control-Max-Age: 600` for a
+(`Authorization, Content-Type, If-Match, If-None-Match`) and `Access-Control-Max-Age: 600` for a
 listed origin's preflight.
 
 **Clients must send `Content-Length`.** A body without one is refused with 411. A proxy that passes
 chunked bodies through (some tunnels do) reaches the relay as 411.
 
-**Credentials.** At a home slot a bearer token authorizes nothing (it is ignored, with a warning
-at start-up). A request that needs a signed call takes `Authorization: Colophon <call>`. A client
-with a storage bearer token puts it in `Authorization: Bearer <token>` and sends the same
-base64url-encoded call in `Colophon-Call: <call>`. Bearer-only slots check the token and home slots
-verify the call. The home key
+**Credentials.** A home slot verifies signed calls sent in `Authorization: Colophon <call>`.
+The 0.3 storage relay uses `Authorization: Bearer <token>` on slots configured with a token.
+Those storage slots lack the `/head`, `/authority` and `/pending` endpoints used by a home session.
+The home key
 comes from a file (or the environment) and is imported as a non-extractable WebCrypto key, after
 checking that its `x`, `y` are the public half of its `d`: it is never logged, served or written
 to the data directory. `COLOPHON_RELAY_CLOCK_FILE` replaces the clock with the milliseconds in a
@@ -460,7 +459,7 @@ scheduler pass over every home slot and answers `{"ticked":true}` on stdout when
 real time. Without `--test-clock` stdin is not read.
 
 Production use is over TLS (directly, or behind Caddy/nginx or Tailscale, as for the 0.3 relay:
-pass `Authorization`, `Colophon-Call`, `If-None-Match`, `If-Match` and `Content-Length`, do not buffer bodies).
+pass `Authorization`, `If-None-Match`, `If-Match` and `Content-Length`, do not buffer bodies).
 
 A container image configured by environment variables, with its key, token and data on one
 volume, is described in [`docs/self-hosting/docker.md`](../docs/self-hosting/docker.md).

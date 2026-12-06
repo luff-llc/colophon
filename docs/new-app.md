@@ -43,14 +43,13 @@ HomeConfiguration(
     endpoint: URL(string: "https://relay.toolsperson.com/v1/libraries/<slot>/")!,   // https only
     label: "Toolsperson",
     request: { account in try await homeService.memberRequest(for: account) },     // the home's signed §9.1 request
-    bearerToken: storageToken,                                                      // optional, storage access only
     deliveryRoutes: [DeliveryRoute(kind: .push, address: pushToken, reaches: "this iPhone"),
                      DeliveryRoute(kind: .email, address: email, reaches: "mail")],
     registerRoutes: { account, routes in try await homeService.register(routes, for: account) })
 ```
 
-The app provisions it before the person creates the account: it asks its home service for a slot (the endpoint) and keeps the
-endpoint and token in its own configuration (not in the library). `request` is called once, at creation, with the new account's
+The app obtains the slot endpoint from its home service before the person creates the account and keeps the endpoint in its
+own configuration. `request` is called once, at creation, with the new account's
 ID, because a home's member request names the account; the session appoints the home in the same step. A home the account
 already names needs only `endpoint` (and `transport` in tests). `deliveryRoutes` are the two ways the home can reach the person
 about a pending change, for a home that offers notices; delivering notices is not part of 0.5 (spec §17.5), and two routes

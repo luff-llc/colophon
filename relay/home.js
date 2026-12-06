@@ -63,11 +63,8 @@ async function syncDir(dir) {
 }
 
 function colophonCall(req) {
-  const authorization = req.headers.authorization ?? '';
-  const call = /^Bearer [^\s]+$/.test(authorization)
-    ? req.headers['colophon-call']
-    : /^Colophon ([A-Za-z0-9_-]+)$/.exec(authorization)?.[1];
-  return typeof call === 'string' && /^[A-Za-z0-9_-]+$/.test(call) ? b64(Buffer.from(call, 'base64url')) : null;
+  const match = /^Colophon ([A-Za-z0-9_-]+)$/.exec(req.headers.authorization ?? '');
+  return match ? b64(Buffer.from(match[1], 'base64url')) : null;
 }
 
 function routedPath(section, rest) {

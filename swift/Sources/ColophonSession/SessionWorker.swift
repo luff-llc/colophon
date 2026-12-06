@@ -2129,7 +2129,6 @@ actor SessionWorker {
                 result.issues.append(HomeIssue(home: home.id, problem: .insecureEndpoint(configured.endpoint.absoluteString)))
                 continue
             }
-            if let token = configured.bearerToken { _ = try await engine.run { try $0.exchangeSetBearer(home: home.id, token: token) } }
             // The pass starts from fresh local state: the folder as listed now, the time now.
             let laterHome = folderRead
             folderRead = try await gated { () -> Bool in

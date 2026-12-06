@@ -296,7 +296,7 @@ fn home_world() -> HomeWorld {
 }
 
 #[test]
-fn signed_put_keeps_the_bearer_and_reports_a_named_refusal() {
+fn signed_put_reports_a_named_refusal_and_the_pass_continues() {
     let mut w = home_world();
     let home = w.s.home.clone();
     for show in ["first", "second"] {
@@ -305,7 +305,6 @@ fn signed_put_keeps_the_bearer_and_reports_a_named_refusal() {
             json!({"id":show,"url":format!("https://example.org/{show}"),"title":show}),
         );
     }
-    w.phone.exchange_set_bearer(&home, Some("synthetic-token".into()));
     let now = NOW + 1000;
     w.phone.advance(now).unwrap();
     w.phone.refresh(w.phone_src.listing()).unwrap();
@@ -319,11 +318,9 @@ fn signed_put_keeps_the_bearer_and_reports_a_named_refusal() {
             Step::Waiting => panic!("every request is answered"),
             Step::NeedCall(need) => w.phone.exchange_provide_call(&home, need.ticket, b"call").unwrap(),
             Step::Request(request) => {
-                assert!(request.headers.iter().any(|(name, value)|
-                    name == "Authorization" && value == "Bearer synthetic-token"));
                 let refusal = if request.method == Method::Put {
                     assert!(request.headers.iter().any(|(name, value)|
-                        name == "Colophon-Call" && value == "Y2FsbA"));
+                        name == "Authorization" && value == "Colophon Y2FsbA"));
                     assert!(!format!("{request:?}").contains("Y2FsbA"));
                     puts += 1;
                     puts == 1

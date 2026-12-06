@@ -69,12 +69,15 @@ describe('reference relay', () => {
     assert.equal(info.protocol, 'colophon/relay/3');
     assert.equal(info.limits.recordBytes, 10 * 1024 * 1024);
     assert.equal((await fetch(`${relay.base}/open`)).status, 200, 'open slots need no token');
+    for (const section of ['head', 'authority', 'pending']) {
+      assert.equal((await fetch(`${relay.home}/${section}`, { headers: auth })).status, 404, section);
+    }
   });
 
   test('put-if-absent, idempotent re-put, 412 on different bytes, exact bytes back', async () => {
     const bytes = Buffer.from('{"body":"AA==","signature":"BB=="}');
     const url = `${relay.home}/records/authority/00000001.json`;
-    assert.equal((await put(url, bytes, { ...auth, 'colophon-call': 'Y2FsbA', 'if-none-match': '*' })).status, 201);
+    assert.equal((await put(url, bytes)).status, 201);
     assert.equal((await put(url, bytes)).status, 200);
     assert.equal((await put(url, Buffer.from('{"different":true}'))).status, 412);
     const got = await fetch(url, { headers: auth });

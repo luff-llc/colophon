@@ -78,8 +78,6 @@ export interface HomeConfiguration {
    * the account. The session calls it with the new account's ID. Absent: the home is not appointed here.
    */
   request?: (account: string) => Promise<Uint8Array>;
-  /** Storage bearer token (access to the home's store only, never membership). */
-  bearerToken?: string;
   /** Default: `FetchHomeTransport`. */
   transport?: HomeTransport;
   /** Testing option: allow a plain `http` endpoint on a loopback address. */
