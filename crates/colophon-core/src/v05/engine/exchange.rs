@@ -19,11 +19,10 @@
 //! only when the home's numbers are strictly increasing. What a home does that cannot be
 //! followed is reported as a [`Fault`], never followed.
 //!
-//! **Credentials.** A bearer token is storage access only (0.3 §8.1). Where a home demands an
-//! `Authorization: Colophon <call>` (§13.4, §14), a 401 or 403 is reported as
-//! [`Fault::Unauthorized`] naming the audience and purpose; the host builds the call with
-//! [`Account::begin_call`](crate::v05::account::Account::begin_call) (it holds the signing keys)
-//! and gives it to [`Engine::exchange_authorize`]. The engine never signs.
+//! **Credentials.** A home uses `Authorization: Colophon <call>` (§13.4, §14). The engine asks
+//! for a call for requests that need one, including reads challenged by the home. The host uses
+//! [`Engine::exchange_begin_call`] to prepare the call, signs it with its own keys, and passes it
+//! to [`Engine::exchange_provide_call`].
 use super::{paths, Engine, Have, RecordSource};
 use crate::v05::account::intake::{receipt, Intake};
 use crate::v05::account::{Changes, Identity, Incoming};
@@ -68,8 +67,7 @@ pub enum Method {
     /// PUT.
     Put,
 }
-/// A request for the host to send. Its `Debug` shows `Authorization` as `<redacted>`: a call or
-/// a bearer token is a credential and must not reach logs.
+/// A request for the host to send. Its `Debug` redacts the `Authorization` header.
 #[derive(Clone)]
 pub struct Request {
     /// The ticket to answer with.
@@ -82,7 +80,7 @@ pub struct Request {
     /// account (public, carrying no credential), fetched when `headQuorum` is above 1 because a
     /// call needs that many homes' fresh heads: the host sends it to the home its URL names.
     pub url: String,
-    /// Headers, including `Authorization` when the engine holds a credential for it.
+    /// Headers, including `Authorization` when a request carries a call.
     pub headers: Vec<(String, String)>,
     /// The body (empty for a GET).
     pub body: Vec<u8>,
@@ -388,10 +386,8 @@ struct Home {
     stalls: u8,
     /// A foreign library, a rollback or a refusal: the rest of the pass is skipped.
     halted: bool,
-    bearer: Option<String>,
-    /// Learned from a 401: reads (or writes) of this home need a call each.
+    /// Learned from a challenge: reads from this home need a call each.
     require_read: bool,
-    require_write: bool,
     /// A request waiting for its call, and the call given for it.
     awaiting: Option<(u64, Queued)>,
     provided: Option<(u64, String)>,
@@ -447,9 +443,7 @@ impl Default for Home {
             inflight: None,
             stalls: 0,
             halted: false,
-            bearer: None,
             require_read: false,
-            require_write: false,
             awaiting: None,
             provided: None,
             ahead: None,
@@ -603,15 +597,6 @@ impl<S: RecordSource> Engine<S> {
         self.account.homes()
     }
 
-    /// Set the bearer token (storage access only) for a home.
-    pub fn exchange_set_bearer(&mut self, home: &str, token: Option<String>) {
-        self.exchange
-            .homes
-            .entry(home.to_string())
-            .or_default()
-            .bearer = token;
-    }
-
     /// Give the engine the call the host built for the request `NeedCall` named. It is bound to
     /// that ticket, consumed by it, and attached to nothing else (§12.4: calls are not reused).
     pub fn exchange_provide_call(&mut self, home: &str, ticket: u64, call: &[u8]) -> Result<()> {
@@ -735,15 +720,10 @@ impl<S: RecordSource> Engine<S> {
                 h.phase = Phase::Done;
             }
             if let Some(item) = h.queue.pop_front() {
-                // A batch always carries its own `colophon.home.read` call (0.6 W1), whatever
-                // single reads need.
+                // Batch reads and non-public writes always carry a call. Single reads can
+                // start without one until challenged.
                 let needs = matches!(item.0, Tag::PullBatch { .. })
-                    || (!is_public(&item.0)
-                        && if item.1 == Method::Get {
-                            h.require_read
-                        } else {
-                            h.require_write
-                        });
+                    || (!is_public(&item.0) && (item.1 != Method::Get || h.require_read));
                 let ticket = self.exchange.next_ticket;
                 self.exchange.next_ticket += 1;
                 if needs {
@@ -833,14 +813,10 @@ impl<S: RecordSource> Engine<S> {
             Tag::PeerHead { base, .. } => base.clone(),
             _ => endpoint.to_string(),
         };
-        let h = self.home_mut(home);
-        if matches!(tag, Tag::PeerHead { .. }) {
-            // Another home's public head: no credential of this home goes with it.
-        } else if let Some(c) = &call {
+        if let Some(c) = &call {
             headers.push(("Authorization".into(), format!("Colophon {c}")));
-        } else if let Some(b) = h.bearer.clone() {
-            headers.push(("Authorization".into(), format!("Bearer {b}")));
         }
+        let h = self.home_mut(home);
         h.carried_call = call.is_some();
         h.last_item = Some(item);
         h.inflight = Some((ticket, tag));
@@ -1657,9 +1633,7 @@ impl<S: RecordSource> Engine<S> {
         };
         let mut report = Report::default();
         let pulls = matches!(tag, Tag::PullRecord { .. } | Tag::PullBatch { .. });
-        // A 401/403: a home that wants a call for this kind of request says so once; the
-        // request is asked again with a fresh call. A request that carried a call and was
-        // refused, or a public one, ends the pass.
+        // A 401/403 can challenge a single read. Retry that read with a fresh call.
         if let Tag::PeerHead { peer, .. } = &tag {
             self.home_mut(home).last_item = None;
             self.on_peer_head(peer, &response, &mut report)?;
@@ -1671,10 +1645,11 @@ impl<S: RecordSource> Engine<S> {
             let item = self.home_mut(home).last_item.take();
             let carried = self.home_mut(home).carried_call;
             // 401 asks for a call (§14: "a request that needs a call and carries none is answered 401").
-            // A 403 to a request that carried no call and names a `refused:` result refuses that
-            // request: a call would not change it, so it is not asked again with one. A 403 with no
-            // result is still taken as asking for a call, as before.
-            if response.status == 403 && !carried {
+            // A named 403 refuses an individual PUT, including one that carried a call.
+            // For other requests, preserve the read challenge and signed-call handling.
+            if response.status == 403
+                && (!carried || item.as_ref().is_some_and(|i| i.1 == Method::Put))
+            {
                 if let Some(code) = refusal_result(&response.body) {
                     report.faults.push(Fault::Refused {
                         home: home.into(),
@@ -1684,15 +1659,13 @@ impl<S: RecordSource> Engine<S> {
                     return Ok(report);
                 }
             }
-            if let (Some(item), false, false) = (item.clone(), carried, is_public(&tag)) {
-                let h = self.home_mut(home);
+            if let (Some(item), false, false) = (item.as_ref(), carried, is_public(&tag)) {
                 if item.1 == Method::Get {
+                    let h = self.home_mut(home);
                     h.require_read = true;
-                } else {
-                    h.require_write = true;
+                    h.queue.push_front(item.clone());
+                    return Ok(report);
                 }
-                h.queue.push_front(item);
-                return Ok(report);
             }
             let method = item.map_or(Method::Get, |i| i.1);
             let audience = self

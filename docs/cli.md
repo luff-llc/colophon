@@ -1,5 +1,24 @@
 # Colophon CLI
 
+## Install
+
+`colophon` is one Rust binary, shipped two ways from one commit.
+
+- **npm or Bun.** A release has `colophon-cli-<version>.tgz` (`@colophon/cli`, a small launcher) and one
+  `colophon-cli-<platform>-<arch>-<version>.tgz` per platform built (`@colophon/cli-darwin-arm64`,
+  `-linux-x64`, ...) holding the binary. Install the launcher with your machine's package, by absolute path:
+
+  ```sh
+  npm install -g /abs/colophon-cli-darwin-arm64-<version>.tgz /abs/colophon-cli-<version>.tgz
+  # or: bun add -g /abs/colophon-cli-darwin-arm64-<version>.tgz /abs/colophon-cli-<version>.tgz
+  colophon --help
+  ```
+
+  The launcher runs the binary with your arguments, streams, exit code and signals unchanged.
+  `COLOPHON_CLI_BINARY` points it at another binary. Build both packages from a checkout with
+  `bash scripts/package-release.sh --only cli,cli-native` (each machine builds its own platform).
+- **Cargo.** `cargo install --locked --path crates/colophon-cli` from a checkout.
+
 ## Fifteen minutes on a local home
 
 `colophon` is one Rust binary (`crates/colophon-cli`). Use Rust with its wasm target and
@@ -30,7 +49,7 @@ COLOPHON_HOME_WASM="${CARGO_TARGET_DIR:-$PWD/target}/wasm32-unknown-unknown/rele
   bun relay/server.js --config .cli-relay/relay.json
 ```
 
-In another shell at the checkout root:
+Install the package as shown above. In another shell at the checkout root:
 
 ```sh
 export SSL_CERT_FILE="$PWD/.cli-relay/tls.crt"   # trust the local home's certificate

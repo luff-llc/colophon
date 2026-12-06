@@ -877,8 +877,6 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call(
     ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_set_bearer(
-    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_want_blob(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_finish(
@@ -1447,8 +1445,6 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_next(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_provide_call(`ptr`: Long,`home`: RustBuffer.ByValue,`ticket`: Long,`call`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_set_bearer(`ptr`: Long,`home`: RustBuffer.ByValue,`token`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_want_blob(`ptr`: Long,`home`: RustBuffer.ByValue,`namespace`: RustBuffer.ByValue,`digest`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -2346,9 +2342,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call() and 0xFFFF) != 55178) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_set_bearer() and 0xFFFF) != 32032) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_want_blob() and 0xFFFF) != 40897) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2892,7 +2885,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_eof() and 0xFFFF) != 25145) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_received() and 0xFFFF) != 26097) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_received() and 0xFFFF) != 21253) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_send_close() and 0xFFFF) != 49912) {
@@ -4781,11 +4774,6 @@ public interface AccountEngineInterface {
     fun `exchangeProvideCall`(`home`: kotlin.String, `ticket`: kotlin.ULong, `call`: kotlin.ByteArray)
     
     /**
-     * Set (or clear, with an empty string) the storage bearer token for a home.
-     */
-    fun `exchangeSetBearer`(`home`: kotlin.String, `token`: kotlin.String)
-    
-    /**
      * Queue the pulls of the chunks of a blob this device lacks. Returns how many.
      */
     fun `exchangeWantBlob`(`home`: kotlin.String, `namespace`: kotlin.String, `digest`: kotlin.String): kotlin.ULong
@@ -6118,24 +6106,6 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterString.lower(`home`),
         FfiConverterULong.lower(`ticket`),
         FfiConverterByteArray.lower(`call`),_status)
-}
-    }
-    
-    
-
-    
-    /**
-     * Set (or clear, with an empty string) the storage bearer token for a home.
-     */
-    @Throws(AccountException::class)override fun `exchangeSetBearer`(`home`: kotlin.String, `token`: kotlin.String)
-        = 
-    callWithHandle {
-    uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_set_bearer(
-        it,
-        
-        FfiConverterString.lower(`home`),
-        FfiConverterString.lower(`token`),_status)
 }
     }
     
@@ -13226,7 +13196,7 @@ public interface WebSocketClientInterface {
     fun `eof`(`nowMs`: kotlin.Long): List<WebSocketEffect>
     
     /**
-     * Bytes arrived (any chunk, at most 64 KiB).
+     * Bytes arrived (any chunk, at most 1 MiB).
      */
     fun `received`(`bytes`: kotlin.ByteArray, `nowMs`: kotlin.Long): List<WebSocketEffect>
     
@@ -13455,7 +13425,7 @@ open class WebSocketClient: Disposable, AutoCloseable, WebSocketClientInterface
 
     
     /**
-     * Bytes arrived (any chunk, at most 64 KiB).
+     * Bytes arrived (any chunk, at most 1 MiB).
      */
     @Throws(AccountException::class)override fun `received`(`bytes`: kotlin.ByteArray, `nowMs`: kotlin.Long): List<WebSocketEffect> {
             return FfiConverterSequenceTypeWebSocketEffect.lift(

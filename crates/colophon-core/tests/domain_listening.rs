@@ -14,6 +14,7 @@ fn op(n: u64, kind: &str, payload: Value) -> OperationView {
         author_label: "Listener".into(),
         origin: "person".into(),
         clock: n,
+        authority: None,
         created: "2026-11-06T12:00:00Z".into(),
         payload,
     }

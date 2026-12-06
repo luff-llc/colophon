@@ -1,6 +1,6 @@
 import XCTest
 
-/// UI tests of the flows one device can run alone, against the local home service (apps/test-home, started by
+/// UI tests of the flows one device can run alone, against the local home (scripts/local-home.sh, started by
 /// `scripts/build-test-ios.sh --test`). The `testScript…` steps are single steps of the two-device run (iPhone and
 /// Android); they take their input from `TEST_RUNNER_COLOPHON_NOTE` and are run one at a time with -only-testing.
 @MainActor final class ColophonTestUITests: XCTestCase {
@@ -43,7 +43,7 @@ import XCTest
         for _ in 0..<8 where !create.exists { app.swipeUp() }
         wait(create, 20)
         create.tap()
-        wait(app.navigationBars["Notes"], 90, "the account was not created; is apps/test-home running?")
+        wait(app.navigationBars["Notes"], 90, "the account was not created; is the local home running?")
         waitEnabled(app.buttons["addNote"], 90)
     }
 

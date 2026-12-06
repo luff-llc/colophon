@@ -745,33 +745,29 @@ begin_methods! {
         let sd = seeds32(s, 1)?;
         done(e.account().begin_rekey(&names(namespaces, "namespaces")?, &names(signers, "signers")?, sd[0]))
     }
-    /// Declare namespaces after the genesis (`namespace.add`). `declarations_json` is an array
-    /// of `{"namespace": name, "kinds": [kind documents]}`. Each namespace starts at epoch 1,
-    /// sealed to the vault only; a member reaches it under a grant made afterwards. The signers
-    /// must meet the control rule. 32 bytes of entropy.
+    /// Declare namespaces with their kinds and optional grants to existing members.
+    /// Requires control. 32 bytes of entropy.
     fn begin_add_namespaces(declarations_json: String, signers: Vec<String>) AddNamespaces |e, s| {
         use colophon_core::v05::write::records::NamespaceDeclaration;
         let sd = seeds32(s, 1)?;
-        let Value::Array(items) = auth_json(&declarations_json, "the declarations")? else {
-            return Err(AccountError::bad("the declarations are an array"));
-        };
-        let mut declarations = Vec::with_capacity(items.len());
-        for item in items {
-            let (Some(namespace), Some(kinds), true) = (
-                item.get("namespace").and_then(Value::as_str),
-                item.get("kinds").and_then(Value::as_array),
-                item.as_object().is_some_and(|m| m.len() == 2),
-            ) else {
-                return Err(AccountError::bad(
-                    "a declaration is {namespace, kinds} and nothing else",
-                ));
-            };
-            declarations.push(NamespaceDeclaration {
-                namespace: namespace.to_string(),
-                kinds: kinds.clone(),
-            });
-        }
+        let declarations: Vec<NamespaceDeclaration> = serde_json::from_value(auth_json(&declarations_json, "the declarations")?)
+            .map_err(|err| AccountError::bad(&err.to_string()))?;
         done(e.account().begin_add_namespaces(&declarations, &names(signers, "signers")?, sd[0]))
+    }
+    /// Replace one kind with an additive higher version. Requires control. No entropy.
+    fn begin_update_kind(namespace: String, document_json: String, signers: Vec<String>) UpdateKind |e, s| {
+        no_entropy(s)?;
+        done(e.account().begin_update_kind(&namespace, auth_json(&document_json, "the kind document")?, &names(signers, "signers")?))
+    }
+    /// Prepare this person's controller signature on a project member-link proof. No entropy.
+    fn begin_member_link_proof(project: String, member: String, home: String) MemberLinkProof |e, s| {
+        no_entropy(s)?;
+        done(e.account().begin_member_link_proof(&project, &member, &home))
+    }
+    /// Store a member-link proof in the project under its control rule. No entropy.
+    fn begin_link_member(proof_json: String, signers: Vec<String>) LinkMember |e, s| {
+        no_entropy(s)?;
+        done(e.account().begin_link_member(auth_json(&proof_json, "the member-link proof")?, &names(signers, "signers")?))
     }
     /// An immediate additive `keyring` entry: controllers (typed), already-built slots (JSON
     /// each, at most 1 MiB in all) and policy fields (JSON, or empty). No entropy.
@@ -1252,6 +1248,10 @@ impl AccountEngine {
     pub fn namespaces_json(&self) -> Result<String, AccountError> {
         self.run(|e| write_json!(e.account().declared_namespaces()))
     }
+    /// The stored proof for one member, pending verification against the person's home.
+    pub fn member_link_proof_json(&self, member: String) -> Result<Option<String>, AccountError> {
+        self.run(|e| Ok(e.account().member_link_proof(&member).map(Value::to_string)))
+    }
     /// A namespace's folded view: JSON `{"ok":true,"value":{..}}` or `{"ok":false,"reason",..}`.
     pub fn view_json(&self, namespace: String) -> Result<String, AccountError> {
         self.run(|e| outcome_json!(e.view(&namespace)?))
@@ -1451,16 +1451,6 @@ impl AccountEngine {
     /// The homes the account names, as the exchange sees them.
     pub fn exchange_homes(&self) -> Result<Vec<Home>, AccountError> {
         self.run(|e| Ok(e.exchange_homes().iter().map(cv::home).collect()))
-    }
-    /// Set (or clear, with an empty string) the storage bearer token for a home.
-    pub fn exchange_set_bearer(&self, home: String, token: String) -> Result<(), AccountError> {
-        if token.len() > 8192 {
-            return Err(AccountError::bound("a bearer token is at most 8 KiB"));
-        }
-        self.run(|e| {
-            e.exchange_set_bearer(&home, (!token.is_empty()).then_some(token));
-            Ok(())
-        })
     }
     /// The next step of a pass with `home`: a request to send, a request that needs a fresh
     /// call, a request to wait for, or done.

@@ -1487,11 +1487,6 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func exchangeProvideCall(home: String, ticket: UInt64, call: Data) throws 
     
     /**
-     * Set (or clear, with an empty string) the storage bearer token for a home.
-     */
-    func exchangeSetBearer(home: String, token: String) throws 
-    
-    /**
      * Queue the pulls of the chunks of a blob this device lacks. Returns how many.
      */
     func exchangeWantBlob(home: String, namespace: String, digest: String) throws  -> UInt64
@@ -2590,19 +2585,6 @@ open func exchangeProvideCall(home: String, ticket: UInt64, call: Data)throws   
         FfiConverterString.lower(home),
         FfiConverterUInt64.lower(ticket),
         FfiConverterData.lower(call),uniffiCallStatus
-    )
-}
-}
-    
-    /**
-     * Set (or clear, with an empty string) the storage bearer token for a home.
-     */
-open func exchangeSetBearer(home: String, token: String)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_exchange_set_bearer(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(home),
-        FfiConverterString.lower(token),uniffiCallStatus
     )
 }
 }
@@ -7194,7 +7176,7 @@ public protocol WebSocketClientProtocol: AnyObject, Sendable {
     func eof(nowMs: Int64) throws  -> [WebSocketEffect]
     
     /**
-     * Bytes arrived (any chunk, at most 64 KiB).
+     * Bytes arrived (any chunk, at most 1 MiB).
      */
     func received(bytes: Data, nowMs: Int64) throws  -> [WebSocketEffect]
     
@@ -7352,7 +7334,7 @@ open func eof(nowMs: Int64)throws  -> [WebSocketEffect]  {
 }
     
     /**
-     * Bytes arrived (any chunk, at most 64 KiB).
+     * Bytes arrived (any chunk, at most 1 MiB).
      */
 open func received(bytes: Data, nowMs: Int64)throws  -> [WebSocketEffect]  {
     return try  FfiConverterSequenceTypeWebSocketEffect.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -21688,9 +21670,6 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call() != 55178) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_set_bearer() != 32032) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_want_blob() != 40897) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22234,7 +22213,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_websocketclient_eof() != 25145) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_websocketclient_received() != 26097) {
+    if (uniffi_colophon_ffi_checksum_method_websocketclient_received() != 21253) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_websocketclient_send_close() != 49912) {

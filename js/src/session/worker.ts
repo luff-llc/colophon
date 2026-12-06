@@ -8,11 +8,11 @@ import type {
   PrfRequest, RemovalFollowUp, Report, RequestInfo, SealedSeed, SigningStep, SlotInfo, Standing, Status, Store, UnlockInput, Written, NamespaceRevision,
 } from './records.js';
 import { closeAll, withEntropy } from './secrets.js';
-import { homeRefusal, HomeLimits, type HomeAnswer, type HomeIssue, type HomeProblem, type HomeRequest, type HomeTransport } from './transport.js';
+import { FetchHomeTransport, homeRefusal, HomeLimits, type HomeAnswer, type HomeIssue, type HomeProblem, type HomeRequest, type HomeTransport } from './transport.js';
 import {
   ConfiguredHome, emptyNotices, noDuties, noticesFrom, phaseUsable, samePhase, SessionRefusal,
   type AccessRequest, type ApprovalStart, type DeadTransition, type DomainCommand, type HomeFault, type HostDuties, type RemovalCard, type RouteState,
-  type SessionConfiguration, type SessionNotices, type ScannedRequest, type SessionPhase, type SessionSnapshot, type WriteReceipt,
+  type LinkedPerson, type SessionConfiguration, type SessionNotices, type ScannedRequest, type SessionPhase, type SessionSnapshot, type WriteReceipt,
   type ServiceGrant, type ServiceTerms,
 } from './types.js';
 import { glue, isAccountFault, makeFault, plain } from './wasm.js';
@@ -1027,15 +1027,17 @@ export class SessionWorker {
     }
   }
 
-  /**
-   * Declares namespaces after the account exists (`namespace.add`): `declarationsJson` is an array of
-   * `{"namespace", "kinds"}`, each namespace with its kind documents. The owner's control rule signs. Each namespace
-   * starts its own key line, sealed to the vault only: no member gains access, this device's included.
-   */
+  /** Declares namespaces with their kinds and optional member grants. */
   addNamespaces(declarationsJson: string, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
       const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
       await owner.execute(custody, e => withEntropy(32, entropy => e.begin_add_namespaces(declarationsJson, signers, entropy)), this.persistOn(owner), waiting);
+    });
+  }
+  updateKind(namespace: string, document: string, signal?: AbortSignal): Promise<SessionSnapshot> {
+    return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
+      await owner.execute(custody, e => e.begin_update_kind(namespace, document, signers, NOTHING), this.persistOn(owner), waiting);
     });
   }
   /**
@@ -1050,6 +1052,84 @@ export class SessionWorker {
       await this.approveOwnMember(owner, account, ownerId, custody, waiting);
     });
   }
+  memberLinkProof(project: string, member: string, home: string, signal: AbortSignal): Promise<Uint8Array> {
+    return this.gated(async () => {
+      return this.withOwner(signal, async (owner, custody, _id, waiting) => {
+        const result = await owner.execute(custody, e => e.begin_member_link_proof(project, member, base(home), NOTHING), undefined, waiting);
+        if (!result.artifact) throw new SessionError('notReady');
+        return result.artifact;
+      });
+    });
+  }
+
+  linkMember(proof: Uint8Array, transport: HomeTransport | undefined, signal: AbortSignal): Promise<SessionSnapshot> {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(proof);
+    return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      const claim = this.memberLinkClaim(text);
+      if (claim.project !== this.accountId) throw makeFault('Malformed', 'malformed', 'The proof names another project.');
+      await this.verifyMemberLink(text, claim, transport, waiting);
+      const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
+      await owner.execute(custody, e => e.begin_link_member(text, signers, NOTHING), this.persistOn(owner), waiting);
+    });
+  }
+
+  linkedPerson(member: string, transport: HomeTransport | undefined, signal: AbortSignal): Promise<LinkedPerson | undefined> {
+    return this.gated(async () => {
+      const proof = this.requireEngine().run(e => e.member_link_proof_json(member));
+      if (proof === undefined) return undefined;
+      const claim = this.memberLinkClaim(proof);
+      if (claim.project !== this.accountId || claim.member !== member) {
+        throw makeFault('Malformed', 'malformed', 'The proof names another project member.');
+      }
+      await this.verifyMemberLink(proof, claim, transport, this.waiting(signal));
+      return { account: claim.account, home: claim.home, controller: claim.controller };
+    });
+  }
+
+  private memberLinkClaim(proof: string): LinkedPerson & { project: string; member: string } {
+    return JSON.parse(glue.account_member_link_claim(proof));
+  }
+
+  private async verifyMemberLink(proof: string, claim: LinkedPerson, transport: HomeTransport | undefined, signal: AbortSignal): Promise<void> {
+    const configured = this.homes.find(home => base(home.endpoint) === claim.home);
+    const sender = transport ?? configured?.transport ?? new FetchHomeTransport();
+    const waiting = AbortSignal.any([signal, AbortSignal.timeout(this.exchangeTimeMs)]);
+    const get = async (path: string) => {
+      throwIfAborted(waiting);
+      const request: HomeRequest = { method: 'GET', url: claim.home + path, body: NOTHING, headers: [] };
+      let answer = await raceAbort(sender.send(request, waiting), waiting);
+      if ((answer.status === 401 || answer.status === 403) && path.startsWith('/authority?')
+          && configured && claim.account === this.accountId) {
+        const { signing } = await this.memberKeys.publicKeys();
+        const prepared = withEntropy(32, id => glue.AccountHistoryRead.prepare(new glue.HistoryReadSpec(
+          claim.account, 1n, claim.account, signing, claim.home, path, id, glue.account_format_date(BigInt(this.nowMs)),
+        )));
+        try {
+          const step = plain<SigningStep>(prepared.step());
+          const signature = await raceAbort(this.memberKeys.sign(step.body, waiting), waiting);
+          const { authorization } = plain<{ authorization: string }>(prepared.finish(new glue.Signature(signature, undefined, undefined)));
+          request.headers.push({ name: 'Authorization', value: authorization });
+          answer = await raceAbort(sender.send(request, waiting), waiting);
+        } finally { prepared.free(); }
+      }
+      if (answer.status !== 200) throw makeFault('Unavailable', homeRefusal(answer)?.code ?? 'unavailable', `Person's home returned HTTP ${answer.status}.`);
+      return answer.body;
+    };
+    const entries: Uint8Array[] = [];
+    let bytes = 0;
+    for (;;) {
+      const page = plain<{ entries: { bytes: Uint8Array }[]; more: boolean }>(
+        glue.account_history_page(await get(glue.account_history_page_path(BigInt(entries.length)))),
+      );
+      if (page.more && !page.entries.length) throw makeFault('Malformed', 'malformed', "The person's history page made no progress.");
+      for (const entry of page.entries) { entries.push(entry.bytes); bytes += entry.bytes.length; }
+      if (entries.length > 2 ** 18 || bytes > 256 * 1024 * 1024) throw makeFault('Unavailable', 'unavailable', "The person's history exceeds the download bounds.");
+      if (!page.more) break;
+    }
+    const head = await get('/head');
+    glue.account_verify_member_link(proof, head, entries.map(bytes => new glue.ByteString(bytes)), BigInt(this.nowMs));
+  }
+
   /** Every declared namespace with its kind documents, from the verified history (`namespaces_json`). */
   declaredNamespaces(): string { return this.requireEngine().run(e => e.namespaces_json()); }
 
@@ -1153,8 +1233,6 @@ export class SessionWorker {
       }
       this.waitingIssue.delete(home.id);
       if (!configured.isAllowed) { result.issues.push({ home: home.id, problem: { kind: 'insecureEndpoint', url: configured.endpoint } }); continue; }
-      const token = configured.configuration.bearerToken;
-      if (token !== undefined) engine.run(e => e.exchange_set_bearer(home.id, token));
       // The pass starts from fresh local state.
       await this.gated(async () => {
         plain(engine.run(e => e.advance(BigInt(this.nowMs))));
@@ -1256,7 +1334,7 @@ export class SessionWorker {
                 const signed = request.headers.some(h => h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon '));
                 if (answer.status === 401) {
                   // The challenge for a call: the engine asks for one.
-                } else if (answer.status === 403 && signed) {
+                } else if (answer.status === 403 && signed && request.method !== glue.HttpMethod.Put) {
                   // This device's signed call was refused: the engine is told, then the pass ends with the home's word.
                   refusedCall = problem;
                 } else {

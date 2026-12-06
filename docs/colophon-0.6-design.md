@@ -54,10 +54,7 @@ tested against the owner's own library.
    call checking are on this branch; the join request from an identifier is not.)
 3. **Record kinds outside the core.** A kind is a document: name, version, typed fields with
    bounds, required fields, a size bound and one merge rule. The core validates and merges by
-   rule name. No code runs from a kind document.
-   *In the core, wasm, the JS session and the CLI (3 December). The Swift and Kotlin bindings
-   export the engine calls (`beginAddNamespaces`, `namespacesJson`); their sessions have no
-   method for adding a namespace yet.* The format, closed (an unknown field, type or rule is `malformed`):
+   rule name. No code runs from a kind document. The original version 1 is closed:
 
    ```json
    {"name": "item", "version": 1, "merge": "fields",
@@ -75,19 +72,34 @@ tested against the owner's own library.
      carried it; the record is listed once it holds every required field) and `append` (every
      operation is its own item, never merged). "Latest" is the fold order the core already
      has: clock, then author, then operation ID. `set` and `counter` are not in the format.
-   - A namespace declared with kinds folds through one reducer. An operation of a kind the
-     namespace does not declare, or with a payload outside its document, is refused before
-     signing; one signed anyway is counted (`invalid`) and changes nothing.
-   - Queries: `read`, `kinds`, `get {kind, id}` and `list {kind, limit, cursor}`.
-   - Kind documents are fixed when their namespace is declared. Changing a kind, deleting a
-     record and the `export` of kind documents are not built.
+   - After 0.6.0, version 2 adds an optional closed `rules` object. `transitions` maps a field
+     to previous values and allowed next values. The empty source supplies the initial choices
+     when the prior field is absent or holds an empty string. Allowed next values are nonempty.
+     `requiredWhen` maps `field=value` to fields that must exist in the resulting record.
+     `writers` maps a field to member IDs, `any`, or `controllers`. A member proves controller
+     standing with a same-account member link. The authority cited by the operation determines
+     that standing. A replace cannot clear a transition field or bypass its writer rule.
+   - Every reader with the namespace key checks the rules at the operation's position in fold order. An SDK
+     refuses an invalid write before signing. An invalid signed payload increments `invalid`
+     and leaves the record alone. Homes verify the signed kind authority without opening records.
+   - `kind.update` needs the control rule and carries the namespace and complete replacement
+     document. A higher version can add optional fields, widen bounds, or add allowed
+     transitions and writers. The merge rule, required fields and existing conditions stay
+     fixed. Each operation uses the document at its cited authority. Updates in the v2 format
+     can use versions 3 and higher. A v1-only reader answers `newerFormat` on the new entry kinds.
+   - Queries are `read`, `kinds`, `get {kind, id}`, `list {kind, limit, cursor}` and
+     `invalidOperations {}`. The last query lists each operation the kind fold rejected,
+     with its ID, record, author, kind and reason, in fold order. These results can change
+     when a reader learns of an earlier concurrent operation.
    - The four built-in domains are still compiled into the core and are chosen by namespace
      name when a namespace has no kind documents. Converting them is not done.
    - Examples in use: `docs/domains/board.kinds.json`, `docs/domains/typeset.kinds.json`.
-4. **Namespaces after creation.** A controller-signed `namespace.add` entry adds namespaces,
-   each with its kind documents, and starts each key line at epoch 1 sealed to the vault and to
-   no member. Existing members get it only by a new grant.
-   *Built (3 December), in the current authority format: there is no layout raise.* The entry:
+4. **Namespaces after creation.** A controller-signed `namespace.add` starts each new namespace at
+   epoch 1, sealed to the vault. The version-2 authority form, `namespace.add.v2`, carries v2 kind
+   documents and can also grant existing current members access to the new namespace. Each
+   declaration lists its members and their access, with one matching epoch seal per recipient
+   and the vault seal. The normal control rule applies. Existing grants on other namespaces
+   retain their bounds. An older reader stops at the new entry with `newerFormat`.
 
    ```json
    {"kind": "namespace.add",
@@ -111,6 +123,12 @@ tested against the owner's own library.
    revoke) and needs no new key, so an app that adds a kind of data costs no re-approval on
    every device. A record is judged by the access in force at the authority sequence it cites,
    so a later widen never admits an earlier write.
+   A project also stores a controller-approved `member.link` attestation. The person's controller
+   signs the person and project account IDs, the project member ID, and a pin to the person's
+   history. The project fold stores foreign links unverified. Only verified same-account links
+   can establish `controllers` writer standing. Before showing a foreign link, the JS session's
+   `linkedPerson(memberId)` must verify the proof against the person's history and a fresh
+   signed head from the person's home. The CLI shows the verified link in `members`.
 5. **Live cells in apps.** The 0.6 sessions, cells and stream already exist; 0.6 ships them in
    use: now playing in Taupe, reading now in Tawny, presence and claims for agents.
 6. **Export.** One command and one SDK call writes the authority history, the decrypted records

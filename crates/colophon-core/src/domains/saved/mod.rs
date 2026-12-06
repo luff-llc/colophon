@@ -108,6 +108,18 @@ struct Graph {
     item: String,
     source: String,
 }
+impl Graph {
+    fn revision(&self, revision: Option<&str>) -> Option<&Value> {
+        match revision {
+            Some(revision) => self
+                .nodes
+                .get(revision)
+                .or_else(|| self.nodes.values().find(|v| v["revision"] == revision)),
+            None if self.heads.len() == 1 => self.heads.first().and_then(|id| self.nodes.get(id)),
+            None => None,
+        }
+    }
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Feed {
     value: Value,
@@ -241,6 +253,10 @@ pub fn validate_with_sources(
                     host.verify_anchor(source.get("manifest").unwrap_or(&source["value"]), anchor)?;
                 }
             }
+        }
+        "reviseConnection" => {
+            validate::connection_creation(p)?;
+            state.check_connection_creation(p)?;
         }
         _ => {}
     }
@@ -926,10 +942,6 @@ impl SavedState {
         }
         Ok(())
     }
-    fn endpoint(&self, e: &Value) -> Result<()> {
-        self.source(strv(e, "source"), strv(e, "item"))?;
-        self.evidence(e)
-    }
 }
 fn order(v: &Value) -> (u64, &str, &str) {
     (
@@ -1057,13 +1069,25 @@ impl SavedState {
             }
         } else if o.kind == "reviseConnection" {
             ensure(p["source"] != p["target"], "identicalEndpoints")?;
-            for e in [&p["source"], &p["target"]] {
-                if !self.sources.contains_key(strv(e, "source")) {
-                    return self.defer(o, &dependency("source", strv(e, "source")));
+            let endpoints = [&p["source"], &p["target"]];
+            for endpoint in endpoints {
+                let item = strv(endpoint, "item");
+                match endpoint["source"].as_str() {
+                    Some(source) if !self.sources.contains_key(source) => {
+                        return self.defer(o, &dependency("source", source));
+                    }
+                    None if !self.items.contains_key(item) => {
+                        return self.defer(o, &dependency("item", item));
+                    }
+                    _ => {}
                 }
             }
-            self.endpoint(&p["source"])?;
-            self.endpoint(&p["target"])?;
+            for endpoint in endpoints {
+                if let Some(source) = endpoint["source"].as_str() {
+                    self.source(source, strv(endpoint, "item"))?;
+                    self.evidence(endpoint)?;
+                }
+            }
             if let Some(g) = self.connections.get(root) {
                 if let Some(n) = g.nodes.values().next() {
                     ensure(
@@ -1582,13 +1606,35 @@ pub(crate) fn validate_command_input(kind: &str, input: &Value) -> bool {
         author_label: String::new(),
         origin: "person".into(),
         clock: 0,
+        authority: None,
         created: String::new(),
         payload: input.clone(),
+    })
+    .and_then(|()| {
+        if kind == "reviseConnection" {
+            validate::connection_creation(input)?;
+        }
+        Ok(())
     })
     .is_ok()
 }
 
 impl SavedState {
+    // Before signing, check the state observed by the writer. Replay never checks
+    // tombstones for connections, so a concurrent delete cannot change admission
+    // by sorting before the connection, and existing edges remain revisable.
+    pub(crate) fn check_connection_creation(&self, p: &Value) -> Result<()> {
+        if arr(&p["parents"]).is_empty() {
+            for endpoint in [&p["source"], &p["target"]] {
+                ensure(
+                    !self.items.get(strv(endpoint, "item")).is_some_and(|item| item.value["deleted"] == true),
+                    "connection endpoint item is deleted",
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn identity_exists(&self, category: &str, id: &str) -> bool {
         match category {
             "item" => self.items.contains_key(id),

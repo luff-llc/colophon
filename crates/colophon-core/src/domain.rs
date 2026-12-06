@@ -3,8 +3,8 @@ use crate::domains::books::{BooksState, ReadingBooks};
 use crate::model::OperationView;
 use crate::v05::kinds::{KindState, Kinds};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 /// A portable tool/operation/query description using JSON Schema.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -272,7 +272,10 @@ pub(crate) enum ProjectionState {
     Podcasts(Box<PodcastsState>),
     Notes(NotesState),
     /// A namespace declared with kind documents: the one generic reducer.
-    Kinds(Box<KindState>),
+    Kinds {
+        state: Box<KindState>,
+        invalid_operations: Vec<Value>,
+    },
     Unknown,
 }
 impl ProjectionState {
@@ -280,7 +283,10 @@ impl ProjectionState {
     /// one of the built-in domains by name, or holds its operations with an empty fold.
     pub fn new(namespace: &str, kinds: Option<&Arc<Kinds>>) -> Self {
         if let Some(kinds) = kinds {
-            return Self::Kinds(Box::new(KindState::new(kinds.clone())));
+            return Self::Kinds {
+                state: Box::new(KindState::new(kinds.clone())),
+                invalid_operations: Vec::new(),
+            };
         }
         match namespace {
             "reading.books" => Self::Books(Box::default()),
@@ -296,7 +302,7 @@ impl ProjectionState {
             Self::Saved(s) => s.identity_exists(category, id),
             Self::Podcasts(s) => s.identity_exists(category, id),
             Self::Notes(s) => s.identity_exists(category, id),
-            Self::Kinds(_) | Self::Unknown => false,
+            Self::Kinds { .. } | Self::Unknown => false,
         }
     }
     /// Authenticated role context comes only from the verified authority chain.
@@ -319,8 +325,7 @@ impl ProjectionState {
                 },
             ),
             Self::Notes(s) => Notes.apply_with_member_kind(s, op, kind),
-            Self::Kinds(s) => s.apply(op),
-            Self::Unknown => {}
+            Self::Kinds { .. } | Self::Unknown => {}
         }
     }
     pub fn query(&self, name: &str, args: &Value) -> crate::Result<Value> {
@@ -329,7 +334,14 @@ impl ProjectionState {
             Self::Saved(s) => ReadingSaved.query(s, name, args),
             Self::Podcasts(s) => ListeningPodcasts.query(s, name, args),
             Self::Notes(s) => Notes.query(s, name, args),
-            Self::Kinds(s) => s.query(name, args),
+            Self::Kinds { invalid_operations, .. } if name == "invalidOperations" => {
+                if args.as_object().is_some_and(|args| args.is_empty()) {
+                    Ok(Value::Array(invalid_operations.clone()))
+                } else {
+                    Err(crate::Error("invalidOperations: unknown argument".into()))
+                }
+            }
+            Self::Kinds { state, .. } => state.query(name, args),
             Self::Unknown => Ok(json!({})),
         }
     }
@@ -390,11 +402,20 @@ impl State {
             playback_order: Default::default(),
         }
     }
-    pub fn apply_with_context(&mut self, op: &AdmittedOperation, context: Option<&AuthorContext>) {
+    pub fn apply_with_context(
+        &mut self,
+        op: &AdmittedOperation,
+        context: Option<&AuthorContext>,
+        kind: crate::v05::kinds::FoldContext<'_>,
+    ) {
         let Some(context) = context else { return };
         // Kind documents decide everything about their namespace: no import sidecar.
-        if let ProjectionState::Kinds(state) = &mut self.projection {
-            state.apply(op);
+        if let ProjectionState::Kinds {
+            state,
+            invalid_operations,
+        } = &mut self.projection
+        {
+            invalid_operations.extend(state.apply_with_rejection(op, kind));
             return;
         }
         self.sidecar.apply(&mut self.projection, op, context);
@@ -433,9 +454,6 @@ impl State {
         // empty sidecar still answers them for a namespace declared with kinds.
         if let Some(value) = self.sidecar.query(name, args, &self.projection)? {
             return Ok(value);
-        }
-        if let ProjectionState::Kinds(state) = &self.projection {
-            return state.query(name, args);
         }
         self.projection.query(name, args)
     }

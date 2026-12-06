@@ -346,9 +346,9 @@ public struct ExistingLibrary: Sendable {
         switch try await ColophonDevice.open(app, owner: owner) {
         case .noAccount:
             throw SessionError.destinationChanged
-        case .waiting:
+        case .waiting(let request):
             if records.hasRecords { await foundRecords(records) }
-            else { state = .unreachable; notice = LibraryNotice(kind: .couldNotFinish) }
+            else { state = .waiting(Self.waiting(for: request)) }
         case .opened(let candidate):
             var keepSession = false
             defer { if !keepSession { candidate.stopSync() } }
@@ -994,8 +994,92 @@ public struct ExistingLibrary: Sendable {
         }
     }
     public func askAnotherDevice() async { unavailableAction() }
-    public func checkAgain() async { unavailableAction() }
-    public func stopWaiting() async { unavailableAction() }
+
+    /// After `useLibrary(address:)`: opens the library once the request was approved, or stays in `.waiting`.
+    public func checkAgain() async {
+        guard case .waiting = state, !isWorking else { return unavailableAction() }
+        await performLaunch(quietPasskey: false)
+    }
+
+    /// Gives up on the library this device asked to join; the app opens a new library of its own on this device.
+    public func stopWaiting() async {
+        guard case .waiting = state, !isWorking else { return unavailableAction() }
+        do {
+            if let note = try app.keychain.account() { try app.keychain.deselect(note.account) }
+        } catch {
+            Self.trace(error)
+            notice = LibraryNotice(kind: Self.notice(for: error))
+            return
+        }
+        await performLaunch(quietPasskey: false)
+    }
+
+    public var canUseAnotherLibrary: Bool {
+        guard case .open = state, let session, !isWorking else { return false }
+        let others = session.members.filter { $0.id != session.memberID && $0.revokedAt == nil }
+        return others.isEmpty && (settings.itemCount?(session) ?? 0) == 0
+    }
+
+    public func useLibrary(address: String) async {
+        guard canUseAnotherLibrary, let target = Self.parseAddress(address) else {
+            if !isWorking { notice = LibraryNotice(kind: .couldNotFinish) }
+            return
+        }
+        var setAside = false
+        await manage { session in
+            guard target.account != session.libraryID, let account = session.libraryID,
+                  try app.keychain.account()?.account == account else { throw SessionError.destinationChanged }
+            await session.lock()
+            let keychain = app.keychain
+            do {
+                try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
+                    try keychain.deselect(account)
+                }
+            } catch {
+                await session.unlock()
+                throw error
+            }
+            self.session = nil
+            pendingApproval = nil
+            home = nil
+            state = .starting
+            setAside = true
+        }
+        guard setAside else { return }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            switch try await ColophonDevice.join(app, account: target.account, home: target.home, homeLabel: target.home.host() ?? "") {
+            case .waiting(let request): state = .waiting(Self.waiting(for: request))
+            case .noAccount: throw SessionError.destinationChanged
+            case .opened(let candidate):
+                candidate.stopSync()
+                await performLaunch(quietPasskey: false)
+            }
+        } catch {
+            Self.log.error("join failed: \(Self.kind(of: error), privacy: .public)")
+            Self.trace(error)
+            let kind = Self.notice(for: error)
+            // Nothing was joined: forget the request, and the app goes on with a library of its own on this device.
+            if let note = try? app.keychain.account(), note.account == target.account { try? app.keychain.deselect(note.account) }
+            await performLaunch(quietPasskey: false)
+            notice = LibraryNotice(kind: kind)
+        }
+    }
+
+    /// `<library ID> <https home address>`: a 64-hex library ID and the library's address on its home.
+    nonisolated static func parseAddress(_ text: String) -> (account: String, home: URL)? {
+        let parts = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard parts.count == 2, parts[0].count == 64, parts[0].allSatisfy(\.isHexDigit),
+              let url = URL(string: parts[1]), url.scheme == "https", url.host() != nil else { return nil }
+        return (parts[0].lowercased(), url)
+    }
+
+    /// The waiting screen for a request: its envelope as one base64url line, which `colophon approve` and another
+    /// device's Let a Device In read.
+    static func waiting(for request: DeviceRequest) -> WaitingForDevice {
+        WaitingForDevice(code: SessionWorker.base64url(request.request), link: nil, approvers: [], canUsePasskey: false)
+    }
 
     public func read(code: String) async -> DeviceAsking? {
         guard !isWorking, let session else { return nil }

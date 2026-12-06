@@ -445,8 +445,10 @@ listed origin's preflight.
 **Clients must send `Content-Length`.** A body without one is refused with 411. A proxy that passes
 chunked bodies through (some tunnels do) reaches the relay as 411.
 
-**Credentials.** At a home slot a bearer token authorizes nothing (it is ignored, with a warning
-at start-up): every request that needs authorization takes `Authorization: Colophon …`. The key
+**Credentials.** A home slot verifies signed calls sent in `Authorization: Colophon <call>`.
+The 0.3 storage relay uses `Authorization: Bearer <token>` on slots configured with a token.
+Those storage slots lack the `/head`, `/authority` and `/pending` endpoints used by a home session.
+The home key
 comes from a file (or the environment) and is imported as a non-extractable WebCrypto key, after
 checking that its `x`, `y` are the public half of its `d`: it is never logged, served or written
 to the data directory. `COLOPHON_RELAY_CLOCK_FILE` replaces the clock with the milliseconds in a

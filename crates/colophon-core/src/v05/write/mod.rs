@@ -109,6 +109,25 @@ pub enum Kind {
         /// Epoch 1 of each namespace, in the same order, sealed to the vault.
         epochs: Vec<Value>,
     },
+    /// Declares namespaces with v2 kinds or with grants sealed to existing members.
+    AddNamespacesV2 {
+        /// Namespace declarations, sorted by namespace.
+        namespaces: Vec<Value>,
+        /// Epoch 1 seals, sorted by namespace.
+        epochs: Vec<Value>,
+    },
+    /// Replaces one kind by an additive higher version.
+    UpdateKind {
+        /// The kind's namespace.
+        namespace: String,
+        /// The complete replacement document.
+        document: Value,
+    },
+    /// Records a controller-signed proof linking a project member to an account.
+    LinkMember {
+        /// The signed proof envelope.
+        proof: Value,
+    },
     /// Admits a member (§9.2).
     Grant {
         /// The embedded request envelope.
@@ -219,6 +238,9 @@ impl Kind {
             Self::Genesis { .. } => "genesis",
             Self::Rekey { .. } => "rekey",
             Self::AddNamespaces { .. } => "namespace.add",
+            Self::AddNamespacesV2 { .. } => "namespace.add.v2",
+            Self::UpdateKind { .. } => "kind.update",
+            Self::LinkMember { .. } => "member.link",
             Self::Grant { .. } => "grant",
             Self::Renew { .. } => "renew",
             Self::Widen { .. } => "widen",
@@ -257,7 +279,16 @@ impl Kind {
                 put("keyring", keyring.clone());
             }
             Self::Rekey { epochs } => put("epochs", Value::Array(epochs.clone())),
-            Self::AddNamespaces { namespaces, epochs } => {
+            Self::UpdateKind {
+                namespace,
+                document,
+            } => {
+                put("namespace", json!(namespace));
+                put("document", document.clone());
+            }
+            Self::LinkMember { proof } => put("proof", proof.clone()),
+            Self::AddNamespaces { namespaces, epochs }
+            | Self::AddNamespacesV2 { namespaces, epochs } => {
                 put("namespaces", Value::Array(namespaces.clone()));
                 put("epochs", Value::Array(epochs.clone()));
             }

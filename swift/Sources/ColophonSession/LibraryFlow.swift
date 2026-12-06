@@ -312,6 +312,13 @@ public extension LibraryFlow {
     /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent
     /// (`colophon request --account <ID> --home <address>`) to name this library. Nil without an open library and a home.
     var libraryAddress: String? { nil }
+    /// Whether this device may switch to a library it already has elsewhere (`useLibrary(address:)`): only while the
+    /// library open here is this device's own new one, with nothing written in it yet.
+    var canUseAnotherLibrary: Bool { false }
+    /// Asks to join the library named by `address` (`<library ID> <home address>`, as Copy Library Address and the
+    /// `colophon` CLI give it). The library open here is set aside, and the flow ends in `.waiting`: its `code` is the
+    /// request, one line that a device or the CLI that has the library approves (`colophon approve <code>`).
+    func useLibrary(address: String) async {}
     func suggestions() async -> [LibrarySuggestion] { [] }
     func accept(_ suggestion: LibrarySuggestion) async {}
     func decline(_ suggestion: LibrarySuggestion) async {}

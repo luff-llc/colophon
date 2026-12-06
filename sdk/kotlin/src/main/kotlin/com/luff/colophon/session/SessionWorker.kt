@@ -1079,7 +1079,6 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             }
             waitingIssue.remove(home.id)
             if (!configured.isAllowed) { result.issues.add(HomeIssue(home.id, HomeProblem.InsecureEndpoint(configured.endpoint))); continue }
-            configured.bearerToken?.let { token -> engine.run { it.exchangeSetBearer(home.id, token) } }
             // The pass starts from fresh local state.
             gated {
                 val list = listed(storage().listing()); val at = nowMs
