@@ -2,6 +2,7 @@
 
 ## 0.6.0 (unreleased)
 
+- **The Rust CLI has the Typeset line's commands:** `kinds update <namespace> <file>`, `members link <member> --project <library>` and `--proof <proof>`, `members` showing each linked person checked against their history, and `create --history public|members`.
 - **`colophon` from npm.** `scripts/package-release.sh --only cli,cli-native` packs the Rust CLI as `@colophon/cli` (a launcher) and `@colophon/cli-<platform>-<arch>` (the binary for the machine that built it); `npm install -g` or `bun add -g` both tarballs. Nothing is published to a registry. The script also runs on Linux now (GNU `date`).
 - **`apps/test-home` is gone.** The test apps' UI tests provision their slot at the reference relay's own door (gate `"token"`), started by `scripts/local-home.sh`; the default provisioner is `http://127.0.0.1:8790/v1/provision`.
 - **The 0.1 Swift reference is gone** (`reference/swift`: the 0.1 model, its `colophon` CLI, its MCP server, the clean-copy tool and the legacy adapter). It no longer built against the SDK, nothing used it, and the Rust core is the one implementation.

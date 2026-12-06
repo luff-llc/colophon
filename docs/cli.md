@@ -19,6 +19,18 @@
   `bash scripts/package-release.sh --only cli,cli-native` (each machine builds its own platform).
 - **Cargo.** `cargo install --locked --path crates/colophon-cli` from a checkout.
 
+## Kinds and member links
+
+`colophon kinds update <namespace> <file>` replaces one kind document of a declared namespace
+(the file holds one JSON object with its `name`), signed by the library's key.
+
+A member of a project library can be linked to the person it acts for. In the person's own
+library, `colophon members link <member> --project <project library ID>` prints a proof. In the
+project library, `colophon members link <member> --proof <proof>` checks it against the person's
+history at the home the proof names, then keeps it; `colophon members` shows the person beside
+the member, checked again each time. The person's home must serve their history to anyone, so
+make the person's library with `colophon create --history public`.
+
 ## Fifteen minutes on a local home
 
 `colophon` is one Rust binary (`crates/colophon-cli`). Use Rust with its wasm target and

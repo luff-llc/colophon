@@ -32,6 +32,8 @@ use colophon_core::v05::encoding::{decode_base64, digest, strict_parse};
 use colophon_core::v05::engine::exchange::Method;
 use colophon_core::v05::engine::paths::pending_path;
 use colophon_core::v05::ids::AccountId;
+use colophon_core::v05::join::{check_history_size, history_page_path, parse_history_page};
+use colophon_core::v05::member_link::{verify_at_home, MemberLink};
 use colophon_core::v05::pairing::{scanned_request, FailureLimiter};
 use colophon_core::v05::slots::SlotPlan;
 use colophon_core::v05::terms::valid_namespace;
@@ -66,10 +68,18 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "create" => create(env, rest),
         "request" => request(env, wanted, rest),
         "approve" => approve(env, wanted, rest),
-        "members" => {
-            no_more(rest)?;
-            members(env, wanted)
-        }
+        "members" => match rest.first().map(String::as_str) {
+            None => members(env, wanted),
+            Some("list") => {
+                no_more(&rest[1..])?;
+                members(env, wanted)
+            }
+            Some("link") => member_link(env, wanted, &rest[1..]),
+            Some(_) => Err(usage(
+                "members, or members link <member> --project <account> | --proof <proof>",
+            )),
+        },
+        "kinds" => kinds_update(env, wanted, rest),
         "revoke" => revoke(env, wanted, rest),
         "proposals" => proposals(env, wanted, rest),
         "accept" | "decline" => resolve(env, wanted, name == "accept", rest),
@@ -251,6 +261,7 @@ fn create_account(
     owner: &colophon_core::v05::vault::SoftwareIdentity,
     label: &str,
     namespaces: Vec<String>,
+    history: Option<&str>,
     now: i64,
 ) -> CliResult<Account> {
     let me = owner.id();
@@ -271,7 +282,13 @@ fn create_account(
         recover_threshold: None,
         add_threshold: None,
         count_by_holders: false,
-        policy: None,
+        // Who the home serves the history to: the §18 default (members), or anyone, which a
+        // person's library needs for its member links to be checked from another library.
+        policy: history.map(|h| {
+            let mut p = colophon_core::v05::account::default_policy();
+            p["history"] = json!(h);
+            p
+        }),
         signers: vec![me.clone()],
         rekey_signers: vec![me.clone()],
         vault_seed: fresh()?,
@@ -310,7 +327,9 @@ fn split_home(home: &str) -> CliResult<(String, String)> {
     // (spec §12.3, `valid_audience`): refuse a port here instead of failing later as "invalid
     // audience". Put a home on a port of its own behind a TLS front with its own host name.
     if scheme == "https" && authority.contains(':') {
-        return Err(usage("a home's https address takes no port: give it a host name of its own on 443"));
+        return Err(usage(
+            "a home's https address takes no port: give it a host name of its own on 443",
+        ));
     }
     let slot = path.strip_prefix("v1/libraries/").ok_or_else(bad)?;
     let first = slot.chars().next().ok_or_else(bad)?;
@@ -371,8 +390,16 @@ fn provision(
 }
 
 fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
-    let o = Opts::parse(rest, &["--home", "--namespaces", "--label"], &[])?;
+    let o = Opts::parse(
+        rest,
+        &["--home", "--namespaces", "--label", "--history"],
+        &[],
+    )?;
     no_more(&o.positionals)?;
+    let history = o.get("--history");
+    if history.is_some_and(|h| h != "public" && h != "members") {
+        return Err(usage("--history is public or members"));
+    }
     let home = o
         .get("--home")
         .ok_or_else(|| usage("create needs --home https://host/v1/libraries/<slot>"))?
@@ -408,7 +435,7 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
     let owner_key = KeyFile::generate()?;
     let owner_id = identity_of(&owner_key)?;
     let me = owner_id.id();
-    let account = create_account(&owner_id, &label, spaces.clone(), now)?;
+    let account = create_account(&owner_id, &label, spaces.clone(), history, now)?;
     let account_id = account.id().as_str().to_string();
 
     // 2. The home's place for it, and the home's member request.
@@ -504,14 +531,21 @@ fn homes_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
         .iter()
         .map(|h| {
             let main = if main(h) { " (main)" } else { "" };
-            let state = if h.status == "home" { "" } else { " (being removed)" };
+            let state = if h.status == "home" {
+                ""
+            } else {
+                " (being removed)"
+            };
             format!("{}{main}{state}  {}", h.endpoints.join(" "), h.id)
         })
         .collect();
     if let Some(f) = &fault {
         text.push(format!("Not every home answered just now: {f}"));
     }
-    Ok(ok(json!({"ok": true, "homes": list, "syncFault": fault}), text.join("\n")))
+    Ok(ok(
+        json!({"ok": true, "homes": list, "syncFault": fault}),
+        text.join("\n"),
+    ))
 }
 
 /// `home add <https://host/v1/libraries/<slot>>`: asks that home for a place for this library
@@ -532,11 +566,19 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     let mut s = Session::open(env, owner)?;
     s.sync(env)?;
     let before = s.engine.account().homes();
-    if before.iter().any(|h| h.endpoints.iter().any(|e| e.trim_end_matches('/') == home)) {
-        return Err(usage(format!("{home} is already one of this library's homes")));
+    if before
+        .iter()
+        .any(|h| h.endpoints.iter().any(|e| e.trim_end_matches('/') == home))
+    {
+        return Err(usage(format!(
+            "{home} is already one of this library's homes"
+        )));
     }
     if before.len() >= 8 {
-        return Err(CliError::refused("tooManyHomes", "a library has at most eight homes"));
+        return Err(CliError::refused(
+            "tooManyHomes",
+            "a library has at most eight homes",
+        ));
     }
     let account = s.engine.account().id().as_str().to_string();
     // An appointment of this home already waiting: report it rather than sign a second one.
@@ -547,10 +589,11 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     let me = s.id().to_string();
     let change = Change::homes(json!({"appoint": [{
         "request": STANDARD.encode(&request), "terms": {"serves": ["home"]}}]}));
-    let action = s
-        .engine
-        .account()
-        .begin_transition(&change, std::slice::from_ref(&me), TransitionRule::Control)?;
+    let action = s.engine.account().begin_transition(
+        &change,
+        std::slice::from_ref(&me),
+        TransitionRule::Control,
+    )?;
     s.act(action)?;
     // The current homes receipt the appointment, then it is recorded and the new home catches up.
     let mut added = false;
@@ -575,7 +618,10 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
 
 /// A change to this library's homes that is waiting to take effect, if any. (One at a time is
 /// enough: a second would only wait as long.)
-fn waiting_appointment(s: &Session, _home: &str) -> Option<colophon_core::v05::account::PendingTransition> {
+fn waiting_appointment(
+    s: &Session,
+    _home: &str,
+) -> Option<colophon_core::v05::account::PendingTransition> {
     s.engine
         .account()
         .pending()
@@ -594,7 +640,9 @@ fn waiting_reply(home: &str, account: &str, due_ms: Option<i64>) -> Reply {
              library's recovery delay; adding it from an app with the device and a passkey takes \
              effect at once."
         ),
-        None => format!("{home} is waiting to become a home of library {account}: run `colophon homes` later."),
+        None => format!(
+            "{home} is waiting to become a home of library {account}: run `colophon homes` later."
+        ),
     };
     Reply {
         value: json!({"ok": true, "home": home, "waiting": true, "dueAt": when}),
@@ -1529,8 +1577,241 @@ fn members(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
             )
         })
         .collect();
-    let value = serde_json::to_value(&list).map_err(|e| CliError::local(e.to_string()))?;
+    let mut value = serde_json::to_value(&list).map_err(|e| CliError::local(e.to_string()))?;
+    let mut lines = lines;
+    // A member linked to a person: their proof, checked again against the person's history.
+    for (i, m) in list.iter().enumerate() {
+        let (field, shown) = match linked_person(env, &s, &m.member.id) {
+            Ok(None) => continue,
+            Ok(Some(person)) => {
+                let shown = format!(
+                    "  linked to {}",
+                    &person["account"].as_str().unwrap_or("?")[..12]
+                );
+                (("linkedPerson", person), shown)
+            }
+            Err(e) => {
+                let shown = format!("  link not checked: {}", e.detail());
+                (("linkedPersonError", json!(e.reason())), shown)
+            }
+        };
+        value[i][field.0] = field.1;
+        lines[i].push_str(&shown);
+    }
     Ok(ok(json!({"ok": true, "members": value}), lines.join("\n")))
+}
+
+// ---------------------------------------------------------------------------------------------
+// kinds update, and member links
+
+/// `kinds update <namespace> <document.json>`: replace one kind document of a declared namespace,
+/// signed by the library's key under its control rule.
+fn kinds_update(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(rest, &[], &[])?;
+    let [verb, namespace, path] = o.positionals.as_slice() else {
+        return Err(usage("kinds update <namespace> <document.json>"));
+    };
+    if verb != "update" {
+        return Err(usage("kinds update <namespace> <document.json>"));
+    }
+    if !valid_namespace(namespace) {
+        return Err(usage(format!("`{namespace}` is not a namespace")));
+    }
+    let text = crate::args::read_limited(
+        std::fs::File::open(path)
+            .map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?,
+        1 << 20,
+    )?;
+    let document: Value = match serde_json::from_str::<Value>(&text) {
+        Ok(d @ Value::Object(_)) if d["name"].is_string() => d,
+        _ => return Err(usage("the file holds one kind document, with a name")),
+    };
+    let kind = document["name"].as_str().unwrap_or_default().to_string();
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    s.sync(env)?;
+    let me = s.id().to_string();
+    let action = s
+        .engine
+        .account()
+        .begin_update_kind(namespace, document, &[me])?;
+    s.act(action)?;
+    s.sync(env)?;
+    Ok(ok(
+        json!({"ok": true, "namespace": namespace, "kind": kind}),
+        format!("Updated the kind {kind} in {namespace}."),
+    ))
+}
+
+/// `members link <member> --project <account>`: in a person's own library, sign a proof that
+/// `<member>` (a member key of the project library) is this person. `members link <member>
+/// --proof <proof>`: in the project library, check that proof against the person's history at
+/// their home and record it.
+fn member_link(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    const USE: &str = "members link <member> --project <account> | --proof <proof>";
+    let o = Opts::parse(rest, &["--project", "--proof"], &[])?;
+    let [member] = o.positionals.as_slice() else {
+        return Err(usage(USE));
+    };
+    let (owner, _) = dirs(env, wanted)?;
+    match (o.get("--project"), o.get("--proof")) {
+        (Some(project), None) => {
+            AccountId::parse(project)
+                .map_err(|_| usage(format!("`{project}` is not a library ID")))?;
+            let mut s = Session::open(env, owner)?;
+            s.sync(env)?;
+            let home = s.member.home.trim_end_matches('/').to_string();
+            let action = s
+                .engine
+                .account()
+                .begin_member_link_proof(project, member, &home)?;
+            let proof = URL_SAFE_NO_PAD.encode(s.sign_artifact(action)?);
+            Ok(ok(
+                json!({"ok": true, "proof": proof}),
+                format!(
+                    "{proof}\nGive this line to the project library's owner: \
+                     colophon members link {member} --proof <line>"
+                ),
+            ))
+        }
+        (None, Some(text)) => {
+            let raw = read_request_line(text)?;
+            let proof = strict_parse(&raw)
+                .map_err(|e| CliError::refused("malformed", &format!("that proof: {e}")))?;
+            let link = MemberLink::parse(&proof)
+                .map_err(|e| CliError::refused("malformed", &format!("that proof: {e}")))?;
+            let mut s = Session::open(env, owner)?;
+            s.sync(env)?;
+            let named = member_with_access(&s, member)?;
+            if link.project.as_str() != s.member.account {
+                return Err(CliError::refused(
+                    "malformed",
+                    "the proof names another library",
+                ));
+            }
+            if link.member != named.member.id {
+                return Err(CliError::refused(
+                    "malformed",
+                    "the proof names another member of this library",
+                ));
+            }
+            verify_link_at_home(env, &proof)?;
+            let me = s.id().to_string();
+            let action = s.engine.account().begin_link_member(proof, &[me])?;
+            s.act(action)?;
+            s.sync(env)?;
+            Ok(ok(
+                json!({"ok": true, "member": named.member.id, "linkedPerson": link_json(&link)}),
+                format!(
+                    "Linked \"{}\" to the library {} at {}.",
+                    named.member.label,
+                    &link.person.as_str()[..12],
+                    link.home
+                ),
+            ))
+        }
+        _ => Err(usage(USE)),
+    }
+}
+
+fn link_json(link: &MemberLink) -> Value {
+    json!({"account": link.person.as_str(), "home": link.home, "controller": link.controller})
+}
+
+/// Check a member-link proof against the person's signed head and history, read from the home
+/// the proof names. The person's home must serve its history publicly: this library holds no key
+/// of theirs to read it with.
+fn verify_link_at_home(env: &mut Env, proof: &Value) -> CliResult<MemberLink> {
+    let link = MemberLink::parse(proof)
+        .map_err(|e| CliError::refused("malformed", &format!("that proof: {e}")))?;
+    let get = |env: &mut Env, path: &str| -> CliResult<Vec<u8>> {
+        let r = env.send(&HttpRequest {
+            method: Method::Get,
+            url: format!("{}{path}", link.home),
+            headers: vec![],
+            body: vec![],
+        })?;
+        match r.status {
+            200 => Ok(r.body),
+            401 | 403 => Err(CliError::refused(
+                "outOfScope",
+                "the person's home serves its history only to that library's members, so the \
+                 proof cannot be checked from here",
+            )),
+            s => Err(CliError::refused(
+                "unavailable",
+                &format!("the person's home answered {s}"),
+            )),
+        }
+    };
+    let mut entries: Vec<Vec<u8>> = Vec::new();
+    let mut bytes = 0usize;
+    loop {
+        let page = parse_history_page(&get(env, &history_page_path(entries.len() as u64))?)?;
+        if page.more && page.entries.is_empty() {
+            return Err(CliError::refused(
+                "unavailable",
+                "the person's history page moved nothing",
+            ));
+        }
+        for e in page.entries {
+            bytes = bytes.saturating_add(e.len());
+            entries.push(e);
+        }
+        check_history_size(entries.len(), bytes)?;
+        if !page.more {
+            break;
+        }
+    }
+    let head = get(env, "/head")?;
+    Ok(verify_at_home(proof, &head, entries, env.now())?)
+}
+
+/// The person a member is linked to, checked again against their history now: `None` when the
+/// member has no link.
+fn linked_person(env: &mut Env, s: &Session, member: &str) -> CliResult<Option<Value>> {
+    let Some(proof) = s.engine.account().member_link_proof(member).cloned() else {
+        return Ok(None);
+    };
+    let link = verify_link_at_home(env, &proof)?;
+    if link.project.as_str() != s.member.account || link.member != member {
+        return Err(CliError::refused(
+            "malformed",
+            "the proof names another library member",
+        ));
+    }
+    Ok(Some(link_json(&link)))
+}
+
+/// The one member with access that `target` names: its ID, a prefix of it, or its label.
+fn member_with_access(
+    s: &Session,
+    target: &str,
+) -> CliResult<colophon_core::v05::account::MemberInfo> {
+    let live: Vec<_> = s
+        .engine
+        .members()
+        .into_iter()
+        .filter(|m| m.member.revoked_at.is_none() && !m.home)
+        .collect();
+    let exact: Vec<_> = live.iter().filter(|m| m.member.id == target).collect();
+    let found: Vec<_> = if exact.is_empty() {
+        live.iter()
+            .filter(|m| m.member.id.starts_with(target) || m.member.label == target)
+            .collect()
+    } else {
+        exact
+    };
+    match found.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(CliError::refused(
+            "unknownMember",
+            &format!("no member with access matches `{target}` (`colophon members` lists them)"),
+        )),
+        _ => Err(usage(format!(
+            "`{target}` matches several members: give more of the ID"
+        ))),
+    }
 }
 
 fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
@@ -1543,36 +1824,7 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     let (owner, _) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
     s.sync(env)?;
-    let live: Vec<_> = s
-        .engine
-        .members()
-        .into_iter()
-        .filter(|m| m.member.revoked_at.is_none() && !m.home)
-        .collect();
-    let exact: Vec<_> = live.iter().filter(|m| &m.member.id == target).collect();
-    let found: Vec<_> = if exact.is_empty() {
-        live.iter()
-            .filter(|m| m.member.id.starts_with(target.as_str()) || &m.member.label == target)
-            .collect()
-    } else {
-        exact
-    };
-    let m = match found.as_slice() {
-        [one] => (*one).clone(),
-        [] => {
-            return Err(CliError::refused(
-                "unknownMember",
-                &format!(
-                    "no member with access matches `{target}` (`colophon members` lists them)"
-                ),
-            ))
-        }
-        _ => {
-            return Err(usage(format!(
-                "`{target}` matches several members: give more of the ID"
-            )))
-        }
-    };
+    let m = member_with_access(&s, target)?;
     if m.member.id == s.id() {
         return Err(usage("this is the library's own key"));
     }

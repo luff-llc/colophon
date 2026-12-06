@@ -359,6 +359,18 @@ impl Session {
         Ok(stores)
     }
 
+    /// Sign an action whose result is an envelope for someone else (a member-link proof), not a
+    /// write to this account: the envelope's bytes.
+    pub fn sign_artifact(&mut self, action: PendingAction) -> CliResult<Vec<u8>> {
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        let written = self.engine.finish_write(action, signatures)?;
+        self.replica.store(&written.stores)?;
+        self.persist()?;
+        written
+            .artifact
+            .ok_or_else(|| CliError::local("the action returned no envelope"))
+    }
+
     /// Record the transitions that are due now (after a sync brought their receipts).
     pub fn act_due(&mut self) -> CliResult<usize> {
         let mut n = 0;
