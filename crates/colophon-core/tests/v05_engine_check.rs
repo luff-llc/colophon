@@ -144,7 +144,7 @@ fn saved_connection_creation_checks_the_writers_observed_items() {
     });
     let reject = |engine: &Engine<MemSource>, payload, detail: &str| {
         let error = engine.begin_write(NS, "reviseConnection", payload, Level::Write, [7; 32])
-            .err().expect("refuse before requesting a signature");
+            .expect_err("refuse before requesting a signature");
         assert!(error.to_string().contains(detail), "{error}");
     };
     for payload in [edge("ambiguous", &ambiguous, &other), edge("mixed", &item, &evidence)] {

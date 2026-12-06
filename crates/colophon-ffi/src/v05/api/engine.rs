@@ -751,7 +751,7 @@ begin_methods! {
         use colophon_core::v05::write::records::NamespaceDeclaration;
         let sd = seeds32(s, 1)?;
         let declarations: Vec<NamespaceDeclaration> = serde_json::from_value(auth_json(&declarations_json, "the declarations")?)
-            .map_err(|err| AccountError::bad(&err.to_string()))?;
+            .map_err(|err| AccountError::bad(err.to_string()))?;
         done(e.account().begin_add_namespaces(&declarations, &names(signers, "signers")?, sd[0]))
     }
     /// Replace one kind with an additive higher version. Requires control. No entropy.
