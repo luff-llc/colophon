@@ -183,3 +183,63 @@ fn quorum_receipts_delays_and_interrupted_acts() {
     let _ = (ka, kb);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn recovery_and_locked_out() {
+    let dir = std::env::temp_dir().join(format!("law-cli-r-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ok = |args: &[&str]| {
+        let (ok, out) = law(&dir, args);
+        assert!(ok, "law {args:?} failed:\n{out}");
+        out
+    };
+    let no = |args: &[&str], why: &str| {
+        let (ok, out) = law(&dir, args);
+        assert!(!ok && out.contains(why), "law {args:?} should have been refused with \"{why}\":\n{out}");
+        out
+    };
+    ok(&["init"]);
+    ok(&["account", "new", "mike"]);
+    ok(&["account", "new", "friend"]);
+    let world: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("world.json")).expect("world")).expect("json");
+    let id_of = |name: &str| world["accounts"].as_object().expect("accounts").iter().find(|(_, a)| a["name"] == name).map(|(id, _)| id.clone()).expect("account");
+    let friend = id_of("friend");
+    let draft = dir.join("mike.json");
+    let path = draft.to_str().expect("path").to_owned();
+    // Locked out: a law nobody can amend or recover is legal, and the preview says so.
+    let (_, text) = law(&dir, &["draft", "mike"]);
+    let mut j: serde_json::Value = serde_json::from_str(&text).expect("draft is JSON");
+    j["amend"] = serde_json::json!("nobody");
+    std::fs::write(&draft, j.to_string()).expect("write");
+    let p = ok(&["preview", "mike", &path]);
+    assert!(p.contains("locked out") && p.contains("nobody can ever change"), "{p}");
+    // A later version of the language is "update", not a broken file.
+    std::fs::write(&draft, r#"{"use":"anyone","sensitive":"anyone","amend":"anyone","defaultLevel":"use","version":2}"#).expect("write");
+    no(&["preview", "mike", &path], "update");
+    // The friend may recover Mike's law after a wait; Mike may cancel meanwhile.
+    let (_, text) = law(&dir, &["draft", "mike"]);
+    let mut j: serde_json::Value = serde_json::from_str(&text).expect("draft is JSON");
+    j["recovery"] = serde_json::json!({"account": friend, "level": "amend"});
+    j["recoveryDelay"] = serde_json::json!(2);
+    std::fs::write(&draft, j.to_string()).expect("write");
+    ok(&["adopt", "mike", &path, "--as", "mike"]);
+    let shown = ok(&["show", "mike"]);
+    assert!(shown.contains("recovery  friend at amend may replace this law after 2s"), "{shown}");
+    j["amend"] = serde_json::json!({"account": friend, "level": "amend"});
+    std::fs::write(&draft, j.to_string()).expect("write");
+    no(&["propose-recovery", "mike", &path, "--as", "mike"], "asks for");
+    ok(&["propose-recovery", "mike", &path, "--as", "friend"]);
+    no(&["enact", "mike"], "not yet");
+    ok(&["cancel", "mike", "--as", "mike"]);
+    no(&["enact", "mike"], "nothing is waiting");
+    ok(&["propose-recovery", "mike", &path, "--as", "friend"]);
+    std::thread::sleep(std::time::Duration::from_millis(3100));
+    let e = ok(&["enact", "mike"]);
+    assert!(e.contains("Enacted"), "{e}");
+    let (_, list) = law(&dir, &["evidence"]);
+    assert!(list.contains("recovered after its delay"), "{list}");
+    let shown = ok(&["show", "mike"]);
+    assert!(shown.contains("amend     friend at amend"), "{shown}");
+    ok(&["evidence", "--verify"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

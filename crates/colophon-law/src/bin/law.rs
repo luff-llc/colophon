@@ -21,8 +21,8 @@ use colophon_law::evidence::{amend_statement_law, law_digest, DOMAIN};
 use colophon_law::exact::Speakers;
 use colophon_law::file::{read_law, write_law, FileError};
 use colophon_law::model::{
-    cancel, enact, newly_allowed, newly_refused, permits_because, permits_statement, propose, AccountId,
-    Because, Grant, KeyId, Law, Level, Reason, Signed, Source, Statement, Validator, What, World,
+    cancel, enact, newly_allowed, propose_recovery, recover, newly_refused, permits_because, permits_statement, propose, AccountId,
+    Because, Grant, KeyId, Law, Level, Reason, Signed, Source, Statement, Validator, Warning, What, World,
 };
 use colophon_law::show::{mermaid, validator_text, Names};
 use colophon_law::store::{now, short, Store};
@@ -49,13 +49,15 @@ Amend (each is a change of TARGET's law, previewed, signed, checked under the la
   law level TARGET ACT use|sensitive|amend --as WHO
   law adopt TARGET FILE --as WHO             adopt a drafted law file now
   law propose TARGET FILE --as WHO           for a law with a delay: start the wait
-  law enact TARGET                           put a waiting change into effect once its delay passed
+  law propose-recovery TARGET FILE --as WHO  the law's recovery replaces it, after recoveryDelay
+  law enact TARGET                           put a waiting change or recovery into effect after its delay
   law cancel TARGET --as WHO                 cancel what is waiting (amend or veto may)
 
 Read:
   law show [ACCOUNT]                         an account's law, in words and as its file
   law draft TARGET [FILE]                    write TARGET's law to a file to edit
   law preview TARGET FILE                    what FILE would change, key by key
+  law resolve LAYER...                       fold layers (nearest first: local, product, charter) into one law
   law graph [--mermaid]                      the web of accounts
   law evidence [--verify]                    the signed log of acts
 
@@ -142,6 +144,21 @@ fn refusal_text(s: &Store, law: &Law, act: &str) -> String {
 }
 
 /// What a new law would change, key by key and in its own text.
+/// The model's warnings (`Tools.lean`, `Recovery.lean`) in words. Every law is legal; these are
+/// for the author.
+fn warning_lines(s: &Store, w: &World, target: &str) -> Vec<String> {
+    colophon_law::model::warnings(w, target)
+        .into_iter()
+        .map(|x| match x {
+            Warning::GrantToBareKey { grant, key } => format!("  note: grant {grant} is held by the bare key {}; name its account so it follows key changes", s.key_name(&key)),
+            Warning::LawFrozen => "  note: nobody can ever change this law".to_owned(),
+            Warning::LawOpen => "  note: anyone at all can change this law".to_owned(),
+            Warning::NamesMissingAccount(a) => format!("  note: it leans on {}, which does not exist here", short(&a)),
+            Warning::LockedOut => "  note: no key named anywhere in this world can change this law, by amendment or recovery: locked out".to_owned(),
+        })
+        .collect()
+}
+
 fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     let n = N(s);
     let before = &s.world;
@@ -198,6 +215,7 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     if lines.is_empty() {
         lines.push("  nothing changes for any key".into());
     }
+    lines.extend(warning_lines(s, &after, target));
     lines
 }
 
@@ -272,6 +290,12 @@ fn show(s: &Store, id: &str) {
     if law.amend_delay > 0 || law.veto != Validator::Nobody {
         println!("  changes   wait {}s; may be cancelled by {}", law.amend_delay, validator_text(&law.veto, &n));
     }
+    if law.recovery != Validator::Nobody {
+        println!("  recovery  {} may replace this law after {}s, unless cancelled", validator_text(&law.recovery, &n), law.recovery_delay);
+    }
+    for l in warning_lines(s, &s.world, id) {
+        println!("{l}");
+    }
     for g in &law.grants {
         let mut extra = vec![];
         if g.reach == Level::Sensitive {
@@ -305,7 +329,7 @@ fn fresh_grant_id(law: &Law) -> String {
 fn run(a: &Args) -> Result<(), FileError> {
     let dir = a.flag("--dir").map_or_else(home, PathBuf::from);
     let cmd: Vec<&str> = a.pos.iter().map(String::as_str).collect();
-    let writes = !matches!(cmd.as_slice(), [] | ["help"] | ["show", ..] | ["draft", ..] | ["preview", ..] | ["graph"] | ["check", ..] | ["accounts"] | ["account", "list"] | ["evidence"]);
+    let writes = !matches!(cmd.as_slice(), [] | ["help"] | ["show", ..] | ["draft", ..] | ["preview", ..] | ["graph"] | ["resolve", ..] | ["check", ..] | ["accounts"] | ["account", "list"] | ["evidence"]);
     if cmd.as_slice() == ["init"] {
         std::fs::create_dir_all(&dir).map_err(|e| FileError(e.to_string()))?;
     }
@@ -467,7 +491,8 @@ fn run(a: &Args) -> Result<(), FileError> {
             let new_law = read_law(&std::fs::read_to_string(path).map_err(|e| FileError(e.to_string()))?)?;
             amend_with(&mut s, &t, new_law, a.who()?, "adopt")?;
         }
-        ["propose", target, path] => {
+        [verb @ ("propose" | "propose-recovery"), target, path] => {
+            let rec = *verb == "propose-recovery";
             let mut s = open(&dir, writes)?;
             let t = s.account(target)?;
             let new_law = read_law(&std::fs::read_to_string(path).map_err(|e| FileError(e.to_string()))?)?;
@@ -479,17 +504,25 @@ fn run(a: &Args) -> Result<(), FileError> {
             let st = Statement { domain: DOMAIN.into(), target: t.clone(), what: What::Amend(law_digest(&new_law)), seen: s.seen(&t) };
             let (sigs, _) = signed(&s, &st, &keys)?;
             let at = now();
-            match propose(&s.world, at, &keys, &t, new_law) {
+            let (door, delay) = if rec { (&old.recovery, old.recovery_delay) } else { (&old.amend, old.amend_delay) };
+            let made = if rec { propose_recovery(&s.world, at, &keys, &t, new_law) } else { propose(&s.world, at, &keys, &t, new_law) };
+            match made {
                 Some(p) => {
-                    let when = p.made_at.checked_add(old.amend_delay).ok_or_else(|| FileError("the delay runs past the end of time".into()))?;
+                    let when = p.made_at.checked_add(delay).ok_or_else(|| FileError("the delay runs past the end of time".into()))?;
                     s.proposals.retain(|q| q.target != t);
                     s.proposals.push(p);
                     s.proposed_in.insert(t.clone(), s.head.0 + 1);
-                    s.commit(at, st, sigs, true, format!("proposed; takes effect from {when} unless cancelled"))?;
-                    println!("Proposed. It can take effect from {when} (in {}s). Until then {} or the veto ({}) may cancel it.", old.amend_delay, validator_text(&old.amend, &N(&s)), validator_text(&old.veto, &N(&s)));
+                    if rec {
+                        s.recovering.insert(t.clone());
+                    } else {
+                        s.recovering.remove(&t);
+                    }
+                    let what = if rec { "recovery" } else { "change" };
+                    s.commit(at, st, sigs, true, format!("{what} proposed; takes effect from {when} unless cancelled"))?;
+                    println!("Proposed a {what}. It can take effect from {when} (in {delay}s). Until then {} or the veto ({}) may cancel it.", validator_text(&old.amend, &N(&s)), validator_text(&old.veto, &N(&s)));
                 }
                 None => {
-                    let why = format!("proposing a change asks for {}", validator_text(&old.amend, &N(&s)));
+                    let why = format!("proposing a {} asks for {}", if rec { "recovery" } else { "change" }, validator_text(door, &N(&s)));
                     s.commit(at, st, sigs, false, why.clone())?;
                     return Err(FileError(format!("refused: {why}")));
                 }
@@ -503,17 +536,20 @@ fn run(a: &Args) -> Result<(), FileError> {
             s.check_proposal(&p)?;
             let sigs = s.sign(&st, &p.keys)?;
             let at = now();
-            match enact(&s.world, at, &p) {
+            let rec = s.recovering.contains(&t);
+            let done = if rec { recover(&s.world, at, &p) } else { enact(&s.world, at, &p) };
+            match done {
                 Some(next) => {
                     s.world = next;
                     s.proposals.retain(|q| q.target != t);
                     s.proposed_in.remove(&t);
-                    s.commit(at, st, sigs, true, "enacted after its delay".into())?;
+                    s.recovering.remove(&t);
+                    s.commit(at, st, sigs, true, if rec { "recovered after its delay" } else { "enacted after its delay" }.into())?;
                     println!("Enacted. {} is now at revision {}.", s.account_name(&t), s.world.law(&t).map_or(0, |l| l.revision));
                 }
                 None => {
                     let law = law_of(&s, &t)?;
-                    let why = if law.revision != p.revision { "the law moved since it was proposed (cancelled or changed)".to_owned() } else { format!("its delay ends at {}", p.made_at + law.amend_delay) };
+                    let why = if law.revision != p.revision { "the law moved since it was proposed (cancelled or changed)".to_owned() } else { format!("its delay ends at {}", p.made_at.saturating_add(if rec { law.recovery_delay } else { law.amend_delay })) };
                     return Err(FileError(format!("not yet: {why}")));
                 }
             }
@@ -529,6 +565,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                     s.world = next;
                     s.proposals.retain(|q| q.target != t);
                     s.proposed_in.remove(&t);
+                    s.recovering.remove(&t);
                     s.commit(now(), st, sigs, true, "cancelled: the law moved to its next revision unchanged".into())?;
                     println!("Cancelled. Anything proposed against the old revision is dead.");
                 }
@@ -539,6 +576,16 @@ fn run(a: &Args) -> Result<(), FileError> {
                     return Err(FileError(format!("refused: {why}")));
                 }
             }
+        }
+        ["resolve", files @ ..] if !files.is_empty() => {
+            let texts = files.iter().map(|f| std::fs::read_to_string(f).map_err(|e| FileError(format!("{f}: {e}")))).collect::<Result<Vec<_>, _>>()?;
+            for (f, t) in files.iter().zip(&texts) {
+                colophon_law::file::read_layer(t).map_err(|e| FileError(format!("{f}: {e}")))?;
+            }
+            let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+            let law = colophon_law::file::resolve_texts(&refs)
+                .ok_or_else(|| FileError("the layers leave a gap: no layer says who may use, do sensitive things or amend, or the default level".into()))?;
+            println!("{}", write_law(&law));
         }
         ["graph"] => {
             let s = open(&dir, writes)?;
@@ -555,6 +602,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                     let why = match e.reason {
                         Reason::Level(l) => l.name().to_owned(),
                         Reason::Grant { acts, pass_on } => format!("grant {}{}", acts.join(","), if pass_on { " (pass on)" } else { "" }),
+                        Reason::Recovery => "recovery".to_owned(),
                     };
                     println!("{src} -> {} [{why}]", s.account_name(&e.target));
                 }

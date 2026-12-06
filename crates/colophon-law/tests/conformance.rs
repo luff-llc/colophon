@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 
 use colophon_law::file::{validator_json, parse_accounts, parse_json, parse_law, parse_link, parse_statement, read_law};
-use colophon_law::model::{permits_amount, spend, Ledger, 
+use colophon_law::file::{open_law, Reading};
+use colophon_law::model::{propose_recovery, recover, permits_amount, spend, Ledger, 
     amend_now, cancel, edges_into, enact, newly_allowed, newly_refused, permits, permits_at,
     amend_statement_at, permits_chain, permits_statement, permits_via, preview_all, propose, requirements, warnings, KeyId, Law, Proposal, Reason,
     Signed, Warning,
@@ -46,6 +47,7 @@ fn reason_json(r: &Reason) -> Value {
     match r {
         Reason::Level(l) => json!({"level": l.name()}),
         Reason::Grant { acts, pass_on } => json!({"grant": acts, "passOn": pass_on}),
+        Reason::Recovery => json!("recovery"),
     }
 }
 
@@ -172,6 +174,7 @@ fn every_vector_matches_the_lean_model() {
                         Warning::LawFrozen => json!("lawFrozen"),
                         Warning::LawOpen => json!("lawOpen"),
                         Warning::NamesMissingAccount(a) => json!({"namesMissingAccount": a}),
+                        Warning::LockedOut => json!("lockedOut"),
                     })
                     .collect();
                 Value::Array(got) == v["expect"]
@@ -208,6 +211,46 @@ fn every_vector_matches_the_lean_model() {
                 let acct = v["account"].as_str().expect("account").to_owned();
                 world.accounts.insert(acct.clone(), law);
                 permits(&world, &keys(&v["keys"]), &acct, v["act"].as_str().expect("act")) == v["expect"].as_bool().expect("expect")
+            }
+            "resolve" | "resolvecheck" => {
+                let texts: Vec<&str> = v["layers"].as_array().expect("layers").iter().map(|t| t.as_str().expect("text")).collect();
+                let law = colophon_law::file::resolve_texts(&texts);
+                let got = match (kind.as_str(), law) {
+                    ("resolve", l) => l.is_some(),
+                    (_, None) => false,
+                    (_, Some(law)) => {
+                        let mut world = World::default();
+                        let acct = v["account"].as_str().expect("account").to_owned();
+                        world.accounts.insert(acct.clone(), law);
+                        permits(&world, &keys(&v["keys"]), &acct, v["act"].as_str().expect("act"))
+                    }
+                };
+                got == v["expect"].as_bool().expect("expect")
+            }
+            "lawread" => {
+                let got = match open_law(v["text"].as_str().expect("text")) {
+                    Reading::Law(_) => "law",
+                    Reading::UpdateRequired(_) => "update",
+                    Reading::Malformed(_) => "malformed",
+                };
+                got == v["expect"].as_str().expect("expect")
+            }
+            "proposeRecovery" => {
+                let world = w(v, "world");
+                let t = v["target"].as_str().expect("target");
+                let law = world.law(t).cloned().unwrap_or_else(|| Law::single(colophon_law::Validator::Nobody));
+                propose_recovery(world, 0, &keys(&v["keys"]), t, law).is_some() == v["expect"].as_bool().expect("expect")
+            }
+            "recover" => {
+                let p = &v["proposal"];
+                let prop = Proposal {
+                    target: p["target"].as_str().expect("target").to_owned(),
+                    new_law: parse_law(&p["law"]).expect("law reads"),
+                    keys: keys(&p["keys"]),
+                    made_at: p["madeAt"].as_u64().expect("madeAt"),
+                    revision: p["revision"].as_u64().expect("revision"),
+                };
+                recover(w(v, "world"), v["now"].as_u64().expect("now"), &prop).is_some() == v["expect"].as_bool().expect("expect")
             }
             "law" => read_law(v["text"].as_str().expect("text")).is_ok() == v["expect"].as_bool().expect("expect"),
             other => panic!("line {}: unknown kind {other}: this crate is behind the model", i + 1),
@@ -273,7 +316,7 @@ fn a_big_threshold_stays_small() {
     assert!(colophon_law::evidence::law_digest(&law).len() == 64);
     assert!(permits(&world, &keys, "me", "read"));
     assert!(!permits(&world, &keys[1..], "me", "read"));
-    assert_eq!(requirements(&world, "me").len(), 4);
+    assert_eq!(requirements(&world, "me").len(), 5);
     let _ = warnings(&world, "me");
     let _ = colophon_law::show::mermaid(&world, &colophon_law::show::Plain);
     assert!(t.elapsed().as_secs() < 2, "took {:?}", t.elapsed());
