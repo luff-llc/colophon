@@ -306,6 +306,12 @@ fn split_home(home: &str) -> CliResult<(String, String)> {
     if authority.is_empty() || authority.contains('@') {
         return Err(bad());
     }
+    // A home's address is its signed calls' audience, which names a host on the default port
+    // (spec §12.3, `valid_audience`): refuse a port here instead of failing later as "invalid
+    // audience". Put a home on a port of its own behind a TLS front with its own host name.
+    if scheme == "https" && authority.contains(':') {
+        return Err(usage("a home's https address takes no port: give it a host name of its own on 443"));
+    }
     let slot = path.strip_prefix("v1/libraries/").ok_or_else(bad)?;
     let first = slot.chars().next().ok_or_else(bad)?;
     let fits = slot.len() <= 64
