@@ -492,14 +492,18 @@ fn homes_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     // A home that is down must not hide the list: show what this machine last verified.
     let fault = s.sync(env).err().map(|e| e.to_string());
     let homes = s.engine.account().homes();
+    // With no `primaryHome` in the policy (a library made with one home), its one home orders
+    // history: it is the main home.
+    let implicit = homes.len() == 1 && !homes.iter().any(|h| h.primary);
+    let main = |h: &colophon_core::v05::account::HomeInfo| h.primary || implicit;
     let list: Vec<Value> = homes
         .iter()
-        .map(|h| json!({"id": h.id, "label": h.label, "status": h.status, "endpoints": h.endpoints, "main": h.primary}))
+        .map(|h| json!({"id": h.id, "label": h.label, "status": h.status, "endpoints": h.endpoints, "main": main(h)}))
         .collect();
     let mut text: Vec<String> = homes
         .iter()
         .map(|h| {
-            let main = if h.primary { " (main)" } else { "" };
+            let main = if main(h) { " (main)" } else { "" };
             let state = if h.status == "home" { "" } else { " (being removed)" };
             format!("{}{main}{state}  {}", h.endpoints.join(" "), h.id)
         })
