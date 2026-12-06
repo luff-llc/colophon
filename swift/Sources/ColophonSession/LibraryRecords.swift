@@ -19,7 +19,9 @@ struct LibraryRecords: Sendable {
         let localOnly = report?.account != nil && files.keys.allSatisfy {
             !$0.hasPrefix("heads/") && !$0.hasPrefix("receipts/")
         } && files.filter { $0.key.hasPrefix("authority/") }.values.allSatisfy(noHomeAppointment)
-        return Self(account: report?.account, hasRecords: !entries.isEmpty, unsentItems: localOnly ? items : 0,
+        // This device's own join request (`requests/`) is not a library's records: a device waiting for approval has only that.
+        let hasRecords = entries.contains { !$0.path.hasPrefix("requests/") }
+        return Self(account: report?.account, hasRecords: hasRecords, unsentItems: localOnly ? items : 0,
                     unsentItemsKnown: localOnly || (report?.account != nil && items == 0), localOnly: localOnly)
     }
 
