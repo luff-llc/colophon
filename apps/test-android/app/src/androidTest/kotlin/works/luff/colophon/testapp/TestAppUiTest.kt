@@ -18,7 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * UI tests of the flows one device can run alone, against the local home service (apps/test-home), which
+ * UI tests of the flows one device can run alone, against the local home (scripts/local-home.sh), which
  * `scripts/build-test-android.sh --test` starts and makes reachable with `adb reverse`. Views are found by tag and
  * driven on the main thread (no Espresso: it is not on the dependency allowlist). The `script…` steps are single steps
  * of the two-device run, given their input with `-e note <text>`; they are skipped unless `-e step <name>` asks for them.
@@ -54,7 +54,7 @@ class TestAppUiTest {
         waitFor("the setup screen", 20) { view("createDeviceKey") != null }
         args.getString("token")?.let { token -> type("provisionerToken", token) }
         click("createDeviceKey")
-        waitFor("the account; is apps/test-home running and reversed?", 90) { view("addNote")?.isEnabled == true }
+        waitFor("the account; is the local home running and reversed?", 90) { view("addNote")?.isEnabled == true }
     }
 
     private fun addNote(text: String) {

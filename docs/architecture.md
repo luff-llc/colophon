@@ -13,7 +13,6 @@ js/            @colophon/core: the npm package wrapping colophon-wasm, plus a We
 playground/    the interactive introduction: a library and an agent, in a browser tab
 Package.swift  ColophonSDK: the Rust-backed Apple SDK
 swift/         Apple SDK sources and tests
-reference/swift/ independent 0.1 reference package, CLI, tests and legacy migration adapter
 docs/          this file and design notes
 ```
 
