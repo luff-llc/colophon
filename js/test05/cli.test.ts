@@ -87,14 +87,16 @@ test('CLI members join a real home, exchange notes within their grants and lose 
     await save('reviseConnection', { id: 'revision-1', connection: 'edge', parents: [], source, target,
       relation: 'related', reason: link.note, retracted: false, toolspersonLink: link });
     expect(await success(reader, 'read', 'reading.saved', 'item', '{"id":"quote"}')).toMatchObject({
-      item: { title: 'Synthetic quote', tags: ['Fiction'] }, selectedSource: null,
-      extensions: { toolspersonItem: collector, toolspersonAssessments: [assessment] },
+      value: {
+        item: { title: 'Synthetic quote', tags: ['Fiction'] }, selectedSource: null,
+        extensions: { toolspersonItem: collector, toolspersonAssessments: [assessment] },
+      },
     });
     expect(await success(reader, 'read', 'reading.saved', 'connections', '{"item":"article"}')).toMatchObject({
-      total: 1, rows: [{ id: 'edge', source, target }],
+      value: { total: 1, rows: [{ id: 'edge', source, target }] },
     });
     expect(await success(reader, 'read', 'reading.saved', 'connection', '{"id":"edge"}')).toMatchObject({
-      current: { source, target, reason: link.note, extensions: { toolspersonLink: link } },
+      value: { current: { source, target, reason: link.note, extensions: { toolspersonLink: link } } },
     });
 
     const second = await request(writer, 'Writer', '--write', 'notes');
