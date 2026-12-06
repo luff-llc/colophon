@@ -11,6 +11,7 @@ import {
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
 import { decodeSaved, encodeSaved, SessionJournal } from '../src/session/private.js';
 import { raceAbort } from '../src/session/errors.js';
+import { authorityOnly, settle, untilApproved } from './journey.ts';
 import { admitted, approveByScan, Device, note, pairByCode, RelayHome, sleep } from './support.ts';
 import { BunRelayHost } from './relay-bun.ts';
 
@@ -555,6 +556,86 @@ describe('the refreshing phase', () => {
       device.close();
     });
   }
+});
+
+describe('bounded sync', () => {
+  test('rejects invalid pass limits even without a home', async () => {
+    const device = await Device.make();
+    try {
+      for (const maxPasses of [0, -1, 1.5, NaN, Infinity]) {
+        await expect(device.session.syncNow({ maxPasses })).rejects.toThrow(RangeError);
+      }
+    } finally { device.close(); }
+  });
+
+  test('one busy pass saves two signed calls and leaves a later write for the next sync', async () => {
+    const relay = await RelayHome.make(host, `https://home.test/v1/accounts/pass-limit-${crypto.randomUUID().slice(0, 8)}`);
+    const inner = relay.transport();
+    const signed: string[] = [];
+    let afterUpload: (() => Promise<void>) | undefined;
+    const transport: HomeTransport = {
+      send: async (request, signal) => {
+        const path = request.url.slice(relay.base.length).replace(/\?.*$/, '');
+        const operation = path.startsWith('/records/ops/');
+        if (request.headers.some(h => h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon '))) {
+          signed.push(`${request.method} ${operation ? '/records/ops/*' : path}`);
+        }
+        const answer = await inner.send(request, signal);
+        // The changes pull already ran. Publish another member's write before this pass ends.
+        if (request.method === 'PUT' && operation && afterUpload) {
+          const publish = afterUpload;
+          afterUpload = undefined;
+          await publish();
+        }
+        return answer;
+      },
+    };
+    const endpoint = `${relay.base}/`;
+    const device = await Device.make({ history: 'members', homes: [{ endpoint, transport,
+      request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+    let writer: Device | undefined;
+    try {
+      await device.session.create();
+      device.session.stopSync();
+      const peer = await Device.make({ medium: authorityOnly(device.medium as MemoryMedium), homes: [{ endpoint, transport: inner }] });
+      writer = peer;
+      await peer.session.restore();
+      peer.session.stopSync();
+      await approveByScan(peer.session, device.session);
+      expect(await settle(device)).toBe(true);
+      await untilApproved(peer);
+      expect(await settle(peer)).toBe(true);
+      expect(await settle(device)).toBe(true);
+
+      const reads = ['GET /pending', 'GET /changes'];
+      const write = 'PUT /records/ops/*';
+      await note(device.session, 'default');
+      signed.length = 0;
+      expect(await device.session.syncNow()).toBe(true);
+      expect(signed).toEqual([...reads, write, ...reads]);
+      const lastSyncedMs = device.session.state.lastSyncedMs;
+
+      await note(device.session, 'limited');
+      afterUpload = async () => {
+        await note(peer.session, 'later');
+        expect(await settle(peer)).toBe(true);
+      };
+      signed.length = 0;
+      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: true, more: true });
+      expect(signed).toEqual([...reads, write]);
+      expect(device.session.state.lastSyncedMs).toBe(lastSyncedMs);
+      expect(await admitted(device.session)).toBe(2);
+
+      expect(await device.session.syncNow({ maxPasses: 2 })).toEqual({ ok: true, more: false });
+      expect(await admitted(device.session)).toBe(3);
+      signed.length = 0;
+      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: true, more: false });
+      expect(signed).toEqual(reads);
+    } finally {
+      writer?.close();
+      device.close();
+    }
+  }, 60_000);
 });
 
 describe('a cancelled or broken pass never leaves the engine waiting', () => {
