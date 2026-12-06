@@ -1977,7 +1977,7 @@ impl Account {
         let anchor = self.branch_digests().get(seq.checked_sub(1)? as usize)?;
         crate::v05::history::home::verify_branch(&self.objects, &self.persisted, anchor, self.now_ms)
             .ok()
-            .filter(|state| state.seq() == seq)
+            .filter(|state| state.history().last() == Some(anchor))
     }
     /// The epoch keys this account holds, for the engine's blob and live-state work.
     /// Crate-private: nothing outside the crate can read a key through it.
