@@ -2892,7 +2892,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_eof() and 0xFFFF) != 25145) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_received() and 0xFFFF) != 21253) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_received() and 0xFFFF) != 26097) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_send_close() and 0xFFFF) != 49912) {
@@ -13226,7 +13226,7 @@ public interface WebSocketClientInterface {
     fun `eof`(`nowMs`: kotlin.Long): List<WebSocketEffect>
     
     /**
-     * Bytes arrived (any chunk, at most 1 MiB).
+     * Bytes arrived (any chunk, at most 64 KiB).
      */
     fun `received`(`bytes`: kotlin.ByteArray, `nowMs`: kotlin.Long): List<WebSocketEffect>
     
@@ -13455,7 +13455,7 @@ open class WebSocketClient: Disposable, AutoCloseable, WebSocketClientInterface
 
     
     /**
-     * Bytes arrived (any chunk, at most 1 MiB).
+     * Bytes arrived (any chunk, at most 64 KiB).
      */
     @Throws(AccountException::class)override fun `received`(`bytes`: kotlin.ByteArray, `nowMs`: kotlin.Long): List<WebSocketEffect> {
             return FfiConverterSequenceTypeWebSocketEffect.lift(

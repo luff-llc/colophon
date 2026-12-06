@@ -11,6 +11,11 @@
 - **Authority entries that leave a member as it was no longer make its writes stale** (Swift). The `colophon.authority` fence is now the member's own standing, not the length of the authority history: a namespace declared, another app widened or another device let in no longer refuses a write the person already saw. The catalog declared on open had refused a person's first write as `staleRevision`.
 - **Writes go stale only on what they touch.** `ObservedRevision` now carries each namespace's revision, and a write bound to it is refused as `staleRevision` only when a namespace it writes (or the library's authority) moved since, not when marks, notes or a synced-in change elsewhere moved the library. An `ObservedRevision` without them still fences on the whole library. `queryObserving(namespace:name:arguments:)` returns a query's result with the revision it read instead of failing when the namespace moves meanwhile.
 - **Chat apps through a relay, from any app.** The device half of the relay gateway (pairings approved on the device by code, sealed requests, keys that end no later than the device's own access) moved from the CLI into the core (`colophon_core::gateway`), and apps get it as `LibraryGateway` in the framework and `ChatGateway` in ColophonSession: the app opens the WebSocket, answers each tool call from its own session, and calls `endPairings(after:)` when its own access changes, and `entitlement(jws:)` hands the relay a proof of purchase (opaque to Colophon, re-sent after every connect). `colophon mcp --relay` runs the same code.
+- Records and receipts that arrive ahead of their verification data wait in a bounded device-local queue and are checked again when that data arrives.
+- Sync resumes from the saved cursors after reopening a library with items still waiting for verification data.
+- Sync limits change-feed cursors to 256 bytes and keeps the last valid cursor when a response exceeds the limit.
+- Sync validates receipt object and home identifiers before using them in storage paths.
+
 - Every format before 0.5, and every path that moved an older library into 0.5, is removed from the Rust crates, the SDKs and the JavaScript package. There is no migration or compatibility layer; one upgrade tool will follow. The JavaScript package root is the session API.
 - The `colophon` command-line client is one Rust binary (`crates/colophon-cli`), replacing the JavaScript one (still in `js/` until the Rust MCP server has its curated chat tools). New in it: `approve --expires` gives an app or agent an end, `revoke`, `proposals` with `accept` and `decline`, and pairings through the Ligature relay that end after 30 days and never after the member's own end (`mcp --relay`, `mcp-approve --propose` lets a chat app suggest changes). A member whose access was removed or has ended now gets `notGranted` (exit 3) for a write the home refused, instead of a write reported as published.
 - Swift: the library page lets in apps and agents as well as devices, with an end ("For a day", "For 30 days", "Until the time it asked for", "Until you remove it"), and shows suggestions waiting for the owner with Accept and Don't Accept (`ColophonSession.suggestions(in:)`, `resolve(_:accept:observed:)`).
@@ -38,6 +43,11 @@
 - An unauthenticated next entry remains reportable and leaves the verified prefix available for account actions.
 - Unrelated legacy objects no longer select upgrade bootstrap for a verified native 0.5 history.
 - Unknown content in single-rule and member-rule entries fails as `malformed` without setting a reader stop.
+- The WebSocket reader compacts once per read and closes with 1008 after 256 control or empty data frames in one read. The FFI accepts chunks up to 64 KiB.
+- Stream diagnostics redact repeated ticket parameters and omit WebSocket request bytes.
+- Stream clients ignore hello and saved resume cursors over 256 bytes.
+- Session clock samples require a matching outstanding ping to the replying member. Each reply consumes its match.
+- The JavaScript host clock counts sleep when its performance clock pauses. The JavaScript WebSocket host requires TLS except for opted-in loopback tests, bounds incoming text to 20,480 UTF-8 bytes, and handles callback failures.
 
 ## 0.5.7 — 2026-11-25
 

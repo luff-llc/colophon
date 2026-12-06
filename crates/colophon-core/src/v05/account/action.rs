@@ -207,7 +207,12 @@ impl Finished {
             .map(|(seq, _)| format!("authority/{seq:08}.json"))
             .collect();
         for b in &self.pending {
-            if let Ok(e) = AuthEnvelope::parse(
+            if let Ok(receipt) = super::intake::receipt(b) {
+                out.push(crate::v05::engine::paths::receipt_path(
+                    &receipt.object,
+                    &receipt.by,
+                ));
+            } else if let Ok(e) = AuthEnvelope::parse(
                 b,
                 bounds::TRANSITION_ENVELOPE,
                 bounds::TRANSITION_ENVELOPE,
@@ -1533,6 +1538,7 @@ impl Account {
             self.now_ms,
             self.first_seen.clone(),
             self.live.clone(),
+            self.waiting.clone(),
         );
         let mut out = Vec::new();
         // Bounded by the number of held pending objects and activations.
@@ -1561,7 +1567,7 @@ impl Account {
             Some(e) => {
                 // Put back what was applied: the same inputs rebuild the same account.
                 if !out.is_empty() {
-                    let (o, r, p, n, seen, live) = snapshot;
+                    let (o, r, p, n, seen, live, waiting) = snapshot;
                     // The candidate is built over the earlier live set, so it goes back first.
                     let settled = std::mem::replace(&mut self.live, live);
                     match self.candidate(&o, &r, &p, n) {
@@ -1572,6 +1578,7 @@ impl Account {
                             self.persisted = p;
                             self.now_ms = n;
                             self.first_seen = seen;
+                            self.waiting = waiting;
                         }
                         Err(_) => self.live = settled,
                     }
@@ -2234,7 +2241,7 @@ impl Account {
             self.seeds.install(s, &account)?;
         }
         let built = self.apply_checked(&objects, &records, &keys, &finished, &account);
-        let d = match built {
+        let mut d = match built {
             Ok(d) => d,
             Err(e) => {
                 // Nothing was committed: forget a seed that was only staged for the check.
@@ -2244,6 +2251,47 @@ impl Account {
         };
         let persisted = self.persisted.clone();
         let now = self.now_ms;
+        if !self.waiting.is_empty()
+            && (!extra.objects.entries.is_empty() || !extra.objects.pending.is_empty())
+        {
+            let mut waiting = self.waiting.clone();
+            let mut promoted = Incoming::default();
+            let screen = super::intake::Screen {
+                held: &objects,
+                state: Some(d.auth.state()),
+                persisted: &persisted,
+                now,
+                scope: &self.scope,
+                take_records: d.verdict.stopped.is_none(),
+                recheck: true,
+            };
+            let result = screen
+                .apply(&mut promoted, &mut waiting)
+                .and_then(|intake| {
+                    if promoted.records.is_empty() && promoted.objects.pending.is_empty() {
+                        return Ok((intake, None));
+                    }
+                    super::check_bounds(&objects, &records, &promoted.objects, &promoted.records)?;
+                    super::union(&mut objects, &promoted.objects);
+                    super::union_records(&mut records, &promoted.records);
+                    self.apply_checked(&objects, &records, &keys, &finished, &account)
+                        .map(|candidate| (intake, Some(candidate)))
+                });
+            match result {
+                Ok((intake, candidate)) => {
+                    if let Some(candidate) = candidate {
+                        d = candidate;
+                    }
+                    finished.pending.extend(promoted.objects.pending);
+                    finished.records.extend(promoted.records);
+                    self.commit_intake(waiting, &intake);
+                }
+                Err(e) => {
+                    self.seeds.truncate(before_seeds);
+                    return Err(e);
+                }
+            }
+        }
         finished.changes = self.commit(d, objects, records, persisted, now);
         Ok(finished)
     }
