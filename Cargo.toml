@@ -6,6 +6,7 @@ members = [
     "crates/colophon-home-wasm",
     "crates/colophon-conformance",
     "crates/colophon-conformance-wasm",
+    "crates/colophon-law",
 ]
 resolver = "2"
 
