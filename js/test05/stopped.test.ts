@@ -187,11 +187,12 @@ describe("a home's refusals", () => {
 
   test('an owner-signed namespace.add.v2 leaves record sync running and is retried after the home upgrades', async () => {
     const { relay, transport, answer } = await world();
+    let clockOffset = 0;
     const homes: HomeConfiguration[] = [{
       endpoint: `${relay.base}/`, transport,
       request: async account => { await relay.start(account, []); return relay.memberRequest(account); },
     }];
-    const device = await Device.make({ homes, history: 'public' });
+    const device = await Device.make({ homes, history: 'public', now: () => Date.now() + clockOffset });
     await device.session.create();
     device.session.stopSync();
     await note(device.session, 'before');
@@ -218,7 +219,7 @@ describe("a home's refusals", () => {
       if (!entry) return;
       uploads.push(entry.body);
       if (oldHome) return {
-        status: 422, headers: [{ name: 'Colophon-Required-Version', value: '0.6.0' }],
+        status: 422, headers: [{ name: 'Retry-After', value: '10' }],
         body: refusalBody('newerFormat'),
       };
     };
@@ -234,6 +235,7 @@ describe("a home's refusals", () => {
     }]);
     expect(device.session.phase.kind).toBe('ready');
     expect(await admitted(device.session)).toBe(1);
+    expect(uploads.length).toBe(1);
     await note(second.session, 'from-the-other-device');
     expect(await settle(second)).toBe(true);
     expect(await device.session.syncNow()).toBe(true);
@@ -244,10 +246,12 @@ describe("a home's refusals", () => {
     }
     expect(records.size).toBe(2);
     expect(await admitted(device.session)).toBe(4);
+    expect(uploads.length).toBe(1);
     const refusedEntry = uploads.at(-1);
     expect(refusedEntry).toBeDefined();
     const beforeUpgrade = uploads.length;
     oldHome = false;
+    clockOffset += 10_000;
     expect(await device.session.syncNow()).toBe(true);
     expect(uploads[beforeUpgrade]).toBe(refusedEntry);
     expect(device.session.homeIssues).toEqual([]);

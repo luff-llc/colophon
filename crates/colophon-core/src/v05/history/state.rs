@@ -365,6 +365,14 @@ impl State {
         self.kinds(namespace)?.get(name)
     }
 
+    pub(crate) fn kinds_changed_between(&self, namespace: &str, after: u64, through: u64) -> bool {
+        self.kind_history.get(namespace).is_some_and(|kinds| {
+            kinds.values().any(|history| {
+                history.iter().any(|(seq, _)| after < *seq && *seq <= through)
+            })
+        })
+    }
+
     pub(crate) fn check_kind_update(&self, mut fields: Obj) -> Result<(String, Kind, Kinds)> {
         let namespace = fields.string("namespace")?;
         let kind = Kind::parse(fields.value("document")?)?;

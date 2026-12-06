@@ -484,19 +484,22 @@ impl Session {
         let mut outcome = Ok(());
         'homes: for home in &homes {
             for _ in 0..MAX_PASSES {
-                match self.pass(env, home, &mut out) {
+                let pass = self.pass(env, home, &mut out);
+                if self.engine.stopped().is_some() {
+                    break 'homes;
+                }
+                match pass {
                     Ok(true) => continue,
                     Ok(false) => break,
-                    Err(_) if self.engine.stopped().is_some() => {
-                        out.stopped = self.engine.status().detail;
-                        break 'homes;
-                    }
                     Err(e) => {
                         outcome = Err(e);
                         break 'homes;
                     }
                 }
             }
+        }
+        if self.engine.stopped().is_some() {
+            out.stopped = self.engine.status().detail;
         }
         if outcome.is_ok() && out.stopped.is_none() {
             // A feed left for the next sync may hold one of our records: release nothing then.
@@ -511,6 +514,9 @@ impl Session {
             env.say(&format!("Warning: {warning}"));
         }
         outcome?;
+        if out.stopped.is_some() {
+            return Ok(out);
+        }
         if let Some(e) = out.failure.take() {
             return Err(e);
         }

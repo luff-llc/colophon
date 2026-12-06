@@ -663,6 +663,7 @@ pub struct RecordAuthority {
     introductions: Vec<(u64, String, u64)>,
     sealed: BTreeMap<(String, u64), BTreeMap<String, SealedBox>>,
     revokes: BTreeMap<String, RevokeInfo>,
+    member_links: BTreeMap<String, Vec<u64>>,
 }
 
 fn entry_value(bytes: &[u8]) -> Option<(String, Value)> {
@@ -723,8 +724,16 @@ impl RecordAuthority {
         let mut introductions = Vec::new();
         let mut sealed: BTreeMap<(String, u64), BTreeMap<String, SealedBox>> = BTreeMap::new();
         let mut revokes = BTreeMap::new();
+        let mut member_links: BTreeMap<String, Vec<u64>> = BTreeMap::new();
         for (seq, v) in &by_seq {
             let kind = v.get("kind").and_then(Value::as_str);
+            if kind == Some("member.link") {
+                if let Some(link) = v.get("proof").and_then(|proof| {
+                    super::member_link::MemberLink::parse(proof).ok()
+                }) {
+                    member_links.entry(link.member).or_default().push(*seq);
+                }
+            }
             for (field, introduces) in [("epochs", true), ("shares", false)] {
                 if !matches!(
                     (kind, introduces),
@@ -809,7 +818,62 @@ impl RecordAuthority {
             introductions,
             sealed,
             revokes,
+            member_links,
         })
+    }
+
+    /// Whether a record cited authority this home still needs for its namespace, author or
+    /// kind. The citation alone is insufficient: an unrelated entry also advances that seq.
+    pub(crate) fn needs_authority(
+        &self,
+        header: &OperationHeader,
+        keys: &EpochKeys,
+        acked: u64,
+    ) -> bool {
+        if header.authority <= acked {
+            return false;
+        }
+        let namespace = &header.namespace;
+        if self.epoch_at(namespace, acked) != Some(header.epoch)
+            || self.member_links.get(&header.author).is_some_and(|seqs| {
+                seqs.iter().any(|seq| acked < *seq && *seq <= header.authority)
+            })
+        {
+            return true;
+        }
+        let Some(member) = self.member(&header.author) else {
+            return true;
+        };
+        let Some(grant) = member.record_entry_at(namespace, acked) else {
+            return true;
+        };
+        let needed = match header.level {
+            Level::Write => Access::Write,
+            Level::Propose => Access::Propose,
+        };
+        let expiry = member.renewals.iter().rev().find(|(seq, _)| *seq <= acked)
+            .map(|(_, expiry)| *expiry).or_else(|| member.terms.expires_ms());
+        if grant.access < needed || expiry.is_some_and(|expiry| header.created.1 > expiry) {
+            return true;
+        }
+        let changed_kinds = self.state.kinds_changed_between(namespace, acked, header.authority);
+        let restricted = grant.kinds.is_some()
+            && member.record_entry_at(namespace, header.authority) != Some(grant);
+        if !changed_kinds && !restricted {
+            return false;
+        }
+        let Some(plaintext) = keys.get(&header.account, namespace, header.epoch)
+            .and_then(|key| key.open(header).ok())
+        else {
+            // Without the epoch key, the record's kind cannot be proved independent.
+            return true;
+        };
+        let Some(kind) = plaintext.get("kind").and_then(Value::as_str) else {
+            return true;
+        };
+        let document = |seq| self.state.kind_at(namespace, kind, seq).map(|kind| &kind.document);
+        (changed_kinds && document(acked) != document(header.authority))
+            || (restricted && admit_opened(&plaintext, grant, &member.terms) != Admission::Admitted)
     }
     /// Whether the verified prefix is writable. Unauthenticated suffix diagnostics do not
     /// block a write. A held entry is `unavailable` and a fork is `refused:fork`.

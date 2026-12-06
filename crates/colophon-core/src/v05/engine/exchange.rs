@@ -30,8 +30,10 @@ use crate::v05::calls::{
     controller_allows_call, home_record_writes, member_allows_home_write, HOME_WRITE,
 };
 use crate::v05::encoding::{canonical, encode_base64url};
-use crate::v05::history::{Claim, Objects, Principal};
-use crate::v05::records::HeldRecord;
+use crate::v05::history::{
+    entry_format_version, newer_release, parse_entry, Claim, Objects, Principal,
+};
+use crate::v05::records::{HeldRecord, OperationHeader};
 use crate::v05::{malformed, require, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -387,6 +389,8 @@ struct Home {
     remote: BTreeMap<String, String>,
     /// The highest seq the home is known to hold verified.
     acked: u64,
+    advertised_version: Option<String>,
+    deferred_authority: Option<DeferredAuthority>,
     /// The request being answered.
     inflight: Option<(u64, Tag)>,
     /// Cursor resets this pass.
@@ -447,6 +451,8 @@ impl Default for Home {
             retry_pending: false,
             remote: BTreeMap::new(),
             acked: 0,
+            advertised_version: None,
+            deferred_authority: None,
             inflight: None,
             stalls: 0,
             halted: false,
@@ -477,6 +483,16 @@ impl Default for Home {
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct DeferredAuthority {
+    seq: u64,
+    digest: String,
+    refused_at: i64,
+    retry_at: i64,
+    delay_seconds: i64,
+    required_version: Option<String>,
+}
+
 /// The part of a home's memory a checkpoint keeps: the cursors and the remembered remote set
 /// (0.3 §8.4: "persist the cursor and the remembered remote set"). A cursor the home no longer
 /// honours is answered 410 and the engine lists again from the start.
@@ -493,6 +509,10 @@ pub struct SavedHome {
     /// Per live slot, the highest generation the home is known to have held.
     #[serde(default)]
     pub home_live: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    advertised_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deferred_authority: Option<DeferredAuthority>,
 }
 
 impl State {
@@ -516,6 +536,8 @@ impl State {
                         },
                         acked: h.acked,
                         home_live: h.home_live.clone(),
+                        advertised_version: h.advertised_version.clone(),
+                        deferred_authority: h.deferred_authority.clone(),
                     },
                 )
             })
@@ -538,6 +560,8 @@ impl State {
             e.remote = h.remote.into_iter().take(super::MAX_LISTING).collect();
             e.acked = h.acked.min(verified_seq);
             e.home_live = h.home_live.into_iter().take(super::MAX_LISTING).collect();
+            e.advertised_version = h.advertised_version;
+            e.deferred_authority = h.deferred_authority;
         }
     }
 }
@@ -959,10 +983,26 @@ impl<S: RecordSource> Engine<S> {
     fn plan_push_authority(&mut self, home: &str) -> Result<()> {
         let acked = self.home_mut(home).acked;
         let verified = self.account.head().0;
+        let now = self.account.now_ms();
+        let branch = self.account.branch_digests().to_vec();
+        let h = self.home_mut(home);
+        if h.deferred_authority.as_ref().is_some_and(|deferred| {
+            acked >= deferred.seq || branch.get((deferred.seq - 1) as usize) != Some(&deferred.digest)
+        }) {
+            h.deferred_authority = None;
+        }
+        if let Some(deferred) = &h.deferred_authority {
+            // The hosts advance the engine clock once before running their sync passes.
+            if now <= deferred.refused_at || now < deferred.retry_at {
+                let version = deferred.required_version.clone();
+                let fault = self.authority_deferred_fault(home, version.as_deref());
+                self.home_mut(home).notes.push(fault);
+                return Ok(());
+            }
+        }
         if acked >= verified {
             return Ok(());
         }
-        let branch = self.account.branch_digests().to_vec();
         let mut by_digest: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         for e in &self.account.objects().entries {
             if let Ok(env) = crate::v05::history::envelope::AuthEnvelope::parse(
@@ -1195,7 +1235,7 @@ impl<S: RecordSource> Engine<S> {
                     .verdict_of(&p, &bytes)
                     .is_some_and(|c| !super::is_not_a_record(&c))
             };
-            if !ok {
+            if !ok || (!blobs && self.record_waits_for_authority(home, &bytes)) {
                 continue;
             }
             let sha = super::hex(&super::sha(&bytes));
@@ -1220,6 +1260,15 @@ impl<S: RecordSource> Engine<S> {
             );
         }
         Ok(())
+    }
+
+    fn record_waits_for_authority(&self, home: &str, bytes: &[u8]) -> bool {
+        let h = &self.exchange.homes[home];
+        h.deferred_authority.is_some() && OperationHeader::parse(bytes).is_ok_and(|(header, _)| {
+            self.account.record_authority().needs_authority(
+                &header, self.account.epoch_keys(), h.acked,
+            )
+        })
     }
 
     /// Evidence under `history/` is a signed live-stamped header of a member: path, account and
@@ -1441,7 +1490,7 @@ impl<S: RecordSource> Engine<S> {
             .collect();
         for (p, bytes, generation) in mine {
             let http_path = format!("/records/{p}");
-            if !self.can_push_path(endpoint, &http_path) {
+            if !self.can_push_path(endpoint, &http_path) || self.record_waits_for_authority(home, &bytes) {
                 continue;
             }
             let sha = super::hex(&super::sha(&bytes));
@@ -1903,6 +1952,20 @@ impl<S: RecordSource> Engine<S> {
     }
 
     fn on_head(&mut self, home: &str, r: &Response, report: &mut Report) -> Result<()> {
+        if matches!(r.status, 200 | 404) {
+            let version = header(r, "Colophon-Version").filter(|v| {
+                !v.is_empty() && v.len() <= 64
+                    && v.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+            });
+            let h = self.home_mut(home);
+            if h.advertised_version.as_deref() != version {
+                h.advertised_version = version.map(str::to_owned);
+                if let Some(deferred) = &mut h.deferred_authority {
+                    deferred.delay_seconds = 0;
+                    deferred.retry_at = i64::MIN;
+                }
+            }
+        }
         match r.status {
             404 => {}
             200 => {
@@ -2172,6 +2235,9 @@ impl<S: RecordSource> Engine<S> {
                 let verified = self.account.head().0;
                 let h = self.home_mut(home);
                 h.acked = h.acked.max(last.min(verified));
+                if h.deferred_authority.as_ref().is_some_and(|d| h.acked >= d.seq) {
+                    h.deferred_authority = None;
+                }
             }
             409 => {
                 if let Ok(v) = body_json(r) {
@@ -2241,24 +2307,53 @@ impl<S: RecordSource> Engine<S> {
     }
 
     fn defer_authority(&mut self, home: &str, r: &Response, report: &mut Report) {
+        let now = self.account.now_ms();
         let h = self.home_mut(home);
         // A later batch depends on the refused entry. Keep the acknowledgement at the last
         // confirmed entry so the next pass retries from the home's actual prefix.
         h.queue.retain(|(tag, ..)| !matches!(tag, Tag::PushAuthority { .. }));
-        let declared_version = h.last_item.take()
+        let refused = h.last_item.take()
             .and_then(|(_, _, _, body, _)| serde_json::from_slice::<Value>(&body).ok())
             .and_then(|body| {
-                let [entry] = body.get("entries")?.as_array()?.as_slice() else { return None };
+                let entries = body.get("entries")?.as_array()?;
+                let from = body.get("from")?.as_u64()?;
+                let offset = header(r, "Colophon-Refused-Seq")
+                    .and_then(|seq| seq.parse::<u64>().ok()?.checked_sub(from))
+                    .filter(|offset| *offset < entries.len() as u64)
+                    .unwrap_or(0);
+                let entry = entries.get(offset as usize)?;
                 let bytes = canonical(entry).ok()?;
-                let entry = crate::v05::history::parse_entry(&bytes).ok()?;
-                crate::v05::history::entry_format_version(&entry.kind)
+                parse_entry(&bytes).ok()
             });
-        let version = r.headers.iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("Colophon-Required-Version"))
-            .map(|(_, value)| value.as_str())
-            .filter(|v| is_release_version(v))
-            .or(declared_version);
-        let release = version.map_or_else(|| "a newer Colophon".into(), |v| format!("Colophon {v} or later"));
+        let version = refused.as_ref().and_then(|entry| entry_format_version(&entry.kind))
+            .or_else(|| header(r, "Colophon-Required-Version"))
+            .filter(|version| newer_release(version));
+        if let Some(entry) = refused {
+            let previous = h.deferred_authority.as_ref()
+                .filter(|d| d.digest == entry.env.digest)
+                .map_or(0, |d| d.delay_seconds);
+            let delay_seconds = previous.saturating_mul(2).clamp(5, 3600);
+            // Cool the refused authority upload. Reads and independent writes still run.
+            let retry_after = header(r, "Retry-After")
+                .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|v| (1..=86_400).contains(v))
+                .unwrap_or(0);
+            h.deferred_authority = Some(DeferredAuthority {
+                seq: entry.seq,
+                digest: entry.env.digest,
+                refused_at: now,
+                retry_at: now.saturating_add(delay_seconds.max(retry_after) * 1000),
+                delay_seconds,
+                required_version: version.map(str::to_owned),
+            });
+        }
+        report.faults.push(self.authority_deferred_fault(home, version));
+    }
+
+    fn authority_deferred_fault(&self, home: &str, version: Option<&str>) -> Fault {
+        let release = version.filter(|version| newer_release(version))
+            .map_or_else(|| "a newer Colophon".into(), |v| format!("Colophon {v} or later"));
         let endpoint = self.account.homes().into_iter()
             .find(|h| h.id == home)
             .and_then(|h| h.endpoints.into_iter().next())
@@ -2266,10 +2361,10 @@ impl<S: RecordSource> Engine<S> {
         let origin = endpoint.find("://").and_then(|i| {
             endpoint[i + 3..].find('/').map(|n| &endpoint[..i + 3 + n])
         }).unwrap_or(&endpoint);
-        report.faults.push(Fault::AuthorityDeferred {
+        Fault::AuthorityDeferred {
             home: home.into(),
             detail: format!("Home {origin} needs {release} to read the refused entry. This device will retry the upload."),
-        });
+        }
     }
 
     /// A receipt counts when this account's current home signed it for exactly that object and
@@ -3257,13 +3352,9 @@ fn refusal_result(body: &[u8]) -> Option<String> {
     .then(|| r.to_string())
 }
 
-/// A refusal's display-only version is bounded to a release number. No remote prose is used.
-fn is_release_version(text: &str) -> bool {
-    text.len() <= 32
-        && text.split('.').count() == 3
-        && text.split('.').all(|part| {
-            !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
-        })
+fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
+    response.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim())
 }
 
 #[cfg(test)]

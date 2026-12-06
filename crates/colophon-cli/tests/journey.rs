@@ -33,7 +33,7 @@ const BASE: &str = "https://home.example";
 struct World {
     f: Fixture,
     sim: SimHome,
-    defer_authority: bool,
+    old_home: bool,
 }
 
 struct SimTransport {
@@ -54,7 +54,13 @@ impl Transport for SimTransport {
             if authorized { " (call)" } else { "" }
         ));
         let w = &mut *self.world.borrow_mut();
-        if w.defer_authority && req.method == Method::Post && req.url == format!("{BASE}/authority") {
+        if w.old_home && req.method == Method::Post && req.url == format!("{BASE}/authority")
+            && serde_json::from_slice::<Value>(&req.body).unwrap()["entries"]
+                .as_array().unwrap().iter().any(|entry| {
+                    let bytes = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
+                    serde_json::from_slice::<Value>(&bytes).unwrap()["kind"] == "namespace.add.v2"
+                })
+        {
             return Ok(Response {
                 status: 422,
                 headers: Vec::new(),
@@ -69,7 +75,11 @@ impl Transport for SimTransport {
             headers: req.headers.clone(),
             body: req.body.clone(),
         };
-        Ok(w.sim.call(&w.f.host, &r, self.clock.get()))
+        let mut response = w.sim.call(&w.f.host, &r, self.clock.get());
+        if req.method == Method::Get && req.url == format!("{BASE}/head") {
+            response.headers.push(("Colophon-Version".into(), if w.old_home { "0.5.2" } else { "0.6.0" }.into()));
+        }
+        Ok(response)
     }
 }
 
@@ -102,7 +112,7 @@ impl Rig {
         ));
         let _ = std::fs::remove_dir_all(&root);
         Self {
-            world: Rc::new(RefCell::new(World { f, sim, defer_authority: false })),
+            world: Rc::new(RefCell::new(World { f, sim, old_home: false })),
             clock: Rc::new(Cell::new(now)),
             sent: Rc::new(RefCell::new(Vec::new())),
             diag: Rc::new(RefCell::new(Vec::new())),
@@ -612,7 +622,7 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     rig.joined("helper", "write");
     let (seq, entry) = {
         let mut world = rig.world.borrow_mut();
-        world.defer_authority = true;
+        world.old_home = true;
         let f = &mut world.f;
         f.account.advance(rig.clock.get()).unwrap();
         let action = f.account.begin_add_namespaces(
@@ -647,7 +657,8 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     assert!(rig.world.borrow().sim.entries.get(&seq).is_none());
     assert!(rig.ok(&["--as", "helper", "query", "books"]).to_string().contains("second"));
 
-    rig.world.borrow_mut().defer_authority = false;
+    rig.world.borrow_mut().old_home = false;
+    rig.later(SEC);
     assert_eq!(rig.ok(&["--as", "helper", "sync"])["warnings"], json!([]));
     assert_eq!(rig.world.borrow().sim.entries.get(&seq), Some(&entry));
 
@@ -668,7 +679,10 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     let envelope = colophon_core::v05::encoding::canonical(&json!({
         "body": b64(&raw), "signature": signature,
     })).unwrap();
-    replica.store(&[(format!("authority/{:08}.json", seq + 1), envelope)]).unwrap();
+    rig.world.borrow_mut().sim.entries.insert(seq + 1, envelope);
+    let stopped = rig.cli(&["--as", "helper", "sync"]).unwrap_err();
+    assert_eq!(stopped.reason(), "newerFormat");
+    assert!(stopped.detail().starts_with("Update to a newer Colophon to keep writing to this library"));
     let contacted = rig.sent.borrow().len();
     assert!(rig.ok(&["--as", "helper", "read", NS]).to_string().contains("second"));
     assert!(rig.ok(&["--as", "helper", "call", "books"]).to_string().contains("second"));

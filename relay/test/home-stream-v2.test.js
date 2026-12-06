@@ -531,9 +531,23 @@ testHome('an entry the home cannot read is set aside: it stops nothing and close
     receipts: [],
   }));
   assert.equal(batch.status, 422);
-  assert.match(batch.headers.get('colophon-diagnostic'), /The refused entry was not stored\./);
+  assert.match(batch.headers.get('colophon-diagnostic'), /Nothing was stored\./);
+  assert.equal(batch.headers.get('colophon-refused-seq'), String(fixture.asOf.seq + 1));
   const head = await request('/head', 'GET');
   assert.equal(head.status, 200, await head.clone().text());
   const settled = await Promise.race([a.closed.then(() => 'closed'), b.closed.then(() => 'closed'), Promise.resolve('open')]);
   assert.equal(settled, 'open');
+
+  advance();
+  const accepted = await endSessions('e', fixture.asOf.seq + 1, fixture.asOf.digest, stamp(now()));
+  const later = await signBody({
+    protocol: 'colophon/authority/5', kind: 'futureControl', seq: fixture.asOf.seq + 2,
+    previous: sha(Buffer.from(accepted.body, 'base64')), issued: stamp(now()), by: genesis.by,
+  }, controllerKey);
+  const partial = await request('/authority', 'POST', JSON.stringify({
+    from: fixture.asOf.seq + 1, entries: [accepted, later], receipts: [],
+  }));
+  assert.equal(partial.status, 422);
+  assert.match(partial.headers.get('colophon-diagnostic'), /The refused entry was not stored\./);
+  assert.equal(partial.headers.get('colophon-refused-seq'), String(fixture.asOf.seq + 2));
 });

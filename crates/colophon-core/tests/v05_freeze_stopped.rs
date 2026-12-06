@@ -289,6 +289,7 @@ fn unreadable_entry_never_widens() {
     let before = reader.head();
     let namespaces = reader.declared_namespaces();
     let members = serde_json::to_value(reader.members()).unwrap();
+    let access = reader.access("private");
     let notes = notebook_titles(&reader);
     let attempted = f.host.ids[&f.d].public().signing;
     let raw = canonical(&json!({
@@ -311,7 +312,7 @@ fn unreadable_entry_never_widens() {
     assert_eq!(reader.head(), before);
     assert_eq!(reader.declared_namespaces(), namespaces);
     assert_eq!(serde_json::to_value(reader.members()).unwrap(), members);
-    assert!(reader.access("private").is_some());
+    assert_eq!(reader.access("private"), access);
     assert_eq!(notebook_titles(&reader), notes);
     for id in ["after-1", "after-2"] {
         let error = reader.begin_write(

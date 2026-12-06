@@ -1264,6 +1264,7 @@ impl Account {
             .d
             .verdict
             .required_version
+            .as_deref()
             .map_or_else(|| "a newer Colophon".into(), |v| format!("Colophon {v}"));
         format!("Update to {release} to keep writing to this library. What this device holds stays readable.")
     }

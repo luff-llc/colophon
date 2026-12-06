@@ -156,6 +156,8 @@ struct Checkpoint {
     head_marks: BTreeMap<String, (u64, String)>,
     /// The seq at which the verdict stopped the reader (format 7, [`Verdict::stopped`]).
     stopped: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    required_version: Option<String>,
     /// The stop this verifier once verified, kept as a floor (additive: absent means none).
     #[serde(default)]
     stop_floor: Option<(u64, Option<u64>)>,
@@ -178,6 +180,11 @@ impl Persisted {
     /// to build and answer nothing new.
     pub fn stopped(&self) -> Option<u64> {
         self.checkpoint.as_ref().and_then(|cp| cp.stopped)
+    }
+
+    pub(crate) fn required_version(&self) -> Option<String> {
+        self.checkpoint.as_ref()?.required_version.clone()
+            .filter(|version| newer_release(version))
     }
 
     /// The stop this verifier once verified for the account, `(seq, layout)` (§1 "A stop"): a floor
@@ -272,6 +279,7 @@ impl Persisted {
                 high_water,
                 head_marks: previous.head_marks.clone(),
                 stopped: verdict.stopped,
+                required_version: verdict.required_version,
                 stop_floor: previous.stop_floor,
             }),
         }
@@ -488,7 +496,7 @@ pub struct Verdict {
     /// Derived from [`Verdict::stop`]; [`Persisted`] carries it in the checkpoint.
     pub stopped: Option<u64>,
     /// The release that introduced the authenticated entry's declared format, when known.
-    pub(crate) required_version: Option<&'static str>,
+    pub(crate) required_version: Option<String>,
 }
 impl Verdict {
     /// Input for a local action builder. The complete set stays held for reporting and replay.
@@ -556,6 +564,31 @@ pub(crate) fn entry_format_version(kind: &str) -> Option<&'static str> {
         "namespace.add.v2" | "kind.update" | "member.link" => Some("0.6.0"),
         _ => None,
     }
+}
+
+/// A displayable release is a canonical numeric triplet strictly ahead of this build.
+/// A release of the same triplet is newer than a prerelease of that triplet.
+pub(crate) fn newer_release(version: &str) -> bool {
+    fn triplet(version: &str) -> Option<[u32; 3]> {
+        let mut parts = version.split('.');
+        let mut numbers = [0; 3];
+        for number in &mut numbers {
+            let part = parts.next()?;
+            if part.is_empty()
+                || (part.len() > 1 && part.starts_with('0'))
+                || !part.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            *number = part.parse().ok()?;
+        }
+        parts.next().is_none().then_some(numbers)
+    }
+    let running = env!("CARGO_PKG_VERSION").split('+').next().unwrap_or_default();
+    let (base, prerelease) = running.split_once('-').map_or((running, false), |(base, _)| (base, true));
+    triplet(version).zip(triplet(base)).is_some_and(|(required, current)| {
+        required > current || (required == current && prerelease)
+    })
 }
 
 pub(crate) fn parse_entry(bytes: &[u8]) -> Result<Entry, Failure> {
@@ -647,7 +680,7 @@ fn resume_unchanged(objects: &Objects, persisted: &Persisted, now_ms: i64) -> Op
         conflicts: Vec::new(),
         held_until: None,
         stopped: None,
-        required_version: None,
+        required_version: persisted.required_version(),
     };
     let mut st = saved.clone();
     st.prepared = crate::v05::signature::PreparedKeys::default();
@@ -757,6 +790,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
                 });
             if safe {
                 verdict.branch = saved.history().to_vec();
+                verdict.required_version = persisted.required_version();
                 st = Some(saved.clone());
                 resumed = true;
             }
@@ -775,6 +809,9 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
     };
     let st = folder.run(st, &mut verdict, true);
     finish_verdict(&mut verdict, st, persisted);
+    if verdict.stopped.is_none() {
+        verdict.required_version = None;
+    }
     (verdict, resumed)
 }
 
@@ -820,6 +857,7 @@ impl Folder<'_> {
                 .unwrap_or_default();
             if candidates.is_empty() {
                 if let Some((_, f)) = self.parse_failures.get(&seq) {
+                    verdict.required_version = None;
                     verdict.unverified_suffix = st.is_some();
                     verdict.stop = Some(Stop::Failed {
                         seq,
@@ -911,7 +949,10 @@ impl Folder<'_> {
                 0 => {
                     verdict.unverified_suffix = first_failure.is_none() && unverified.is_some();
                     verdict.required_version = first_failure.as_ref().and_then(|(stop, entry)| {
-                        stopped_at(&Some(stop.clone())).and_then(|_| entry_format_version(&entry.kind))
+                        stopped_at(&Some(stop.clone()))
+                            .and_then(|_| entry_format_version(&entry.kind))
+                            .filter(|version| newer_release(version))
+                            .map(str::to_owned)
                     });
                     verdict.stop = first_failure.map(|(s, _)| s).or(unverified);
                     break;
@@ -947,6 +988,8 @@ impl Folder<'_> {
                                     valid[i].0.env.digest.clone(),
                                     losers,
                                 ));
+                                // Fold the selected branch below, including any stop and its
+                                // version. The look-ahead verdict only chooses the branch.
                                 Some(valid.swap_remove(i))
                             }
                             None => {

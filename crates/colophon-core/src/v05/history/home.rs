@@ -1512,7 +1512,8 @@ fn admit_entry(
             && verdict.state.as_ref().is_some_and(|s| s.history() == st.history())
         {
             return Err(Refusal::UnreadableEntry {
-                version: super::entry_format_version(&entry.kind),
+                version: super::entry_format_version(&entry.kind)
+                    .filter(|version| super::newer_release(version)),
                 kind: entry.kind.clone(),
             });
         }
