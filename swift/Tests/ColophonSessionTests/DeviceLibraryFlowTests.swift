@@ -274,6 +274,61 @@ import ColophonKeys
         await second.lock()
     }
 
+    /// The race behind the flaky test above, made deterministic: a sibling imports the shared device history, then another
+    /// app publishes a newer one before the sibling's own publish. A newer history is not a conflict: the sibling opens and
+    /// takes it at its next reconcile. A competing history (one that lacks something the sibling holds) still fails.
+    @Test(arguments: [false, true])
+    func aSiblingOpensWhileTheSharedHistoryMovesAhead(competing: Bool) async throws {
+        let fixture = try Fixture()
+        let items = MemoryKeychainItems()
+        let first = fixture.app("First", items: items)
+        let creator = try await ColophonDevice.create(first, home: nil, owner: first.keychain.ownerKeys)
+        let account = try #require(creator.libraryID)
+        let noteItem = KeychainItem(service: "works.luff.colophon.device", account: "account", accessGroup: "test.library-flow")
+        let olderNote = try #require(try items.read(noteItem)).withUnsafeBytes { Data($0) }
+        let older = try #require(try first.keychain.account()?.history)
+
+        // The other app moves the shared history ahead (declaring the catalog adds authority entries).
+        try await creator.ensureCatalog()
+        let newer = try #require(try first.keychain.account()?.history)
+        #expect(newer != older)
+        if competing {
+            // A history that lacks one of the entries the sibling will hold: not merely ahead of it.
+            var files = try newer.load(from: first.keychain)
+            let held = try older.load(from: first.keychain)
+            files[try #require(held.keys.sorted().first)] = nil
+            let copy = try DeviceAuthorityCopy.save(files, to: first.keychain)
+            try first.keychain.updateAccount(account) { $0.history = copy }
+        }
+        creator.stopSync()
+
+        // The sibling sees the older note until it has read that history, then the current one.
+        let moving = NoteMovesAfterHistoryRead(items, note: noteItem, olderNote: olderNote, olderDigest: older.digest)
+        var sibling = fixture.app("Sibling")
+        sibling.keychain = DeviceKeychain(accessGroup: "test.library-flow", backend: .software, items: moving)
+        let opening: DeviceOpening
+        do { opening = try await ColophonDevice.open(sibling, owner: sibling.keychain.ownerKeys) } catch {
+            #expect(competing, "a newer shared history must not stop the sibling: \(error)")
+            #expect(moving.moved)
+            return
+        }
+        #expect(!competing, "a competing shared history must not be taken")
+        #expect(moving.moved)
+        guard case .opened(let session) = opening else {
+            Issue.record("expected the library open, got \(opening)")
+            return
+        }
+        #expect(session.phase == .ready)
+        // The sibling kept the newer copy, and its next reconcile takes it.
+        #expect(try sibling.keychain.account()?.history == newer)
+        await session.refresh()
+        #expect(session.phase == .ready)
+        let shared = try newer.load(from: sibling.keychain)
+        let held = try sibling.records.resolve().listing().filter { DeviceAuthorityCopy.contains($0.path) }
+        #expect(held.count == shared.count)
+        session.stopSync()
+    }
+
     @Test func verifiedRevocationSettlesAsRemoved() async throws {
         let fixture = try Fixture()
         let app = fixture.app("First")
@@ -1085,5 +1140,34 @@ import ColophonKeys
             throw HomeTransportError.offline("test home is offline")
         }
     }
+}
+
+/// A shared keychain whose library note still names an older history until that history has been read: then the current
+/// note shows. It puts another app's publish exactly between a sibling's import and its own publish, with no timing.
+private final class NoteMovesAfterHistoryRead: KeychainItemStore, @unchecked Sendable {
+    private let inner: MemoryKeychainItems
+    private let note: KeychainItem
+    private let olderNote: Data
+    private let olderDigest: String
+    private let lock = NSLock()
+    private var olderRead = false
+    var moved: Bool { lock.withLock { olderRead } }
+
+    init(_ inner: MemoryKeychainItems, note: KeychainItem, olderNote: Data, olderDigest: String) {
+        self.inner = inner; self.note = note; self.olderNote = olderNote; self.olderDigest = olderDigest
+    }
+
+    func read(_ item: KeychainItem) throws -> SecretBytes? {
+        if item == note, !moved { return SecretBytes(copying: olderNote) }
+        let value = try inner.read(item)
+        if item.service.hasSuffix(".authority"), item.account?.hasPrefix(olderDigest + ".") == true { lock.withLock { olderRead = true } }
+        return value
+    }
+    func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus { inner.add(item, secret: secret, tag: tag) }
+    func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus {
+        inner.update(item, data: data, matchingTag: matchingTag, newTag: newTag)
+    }
+    func remove(_ item: KeychainItem) throws { try inner.remove(item) }
+    func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus { inner.remove(item, matchingTag: matchingTag) }
 }
 #endif
