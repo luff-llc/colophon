@@ -329,3 +329,14 @@ fn a_big_threshold_stays_small() {
     let _ = colophon_law::show::mermaid(&world, &colophon_law::show::Plain);
     assert!(t.elapsed().as_secs() < 2, "took {:?}", t.elapsed());
 }
+
+/// `seen` rises by code point (UTF-8 byte order), as Lean orders strings, not by UTF-16 units.
+#[test]
+fn seen_order_is_code_point_order() {
+    let mut world = World::default();
+    let (bmp, astral) = ("\u{FF5E}".to_owned(), "\u{1F600}".to_owned());
+    world.accounts.insert(bmp.clone(), Law::single(colophon_law::Validator::Anyone));
+    world.accounts.insert(astral.clone(), Law::single(colophon_law::Validator::Anyone));
+    assert!(world.fresh(&[(bmp.clone(), 0), (astral.clone(), 0)]));
+    assert!(!world.fresh(&[(astral, 0), (bmp, 0)]));
+}
