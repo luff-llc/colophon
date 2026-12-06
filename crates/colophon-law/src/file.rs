@@ -170,7 +170,12 @@ fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> {
 
 pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
     let m = obj(j, "a grant")?;
-    only_fields(m, &["holder", "acts", "passOn"], "a grant")?;
+    only_fields(m, &["id", "holder", "acts", "passOn", "expires"], "a grant")?;
+    let id = nat(m.get("id").ok_or_else(|| FileError("a grant needs an \"id\"".into()))?, "a grant's \"id\"")?;
+    let expires = match m.get("expires") {
+        None => None,
+        Some(e) => Some(nat(e, "\"expires\"")?),
+    };
     let holder =
         parse_validator(m.get("holder").ok_or_else(|| FileError("a grant needs a \"holder\"".into()))?)?;
     let acts = str_list(m.get("acts").ok_or_else(|| FileError("a grant needs \"acts\"".into()))?, "\"acts\"")?;
@@ -179,7 +184,7 @@ pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
         Some(Value::Bool(b)) => *b,
         Some(other) => return err(format!("\"passOn\" must be true or false, got {other}")),
     };
-    Ok(Grant { holder, acts, pass_on })
+    Ok(Grant { id, holder, acts, pass_on, expires })
 }
 
 pub fn parse_law(j: &Value) -> Result<Law, FileError> {
@@ -207,8 +212,13 @@ pub fn parse_law(j: &Value) -> Result<Law, FileError> {
             .ok_or_else(|| FileError("\"grants\" must be a list".into()))?
             .iter()
             .map(parse_grant)
-            .collect::<Result<_, _>>()?,
+            .collect::<Result<Vec<Grant>, _>>()?,
     };
+    let mut ids: Vec<u64> = grants.iter().map(|g| g.id).collect();
+    ids.sort_unstable();
+    if ids.windows(2).any(|w| w[0] == w[1]) {
+        return err("two grants in one law share an id");
+    }
     Ok(Law { use_, sensitive, amend, default_level, levels, grants })
 }
 
@@ -219,7 +229,18 @@ pub fn read_law(text: &str) -> Result<Law, FileError> {
 
 pub fn parse_link(j: &Value) -> Result<Link, FileError> {
     let m = obj(j, "a link")?;
-    only_fields(m, &["issuer", "to", "acts"], "a link")?;
+    only_fields(m, &["target", "grant", "issuer", "to", "acts", "passOn", "expires"], "a link")?;
+    let target = nat(m.get("target").ok_or_else(|| FileError("a link needs \"target\"".into()))?, "\"target\"")?;
+    let grant = nat(m.get("grant").ok_or_else(|| FileError("a link needs \"grant\"".into()))?, "\"grant\"")?;
+    let pass_on = match m.get("passOn") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(other) => return err(format!("\"passOn\" must be true or false, got {other}")),
+    };
+    let expires = match m.get("expires") {
+        None => None,
+        Some(e) => Some(nat(e, "\"expires\"")?),
+    };
     let issuer = m
         .get("issuer")
         .and_then(Value::as_array)
@@ -229,7 +250,7 @@ pub fn parse_link(j: &Value) -> Result<Link, FileError> {
         .collect::<Result<_, _>>()?;
     let to = nat(m.get("to").ok_or_else(|| FileError("a link needs \"to\"".into()))?, "\"to\"")?;
     let acts = str_list(m.get("acts").ok_or_else(|| FileError("a link needs \"acts\"".into()))?, "\"acts\"")?;
-    Ok(Link { issuer, to, acts })
+    Ok(Link { target, grant, issuer, to, acts, pass_on, expires })
 }
 
 /// A world file: `{"accounts": {"<id>": <law>, ...}}`.
@@ -269,7 +290,11 @@ pub fn validator_json(v: &Validator) -> Value {
 }
 
 pub fn grant_json(g: &Grant) -> Value {
-    json!({ "holder": validator_json(&g.holder), "acts": g.acts, "passOn": g.pass_on })
+    let mut j = json!({ "id": g.id, "holder": validator_json(&g.holder), "acts": g.acts, "passOn": g.pass_on });
+    if let (Some(e), Some(m)) = (g.expires, j.as_object_mut()) {
+        m.insert("expires".into(), json!(e));
+    }
+    j
 }
 
 pub fn law_json(l: &Law) -> Value {

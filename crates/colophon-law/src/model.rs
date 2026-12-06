@@ -107,10 +107,15 @@ impl Validator {
 /// A decision made once that a holder may do these acts. Lean: `Grant`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
+    /// Lean: `Grant.id`. Unique within a law. A link rests on one grant by its id, so it cannot be
+    /// satisfied by another grant, however similar.
+    pub id: u64,
     pub holder: Validator,
     pub acts: Vec<Act>,
     /// may the holder hand part of it on to a session key?
     pub pass_on: bool,
+    /// Lean: `Grant.expires`. Read and kept; not yet used by the model.
+    pub expires: Option<u64>,
 }
 
 /// An account's law. Lean: `Law`, with `levelOf` written as the law file writes it: a default
@@ -178,25 +183,10 @@ impl World {
     }
 }
 
-/// "Who is speaking?" Lean: `speaks` (with `speaksWith` inlined). Follows ownership through at
-/// most `depth` accounts, so it always finishes whatever loops the world holds.
-pub fn speaks(w: &World, keys: &[KeyId], depth: u32, v: &Validator) -> bool {
-    match v {
-        Validator::Key(k) => keys.contains(k),
-        Validator::Account(a, lvl) => {
-            if depth == 0 {
-                return false;
-            }
-            match w.law(*a) {
-                None => false,
-                Some(law) => speaks(w, keys, depth - 1, law.validator(*lvl)),
-            }
-        }
-        Validator::Both(x, y) => speaks(w, keys, depth, x) && speaks(w, keys, depth, y),
-        Validator::Either(x, y) => speaks(w, keys, depth, x) || speaks(w, keys, depth, y),
-        Validator::Anyone => true,
-        Validator::Nobody => false,
-    }
+/// "Who is speaking?" Lean: `speaks`, answered exactly (Lean `Proofs/Exact.lean`: allowed iff a
+/// finite derivation exists). There is no depth to tune, so every implementation agrees.
+pub fn speaks(w: &World, keys: &[KeyId], v: &Validator) -> bool {
+    crate::exact::Speakers::compute(w, keys).speaks(keys, v)
 }
 
 /// Why an act was permitted: the two rules of Lean `Authorized`, and nothing else.
@@ -209,87 +199,98 @@ pub enum Because {
 }
 
 /// "Is it allowed?" with the reason. `None` is a refusal.
-pub fn permits_because(
-    w: &World,
-    depth: u32,
-    keys: &[KeyId],
-    target: AccountId,
-    act: &str,
-) -> Option<Because> {
+///
+/// A grant never reaches the amend level: an amend-level act is decided by the law's amend
+/// validator alone, exactly as the amendment itself is (Lean `amend_agrees_with_permits`).
+pub fn permits_because(w: &World, keys: &[KeyId], target: AccountId, act: &str) -> Option<Because> {
     let law = w.law(target)?;
+    let s = crate::exact::Speakers::compute(w, keys);
     let lvl = law.level_of(act);
-    if speaks(w, keys, depth, law.validator(lvl)) {
+    if s.speaks(keys, law.validator(lvl)) {
         return Some(Because::Level(lvl));
+    }
+    if lvl == Level::Amend {
+        return None;
     }
     law.grants
         .iter()
-        .position(|g| g.acts.iter().any(|a| a == act) && speaks(w, keys, depth, &g.holder))
+        .position(|g| g.acts.iter().any(|a| a == act) && s.speaks(keys, &g.holder))
         .map(Because::Grant)
 }
 
 /// "Is it allowed?" Lean: `permits`.
-pub fn permits(w: &World, depth: u32, keys: &[KeyId], target: AccountId, act: &str) -> bool {
-    permits_because(w, depth, keys, target, act).is_some()
+pub fn permits(w: &World, keys: &[KeyId], target: AccountId, act: &str) -> bool {
+    permits_because(w, keys, target, act).is_some()
 }
 
 /// A grant holder hands some acts on to a session key. Lean: `Link`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
+    /// the account whose grant it rests on
+    pub target: AccountId,
+    /// that grant's id
+    pub grant: u64,
     pub issuer: Vec<KeyId>,
     pub to: KeyId,
     pub acts: Vec<Act>,
+    /// Lean: `Link.passOn`, `Link.expires`. Read and kept; for chains of links and time, next.
+    pub pass_on: bool,
+    pub expires: Option<u64>,
 }
 
-/// An act done through a link. Lean: `permitsVia`.
-pub fn permits_via(
-    w: &World,
-    depth: u32,
-    keys: &[KeyId],
-    link: &Link,
-    target: AccountId,
-    act: &str,
-) -> bool {
+/// An act done through a link. Lean: `permitsVia`. Counts only against the one grant of the one
+/// account the link names, and never for an act at the amend level.
+pub fn permits_via(w: &World, keys: &[KeyId], link: &Link, target: AccountId, act: &str) -> bool {
     let Some(law) = w.law(target) else {
         return false;
     };
     keys.contains(&link.to)
+        && link.target == target
+        && law.level_of(act) != Level::Amend
         && link.acts.iter().any(|a| a == act)
         && law.grants.iter().any(|g| {
-            g.pass_on
+            g.id == link.grant
+                && g.pass_on
                 && g.acts.iter().any(|a| a == act)
-                && speaks(w, &link.issuer, depth, &g.holder)
+                && speaks(w, &link.issuer, &g.holder)
         })
+}
+
+/// Why an amendment was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    NoSuchAccount(AccountId),
+    /// the keys do not speak at the amend level of the law in force; this is what it asks for
+    NotAtAmendLevel(Validator),
 }
 
 /// Change a law. Lean: `amend`. Happens only if the keys speak at the amend level of the law in
 /// force now. The new law may be anything at all.
-pub fn amend(
-    w: &World,
-    depth: u32,
-    keys: &[KeyId],
-    target: AccountId,
-    new_law: Law,
-) -> Option<World> {
-    let law = w.law(target)?;
-    if !speaks(w, keys, depth, &law.amend) {
-        return None;
+pub fn amend_checked(w: &World, keys: &[KeyId], target: AccountId, new_law: Law) -> Result<World, Refusal> {
+    let law = w.law(target).ok_or(Refusal::NoSuchAccount(target))?;
+    if !speaks(w, keys, &law.amend) {
+        return Err(Refusal::NotAtAmendLevel(law.amend.clone()));
     }
     let mut next = w.clone();
     next.accounts.insert(target, new_law);
-    Some(next)
+    Ok(next)
+}
+
+/// Lean: `amend`, as an option.
+pub fn amend(w: &World, keys: &[KeyId], target: AccountId, new_law: Law) -> Option<World> {
+    amend_checked(w, keys, target, new_law).ok()
 }
 
 /// Lean: `newlyAllowed`.
 pub fn newly_allowed(
     before: &World,
     after: &World,
-    depth: u32,
     keys: &[KeyId],
     target: AccountId,
     acts: &[Act],
 ) -> Vec<Act> {
     acts.iter()
-        .filter(|a| permits(after, depth, keys, target, a) && !permits(before, depth, keys, target, a))
+        .filter(|a| permits(after, keys, target, a) && !permits(before, keys, target, a))
         .cloned()
         .collect()
 }
@@ -298,13 +299,12 @@ pub fn newly_allowed(
 pub fn newly_refused(
     before: &World,
     after: &World,
-    depth: u32,
     keys: &[KeyId],
     target: AccountId,
     acts: &[Act],
 ) -> Vec<Act> {
     acts.iter()
-        .filter(|a| permits(before, depth, keys, target, a) && !permits(after, depth, keys, target, a))
+        .filter(|a| permits(before, keys, target, a) && !permits(after, keys, target, a))
         .cloned()
         .collect()
 }

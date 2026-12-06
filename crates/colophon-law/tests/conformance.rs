@@ -5,15 +5,14 @@ use std::collections::BTreeMap;
 
 use colophon_law::file::{parse_accounts, parse_json, parse_law, parse_link, read_law};
 use colophon_law::model::{
-    amend, edges_into, newly_allowed, newly_refused, permits, permits_via, KeyId, Level, Reason,
+    amend, edges_into, newly_allowed, newly_refused, permits, permits_via, KeyId, Reason,
     Source, World,
 };
 use serde_json::{json, Value};
 
-fn load() -> (u32, BTreeMap<String, World>, Vec<Value>) {
+fn load() -> (BTreeMap<String, World>, Vec<Value>) {
     let worlds_text = include_str!("../conformance/worlds.json");
     let j = parse_json(worlds_text).expect("worlds.json reads");
-    let depth = u32::try_from(j["depth"].as_u64().expect("depth")).expect("depth fits");
     let mut worlds = BTreeMap::new();
     for (name, accts) in j["worlds"].as_object().expect("worlds") {
         worlds.insert(name.clone(), parse_accounts(accts).expect("world reads"));
@@ -23,7 +22,7 @@ fn load() -> (u32, BTreeMap<String, World>, Vec<Value>) {
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).expect("vector line"))
         .collect();
-    (depth, worlds, vectors)
+    (worlds, vectors)
 }
 
 fn keys(v: &Value) -> Vec<KeyId> {
@@ -55,11 +54,10 @@ fn sorted(mut v: Vec<String>) -> Vec<String> {
 
 #[test]
 fn every_vector_matches_the_lean_model() {
-    let (depth, worlds, vectors) = load();
+    let (worlds, vectors) = load();
     assert!(vectors.len() > 10_000, "expected the full vector set");
     let w = |v: &Value, k: &str| worlds.get(v[k].as_str().expect("world name")).expect("known world");
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut exact_agrees = 0usize;
     let mut failures = vec![];
     for (i, v) in vectors.iter().enumerate() {
         let kind = v["kind"].as_str().expect("kind").to_owned();
@@ -68,17 +66,12 @@ fn every_vector_matches_the_lean_model() {
                 let world = w(v, "world");
                 let target = v["target"].as_u64().expect("target");
                 let act = v["act"].as_str().expect("act");
-                let got = permits(world, depth, &keys(&v["keys"]), target, act);
-                if colophon_law::exact::permits(world, &keys(&v["keys"]), target, act) == got {
-                    exact_agrees += 1;
-                }
-                got == v["expect"].as_bool().expect("expect")
+                permits(world, &keys(&v["keys"]), target, act) == v["expect"].as_bool().expect("expect")
             }
             "link" => {
                 let link = parse_link(&v["link"]).expect("link reads");
                 permits_via(
                     w(v, "world"),
-                    depth,
                     &keys(&v["keys"]),
                     &link,
                     v["target"].as_u64().expect("target"),
@@ -87,7 +80,7 @@ fn every_vector_matches_the_lean_model() {
             }
             "amend" => {
                 let law = parse_law(&v["law"]).expect("law reads");
-                amend(w(v, "world"), depth, &keys(&v["keys"]), v["target"].as_u64().expect("target"), law)
+                amend(w(v, "world"), &keys(&v["keys"]), v["target"].as_u64().expect("target"), law)
                     .is_some()
                     == v["expect"].as_bool().expect("expect")
             }
@@ -109,8 +102,8 @@ fn every_vector_matches_the_lean_model() {
                 let ks = keys(&v["keys"]);
                 let t = v["target"].as_u64().expect("target");
                 let acts = strs(&v["acts"]);
-                newly_allowed(b, a, depth, &ks, t, &acts) == strs(&v["allowed"])
-                    && newly_refused(b, a, depth, &ks, t, &acts) == strs(&v["refused"])
+                newly_allowed(b, a, &ks, t, &acts) == strs(&v["allowed"])
+                    && newly_refused(b, a, &ks, t, &acts) == strs(&v["refused"])
             }
             "law" => read_law(v["text"].as_str().expect("text")).is_ok() == v["expect"].as_bool().expect("expect"),
             other => panic!("line {}: unknown kind {other}: this crate is behind the model", i + 1),
@@ -120,10 +113,8 @@ fn every_vector_matches_the_lean_model() {
             failures.push(format!("line {}: {}", i + 1, v));
         }
     }
-    eprintln!("vectors by kind: {counts:?}; exact evaluator agrees on {exact_agrees} permit lines");
+    eprintln!("vectors by kind: {counts:?}");
     assert!(failures.is_empty(), "{} of {} vectors disagree:\n{}", failures.len(), vectors.len(), failures[..failures.len().min(20)].join("\n"));
-    assert_eq!(exact_agrees, counts["permit"], "the depth-free evaluator disagrees with depth {depth}");
-    let _ = Level::ALL;
 }
 
 #[test]
