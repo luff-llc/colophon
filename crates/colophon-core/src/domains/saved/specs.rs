@@ -100,10 +100,16 @@ fn evidence() -> Value {
     )
 }
 fn endpoint() -> Value {
-    schema(
+    let evidence = schema(
         &[("item", id()), ("source", id()), ("annotation", id())],
         &["item", "source"],
-    )
+    );
+    let mut item = schema(
+        &[("item", id()), ("kind", json!({"const":"item"}))],
+        &["item", "kind"],
+    );
+    item["additionalProperties"] = json!(false);
+    json!({"oneOf":[evidence,item]})
 }
 fn folders() -> Value {
     array(array(text(120), 16), 100)
@@ -172,6 +178,7 @@ fn operation(name: &str, desc: &str, fields: Vec<(&str, Value)>, required: &[&st
             s["x-colophon-saved-command"] = json!(name);
             s
         },
+        effect: None,
     }
 }
 pub(super) fn operations() -> Vec<Spec> {
@@ -430,7 +437,7 @@ pub(super) fn operations() -> Vec<Spec> {
         ),
         operation(
             "reviseConnection",
-            "Retain a relation revision with immutable exact endpoints",
+            "Retain a relation revision with immutable endpoints. New connections use distinct live items or exact evidence; only item-only endpoints carry kind",
             vec![
                 ("id", id()),
                 ("connection", id()),
@@ -592,6 +599,11 @@ pub(super) fn queries() -> Vec<Spec> {
             "connections",
             &[],
             vec![("item", id()), ("includeRetracted", boolean())],
+        ),
+        (
+            "connection",
+            &["id"],
+            vec![("id", id()), ("revision", id())],
         ),
         ("subscriptions", &[], vec![("publication", id())]),
         (

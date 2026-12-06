@@ -5,14 +5,14 @@ use super::Entry;
 use crate::v05::descriptor::{Controller, Policy, Role};
 use crate::v05::encoding::{bounds, Obj};
 use crate::v05::ids::{key_id, AccountId};
-use crate::v05::kinds::Kinds;
+use crate::v05::kinds::{Kind, Kinds};
 use crate::v05::members::{
-    parse_epochs, AuthorityHeader, Grant, GrantContext, Renew, Request, Revoke,
+    parse_epochs, AuthorityHeader, Grant, GrantContext, Renew, Request, Revoke, Widen,
 };
 use crate::v05::signature::{
     verify_authority_signature_with, AuthorityRule, Checked, PreparedKeys, RawEnvelope,
 };
-use crate::v05::terms::{valid_namespace, Terms};
+use crate::v05::terms::{valid_namespace, Access, RecordsEntry, Terms};
 use crate::v05::{bad_signature, malformed, Failure, Result};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,6 +48,8 @@ pub struct MemberRecord {
     pub expires_ms: Option<i64>,
     /// `(seq, expiry)` of each renewal.
     pub renewals: Vec<(u64, i64)>,
+    /// The previous record entry for each namespace changed by a widen, in authority order.
+    record_widens: Vec<(u64, String, Option<crate::v05::terms::RecordsEntry>)>,
     /// Seqs of `endSessions`.
     pub end_sessions: Vec<u64>,
     /// Revocation seq.
@@ -62,6 +64,60 @@ pub struct MemberRecord {
     /// Home status.
     pub home: HomeStatus,
 }
+impl MemberRecord {
+    /// The record grant in force at the authority sequence cited by a record.
+    pub(crate) fn record_entry_at(
+        &self,
+        namespace: &str,
+        seq: u64,
+    ) -> Option<&crate::v05::terms::RecordsEntry> {
+        if seq < self.granted_seq {
+            return None;
+        }
+        if let Some((_, _, previous)) = self.record_widens.iter()
+            .find(|(at, ns, _)| *at > seq && ns == namespace)
+        {
+            return previous.as_ref();
+        }
+        self.terms.records()?.iter().find(|e| e.namespace == namespace)
+    }
+
+    /// Validate the proposed changes and return exactly the namespaces newly readable.
+    pub(crate) fn check_widen<'a>(
+        &self,
+        issued: i64,
+        namespaces: &[String],
+        records: &'a [crate::v05::terms::RecordsEntry],
+    ) -> Result<Vec<&'a str>> {
+        use crate::v05::require;
+        require(
+            self.revoked_seq.is_none() && self.provisional.is_none()
+                && self.expires_ms.is_none_or(|e| issued <= e),
+            "widen: the member is not current",
+        )?;
+        let mut added = Vec::new();
+        for entry in records {
+            require(namespaces.contains(&entry.namespace), "widen: undeclared namespace")?;
+            if let Some(prior) = self.record_entry_at(&entry.namespace, u64::MAX) {
+                let (covers, adds) = match (&prior.kinds, &entry.kinds) {
+                    (None, None) => (true, false),
+                    (None, Some(_)) => (false, false),
+                    (Some(_), None) => (true, true),
+                    (Some(old), Some(new)) => (
+                        old.iter().all(|k| new.contains(k)),
+                        new.len() > old.len(),
+                    ),
+                };
+                require(entry.access >= prior.access && covers, "widen: access would narrow")?;
+                require(entry.access > prior.access || adds, "widen: no change")?;
+            } else {
+                added.push(entry.namespace.as_str());
+            }
+        }
+        Ok(added)
+    }
+}
+
 /// A home's status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HomeStatus {
@@ -158,6 +214,16 @@ pub struct State {
     /// The kind documents of each namespace a `namespace.add` declared with them.
     #[serde(default, with = "kinds_by_namespace")]
     kinds: BTreeMap<String, Arc<Kinds>>,
+    /// The outgoing document and the sequence that replaced it, in authority order.
+    #[serde(default)]
+    kind_history: BTreeMap<String, BTreeMap<String, Vec<(u64, Kinds)>>>,
+    #[serde(default)]
+    member_links: BTreeMap<String, Value>,
+    #[serde(default)]
+    local_link_signers: BTreeMap<String, String>,
+    /// Changes in the authority of each member linked to this account's controller.
+    #[serde(default)]
+    controller_members: BTreeMap<String, Vec<(u64, bool)>>,
     epochs: BTreeMap<String, u64>,
     pub(crate) members: Vec<MemberRecord>,
     pub(crate) recorded: BTreeSet<String>,
@@ -204,7 +270,11 @@ mod kinds_by_namespace {
 }
 
 /// One namespace a `namespace.add` declares: its name and, when it has them, its kinds.
-pub(crate) type AddedNamespace = (String, Option<Arc<Kinds>>);
+pub(crate) struct AddedNamespace {
+    name: String,
+    kinds: Option<Arc<Kinds>>,
+    grants: BTreeMap<String, Access>,
+}
 
 /// The layout a 0.5 reader understands (§8.2, §20).
 pub(crate) const LAYOUT_5: u64 = 2;
@@ -280,12 +350,42 @@ impl State {
     pub fn kinds(&self, namespace: &str) -> Option<&Arc<Kinds>> {
         self.kinds.get(namespace)
     }
+    /// The document applicable to a record citing this authority sequence.
+    pub fn kind_at(&self, namespace: &str, name: &str, seq: u64) -> Option<&Kind> {
+        let previous = self
+            .kind_history
+            .get(namespace)
+            .and_then(|by_kind| by_kind.get(name));
+        if let Some(previous) = previous {
+            let i = previous.partition_point(|(replaced, _)| *replaced <= seq);
+            if let Some((_, document)) = previous.get(i) {
+                return document.get(name);
+            }
+        }
+        self.kinds(namespace)?.get(name)
+    }
+
+    pub(crate) fn check_kind_update(&self, mut fields: Obj) -> Result<(String, Kind, Kinds)> {
+        let namespace = fields.string("namespace")?;
+        let kind = Kind::parse(fields.value("document")?)?;
+        fields.finish_closed()?;
+        let old = self
+            .kinds(&namespace)
+            .ok_or_else(|| malformed("kind.update: unknown kind namespace"))?;
+        let next = old.update(kind.clone())?;
+        Ok((namespace, kind, next))
+    }
+
     /// Check the fields of a `namespace.add` against this state (the entry's signatures and
     /// rule are the caller's): `namespaces`, one or more `{namespace, kinds}` sorted by name,
     /// each new to the account, with `kinds` empty or a namespace's kind documents; and
-    /// `epochs`, epoch 1 of each in the same order, sealed to the current vault and no one
-    /// else. The format is closed: any other field is `malformed`.
-    pub(crate) fn check_namespace_add(&self, mut fields: Obj) -> Result<Vec<AddedNamespace>> {
+    /// `epochs`, epoch 1 of each in the same order, sealed to the vault and its named members.
+    pub(crate) fn check_namespace_add(
+        &self,
+        mut fields: Obj,
+        v2: bool,
+        issued: i64,
+    ) -> Result<Vec<AddedNamespace>> {
         use crate::v05::require;
         require(
             self.retiring.is_none(),
@@ -303,7 +403,7 @@ impl State {
                 "namespace.add: invalid or reserved namespace",
             )?;
             require(
-                added.last().is_none_or(|(p, _)| *p < name),
+                added.last().is_none_or(|p| p.name < name),
                 "namespace.add: namespaces are sorted and distinct",
             )?;
             require(
@@ -314,10 +414,42 @@ impl State {
             let kinds = if documents.is_empty() {
                 None
             } else {
-                Some(Arc::new(Kinds::parse(documents)?))
+                Some(Arc::new(Kinds::parse_with_rules_format(documents, v2)?))
             };
+            let mut grants = BTreeMap::new();
+            if v2 {
+                for grant in o.opt_nonempty_array("members")?.unwrap_or_default() {
+                    let mut grant = Obj::new(grant, "namespace.add.members")?;
+                    let member = grant.key_id("member")?;
+                    let access = match grant.string("access")?.as_str() {
+                        "read" => Access::Read,
+                        "propose" => Access::Propose,
+                        "write" => Access::Write,
+                        _ => return Err(malformed("namespace.add: unknown member access")),
+                    };
+                    grant.finish_closed()?;
+                    require(
+                        grants.last_key_value().is_none_or(|(id, _)| *id < member),
+                        "namespace.add: members must be sorted and distinct",
+                    )?;
+                    let Ok(Principal::Member(record)) =
+                        self.current_principal(&member, Claim::Member, issued)
+                    else {
+                        return Err(malformed("namespace.add: member must be current"));
+                    };
+                    require(
+                        record.home == HomeStatus::NotHome,
+                        "namespace.add: a home may not receive a namespace grant",
+                    )?;
+                    grants.insert(member, access);
+                }
+            }
             o.finish_closed()?;
-            added.push((name, kinds));
+            added.push(AddedNamespace {
+                name,
+                kinds,
+                grants,
+            });
         }
         let mut unknown = crate::v05::Unknown::default();
         let epochs = parse_epochs(fields.array("epochs")?, "epochs", &mut unknown)?;
@@ -326,16 +458,73 @@ impl State {
         let vault = crate::v05::vault::VaultPublic::from_pair(&self.keyring.vault).id();
         require(
             epochs.len() == added.len()
-                && epochs.iter().zip(&added).all(|(e, (name, _))| {
-                    e.namespace == *name
+                && epochs.iter().zip(&added).all(|(e, declaration)| {
+                    e.namespace == declaration.name
                         && e.epoch == 1
-                        && e.recipients.len() == 1
+                        && e.recipients.len() == declaration.grants.len() + 1
                         && e.recipients.contains(&vault)
+                        && declaration.grants.keys().all(|id| e.recipients.contains(id))
                 }),
-            "namespace.add: epoch 1 of each namespace, in order, sealed only to the current vault",
+            "namespace.add: epoch 1 of each namespace, in order, sealed to the vault and exactly the granted members",
         )?;
         Ok(added)
     }
+    /// Whether the member proved possession of a controller identity in this account.
+    pub(crate) fn member_is_controller_at(&self, member: &str, seq: u64) -> bool {
+        self.controller_members.get(member).is_some_and(|history| {
+            let i = history.partition_point(|(at, _)| *at <= seq);
+            i > 0 && history[i - 1].1
+        })
+    }
+
+    /// The project's current claim for a member. A foreign claim needs verification at its home.
+    pub fn member_link(&self, member: &str) -> Option<&Value> {
+        self.member_links.get(member)
+    }
+
+    pub(crate) fn check_member_link(
+        &self,
+        mut fields: Obj,
+        issued: i64,
+    ) -> Result<(crate::v05::member_link::MemberLink, Value)> {
+        let proof = fields.value("proof")?;
+        fields.finish_closed()?;
+        let link = crate::v05::member_link::MemberLink::parse(&proof)?;
+        crate::v05::require(
+            link.project == self.account,
+            "member.link: proof names another project",
+        )?;
+        crate::v05::require(
+            matches!(self.current_principal(&link.member, Claim::Member, issued), Ok(Principal::Member(m)) if m.home == HomeStatus::NotHome),
+            "member.link: proof must name a current project member",
+        )?;
+        if link.person == self.account {
+            crate::v05::member_link::verify_local(&proof, self, issued)?;
+        }
+        Ok((link, proof))
+    }
+
+    fn record_controller_member(&mut self, member: String, seq: u64, at: i64) {
+        let active = self.local_link_signers.get(&member).is_some_and(|id| {
+            self.current_principal(
+                id,
+                Claim::Controller {
+                    roles: &[Role::Control],
+                    suspended_ok: false,
+                },
+                at,
+            )
+            .is_ok()
+        });
+        let history = self.controller_members.entry(member).or_default();
+        if history
+            .last()
+            .is_none_or(|(_, previous)| *previous != active)
+        {
+            history.push((seq, active));
+        }
+    }
+
     /// Members.
     pub fn members(&self) -> &[MemberRecord] {
         &self.members
@@ -842,6 +1031,10 @@ pub(crate) fn genesis(
         ever,
         namespaces,
         kinds: BTreeMap::new(),
+        kind_history: BTreeMap::new(),
+        member_links: BTreeMap::new(),
+        local_link_signers: BTreeMap::new(),
+        controller_members: BTreeMap::new(),
         epochs,
         members: Vec::new(),
         recorded: BTreeSet::new(),
@@ -2036,6 +2229,7 @@ fn member_record(request: Request, terms: Terms, seq: u64, home: bool) -> Member
         terms,
         granted_seq: seq,
         renewals: Vec::new(),
+                record_widens: Vec::new(),
         end_sessions: Vec::new(),
         revoked_seq: None,
         provisional: Some(seq),
@@ -2209,7 +2403,7 @@ pub(crate) fn apply(
         "suspend" => suspend(s, e),
         "vault" => vault_entry(s, e),
         "genesis" => return Err(malformed("a second genesis").into()),
-        "grant" | "renew" | "revoke" | "endSessions" | "rekey"
+        "grant" | "renew" | "widen" | "revoke" | "endSessions" | "rekey"
             if s.keyring.policy.member_rule() == crate::v05::descriptor::MemberRule::Single
                 || (e.kind == "endSessions" && !s.keyring.controllers.contains_key(&e.by)) =>
         {
@@ -2263,6 +2457,9 @@ pub(crate) fn apply(
         if !present.contains(id) && list.last().is_some_and(|(_, c)| c.is_some()) {
             list.push((e.seq, None));
         }
+    }
+    for member in n.local_link_signers.keys().cloned().collect::<Vec<_>>() {
+        n.record_controller_member(member, e.seq, e.issued);
     }
     Ok(n)
 }
@@ -2934,7 +3131,7 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
         .ok_or_else(|| bad_signature("by is not a controller"))?;
     let rule_for_sig = match e.kind.as_str() {
         "keyring" => AuthorityRule::KeyringEntry,
-        "grant" | "renew" | "revoke" | "endSessions" | "rekey"
+        "grant" | "renew" | "widen" | "revoke" | "endSessions" | "rekey"
             if s.keyring.policy.member_rule() == crate::v05::descriptor::MemberRule::Single =>
         {
             AuthorityRule::Single
@@ -2986,7 +3183,7 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
     let single = signers.len() == 1 && by.has(&Role::Approve);
     let member_rule_control = k.policy.member_rule() == crate::v05::descriptor::MemberRule::Control;
     let rule_ok = match e.kind.as_str() {
-        "grant" | "renew" | "revoke" | "endSessions" => {
+        "grant" | "renew" | "widen" | "revoke" | "endSessions" => {
             if member_rule_control {
                 control_rule
             } else {
@@ -3036,6 +3233,7 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
                 terms: g.terms,
                 granted_seq: e.seq,
                 renewals: Vec::new(),
+                record_widens: Vec::new(),
                 end_sessions: Vec::new(),
                 revoked_seq: None,
                 provisional: None,
@@ -3090,6 +3288,40 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
                     }
                 }
             }
+        }
+        "widen" => {
+            super::prescan("widen", v).check()?;
+            let (_, fields) = AuthorityHeader::split(v.clone())?;
+            let w = Widen::parse(fields)?;
+            let m = n.members.iter_mut().find(|m| m.request.member_id() == w.member)
+                .ok_or_else(|| malformed("widen of an unknown member"))?;
+            let added = m.check_widen(e.issued, &s.namespaces, &w.records)?;
+            let mut seen = BTreeSet::new();
+            for share in &w.shares {
+                crate::v05::require(
+                    added.contains(&share.namespace.as_str())
+                        && s.epochs.get(&share.namespace).is_some_and(|last| share.epoch <= *last)
+                        && share.recipients.len() == 1 && share.recipients.contains(&w.member)
+                        && seen.insert((share.namespace.clone(), share.epoch)),
+                    "widen: shares must seal existing epochs of newly readable namespaces once, only to the member",
+                )?;
+            }
+            let expected: u64 = added.iter().map(|ns| s.epochs.get(*ns).copied().unwrap_or(0)).sum();
+            crate::v05::require(seen.len() as u64 == expected, "widen: missing historical shares")?;
+            m.sealed.extend(seen);
+            let mut records = m.terms.records().unwrap_or_default().to_vec();
+            for entry in w.records {
+                let namespace = entry.namespace.clone();
+                let previous = if let Some(prior) = records.iter_mut().find(|r| r.namespace == namespace) {
+                    Some(std::mem::replace(prior, entry))
+                } else {
+                    records.push(entry);
+                    None
+                };
+                m.record_widens.push((e.seq, namespace, previous));
+            }
+            m.terms.replace_records(records);
+            charge_rate(&mut n, e, false)?;
         }
         "revoke" => {
             super::prescan("revoke", v).check()?;
@@ -3245,11 +3477,54 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
                 }
             }
         }
-        "namespace.add" => {
+        "member.link" => {
             let (_, fields) = AuthorityHeader::split(v.clone())?;
-            let added = s.check_namespace_add(fields)?;
+            let (link, proof) = s.check_member_link(fields, e.issued)?;
             charge_rate(&mut n, e, false)?;
-            for (namespace, kinds) in added {
+            n.member_links.insert(link.member.clone(), proof);
+            if link.person == s.account {
+                n.local_link_signers
+                    .insert(link.member.clone(), link.controller);
+            } else if n.local_link_signers.remove(&link.member).is_some() {
+                n.record_controller_member(link.member, e.seq, e.issued);
+            }
+        }
+        "kind.update" => {
+            let (_, fields) = AuthorityHeader::split(v.clone())?;
+            let (namespace, kind, next) = s.check_kind_update(fields)?;
+            let previous = s
+                .kinds(&namespace)
+                .and_then(|k| k.get(&kind.name))
+                .ok_or_else(|| malformed("kind.update: previous document is missing"))?;
+            charge_rate(&mut n, e, false)?;
+            n.kind_history
+                .entry(namespace.clone())
+                .or_default()
+                .entry(kind.name)
+                .or_default()
+                .push((e.seq, Kinds::parse(vec![previous.document.clone()])?));
+            n.kinds.insert(namespace, Arc::new(next));
+        }
+        "namespace.add" | "namespace.add.v2" => {
+            let (_, fields) = AuthorityHeader::split(v.clone())?;
+            let added = s.check_namespace_add(fields, e.kind == "namespace.add.v2", e.issued)?;
+            charge_rate(&mut n, e, false)?;
+            for AddedNamespace {
+                name: namespace,
+                kinds,
+                grants,
+            } in added
+            {
+                for member in &mut n.members {
+                    if let Some(access) = grants.get(&member.request.member_id()) {
+                        member.terms.add_namespace(RecordsEntry {
+                            namespace: namespace.clone(),
+                            access: *access,
+                            kinds: None,
+                        });
+                        member.sealed.insert((namespace.clone(), 1));
+                    }
+                }
                 n.epochs.insert(namespace.clone(), 1);
                 if let Some(kinds) = kinds {
                     n.kinds.insert(namespace.clone(), kinds);

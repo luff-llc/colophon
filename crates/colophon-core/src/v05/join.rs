@@ -205,12 +205,12 @@ pub fn verify_at_head(
 
 /// A fetched history that verifies completely, is the account's, holds `(seq, head)` and ends at
 /// the home's fresh signed head: the verdict, and each fetched entry at its place on the branch.
-struct AcceptedAtHead {
+pub(crate) struct AcceptedAtHead {
     verdict: crate::v05::history::Verdict,
     stored: Vec<Option<Vec<u8>>>,
 }
 impl AcceptedAtHead {
-    fn state(&self) -> Result<&crate::v05::history::State> {
+    pub(crate) fn state(&self) -> Result<&crate::v05::history::State> {
         self.verdict
             .state
             .as_ref()
@@ -234,7 +234,7 @@ impl AcceptedAtHead {
 /// `seq`, and `signed_head` is a fresh head of a current home serving at `base` naming exactly the
 /// branch tip.
 #[allow(clippy::too_many_arguments)]
-fn accept_at_head(
+pub(crate) fn accept_at_head(
     account: &AccountId,
     seq: u64,
     head: &str,

@@ -50,9 +50,24 @@ export type WriteReceipt =
   | { kind: 'saved'; operationId: string }
   | { kind: 'queued' };
 
+/** An admitted operation that the namespace's kind fold rejected. */
+export interface InvalidOperation {
+  operation: string;
+  record: string | null;
+  author: string;
+  kind: string;
+  reason: { code: 'rule' | 'payload'; detail: string } | { code: 'unknownKind' };
+}
+
 /** A delivery route a host registers with each home (§17.5: at least two, on different devices or services). */
 export interface DeliveryRoute { kind: 'push' | 'email' | 'sms' | 'webhook' | 'other'; address: string; reaches: string }
 
+/** A project member's link, verified against the person's signed home history. */
+export interface LinkedPerson {
+  account: string;
+  home: string;
+  controller: string;
+}
 /** A home the account names, as this host reaches it. */
 export interface HomeConfiguration {
   /** The home's base URL, as the account names it (`Home.endpoints`). */
@@ -63,8 +78,6 @@ export interface HomeConfiguration {
    * the account. The session calls it with the new account's ID. Absent: the home is not appointed here.
    */
   request?: (account: string) => Promise<Uint8Array>;
-  /** Storage bearer token (access to the home's store only, never membership). */
-  bearerToken?: string;
   /** Default: `FetchHomeTransport`. */
   transport?: HomeTransport;
   /** Testing option: allow a plain `http` endpoint on a loopback address. */

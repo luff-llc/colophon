@@ -119,3 +119,44 @@ jobs:
       # the FFI and WASM crates' relay-backed integration tests.
       - name: Full native workspace suite
         run: cargo test --workspace --locked
+
+  # The Swift SDK on macOS: the XCFramework (macOS and iOS slices), the Swift package tests with the
+  # relay journeys, and a Swift 6 iOS Simulator build. GitHub-hosted macOS runners are free for this
+  # public repository, so Swift work no longer needs a developer's Mac.
+  swift-apple:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          targets: aarch64-apple-darwin, aarch64-apple-ios, aarch64-apple-ios-sim, wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: swift-apple
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      # scripts/apple-provenance.sh hashes sources with ripgrep, which the hosted image lacks.
+      - name: Install ripgrep
+        run: brew install ripgrep
+      - name: Build ColophonFFI.xcframework (no visionOS slices on hosted runners)
+        run: |
+          set -o pipefail
+          SKIP_VISIONOS=1 bash scripts/build-apple.sh 2>&1 | tee "$RUNNER_TEMP/swift.log"
+      - name: Swift package tests (with relay journeys)
+        run: |
+          set -o pipefail
+          bash scripts/test-swift.sh 2>&1 | tee "$RUNNER_TEMP/swift.log"
+      - name: Swift 6 build for the iOS Simulator
+        run: |
+          set -o pipefail
+          xcodebuild -scheme ColophonSDK-Package -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath .build/check-derived -skipPackagePluginValidation ARCHS=arm64 build 2>&1 \
+            | tee "$RUNNER_TEMP/swift.log" | grep -E "error:|warning:|BUILD (SUCCEEDED|FAILED)"
+      # Attach the failing step's last lines to the check, readable through the checks API.
+      - name: Attach the log tail
+        if: failure()
+        run: |
+          [ -f "$RUNNER_TEMP/swift.log" ] || exit 0
+          python3 -c "import sys; t=open(sys.argv[1], errors='replace').read().splitlines()[-80:]; m='\n'.join(t).replace('%','%25').replace('\r','%0D').replace('\n','%0A'); print('::error title=Swift log tail::'+m)" "$RUNNER_TEMP/swift.log"

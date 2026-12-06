@@ -169,7 +169,7 @@ answers 404; keep `provision.prefix` set, since every row is checked against it.
 provisioning is or has been on, `provisioned.json` (and its staging files, `.provisioned.json.*`,
 which the slot grammar already excludes) cannot be slot names; with gate `"grant"`,
 `provision-replay` (the provisioning replay table's directory) cannot either. Each row's `by` says
-who made it: `{"gate":"open"}`, `{"gate":"token"}`, or `{"gate":"grant","member","key","call"}`
+who made it: `{"gate":"open"}`, `{"gate":"token"}`, or `{"gate":"grant","member","key","call"}`, any of them with `"kinds":[…]` when the operator named the kinds of data the library paid for
 (the grant's member ID, the acting key's ID, and the call's digest); a row written before `by`
 existed has none and reads as unknown. The table is never repaired: at start-up it is read up to
 a bound (32 KiB of request per row, `max(maxSlots, 200)` rows), it must be exactly as the relay
@@ -199,7 +199,8 @@ appointed home keeps witnessing and receipting the account's authority history u
 revocation is final, whatever the grant's expiry or the state of a subscription: when an
 entitlement lapses, the gate may stop new slots and the home may stop serving records, but it keeps
 signing heads and receipting authority changes until the account revokes it, or it would block that
-account's key changes. (Entitlements are not built in 0.5; gate `"token"` is the smallest one.)
+account's key changes. (Purchases are checked by the operator's provisioner in front of the token
+door, which narrows a slot's `kinds` or suspends it on a lapse.)
 A suspension through the operator API (below) keeps to this: it stops data writes only, and the
 home goes on taking and receipting the account's authority changes, so a lapsed account can always
 appoint another home and revoke this one.
@@ -215,7 +216,7 @@ released after `unclaimedHours`, as any other.
 | `perAddressPerHour` | `10` | New slots (open and token paths), refused tokens and requests no listed path takes, one client address may spend in an hour; separately, the grant requests from one address that may be refused in an hour (see below). The same slot provisioned again for the same account spends none and is never refused by it. Behind a private listener every request shares one address (a Unix socket's is empty): set it to the new slots the provisioner may make in an hour |
 | `unclaimedHours` | `24` | A provisioned slot holding no genesis this long after it was made is released (its directory, then its row, removed) at the next provision or start-up, on the relay's clock |
 | `slotPattern` | `^[a-z0-9][a-z0-9._-]{7,63}$` | Names an app may pick, besides the slot grammar |
-| `gate` | `"open"` | Who may provision: `"open"` (anyone within the bounds), `"token"` (`Authorization: Bearer <token>` whose SHA-256 is `tokenSha256`; `bun relay/server.js token` prints one), `"grant"` (a call by a member of the operator account, below), or a list of them, such as `["grant", "open"]`. No value twice, and not `"open"` with `"token"` (open admits everything token would). Anything else refuses start-up |
+| `gate` | `"open"` | Who may provision: `"open"` (anyone within the bounds), `"token"` (`Authorization: Bearer <token>` whose SHA-256 is `tokenSha256`; `bun relay/server.js token` prints one), `"grant"` (a call by a member of the operator account, below), or a list of them, such as `["grant", "open"]`. No value twice, and not `"open"` with `"token"` (open admits everything it would). Anything else refuses start-up |
 | `tokenSha256` | none | 64 hex; required with gate `"token"`, compared in constant time |
 | `operatorPerMinute` | `600` | Gate `"token"` only: authenticated operator API requests (below) the whole home takes in a minute; one share, held in no per-address table |
 | `operatorRefusedPerMinute` | `10` | Gate `"token"` only: operator API requests with a missing or wrong token one client address may make in a minute |
@@ -278,6 +279,7 @@ path does.
 | `GET /v1/operator/slots/<slot>` | 200 `{"slot","provisioned","suspended","generation","standing"}`: `provisioned` is whether the door made the slot (false for a configured home slot), `suspended` whether its data is read-only, `generation` an opaque string that changes whenever the name is released and provisioned again (it is the same across restarts), `standing` this home as the account's verified history names it: `unappointed` (no history uploaded yet), `home`, `revocationPending` (revoked by an activation not final yet), `revoked`, `notHome`, or `unknown` when the history cannot be read now. Only the account's controllers can revoke a home, so an operator may act on that revocation |
 | `POST /v1/operator/slots/<slot>/suspend?generation=<g>` | 204: the slot's data is read-only, durably, before the answer. Again: 204 |
 | `POST /v1/operator/slots/<slot>/resume?generation=<g>` | 204: the slot takes data writes again, durably. Again: 204 |
+| `PUT /v1/operator/slots/<slot>/kinds?generation=<g>` | Body `{"kinds":[…]}`: 1 to 16 kinds of data the slot's library has paid for (`podcasts`, `books`, `saved`, `notes`, or `"*"` for a rented home's whole library), as the operator's provisioner learns of a purchase, a change or a lapse. 204, durably, before the answer; the generation does not change. 409 `refused:staleGeneration`, 400 `malformed`. Only a slot the door provisioned. The token door may also name them at once: `{"slot","base","account","kinds"}`. A slot with kinds refuses a data write (`PUT records/ops|state|history/<author>/<namespace>/…`) whose namespace is of another kind with 403 `refused:noEntitlement`, after the call is judged (the call is spent). `listening.*` is podcasts; `reading.books` and `reading.projects` books; `reading.saved` saved; `notes`, `marks` and `connections` notes; `library` and `library.*` are always written; any other namespace only under `"*"`. Authority, pending objects, heads, blobs and deletes are never refused, so a lapsed library can still move or tidy up. A slot without kinds takes every kind; `GET .../<slot>` shows `kinds` when set |
 | `DELETE /v1/operator/slots/<slot>?generation=<g>` | 204: the slot's data and its row are removed, by the release path (an appointed slot too), and the name may be provisioned again with a new generation. Only a slot the door provisioned (a configured one: 409 `refused:configured`), at that generation (409 `refused:staleGeneration`), already suspended (409 `refused:notSuspended`). A name the home does not hold: 404 `refused:notProvisioned` (a delete already done). 503 `unavailable` with `Retry-After` when the slot could not be removed now |
 
 The door's 200 carries the slot's generation in a `Colophon-Slot-Generation` header, read in the
@@ -418,8 +420,8 @@ module (`COLOPHON_HOME_WASM` or `home.wasm`).
 an operator's own tools and one-person homes only. There is no list of tokens: labelled tokens
 would be a second credential scheme beside the keyring. No app ships a provisioning secret: a
 token built into an app is everyone's. A person's own app has two honest paths: a home whose gate
-is `"open"`, or a home that checks an entitlement in `admitProvision` (`refused:noEntitlement` is
-reserved for it; not built yet). The grant gate is for agents and rigs the operator chooses, not
+is `"open"`, or a paid home whose operator puts a provisioner in front of the token door, which checks
+the library's purchase and names the slot's `kinds`. The grant gate is for agents and rigs the operator chooses, not
 for the public. On an `"open"` home only the bounds stop one script from taking every slot: slots
 nobody claimed free themselves, appointed ones are real accounts and stay. That is acceptable for a
 wipeable staging home, not for a production one.
@@ -443,8 +445,10 @@ listed origin's preflight.
 **Clients must send `Content-Length`.** A body without one is refused with 411. A proxy that passes
 chunked bodies through (some tunnels do) reaches the relay as 411.
 
-**Credentials.** At a home slot a bearer token authorizes nothing (it is ignored, with a warning
-at start-up): every request that needs authorization takes `Authorization: Colophon …`. The key
+**Credentials.** A home slot verifies signed calls sent in `Authorization: Colophon <call>`.
+The 0.3 storage relay uses `Authorization: Bearer <token>` on slots configured with a token.
+Those storage slots lack the `/head`, `/authority` and `/pending` endpoints used by a home session.
+The home key
 comes from a file (or the environment) and is imported as a non-extractable WebCrypto key, after
 checking that its `x`, `y` are the public half of its `d`: it is never logged, served or written
 to the data directory. `COLOPHON_RELAY_CLOCK_FILE` replaces the clock with the milliseconds in a

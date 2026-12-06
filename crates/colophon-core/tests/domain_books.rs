@@ -16,6 +16,7 @@ fn op(n: u64, kind: &str, payload: Value) -> OperationView {
         author_label: "Reader".into(),
         origin: "person".into(),
         clock: n,
+        authority: None,
         created: "2026-11-06T00:00:00Z".into(),
         payload,
     }
@@ -247,6 +248,67 @@ fn exact_retries_and_signer_scoped_loan_receipts() {
     );
 }
 #[test]
+fn holding_has_its_own_head_and_preserves_omitted_fields() {
+    let mut s = BooksState::default();
+    add(&mut s);
+    let detail = |s: &BooksState| q(s, "book", json!({"id":"b"}))["value"].clone();
+    assert_eq!(detail(&s)["holding"], Value::Null);
+    assert_eq!(
+        q(&s, "books", json!({"ownership":"none"}))["value"]["total"],
+        0,
+        "an undeclared holding differs from an explicit declaration"
+    );
+    apply(
+        &mut s,
+        2,
+        "setHolding",
+        json!({"id":"b","ownership":"borrowed","format":"print","via":"Lender","expect":null}),
+    );
+    apply(
+        &mut s,
+        3,
+        "setPlan",
+        json!({"id":"b","status":"wantToRead","expect":"op-00001"}),
+    );
+    apply(
+        &mut s,
+        4,
+        "setHolding",
+        json!({"id":"b","ownership":"owned","via":null,"expect":"op-00002"}),
+    );
+    apply(
+        &mut s,
+        5,
+        "setHolding",
+        json!({"id":"b","ownership":"library","format":"ebook","expect":"op-00002"}),
+    );
+    let b = detail(&s);
+    assert_eq!(b["holding"], json!({"ownership":"owned","format":"print","via":null}));
+    assert_eq!(b["heads"]["holding"], "op-00004");
+    assert_eq!(b["heads"]["activity"], "op-00004");
+    assert_eq!(b["heads"]["plan"], "op-00003");
+    assert_eq!(b["heads"]["metadata"], "op-00001");
+    assert_eq!(q(&s, "conflicts", json!({"object":"b"}))["value"]["rows"][0]["component"], "holding");
+    let filtered = q(&s, "books", json!({"status":"wantToRead","ownership":"owned","search":"BOOK"}));
+    assert_eq!(filtered["value"]["total"], 1);
+    assert_eq!(filtered["value"]["rows"][0]["holding"], b["holding"]);
+
+    let snapshot = serde_json::to_value(&s).unwrap();
+    let mut resumed = serde_json::from_value(snapshot).unwrap();
+    assert_eq!(detail(&resumed), b);
+    apply(
+        &mut resumed,
+        6,
+        "setHolding",
+        json!({"id":"b","ownership":"none","format":null}),
+    );
+    assert_eq!(detail(&resumed)["holding"], json!({"ownership":"none","format":null,"via":null}));
+    assert_eq!(q(&resumed, "books", json!({"ownership":"none"}))["value"]["total"], 1);
+    apply(&mut resumed, 7, "deleteBook", json!({"id":"b","expect":"op-00006"}));
+    assert_eq!(q(&resumed, "books", json!({"ownership":"none"}))["value"]["total"], 0);
+}
+
+#[test]
 fn validation_boundaries_and_generated_specs() {
     for (kind, payload) in [
         ("addBook", json!({"id":"","title":"T","creator":""})),
@@ -255,6 +317,11 @@ fn validation_boundaries_and_generated_specs() {
         ("position", json!({"id":"b","fraction":1.1})),
         ("position", json!({"id":"b","fraction":0,"page":-1})),
         ("setPlan", json!({"id":"b","status":"unknown"})),
+        ("setHolding", json!({"id":"b"})),
+        ("setHolding", json!({"id":"b","ownership":"wanted"})),
+        ("setHolding", json!({"id":"b","ownership":null})),
+        ("setHolding", json!({"id":"b","ownership":"library","format":"audio"})),
+        ("setHolding", json!({"id":"b","ownership":"service","via":"é".repeat(2049)})),
         (
             "setPlan",
             json!({"id":"b","status":"reading","started":"1900-02-29"}),
@@ -295,13 +362,131 @@ fn validation_boundaries_and_generated_specs() {
         "editBook",
         &json!({"id":"legacy:b","pages":null,"publicationYear":-1})
     ));
-    assert_eq!(ReadingBooks.operations().len(), 10);
-    assert_eq!(ReadingBooks.queries().len(), 10);
+    assert_eq!(ReadingBooks.operations().len(), 11);
+    assert_eq!(ReadingBooks.queries().len(), 12);
     let mut s = BooksState::default();
     apply(&mut s, 1, "unknown", json!({}));
     assert_eq!(q(&s, "invalid", json!({}))["value"]["total"], 0);
     apply(&mut s, 2, "addBook", json!({}));
     assert_eq!(q(&s, "invalid", json!({}))["value"]["total"], 1);
+}
+#[test]
+fn compact_book_rows_keep_only_shelf_fields() {
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(
+        &mut s,
+        2,
+        "setHolding",
+        json!({"id":"b","ownership":"owned","format":"print"}),
+    );
+    apply(
+        &mut s,
+        3,
+        "setPlan",
+        json!({"id":"b","status":"finished","finished":"2026-11-06"}),
+    );
+    apply(&mut s, 4, "addNote", json!({"id":"n","book":"b","text":"Note"}));
+    let compact = q(&s, "books", json!({"fields":"compact","ownership":"owned"}));
+    assert_eq!(
+        compact["value"]["rows"],
+        json!([{"id":"b","title":"Book","creator":"Writer","status":"finished",
+            "ownership":"owned","finished":"2026-11-06","finishedYear":2026,"noteCount":1}])
+    );
+    let full = q(&s, "books", json!({}));
+    let row = &full["value"]["rows"][0];
+    assert_eq!(row["fraction"], 0);
+    assert_eq!(row["revision"], "op-00004");
+    assert_eq!(row["holding"], json!({"ownership":"owned","format":"print"}));
+    assert!(row.get("finishedYear").is_none());
+}
+
+#[test]
+fn note_search_pages_live_current_text_across_books() {
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(&mut s, 2, "addBook", json!({"id":"b2","title":"Another Book","creator":""}));
+    apply(&mut s, 3, "addBook", json!({"id":"b3","title":"Removed Book","creator":""}));
+    for (n, id, book, text) in [
+        (4, "first", "b", "A café in winter"),
+        (5, "second", "b2", "The CAFÉ closes"),
+        (6, "quote", "b", "Unrelated"),
+        (7, "removed-note", "b", "A café"),
+        (8, "removed-book", "b3", "A café"),
+    ] {
+        apply(&mut s, n, "addNote", json!({"id":id,"book":book,"text":text,"quote":"café"}));
+    }
+    apply(&mut s, 9, "deleteNote", json!({"id":"removed-note"}));
+    apply(&mut s, 10, "deleteBook", json!({"id":"b3"}));
+    apply(&mut s, 11, "editNote", json!({"id":"quote","text":"A café","expect":"stale"}));
+    let first = q(&s, "searchNotes", json!({"search":"CaFÉ","limit":1}));
+    assert_eq!(first["value"]["total"], 2);
+    assert_eq!(first["value"]["rows"], json!([
+        {"id":"second","book":"b2","bookTitle":"Another Book","textPreview":"The CAFÉ closes"}
+    ]));
+    let cursor = &first["value"]["next"];
+    let second = q(&s, "searchNotes", json!({"search":"CaFÉ","limit":1,"cursor":cursor}));
+    assert_eq!(second["value"]["total"], 2);
+    assert_eq!(second["value"]["rows"][0]["id"], "first");
+    assert!(second["value"]["next"].is_null());
+    let mismatch = q(&s, "searchNotes", json!({"search":"other","limit":1,"cursor":cursor}));
+    assert_eq!(mismatch["reason"], "invalidArgument");
+}
+
+#[test]
+fn reading_dates_keep_the_precision_the_reader_knows() {
+    for date in ["2019", "2019-03", "2019-03-14", "2000-02-29"] {
+        let payload = json!({"id":"b","status":"finished","finished":date});
+        assert!(validate("setPlan", &payload), "{date}");
+    }
+    let spec = ReadingBooks
+        .operations()
+        .into_iter()
+        .find(|s| s.name == "setPlan")
+        .unwrap();
+    for date in [
+        "0000",
+        "2019-00",
+        "2019-13",
+        "2019-3",
+        "19",
+        "2019-03-1",
+        "1900-02-29",
+        "2019 ",
+        "201é",
+        "2019-é",
+        "20é9-03",
+    ] {
+        let payload = json!({"id":"b","status":"finished","finished":date});
+        assert!(!validate("setPlan", &payload), "{date}");
+    }
+    for date in ["2019-3", "19", "2019-03-1", "2019 ", "201é", "2019-é"] {
+        let payload = json!({"id":"b","status":"finished","finished":date});
+        assert!(
+            !colophon_core::domain::validate_input(&spec.input_schema, &payload),
+            "{date}"
+        );
+    }
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(
+        &mut s,
+        10,
+        "setPlan",
+        json!({"id":"b","status":"finished","finished":"2019"}),
+    );
+    assert_eq!(
+        q(&s, "books", json!({"finishedYear":2019}))["value"]["total"],
+        1
+    );
+    assert_eq!(
+        q(&s, "bookCounts", json!({}))["value"]["byStatus"]["finished"],
+        1
+    );
+    assert_eq!(
+        q(&s, "book", json!({"id":"b"}))["value"]["currentReading"]["finished"],
+        "2019"
+    );
 }
 #[test]
 fn paging_filters_counts_membership_and_bounded_previews() {
@@ -974,4 +1159,25 @@ fn import_identity_collisions_use_framed_source_identity() {
         transform(&initial, &other).commands[0].payload["id"],
         result.commands[0].payload["id"]
     );
+}
+
+#[test]
+fn marks_lists_live_notes_with_their_book_and_location() {
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(&mut s, 2, "addNote", json!({"id":"n","book":"b","text":"why","quote":"a line","location":"page 41"}));
+    apply(&mut s, 3, "addNote", json!({"id":"m","book":"b","text":"later"}));
+    let page = ReadingBooks.query(&s, "marks", &json!({"limit": 1})).unwrap();
+    let first = &page["items"][0];
+    assert_eq!(first["mark"], "m");
+    assert_eq!(first["ref"], json!({"namespace":"reading.books","kind":"book","id":"b"}));
+    assert_eq!(page["nextOffset"], 1);
+    let rest = ReadingBooks.query(&s, "marks", &json!({"offset": 1})).unwrap();
+    let n = &rest["items"][0];
+    assert_eq!(n["ref"]["anchor"], json!({"location":"page 41"}));
+    assert_eq!((n["quote"].as_str(), n["note"].as_str(), n["place"].as_str()), (Some("a line"), Some("why"), Some("page 41")));
+    assert_eq!((n["authorKind"].as_str(), n["at"].as_str()), (Some("person"), Some("2026-11-06T00:00:00Z")));
+    assert!(rest["nextOffset"].is_null());
+    let names: Vec<String> = ReadingBooks.queries().into_iter().map(|s| s.name).collect();
+    assert!(names.contains(&"marks".to_string()));
 }

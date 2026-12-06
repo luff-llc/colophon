@@ -933,3 +933,104 @@ fn the_verifiers_live_caveat_is_decided_per_namespace() {
     assert!(caveated(&kinded_there, NOTES));
     assert!(caveated(&budget, LISTEN), "a write budget");
 }
+
+#[test]
+fn a_tool_call_through_the_engine_is_held_to_the_budget_scope_before_it_reserves() {
+    use colophon_core::model::Outcome;
+    let mut s = shared(&[LISTEN, NOTES]);
+    let capped = s.admit(
+        32,
+        json!({"records": [{"namespace": LISTEN, "access": "write"}, {"namespace": NOTES, "access": "write"}], "writes": 50}),
+    );
+    let mut partial_opts = EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY);
+    partial_opts.namespaces = vec![LISTEN.to_string()];
+    let mut e = Engine::open(
+        s.src.clone(),
+        s.src.listing(),
+        Identity::Member(capped.clone()),
+        partial_opts,
+        None,
+        NOW,
+    )
+    .unwrap();
+    let steps = e.begin_unlock_epochs();
+    e.finish_unlock_epochs(s.host.answer_epochs(&capped, steps))
+        .unwrap();
+    let follow = json!({"id": "show", "url": "https://example.org/f", "title": "T"});
+    let tool = format!("{LISTEN}__follow");
+    let seed = s.host.fresh();
+    match e
+        .begin_tool_call(&tool, follow.clone(), Some("r-1"), seed)
+        .unwrap()
+    {
+        Outcome::Failure { reason, .. } => assert_eq!(reason, "budgetScopeUnavailable"),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        e.account().tool_ledger().is_empty(),
+        "refused before the request ID is reserved"
+    );
+    // A read is not held to the write budget.
+    let seed = s.host.fresh();
+    assert!(matches!(
+        e.begin_tool_call(&format!("{LISTEN}__read"), json!({}), None, seed)
+            .unwrap(),
+        Outcome::Success { .. }
+    ));
+    // The complete scope may call it, and the engine holds what it stores.
+    let mut full = s.engine(&capped);
+    let seed = s.host.fresh();
+    let pending = match full.begin_tool_call(&tool, follow, Some("r-1"), seed).unwrap() {
+        Outcome::Success {
+            value: colophon_core::v05::account::ToolCall::Sign(p),
+            ..
+        } => p,
+        other => panic!("{other:?}"),
+    };
+    let sigs = s.host.sign(pending.steps());
+    let (written, _) = full.finish_tool_call(pending, sigs).unwrap();
+    assert_eq!(written.stores.len(), 1);
+    assert_eq!(full.account().tool_ledger().len(), 1);
+}
+
+#[test]
+fn a_blob_opens_in_a_namespace_declared_with_kinds() {
+    // Galley issue 178, gap 14: the kind reducer never indexed blob manifests, so a blob in a
+    // namespace with declared kinds could be uploaded but never read.
+    const PROJECTS: &str = "reading.projects";
+    let mut s = shared(&[NOTES]);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../kinds")
+        .join(format!("{PROJECTS}.kinds.json"));
+    let declaration: colophon_core::v05::write::records::NamespaceDeclaration =
+        serde_json::from_value(json!({
+            "namespace": PROJECTS,
+            "kinds": serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap(),
+        }))
+        .unwrap();
+    std::mem::swap(&mut s.f.host, &mut s.host);
+    let seed = s.f.host.fresh();
+    let action = s
+        .f
+        .account
+        .begin_add_namespaces(&[declaration], &[s.f.d.clone()], seed)
+        .unwrap();
+    run(&mut s.f.account, &s.f.host, action);
+    std::mem::swap(&mut s.f.host, &mut s.host);
+    s.src.store_account(&s.f.account);
+    let id = s.admit(31, terms_for(&[(PROJECTS, "write")]));
+    let mut e = s.engine(&id);
+    let d = upload(&mut s, &mut e, PROJECTS, b"a picture in a project", true);
+    match e.blob_manifest(PROJECTS, &d.digest).unwrap() {
+        Outcome::Success { value, .. } => assert_eq!(value.descriptor, d),
+        Outcome::Failure { reason, .. } => panic!("{reason}"),
+    }
+    match e.read_blob(PROJECTS, &d.digest).unwrap() {
+        BlobRead::Available(b) => assert_eq!(b, b"a picture in a project"),
+        o => panic!("{o:?}"),
+    }
+    match e.query(PROJECTS, "invalidOperations", json!({})).unwrap() {
+        Outcome::Success { value, .. } => assert_eq!(value, json!([]), "{value}"),
+        Outcome::Failure { reason, .. } => panic!("{reason}"),
+    }
+}

@@ -598,7 +598,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         if (phase.isStopped && (e is AccountException.NewerFormat || e is AccountException.Unavailable)) return
         set { copy(lastError = e.message ?: e.javaClass.simpleName) }
         when (e) {
-            is AccountException.NewerFormat -> { set { copy(phase = SessionPhase.UpdateRequired) }; usable = false; return }
+            // An entry this version can't read stops the account for writes only: the refresh finds the stop and shows the
+            // stopped phase, whose content stays readable. It never hides what the device holds (galley issue 178, gap 1).
+            is AccountException.NewerFormat -> { refusalRefresh = scope.launch { refresh(false) }; return }
             is AccountException.Denied -> set { copy(phase = if (e.reason == AccountDenialReason.NOT_READABLE || e.reason == AccountDenialReason.UNAVAILABLE) SessionPhase.Unavailable(e.detail) else SessionPhase.Denied) }
             is AccountException.Host, is AccountException.Unavailable, is AccountException.Reentered, is AccountException.Integrity -> { set { copy(phase = SessionPhase.Retry) }; return }
             is AccountException.Locked -> set { copy(phase = SessionPhase.Locked) }

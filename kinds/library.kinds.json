@@ -1,0 +1,24 @@
+[
+  {
+    "name": "app",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "name": { "type": "string", "max": 200 },
+      "publisher": { "type": "string", "max": 200 },
+      "link": { "type": "string", "max": 2048 }
+    },
+    "required": ["link", "name", "publisher"],
+    "maxBytes": 8192
+  },
+  {
+    "name": "default",
+    "version": 1,
+    "merge": "replace",
+    "fields": {
+      "app": { "type": "id" }
+    },
+    "required": ["app"],
+    "maxBytes": 4096
+  }
+]

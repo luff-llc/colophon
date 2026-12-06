@@ -197,7 +197,9 @@ fn unknown_entry(w: &World, seq: u64) -> Vec<u8> {
 }
 
 #[test]
-fn unknown_authenticated_entry_stops_home_permanently() {
+fn unknown_authenticated_entry_is_set_aside_and_never_stops_the_home() {
+    // Galley issue 178, gap 1: an authenticated entry the home cannot read is refused and not
+    // kept, and the home is not stopped: every other device keeps working, across a restart.
     let Some(mut w) = world("h4-unknown-format", "public") else {
         return;
     };
@@ -216,28 +218,17 @@ fn unknown_authenticated_entry_stops_home_permanently() {
         ),
         (422, json!({"result":"newerFormat"}))
     );
-    assert_ne!(
+    assert_eq!(
         std::fs::read(&checkpoint).unwrap(),
         old_state,
-        "stop is committed before the 422"
+        "nothing is committed for an entry set aside"
     );
     for restarted in [false, true] {
         if restarted {
             w.relay = w.relay.restart(&w.keys, NOW, &[]);
         }
-        assert_head_unavailable(&w.relay, &w.keys.id);
-        for headers in [
-            vec![],
-            vec![("Authorization".into(), "Colophon not-a-call".into())],
-            auth(&own_call(&w, "GET", "/changes", b"")),
-        ] {
-            assert_unavailable(&w.relay, "GET", "/changes", &headers, b"");
-        }
+        assert_eq!(w.relay.get("/head").0, 200);
         assert_eq!(json_get(&w.relay, "/authority").1, before);
-        assert_eq!(
-            w.relay.get(&format!("/records/authority/{n:08}.json")).0,
-            200
-        );
         assert_eq!(
             w.relay
                 .get(&format!("/records/authority/{:08}.json", n + 1))
@@ -255,31 +246,12 @@ fn unknown_authenticated_entry_stops_home_permanently() {
                 .0,
             200
         );
-        if !restarted {
-            continue;
-        }
-        let v = veto(&w.f, &target, &w.f.d, NOW);
-        let (status, reply) = post_object(&w.relay, &v);
-        assert_eq!(status, 200, "{reply}");
-        assert_eq!(reply["receipts"].as_array().unwrap().len(), 1);
-        assert_eq!(
-            w.relay
-                .get(&format!("/records/vetoes/{}.json", object_digest(&v)))
-                .0,
-            200
-        );
-        assert_eq!(
-            w.relay
-                .get(&format!(
-                    "/records/receipts/{}/{}.receipt.json",
-                    object_digest(&v),
-                    w.keys.id
-                ))
-                .0,
-            200
-        );
-        assert_head_unavailable(&w.relay, &w.keys.id);
     }
+    // Ordinary work goes on: a veto of the pending transition is taken and receipted.
+    let v = veto(&w.f, &target, &w.f.d, NOW);
+    let (status, reply) = post_object(&w.relay, &v);
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["receipts"].as_array().unwrap().len(), 1);
 }
 
 #[test]

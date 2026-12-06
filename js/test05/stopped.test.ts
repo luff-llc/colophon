@@ -137,6 +137,24 @@ describe('a stopped account', () => {
     copy.close(); device.close();
   });
 
+  test('an entry this version cannot read never hides the library: a write says to update, and reads go on', async () => {
+    // Galley issue 178, gap 1 (6 Dec): after an entry it could not read arrived, every write a client made failed as "The
+    // library is not ready", with no hint to update. A write now says what is needed, and reads go on.
+    const device = await Device.make({ createWithoutHome: true });
+    await device.session.create();
+    device.session.stopSync();
+    await note(device.session, 'before');
+    await raiseLayout(device);
+    // No refresh first: the write itself meets the stop.
+    const failed = await note(device.session, 'after').then(() => undefined, (e: unknown) => e);
+    expect(String(failed)).toContain('Update to a newer Colophon to keep writing to this library');
+    expect(String(failed)).not.toContain('not ready');
+    expect(device.session.phase.kind).toBe('stopped');
+    expect(device.session.hasUsableContent).toBe(true);
+    expect(await admitted(device.session)).toBe(1);
+    device.close();
+  });
+
   test('a raise that is not yet recorded stops nothing', async () => {
     const device = await Device.make();
     await device.session.create();

@@ -54,6 +54,7 @@ public protocol TypedDomainCommand: Codable, Hashable, Sendable {
     static var kind: String { get }
 }
 extension TypedDomainCommand {
+    // extension-only: encodes the typed command the same way for every conformer.
     public func domainCommand() throws -> DomainCommand {
         try DomainCommand(namespace: Self.namespace, kind: Self.kind, payload: self)
     }
@@ -121,10 +122,13 @@ public protocol PagedDomainQuery: TypedDomainQuery {
 }
 extension PagedDomainQuery {
     /// Keeps the exact filters. A stale cursor must be explicitly restarted, never appended.
+    // extension-only: paging helpers built on `cursor`, the same for every query.
     public func page(after cursor: String?) -> Self { var copy = self; copy.cursor = cursor; return copy }
+    // extension-only: as page(after:).
     public func nextPage<Row>(after page: DomainPage<Row>) -> Self? {
         page.next.map { self.page(after: $0) }
     }
+    // extension-only: as page(after:).
     public func firstPage() -> Self { page(after: nil) }
 }
 

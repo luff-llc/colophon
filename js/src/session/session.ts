@@ -4,7 +4,7 @@ import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.j
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
-  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type ObservedRevision, type ScannedRequest, type SessionConfiguration, type SessionNotices,
+  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type InvalidOperation, type LinkedPerson, type ObservedRevision, type ScannedRequest, type SessionConfiguration, type SessionNotices,
   type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type WriteReceipt, type ServiceGrant,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
@@ -279,13 +279,28 @@ export class ColophonSession {
   /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
   async scanRequest(data: Uint8Array): Promise<ScannedRequest> { this.worker.requireOwnerController(); await this.restore(); return this.worker.scanRequest(data); }
   revoke(memberId: string): Promise<void> { return this.owner(signal => this.worker.revoke(memberId, signal)); }
-  /**
-   * Declares namespaces after creation with the owner controller: each `{namespace, kinds}` carries the namespace's kind
-   * documents (name, version, fields, required, maxBytes and a merge rule: `replace`, `fields` or `append`). The entry
-   * is signed history, so every member and home holds the same documents. No member gains access by it.
-   */
+  /** Declares namespaces with kind documents. Open one to an existing member afterwards with widen. */
   addNamespaces(declarations: { namespace: string; kinds: unknown[] }[]): Promise<void> {
     return this.owner(signal => this.worker.addNamespaces(JSON.stringify(declarations), signal));
+  }
+  /** Replaces one kind document with an additive higher version. */
+  updateKind(namespace: string, document: unknown): Promise<void> {
+    return this.owner(signal => this.worker.updateKind(namespace, JSON.stringify(document), signal));
+  }
+  /** Signs an attestation from this person's account for a member key in a project account. */
+  async memberLinkProof(project: string, member: string, home: string): Promise<Uint8Array> {
+    this.worker.requireOwnerController();
+    await this.restore();
+    return this.worker.memberLinkProof(project, member, home, this.life.signal);
+  }
+  /** Verifies a member-link attestation at the person's home and stores it in this project. */
+  linkMember(proof: Uint8Array, transport?: HomeTransport): Promise<void> {
+    return this.owner(signal => this.worker.linkMember(proof, transport, signal));
+  }
+  /** Resolves a project member's stored link at the person's home. */
+  async linkedPerson(member: string, transport?: HomeTransport): Promise<LinkedPerson | undefined> {
+    await this.restore();
+    return this.worker.linkedPerson(member, transport, this.life.signal);
   }
   /** Admits this device's member key with the owner controller it also holds, for this session's namespaces. */
   admitThisDevice(): Promise<void> { return this.owner(signal => this.worker.admitOwnDevice(signal)); }
@@ -327,6 +342,14 @@ export class ColophonSession {
     await this.restore();
     if (!this.hasUsableContent) throw new SessionError('notReady');
     try { return this.worker.query(namespace, name, argumentsJson); } catch (error) { this.handleCommandError(error); throw error; }
+  }
+  /** Operations rejected by the current kind fold, in fold order. */
+  async invalidOperations(namespace: string): Promise<InvalidOperation[]> {
+    const result: unknown = JSON.parse(await this.query(namespace, 'invalidOperations'));
+    if (!Array.isArray(result)) {
+      throw new SessionError('invalidCommand', { message: `Cannot read invalid operations for ${namespace}.`, cause: result });
+    }
+    return result as InvalidOperation[];
   }
   /** The verified reason this member may not write a namespace, or undefined when allowed. */
   async writeDenial(namespace: string): Promise<AccountDenial | undefined> {
@@ -566,7 +589,9 @@ export class ColophonSession {
     this.set({ lastError: describe(error) });
     let phase: SessionPhase;
     if (isAccountFault(error)) {
-      if (error.kind === 'NewerFormat') phase = { kind: 'updateRequired' };
+      // An entry this version can't read stops the account for writes only: the refresh finds the stop and shows the stopped
+      // phase, whose content stays readable. It never hides what the device holds (galley issue 178, gap 1).
+      if (error.kind === 'NewerFormat') { void this.refresh(); return; }
       else if (error.kind === 'Denied') phase = error.reason === 'notReadable' || error.reason === 'unavailable' ? { kind: 'unavailable', reason: error.detail } : { kind: 'denied' };
       else if (error.kind === 'Host' || error.kind === 'Unavailable' || error.kind === 'Reentered' || error.kind === 'Integrity') { this.set({ phase: { kind: 'retry' } }); return; }
       else if (error.kind === 'Locked') phase = { kind: 'locked' };

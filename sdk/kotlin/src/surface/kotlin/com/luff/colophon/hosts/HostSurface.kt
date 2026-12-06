@@ -66,6 +66,10 @@ class HostSurface(
         "com.luff.colophon.session.SessionConfiguration#getRecoveryKeys" to "the application's recovery key provider",
         "com.luff.colophon.session.SessionConfiguration#getOwnerController" to "the application's owner controller",
         "com.luff.colophon.session.AdditionalController#getProvider" to "the application's controller key provider",
+        // The platform's passkeys, implemented by the application (Android: AndroidLibraryPasskeys) and handed to the
+        // library flow: the providers go into the flow, never out of it.
+        "com.luff.colophon.session.RegisteredPasskey#getKey" to "the application's newly registered passkey",
+        "com.luff.colophon.session.LibraryPasskeys#restore" to "the application restores its own stored passkey for the flow",
     )
     /** Kotlin mangles a member taking an inline value class (`open-tHZpf6s`); its source name is before the `-`. */
     private fun isAllowed(c: Class<*>, member: String, extra: Map<String, String>): Boolean =

@@ -199,6 +199,10 @@ impl<S: RecordSource> Engine<S> {
         }
         let author = me.member.id.clone();
         let auth = self.account.record_authority();
+        require(
+            auth.kinds(namespace).is_none(),
+            "declared kinds require durable writes",
+        )?;
         auth.require_clean()?;
         let account = auth.account().clone();
         let authority = auth.authority_seq();

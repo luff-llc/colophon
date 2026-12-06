@@ -57,7 +57,7 @@ sealed class SessionFailure {
 }
 
 sealed class SessionError(message: String) : Exception(message) {
-    class NotReady : SessionError("The library is not ready. Restore access and retry.")
+    class NotReady(message: String = "The library is not ready. Restore access and retry.") : SessionError(message)
     class StaleRevision : SessionError("The library changed while this action was open. Review the current values and try again.")
     class DestinationChanged : SessionError("The selected library or member changed. Start this action again.")
     class InvalidCommand(message: String = "This command is invalid.") : SessionError(message)
@@ -100,8 +100,6 @@ class HomeConfiguration(
      * creates the account. The session calls it with the new account's ID. Null: the home is not appointed here.
      */
     val request: (suspend (account: String) -> ByteArray)? = null,
-    /** Storage bearer token (access to the home's store only, never membership). */
-    val bearerToken: String? = null,
     transport: HomeTransport? = null,
     /** Testing option: allow a plain `http` endpoint on a loopback address. */
     val allowsLoopbackHttp: Boolean = false,

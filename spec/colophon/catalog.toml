@@ -1,0 +1,43 @@
+# Concordance catalog for Colophon's shared surfaces: what every SDK and the CLI must offer, so
+# Android (Kotlin), web (JS) and the Rust CLI can build from the same entries as Apple (Swift).
+repo_root = "../.."
+
+[platforms]
+# The Rust core: the protocol, the domains and the shared queries.
+core = "."
+swift = "."
+kotlin = "."
+js = "."
+# The shared `colophon` CLI and its MCP server (crates/colophon-cli).
+cli = "."
+
+[source_globs.core]
+all = ["crates/colophon-core/src/**/*.rs", "kinds/*.json"]
+user_visible = []
+strings = []
+tests = ["crates/colophon-core/tests/**/*.rs"]
+[source_globs.swift]
+all = ["swift/Sources/**/*.swift"]
+user_visible = ["swift/Sources/ColophonSessionUI/**/*.swift"]
+strings = []
+tests = ["swift/Tests/**/*.swift"]
+[source_globs.kotlin]
+all = ["sdk/kotlin/**/*.kt"]
+user_visible = []
+strings = []
+tests = ["sdk/kotlin/src/test/**/*.kt"]
+[source_globs.js]
+all = ["js/src/**/*.ts"]
+user_visible = []
+strings = []
+tests = ["js/test05/**/*.ts", "js/test06/**/*.ts"]
+[source_globs.cli]
+all = ["crates/colophon-cli/src/**/*.rs"]
+user_visible = ["crates/colophon-cli/src/**/*.rs"]
+strings = []
+tests = ["crates/colophon-cli/tests/**/*.rs"]
+
+[report]
+title = "Colophon SDK parity"
+baseline = "core"
+target = "kotlin"

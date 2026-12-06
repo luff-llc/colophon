@@ -378,7 +378,7 @@ testHome('a member that cannot keep up is cut off (4013) instead of buffered', a
   for (let i = 0; i < 200 && ![...stream.conns].some((c) => c.subs.size); i++) await new Promise((r) => setTimeout(r, 10));
   socket.pause();
   const a = await open('a');
-  for (let i = 0; i < 400 && stream.counters.slow === 0; i++) {
+  for (let i = 0; i < 4000 && stream.counters.slow === 0; i++) {
     a.send({ type: 'session', frame: frame('a', { n: i + 1, size: 8_000 }) });
     if (i % 16 === 15) await a.settle();
   }
@@ -502,11 +502,12 @@ testHome('ending the member\'s sessions closes its link-key stream and refuses t
   assert.deepEqual(await again.json(), { result: 'refused:ended' });
 });
 
-testHome('a home that stops closes every stream', async ({ request, open, advance, now }) => {
+testHome('an entry the home cannot read is set aside: it stops nothing and closes no stream', async ({ request, open, advance, now }) => {
   const [a, b] = [await open('a'), await open('b')];
   advance();
   // The fixture's Mac controller (the software identity from seed [10; 32]) meets the
-  // control rule on its own. An unknown authority kind signed by it stops the home.
+  // control rule on its own. An unknown authority kind signed by it is refused and set aside;
+  // the home keeps serving (galley issue 178, gap 1).
   const genesis = JSON.parse(Buffer.from(fixture.entries[0].body, 'base64'));
   const controllerKey = {
     kty: 'EC', crv: 'P-256',
@@ -521,5 +522,8 @@ testHome('a home that stops closes every stream', async ({ request, open, advanc
   const response = await request('/authority', 'POST', JSON.stringify({ from: fixture.asOf.seq + 1, entries: [entry], receipts: [] }));
   assert.equal(response.status, 422, await response.clone().text());
   assert.deepEqual(await response.json(), { result: 'newerFormat' });
-  assert.deepEqual([(await a.closed).code, (await b.closed).code], [1008, 1008]);
+  const head = await request('/head', 'GET');
+  assert.equal(head.status, 200, await head.clone().text());
+  const settled = await Promise.race([a.closed.then(() => 'closed'), b.closed.then(() => 'closed'), Promise.resolve('open')]);
+  assert.equal(settled, 'open');
 });

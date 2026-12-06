@@ -282,6 +282,7 @@ enum Work {
     Batch(PendingBatch),
     Operation(Box<PreparedOperation>),
     Link(Box<PreparedLink>),
+    MemberLink(Box<crate::v05::member_link::PreparedMemberLink>),
     Call(Box<PreparedCall>, Box<CallTarget>),
     /// A call at a home; the record paths when it is `POST /records/batch`.
     HomeCall(Box<PreparedCall>, Box<HomeCall>, Vec<String>),
@@ -622,6 +623,21 @@ impl Account {
         Ok(self.batch_action("renew", batch))
     }
 
+    /// Widen a current member's record access with the control rule.
+    pub fn begin_widen(
+        &self,
+        member: &str,
+        records: &[Value],
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<PendingAction> {
+        self.require_writable()?;
+        let batch = crate::v05::write::records::prepare_widen(
+            &self.writable_objects(), self.now_ms, signers, member, records, &self.d.keys, seed,
+        )?;
+        Ok(self.batch_action("widen", batch))
+    }
+
     /// End a member (§9.5): `kept` and `heads` from the headers this account holds, and, unless
     /// the vault is retiring, a new epoch sealed without the member. While the vault is
     /// retiring the entry carries no epochs and the action's [`ActionInfo`] says a `rekey` is
@@ -733,9 +749,28 @@ impl Account {
     }
 
     /// Declare namespaces after the genesis (`namespace.add`): each with its kind documents and
-    /// its epoch 1, sealed to the vault. The signers must meet the control rule. No member
-    /// gains access by this: a grant made afterwards names the namespace.
+    /// its epoch 1, sealed to the vault. Open one to an existing member afterwards with widen.
     pub fn begin_add_namespaces(
+        &self,
+        declarations: &[NamespaceDeclaration],
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<PendingAction> {
+        // Working choice (6 December 2026): one way to open a new namespace to an existing
+        // member, `widen` after the declaration. Readers still accept `namespace.add.v2`
+        // entries with members, so a library that holds one keeps working.
+        if declarations.iter().any(|d| !d.members.is_empty()) {
+            return Err(crate::v05::malformed(
+                "namespace.add: declare the namespace, then open it to a member with widen",
+            ));
+        }
+        self.begin_add_namespaces_with_members(declarations, signers, seed)
+    }
+
+    /// `namespace.add.v2` with member grants on the declaration, which apps no longer write.
+    /// Kept for reader vectors and tests of entries already in libraries.
+    #[doc(hidden)]
+    pub fn begin_add_namespaces_with_members(
         &self,
         declarations: &[NamespaceDeclaration],
         signers: &[String],
@@ -755,6 +790,72 @@ impl Account {
             s.keys = keys;
         }
         Ok(a)
+    }
+
+    /// Replace a kind document under the account's control rule.
+    pub fn begin_update_kind(
+        &self,
+        namespace: &str,
+        document: Value,
+        signers: &[String],
+    ) -> Result<PendingAction> {
+        self.require_writable()?;
+        let batch = prepare_signed(
+            &self.writable_objects(),
+            self.now_ms,
+            Kind::UpdateKind {
+                namespace: namespace.into(),
+                document,
+            },
+            self.now_ms,
+            signers,
+        )?;
+        Ok(self.batch_action("kind.update", batch))
+    }
+
+    /// Sign a member-link attestation using this account's own controller identity.
+    pub fn begin_member_link_proof(
+        &self,
+        project: &str,
+        member: &str,
+        home: &str,
+    ) -> Result<PendingAction> {
+        self.refuse_call_if_stopped()?;
+        let super::Identity::Controller(id) = &self.me else {
+            return Err(Failure::Refused(Reason::OutOfScope));
+        };
+        let proof = crate::v05::member_link::PreparedMemberLink::new(
+            self.d.auth.state(),
+            id,
+            project,
+            member,
+            home,
+            self.now_ms,
+        )?;
+        let steps = vec![proof.step().clone()];
+        Ok(self.pending_for(
+            "member.link.proof",
+            Work::MemberLink(Box::new(proof)),
+            steps,
+        ))
+    }
+
+    /// Store a person's attestation under the project control rule.
+    pub fn begin_link_member(&self, proof: Value, signers: &[String]) -> Result<PendingAction> {
+        self.require_writable()?;
+        let batch = prepare_signed(
+            &self.writable_objects(),
+            self.now_ms,
+            Kind::LinkMember { proof },
+            self.now_ms,
+            signers,
+        )?;
+        Ok(self.batch_action("member.link", batch))
+    }
+
+    /// An attestation claimed in project history, for verification against the person's history.
+    pub fn member_link_proof(&self, member: &str) -> Option<&Value> {
+        self.d.auth.state().member_link(member)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1712,17 +1813,8 @@ impl Account {
                 "an authenticated app or device is required for this kind",
             )?;
         }
-        if let Some(kinds) = self.d.auth.kinds(namespace) {
-            // A namespace declared with kind documents takes only what they describe.
-            if !kind.starts_with("colophon.") {
-                let document = kinds
-                    .get(kind)
-                    .ok_or_else(|| malformed("the namespace declares no such kind"))?;
-                document
-                    .check(&payload)
-                    .map_err(|why| malformed(format!("kind {kind}: {why}")))?;
-            }
-        } else if let Some(module) = crate::domain::module(namespace) {
+        let declared = self.d.auth.kinds(namespace).is_some();
+        if let Some(module) = crate::domain::module(namespace).filter(|_| !declared) {
             if let Some(spec) = module.operations().iter().find(|s| s.name == kind) {
                 require(
                     crate::domain::validate_input(&spec.input_schema, &payload),
@@ -1742,6 +1834,23 @@ impl Account {
                 reason: "unavailable".into(),
                 detail: "Unlock the namespace epoch before writing".into(),
             }));
+        }
+        if declared {
+            if kind == "colophon.accept" {
+                let targets = crate::v05::records::resolution_targets(
+                    &json!({"kind": kind, "payload": payload}),
+                )
+                .ok_or_else(|| malformed("invalid proposal targets"))?;
+                self.d.check_kind_acceptance(namespace, &targets)?;
+            } else if !kind.starts_with("colophon.") {
+                self.d.check_kind_write(namespace, kind, &payload, &me)?;
+            }
+        } else if kind == "reviseConnection" {
+            if let Some(crate::domain::ProjectionState::Saved(state)) =
+                self.d.folded.get(namespace).map(|f| &f.fold.state.projection)
+            {
+                state.check_connection_creation(&payload).map_err(|error| malformed(error.0))?;
+            }
         }
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
         // judgement the account already holds, not from a pass over the held records.
@@ -1813,6 +1922,9 @@ impl Account {
             None,
             seed,
         )?;
+        if accept {
+            self.d.check_kind_acceptance(namespace, proposals)?;
+        }
         let steps = vec![prepared.step().clone()];
         Ok(self.pending_for("resolution", Work::Operation(Box::new(prepared)), steps))
     }
@@ -2100,6 +2212,11 @@ impl Account {
                 };
                 extra.records.push(rec.clone());
                 finished.records.push(rec);
+            }
+            Work::MemberLink(proof) => {
+                finished.artifact =
+                    Some(proof.finish(signatures, self.d.auth.state(), self.now_ms)?);
+                return Ok(finished);
             }
             Work::Link(l) => {
                 require(signatures.len() == 1, "one signature per step")?;

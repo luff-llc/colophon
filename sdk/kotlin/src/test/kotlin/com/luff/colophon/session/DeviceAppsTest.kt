@@ -1,0 +1,217 @@
+package com.luff.colophon.session
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * LUFF apps on one Android device (Colophon 0.6, `ColophonDevice`): each app its own member with its own key, the
+ * library's passkey letting each in once. The journey, with a home (the REAL relay) and without one: the first app
+ * creates the library with the passkey; a second app finds it through the first and is let in by the passkey; a third
+ * likewise; each writes only its own kinds of data. Refused: apps that name different libraries (never chosen silently)
+ * and authority objects that are another library's.
+ */
+class DeviceAppsTest {
+    private val base = "https://home-device.test/v1/accounts/kotlin"
+
+    /** One app on the test device: its own medium, key, directory and note; its siblings are the other apps' answers. */
+    private inner class App(val name: String, namespace: String, private val apps: MutableList<App>, home: RelayHome? = null) {
+        val medium = MemoryMedium()
+        val dir: File = Files.createTempDirectory("colophon-device-app-").toFile()
+        val notes = FileDeviceNote(File(dir, "note.json"))
+        val answers = DeviceSiblingAnswers(notes, medium)
+        val device: DeviceApp = DeviceApp(appName = name, deviceLabel = "Test phone", namespaces = listOf(namespace), medium = medium,
+            privateDirectory = File(dir, "session"), memberKeys = SoftwareKeys(), deviceSecrets = MemoryDeviceSecrets(), notes = notes,
+            siblings = { apps.filter { it !== this }.map { it.sibling() } }, homeTransport = home?.transport())
+        val sessions = ArrayList<ColophonSession>()
+        fun sibling() = object : DeviceSibling {
+            override val name: String = this@App.name
+            // Through the wire forms the Android provider carries.
+            override suspend fun note() = answers.note()?.encoded()?.let(DeviceNote::decode)
+            override suspend fun authority(account: String) = DeviceAuthority.unpack(DeviceAuthority.pack(answers.authority(account)))
+        }
+        fun keep(session: ColophonSession) = session.also { sessions.add(it) }
+        suspend fun close() { sessions.forEach { it.shutdown() }; dir.deleteRecursively() }
+    }
+
+    private suspend fun write(session: ColophonSession, namespace: String, id: String) =
+        session.perform(DomainCommand(namespace, "note.put", Json.write(mapOf("id" to id, "text" to id))), session.observedRevision)
+
+    @Test(timeout = 600_000)
+    fun appsOnOneDeviceWithAHome() = runBlocking<Unit> {
+        val relay = RelayHome(base)
+        val apps = ArrayList<App>()
+        try {
+            val passkey = TestPasskey()
+            val taupe = App("Taupe", "notes", apps, relay).also { apps.add(it) }
+            assertIs<DeviceOpening.NoLibrary>(ColophonDevice.open(taupe.device, passkey))
+            val home = HomeConfiguration("$base/", "Test home", request = { a -> relay.start(a); relay.memberRequest(a) }, transport = relay.transport())
+            val first = taupe.keep(ColophonDevice.create(taupe.device, home, passkey))
+            val account = first.libraryId!!
+            write(first, "notes", "a")
+            settle(first)
+
+            // A second app: it finds the library through Taupe, asks the passkey once, and is in.
+            val tawny = App("Tawny", "notes", apps, relay).also { apps.add(it) }
+            val found = ColophonDevice.open(tawny.device, passkey)
+            assertIs<DeviceOpening.NeedsPasskey>(found)
+            assertEquals(account, found.note.account)
+            assertEquals("$base/", found.note.home)
+            val before = passkey.assertCount
+            val second = tawny.keep(ColophonDevice.letIn(tawny.device, passkey.authenticator()) { passkey })
+            assertTrue(second.phase == SessionPhase.Ready || second.phase == SessionPhase.Refreshing, "${second.phase} ${second.lastError}")
+            assertTrue(passkey.assertCount - before <= 4, "passkey gets: ${passkey.assertCount - before}")
+            assertEquals(KeyCustody.keyId(passkey), tawny.notes.read()?.passkey)
+            write(second, "notes", "b")
+            settle(second)
+
+            // The library lists each app as its own member, by app and device.
+            settle(first)
+            val labels = first.state.value.members.filter { it.kind == com.luff.colophon.AccountMemberKind.DEVICE }.map { it.label }.toSet()
+            assertEquals(setOf("Taupe on Test phone", "Tawny on Test phone"), labels)
+
+            // A third app, then a relaunch of the second: it opens with no prompt.
+            val sepia = App("Sepia", "notes", apps, relay).also { apps.add(it) }
+            assertIs<DeviceOpening.NeedsPasskey>(ColophonDevice.open(sepia.device, passkey))
+            sepia.keep(ColophonDevice.letIn(sepia.device, passkey.authenticator()) { passkey })
+            second.shutdown()
+            val prompts = passkey.assertCount
+            val reopened = ColophonDevice.open(tawny.device, passkey)
+            assertIs<DeviceOpening.Opened>(reopened)
+            tawny.keep(reopened.session)
+            assertEquals(prompts, passkey.assertCount, "an app already in opens without the passkey")
+        } finally {
+            apps.forEach { it.close() }
+            relay.stop()
+        }
+    }
+
+    @Test(timeout = 600_000)
+    fun appsOnOneDeviceWithoutAHome() = runBlocking<Unit> {
+        val apps = ArrayList<App>()
+        try {
+            val passkey = TestPasskey()
+            val taupe = App("Taupe", "notes", apps).also { apps.add(it) }
+            val first = taupe.keep(ColophonDevice.create(taupe.device, null, passkey))
+            val account = first.libraryId!!
+            write(first, "notes", "a")
+
+            // The history comes from Taupe, verified; the passkey approves the second app's own request on this device.
+            val tawny = App("Tawny", "notes", apps).also { apps.add(it) }
+            assertIs<DeviceOpening.NeedsPasskey>(ColophonDevice.open(tawny.device, passkey))
+            assertTrue(ColophonDevice.hasAuthority(tawny.medium), "the history was taken from the other app")
+            val second = tawny.keep(ColophonDevice.letIn(tawny.device, passkey.authenticator()) { passkey })
+            assertTrue(second.phase == SessionPhase.Ready || second.phase == SessionPhase.Refreshing, "${second.phase} ${second.lastError}")
+            assertEquals(account, second.libraryId)
+            write(second, "notes", "b")
+
+            // Taupe, opened again, takes Tawny's admission from Tawny and lists it.
+            first.shutdown()
+            val reopened = ColophonDevice.open(taupe.device, passkey)
+            assertIs<DeviceOpening.Opened>(reopened)
+            taupe.keep(reopened.session)
+            assertEquals(setOf("Taupe on Test phone", "Tawny on Test phone"), reopened.session.state.value.members.map { it.label }.toSet())
+
+            // Another library's objects are refused, and so is anything that is not an authority object.
+            val stranger = App("Fawn", "notes", mutableListOf())
+            try {
+                val other = stranger.keep(ColophonDevice.create(stranger.device, null, TestPasskey()))
+                val foreign = DeviceAuthority.files(stranger.medium, other.libraryId!!, System.currentTimeMillis())
+                assertTrue(foreign.isNotEmpty())
+                refused { DeviceAuthority.import(foreign, MemoryMedium(), account, System.currentTimeMillis()) }
+                val own = DeviceAuthority.files(taupe.medium, account, System.currentTimeMillis())
+                refused { DeviceAuthority.import(own + ("records/x" to ByteArray(1)), MemoryMedium(), account, System.currentTimeMillis()) }
+                assertTrue(DeviceAuthority.files(taupe.medium, other.libraryId!!, System.currentTimeMillis()).isEmpty())
+
+                // Two apps in different libraries: a new app is never put in either silently.
+                apps.add(stranger)
+                val sepia = App("Sepia", "notes", apps).also { apps.add(it) }
+                assertIs<DeviceOpening.NoLibrary>(ColophonDevice.open(sepia.device, passkey))
+            } finally { if (stranger !in apps) stranger.close() }
+        } finally {
+            apps.forEach { it.close() }
+        }
+    }
+
+    /** The shared flow, as an app drives it: the first app opens at once, adds the passkey, a later app asks it once. */
+    @Test(timeout = 600_000)
+    fun theSharedFlow() = runBlocking<Unit> {
+        val relay = RelayHome(base)
+        val apps = ArrayList<App>()
+        val flows = ArrayList<DeviceLibraryFlow>()
+        try {
+            val passkey = TestPasskey()
+            var registeredHandle: ByteArray? = null
+            val passkeys = object : LibraryPasskeys {
+                override suspend fun register(account: String, name: String): RegisteredPasskey {
+                    registeredHandle = account.toByteArray()
+                    assertTrue(name.startsWith("LUFF library, made in Taupe, "), name)
+                    return RegisteredPasskey(passkey, Json.write(mapOf("form" to "webauthn")).toByteArray())
+                }
+                override fun authenticator() = passkey.authenticator()
+                override fun restore(descriptor: ByteArray): AsyncKeyProvider = passkey
+                override fun isCancellation(error: Throwable) = false
+            }
+            fun settings(name: String) = LibraryFlowSettings(appName = name, relyingParty = passkey.rp, homeFor = { "$base/" },
+                homeLabel = "Test home", homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) })
+            fun flow(app: App) = DeviceLibraryFlow(app.device, settings(app.name), passkeys, SoftwareKeys()).also { flows.add(it) }
+
+            // The first app: no prompt, a library at once, no passkey yet (the nudge).
+            val taupe = App("Taupe", "notes", apps, relay).also { apps.add(it) }
+            val first = flow(taupe)
+            first.start()
+            val opened = assertIs<LibraryFlowState.Open>(first.state.value)
+            assertEquals(false, opened.hasPasskey)
+            assertEquals(0, passkey.assertCount)
+            write(opened.session, "notes", "a")
+
+            // A second app before the passkey exists: it knows the library but cannot get in alone.
+            val tawny = App("Tawny", "notes", apps, relay).also { apps.add(it) }
+            val second = flow(tawny)
+            second.start()
+            assertIs<LibraryFlowState.NeedsPasskey>(second.state.value)
+            assertEquals(LibraryFlowNotice.NO_PASSKEY_YET, second.notice.value)
+
+            // The person adds the passkey in the first app: the library gets its home in the same change.
+            first.addPasskey()
+            assertEquals(null, first.notice.value)
+            assertEquals(true, assertIs<LibraryFlowState.Open>(first.state.value).hasPasskey)
+            assertEquals(opened.session.libraryId, registeredHandle?.toString(Charsets.UTF_8), "the passkey's user handle is the library ID")
+            assertEquals("$base/", taupe.notes.read()?.home)
+            settle(opened.session)
+
+            // The second app now: one passkey prompt, then in, and in again at its next launch with no prompt.
+            second.start()
+            assertIs<LibraryFlowState.NeedsPasskey>(second.state.value)
+            second.letIn()
+            val joined = assertIs<LibraryFlowState.Open>(second.state.value, "${second.notice.value}")
+            assertEquals(opened.session.libraryId, joined.session.libraryId)
+            write(joined.session, "notes", "b")
+            joined.session.shutdown()
+            val prompts = passkey.assertCount
+            val relaunch = flow(tawny)
+            relaunch.start()
+            assertIs<LibraryFlowState.Open>(relaunch.state.value)
+            assertEquals(prompts, passkey.assertCount)
+        } finally {
+            flows.forEach { it.session?.shutdown() }
+            apps.forEach { it.close() }
+            relay.stop()
+        }
+    }
+
+    private suspend fun refused(block: suspend () -> Unit) {
+        try { block(); fail("expected a refusal") } catch (_: SessionError.DestinationChanged) {}
+    }
+
+    private suspend fun settle(session: ColophonSession) {
+        repeat(40) { if (session.syncNow() && session.homeIssues.isEmpty() && session.homeFaults.isEmpty()) return; delay(150) }
+        fail("the app did not settle: ${session.phase} ${session.lastError} ${session.homeIssues}")
+    }
+}

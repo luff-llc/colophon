@@ -1,0 +1,899 @@
+//! The command line (docs/agent-access.md §5). Parsed by hand: the grammar is small, and every
+//! rule is tested here.
+use crate::error::{CliError, CliResult};
+use colophon_core::v05::terms::valid_namespace;
+use serde_json::{json, Value};
+
+/// The help text.
+pub const USAGE: &str = "\
+usage: colophon [--json] [--dir <directory>] [--as <member>] <command> [options]
+
+a library's owner (in its own --dir):
+  create --home <https://host/v1/libraries/<slot>> [--namespaces a,b] [--label <label>]
+       [--history public|members]
+                      make a library with its owner key and this machine's device, and give it
+                      that home (COLOPHON_PROVISION_TOKEN is the provisioning bearer, if any);
+                      --history public lets anyone read its history, which a person's library
+                      needs for its member links to be checked elsewhere
+  approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w]
+       [--yes]        let in the app, agent or device that printed <request>: no wider than it
+                      asked; the namespace options narrow it, --expires gives it an end
+  members [list]      everyone with access, with what they can do and when it ends, and the
+                      person a member is linked to (checked against that person's history)
+  members link <member> --project <library>
+                      in a person's own library: a proof that <member> of that project library
+                      is this person, for the project's owner
+  members link <member> --proof <proof>
+                      in the project library: check the person's proof at their home and keep it
+  revoke <member>     end a member's access (its ID, a prefix of it, or its label)
+  proposals [--namespace <namespace>]
+                      what agents suggested, and how each was answered
+  accept|decline --namespace <namespace> <proposal>...
+  namespace add <name> --kinds <file>
+                      declare a namespace with your own record kinds (a JSON array of kind
+                      documents); this machine's device gets a fresh key that writes it
+  namespaces          the library's namespaces and their kinds
+  kinds update <namespace> <file>
+                      replace one kind document of a namespace (a JSON object with its name)
+  homes               the library's homes
+  home add <https://host/v1/libraries/<slot>>
+                      ask another home for a place and appoint it (COLOPHON_PROVISION_TOKEN is
+                      its setup code); with this key alone it waits the recovery delay
+  write <namespace> <kind> <json> [--propose]
+                      write one record as the acting member (a suggestion with --propose)
+  say <text> [--to <member>]   a short message in notes (anyone reading notes reads it)
+  inbox [--since <cursor>] [--watch]
+                      messages to this member or to everyone; --watch prints each as it comes
+  read <namespace> [<query> [<json>]]
+                      the namespace as this member reads it, or one of its queries
+  sign --audience <url> --purpose <p> [--args <json>]
+                      a signed call for a service the grant names (request and approve take
+                      --service <url> --purposes a,b for it)
+  import books <file.csv|file.json> [--dry-run]
+  import saved <reader-export.json> [--dry-run]
+                      bring a reading history in as this directory's device: a Booklist CSV or
+                      the JSON export; a dry run reports what would change and writes nothing
+
+an app or agent asking to be let in:
+  request --account <id> --home <url> --label <label> [--role agent|device|server]
+       [--read a,b] [--propose a,b] [--write a,b]
+                      print one line for the owner to approve (in the app's Settings, or with
+                      `colophon approve`); later commands pick up the approval themselves
+  join <invite> ...   the same, from an invite; see below
+
+commands:
+  join <invite> --label <label> --ask <namespace>:<read|propose|write> [--kinds a,b]...
+       [--allow-extra-kinds] [--wait] [--timeout <seconds>] [--accept-unpinned]
+                      ask to join an account as an agent member; run again to resume.
+                      <invite> is {\"home\",\"account\",\"seq\",\"head\"} from a device of the
+                      account (or a file holding it): recommended, it pins the account.
+                      A bare home URL trusts the home on first use for both: join shows
+                      their fingerprint and asks, or takes --accept-unpinned.
+                      write and propose ask only for the kinds the domain offers agents;
+                      --kinds narrows them
+  status              the members on this machine
+  tools               the tools this member may call, with their effects
+  call <tool> [--input <json> | --input - | --input @<file>] [--request-id <id>] [--no-sync]
+  query <tool> [--input ...] [--no-sync]
+                      call a read tool
+  sync                catch up with the home once
+  log [--mine] [--namespace <namespace>] [--limit <n>]
+                      what this member wrote
+  leave [--yes]       delete this member's key and replica (a device must still revoke it)
+  migrate <directory> [--as <name>]
+                      keep using a key the JavaScript colophon kept in <directory> (its
+                      --dir): copied here and checked against the library's history; the old
+                      directory is left unchanged
+  mcp                 serve this member's tools over MCP on standard input and output
+                      (tools/list, tools/call); standard output carries only the protocol
+  mcp --relay <origin> [--namespaces a,b]
+                      serve them to chat apps through a Ligature relay: reads, and
+                      suggestions for pairings that may propose; never a write
+  mcp --http <port> --token-file <0600 file> [--allow-origin a,b] [--namespaces a,b]
+                      serve them over MCP's HTTP transport on 127.0.0.1, to holders of the token
+  mcp-pairings        the chat apps paired with this member, and those waiting
+  mcp-approve <code> [--propose] [--days <n>]   (or --wait <seconds> [--code <code>])
+                      pair the chat app showing <code>: it reads until its end (30 days by
+                      default, never past this member's own end); --propose lets it suggest
+  mcp-deny <code>     refuse a waiting chat app
+  mcp-revoke <id>     end a pairing now
+  mcp-code            a new selection code from the running relay server
+  mcp-status          whether the relay server runs and is connected, and how many chat apps are paired
+
+options:
+  --json              JSON on stdout (the default when stdout is not a terminal)
+  --dir <directory>   keep members there instead of COLOPHON_HOME
+  --as <member>       the member to act as (or COLOPHON_MEMBER); <account>/<member> when ambiguous
+
+exit codes:
+  0  success
+  1  usage or local error
+  2  refused, with a reason code (by the core or the home)
+  3  not joined, awaiting approval, expired or revoked: ask the person
+  4  the home could not be reached or asked us to wait: retry later
+
+environment:
+  COLOPHON_HOME       the directory members are kept in (default ~/.colophon)
+";
+
+/// One access level asked for in a namespace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    /// The namespace.
+    pub namespace: String,
+    /// `read`, `propose` or `write`.
+    pub access: String,
+    /// The kinds the grant is limited to, if any.
+    pub kinds: Option<Vec<String>>,
+    /// Kinds asked for outside the level's default set (shown to the approver as exceptions).
+    pub extra: Vec<String>,
+}
+
+/// The kinds a level asks for by default in `namespace` (docs/agent-access.md §6): `write`, the
+/// domain's `Allowed` kinds; `propose`, its `Allowed` and `ProposeOnly` kinds; `read`, none (no
+/// `kinds` entry). A namespace whose domain this program does not know offers none.
+pub fn default_kinds(namespace: &str, access: &str) -> Option<Vec<String>> {
+    use colophon_core::domain::{agent_policy, module, AgentPolicy};
+    use colophon_core::model::MemberKind;
+    if access == "read" {
+        return None;
+    }
+    let ops = module(namespace)
+        .map(|m| m.operations())
+        .unwrap_or_default();
+    Some(
+        ops.into_iter()
+            .map(|s| s.name)
+            .filter(|k| match agent_policy(namespace, k, MemberKind::Agent) {
+                AgentPolicy::Allowed => true,
+                AgentPolicy::ProposeOnly => access == "propose",
+                AgentPolicy::Withheld => false,
+            })
+            .collect(),
+    )
+}
+
+impl Ask {
+    /// Settle the kinds: the level's default set, narrowed by `--kinds`. A kind outside the
+    /// default set is refused unless `allow_extra`, and is then recorded in `extra`.
+    pub fn resolve(&mut self, allow_extra: bool) -> CliResult<()> {
+        let Some(defaults) = default_kinds(&self.namespace, &self.access) else {
+            return Ok(());
+        };
+        match &self.kinds {
+            None => {
+                if defaults.is_empty() {
+                    return Err(usage(format!(
+                        "no kind of `{}` is offered to agents at {}: name them with --kinds \
+                         and --allow-extra-kinds",
+                        self.namespace, self.access
+                    )));
+                }
+                self.kinds = Some(defaults);
+            }
+            Some(asked) => {
+                self.extra = asked
+                    .iter()
+                    .filter(|k| !defaults.contains(k))
+                    .cloned()
+                    .collect();
+                if !self.extra.is_empty() && !allow_extra {
+                    return Err(usage(format!(
+                        "{} at {} does not offer agents {}: pass --allow-extra-kinds to ask anyway",
+                        self.namespace,
+                        self.access,
+                        self.extra.join(", ")
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Parse `<namespace>:<level>`.
+    pub fn parse(s: &str) -> CliResult<Self> {
+        let (ns, level) = s
+            .rsplit_once(':')
+            .ok_or_else(|| usage(format!("--ask takes <namespace>:<level>, not `{s}`")))?;
+        if !valid_namespace(ns) {
+            return Err(usage(format!("`{ns}` is not a namespace")));
+        }
+        if !matches!(level, "read" | "propose" | "write") {
+            return Err(usage(format!(
+                "the level is read, propose or write, not `{level}`"
+            )));
+        }
+        Ok(Self {
+            namespace: ns.into(),
+            access: level.into(),
+            kinds: None,
+            extra: Vec::new(),
+        })
+    }
+}
+
+/// The terms a membership request asks for (§10): one `records` entry per namespace.
+pub fn terms_for(asks: &[Ask]) -> CliResult<Value> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut records = Vec::new();
+    for a in asks {
+        if !seen.insert(a.namespace.as_str()) {
+            return Err(usage(format!(
+                "`{}` is asked for twice: terms hold one entry per namespace",
+                a.namespace
+            )));
+        }
+        let mut e = json!({"namespace": a.namespace, "access": a.access});
+        if let Some(k) = &a.kinds {
+            e["kinds"] = json!(k);
+        }
+        records.push(e);
+    }
+    Ok(json!({ "records": records }))
+}
+
+/// Where a call's input comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    /// No input: `{}`.
+    Empty,
+    /// The JSON text given.
+    Inline(String),
+    /// Standard input.
+    Stdin,
+    /// A file.
+    File(String),
+}
+
+/// A command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// `join`.
+    Join {
+        /// A home's base URL, an invite's JSON, or a file holding either.
+        invite: String,
+        /// The label the person sees.
+        label: String,
+        /// The access asked for.
+        asks: Vec<Ask>,
+        /// Keep polling until approved.
+        wait: bool,
+        /// The longest wait, in seconds.
+        timeout_secs: u64,
+        /// Trust a bare home URL for the account and head without asking.
+        accept_unpinned: bool,
+    },
+    /// `status`.
+    Status,
+    /// `tools`.
+    Tools,
+    /// `call`, and `query` with `read_only`.
+    Call {
+        /// The tool.
+        tool: String,
+        /// Its input.
+        input: Input,
+        /// The request ID that makes the call repeatable.
+        request_id: Option<String>,
+        /// `query`: only read tools.
+        read_only: bool,
+        /// Skip the sync before (and after) the call.
+        no_sync: bool,
+    },
+    /// `sync`.
+    Sync,
+    /// `log`.
+    Log {
+        /// Only what this member wrote (the only mode in this version).
+        mine: bool,
+        /// One namespace.
+        namespace: Option<String>,
+        /// At most this many entries.
+        limit: usize,
+    },
+    /// `migrate <directory>`: move a key the JavaScript CLI kept.
+    Migrate {
+        /// The JavaScript CLI's state directory.
+        from: String,
+    },
+    /// `leave`.
+    Leave {
+        /// Confirmed on the command line.
+        yes: bool,
+    },
+    /// `mcp`: the same tools over MCP on standard input and output.
+    Mcp,
+    /// A command that reads its own options (`crate::owner`): `create`, `request`, `approve`,
+    /// `members`, `revoke`, `proposals`, `accept`, `decline`.
+    Ext {
+        /// The command's name.
+        name: String,
+        /// Everything after it.
+        rest: Vec<String>,
+    },
+    /// `help`.
+    Help,
+}
+
+/// The parsed command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Args {
+    /// `--json`.
+    pub json: bool,
+    /// `--as`.
+    pub member: Option<String>,
+    /// `--dir`: the directory members are kept in, instead of `COLOPHON_HOME`.
+    pub dir: Option<String>,
+    /// The command.
+    pub command: Command,
+}
+
+fn usage(s: impl Into<String>) -> CliError {
+    CliError::Usage(s.into())
+}
+
+struct Cursor {
+    items: Vec<String>,
+    at: usize,
+}
+impl Cursor {
+    fn next(&mut self) -> Option<String> {
+        let v = self.items.get(self.at).cloned();
+        self.at += 1;
+        v
+    }
+    fn value(&mut self, flag: &str) -> CliResult<String> {
+        self.next()
+            .ok_or_else(|| usage(format!("{flag} needs a value")))
+    }
+}
+
+fn parse_input(v: String) -> Input {
+    if v == "-" {
+        Input::Stdin
+    } else if let Some(path) = v.strip_prefix('@') {
+        Input::File(path.to_string())
+    } else {
+        Input::Inline(v)
+    }
+}
+
+/// Parse the arguments after the program name.
+pub fn parse(argv: &[String]) -> CliResult<Args> {
+    let mut json = false;
+    let mut member = None;
+    let mut dir = None;
+    let mut rest = Vec::new();
+    // Global options may come anywhere; `--` ends option parsing for them too.
+    let mut i = 0;
+    while i < argv.len() {
+        let a = &argv[i];
+        match a.as_str() {
+            "--json" => json = true,
+            "--as" => {
+                i += 1;
+                member = Some(
+                    argv.get(i)
+                        .cloned()
+                        .ok_or_else(|| usage("--as needs a member"))?,
+                );
+            }
+            "--dir" => {
+                i += 1;
+                dir = Some(
+                    argv.get(i)
+                        .cloned()
+                        .ok_or_else(|| usage("--dir needs a directory"))?,
+                );
+            }
+            "-h" | "--help" => rest.push("help".to_string()),
+            _ => rest.push(a.clone()),
+        }
+        i += 1;
+    }
+    let mut c = Cursor { items: rest, at: 0 };
+    let Some(name) = c.next() else {
+        return Ok(Args {
+            json,
+            member,
+            dir,
+            command: Command::Help,
+        });
+    };
+    let command = match name.as_str() {
+        "help" => Command::Help,
+        "join" => parse_join(&mut c)?,
+        "status" => {
+            no_more(&mut c)?;
+            Command::Status
+        }
+        "tools" => {
+            no_more(&mut c)?;
+            Command::Tools
+        }
+        "sync" => {
+            no_more(&mut c)?;
+            Command::Sync
+        }
+        "mcp" if c.items.len() > c.at => Command::Ext {
+            name: name.clone(),
+            rest: c.items[c.at..].to_vec(),
+        },
+        "mcp" => Command::Mcp,
+        "call" | "query" => parse_call(&mut c, name == "query")?,
+        "create" | "request" | "approve" | "members" | "revoke" | "proposals" | "accept"
+        | "decline" | "import" | "namespace" | "namespaces" | "kinds" | "home" | "homes"
+        | "write" | "read" | "say" | "inbox" | "sign" | "mcp-pairings" | "mcp-approve"
+        | "mcp-deny" | "mcp-revoke" | "mcp-code" | "mcp-status" => Command::Ext {
+            name: name.clone(),
+            rest: c.items[c.at..].to_vec(),
+        },
+        "log" => {
+            let mut mine = false;
+            let mut namespace = None;
+            let mut limit = 200;
+            while let Some(a) = c.next() {
+                match a.as_str() {
+                    "--mine" => mine = true,
+                    "--namespace" => {
+                        let ns = c.value("--namespace")?;
+                        if !valid_namespace(&ns) {
+                            return Err(usage(format!("`{ns}` is not a namespace")));
+                        }
+                        namespace = Some(ns);
+                    }
+                    "--limit" => {
+                        limit = c
+                            .value("--limit")?
+                            .parse()
+                            .ok()
+                            .filter(|n| (1..=10_000).contains(n))
+                            .ok_or_else(|| usage("--limit is 1 to 10000"))?;
+                    }
+                    other => return Err(usage(format!("log: unknown option `{other}`"))),
+                }
+            }
+            Command::Log {
+                mine,
+                namespace,
+                limit,
+            }
+        }
+        "migrate" => {
+            let from = c
+                .next()
+                .ok_or_else(|| usage("migrate: name the old colophon directory".to_string()))?;
+            no_more(&mut c)?;
+            Command::Migrate { from }
+        }
+        "leave" => {
+            let mut yes = false;
+            while let Some(a) = c.next() {
+                match a.as_str() {
+                    "--yes" | "-y" => yes = true,
+                    other => return Err(usage(format!("leave: unknown option `{other}`"))),
+                }
+            }
+            Command::Leave { yes }
+        }
+        other => return Err(usage(format!("unknown command `{other}`"))),
+    };
+    Ok(Args {
+        json,
+        member,
+        dir,
+        command,
+    })
+}
+
+fn no_more(c: &mut Cursor) -> CliResult<()> {
+    match c.next() {
+        None => Ok(()),
+        Some(a) => Err(usage(format!("unexpected `{a}`"))),
+    }
+}
+
+fn parse_join(c: &mut Cursor) -> CliResult<Command> {
+    let mut invite = None;
+    let mut label = None;
+    let mut asks: Vec<Ask> = Vec::new();
+    let mut wait = false;
+    let mut timeout_secs = 600;
+    let mut accept_unpinned = false;
+    let mut allow_extra = false;
+    while let Some(a) = c.next() {
+        match a.as_str() {
+            "--allow-extra-kinds" => allow_extra = true,
+            "--label" => {
+                let l = c.value("--label")?;
+                if l.is_empty() || l.len() > 200 {
+                    return Err(usage("a label is 1 to 200 bytes"));
+                }
+                label = Some(l);
+            }
+            "--ask" => asks.push(Ask::parse(&c.value("--ask")?)?),
+            "--kinds" => {
+                let v = c.value("--kinds")?;
+                let last = asks
+                    .last_mut()
+                    .ok_or_else(|| usage("--kinds follows the --ask it limits"))?;
+                if last.kinds.is_some() {
+                    return Err(usage("one --kinds per --ask"));
+                }
+                let kinds: Vec<String> = v
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|k| !k.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if kinds.is_empty() {
+                    return Err(usage("--kinds names at least one kind"));
+                }
+                last.kinds = Some(kinds);
+            }
+            "--wait" => wait = true,
+            "--accept-unpinned" => accept_unpinned = true,
+            "--timeout" => {
+                timeout_secs = c
+                    .value("--timeout")?
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=86_400).contains(n))
+                    .ok_or_else(|| usage("--timeout is 1 to 86400 seconds"))?;
+            }
+            s if s.starts_with("--") => return Err(usage(format!("join: unknown option `{s}`"))),
+            _ if invite.is_none() => invite = Some(a),
+            other => return Err(usage(format!("unexpected `{other}`"))),
+        }
+    }
+    let invite = invite.ok_or_else(|| usage("join needs a home address or an invite"))?;
+    let label = label.ok_or_else(|| usage("join needs --label"))?;
+    if asks.is_empty() {
+        return Err(usage("join needs at least one --ask"));
+    }
+    for a in &mut asks {
+        a.resolve(allow_extra)?;
+    }
+    terms_for(&asks)?;
+    Ok(Command::Join {
+        invite,
+        label,
+        asks,
+        wait,
+        timeout_secs,
+        accept_unpinned,
+    })
+}
+
+fn parse_call(c: &mut Cursor, read_only: bool) -> CliResult<Command> {
+    let mut tool = None;
+    let mut input = Input::Empty;
+    let mut request_id = None;
+    let mut no_sync = false;
+    let mut input_given = false;
+    while let Some(a) = c.next() {
+        match a.as_str() {
+            "--input" => {
+                if input_given {
+                    return Err(usage("one --input per call"));
+                }
+                input = parse_input(c.value("--input")?);
+                input_given = true;
+            }
+            "--request-id" if !read_only => request_id = Some(c.value("--request-id")?),
+            "--no-sync" => no_sync = true,
+            s if s.starts_with("--") => return Err(usage(format!("unknown option `{s}`"))),
+            _ if tool.is_none() => tool = Some(a),
+            other => return Err(usage(format!("unexpected `{other}`"))),
+        }
+    }
+    let tool = tool.ok_or_else(|| usage("which tool? (colophon tools lists them)"))?;
+    Ok(Command::Call {
+        tool,
+        input,
+        request_id,
+        read_only,
+        no_sync,
+    })
+}
+
+/// Read a call's input as a JSON object.
+pub fn read_input(input: &Input) -> CliResult<Value> {
+    let text = match input {
+        Input::Empty => return Ok(json!({})),
+        Input::Inline(s) => {
+            if s.len() as u64 > MAX_INPUT {
+                return Err(too_large());
+            }
+            s.clone()
+        }
+        Input::Stdin => read_limited(std::io::stdin().lock(), MAX_INPUT)?,
+        Input::File(p) => {
+            let f = std::fs::File::open(p)
+                .map_err(|e| CliError::local(format!("cannot read {p}: {e}")))?;
+            read_limited(f, MAX_INPUT)?
+        }
+    };
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| CliError::Usage(format!("the input is not JSON: {e}")))?;
+    if !v.is_object() {
+        return Err(CliError::Usage("the input is a JSON object".into()));
+    }
+    Ok(v)
+}
+
+/// The most input text read: the core's bound on a call's canonical input, with room for the
+/// whitespace a person or program may add. Longer input is refused, never cut short.
+pub const MAX_INPUT: u64 = 2 * colophon_core::v05::account::MAX_TOOL_INPUT_BYTES as u64;
+
+fn too_large() -> CliError {
+    CliError::Usage(format!("the input is larger than {MAX_INPUT} bytes"))
+}
+
+/// Read at most `limit` bytes of UTF-8 from `r`; more than that is refused before any parsing.
+pub fn read_limited(r: impl std::io::Read, limit: u64) -> CliResult<String> {
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut r.take(limit + 1), &mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
+    }
+    String::from_utf8(bytes).map_err(|_| CliError::Usage("the input is not UTF-8".into()))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn p(s: &[&str]) -> CliResult<Args> {
+        parse(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn join_takes_asks_with_kinds_for_the_ask_before() {
+        let a = p(&[
+            "join",
+            "https://home.example/v1/libraries/x",
+            "--label",
+            "Assistant",
+            "--ask",
+            "reading.books:write",
+            "--kinds",
+            "addBook,setPlan",
+            "--ask",
+            "reading.saved:propose",
+            "--as",
+            "helper",
+        ])
+        .unwrap();
+        assert_eq!(a.member.as_deref(), Some("helper"));
+        let Command::Join {
+            asks, label, wait, ..
+        } = a.command
+        else {
+            panic!()
+        };
+        assert_eq!(label, "Assistant");
+        assert!(!wait);
+        assert_eq!(asks.len(), 2);
+        assert_eq!(
+            asks[0].kinds,
+            Some(vec!["addBook".to_string(), "setPlan".to_string()])
+        );
+        assert_eq!(asks[1].kinds, default_kinds("reading.saved", "propose"));
+        let terms = terms_for(&asks).unwrap();
+        assert_eq!(
+            terms["records"][0],
+            json!({"namespace": "reading.books", "access": "write", "kinds": ["addBook", "setPlan"]})
+        );
+    }
+
+    #[test]
+    fn join_refuses_what_a_request_cannot_carry() {
+        let base = ["join", "https://h.example", "--label", "A"];
+        let with = |extra: &[&str]| {
+            let mut v: Vec<&str> = base.to_vec();
+            v.extend_from_slice(extra);
+            p(&v)
+        };
+        assert!(with(&[]).is_err(), "no --ask");
+        assert!(with(&["--ask", "notes"]).is_err());
+        assert!(with(&["--ask", "notes:admin"]).is_err());
+        assert!(with(&["--ask", "Not A Namespace:read"]).is_err());
+        assert!(with(&["--kinds", "a", "--ask", "notes:read"]).is_err());
+        assert!(with(&["--ask", "notes:read", "--kinds", "a", "--kinds", "b"]).is_err());
+        assert!(with(&["--ask", "notes:read", "--ask", "notes:write"]).is_err());
+        assert!(with(&["--ask", "notes:read", "--timeout", "0"]).is_err());
+        assert!(with(&["--ask", "notes:read", "--bogus"]).is_err());
+        assert!(p(&["join", "--ask", "notes:read", "--label", "A"]).is_err());
+        assert!(
+            p(&["join", "h", "--ask", "notes:read"]).is_err(),
+            "no label"
+        );
+        assert!(with(&["--ask", "notes:read", "--wait", "--timeout", "30"]).is_ok());
+    }
+
+    fn join_asks(extra: &[&str]) -> CliResult<Vec<Ask>> {
+        let mut v = vec!["join", "https://h.example", "--label", "A"];
+        v.extend_from_slice(extra);
+        match p(&v)?.command {
+            Command::Join { asks, .. } => Ok(asks),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn write_and_propose_ask_only_for_what_agents_are_offered() {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let w = join_asks(&["--ask", "reading.books:write"]).unwrap();
+        let mut kinds = w[0].kinds.clone().unwrap();
+        kinds.sort();
+        assert_eq!(
+            kinds,
+            set(&[
+                "addBook",
+                "addNote",
+                "editBook",
+                "position",
+                "setHolding",
+                "setPlan"
+            ]),
+            "exactly the Allowed kinds"
+        );
+        for k in [
+            "deleteBook",
+            "deleteNote",
+            "setCopyLoan",
+            "editNote",
+            "resolveNote",
+        ] {
+            assert!(!kinds.iter().any(|x| x == k), "{k}");
+        }
+        let pr = join_asks(&["--ask", "reading.books:propose"]).unwrap();
+        let mut kinds = pr[0].kinds.clone().unwrap();
+        kinds.sort();
+        assert_eq!(
+            kinds,
+            set(&[
+                "addBook",
+                "addNote",
+                "editBook",
+                "editNote",
+                "position",
+                "resolveNote",
+                "setHolding",
+                "setPlan"
+            ])
+        );
+        let r = join_asks(&["--ask", "reading.books:read"]).unwrap();
+        assert_eq!(r[0].kinds, None);
+        // --kinds narrows; a kind outside the set needs the explicit flag and is an exception.
+        let n = join_asks(&["--ask", "reading.books:write", "--kinds", "addBook"]).unwrap();
+        assert_eq!(n[0].kinds, Some(set(&["addBook"])));
+        assert!(n[0].extra.is_empty());
+        assert!(join_asks(&[
+            "--ask",
+            "reading.books:write",
+            "--kinds",
+            "addBook,deleteBook"
+        ])
+        .is_err());
+        let x = join_asks(&[
+            "--ask",
+            "reading.books:write",
+            "--kinds",
+            "addBook,deleteBook",
+            "--allow-extra-kinds",
+        ])
+        .unwrap();
+        assert_eq!(x[0].extra, set(&["deleteBook"]));
+        assert!(
+            join_asks(&["--ask", "unknown.space:write"]).is_err(),
+            "no kinds offered"
+        );
+    }
+
+    #[test]
+    fn call_and_query() {
+        let a = p(&[
+            "--json",
+            "call",
+            "reading.books__addBook",
+            "--input",
+            "{\"id\":\"b1\"}",
+            "--request-id",
+            "r-1",
+        ])
+        .unwrap();
+        assert!(a.json);
+        assert_eq!(
+            a.command,
+            Command::Call {
+                tool: "reading.books__addBook".into(),
+                input: Input::Inline("{\"id\":\"b1\"}".into()),
+                request_id: Some("r-1".into()),
+                read_only: false,
+                no_sync: false,
+            }
+        );
+        let a = p(&["query", "reading.books__books", "--input", "-", "--no-sync"]).unwrap();
+        assert!(matches!(
+            a.command,
+            Command::Call {
+                input: Input::Stdin,
+                read_only: true,
+                no_sync: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            p(&["call", "t", "--input", "@in.json"]).unwrap().command,
+            Command::Call { input: Input::File(ref f), .. } if f == "in.json"
+        ));
+        assert!(
+            p(&["query", "t", "--request-id", "x"]).is_err(),
+            "reads keep no receipt"
+        );
+        assert!(p(&["call"]).is_err());
+        assert!(p(&["call", "a", "b"]).is_err());
+        assert!(p(&["call", "a", "--input", "{}", "--input", "{}"]).is_err());
+    }
+
+    #[test]
+    fn the_rest() {
+        assert_eq!(p(&[]).unwrap().command, Command::Help);
+        assert_eq!(p(&["--help"]).unwrap().command, Command::Help);
+        assert_eq!(p(&["status"]).unwrap().command, Command::Status);
+        assert!(p(&["status", "x"]).is_err());
+        assert_eq!(p(&["tools", "--json"]).unwrap().command, Command::Tools);
+        assert_eq!(p(&["sync"]).unwrap().command, Command::Sync);
+        assert_eq!(p(&["--as", "a", "mcp"]).unwrap().command, Command::Mcp);
+        // Options go to the relay server, which refuses what it doesn't know.
+        assert!(matches!(
+            p(&["mcp", "--relay", "https://r.test"]).unwrap().command,
+            Command::Ext { .. }
+        ));
+        assert_eq!(
+            p(&["log", "--mine", "--limit", "5"]).unwrap().command,
+            Command::Log {
+                mine: true,
+                namespace: None,
+                limit: 5
+            }
+        );
+        assert!(p(&["log", "--limit", "0"]).is_err());
+        assert_eq!(
+            p(&["leave", "--yes"]).unwrap().command,
+            Command::Leave { yes: true }
+        );
+        assert!(p(&["--as"]).is_err());
+        assert!(p(&["frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn input_past_its_limit_is_refused_not_cut_short() {
+        let limit = 8;
+        assert_eq!(read_limited(&b"{\"a\":1}"[..], limit).unwrap(), "{\"a\":1}");
+        let e = read_limited(&b"{\"a\":123}"[..], limit).unwrap_err();
+        assert!(e.detail().contains("larger"), "{e}");
+        // A file past the real limit is refused before it is parsed.
+        let f = std::env::temp_dir().join(format!("colophon-cli-big-{}", std::process::id()));
+        std::fs::write(&f, vec![b' '; MAX_INPUT as usize + 1]).unwrap();
+        let e = read_input(&Input::File(f.to_string_lossy().into())).unwrap_err();
+        assert!(e.detail().contains("larger"), "{e}");
+        std::fs::remove_file(f).unwrap();
+        let big = " ".repeat(MAX_INPUT as usize + 1);
+        assert!(read_input(&Input::Inline(big)).is_err());
+    }
+
+    #[test]
+    fn input_is_an_object() {
+        assert_eq!(read_input(&Input::Empty).unwrap(), json!({}));
+        assert!(read_input(&Input::Inline("[1]".into())).is_err());
+        assert!(read_input(&Input::Inline("{".into())).is_err());
+        assert_eq!(
+            read_input(&Input::Inline("{\"a\":1}".into())).unwrap(),
+            json!({"a": 1})
+        );
+    }
+}

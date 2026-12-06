@@ -1,0 +1,23 @@
+//! `colophon`: an agent member of a Colophon 0.5 account, over its home
+//! (docs/agent-access.md §4–§6).
+//!
+//! The library is the whole program; `main.rs` only wires it to the process. Every command is a
+//! function of an [`host::Env`] (the members' root, the transport, the clock), so tests run the
+//! same code against an in-process home.
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+pub mod args;
+pub mod commands;
+pub mod dir;
+pub mod error;
+pub mod host;
+mod import;
+pub mod join;
+pub mod mcp;
+pub mod migrate;
+pub mod owner;
+pub mod relay;
+pub mod saved;
+pub mod state;
+pub mod transport;

@@ -1,0 +1,12 @@
+{
+  "namespace": "work",
+  "recipients": [
+    {"seedByte": 30, "access": "write"},
+    {"seedByte": 40, "access": "read"}
+  ],
+  "excludedSeedByte": 50,
+  "wireKind": "namespace.add.v2",
+  "epoch": 1,
+  "missingGrant": "notGranted",
+  "sealMismatch": "malformed"
+}

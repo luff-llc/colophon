@@ -13,6 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::Change;
+use colophon_core::v05::engine::exchange::Fault;
 use colophon_core::v05::write::authority::TransitionRule;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -301,20 +302,17 @@ fn a_suspended_slot_refuses_writes_with_subscription_lapsed_serves_every_read_an
         &host,
         now + 5_000,
     );
-    // The engine sends the write with its call (the home asked for one on the first write) and is
-    // refused: a 403 to a request that carried a call ends that home's pass after its pulls, and
-    // the engine reports it as the call refused. The session layers read the answer's
-    // `refused:subscriptionLapsed` from the body (HomeRefusal) and show it as received.
+    // The engine reports the home's named refusal for the individual signed PUT.
     assert!(
-        matches!(faults.as_slice(), [colophon_core::v05::engine::exchange::Fault::Unauthorized { purpose, .. }] if purpose == "colophon.home.write"),
+        matches!(
+            faults.as_slice(),
+            [Fault::Refused { home, what, code }]
+                if home == &keys.id
+                    && what.starts_with("PUT /records/ops/")
+                    && code == "refused:subscriptionLapsed"
+                    && wire.requests.contains(what)
+        ),
         "the write is refused: {faults:?}"
-    );
-    assert!(
-        wire.requests
-            .last()
-            .is_some_and(|r| r.starts_with("PUT /records/ops/")),
-        "the pass pulled, then the write was refused: {:?}",
-        wire.requests
     );
     // The account's authority history is never held back: a member change made now is uploaded
     // and taken, so a lapsed account can still appoint another home and revoke this one.

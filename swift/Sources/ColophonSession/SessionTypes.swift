@@ -69,9 +69,13 @@ public enum SessionError: Error, Equatable, Sendable {
 }
 
 /// A command is bound to the context and revision observed before the user's action began.
+/// What a screen saw when it read: the session it read from, the whole library's revision, and each namespace's
+/// revision. A write bound to it is stale only when a namespace it touches (or the library's authority) moved since.
 public struct ObservedRevision: Equatable, Sendable {
     public let context: UUID
     public let revision: UInt64
+    /// Per-namespace revisions (and `colophon.authority`). Empty means "fence on the whole library's revision".
+    public internal(set) var namespaces: [String: UInt64] = [:]
 }
 
 public struct DomainCommand: Codable, Equatable, Sendable {
@@ -110,8 +114,6 @@ public struct HomeConfiguration: Sendable {
     /// session calls this with the new account's ID. Nil: the home is not appointed here (it is reached only
     /// if the account already names it).
     public let request: (@Sendable (_ account: String) async throws -> Data)?
-    /// Storage bearer token for the home (access to its store only, never membership).
-    public let bearerToken: String?
     public let transport: any HomeTransport
     /// Delivery routes to register with this home at setup (§17.5): at least two, reaching different devices or services.
     public let deliveryRoutes: [DeliveryRoute]
@@ -121,10 +123,10 @@ public struct HomeConfiguration: Sendable {
     /// Testing option: allow a plain `http` endpoint on a loopback address. Every other home must be `https`; a session
     /// neither appoints nor contacts one that is not (`HomeProblem.insecureEndpoint`).
     public let allowsLoopbackHTTP: Bool
-    public init(endpoint: URL, label: String = "Home", request: (@Sendable (_ account: String) async throws -> Data)? = nil, bearerToken: String? = nil,
+    public init(endpoint: URL, label: String = "Home", request: (@Sendable (_ account: String) async throws -> Data)? = nil,
                 transport: (any HomeTransport)? = nil, allowsLoopbackHTTP: Bool = false, deliveryRoutes: [DeliveryRoute] = [],
                 registerRoutes: (@Sendable (_ account: String, _ routes: [DeliveryRoute]) async throws -> Bool)? = nil) {
-        self.endpoint = endpoint; self.label = label; self.request = request; self.bearerToken = bearerToken
+        self.endpoint = endpoint; self.label = label; self.request = request
         self.deliveryRoutes = deliveryRoutes; self.registerRoutes = registerRoutes
         self.transport = transport ?? URLSessionHomeTransport(allowingLoopbackHTTP: allowsLoopbackHTTP)
         self.allowsLoopbackHTTP = allowsLoopbackHTTP
@@ -148,6 +150,11 @@ public struct SessionConfiguration: Sendable {
     /// Namespaces requested by the member, which may cover more than this app opens.
     public let requestNamespaces: [String]
     public let access: [AccessKind]
+    /// Namespaces this member asks to suggest changes to (spec §10.1 `propose`): it reads them and proposes there, and a
+    /// person with write access accepts or declines each change. Kept apart from `namespaces`, which it reads or writes
+    /// with `access`. An app from another maker asks this way for the parts it must not change alone, such as becoming
+    /// the default app for a kind of data (`library.default`).
+    public let proposeNamespaces: [String]
     /// Services this member asks for (spec §10.1 `services`): each an audience and the purposes it may call there. Its
     /// request's terms then carry them, beside `records` when `namespaces` is not empty (a member that only signs calls,
     /// such as a test rig, asks for no namespace). `ColophonSession.signCall` signs only for what is asked here.
@@ -180,9 +187,11 @@ public struct SessionConfiguration: Sendable {
     public let history: HistoryAccess?
     /// `policy.headQuorum` for a new account (spec §12.3): how many homes' fresh heads a call needs. Nil: the default.
     public let headQuorum: Int?
+    /// Every namespace this member opens and reads: the ones it reads or writes, then the ones it proposes in.
+    public var openedNamespaces: [String] { namespaces + proposeNamespaces }
     /// Whether the owner key alone is enough to sign the controller's own steps (no other control key).
     public init(memberLabel: String, memberKind: AccountMemberKind = .device, namespaces: [String], requestNamespaces: [String]? = nil, access: [AccessKind] = [.read, .write],
-                services: [ServiceTerms] = [], libraryNamespaces: [String]? = nil, location: StorageLocation, privateContainer: URL,
+                proposeNamespaces: [String] = [], services: [ServiceTerms] = [], libraryNamespaces: [String]? = nil, location: StorageLocation, privateContainer: URL,
                 keys: any AsyncKeyProvider, ownerController: any AsyncKeyProvider, recoveryKeys: (any AsyncKeyProvider)? = nil,
                 homes: [HomeConfiguration] = [], createWithoutHome: Bool = false, additionalControllers: [AdditionalController] = [],
                 deviceSecrets: any DeviceSecretStore = KeychainDeviceSecrets(), recoveryDelay: Int? = nil,
@@ -192,7 +201,7 @@ public struct SessionConfiguration: Sendable {
         self.ownerController = ownerController; self.homes = homes; self.createWithoutHome = createWithoutHome
         self.additionalControllers = additionalControllers
         self.memberLabel = memberLabel; self.memberKind = memberKind; self.namespaces = namespaces
-        self.access = access; self.services = services; self.libraryNamespaces = libraryNamespaces ?? namespaces
+        self.access = access; self.proposeNamespaces = proposeNamespaces.filter { !namespaces.contains($0) }; self.services = services; self.libraryNamespaces = libraryNamespaces ?? namespaces
         self.requestNamespaces = requestNamespaces ?? namespaces; self.deviceSecrets = deviceSecrets; self.recoveryDelay = recoveryDelay; self.now = now
         self.location = location; self.privateContainer = privateContainer; self.keys = keys; self.recoveryKeys = recoveryKeys
     }
@@ -256,6 +265,19 @@ public struct AdditionalController: Sendable {
 /// A member's request for access, as an approver sees it. It carries no code: approving it spends a
 /// confirmed pairing for exactly its key (spec §9.1), from the six-digit code (`beginApproval`,
 /// `approvalCode`) or from scanning the request on the joining device's screen (`scanRequest`).
+/// A change an app or agent with propose access suggested (spec §11.6), waiting for a person: its operation, namespace,
+/// kind, who suggested it (a member's key ID) and the payload as signed (JSON).
+public struct Suggestion: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let namespace: String
+    public let kind: String
+    public let proposer: String
+    public let payload: Data
+    public init(id: String, namespace: String, kind: String, proposer: String, payload: Data) {
+        self.id = id; self.namespace = namespace; self.kind = kind; self.proposer = proposer; self.payload = payload
+    }
+}
+
 public struct AccessRequest: Equatable, Sendable, Identifiable {
     /// The member's key ID.
     public let id: String
@@ -273,6 +295,14 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
     /// The access it asks for: read, plus write when any record entry asks for it.
     public var access: [AccessKind] { writeNamespaces.isEmpty ? [.read] : [.read, .write] }
     var writeNamespaces: [String] { records.filter { $0.1 == "write" }.map(\.0) }
+    /// The namespaces it asks to suggest changes to (`propose` access, spec §11.6): its changes wait for a person.
+    var proposeNamespaces: [String] { records.filter { $0.1 == "propose" }.map(\.0) }
+    /// The end the request itself asks for (`terms.expires`), if any.
+    var requestedEnd: Date? {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8)) as? [String: Any],
+              let text = object["expires"] as? String else { return nil }
+        return try? Date(text, strategy: .iso8601)
+    }
     /// The services it asks for (spec §10.1), read from its terms.
     public var services: [ServiceTerms] { SessionWorker.requestedServices(termsJSON) }
     private var records: [(String, String)] {
