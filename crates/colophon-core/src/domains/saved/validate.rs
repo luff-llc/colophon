@@ -47,9 +47,6 @@ pub(super) fn matches(s: &Value, v: &Value) -> bool {
     if !ty {
         return false;
     }
-    if s.get("not").is_some_and(|forbidden| matches(forbidden, v)) {
-        return false;
-    }
     if let Some(t) = v.as_str() {
         if s["maxLength"]
             .as_u64()
@@ -180,13 +177,6 @@ pub(super) fn payload(op: &AdmittedOperation) -> Result<()> {
             view_query(&p["query"])?;
         }
         "reviseConnection" => {
-            let (source, target) = (&p["source"], &p["target"]);
-            ensure(
-                source != target
-                    && (source["item"] != target["item"]
-                        || (source.get("source").is_some() && target.get("source").is_some())),
-                "identicalEndpoints",
-            )?;
             ensure(
                 !arr(&p["parents"]).is_empty() || p["retracted"] == false,
                 "retractedConnectionRoot",
@@ -229,6 +219,22 @@ pub(super) fn payload(op: &AdmittedOperation) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+pub(super) fn connection_creation(p: &Value) -> Result<()> {
+    if !arr(&p["parents"]).is_empty() {
+        return Ok(());
+    }
+    let (source, target) = (&p["source"], &p["target"]);
+    let exact = |endpoint: &Value| endpoint.get("source").is_some();
+    for endpoint in [source, target] {
+        ensure(!exact(endpoint) || endpoint.get("kind").is_none(), "invalidPayload")?;
+    }
+    ensure(
+        source != target
+            && (source["item"] != target["item"] || (exact(source) && exact(target))),
+        "identicalEndpoints",
+    )
 }
 pub(super) fn unique(v: &Value, key: &str) -> Result<()> {
     let mut ids = BTreeSet::new();

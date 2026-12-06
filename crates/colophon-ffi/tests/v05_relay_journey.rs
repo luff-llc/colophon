@@ -155,7 +155,9 @@ fn pass(w: &mut World, engine: &AccountEngine, src: &MemSource, me: &str) -> Vec
                     };
                     let headers: Vec<(String, String)> = r.headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect();
                     if method == "PUT" {
-                        assert!(headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("authorization") && value.starts_with("Colophon ")),
+                        assert!(headers.iter().any(|(name, value)|
+                            name.eq_ignore_ascii_case("colophon-call")
+                                || (name.eq_ignore_ascii_case("authorization") && value.starts_with("Colophon "))),
                             "every engine PUT must carry a call: {}", r.url);
                     }
                     let (status, body) = w.relay_for(&r.url).send(method, &r.url, &headers, &r.body, now);
@@ -344,6 +346,9 @@ fn journey(history: &str, homes: u8) {
 
     // --- Device one: its member writes a note, a required and an optional blob, and syncs.
     let dev1 = member_engine(&w, &mac, &m1);
+    if homes == 1 && history == "public" {
+        dev1.exchange_set_bearer(w.homes[0].clone(), "synthetic-storage-token".into()).unwrap();
+    }
     write_note(&mut w, &dev1, &mac, "n1");
     let required = put_blob(&mut w, &dev1, &mac, &vec![7u8; 100_000], true);
     let optional = put_blob(&mut w, &dev1, &mac, &vec![9u8; 5_000], false);

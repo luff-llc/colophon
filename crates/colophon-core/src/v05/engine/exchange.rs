@@ -82,7 +82,7 @@ pub struct Request {
     /// account (public, carrying no credential), fetched when `headQuorum` is above 1 because a
     /// call needs that many homes' fresh heads: the host sends it to the home its URL names.
     pub url: String,
-    /// Headers, including `Authorization` when the engine holds a credential for it.
+    /// Headers, including `Authorization` and, with both credentials, `Colophon-Call`.
     pub headers: Vec<(String, String)>,
     /// The body (empty for a GET).
     pub body: Vec<u8>,
@@ -93,7 +93,7 @@ impl std::fmt::Debug for Request {
             .headers
             .iter()
             .map(|(k, v)| {
-                let shown = if k.eq_ignore_ascii_case("authorization") {
+                let shown = if k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("colophon-call") {
                     "<redacted>"
                 } else {
                     v.as_str()
@@ -826,12 +826,16 @@ impl<S: RecordSource> Engine<S> {
             _ => endpoint.to_string(),
         };
         let h = self.home_mut(home);
-        if matches!(tag, Tag::PeerHead { .. }) {
-            // Another home's public head: no credential of this home goes with it.
-        } else if let Some(c) = &call {
-            headers.push(("Authorization".into(), format!("Colophon {c}")));
-        } else if let Some(b) = h.bearer.clone() {
-            headers.push(("Authorization".into(), format!("Bearer {b}")));
+        // Another home's public head gets neither of this home's credentials.
+        if !matches!(tag, Tag::PeerHead { .. }) {
+            if let Some(b) = &h.bearer {
+                headers.push(("Authorization".into(), format!("Bearer {b}")));
+                if let Some(c) = &call {
+                    headers.push(("Colophon-Call".into(), c.clone()));
+                }
+            } else if let Some(c) = &call {
+                headers.push(("Authorization".into(), format!("Colophon {c}")));
+            }
         }
         h.carried_call = call.is_some();
         h.last_item = Some(item);
@@ -1598,10 +1602,11 @@ impl<S: RecordSource> Engine<S> {
             let item = self.home_mut(home).last_item.take();
             let carried = self.home_mut(home).carried_call;
             // 401 asks for a call (§14: "a request that needs a call and carries none is answered 401").
-            // A 403 to a request that carried no call and names a `refused:` result refuses that
-            // request: a call would not change it, so it is not asked again with one. A 403 with no
-            // result is still taken as asking for a call, as before.
-            if response.status == 403 && !carried {
+            // A named 403 refuses an individual PUT, including one that carried a call.
+            // For other requests, preserve the read challenge and signed-call handling.
+            if response.status == 403
+                && (!carried || item.as_ref().is_some_and(|i| i.1 == Method::Put))
+            {
                 if let Some(code) = refusal_result(&response.body) {
                     report.faults.push(Fault::Refused {
                         home: home.into(),

@@ -254,6 +254,10 @@ pub fn validate_with_sources(
                 }
             }
         }
+        "reviseConnection" => {
+            validate::connection_creation(p)?;
+            state.check_connection_creation(p)?;
+        }
         _ => {}
     }
     Ok(())
@@ -985,6 +989,7 @@ impl SavedState {
                 return self.defer(o, &dependency("answer", root));
             }
         } else if o.kind == "reviseConnection" {
+            ensure(p["source"] != p["target"], "identicalEndpoints")?;
             let endpoints = [&p["source"], &p["target"]];
             for endpoint in endpoints {
                 let item = strv(endpoint, "item");
@@ -992,11 +997,8 @@ impl SavedState {
                     Some(source) if !self.sources.contains_key(source) => {
                         return self.defer(o, &dependency("source", source));
                     }
-                    None => {
-                        let Some(saved) = self.items.get(item) else {
-                            return self.defer(o, &dependency("item", item));
-                        };
-                        ensure(saved.value["deleted"] != true, "deleted")?;
+                    None if !self.items.contains_key(item) => {
+                        return self.defer(o, &dependency("item", item));
                     }
                     _ => {}
                 }
@@ -1526,10 +1528,31 @@ pub(crate) fn validate_command_input(kind: &str, input: &Value) -> bool {
         created: String::new(),
         payload: input.clone(),
     })
+    .and_then(|()| {
+        if kind == "reviseConnection" {
+            validate::connection_creation(input)?;
+        }
+        Ok(())
+    })
     .is_ok()
 }
 
 impl SavedState {
+    // Before signing, check the state observed by the writer. Replay never checks
+    // tombstones for connections, so a concurrent delete cannot change admission
+    // by sorting before the connection, and existing edges remain revisable.
+    pub(crate) fn check_connection_creation(&self, p: &Value) -> Result<()> {
+        if arr(&p["parents"]).is_empty() {
+            for endpoint in [&p["source"], &p["target"]] {
+                ensure(
+                    !self.items.get(strv(endpoint, "item")).is_some_and(|item| item.value["deleted"] == true),
+                    "connection endpoint item is deleted",
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn identity_exists(&self, category: &str, id: &str) -> bool {
         match category {
             "item" => self.items.contains_key(id),

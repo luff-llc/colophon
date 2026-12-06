@@ -1333,10 +1333,11 @@ export class SessionWorker {
                 // keeps that result; `refused:notGranted` is reserved): it is waiting for approval.
                 const problem: HomeProblem = code === 'refused:revoked' && awaitingApproval
                   ? { kind: 'waitingForApproval' } : { kind: 'remoteCallRefused', code, ...retry };
-                const signed = request.headers.some(h => h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon '));
+                const signed = request.headers.some(h => h.name.toLowerCase() === 'colophon-call'
+                  || (h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon ')));
                 if (answer.status === 401) {
                   // The challenge for a call: the engine asks for one.
-                } else if (answer.status === 403 && signed) {
+                } else if (answer.status === 403 && signed && request.method !== glue.HttpMethod.Put) {
                   // This device's signed call was refused: the engine is told, then the pass ends with the home's word.
                   refusedCall = problem;
                 } else {

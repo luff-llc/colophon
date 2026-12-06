@@ -37,7 +37,10 @@ const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 async function carriesNoBody(req) {
   const declared = req.headers['content-length'];
   if (declared !== undefined && declared !== '0') return false;
-  if (!req.headers['transfer-encoding']) return true;
+  if (!req.headers['transfer-encoding']) {
+    req.resume(); // Framing establishes an empty body.
+    return true;
+  }
   return await new Promise((resolve) => {
     const done = (empty) => {
       req.off('data', onData); req.off('end', onEnd); req.off('error', onError);
@@ -60,8 +63,11 @@ async function syncDir(dir) {
 }
 
 function colophonCall(req) {
-  const match = /^Colophon ([A-Za-z0-9_-]+)$/.exec(req.headers.authorization ?? '');
-  return match ? b64(Buffer.from(match[1], 'base64url')) : null;
+  const authorization = req.headers.authorization ?? '';
+  const call = /^Bearer [^\s]+$/.test(authorization)
+    ? req.headers['colophon-call']
+    : /^Colophon ([A-Za-z0-9_-]+)$/.exec(authorization)?.[1];
+  return typeof call === 'string' && /^[A-Za-z0-9_-]+$/.test(call) ? b64(Buffer.from(call, 'base64url')) : null;
 }
 
 function routedPath(section, rest) {
