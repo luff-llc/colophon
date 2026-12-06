@@ -326,9 +326,9 @@ dependencies = [
 
 [[package]]
 name = "colophon-law"
-version = "1.0.0-dev"
+version = "0.7.0"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "p256",
  "serde",
  "serde_json",

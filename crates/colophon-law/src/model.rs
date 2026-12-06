@@ -322,6 +322,18 @@ impl World {
     /// Lean `Evidence.lean`: `fresh`: every account seen is still at the revision seen.
     /// The list must be in strictly rising order of account id, each account once
     /// (`seenOrdered`), so the same statement is always the same bytes.
+    /// Lean `Evidence.lean`: `known`: in rising order, and every account listed exists.
+    pub fn known(&self, seen: &[(AccountId, u64)]) -> bool {
+        seen.windows(2).all(|p| p[0].0 < p[1].0) && seen.iter().all(|(a, _)| self.law(a).is_some())
+    }
+
+    /// Lean: `everyday`: is this act at the use level under the target's law in force? An
+    /// everyday act is judged under the laws in force when it is recorded, whatever revisions
+    /// it cites: revocation wins, unrelated changes stale nothing.
+    pub fn everyday(&self, target: &str, act: &str) -> bool {
+        self.law(target).is_some_and(|l| l.level_of(act) == Level::Use)
+    }
+
     pub fn fresh(&self, seen: &[(AccountId, u64)]) -> bool {
         seen.windows(2).all(|p| p[0].0 < p[1].0) && seen.iter().all(|(a, r)| self.law(a).is_some_and(|l| l.revision == *r))
     }
@@ -643,9 +655,11 @@ pub fn keys_for(ev: &[Signed], s: &Statement) -> Vec<KeyId> {
 /// Lean: `permitsStatement`.
 pub fn permits_statement(w: &World, now: u64, domain: &str, ev: &[Signed], s: &Statement) -> bool {
     s.domain == domain
-        && w.fresh(&s.seen)
         && match &s.what {
-            What::Act(a) => permits_at(&w.restrict(&s.seen), now, &keys_for(ev, s), &s.target, a),
+            What::Act(a) => {
+                (w.fresh(&s.seen) || (w.known(&s.seen) && w.everyday(&s.target, a)))
+                    && permits_at(&w.restrict(&s.seen), now, &keys_for(ev, s), &s.target, a)
+            }
             What::Amend(_) => false,
         }
 }
