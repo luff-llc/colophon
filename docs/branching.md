@@ -10,7 +10,7 @@ and only while the refs and configuration are unchanged).
 ## The model
 
 - **`main`** carries the next version. It always builds as `X.Y.0-dev`, where `X.Y` is the
-  line that has not been cut yet (today `0.6.0-dev`).
+  line that has not been cut yet (today `0.7.0-dev`).
 - **`release/X.Y`** carries a shipped line. It takes fixes only, and its version files say
   the release it will tag next (`0.5.2`, then `0.5.3`).
 - **Tags** are made on a release line only:
