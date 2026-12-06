@@ -185,7 +185,15 @@ fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> {
 
 pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
     let m = obj(j, "a grant")?;
-    only_fields(m, &["id", "holder", "acts", "passOn", "expires"], "a grant")?;
+    only_fields(m, &["id", "holder", "acts", "passOn", "expires", "reach", "since"], "a grant")?;
+    let reach = match m.get("reach") {
+        None => Level::Use,
+        Some(r) => parse_level(r)?,
+    };
+    let since = match m.get("since") {
+        None => 0,
+        Some(n) => nat(n, "\"since\"")?,
+    };
     let id = name(m.get("id").ok_or_else(|| FileError("a grant needs an \"id\"".into()))?, "a grant's \"id\"")?;
     let expires = match m.get("expires") {
         None => None,
@@ -199,12 +207,19 @@ pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
         Some(Value::Bool(b)) => *b,
         Some(other) => return err(format!("\"passOn\" must be true or false, got {other}")),
     };
-    Ok(Grant { id, holder, acts, pass_on, expires })
+    Ok(Grant { id, holder, acts, pass_on, expires, reach, since })
 }
 
 pub fn parse_law(j: &Value) -> Result<Law, FileError> {
     let m = obj(j, "a law")?;
-    only_fields(m, &["use", "sensitive", "amend", "defaultLevel", "levels", "grants"], "a law")?;
+    only_fields(m, &["use", "sensitive", "amend", "defaultLevel", "levels", "grants", "revision", "amendDelay", "veto"], "a law")?;
+    let opt_nat = |k: &str| -> Result<u64, FileError> { m.get(k).map_or(Ok(0), |n| nat(n, k)) };
+    let revision = opt_nat("revision")?;
+    let amend_delay = opt_nat("amendDelay")?;
+    let veto = match m.get("veto") {
+        None => Validator::Nobody,
+        Some(v) => parse_validator(v)?,
+    };
     let need = |k: &str| m.get(k).ok_or_else(|| FileError(format!("a law needs \"{k}\"")));
     let use_ = parse_validator(need("use")?)?;
     let sensitive = parse_validator(need("sensitive")?)?;
@@ -234,7 +249,7 @@ pub fn parse_law(j: &Value) -> Result<Law, FileError> {
     if ids.windows(2).any(|w| w[0] == w[1]) {
         return err("two grants in one law share an id");
     }
-    Ok(Law { use_, sensitive, amend, default_level, levels, grants })
+    Ok(Law { use_, sensitive, amend, default_level, levels, grants, revision, amend_delay, veto })
 }
 
 /// Read a law from text. Lean: `LawFile.read`.
@@ -244,7 +259,8 @@ pub fn read_law(text: &str) -> Result<Law, FileError> {
 
 pub fn parse_link(j: &Value) -> Result<Link, FileError> {
     let m = obj(j, "a link")?;
-    only_fields(m, &["target", "grant", "issuer", "to", "acts", "passOn", "expires"], "a link")?;
+    only_fields(m, &["target", "grant", "since", "issuer", "to", "acts", "passOn", "expires"], "a link")?;
+    let since = m.get("since").map_or(Ok(0), |n| nat(n, "\"since\""))?;
     let target = name(m.get("target").ok_or_else(|| FileError("a link needs \"target\"".into()))?, "\"target\"")?;
     let grant = name(m.get("grant").ok_or_else(|| FileError("a link needs \"grant\"".into()))?, "\"grant\"")?;
     let pass_on = match m.get("passOn") {
@@ -265,7 +281,7 @@ pub fn parse_link(j: &Value) -> Result<Link, FileError> {
         .collect::<Result<_, _>>()?;
     let to = name(m.get("to").ok_or_else(|| FileError("a link needs \"to\"".into()))?, "\"to\"")?;
     let acts = str_list(m.get("acts").ok_or_else(|| FileError("a link needs \"acts\"".into()))?, "\"acts\"")?;
-    Ok(Link { target, grant, issuer, to, acts, pass_on, expires })
+    Ok(Link { target, grant, since, issuer, to, acts, pass_on, expires })
 }
 
 /// A world file: `{"accounts": {"<id>": <law>, ...}}`.
@@ -303,7 +319,8 @@ pub fn validator_json(v: &Validator) -> Value {
 }
 
 pub fn grant_json(g: &Grant) -> Value {
-    let mut j = json!({ "id": g.id, "holder": validator_json(&g.holder), "acts": g.acts, "passOn": g.pass_on });
+    let mut j = json!({ "id": g.id, "holder": validator_json(&g.holder), "acts": g.acts, "passOn": g.pass_on,
+                        "reach": level_json(g.reach), "since": g.since });
     if let (Some(e), Some(m)) = (g.expires, j.as_object_mut()) {
         m.insert("expires".into(), json!(e));
     }
@@ -320,6 +337,9 @@ pub fn law_json(l: &Law) -> Value {
         "defaultLevel": level_json(l.default_level),
         "levels": levels,
         "grants": l.grants.iter().map(grant_json).collect::<Vec<_>>(),
+        "revision": l.revision,
+        "amendDelay": l.amend_delay,
+        "veto": validator_json(&l.veto),
     })
 }
 
@@ -332,4 +352,48 @@ pub fn world_json(w: &World) -> Value {
 /// A law written for people: pretty JSON.
 pub fn write_law(l: &Law) -> String {
     serde_json::to_string_pretty(&law_json(l)).unwrap_or_default()
+}
+
+/// A statement, as the model writes it:
+/// `{"domain", "target", "act": A | "amend": digest, "seen": [{"account", "revision"}]}`.
+pub fn parse_statement(j: &Value) -> Result<crate::model::Statement, FileError> {
+    let m = obj(j, "a statement")?;
+    only_fields(m, &["domain", "target", "act", "amend", "seen"], "a statement")?;
+    let what = match (m.get("act"), m.get("amend")) {
+        (Some(a), None) => crate::model::What::Act(name(a, "\"act\"")?),
+        (None, Some(d)) => crate::model::What::Amend(name(d, "\"amend\"")?),
+        _ => return err("a statement names exactly one of \"act\" and \"amend\""),
+    };
+    let seen = m
+        .get("seen")
+        .and_then(Value::as_array)
+        .ok_or_else(|| FileError("a statement needs \"seen\", a list".into()))?
+        .iter()
+        .map(|p| {
+            let pm = obj(p, "a seen account")?;
+            only_fields(pm, &["account", "revision"], "a seen account")?;
+            Ok((
+                name(pm.get("account").unwrap_or(&Value::Null), "\"account\"")?,
+                nat(pm.get("revision").unwrap_or(&Value::Null), "\"revision\"")?,
+            ))
+        })
+        .collect::<Result<_, FileError>>()?;
+    Ok(crate::model::Statement {
+        domain: name(m.get("domain").unwrap_or(&Value::Null), "\"domain\"")?,
+        target: name(m.get("target").unwrap_or(&Value::Null), "\"target\"")?,
+        what,
+        seen,
+    })
+}
+
+pub fn statement_json(s: &crate::model::Statement) -> Value {
+    let seen: Vec<Value> = s.seen.iter().map(|(a, r)| json!({"account": a, "revision": r})).collect();
+    let mut j = json!({"domain": s.domain, "target": s.target, "seen": seen});
+    if let Some(m) = j.as_object_mut() {
+        match &s.what {
+            crate::model::What::Act(a) => m.insert("act".into(), json!(a)),
+            crate::model::What::Amend(d) => m.insert("amend".into(), json!(d)),
+        };
+    }
+    j
 }

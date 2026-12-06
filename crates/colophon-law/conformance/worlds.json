@@ -1,7 +1,8 @@
 {"worlds":
  {"twoProjects":
   {"venture":
-   {"use":
+   {"veto": "nobody",
+    "use":
     {"either":
      [{"level": "use", "account": "companyA"},
       {"level": "use", "account": "companyB"}]},
@@ -9,6 +10,7 @@
     {"both":
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -20,13 +22,16 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend":
     {"both":
      [{"level": "amend", "account": "companyA"},
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
-   {"use": {"key": "taupeKey"},
+   {"veto": "nobody",
+    "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -38,10 +43,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "taupeKey"}},
    "project2":
-   {"use": {"key": "officerKey"},
+   {"veto": "nobody",
+    "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -52,15 +60,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": true,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": true,
       "id": "g1",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["takeNote", "addMember", "changeLaw"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "officerKey"}},
    "project":
-   {"use": {"level": "use", "account": "agent"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -71,15 +84,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": true,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": true,
       "id": "g1",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["takeNote", "addMember"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
-   {"use": {"key": "otherPlayerKey"},
+   {"veto": "nobody",
+    "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -91,10 +109,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
-   {"use": "anyone",
+   {"veto": "nobody",
+    "use": "anyone",
     "sensitive": "anyone",
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -106,10 +127,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": "anyone"},
    "mike":
-   {"use": {"key": "phoneKey"},
+   {"veto": "nobody",
+    "use": {"key": "phoneKey"},
     "sensitive": {"key": "phoneKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -120,19 +144,26 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": false,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g1",
       "holder": {"level": "use", "account": "taupe"},
       "acts": ["recordListening", "readHistory", "takeNote"]},
-     {"passOn": false,
+     {"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g2",
       "holder": {"level": "use", "account": "otherPlayer"},
       "acts": ["readHistory"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "phoneKey"}},
    "luff":
-   {"use": {"key": "officerKey"},
+   {"veto": "nobody",
+    "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -143,15 +174,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": false,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g1",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["preparePayout"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
-   {"use": {"level": "use", "account": "loopA"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -163,10 +199,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
-   {"use": {"level": "use", "account": "loopB"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -178,10 +217,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
-   {"use": {"key": "founderB"},
+   {"veto": "nobody",
+    "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -193,10 +235,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "founderB"}},
    "companyA":
-   {"use": {"key": "founderA"},
+   {"veto": "nobody",
+    "use": {"key": "founderA"},
     "sensitive": {"key": "founderA"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -208,10 +253,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "founderA"}},
    "agent":
-   {"use": {"key": "agentKey"},
+   {"veto": "nobody",
+    "use": {"key": "agentKey"},
     "sensitive": {"level": "sensitive", "account": "mike"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -223,10 +271,68 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "mike"}}},
+  "timed":
+  {"taupe":
+   {"veto": "nobody",
+    "use": {"key": "taupeKey"},
+    "sensitive": {"key": "taupeKey"},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"key": "taupeKey"}},
+   "mike":
+   {"veto": {"key": "passkey"},
+    "use": {"key": "phoneKey"},
+    "sensitive": {"key": "phoneKey"},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants":
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
+      "id": "g1",
+      "holder": {"level": "use", "account": "taupe"},
+      "expires": 100,
+      "acts": ["recordListening"]},
+     {"since": 0,
+      "reach": "sensitive",
+      "passOn": false,
+      "id": "g2",
+      "holder": {"key": "officerKey"},
+      "acts": ["publish"]},
+     {"since": 0,
+      "reach": "use",
+      "passOn": false,
+      "id": "g3",
+      "holder": {"key": "founderA"},
+      "acts": ["publish"]}],
+    "defaultLevel": "use",
+    "amendDelay": 10,
+    "amend": {"key": "phoneKey"}}},
   "start":
   {"venture":
-   {"use":
+   {"veto": "nobody",
+    "use":
     {"either":
      [{"level": "use", "account": "companyA"},
       {"level": "use", "account": "companyB"}]},
@@ -234,6 +340,7 @@
     {"both":
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -245,13 +352,16 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend":
     {"both":
      [{"level": "amend", "account": "companyA"},
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
-   {"use": {"key": "taupeKey"},
+   {"veto": "nobody",
+    "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -263,10 +373,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "taupeKey"}},
    "project":
-   {"use": {"level": "use", "account": "agent"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -277,15 +390,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": true,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": true,
       "id": "g1",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["takeNote", "addMember"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
-   {"use": {"key": "otherPlayerKey"},
+   {"veto": "nobody",
+    "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -297,10 +415,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
-   {"use": "anyone",
+   {"veto": "nobody",
+    "use": "anyone",
     "sensitive": "anyone",
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -312,10 +433,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": "anyone"},
    "mike":
-   {"use": {"key": "phoneKey"},
+   {"veto": "nobody",
+    "use": {"key": "phoneKey"},
     "sensitive": {"key": "phoneKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -326,19 +450,26 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": false,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g1",
       "holder": {"level": "use", "account": "taupe"},
       "acts": ["recordListening", "readHistory", "takeNote"]},
-     {"passOn": false,
+     {"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g2",
       "holder": {"level": "use", "account": "otherPlayer"},
       "acts": ["readHistory"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "phoneKey"}},
    "luff":
-   {"use": {"key": "officerKey"},
+   {"veto": "nobody",
+    "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -349,15 +480,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": false,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g1",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["preparePayout"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
-   {"use": {"level": "use", "account": "loopA"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -369,10 +505,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
-   {"use": {"level": "use", "account": "loopB"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -384,10 +523,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
-   {"use": {"key": "founderB"},
+   {"veto": "nobody",
+    "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -399,10 +541,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "founderB"}},
    "companyA":
-   {"use": {"key": "founderA"},
+   {"veto": "nobody",
+    "use": {"key": "founderA"},
     "sensitive": {"key": "founderA"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -414,10 +559,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "founderA"}},
    "agent":
-   {"use": {"key": "agentKey"},
+   {"veto": "nobody",
+    "use": {"key": "agentKey"},
     "sensitive": {"level": "sensitive", "account": "mike"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -429,10 +577,12 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "mike"}}},
   "regranted":
   {"venture":
-   {"use":
+   {"veto": "nobody",
+    "use":
     {"either":
      [{"level": "use", "account": "companyA"},
       {"level": "use", "account": "companyB"}]},
@@ -440,6 +590,7 @@
     {"both":
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -451,13 +602,16 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend":
     {"both":
      [{"level": "amend", "account": "companyA"},
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
-   {"use": {"key": "taupeKey"},
+   {"veto": "nobody",
+    "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -469,10 +623,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "taupeKey"}},
    "project":
-   {"use": {"level": "use", "account": "agent"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -483,15 +640,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": true,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": true,
       "id": "g2",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["takeNote", "addMember"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
-   {"use": {"key": "otherPlayerKey"},
+   {"veto": "nobody",
+    "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -503,10 +665,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
-   {"use": "anyone",
+   {"veto": "nobody",
+    "use": "anyone",
     "sensitive": "anyone",
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -518,10 +683,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": "anyone"},
    "mike":
-   {"use": {"key": "phoneKey"},
+   {"veto": "nobody",
+    "use": {"key": "phoneKey"},
     "sensitive": {"key": "phoneKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -532,19 +700,26 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": false,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g1",
       "holder": {"level": "use", "account": "taupe"},
       "acts": ["recordListening", "readHistory", "takeNote"]},
-     {"passOn": false,
+     {"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g2",
       "holder": {"level": "use", "account": "otherPlayer"},
       "acts": ["readHistory"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "phoneKey"}},
    "luff":
-   {"use": {"key": "officerKey"},
+   {"veto": "nobody",
+    "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -555,15 +730,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": false,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g1",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["preparePayout"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
-   {"use": {"level": "use", "account": "loopA"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -575,10 +755,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
-   {"use": {"level": "use", "account": "loopB"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -590,10 +773,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
-   {"use": {"key": "founderB"},
+   {"veto": "nobody",
+    "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -605,10 +791,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "founderB"}},
    "companyA":
-   {"use": {"key": "founderA"},
+   {"veto": "nobody",
+    "use": {"key": "founderA"},
     "sensitive": {"key": "founderA"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -620,10 +809,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "founderA"}},
    "agent":
-   {"use": {"key": "agentKey"},
+   {"veto": "nobody",
+    "use": {"key": "agentKey"},
     "sensitive": {"level": "sensitive", "account": "mike"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -635,10 +827,256 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"level": "amend", "account": "mike"}}},
+  "projectRevoked":
+  {"venture":
+   {"veto": "nobody",
+    "use":
+    {"either":
+     [{"level": "use", "account": "companyA"},
+      {"level": "use", "account": "companyB"}]},
+    "sensitive":
+    {"both":
+     [{"level": "sensitive", "account": "companyA"},
+      {"level": "sensitive", "account": "companyB"}]},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend":
+    {"both":
+     [{"level": "amend", "account": "companyA"},
+      {"level": "amend", "account": "companyB"}]}},
+   "taupe":
+   {"veto": "nobody",
+    "use": {"key": "taupeKey"},
+    "sensitive": {"key": "taupeKey"},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"key": "taupeKey"}},
+   "project":
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "agent"},
+    "sensitive": {"level": "use", "account": "agent"},
+    "revision": 1,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"level": "use", "account": "agent"}},
+   "otherPlayer":
+   {"veto": "nobody",
+    "use": {"key": "otherPlayerKey"},
+    "sensitive": {"key": "otherPlayerKey"},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"key": "otherPlayerKey"}},
+   "openDoor":
+   {"veto": "nobody",
+    "use": "anyone",
+    "sensitive": "anyone",
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": "anyone"},
+   "mike":
+   {"veto": "nobody",
+    "use": {"key": "phoneKey"},
+    "sensitive": {"key": "phoneKey"},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants":
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
+      "id": "g1",
+      "holder": {"level": "use", "account": "taupe"},
+      "acts": ["recordListening", "readHistory", "takeNote"]},
+     {"since": 0,
+      "reach": "use",
+      "passOn": false,
+      "id": "g2",
+      "holder": {"level": "use", "account": "otherPlayer"},
+      "acts": ["readHistory"]}],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"key": "phoneKey"}},
+   "luff":
+   {"veto": "nobody",
+    "use": {"key": "officerKey"},
+    "sensitive": {"key": "officerKey"},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants":
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
+      "id": "g1",
+      "holder": {"level": "use", "account": "agent"},
+      "acts": ["preparePayout"]}],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
+   "loopB":
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopA"},
+    "sensitive": {"level": "sensitive", "account": "loopA"},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"level": "amend", "account": "loopA"}},
+   "loopA":
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopB"},
+    "sensitive": {"level": "sensitive", "account": "loopB"},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"level": "amend", "account": "loopB"}},
+   "companyB":
+   {"veto": "nobody",
+    "use": {"key": "founderB"},
+    "sensitive": {"key": "founderB"},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"key": "founderB"}},
+   "companyA":
+   {"veto": "nobody",
+    "use": {"key": "founderA"},
+    "sensitive": {"key": "founderA"},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
+    "amend": {"key": "founderA"}},
+   "agent":
+   {"veto": "nobody",
+    "use": {"key": "agentKey"},
+    "sensitive": {"level": "sensitive", "account": "mike"},
+    "revision": 0,
+    "levels":
+    {"takeNote": "use",
+     "recordListening": "use",
+     "readHistory": "use",
+     "publish": "sensitive",
+     "preparePayout": "use",
+     "executePayout": "sensitive",
+     "changeLaw": "amend",
+     "addMember": "use"},
+    "grants": [],
+    "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "mike"}}},
   "companyAOpen":
   {"venture":
-   {"use":
+   {"veto": "nobody",
+    "use":
     {"either":
      [{"level": "use", "account": "companyA"},
       {"level": "use", "account": "companyB"}]},
@@ -646,6 +1084,7 @@
     {"both":
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -657,13 +1096,16 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend":
     {"both":
      [{"level": "amend", "account": "companyA"},
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
-   {"use": {"key": "taupeKey"},
+   {"veto": "nobody",
+    "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -675,10 +1117,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "taupeKey"}},
    "project":
-   {"use": {"level": "use", "account": "agent"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -689,15 +1134,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": true,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": true,
       "id": "g1",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["takeNote", "addMember"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
-   {"use": {"key": "otherPlayerKey"},
+   {"veto": "nobody",
+    "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -709,10 +1159,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
-   {"use": "anyone",
+   {"veto": "nobody",
+    "use": "anyone",
     "sensitive": "anyone",
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -724,10 +1177,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": "anyone"},
    "mike":
-   {"use": {"key": "phoneKey"},
+   {"veto": "nobody",
+    "use": {"key": "phoneKey"},
     "sensitive": {"key": "phoneKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -738,19 +1194,26 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": false,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g1",
       "holder": {"level": "use", "account": "taupe"},
       "acts": ["recordListening", "readHistory", "takeNote"]},
-     {"passOn": false,
+     {"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g2",
       "holder": {"level": "use", "account": "otherPlayer"},
       "acts": ["readHistory"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "phoneKey"}},
    "luff":
-   {"use": {"key": "officerKey"},
+   {"veto": "nobody",
+    "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -761,15 +1224,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": false,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g1",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["preparePayout"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
-   {"use": {"level": "use", "account": "loopA"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -781,10 +1249,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
-   {"use": {"level": "use", "account": "loopB"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -796,10 +1267,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
-   {"use": {"key": "founderB"},
+   {"veto": "nobody",
+    "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -811,10 +1285,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "founderB"}},
    "companyA":
-   {"use": "anyone",
+   {"veto": "nobody",
+    "use": "anyone",
     "sensitive": "anyone",
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -826,10 +1303,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": "anyone"},
    "agent":
-   {"use": {"key": "agentKey"},
+   {"veto": "nobody",
+    "use": {"key": "agentKey"},
     "sensitive": {"level": "sensitive", "account": "mike"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -841,11 +1321,14 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "mike"}}},
   "chain":
   {"c9":
-   {"use": {"level": "use", "account": "c10"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "c10"},
     "sensitive": {"level": "use", "account": "c10"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -857,10 +1340,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "c10"}},
    "c8":
-   {"use": {"level": "use", "account": "c9"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "c9"},
     "sensitive": {"level": "use", "account": "c9"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -872,10 +1358,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "c9"}},
    "c7":
-   {"use": {"level": "use", "account": "c8"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "c8"},
     "sensitive": {"level": "use", "account": "c8"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -887,10 +1376,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "c8"}},
    "c6":
-   {"use": {"level": "use", "account": "c7"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "c7"},
     "sensitive": {"level": "use", "account": "c7"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -902,10 +1394,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "c7"}},
    "c5":
-   {"use": {"level": "use", "account": "c6"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "c6"},
     "sensitive": {"level": "use", "account": "c6"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -917,10 +1412,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "c6"}},
    "c4":
-   {"use": {"level": "use", "account": "c5"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "c5"},
     "sensitive": {"level": "use", "account": "c5"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -932,10 +1430,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "c5"}},
    "c3":
-   {"use": {"level": "use", "account": "c4"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "c4"},
     "sensitive": {"level": "use", "account": "c4"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -947,10 +1448,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "c4"}},
    "c2":
-   {"use": {"level": "use", "account": "c3"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "c3"},
     "sensitive": {"level": "use", "account": "c3"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -962,10 +1466,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "c3"}},
    "c11":
-   {"use": {"key": "officerKey"},
+   {"veto": "nobody",
+    "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -977,10 +1484,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "officerKey"}},
    "c10":
-   {"use": {"level": "use", "account": "c11"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "c11"},
     "sensitive": {"level": "use", "account": "c11"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -992,10 +1502,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "c11"}},
    "c1":
-   {"use": {"level": "use", "account": "c2"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "c2"},
     "sensitive": {"level": "use", "account": "c2"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1007,10 +1520,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "c2"}},
    "c0":
-   {"use": {"level": "use", "account": "c1"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "c1"},
     "sensitive": {"level": "use", "account": "c1"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1022,10 +1538,12 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "c1"}}},
   "board":
   {"board":
-   {"use": {"key": "officerKey"},
+   {"veto": "nobody",
+    "use": {"key": "officerKey"},
     "sensitive":
     {"either":
      [{"both":
@@ -1039,6 +1557,7 @@
          [{"key": "founderB"},
           {"either": [{"both": [{"key": "officerKey"}, "anyone"]}, "nobody"]}]},
         {"either": [{"both": [{"key": "officerKey"}, "nobody"]}, "nobody"]}]}]},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1050,6 +1569,7 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend":
     {"either":
      [{"both":
@@ -1066,7 +1586,8 @@
          [{"both": [{"key": "officerKey"}, "nobody"]}, "nobody"]}]}]}}},
   "afterRotation":
   {"venture":
-   {"use":
+   {"veto": "nobody",
+    "use":
     {"either":
      [{"level": "use", "account": "companyA"},
       {"level": "use", "account": "companyB"}]},
@@ -1074,6 +1595,7 @@
     {"both":
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1085,13 +1607,16 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend":
     {"both":
      [{"level": "amend", "account": "companyA"},
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
-   {"use": {"key": "taupeKey"},
+   {"veto": "nobody",
+    "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1103,10 +1628,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "taupeKey"}},
    "project":
-   {"use": {"level": "use", "account": "agent"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1117,15 +1645,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": true,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": true,
       "id": "g1",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["takeNote", "addMember"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
-   {"use": {"key": "otherPlayerKey"},
+   {"veto": "nobody",
+    "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1137,10 +1670,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
-   {"use": "anyone",
+   {"veto": "nobody",
+    "use": "anyone",
     "sensitive": "anyone",
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1152,10 +1688,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": "anyone"},
    "mike":
-   {"use": {"key": "laptopKey"},
+   {"veto": "nobody",
+    "use": {"key": "laptopKey"},
     "sensitive": {"key": "passkey"},
+    "revision": 1,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1166,19 +1705,26 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": false,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g1",
       "holder": {"level": "use", "account": "taupe"},
       "acts": ["recordListening", "readHistory", "takeNote"]},
-     {"passOn": false,
+     {"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g2",
       "holder": {"level": "use", "account": "otherPlayer"},
       "acts": ["readHistory"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "passkey"}},
    "luff":
-   {"use": {"key": "officerKey"},
+   {"veto": "nobody",
+    "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1189,15 +1735,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": false,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g1",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["preparePayout"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
-   {"use": {"level": "use", "account": "loopA"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1209,10 +1760,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
-   {"use": {"level": "use", "account": "loopB"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1224,10 +1778,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
-   {"use": {"key": "founderB"},
+   {"veto": "nobody",
+    "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1239,10 +1796,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "founderB"}},
    "companyA":
-   {"use": {"key": "founderA"},
+   {"veto": "nobody",
+    "use": {"key": "founderA"},
     "sensitive": {"key": "founderA"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1254,10 +1814,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "founderA"}},
    "agent":
-   {"use": {"key": "agentKey"},
+   {"veto": "nobody",
+    "use": {"key": "agentKey"},
     "sensitive": {"level": "sensitive", "account": "mike"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1269,10 +1832,12 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "mike"}}},
   "afterRevoke":
   {"venture":
-   {"use":
+   {"veto": "nobody",
+    "use":
     {"either":
      [{"level": "use", "account": "companyA"},
       {"level": "use", "account": "companyB"}]},
@@ -1280,6 +1845,7 @@
     {"both":
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1291,13 +1857,16 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend":
     {"both":
      [{"level": "amend", "account": "companyA"},
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
-   {"use": {"key": "taupeKey"},
+   {"veto": "nobody",
+    "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1309,10 +1878,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "taupeKey"}},
    "project":
-   {"use": {"level": "use", "account": "agent"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1323,15 +1895,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": true,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": true,
       "id": "g1",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["takeNote", "addMember"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
-   {"use": {"key": "otherPlayerKey"},
+   {"veto": "nobody",
+    "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1343,10 +1920,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
-   {"use": "anyone",
+   {"veto": "nobody",
+    "use": "anyone",
     "sensitive": "anyone",
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1358,10 +1938,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": "anyone"},
    "mike":
-   {"use": {"key": "phoneKey"},
+   {"veto": "nobody",
+    "use": {"key": "phoneKey"},
     "sensitive": {"key": "phoneKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1372,15 +1955,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": false,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g1",
       "holder": {"level": "use", "account": "taupe"},
       "acts": ["recordListening", "readHistory", "takeNote"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "phoneKey"}},
    "luff":
-   {"use": {"key": "officerKey"},
+   {"veto": "nobody",
+    "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1391,15 +1979,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": false,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g1",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["preparePayout"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
-   {"use": {"level": "use", "account": "loopA"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1411,10 +2004,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
-   {"use": {"level": "use", "account": "loopB"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1426,10 +2022,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
-   {"use": {"key": "founderB"},
+   {"veto": "nobody",
+    "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1441,10 +2040,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "founderB"}},
    "companyA":
-   {"use": {"key": "founderA"},
+   {"veto": "nobody",
+    "use": {"key": "founderA"},
     "sensitive": {"key": "founderA"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1456,10 +2058,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "founderA"}},
    "agent":
-   {"use": {"key": "agentKey"},
+   {"veto": "nobody",
+    "use": {"key": "agentKey"},
     "sensitive": {"level": "sensitive", "account": "mike"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1471,10 +2076,12 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "mike"}}},
   "afterRelease":
   {"venture":
-   {"use":
+   {"veto": "nobody",
+    "use":
     {"either":
      [{"level": "use", "account": "companyA"},
       {"level": "use", "account": "companyB"}]},
@@ -1482,6 +2089,7 @@
     {"both":
      [{"level": "sensitive", "account": "companyA"},
       {"level": "sensitive", "account": "companyB"}]},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1493,13 +2101,16 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend":
     {"both":
      [{"level": "amend", "account": "companyA"},
       {"level": "amend", "account": "companyB"}]}},
    "taupe":
-   {"use": {"key": "taupeKey"},
+   {"veto": "nobody",
+    "use": {"key": "taupeKey"},
     "sensitive": {"key": "taupeKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1511,10 +2122,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "taupeKey"}},
    "project":
-   {"use": {"level": "use", "account": "agent"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "agent"},
     "sensitive": {"level": "use", "account": "agent"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1525,15 +2139,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": true,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": true,
       "id": "g1",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["takeNote", "addMember"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "use", "account": "agent"}},
    "otherPlayer":
-   {"use": {"key": "otherPlayerKey"},
+   {"veto": "nobody",
+    "use": {"key": "otherPlayerKey"},
     "sensitive": {"key": "otherPlayerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1545,10 +2164,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "otherPlayerKey"}},
    "openDoor":
-   {"use": "anyone",
+   {"veto": "nobody",
+    "use": "anyone",
     "sensitive": "anyone",
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1560,10 +2182,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": "anyone"},
    "mike":
-   {"use": {"key": "phoneKey"},
+   {"veto": "nobody",
+    "use": {"key": "phoneKey"},
     "sensitive": {"key": "phoneKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1574,19 +2199,26 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": false,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g1",
       "holder": {"level": "use", "account": "taupe"},
       "acts": ["recordListening", "readHistory", "takeNote"]},
-     {"passOn": false,
+     {"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g2",
       "holder": {"level": "use", "account": "otherPlayer"},
       "acts": ["readHistory"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "phoneKey"}},
    "luff":
-   {"use": {"key": "officerKey"},
+   {"veto": "nobody",
+    "use": {"key": "officerKey"},
     "sensitive": {"key": "officerKey"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1597,15 +2229,20 @@
      "changeLaw": "amend",
      "addMember": "use"},
     "grants":
-    [{"passOn": false,
+    [{"since": 0,
+      "reach": "use",
+      "passOn": false,
       "id": "g1",
       "holder": {"level": "use", "account": "agent"},
       "acts": ["preparePayout"]}],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"both": [{"key": "founderA"}, {"key": "founderB"}]}},
    "loopB":
-   {"use": {"level": "use", "account": "loopA"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopA"},
     "sensitive": {"level": "sensitive", "account": "loopA"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1617,10 +2254,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "loopA"}},
    "loopA":
-   {"use": {"level": "use", "account": "loopB"},
+   {"veto": "nobody",
+    "use": {"level": "use", "account": "loopB"},
     "sensitive": {"level": "sensitive", "account": "loopB"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1632,10 +2272,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"level": "amend", "account": "loopB"}},
    "companyB":
-   {"use": {"key": "founderB"},
+   {"veto": "nobody",
+    "use": {"key": "founderB"},
     "sensitive": {"key": "founderB"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1647,10 +2290,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "founderB"}},
    "companyA":
-   {"use": {"key": "founderA"},
+   {"veto": "nobody",
+    "use": {"key": "founderA"},
     "sensitive": {"key": "founderA"},
+    "revision": 0,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1662,10 +2308,13 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "founderA"}},
    "agent":
-   {"use": {"key": "agentKey"},
+   {"veto": "nobody",
+    "use": {"key": "agentKey"},
     "sensitive": {"key": "agentKey"},
+    "revision": 1,
     "levels":
     {"takeNote": "use",
      "recordListening": "use",
@@ -1677,4 +2326,5 @@
      "addMember": "use"},
     "grants": [],
     "defaultLevel": "use",
+    "amendDelay": 0,
     "amend": {"key": "agentKey"}}}}}
