@@ -250,7 +250,7 @@ validates bytes and current authorization. A missing blob is never a blank artic
 | `changeReview` | `id,action:enable\|disable\|revisited\|passed\|exclude\|include\|undo;thread:ID?,annotation:Rev?,undoing:Rev?` | Action-target validation, receipt, immutable decision history. Imported enablement is not local opt-in. |
 | `keepAnswer` | `id,question,claims:Claim[],evidence:EvidenceRef[],engine,runtime,promptRevision` | Immutable retained answer, source/note custody references; app/device action separate from generated content attribution. |
 | `setAnswerVisibility` | `id,answer:ID,parents:Rev[],hidden:Bool` | DAG of reversible visibility; concurrent choices retained with conflict status. |
-| `reviseConnection` | `id,connection:ID,parents:Rev[],source,target:Endpoint,relation:enum,reason,retracted:Bool` | Exact endpoints/source evidence; immutable revision DAG, concurrent heads retained. |
+| `reviseConnection` | `id,connection:ID,parents:Rev[],source,target:Endpoint,relation:enum,reason,retracted:Bool` | Immutable revision DAG with concurrent heads retained. An endpoint is `{item,source,annotation?}` for exact evidence or `{kind:"item",item}` for the occurrence itself. |
 | `setMagazineSubscription` | `id,publication:ID,status:enum,plan:enum;accessUntil:Instant?,expect:Rev?` | Per-publication CAS; retain full competing values instead of 0.1 generation tie-winner. No access credential. |
 | `retainSourceMetadata` | `id,item,kind:readerMetadata\|externalExcerpt,value:JSON,raw:Blob` | Typed source-only record, immutable raw provenance; item has no original until explicit attach. Value validated with declared model version. |
 | `attachOriginal` | `item,metadata:ID,manifest:SourceManifest,expect:Rev,expectActivity:Rev` | Exact metadata/source/activity; reviewed source transition; no invented annotation anchors. |
@@ -321,6 +321,7 @@ values retrieved only by single-record queries. Any head array too large returns
 | `answers(hidden:Bool=false,item?:ID,cursor?,limit?)` | Page `{id,question,claimCount,evidenceCount,sourceStatus,visibilityHeads,revision}` | Saved answers; creation order/ID |
 | `answer(id)` | `{answer:Attributed,question,claims,evidence,engine,runtime,promptRevision,sourceStatus}` | Exact bounded answer; large evidence via blob descriptor |
 | `connections(item?:ID,includeRetracted:Bool=false,cursor?,limit?)` | Page `{id,source,target,relation,reasonPreview,retracted,heads,conflicted}` | Connections list/history, touched/ID |
+| `connection(id,revision?:Rev)` | `{current:ConnectionRevision?,heads,headCount,conflicted}` | Full reason, endpoints and extensions. A revision ID or operation ID selects a specific revision. Without a revision, `current` is null when heads conflict. |
 | `subscriptions(publication?:ID,cursor?,limit?)` | Page `{publication,status,plan,accessUntil?,revision,alternativeCount}` | Magazine subscription panels; publication/ID |
 | `conflicts(object:ID,component?:Text,cursor?,limit?)` | Page `{operation,reason,expected?,found?,candidate,attribution,historical}` | Item/source/view/connection/subscription alternatives and migration diagnostics |
 

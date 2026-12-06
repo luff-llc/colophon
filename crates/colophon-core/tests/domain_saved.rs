@@ -58,6 +58,62 @@ fn populated() -> (SavedState, Value) {
 }
 
 #[test]
+fn item_connections_resolve_after_capture_and_keep_full_revisions() {
+    let mut s = SavedState::default();
+    let mut connection = json!({
+        "id":"edge-1", "connection":"edge", "parents":[],
+        "source":{"kind":"item","item":"note"},
+        "target":{"kind":"item","item":"article"},
+        "relation":"related", "reason":"Follow up", "retracted":false,
+        "toolspersonLink":{"type":"response-to","note":"Follow up"}
+    });
+    add(&mut s, 1, "reviseConnection", connection.clone());
+    assert_eq!(q(&s, "connections", json!({}))["total"], 0);
+    add(&mut s, 2, "capture", json!({"id":"note","title":"Draft"}));
+    assert_eq!(q(&s, "connections", json!({}))["total"], 0);
+    add(
+        &mut s,
+        3,
+        "capture",
+        json!({"id":"article","url":"https://example.org/story"}),
+    );
+    let edge = q(&s, "connection", json!({"id":"edge"}));
+    assert_eq!(edge["current"]["source"], connection["source"]);
+    assert_eq!(
+        edge["current"]["extensions"]["toolspersonLink"],
+        connection["toolspersonLink"]
+    );
+    assert_eq!(q(&s, "connections", json!({"item":"article"}))["total"], 1);
+
+    connection["id"] = json!("edge-2");
+    connection["parents"] = json!(["edge-1"]);
+    connection["retracted"] = json!(true);
+    add(&mut s, 4, "reviseConnection", connection.clone());
+    assert_eq!(q(&s, "connections", json!({"item":"note"}))["total"], 0);
+    assert_eq!(
+        q(&s, "connection", json!({"id":"edge","revision":"op1"}))["current"]["reason"],
+        "Follow up"
+    );
+
+    connection["id"] = json!("edge-3");
+    connection["parents"] = json!(["edge-2"]);
+    connection["target"] = json!({"kind":"item","item":"note"});
+    connection["source"] = json!({"kind":"item","item":"article"});
+    add(&mut s, 5, "reviseConnection", connection.clone());
+    connection["target"] = json!({"kind":"item","item":"note","annotation":"a"});
+    add(&mut s, 6, "reviseConnection", connection);
+    let projection = ReadingSaved.query(&s, "read", &json!({})).unwrap();
+    assert_eq!(projection["pendingCount"], 0);
+    assert_eq!(
+        projection["diagnostics"],
+        json!([
+            {"operation":"op5","reason":"immutableEndpoints"},
+            {"operation":"op6","reason":"invalidPayload"}
+        ])
+    );
+}
+
+#[test]
 fn independent_heads_conflicts_tombstones_and_extensions() {
     let (mut s, m) = populated();
     add(
