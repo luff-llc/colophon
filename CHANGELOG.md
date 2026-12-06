@@ -2,6 +2,7 @@
 
 ## 0.6.0 (unreleased)
 
+- **`apps/test-home` is gone.** The test apps' UI tests provision their slot at the reference relay's own door (gate `"token"`), started by `scripts/local-home.sh`; the default provisioner is `http://127.0.0.1:8790/v1/provision`.
 - **The 0.1 Swift reference is gone** (`reference/swift`: the 0.1 model, its `colophon` CLI, its MCP server, the clean-copy tool and the legacy adapter). It no longer built against the SDK, nothing used it, and the Rust core is the one implementation.
 - **Proofs of purchase in the library.** A new catalog namespace `library.purchases` (kind `purchase`) keeps each App Store purchase so any app the library lets in can pass it to the relay or a home; `ColophonSession.purchaseProofs()` and `DomainCommand.libraryPurchase(_:)`.
 - **`colophon homes` and `colophon home add`.** The CLI lists a library's homes and appoints another one (its provisioning door, `COLOPHON_PROVISION_TOKEN` as the setup code). With the library's one key a new home waits the recovery delay, and `home add` says when it takes effect; an app with the device and a passkey adds it at once.

@@ -880,7 +880,7 @@ export function isJsonType(value) {
  * The home's signed member request (§9.1) naming `account`, with `base/` as its endpoint: the
  * module builds the body, the home key signs it, the module assembles and verifies the envelope.
  * The agreement key is made here and thrown away (the home never decrypts for an account), as
- * `apps/test-home` did.
+ * the old local test tool did.
  */
 export async function memberRequest({ wasm, key, account, base, now }) {
   const agreement = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);

@@ -26,12 +26,12 @@ APK uses the machine's debug key; a release build is not set up.
 
 ## Point it at a home
 
-As on iPhone, creating an account needs a home service that provisions the slot for the new account; for this Mac that
-is `apps/test-home` (home service on :8791, relay on :8790). The emulator reaches the Mac's loopback through adb:
+As on iPhone, creating an account needs a home whose door provisions the slot for the new account; on this Mac that is
+the reference relay with its door on (relay and door on :8790). The emulator reaches the Mac's loopback through adb:
 
 ```sh
-swift run --package-path apps/test-home colophon-test-home
-adb reverse tcp:8790 tcp:8790 && adb reverse tcp:8791 tcp:8791
+bash scripts/local-home.sh      # prints the door's token
+adb reverse tcp:8790 tcp:8790
 ```
 
 The setup screen's settings are prefilled from Gradle properties (`-PCOLOPHON_HOME_PREFIX=…`, or the `COLOPHON_*`
@@ -41,9 +41,9 @@ environment variables the build script passes through):
 | --- | --- |
 | Home URL prefix | `https://home.test/v1/libraries/` (the slot `t…` is appended) |
 | Reach over | `http://127.0.0.1:8790/v1/libraries/` (plain `http` only to loopback; the network security config allows only that) |
-| Home service | `http://127.0.0.1:8791/provision` |
-| Home service token | none: the token `colophon-test-home` prints at start-up |
-| Staging ("Use staging") | `https://colophon.toolsperson.com/v1/libraries/`, reached directly, with the home service `https://colophon.toolsperson.com/v1/provision` (same request and answer as `apps/test-home`; requests carry `Content-Length`, a chunked body is refused 411). Not yet run against staging. |
+| Home service | `http://127.0.0.1:8790/v1/provision` |
+| Home service token | none: the token `scripts/local-home.sh` prints at start-up |
+| Staging ("Use staging") | `https://colophon.toolsperson.com/v1/libraries/`, reached directly, with the home service `https://colophon.toolsperson.com/v1/provision` (the same door; requests carry `Content-Length`, a chunked body is refused 411). Not yet run against staging. |
 
 ## Use it
 
