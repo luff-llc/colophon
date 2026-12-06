@@ -21,7 +21,7 @@ use colophon_law::evidence::{amend_statement_law, law_digest, DOMAIN};
 use colophon_law::exact::Speakers;
 use colophon_law::file::{read_law, write_law, FileError};
 use colophon_law::model::{
-    cancel, enact, newly_allowed, propose_recovery, recover, newly_refused, permits_because, permits_statement, propose, AccountId,
+    cancel, enact, propose_recovery, recover, permits_because, permits_statement, propose, AccountId,
     Because, Grant, KeyId, Law, Level, Reason, Signed, Source, Statement, Validator, Warning, What, World,
 };
 use colophon_law::show::{mermaid, validator_text, Names};
@@ -182,27 +182,41 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     if old.veto != new_law.veto {
         lines.push(format!("  who may cancel a waiting change: {} becomes {}", validator_text(&old.veto, &n), validator_text(&new_law.veto, &n)));
     }
-    let mut acts = old.named_acts();
-    for a in new_law.named_acts() {
-        if !acts.contains(&a) {
-            acts.push(a);
+    if old.recovery != new_law.recovery || old.recovery_delay != new_law.recovery_delay {
+        lines.push(format!(
+            "  recovery: {} after {}s becomes {} after {}s",
+            validator_text(&old.recovery, &n), old.recovery_delay, validator_text(&new_law.recovery, &n), new_law.recovery_delay
+        ));
+    }
+    // Every act any law in the world names, so effects on accounts downstream show too.
+    let mut acts: Vec<String> = vec![];
+    for l in before.accounts.values().chain(std::iter::once(new_law)) {
+        for a in l.named_acts() {
+            if !acts.contains(&a) {
+                acts.push(a);
+            }
         }
     }
     let t = now();
     let (bw, aw) = (before.at(t), after.at(t));
-    for k in s.keys.keys() {
-        let ks = [k.clone()];
-        let allowed = newly_allowed(&bw, &aw, &ks, target, &acts);
-        let refused = newly_refused(&bw, &aw, &ks, target, &acts);
-        let a0 = Speakers::compute(&bw, &ks).speaks(&ks, &old.amend);
-        let a1 = Speakers::compute(&aw, &ks).speaks(&ks, &new_law.amend);
+    // Each key alone, then every key together, so a change only a quorum feels still shows.
+    let mut groups: Vec<(String, Vec<KeyId>)> = s.keys.keys().map(|k| (s.key_name(k), vec![k.clone()])).collect();
+    if s.keys.len() > 1 {
+        groups.push(("all keys together".into(), s.keys.keys().cloned().collect()));
+    }
+    for (label, ks) in &groups {
         let mut parts = vec![];
-        if !allowed.is_empty() {
-            parts.push(format!("newly allowed: {}", allowed.join(", ")));
+        for (acct, allowed, refused) in colophon_law::model::preview_all(&bw, &aw, ks, &acts) {
+            let on = if acct == target { String::new() } else { format!(" on {}", s.account_name(&acct)) };
+            if !allowed.is_empty() {
+                parts.push(format!("newly allowed{on}: {}", allowed.join(", ")));
+            }
+            if !refused.is_empty() {
+                parts.push(format!("newly refused{on}: {}", refused.join(", ")));
+            }
         }
-        if !refused.is_empty() {
-            parts.push(format!("newly refused: {}", refused.join(", ")));
-        }
+        let a0 = Speakers::compute(&bw, ks).speaks(ks, &old.amend);
+        let a1 = Speakers::compute(&aw, ks).speaks(ks, &new_law.amend);
         if a1 && !a0 {
             parts.push("gains the power to change this law".into());
         }
@@ -210,7 +224,7 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
             parts.push("loses the power to change this law".into());
         }
         if !parts.is_empty() {
-            lines.push(format!("  {}: {}", s.key_name(k), parts.join("; ")));
+            lines.push(format!("  {label}: {}", parts.join("; ")));
         }
     }
     if lines.is_empty() {

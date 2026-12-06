@@ -145,6 +145,14 @@ fn quorum_receipts_delays_and_interrupted_acts() {
     no(&["enact", "venture"], "does not hold key");
     std::fs::rename(&kb_away, &kb_file).expect("restore key");
     ok(&["enact", "venture"]);
+    // A change only the quorum feels still shows in the preview.
+    let (_, text) = law(&dir, &["draft", "venture"]);
+    let mut q: serde_json::Value = serde_json::from_str(&text).expect("draft is JSON");
+    q["use"] = serde_json::json!("nobody");
+    let qpath = dir.join("q.json");
+    std::fs::write(&qpath, q.to_string()).expect("write");
+    let p = ok(&["preview", "venture", qpath.to_str().expect("path")]);
+    assert!(p.contains("all keys together: newly refused"), "{p}");
     let v = ok(&["evidence", "--verify"]);
     assert!(v.contains("every signature verifies"), "{v}");
     let (_, list) = law(&dir, &["evidence"]);
