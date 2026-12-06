@@ -154,6 +154,7 @@ fn warning_lines(s: &Store, w: &World, target: &str) -> Vec<String> {
             Warning::LawFrozen => "  note: nobody can ever change this law".to_owned(),
             Warning::LawOpen => "  note: anyone at all can change this law".to_owned(),
             Warning::NamesMissingAccount(a) => format!("  note: it leans on {}, which does not exist here", short(&a)),
+            Warning::VetoOpen => "  note: anyone at all can cancel what is waiting (the veto is open)".to_owned(),
             Warning::LockedOut => "  note: no key named anywhere in this world can change this law, by amendment or recovery: locked out".to_owned(),
         })
         .collect()
@@ -214,6 +215,9 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     }
     if lines.is_empty() {
         lines.push("  nothing changes for any key".into());
+    }
+    for id in old.restamped(new_law) {
+        lines.push(format!("  grant {id} becomes a new grant: links resting on it end"));
     }
     lines.extend(warning_lines(s, &after, target));
     lines
@@ -603,6 +607,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                         Reason::Level(l) => l.name().to_owned(),
                         Reason::Grant { acts, pass_on } => format!("grant {}{}", acts.join(","), if pass_on { " (pass on)" } else { "" }),
                         Reason::Recovery => "recovery".to_owned(),
+                        Reason::Veto => "veto".to_owned(),
                     };
                     println!("{src} -> {} [{why}]", s.account_name(&e.target));
                 }

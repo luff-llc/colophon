@@ -48,6 +48,7 @@ fn reason_json(r: &Reason) -> Value {
         Reason::Level(l) => json!({"level": l.name()}),
         Reason::Grant { acts, pass_on } => json!({"grant": acts, "passOn": pass_on}),
         Reason::Recovery => json!("recovery"),
+        Reason::Veto => json!("veto"),
     }
 }
 
@@ -175,6 +176,7 @@ fn every_vector_matches_the_lean_model() {
                         Warning::LawOpen => json!("lawOpen"),
                         Warning::NamesMissingAccount(a) => json!({"namesMissingAccount": a}),
                         Warning::LockedOut => json!("lockedOut"),
+                        Warning::VetoOpen => json!("vetoOpen"),
                     })
                     .collect();
                 Value::Array(got) == v["expect"]
@@ -226,6 +228,12 @@ fn every_vector_matches_the_lean_model() {
                     }
                 };
                 got == v["expect"].as_bool().expect("expect")
+            }
+            "restamped" => {
+                let world = w(v, "world");
+                let old = world.law(v["target"].as_str().expect("target")).expect("target exists");
+                let got = old.restamped(&parse_law(&v["law"]).expect("law reads"));
+                json!(got) == v["expect"]
             }
             "lawread" => {
                 let got = match open_law(v["text"].as_str().expect("text")) {
@@ -316,7 +324,7 @@ fn a_big_threshold_stays_small() {
     assert!(colophon_law::evidence::law_digest(&law).len() == 64);
     assert!(permits(&world, &keys, "me", "read"));
     assert!(!permits(&world, &keys[1..], "me", "read"));
-    assert_eq!(requirements(&world, "me").len(), 5);
+    assert_eq!(requirements(&world, "me").len(), 6);
     let _ = warnings(&world, "me");
     let _ = colophon_law::show::mermaid(&world, &colophon_law::show::Plain);
     assert!(t.elapsed().as_secs() < 2, "took {:?}", t.elapsed());

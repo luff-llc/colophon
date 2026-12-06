@@ -239,6 +239,22 @@ impl Law {
         }
     }
 
+    /// Lean: `Law.wellStamped`: no grant is stamped later than the law's revision.
+    pub fn well_stamped(&self) -> bool {
+        self.grants.iter().all(|g| g.since <= self.revision)
+    }
+
+    /// Lean: `Law.restamped`: grants of this law, in order, that keep their id across the change
+    /// to `new` but become new grants, so links under them end. An act preview does not show it.
+    pub fn restamped(&self, new: &Law) -> Vec<String> {
+        let installed = self.install(new);
+        self.grants
+            .iter()
+            .filter(|o| installed.grants.iter().find(|g| g.id == o.id).is_some_and(|g| g.since != o.since))
+            .map(|o| o.id.clone())
+            .collect()
+    }
+
     /// Lean: `Law.install`: what is installed when `new` replaces `self`. The next revision,
     /// and every grant stamped: one exactly as it was keeps its `since`, any other is new as of
     /// this revision. The author's own `revision` and `since` are ignored.
@@ -464,6 +480,8 @@ pub enum Reason {
     Grant { acts: Vec<Act>, pass_on: bool },
     /// the law's recovery validator (`Recovery.lean`)
     Recovery,
+    /// the law's veto validator (`Guards.lean`): it can cancel what is waiting
+    Veto,
 }
 
 /// One arrow. Lean `Graph.lean`: `Edge`.
@@ -496,6 +514,9 @@ pub fn edges_into(w: &World, target: &str) -> Vec<Edge> {
     }
     for s in law.recovery.sources() {
         out.push(Edge { source: s, target: target.to_owned(), reason: Reason::Recovery });
+    }
+    for s in law.veto.sources() {
+        out.push(Edge { source: s, target: target.to_owned(), reason: Reason::Veto });
     }
     out
 }
@@ -663,6 +684,7 @@ pub fn requirements(w: &World, target: &str) -> Vec<(Reason, Validator)> {
         out.push((Reason::Grant { acts: g.acts.clone(), pass_on: g.pass_on }, g.holder.clone()));
     }
     out.push((Reason::Recovery, law.recovery.clone()));
+    out.push((Reason::Veto, law.veto.clone()));
     out
 }
 
@@ -677,6 +699,8 @@ pub enum Warning {
     LawOpen,
     /// the law names an account this world does not hold
     NamesMissingAccount(AccountId),
+    /// anyone at all, holding nothing, can cancel what is waiting
+    VetoOpen,
     /// no key named anywhere in this world can change this law, by amendment or by recovery
     LockedOut,
 }
@@ -708,6 +732,9 @@ pub fn warnings(w: &World, target: &str) -> Vec<Warning> {
         if w.law(&a).is_none() {
             out.push(Warning::NamesMissingAccount(a));
         }
+    }
+    if law.veto.open() {
+        out.push(Warning::VetoOpen);
     }
     if locked_out(w, target) {
         out.push(Warning::LockedOut);
@@ -866,7 +893,7 @@ pub fn resolve(layers: &[Layer]) -> Option<Law> {
         amend: first(layers, |l| &l.amend)?,
         default_level: first(layers, |l| &l.default_level)?,
         levels,
-        grants: layered_grants(layers),
+        grants: layered_grants(layers).into_iter().map(|g| Grant { since: 0, ..g }).collect(),
         revision: 0,
         amend_delay: first(layers, |l| &l.amend_delay).unwrap_or(0),
         veto: first(layers, |l| &l.veto).unwrap_or(Validator::Nobody),
