@@ -678,6 +678,20 @@ import ColophonKeys
         #expect(DeviceLibraryFlow.parseAddress("\(id) https://home.example/x extra") == nil)
     }
 
+    /// Sepia's gate 9: a new, empty library with a home still offers "Use a Library You Already Have". The home is a member
+    /// of the library, but not another device or app using it.
+    @Test func aNewLibraryWithAHomeStillOffersAnotherLibrary() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("Owner", transport: fixture.home)
+        try await fixture.createHostedLibrary(in: app)
+        let flow = fixture.flow(app, named: "Owner")
+        await flow.start()
+        let session = try #require(flow.session)
+        #expect(session.members.contains { $0.home && $0.revokedAt == nil })
+        #expect(flow.canUseAnotherLibrary)
+        await session.lock()
+    }
+
     @Test func aNewDeviceJoinsALibraryItHasElsewhereByItsAddressAndAnApproval() async throws {
         let fixture = try Fixture()
         let ownerApp = fixture.app("Owner", transport: fixture.home)
