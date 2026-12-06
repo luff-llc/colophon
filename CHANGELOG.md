@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (unreleased)
+## 0.6.0 (6 December 2026)
 
 - **`colophon migrate <dir>`** keeps a key the JavaScript CLI made working in the Rust CLI: the key (`member-keys.bin`) and its request are copied into a member directory (key file format `colophon-cli/key/2`, two scalars) and checked against the library's history. `SoftwareIdentity::from_scalars` in the core.
 - **One unreadable entry never stops a library** (galley issue 178, gap 1). A home that cannot read an authority entry (an authenticated `newerFormat` at its head) now sets it aside: refused with `newerFormat` and not kept, and the home is not stopped, so everyone else keeps working; it takes the entry once updated. Only a final layout raise stops a home. A client stopped for the account keeps its reads, and a write now says "Update to a newer Colophon to keep writing to this library" instead of "The library is not ready" (JS, Swift, Kotlin); an engine `newerFormat` met while writing refreshes into the stopped phase rather than hiding the library behind `updateRequired`.
