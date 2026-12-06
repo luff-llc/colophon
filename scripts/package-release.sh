@@ -2,15 +2,19 @@
 # Packages what an app consumes, from one commit, into dist/release/<version>/ with SHA256SUMS
 # and manifest.json. It builds; it never signs and never publishes. See docs/release-packaging.md.
 #
-#   scripts/package-release.sh [--only apple|android|js|home]... [--verify] [--allow-dirty] [--force]
+#   scripts/package-release.sh [--only apple|android|js|home|cli|cli-native]... [--verify] [--allow-dirty] [--force]
 #
 #   apple    ColophonFFI-<version>.xcframework.zip   (scripts/build-apple.sh)
 #   android  colophon-android-<version>.aar           (scripts/build-android.sh)
 #   js       colophon-core-<package version>.tgz      (npm ci, js/scripts/build.sh, npm pack)
 #   home     colophon-home-<version>.tar.gz           (relay/*.js, relay/package.json and the
 #                                                      colophon-home-wasm module)
+#   cli      colophon-cli-<crate version>.tgz         (@colophon/cli: the npm launcher, npm/cli)
+#   cli-native colophon-cli-<platform>-<arch>-<crate version>.tgz
+#                                                     (@colophon/cli-<platform>-<arch>: the colophon
+#                                                      binary for this machine, cargo -p colophon-cli)
 #
-#   --only X       build only X (repeatable, or comma-separated). Default: all four. The
+#   --only X       build only X (repeatable, or comma-separated). Default: all six. The
 #                  directory then holds only what this run built.
 #   --verify       build twice, each pass from its own clean export with its own target, Cargo,
 #                  Gradle and npm directories (the second pass offline for Cargo), and fail with
@@ -43,7 +47,8 @@ first_line() { "$@" 2>&1 | head -n 1; }
 # Fixed mode and mtime on a staging tree. Owner is set when archiving.
 normalize_tree() {
   local dir="$1" stamp
-  stamp="$(date -u -r "$SOURCE_DATE_EPOCH" +%Y%m%d%H%M.%S)"
+  # BSD date takes the epoch with -r; GNU date (Linux) with -d @.
+  stamp="$(date -u -r "$SOURCE_DATE_EPOCH" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$SOURCE_DATE_EPOCH" +%Y%m%d%H%M.%S)"
   find "$dir" -type d -exec chmod 0755 {} +
   find "$dir" -type f -perm -u+x -exec chmod 0755 {} +
   find "$dir" -type f ! -perm -u+x -exec chmod 0644 {} +
@@ -80,7 +85,8 @@ set_rustflags() {
   flags+=" --remap-path-prefix=$RUSTUP_HOME=/rustup --remap-path-prefix=$PWD=/colophon"
   flags+=" --remap-path-prefix=$CARGO_TARGET_DIR=/target"
   for t in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-visionos \
-           aarch64-apple-visionos-sim aarch64-linux-android x86_64-linux-android wasm32-unknown-unknown; do
+           aarch64-apple-visionos-sim aarch64-linux-android x86_64-linux-android wasm32-unknown-unknown \
+           x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
     var="CARGO_TARGET_$(echo "$t" | tr 'a-z-' 'A-Z_')_RUSTFLAGS"
     export "$var=$flags"
   done
@@ -219,6 +225,91 @@ build_home() {
   echo "$file" >"$out/.parts/home.file"
 }
 
+# The npm packages of the colophon command (docs/cli.md, "Install"): the launcher @colophon/cli,
+# and @colophon/cli-<platform>-<arch> with this machine's binary. Both carry the crate version;
+# the launcher names every platform package as an optional dependency of that version.
+cli_version() { sed -nE 's/^version = "([^"]+)"$/\1/p' Cargo.toml | head -n 1; }
+cli_platforms=(darwin-arm64 darwin-x64 linux-arm64 linux-x64)
+cli_host() {
+  case "$(rustc -vV | sed -n 's/^host: //p')" in
+    aarch64-apple-darwin) echo "aarch64-apple-darwin darwin arm64" ;;
+    x86_64-apple-darwin) echo "x86_64-apple-darwin darwin x64" ;;
+    aarch64-unknown-linux-gnu) echo "aarch64-unknown-linux-gnu linux arm64" ;;
+    x86_64-unknown-linux-gnu) echo "x86_64-unknown-linux-gnu linux x64" ;;
+    *) die "no npm platform package for host $(rustc -vV | sed -n 's/^host: //p')" ;;
+  esac
+}
+cli_pack() {
+  local stage="$1" out="$2" name="$3" packed
+  normalize_tree "$stage"
+  packed="$(cd "$stage" && npm pack --silent --pack-destination "$out")"
+  packed="$(echo "$packed" | tail -n 1)"
+  [[ "$packed" == "$name" ]] || mv "$out/$packed" "$out/$name"
+  chmod 0644 "$out/$name"
+}
+cli_tools() {
+  printf '%s: %s,\n%s: %s,\n%s: %s' \
+    "$(json_str node)" "$(json_str "$(first_line node --version)")" \
+    "$(json_str node_sha256)" "$(json_str "$(sha_of "$(command -v node)")")" \
+    "$(json_str npm)" "$(json_str "$(first_line npm --version)")"
+}
+
+build_cli() {
+  local out="$1" version stage p deps="" file
+  version="$(cli_version)"
+  stage="$TMPDIR/cli-stage/package"
+  rm -rf "$TMPDIR/cli-stage"; mkdir -p "$stage/bin"
+  cp npm/cli/bin/colophon.js "$stage/bin/"; cp npm/cli/README.md LICENSE "$stage/"
+  for p in "${cli_platforms[@]}"; do deps+="${deps:+,}
+    $(json_str "@colophon/cli-$p"): $(json_str "$version")"; done
+  cat >"$stage/package.json" <<JSON
+{
+  "name": "@colophon/cli",
+  "version": $(json_str "$version"),
+  "description": "The colophon command: an agent member of a Colophon library, over a home",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": { "colophon": "bin/colophon.js" },
+  "engines": { "node": ">=20" },
+  "optionalDependencies": {$deps
+  }
+}
+JSON
+  file="colophon-cli-$version.tgz"
+  cli_pack "$stage" "$out" "$file"
+  rm -rf "$TMPDIR/cli-stage"
+  printf '%s' "$(cli_tools)" >"$out/.parts/cli.toolchain"
+  echo "$file" >"$out/.parts/cli.file"
+}
+
+build_cli_native() {
+  local out="$1" version target os cpu stage file
+  version="$(cli_version)"
+  read -r target os cpu <<<"$(cli_host)"
+  cargo build --locked --release --target "$target" -p colophon-cli
+  stage="$TMPDIR/cli-native-stage/package"
+  rm -rf "$TMPDIR/cli-native-stage"; mkdir -p "$stage/bin"
+  cp "$CARGO_TARGET_DIR/$target/release/colophon" "$stage/bin/colophon"
+  chmod 0755 "$stage/bin/colophon"
+  cp LICENSE "$stage/"
+  cat >"$stage/package.json" <<JSON
+{
+  "name": $(json_str "@colophon/cli-$os-$cpu"),
+  "version": $(json_str "$version"),
+  "description": $(json_str "The colophon binary for $os $cpu ($target); installed by @colophon/cli"),
+  "license": "Apache-2.0",
+  "os": [$(json_str "$os")],
+  "cpu": [$(json_str "$cpu")],
+  "files": ["bin/colophon", "LICENSE"]
+}
+JSON
+  file="colophon-cli-$os-$cpu-$version.tgz"
+  cli_pack "$stage" "$out" "$file"
+  rm -rf "$TMPDIR/cli-native-stage"
+  printf '%s,\n%s' "$(rust_tools)" "$(cli_tools)" >"$out/.parts/cli-native.toolchain"
+  echo "$file" >"$out/.parts/cli-native.file"
+}
+
 if [[ "${1:-}" == --pass ]]; then
   # env -i already cleared these; unset again so a change to run_pass cannot let them in.
   unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER \
@@ -231,7 +322,7 @@ if [[ "${1:-}" == --pass ]]; then
   IFS=, read -r -a pass_list <<<"$pass_arts"
   for art in "${pass_list[@]}"; do
     say "pass $RELEASE_PASS: building $art"
-    "build_$art" "$pass_dir/out"
+    "build_${art//-/_}" "$pass_dir/out"
   done
   exit 0
 fi
@@ -240,7 +331,7 @@ fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
-all=(apple android js home)
+all=(apple android js home cli cli-native)
 only=()
 verify=0
 allow_dirty=0
@@ -253,13 +344,13 @@ while [[ $# -gt 0 ]]; do
     --verify) verify=1; shift ;;
     --allow-dirty) allow_dirty=1; shift ;;
     --force) force=1; shift ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 [[ ${#only[@]} -gt 0 ]] || only=("${all[@]}")
 for o in "${only[@]}"; do
-  case "$o" in apple|android|js|home) ;; *) echo "unknown artefact: $o" >&2; exit 2 ;; esac
+  case "$o" in apple|android|js|home|cli|cli-native) ;; *) echo "unknown artefact: $o" >&2; exit 2 ;; esac
 done
 selected=()
 for a in "${all[@]}"; do
@@ -308,6 +399,9 @@ if [[ -n "$node_bin" ]]; then
 fi
 cargo_ndk="${CARGO_NDK:-$(command -v cargo-ndk || echo "$real_cargo_home/bin/cargo-ndk")}"
 rg_bin="$(command -v rg || true)"
+if want cli || want cli-native; then
+  [[ -x "$node_bin" && -n "$npm_bin" ]] || die "node and npm are required for cli (set NODE)"
+fi
 if want js; then
   [[ -x "$wasm_bindgen" && "$("$wasm_bindgen" --version)" == "wasm-bindgen 0.2.130" ]] ||
     die "wasm-bindgen 0.2.130 not found at $wasm_bindgen (set WASM_BINDGEN)"
@@ -386,7 +480,8 @@ run_pass() {
     else cp -a --reflink=auto "$run/a/cargo-home/registry" "$dir/cargo-home/registry"; fi
   fi
   ln -s "$rustup_bin" "$dir/bin/rustup"
-  if want js; then ln -s "$wasm_bindgen" "$dir/bin/wasm-bindgen"; ln -s "$node_bin" "$dir/bin/node"; ln -s "$npm_bin" "$dir/bin/npm"; fi
+  if want js; then ln -s "$wasm_bindgen" "$dir/bin/wasm-bindgen"; fi
+  if want js || want cli || want cli-native; then ln -s "$node_bin" "$dir/bin/node"; ln -s "$npm_bin" "$dir/bin/npm"; fi
   if want android; then ln -s "$cargo_ndk" "$dir/bin/cargo-ndk"; fi
   if want apple; then ln -s "$rg_bin" "$dir/bin/rg"; fi
   envs=(

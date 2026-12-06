@@ -2,6 +2,7 @@
 
 ## 0.6.0 (unreleased)
 
+- **`colophon` from npm.** `scripts/package-release.sh --only cli,cli-native` packs the Rust CLI as `@colophon/cli` (a launcher) and `@colophon/cli-<platform>-<arch>` (the binary for the machine that built it); `npm install -g` or `bun add -g` both tarballs. Nothing is published to a registry. The script also runs on Linux now (GNU `date`).
 - **`apps/test-home` is gone.** The test apps' UI tests provision their slot at the reference relay's own door (gate `"token"`), started by `scripts/local-home.sh`; the default provisioner is `http://127.0.0.1:8790/v1/provision`.
 - **The 0.1 Swift reference is gone** (`reference/swift`: the 0.1 model, its `colophon` CLI, its MCP server, the clean-copy tool and the legacy adapter). It no longer built against the SDK, nothing used it, and the Rust core is the one implementation.
 - **Proofs of purchase in the library.** A new catalog namespace `library.purchases` (kind `purchase`) keeps each App Store purchase so any app the library lets in can pass it to the relay or a home; `ColophonSession.purchaseProofs()` and `DomainCommand.libraryPurchase(_:)`.
