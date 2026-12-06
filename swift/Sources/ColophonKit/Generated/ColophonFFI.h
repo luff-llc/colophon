@@ -1688,6 +1688,11 @@ void uniffi_colophon_ffi_fn_free_websocketclient(uint64_t handle, RustCallStatus
 uint64_t uniffi_colophon_ffi_fn_constructor_websocketclient_new(RustBuffer url, RustBuffer random, int64_t now_ms, RustBuffer config, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_WEBSOCKETCLIENT_ADD_HEADER
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_WEBSOCKETCLIENT_ADD_HEADER
+void uniffi_colophon_ffi_fn_method_websocketclient_add_header(uint64_t ptr, RustBuffer name, RustBuffer value, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_WEBSOCKETCLIENT_CONNECTED
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_WEBSOCKETCLIENT_CONNECTED
 RustBuffer uniffi_colophon_ffi_fn_method_websocketclient_connected(uint64_t ptr, int64_t now_ms, RustCallStatus *_Nonnull out_status
@@ -3733,6 +3738,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountrequest_finish(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTREQUEST_STEP
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTREQUEST_STEP
 uint16_t uniffi_colophon_ffi_checksum_method_accountrequest_step(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_WEBSOCKETCLIENT_ADD_HEADER
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_WEBSOCKETCLIENT_ADD_HEADER
+uint16_t uniffi_colophon_ffi_checksum_method_websocketclient_add_header(void
     
 );
 #endif

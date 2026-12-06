@@ -164,6 +164,11 @@ impl WebSocketClient {
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 impl WebSocketClient {
+    /// Adds a header to the upgrade request, before `connected` (a relay's device connection
+    /// signs in with headers). Names the client writes itself, and control characters, are refused.
+    pub fn add_header(&self, name: String, value: String) -> Result<(), AccountError> {
+        guard(|| self.c.lock()?.add_header(&name, &value).map_err(|e| AccountError::bad(e.0)))
+    }
     /// The host connected (TCP, and TLS for a secure target): the upgrade request is written.
     pub fn connected(&self, now_ms: i64) -> Result<Vec<WebSocketEffect>, AccountError> {
         guard(|| Ok(effects_out(self.c.lock()?.connected(now_ms))))

@@ -40,6 +40,14 @@ went wrong (`PASSKEY_CANCELLED`, `NO_PASSKEY_YET`, `PENDING`, `COULD_NOT_FINISH`
 `ColophonDevice.leave(app)` takes only this app out on this device; the other apps stay in. Removing an app's member
 is done from another device or with the passkey.
 
+## Chat apps through the relay
+
+`ChatGateway(relay, app, store, scope, library = libraryId) { body, pairing, mayPropose -> reply }` is the device side
+of the relay (Ligature) on Android, as on Apple. Keep the store under `noBackupFilesDir` (it holds the device's relay
+identity), answer each tool call from the app's own session, call `endPairings` when this app's access changes, and
+pass the Play purchase proof the relay asks for to `entitlement`. Tested on the JVM against a scripted relay (sign-in
+headers, ready frames, pings, the selection code, a refused call); not yet against the real relay or on a phone.
+
 ## Not covered yet
 
 - A library made on iPhone without a passkey: Android apps are let in from another device or the CLI until a passkey is

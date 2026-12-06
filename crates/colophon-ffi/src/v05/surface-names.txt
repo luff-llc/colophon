@@ -256,6 +256,7 @@ SessionEndpoint.receive
 SessionEndpoint.set_account
 SessionEndpoint.tick
 SessionEndpoint.view_json
+WebSocketClient.add_header
 WebSocketClient.connected
 WebSocketClient.deadline
 WebSocketClient.eof
