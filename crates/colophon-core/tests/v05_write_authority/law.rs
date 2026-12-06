@@ -476,6 +476,17 @@ fn vote(
     descriptors: &[Value],
     key: &Key,
 ) -> Vec<u8> {
+    vote_at(state, change, st, descriptors, key, state.last_issued_ms())
+}
+
+fn vote_at(
+    state: &State,
+    change: authority::Change<'_>,
+    st: &colophon_law::model::Statement,
+    descriptors: &[Value],
+    key: &Key,
+    issued: i64,
+) -> Vec<u8> {
     let proofs = BTreeMap::from([(key.id.clone(), evidence::sign(&key.sk, st))]);
     let body = authority::signed_body(
         state,
@@ -484,7 +495,7 @@ fn vote(
         descriptors,
         &proofs,
         &key.id,
-        state.last_issued_ms(),
+        issued,
     )
     .unwrap();
     sign_body(&body, &[key])
@@ -492,95 +503,245 @@ fn vote(
 
 #[test]
 fn delayed_amendment_survives_checkpoint_and_veto_invalidates_it() {
-    let (a, vetoer, b) = (key(1), key(5), key(3));
-    let mut chain = account("delay", &a);
-    let mut guarded = Law::single(Validator::Key(a.id.clone()));
+    check_recorded_law_delay(false);
+}
+
+#[test]
+fn delayed_recovery_uses_the_home_recording_and_respects_veto() {
+    check_recorded_law_delay(true);
+}
+
+fn check_recorded_law_delay(recovery: bool) {
+    let f = fixture();
+    let (mut chain, h, _) = account_with_home(&f);
+    let vetoer = key(5);
+    let mut guarded = chain.state().law_in_force().clone();
+    guarded.amend = Validator::Key(f.a.id.clone());
     guarded.amend_delay = 20;
+    guarded.recovery = Validator::Key(f.b.id.clone());
+    guarded.recovery_delay = 40;
     guarded.veto = Validator::Key(vetoer.id.clone());
     adopt(
         &mut chain,
         &guarded,
         &[raw_controller(&vetoer, &key(6), "V", &["recover"])],
-        &[&a],
+        &[&f.a],
     );
     let current = chain.state();
-    let wanted = Law::single(Validator::Key(b.id.clone()));
-    let descriptors = [raw_controller(&b, &key(4), "B", &["control"])];
-    let direct = entry(&current, &wanted, &descriptors, &[&a]);
-    let statement = authority::statement(&current, &wanted);
-    let proposal = vote(
-        &current,
-        authority::Change::Propose(&wanted),
-        &statement,
-        &descriptors,
-        &a,
+    let mut wanted = current.law_in_force().clone();
+    wanted.amend = Validator::Key(f.b.id.clone());
+    let (statement, signer, delay) = if recovery {
+        (
+            authority::recovery_statement(&current, &wanted),
+            &f.b,
+            40 * SEC,
+        )
+    } else {
+        (authority::statement(&current, &wanted), &f.a, 20 * SEC)
+    };
+    let direct = entry(&current, &wanted, &[], &[&f.a]);
+    let mut direct_objects = chain.objects.clone();
+    direct_objects.entries.push(direct.clone());
+    assert!(
+        verify_history(&direct_objects, &Persisted::default(), chain.now)
+            .set_aside
+            .contains_key(&digest(&direct))
     );
+
+    let issued = current.last_issued_ms();
+    let received = issued + 2 * delay + 123;
+    let due = received + delay;
+    let proposal_kind = || {
+        if recovery {
+            authority::Change::ProposeRecovery(&wanted)
+        } else {
+            authority::Change::Propose(&wanted)
+        }
+    };
+    let proposal = vote(&current, proposal_kind(), &statement, &[], signer);
     let id = body_digest_of_env(&proposal);
-    chain.objects.entries.extend([direct.clone(), proposal]);
-    let v = chain.verdict();
-    assert!(v.set_aside.contains_key(&digest(&direct)));
-    let waiting = v.state.unwrap();
+    let home = home::HomeState::new(h.id.clone(), &chain.objects, vec![], received).unwrap();
+    let proposed = home::admit(&home, &proposal, &format_date(received));
+    assert!(proposed.result.is_ok(), "{:?}", proposed.result);
+    assert_eq!(proposed.receipts.len(), 1);
+    chain.objects.entries.push(proposal);
+    let waiting = chain.state();
     assert_eq!(waiting.law_in_force(), current.law_in_force());
-    let due = waiting.last_issued_ms() + 20 * SEC;
-    let record = |ms| {
+    let enact = |at| {
         envelope(
-            &authority::enact_body(&waiting, &id, ms).unwrap(),
+            &authority::enact_body(&waiting, &id, at).unwrap(),
             None,
             &[],
             &[],
         )
         .unwrap()
     };
-    let cp = Persisted::checkpoint(&chain.objects, &Persisted::default(), due);
-    let cp = Persisted::from_bytes(&cp.to_bytes().unwrap()).unwrap();
-    let replay = |bytes| {
-        verify_history(
-            &Objects {
-                entries: vec![bytes],
-                ..Default::default()
-            },
-            &cp,
-            due,
-        )
+    let just_one_sync = enact(issued + delay);
+    let check = |objects: &Objects, candidate: Vec<u8>, now, base: &Persisted| {
+        let mut objects = objects.clone();
+        objects.entries.push(candidate);
+        verify_history(&objects, base, now)
     };
-    let early = record(due - 1);
-    assert!(replay(early.clone())
+    let no_receipt = &chain.objects;
+    let dry = Persisted::default();
+    let immediate = check(no_receipt, just_one_sync.clone(), received, &dry);
+    assert!(matches!(
+        immediate.stop,
+        Some(colophon_core::v05::history::Stop::Held { .. })
+    ));
+    let held = home::admit(&proposed.state, &just_one_sync, &format_date(received));
+    assert!(matches!(
+        held.result,
+        Err(home::Refusal::Verification(Failure::Unavailable(_)))
+    ));
+    let signed_receipt = receipt(current.account().as_str(), &h, &id, received);
+    let recorded =
+        home::finish_receipt(&held.state, &id, &signed_receipt, &format_date(received)).unwrap();
+    let mut with_receipt = no_receipt.clone();
+    with_receipt.pending.push(signed_receipt.clone());
+    let cp = Persisted::checkpoint(&with_receipt, &dry, received);
+    let cp = Persisted::from_bytes(&cp.to_bytes().unwrap()).unwrap();
+
+    let too_early = enact(due - 1);
+    assert!(check(&with_receipt, too_early.clone(), due, &dry)
         .set_aside
-        .contains_key(&digest(&early)));
-    let enacted = replay(record(due)).state.unwrap();
+        .contains_key(&digest(&too_early)));
+    let ready = enact(due);
+    for now in [due - 1, due, due + SEC] {
+        assert!(matches!(
+            check(no_receipt, ready.clone(), now, &dry).stop,
+            Some(colophon_core::v05::history::Stop::Held { .. })
+        ));
+        let from_scratch = check(&with_receipt, ready.clone(), now, &dry);
+        let reopened = check(&Objects::default(), ready.clone(), now, &cp);
+        assert_eq!(from_scratch.branch, reopened.branch);
+        assert_eq!(
+            from_scratch.branch.len() as u64,
+            waiting.history().len() as u64 + u64::from(now >= due)
+        );
+    }
+    let mut with_head = no_receipt.clone();
+    for at in [received + SEC, received] {
+        with_head
+            .heads
+            .push(head(current.account().as_str(), &h, waiting.history().len() as u64, &id, at));
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            check(&with_head, ready.clone(), due, &dry).branch.last(),
+            Some(&body_digest_of_env(&ready))
+        );
+        with_head.heads.reverse();
+    }
+    let admitted = home::admit(&recorded, &ready, &format_date(due));
+    assert!(admitted.result.is_ok(), "{:?}", admitted.result);
+    let state = admitted
+        .state
+        .verified_history(due)
+        .unwrap()
+        .1
+        .state
+        .unwrap();
     assert_eq!(
-        enacted.law_in_force(),
+        state.law_in_force(),
         &current.law_in_force().install(&wanted)
     );
-    assert!(enacted.permits(&[b.id], "grant"));
 
-    let cancel = vote(
+    // The vetoer's own signature is recorded during the window, even though the
+    // proposal's signature is already older than the full delay.
+    let cancel = vote_at(
         &waiting,
         authority::Change::Cancel,
         &authority::cancel_statement(&waiting),
         &[],
         &vetoer,
+        received + 1,
     );
-    chain.objects.entries.push(cancel);
-    let cancelled = chain.state();
+    let vetoed = home::admit(&recorded, &cancel, &format_date(received + 1));
+    assert!(vetoed.result.is_ok(), "{:?}", vetoed.result);
+    let cancelled = vetoed.state.verified_history(due).unwrap().1.state.unwrap();
     let mut expected = current.law_in_force().clone();
     expected.revision += 1;
     assert_eq!(cancelled.law_in_force(), &expected);
     assert!(authority::enact_body(&cancelled, &id, due).is_err());
+    // Even a recording built at the cancelled revision cannot enact the vetoed proposal.
+    assert!(home::admit(&vetoed.state, &ready, &format_date(due))
+        .result
+        .is_err());
 
-    let repeated = vote(
-        &cancelled,
-        authority::Change::Propose(&wanted),
-        &statement,
-        &descriptors,
-        &a,
-    );
-    chain.objects.entries.push(repeated.clone());
-    let verdict = chain.verdict();
-    assert!(verdict.set_aside[&digest(&repeated)]
+    let repeated = vote_at(&cancelled, proposal_kind(), &statement, &[], signer, due);
+    assert!(check(
+        &Objects::default(),
+        repeated.clone(),
+        due,
+        &vetoed.state.persisted().unwrap()
+    )
+    .set_aside[&digest(&repeated)]
         .detail()
         .contains("revisions are stale"));
-    assert_eq!(verdict.branch, cancelled.history());
+}
+
+#[test]
+fn a_signed_act_uses_the_law_and_clock_at_the_home() {
+    use colophon_law::model::{Statement, What};
+
+    let f = fixture();
+    let (mut chain, h, _) = account_with_home(&f);
+    let old = chain.state();
+    let mut allowed = old.law_in_force().clone();
+    allowed.use_ = Validator::Nobody;
+    allowed.grants.push(Grant {
+        id: "everyday-key".into(),
+        holder: Validator::Key(f.b.id.clone()),
+        acts: vec!["everyday".into()],
+        pass_on: false,
+        expires: Some(((old.last_issued_ms() + SEC) / SEC) as u64),
+        since: 0,
+        reach: Level::Use,
+        cap: None,
+        budget: None,
+    });
+    allowed.sensitive = Validator::Key(f.b.id.clone());
+    allowed.levels.insert("everyday".into(), Level::Use);
+    allowed.levels.insert("sensitive".into(), Level::Sensitive);
+    let statement = |act: &str| Statement {
+        domain: evidence::DOMAIN.into(),
+        target: old.account().as_str().to_owned(),
+        what: What::Act(act.into()),
+        seen: vec![(old.account().as_str().to_owned(), old.law_revision())],
+    };
+    let everyday = statement("everyday");
+    let sensitive = statement("sensitive");
+    adopt(&mut chain, &allowed, &[], &[&f.a]);
+    let current = chain.state();
+    let at = current.last_issued_ms() + SEC;
+    let home = home::HomeState::new(h.id.clone(), &chain.objects, vec![], at).unwrap();
+    let act = |st: &State, statement| vote(st, authority::Change::Act, statement, &[], &f.b);
+    let admit = |home: &home::HomeState, st, statement| {
+        home::admit(home, &act(st, statement), &format_date(at))
+    };
+    let accepted = admit(&home, &current, &everyday);
+    assert!(accepted.result.is_ok(), "{:?}", accepted.result);
+    let object = body_digest_of_env(&act(&current, &everyday));
+    let receipt = receipt(current.account().as_str(), &h, &object, at);
+    let committed =
+        home::finish_receipt(&accepted.state, &object, &receipt, &format_date(at)).unwrap();
+    assert_eq!(
+        committed.verified_history(at).unwrap().1.branch.last(),
+        Some(&object)
+    );
+    assert!(admit(&home, &current, &sensitive).result.is_err());
+    assert!(
+        home::admit(&home, &act(&current, &everyday), &format_date(at + SEC))
+            .result
+            .is_err()
+    );
+
+    allowed.grants.retain(|grant| grant.id != "everyday-key");
+    adopt(&mut chain, &allowed, &[], &[&f.a]);
+    let revoked = chain.state();
+    let home = home::HomeState::new(h.id, &chain.objects, vec![], at).unwrap();
+    assert!(admit(&home, &revoked, &everyday).result.is_err());
 }
 
 #[test]

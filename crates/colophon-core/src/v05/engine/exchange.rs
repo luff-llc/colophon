@@ -968,6 +968,7 @@ impl<S: RecordSource> Engine<S> {
         let mut seq = acked + 1;
         while seq <= verified {
             let mut entries: Vec<Value> = Vec::new();
+            let mut envelopes = Vec::new();
             let from = seq;
             while seq <= verified && entries.len() < PAGE {
                 let Some(b) = branch
@@ -977,12 +978,22 @@ impl<S: RecordSource> Engine<S> {
                     break;
                 };
                 entries.push(serde_json::from_slice(b).map_err(|e| malformed(e.to_string()))?);
+                envelopes.push(b);
                 seq += 1;
             }
             if entries.is_empty() {
                 break;
             }
-            let body = canonical(&json!({"from": from, "entries": entries, "receipts": []}))?;
+            let receipts = crate::v05::history::home::authority_receipts(
+                envelopes,
+                &self.account.objects().pending,
+            )
+            .into_iter()
+            .take(PAGE)
+            .map(|bytes| serde_json::from_slice::<Value>(bytes))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| malformed(e.to_string()))?;
+            let body = canonical(&json!({"from": from, "entries": entries, "receipts": receipts}))?;
             self.enqueue(
                 home,
                 Tag::PushAuthority { last: seq - 1 },

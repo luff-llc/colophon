@@ -1610,8 +1610,9 @@ export class HomeSlot {
       await this.saveForward();
       return sendBatch(fwd.from, fwd.entries.map((e) => JSON.parse(unb64(e))));
     };
+    const receipts = (fwd.receipts ?? []).map((r) => JSON.parse(unb64(r)));
     const sendBatch = async (from, entries) => {
-      const body = JSON.stringify({ from, entries, receipts: [] });
+      const body = JSON.stringify({ from, entries, receipts });
       const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
       if (timeout <= 0) return 0;
       const r = await this.fetchPeer(`${base}/authority`, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body });

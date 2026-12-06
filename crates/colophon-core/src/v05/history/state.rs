@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 const SEC: i64 = 1_000;
 const DAY: i64 = 86_400 * SEC;
-const RECEIPT_WINDOW: i64 = 300 * SEC;
+pub(super) const RECEIPT_WINDOW: i64 = 300 * SEC;
 
 /// Why an entry wasn't applied.
 #[derive(Clone, Debug)]
@@ -776,6 +776,9 @@ pub(crate) fn raw_seq(bytes: &[u8]) -> Option<u64> {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Pending {
     pub transitions: BTreeMap<String, Vec<u8>>,
+    pub receipts: BTreeMap<String, Vec<Vec<u8>>>,
+    // Only the home may preview its incoming act at the time it is about to sign.
+    pub recording: Option<(String, i64)>,
 }
 impl Pending {
     pub fn parse(objs: &[Vec<u8>]) -> Self {
@@ -787,9 +790,16 @@ impl Pending {
                 bounds::TRANSITION_ENVELOPE,
                 false,
             ) {
-                if e.value.get("protocol").and_then(Value::as_str) == Some("colophon/transition/5")
-                {
-                    p.transitions.insert(e.digest.clone(), o.clone());
+                match e.value["protocol"].as_str() {
+                    Some("colophon/transition/5") => {
+                        p.transitions.insert(e.digest, o.clone());
+                    }
+                    Some("colophon/receipt/5") => {
+                        if let Some(target) = e.value["object"].as_str() {
+                            p.receipts.entry(target.into()).or_default().push(o.clone());
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -799,6 +809,7 @@ impl Pending {
 /// A head as parsed (not yet verified against a key).
 #[derive(Clone, Debug)]
 pub(crate) struct RawHead {
+    pub raw: Vec<u8>,
     pub env: RawEnvelope,
     pub by: String,
     pub seq: u64,
@@ -816,6 +827,7 @@ fn parse_head(bytes: &[u8], embedded: bool) -> Result<RawHead> {
     let (_, issued) = o.date("issued")?;
     let by = o.key_id("by")?;
     Ok(RawHead {
+        raw: bytes.to_vec(),
         env,
         by,
         seq,
@@ -1771,6 +1783,19 @@ pub(super) fn check_receipt(
     object: &str,
     object_issued: i64,
 ) -> Result<(String, i64)> {
+    check_receipt_with(s, bytes, object, object_issued, |by| {
+        s.home_key(by)
+            .ok_or_else(|| malformed("receipt by a key that is not a current home"))
+    })
+}
+
+pub(super) fn check_receipt_with(
+    s: &State,
+    bytes: &[u8],
+    object: &str,
+    object_issued: i64,
+    home_key: impl FnOnce(&str) -> Result<Vec<u8>>,
+) -> Result<(String, i64)> {
     let env =
         RawEnvelope::parse_bounded(bytes, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true)?;
     let mut o = Obj::new(env.value.clone(), "receipt")?;
@@ -1786,12 +1811,7 @@ pub(super) fn check_receipt(
     let (_, received) = o.date("received")?;
     let by = o.key_id("by")?;
     o.finish_closed()?;
-    // A receipt counts only from a current home: appointed by a final activation, its revocation
-    // not final, not excused (§8.7). Its grant's expiry does not end its witnessing (§8.5); one
-    // from another key is a wrong home, `malformed` (§8.5's table).
-    let key = s
-        .home_key(&by)
-        .ok_or_else(|| malformed("receipt by a key that is not a current home"))?;
+    let key = home_key(&by)?;
     #[cfg(test)]
     super::work::PENDING_CHECKS.with(|c| {
         let (t, r) = c.get();
@@ -2417,7 +2437,6 @@ pub(crate) fn apply(
     all: Vec<&Entry>,
     now_ms: i64,
 ) -> Step<State> {
-    let _ = (pending, heads);
     // A final layout raise stops the reader: nothing after it is applied (§1 "A stop", §20).
     if let Some(r) = s.stopped_at() {
         return Err(Failure::NewerFormat(format!(
@@ -2438,7 +2457,7 @@ pub(crate) fn apply(
                 e.seq != 2 || s.namespaces.is_empty(),
                 "seq 2 must introduce epochs",
             )?;
-            let mut n = s.apply_law(e)?;
+            let mut n = s.apply_law(e, pending, heads, now_ms)?;
             charge_rate(&mut n, e, true)?;
             Ok(n)
         }
@@ -2456,9 +2475,6 @@ pub(crate) fn apply(
         }
         _ => immediate(s, e),
     };
-    if e.is_enactment() && result.is_ok() && e.issued > now_ms {
-        return Err(Outcome::Held("law enactment is in the future".into()));
-    }
     if e.issued > now_ms.saturating_add(60 * SEC)
         && matches!(&result, Ok(_) | Err(Outcome::Fail(Failure::NewerFormat(_))))
     {
@@ -3955,6 +3971,7 @@ pub(super) fn covered_by_home_head(
     all: &[&Entry],
     y: &Entry,
     home: &str,
+    pending: &Pending,
 ) -> bool {
     // A head counts only when its home is current on the branch it covers at the seq it covers
     // (not finally revoked there) and unexpired at the head's own `issued` (§8.6, §13.3): a
@@ -3975,7 +3992,7 @@ pub(super) fn covered_by_home_head(
             && s.prepared
                 .verify_raw(&m.request.signing, &h.env.body, &h.env.signature)
                 .is_ok()
-            && home_current_at(s, all, y, home, &h.digest)
+            && home_current_at(s, all, y, home, &h.digest, pending, heads)
     })
 }
 
@@ -3984,7 +4001,15 @@ pub(super) fn covered_by_home_head(
 /// the entries from `y` to it, each applied to the state before it. The clock is not consulted
 /// (nothing is held for time), so the answer depends only on the entries. An entry on the way
 /// that does not apply leaves the head counting for nothing.
-fn home_current_at(s: &State, all: &[&Entry], y: &Entry, home: &str, head: &str) -> bool {
+fn home_current_at(
+    s: &State,
+    all: &[&Entry],
+    y: &Entry,
+    home: &str,
+    head: &str,
+    pending: &Pending,
+    heads: &HeadSet,
+) -> bool {
     let by_digest: BTreeMap<&str, &Entry> =
         all.iter().map(|e| (e.env.digest.as_str(), *e)).collect();
     let mut path: Vec<&Entry> = Vec::new();
@@ -4003,12 +4028,19 @@ fn home_current_at(s: &State, all: &[&Entry], y: &Entry, home: &str, head: &str)
         }
     }
     let mut st = s.clone();
+    let empty_pending = Pending::default();
+    let empty_heads = HeadSet::default();
     for e in path.into_iter().rev() {
+        let (pending, heads) = if e.is_law() {
+            (pending, heads)
+        } else {
+            (&empty_pending, &empty_heads)
+        };
         match apply(
             &st,
             e,
-            &Pending::default(),
-            &HeadSet::default(),
+            pending,
+            heads,
             all.to_vec(),
             i64::MAX,
         ) {
@@ -4052,7 +4084,8 @@ fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> 
             let (rec, other, ri, oi) = if xr { (x, y, i, j) } else { (y, x, j, i) };
             let (due, _) = due_and_object(s, rec);
             let primary = s.primary_home();
-            let covered = primary.is_some_and(|p| covered_by_home_head(s, heads, all, other, &p));
+            let covered = primary
+                .is_some_and(|p| covered_by_home_head(s, heads, all, other, &p, ctx.pending));
             let rec_idx = if xr { i } else { j };
             let finalized = rec.kind == "activate" && final_covers(ctx, rec, &valid[rec_idx].1);
             Some(if covered && other.issued <= due && !finalized {
@@ -4108,7 +4141,7 @@ fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> 
             let cov = |e: &Entry| {
                 homes
                     .iter()
-                    .filter(|h| covered_by_home_head(s, heads, all, e, h))
+                    .filter(|h| covered_by_home_head(s, heads, all, e, h, ctx.pending))
                     .count()
             };
             let (cx, cy) = (cov(x), cov(y));

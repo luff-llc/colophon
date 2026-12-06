@@ -580,6 +580,18 @@ impl Entry {
     fn is_enactment(&self) -> bool {
         self.is_law() && self.env.value["operation"] == "enact"
     }
+    fn needs_law_recording(&self) -> bool {
+        self.is_law()
+            && matches!(
+                self.env.value["operation"].as_str(),
+                Some("propose" | "proposeRecovery" | "act")
+            )
+    }
+
+    fn is_law_act(&self) -> bool {
+        self.is_law() && self.env.value["operation"] == "act"
+    }
+
     fn is_law(&self) -> bool {
         self.env.value["protocol"] == law::PROTOCOL && self.kind == "law"
     }
@@ -726,6 +738,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         .as_ref()
         .and_then(|cp| cp.state.as_ref().map(|saved| (cp, saved)));
     let mut retained_folded = true;
+    let mut retained_law = false;
     // Parse every entry; group candidates by (seq, previous). Unparseable entries are kept as
     // failures at their seq when nothing valid stands there.
     let mut by_seq: BTreeMap<u64, Vec<Result<Entry, Failure>>> = BTreeMap::new();
@@ -738,6 +751,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         // may have fewer retained envelopes, but each must name a folded body.
         if let Some((cp, saved)) = checkpoint {
             if index < cp.objects.entries.len() {
+                retained_law |= parsed.as_ref().is_ok_and(Entry::is_law);
                 retained_folded &= parsed.as_ref().is_ok_and(|entry| {
                     usize::try_from(entry.seq - 1)
                         .ok()
@@ -802,7 +816,11 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
     // particular a high-water marker never freezes a provisional branch.
     if let Some((cp, saved)) = checkpoint {
         let retained: std::collections::BTreeSet<&Vec<u8>> = cp.objects.entries.iter().collect();
+        // Recreate a proposal's ordering home from its place in the fold on reopen.
+        // Newly supplied receipts can also change the earliest authenticated recording.
+        let law_evidence = retained_law || saved.adopted();
         let safe = retained_folded
+            && (!law_evidence || (persisted.folded_here && incoming.pending.is_empty()))
             && !cp.conflicts
             && !cp.law_set_aside
             && cp.held_until.is_none_or(|t| now_ms < t)

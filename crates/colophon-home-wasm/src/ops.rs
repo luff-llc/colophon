@@ -20,7 +20,8 @@ use colophon_core::v05::engine::paths::{self, Kind};
 use colophon_core::v05::heads::HeadContext;
 use colophon_core::v05::history::envelope::AuthEnvelope;
 use colophon_core::v05::history::home::{
-    admit, admit_first, admit_pending_batch_notices, admit_with, FirstUpload, HomeState, ReceiptToSign, Refusal,
+    admit, admit_first_recorded, admit_pending_batch_notices, admit_with_receipts,
+    authority_receipts, FirstUpload, HomeState, ReceiptToSign, Refusal,
 };
 use colophon_core::v05::history::{
     verify_history, Claim, HomeStatus, Objects, Persisted, Principal, State, Stop, Verdict,
@@ -168,12 +169,17 @@ struct Loaded {
     home: Option<HomeState>,
 }
 impl Loaded {
-    fn booting_entries(&self) -> R<Vec<Vec<u8>>> {
-        self.slot
-            .booting
-            .iter()
-            .map(|e| B64.decode(e).map_err(|e| e.to_string()))
-            .collect()
+    fn booting_objects(&self) -> R<Objects> {
+        let mut objects = Objects::default();
+        for encoded in &self.slot.booting {
+            let bytes = B64.decode(encoded).map_err(|e| e.to_string())?;
+            if protocol_of(&bytes).as_deref() == Some("colophon/receipt/5") {
+                objects.pending.push(bytes);
+            } else {
+                objects.entries.push(bytes);
+            }
+        }
+        Ok(objects)
     }
     fn dump(&self) -> R<String> {
         let mut slot = Slot {
@@ -1147,10 +1153,12 @@ fn files_of(objects: &Objects, now_ms: i64) -> R<BTreeMap<String, Vec<u8>>> {
             at.push((d, e));
         }
     }
-    let branch: Option<Vec<String>> = by_seq
-        .values()
-        .any(|c| c.len() > 1)
-        .then(|| verify_history(objects, &Persisted::default(), now_ms).branch);
+    let branch: Option<Vec<String>> = (by_seq.values().any(|c| c.len() > 1)
+        || objects
+            .entries
+            .iter()
+            .any(|bytes| colophon_core::v05::history::law::recording_target(bytes).is_some()))
+    .then(|| verify_history(objects, &Persisted::default(), now_ms).branch);
     for (seq, candidates) in by_seq {
         let chosen = match &branch {
             None => candidates.first().map(|(_, b)| *b),
@@ -1217,10 +1225,7 @@ fn new_files(before: &Objects, after: &Objects, now_ms: i64) -> R<Vec<Value>> {
 fn files_before(l: &Loaded) -> R<Objects> {
     match &l.home {
         Some(h) => held(h),
-        None => Ok(Objects {
-            entries: l.booting_entries()?,
-            ..Default::default()
-        }),
+        None => l.booting_objects(),
     }
 }
 
@@ -1309,27 +1314,57 @@ fn post_authority(req: &Value) -> R<Value> {
             Some(h) => {
                 let later: Vec<Vec<u8>> =
                     entries[i + 1..].iter().filter_map(|e| canonical(e).ok()).collect();
-                let a = admit_with(&h, &b, &later, &now);
-                // A refused authenticated unknown-format entry carries the permanent stop
-                // in a.state, with no entry to store. Return it for commit before the 422.
+                // Evidence for an earlier held entry can arrive with a later authority page.
+                let h = if i == 0 && !receipt_bytes.is_empty() {
+                    let recorded = held(&h)?;
+                    authority_receipts(&recorded.entries, &receipt_bytes)
+                        .into_iter()
+                        .fold(h, |home, bytes| admit(&home, bytes, &now).state)
+                } else {
+                    h
+                };
+                let a = admit_with_receipts(&h, &b, &later, &receipt_bytes, &now);
                 l.home = Some(a.state);
                 sign.extend(signs(&a.receipts));
                 notify.extend(a.notices);
                 a.result
             }
             None => {
-                let held = l.booting_entries()?;
-                if held.len() >= MAX_FIRST_UPLOAD && seq as usize > held.len() {
+                let mut held = l.booting_objects()?;
+                if held.entries.len() >= MAX_FIRST_UPLOAD && seq as usize > held.entries.len() {
                     Err(Refusal::Verification(
                         colophon_core::v05::Failure::Unavailable("first upload is too long".into()),
                     ))
                 } else {
-                    match admit_first(&l.slot.home, &l.slot.account, &held, &b, &now) {
+                    // Only proof for the incoming entry belongs to this boot prefix.
+                    if let Some(receipt) = authority_receipts(std::iter::once(&b), &receipt_bytes)
+                        .into_iter()
+                        .next()
+                    {
+                        if !held.pending.contains(receipt) && held.pending.len() < MAX_FIRST_UPLOAD
+                        {
+                            held.pending.push(receipt.clone());
+                        }
+                    }
+                    match admit_first_recorded(
+                        &l.slot.home,
+                        &l.slot.account,
+                        &held.entries,
+                        &held.pending,
+                        &b,
+                        &now,
+                        &Default::default(),
+                    ) {
                         Ok(FirstUpload::Held(entries)) => {
-                            l.slot.booting = entries.iter().map(|e| b64(e)).collect();
+                            l.slot.booting = entries
+                                .iter()
+                                .chain(&held.pending)
+                                .map(|e| b64(e))
+                                .collect();
                             Ok(())
                         }
                         Ok(FirstUpload::Home(h)) => {
+                            l.slot.booting.clear();
                             l.home = Some(*h);
                             Ok(())
                         }
@@ -1689,6 +1724,15 @@ fn op_finish_head(req: &Value) -> R<Value> {
 // ---------------------------------------------------------------------------------------------
 // Reads (§14): from the state itself, so a read never sees a state its files do not match.
 
+fn page_receipts(entries: &[String], pending: &[Vec<u8>]) -> Vec<String> {
+    let bytes: Vec<_> = entries.iter().filter_map(|e| B64.decode(e).ok()).collect();
+    authority_receipts(&bytes, pending)
+        .into_iter()
+        .take(64)
+        .map(|r| b64(r))
+        .collect()
+}
+
 fn authority_page(req: &Value) -> R<Value> {
     let l = load(req)?;
     let now_ms = i64_of(req, "now")?;
@@ -1744,7 +1788,12 @@ fn authority_page(req: &Value) -> R<Value> {
             }
         }
     }
-    Ok(json!({"entries": entries, "more": more, "fork": v.fork}))
+    let receipts = v
+        .persisted
+        .objects()
+        .map(|objects| page_receipts(&entries, &objects.pending))
+        .unwrap_or_default();
+    Ok(json!({"entries": entries, "receipts": receipts, "more": more, "fork": v.fork}))
 }
 
 fn pending_page(req: &Value) -> R<Value> {
@@ -1923,7 +1972,8 @@ fn forward_entries(req: &Value) -> R<Value> {
         .take(64)
         .filter_map(|d| by_digest.get(d).map(|b| b64(b)))
         .collect();
-    Ok(json!({"from": from, "entries": entries, "exchange": exchange}))
+    let receipts = page_receipts(&entries, &objects.pending);
+    Ok(json!({"from": from, "entries": entries, "receipts": receipts, "exchange": exchange}))
 }
 
 /// Whether a peer's answer to `POST {peer}/pending` with one object delivered it: a 200, or a
