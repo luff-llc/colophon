@@ -7173,6 +7173,12 @@ public func FfiConverterTypeSessionEndpoint_lower(_ value: SessionEndpoint) -> U
 public protocol WebSocketClientProtocol: AnyObject, Sendable {
     
     /**
+     * Adds a header to the upgrade request, before `connected` (a relay's device connection
+     * signs in with headers). Names the client writes itself, and control characters, are refused.
+     */
+    func addHeader(name: String, value: String) throws 
+    
+    /**
      * The host connected (TCP, and TLS for a secure target): the upgrade request is written.
      */
     func connected(nowMs: Int64) throws  -> [WebSocketEffect]
@@ -7292,6 +7298,20 @@ public convenience init(url: String, random: Data, nowMs: Int64, config: WebSock
 
     
 
+    
+    /**
+     * Adds a header to the upgrade request, before `connected` (a relay's device connection
+     * signs in with headers). Names the client writes itself, and control characters, are refused.
+     */
+open func addHeader(name: String, value: String)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_websocketclient_add_header(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(name),
+        FfiConverterString.lower(value),uniffiCallStatus
+    )
+}
+}
     
     /**
      * The host connected (TCP, and TLS for a secure target): the upgrade request is written.
@@ -22200,6 +22220,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountrequest_step() != 26769) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_websocketclient_add_header() != 5529) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_websocketclient_connected() != 52102) {

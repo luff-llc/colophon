@@ -312,6 +312,10 @@ struct Pending {
     pong: bool,
 }
 
+/// Why a header was not added to the upgrade request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WsHeaderError(pub &'static str);
+
 /// One client connection's protocol state. Not `Debug`: it holds the masking seed.
 pub struct WsClient {
     config: WsConfig,
@@ -396,6 +400,37 @@ impl WsClient {
             reported: false,
             quiet: false,
         }
+    }
+
+    /// Adds a header to the upgrade request, before the host connects (the relay's device
+    /// connection needs its `Authorization` and device headers). The name is an HTTP token and
+    /// not one this machine writes itself (`Host`, `Upgrade`, `Connection`, `Sec-WebSocket-*`);
+    /// the value has no control characters. Refused once the request is out.
+    pub fn add_header(&mut self, name: &str, value: &str) -> Result<(), WsHeaderError> {
+        if self.phase != Phase::Connecting {
+            return Err(WsHeaderError("headers are added before the host connects"));
+        }
+        let token = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+        if name.is_empty() || name.len() > 64 || !name.bytes().all(token) {
+            return Err(WsHeaderError("a header name is an HTTP token"));
+        }
+        let lower = name.to_ascii_lowercase();
+        if ["host", "upgrade", "connection", "content-length", "transfer-encoding"].contains(&lower.as_str())
+            || lower.starts_with("sec-websocket-")
+        {
+            return Err(WsHeaderError("the WebSocket client writes that header itself"));
+        }
+        if value.len() > 4096 || value.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+            return Err(WsHeaderError("a header value has no control characters"));
+        }
+        if self.request.len() + name.len() + value.len() > 16 * 1024 {
+            return Err(WsHeaderError("the upgrade request is too large"));
+        }
+        // The request ends with the blank line: insert before it.
+        let end = self.request.len() - 2;
+        let line = format!("{name}: {}\r\n", value.trim_matches(|c| c == ' ' || c == '\t'));
+        self.request.splice(end..end, line.into_bytes());
+        Ok(())
     }
 
     /// Whether the connection is open for sending.

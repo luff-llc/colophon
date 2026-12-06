@@ -648,3 +648,35 @@ fn adversarial_heads() {
         assert!(h.reports.len() <= 2);
     }
 }
+
+#[test]
+fn upgrade_headers_are_added_before_connecting_and_checked() {
+    let mut c = client();
+    c.add_header("Authorization", "Bearer s3cret").unwrap();
+    c.add_header("X-Marginalia-Platform", "Android").unwrap();
+    for (n, v) in [
+        ("Host", "evil.test"),
+        ("sec-websocket-key", "x"),
+        ("Connection", "close"),
+        ("Bad Name", "x"),
+        ("", "x"),
+        ("X-Ok", "a\r\nInjected: 1"),
+        ("X-Ok", "a\nb"),
+    ] {
+        assert!(c.add_header(n, v).is_err(), "{n:?} {v:?} must be refused");
+    }
+    let effects = c.connected(T0);
+    let written: Vec<u8> = effects
+        .iter()
+        .filter_map(|e| match e {
+            WsEffect::Write { bytes, .. } => Some(bytes.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let text = String::from_utf8(written).unwrap();
+    assert!(text.contains("\r\nAuthorization: Bearer s3cret\r\nX-Marginalia-Platform: Android\r\n\r\n"), "{text}");
+    assert!(text.ends_with("\r\n\r\n"));
+    assert_eq!(text.matches("\r\n\r\n").count(), 1);
+    assert!(c.add_header("X-Late", "1").is_err());
+}

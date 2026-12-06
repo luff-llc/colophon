@@ -1233,6 +1233,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountrequest_step(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_websocketclient_add_header(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_websocketclient_connected(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_websocketclient_deadline(
@@ -1882,6 +1884,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_colophon_ffi_fn_constructor_websocketclient_new(`url`: RustBuffer.ByValue,`random`: RustBuffer.ByValue,`nowMs`: Long,`config`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_websocketclient_add_header(`ptr`: Long,`name`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_websocketclient_connected(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_websocketclient_deadline(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2874,6 +2878,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountrequest_step() and 0xFFFF) != 26769) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_add_header() and 0xFFFF) != 5529) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_websocketclient_connected() and 0xFFFF) != 52102) {
@@ -13198,6 +13205,12 @@ public object FfiConverterTypeSessionEndpoint: FfiConverter<SessionEndpoint, Lon
 public interface WebSocketClientInterface {
     
     /**
+     * Adds a header to the upgrade request, before `connected` (a relay's device connection
+     * signs in with headers). Names the client writes itself, and control characters, are refused.
+     */
+    fun `addHeader`(`name`: kotlin.String, `value`: kotlin.String)
+    
+    /**
      * The host connected (TCP, and TLS for a secure target): the upgrade request is written.
      */
     fun `connected`(`nowMs`: kotlin.Long): List<WebSocketEffect>
@@ -13367,6 +13380,25 @@ open class WebSocketClient: Disposable, AutoCloseable, WebSocketClientInterface
             UniffiLib.uniffi_colophon_ffi_fn_clone_websocketclient(handle, status)
         }
     }
+
+    
+    /**
+     * Adds a header to the upgrade request, before `connected` (a relay's device connection
+     * signs in with headers). Names the client writes itself, and control characters, are refused.
+     */
+    @Throws(AccountException::class)override fun `addHeader`(`name`: kotlin.String, `value`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_websocketclient_add_header(
+        it,
+        
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`value`),_status)
+}
+    }
+    
+    
 
     
     /**
