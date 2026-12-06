@@ -81,6 +81,20 @@ fn world_json(w: &World) -> Value {
     Value::Object(w.accounts.iter().map(|(id, l)| (id.clone(), law_json(l))).collect::<Map<_, _>>())
 }
 
+fn proposal_json(p: &model::Proposal) -> Value {
+    json!({"target": p.target, "law": law_json(&p.new_law), "keys": p.keys, "madeAt": p.made_at, "revision": p.revision})
+}
+
+fn parse_proposal(j: &Value) -> Result<model::Proposal, FileError> {
+    Ok(model::Proposal {
+        target: u(j, "target")?,
+        new_law: parse_law(&j["law"])?,
+        keys: keys(j, "keys")?,
+        made_at: j["madeAt"].as_u64().ok_or_else(|| FileError("\"madeAt\" must be a whole number of seconds".into()))?,
+        revision: j["revision"].as_u64().ok_or_else(|| FileError("\"revision\" must be a whole number".into()))?,
+    })
+}
+
 fn handle(text: &str) -> Result<Value, FileError> {
     let j = parse_json(text)?;
     let names = JsonNames(&j["names"]);
@@ -174,6 +188,53 @@ fn handle(text: &str) -> Result<Value, FileError> {
                 }))
                 .collect();
             Ok(json!({"accounts": accts}))
+        }
+        // What an owner may want to know about a law: never a refusal (Lean `Tools`: `warnings`).
+        "warnings" => {
+            let w = world(&j)?;
+            let t = u(&j, "target")?;
+            let list: Vec<Value> = model::warnings(&w, &t).into_iter().map(|x| match x {
+                model::Warning::GrantToBareKey { grant, key } => json!({"warning": "grantToBareKey", "grant": grant, "key": key}),
+                model::Warning::LawFrozen => json!({"warning": "lawFrozen"}),
+                model::Warning::LawOpen => json!({"warning": "lawOpen"}),
+                model::Warning::NamesMissingAccount(a) => json!({"warning": "namesMissingAccount", "account": a}),
+                model::Warning::VetoOpen => json!({"warning": "vetoOpen"}),
+                model::Warning::LockedOut => json!({"warning": "lockedOut"}),
+            }).collect();
+            Ok(json!({"warnings": list}))
+        }
+        // A change of law that waits (Lean `Guards.lean`: `propose`). The caller keeps the proposal
+        // it gets back and passes it to "enact" after the law's delay.
+        "propose" => {
+            let w = world(&j)?;
+            let t = u(&j, "target")?;
+            let new_law = parse_law(&j["law"])?;
+            let ks = keys(&j, "keys")?;
+            match model::propose(&w, now(&j)?, &ks, &t, new_law) {
+                Some(p) => {
+                    let delay = w.law(&t).map_or(0, |l| l.amend_delay);
+                    Ok(json!({"ok": true, "proposal": proposal_json(&p), "enactFrom": p.made_at.saturating_add(delay)}))
+                }
+                None => Ok(json!({"ok": false, "why": w.law(&t).map_or_else(|| format!("no account {t}"), |l| format!("changing this law asks for {}", validator_text(&l.amend, &names)))})),
+            }
+        }
+        // Lean `Guards.lean`: `enact`: the delay has passed, the law has not moved, the proposers still speak.
+        "enact" => {
+            let w = world(&j)?;
+            let p = parse_proposal(&j["proposal"])?;
+            match model::enact(&w, now(&j)?, &p) {
+                Some(next) => Ok(json!({"ok": true, "world": world_json(&next)})),
+                None => Ok(json!({"ok": false, "why": "not yet, or the law moved since it was proposed, or the proposers no longer speak"})),
+            }
+        }
+        // Lean `Guards.lean`: `cancel`: the law moves to its next revision unchanged.
+        "cancel" => {
+            let w = world(&j)?;
+            let t = u(&j, "target")?;
+            match model::cancel(&w, &keys(&j, "keys")?, &t) {
+                Some(next) => Ok(json!({"ok": true, "world": world_json(&next)})),
+                None => Ok(json!({"ok": false, "why": "only those who may change this law, or veto it, can cancel"})),
+            }
         }
         "graph" => Ok(json!({"mermaid": mermaid(&world(&j)?, &names)})),
         other => Err(FileError(format!("unknown op \"{other}\""))),
