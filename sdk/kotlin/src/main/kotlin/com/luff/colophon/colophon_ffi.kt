@@ -749,6 +749,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_parse_registration(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_websocket_default_config(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_websocket_target(
@@ -1866,6 +1868,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_webauthn_prf_input(`salt`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_parse_registration(`attestationObject`: RustBuffer.ByValue,`rp`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_websocket_default_config(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_websocket_target(`url`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2056,6 +2060,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_webauthn_prf_input() and 0xFFFF) != 20595) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_parse_registration() and 0xFFFF) != 15451) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_websocket_default_config() and 0xFFFF) != 22133) {
@@ -23076,6 +23083,22 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
         
         FfiConverterByteArray.lower(`salt`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Check registration RP binding and extract descriptor JSON without attestation trust.
+         */
+    @Throws(AccountException::class) fun `parseRegistration`(`attestationObject`: kotlin.ByteArray, `rp`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_parse_registration(
+    
+        
+        FfiConverterByteArray.lower(`attestationObject`),
+        FfiConverterString.lower(`rp`),_status)
 }
     )
     }

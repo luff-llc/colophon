@@ -5,34 +5,37 @@ publisher share, and a Keystore key cannot leave the app that made it, so on And
 
 - **Each app is its own member** with its own non-exportable Android Keystore key, shown in the library as
   "Taupe on Pixel 9". It asks only for the kinds of data that app uses.
-- **The passkey lets each app in, once.** The first app creates the library with the person's passkey. An app installed
-  later finds the library through the LUFF apps already installed and asks the passkey once; after that it opens alone.
+- **The first app makes the library at once, with its own key** (Android Keystore, never exported), as on Apple. When
+  the person adds a passkey ("LUFF library, made in Taupe, December 2026", user handle the library ID) the library gets
+  its home in the same change.
+- **The passkey lets each later app in, once.** An app installed later finds the library through the LUFF apps already
+  installed and asks the passkey once; after that it opens alone. Until a passkey exists, a later app waits
+  (`NO_PASSKEY_YET`) or is let in from another device.
 - **Nothing secret passes between apps.** `DeviceLibraryProvider`, which this library's manifest adds to every app,
   answers only apps signed with every certificate the app is signed with. It gives the library ID, the home and the
   passkey's key ID, and, for a library without a home, the library's authority objects, which the receiver verifies
   before storing.
 
-## Use
+## Use: the shared flow
+
+Every LUFF app on Android uses one flow and one passkey path, and keeps no join code of its own.
 
 ```kotlin
 val app = AndroidDevice.app(context, appName = "Taupe", namespaces = listOf("listening.podcasts"))
-val owner = storedPasskeyDescriptor?.let { PasskeyProvider.restore(it, credentials) } ?: noOwner
+val settings = LibraryFlowSettings(appName = "Taupe", relyingParty = "id.luff.works",
+    homeFor = { account -> "$homeBase/v1/libraries/$account/" }, homeLabel = "LUFF",
+    homeRequest = { account, home -> provision(account, home) })   // POST /v1/provision
+val flow = AndroidDevice.flow(context, app, settings, CredentialManagerAdapter(activity))
 
-when (val opening = ColophonDevice.open(app, owner)) {
-    is DeviceOpening.Opened -> use(opening.session)
-    is DeviceOpening.NeedsPasskey -> {
-        // One system prompt. Store passkey.registrationDescriptor() and pass the same provider to open() next launch.
-        val session = ColophonDevice.letIn(app, credentialManagerPasskeys) { passkey ->
-            PasskeyProvider.restore(passkey.registrationDescriptor(), credentials)
-        }
-        use(session)
-    }
-    DeviceOpening.NoLibrary -> {
-        // Create with a new passkey (one prompt), or join from another device.
-        use(ColophonDevice.create(app, home, newPasskey))
-    }
-}
+flow.start()             // Open at once (first app), Open (already in), or NeedsPasskey (another app made the library)
+flow.letIn()             // NeedsPasskey: one passkey prompt, then Open
+flow.addPasskey()        // Open with hasPasskey == false: the nudge; makes the passkey and gives the library its home
+flow.leave()             // this app only; the other apps stay in
 ```
+
+`flow.state` is `Starting`, `Open(session, hasPasskey)`, `NeedsPasskey(note)` or `Unavailable`; `flow.notice` says what
+went wrong (`PASSKEY_CANCELLED`, `NO_PASSKEY_YET`, `PENDING`, `COULD_NOT_FINISH`). Underneath, `ColophonDevice.open`,
+`letIn`, `create`, `addPasskey` and `leave` are public for an app that needs them directly.
 
 `ColophonDevice.leave(app)` takes only this app out on this device; the other apps stay in. Removing an app's member
 is done from another device or with the passkey.
@@ -42,5 +45,5 @@ is done from another device or with the passkey.
 - A library made on iPhone without a passkey: Android apps are let in from another device or the CLI until a passkey is
   added.
 - A library without a home, with no other LUFF app installed: there is nothing to join from.
-- "Add security key" on Android (the core supports a security key as a second controller; no screen yet).
-- A shared Android library-flow state machine like Apple's `DeviceLibraryFlow`: each app drives the three outcomes above.
+- "Add security key" on Android (the core supports a security key as a second controller; no registration step yet).
+- Shared Compose screens for the flow's states: each app still draws its own (Typecase Compose is the place).

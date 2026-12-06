@@ -13,6 +13,9 @@ import android.os.Bundle
 import android.provider.Settings
 import com.luff.colophon.session.AsyncKeyProvider
 import com.luff.colophon.session.DeviceApp
+import com.luff.colophon.session.DeviceLibraryFlow
+import com.luff.colophon.session.LibraryFlowSettings
+import org.luff.colophon.keys.CredentialClient
 import com.luff.colophon.session.DeviceAuthority
 import com.luff.colophon.session.DeviceNote
 import com.luff.colophon.session.DeviceSibling
@@ -37,6 +40,7 @@ object AndroidDevice {
     const val LIBRARY = "device"
     internal const val ACTION = "org.luff.colophon.DEVICE_LIBRARY"
     private const val KEY_ALIAS = "org.luff.colophon.device.member"
+    private const val OWNER_ALIAS = "org.luff.colophon.device.owner"
 
     fun app(
         context: Context,
@@ -55,6 +59,16 @@ object AndroidDevice {
 
     /** This app's member key: made on first use in Android Keystore (StrongBox first, then the TEE), never exported. */
     fun memberKeys(context: Context): AsyncKeyProvider = AndroidSession.memberKeys(context, KEY_ALIAS)
+
+    /**
+     * This app's owner key: the controller of a library this app makes, so the library is made without a prompt, as on
+     * Apple. Android Keystore (StrongBox first, then the TEE), never exported, used without asking the person.
+     */
+    fun ownerKeys(context: Context): AsyncKeyProvider = AndroidSession.memberKeys(context, OWNER_ALIAS)
+
+    /** The shared library flow for this app: `start()` at launch, then show its state. */
+    fun flow(context: Context, app: DeviceApp, settings: LibraryFlowSettings, credentials: CredentialClient): DeviceLibraryFlow =
+        DeviceLibraryFlow(app, settings, AndroidLibraryPasskeys(context, settings.relyingParty, credentials), ownerKeys(context.applicationContext))
 
     /** The name the person gave the device, else its model ("Pixel 9"). */
     fun deviceName(context: Context): String =
