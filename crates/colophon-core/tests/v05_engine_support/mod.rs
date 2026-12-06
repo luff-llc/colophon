@@ -245,12 +245,17 @@ pub fn create(namespaces: &[&str]) -> Fixture {
 }
 /// The same, with every key different (`v`): another account.
 pub fn create_v(namespaces: &[&str], v: u8) -> Fixture {
+    create_with_owner_label(namespaces, v, "Mac")
+}
+
+pub fn create_with_owner_label(namespaces: &[&str], v: u8, owner_label: &str) -> Fixture {
     let mut host = Host::new();
     host.counter = u32::from(v) * 50;
     let d = host.identity(10 + v);
     let k = host.kit(20 + v);
     let p = host.passkey();
-    let params = params(&mut host, &d, &p, &k, namespaces);
+    let mut params = params(&mut host, &d, &p, &k, namespaces);
+    params.controllers[0]["label"] = json!(owner_label);
     let mut creation = Creation::begin(params, Identity::Controller(d.clone()), T0).unwrap();
     assert_eq!(
         creation.prf_requests().len(),

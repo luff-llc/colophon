@@ -68,11 +68,6 @@ func memberReadiness(_ member: AccountMember?, nowMs: Int64, namespaces: [String
 /// A refusal that carries the fresh snapshot so the facade shows what the person must now see.
 struct SessionRefusal: Error { let snapshot: SessionSnapshot; let error: SessionError }
 
-extension SessionWorker {
-    /// What a write says when this reader is stopped for the account: reads go on, writes need a newer Colophon.
-    static let updateToWrite = "Update to a newer Colophon to keep writing to this library. What this device holds stays readable."
-}
-
 /// A batch write stopped at `index`: `receipts` are the durable commands before it, `snapshot` the one built after them
 /// or the error that kept it from being built (nil when nothing was written and the engine is unchanged).
 struct BatchStop: Error { let receipts: [WriteReceipt]; let index: Int; let error: any Error; let snapshot: Result<SessionSnapshot, any Error>? }
@@ -1821,12 +1816,12 @@ actor SessionWorker {
     private func writable(observed: UInt64, namespaces: [String: UInt64]? = nil, touched: Set<String> = []) async throws -> (ColophonEngine, KeyCustody) {
         // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
         if let settled = try await reconcileEngine() {
-            if settled.phase.isStopped { throw ColophonError.newerFormat(code: "newerFormat", detail: Self.updateToWrite) }
+            if settled.phase.isStopped { throw await stoppedWriteError() }
             throw SessionRefusal(snapshot: settled, error: .notReady)
         }
         guard try await readyForWrite(), let engine, let custody = memberCustody else {
             let built = try await build()
-            if built.phase.isStopped { throw ColophonError.newerFormat(code: "newerFormat", detail: Self.updateToWrite) }
+            if built.phase.isStopped { throw await stoppedWriteError() }
             throw SessionRefusal(snapshot: built, error: .notReady)
         }
         let current: Bool
@@ -1837,6 +1832,11 @@ actor SessionWorker {
         }
         guard current else { throw SessionRefusal(snapshot: try await build(), error: .staleRevision) }
         return (engine, custody)
+    }
+
+    private func stoppedWriteError() async -> ColophonError {
+        let detail = try? await engine?.run { try $0.status().detail }
+        return .newerFormat(code: "newerFormat", detail: detail ?? "Update to a newer Colophon to keep writing to this library. What this device holds stays readable.")
     }
 
     /// A command this session may write: a configured namespace, write access, and a payload within its ceiling.
@@ -2227,7 +2227,6 @@ actor SessionWorker {
                     } else {
                         stopped = .callNotBound("a request for another host than the configured home"); break homeLoop
                     }
-                    if request.method != .get { progress = true }
                     let answer: HttpAnswer
                     do { answer = try await target.transport.send(request) }
                     catch HomeTransportError.responseTooLarge(let limit) { stopped = .responseTooLarge(limit: limit); break homeLoop }
@@ -2235,11 +2234,14 @@ actor SessionWorker {
                     // A transport the host supplied is held to the same bound.
                     let limit = HomeLimits.responseBytes(for: request.url)
                     guard answer.body.count <= limit else { stopped = .responseTooLarge(limit: limit); break homeLoop }
+                    if request.method != .get, answer.status < 400 { progress = true }
                     // A home's answer that carries a §1 result (spec §14, §19): read only the `result`, validated against
                     // the result grammar and bounded (`HomeRefusal`), never any other byte of the body. It is the home's
                     // word about one request, not a verified state of the account.
                     var refusedCall: HomeProblem?
-                    if request.home == home.id, let refusal = HomeRefusal(status: answer.status, headers: answer.headers, body: answer.body) {
+                    let authorityUpload = request.method == .post && request.url == homePrefix + "authority"
+                    if request.home == home.id, let refusal = HomeRefusal(status: answer.status, headers: answer.headers, body: answer.body),
+                       !(authorityUpload && (refusal.status == 422 || refusal.status == 403)) {
                         if let wait = refusal.retryAfterSeconds { notBefore[home.id] = now.addingTimeInterval(Double(wait)) }
                         if refusal.isHomeUnavailable {
                             // `503 {"result":"unavailable"}` (a stopped or overloaded home, §13.6): the home is not available.
@@ -2286,6 +2288,11 @@ actor SessionWorker {
                     }
                     prefetched = next
                     for fault in report.faults {
+                        if fault.code == "newerFormat", fault.what == "authority", let warning = fault.why {
+                            let issue = HomeIssue(home: home.id, problem: .authorityDeferred(warning: warning))
+                            if !result.issues.contains(issue) { result.issues.append(issue) }
+                            continue
+                        }
                         result.faults.append(HomeFault(home: home.id, fault: fault))
                         if fault.kind == .unauthorized { result.unauthorized = true }
                     }

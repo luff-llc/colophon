@@ -142,6 +142,13 @@ pub(crate) fn fault_of(f: &Fault) -> ExchangeFault {
             o.what = Some(what.clone());
             o.code = Some(code.clone());
         }
+        Fault::AuthorityDeferred { home, detail } => {
+            o.kind = ExchangeFaultKind::Refused;
+            o.home = home.clone();
+            o.what = Some("authority".into());
+            o.code = Some("newerFormat".into());
+            o.why = Some(detail.clone());
+        }
         Fault::Conflict { home, path } => {
             (o.kind, o.home, o.path) = (
                 ExchangeFaultKind::Conflict,

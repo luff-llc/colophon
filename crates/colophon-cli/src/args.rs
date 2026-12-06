@@ -41,6 +41,7 @@ a library's owner (in its own --dir):
                       its setup code); with this key alone it waits the recovery delay
   write <namespace> <kind> <json> [--propose]
                       write one record as the acting member (a suggestion with --propose)
+  rename <id> <name>  a write-level display name change; undo it by renaming again
   say <text> [--to <member>]   a short message in notes (anyone reading notes reads it)
   inbox [--since <cursor>] [--watch]
                       messages to this member or to everyone; --watch prints each as it comes
@@ -423,7 +424,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "request" | "approve" | "members" | "revoke" | "proposals" | "accept"
         | "decline" | "import" | "namespace" | "namespaces" | "kinds" | "home" | "homes"
-        | "write" | "read" | "say" | "inbox" | "sign" | "mcp-pairings" | "mcp-approve"
+        | "write" | "read" | "rename" | "say" | "inbox" | "sign" | "mcp-pairings" | "mcp-approve"
         | "mcp-deny" | "mcp-revoke" | "mcp-code" | "mcp-status" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),

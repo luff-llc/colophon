@@ -298,8 +298,7 @@ fn update_only_law_keeps_answers_and_writes_nothing_at_the_home() {
     let refused = home::admit(&home, &update, &clock);
     assert!(matches!(
         &refused.result,
-        Err(home::Refusal::Verification(Failure::Unavailable(detail)))
-            if detail.contains("requires an update")
+        Err(home::Refusal::UnreadableEntry { kind, version: None }) if kind == "law"
     ));
     assert_eq!(home.to_bytes().unwrap(), refused.state.to_bytes().unwrap());
 
@@ -329,7 +328,7 @@ fn update_only_law_keeps_answers_and_writes_nothing_at_the_home() {
     assert!(verdict.stop.is_none());
     assert!(matches!(
         &verdict.set_aside[&digest(&update)],
-        Failure::Unavailable(_)
+        Failure::NewerFormat(detail) if detail.contains("requires an update")
     ));
     for entry in [&unsigned, &wrong_proof, &wrong_law, &unapproved] {
         let failure = &verdict.set_aside[&digest(entry)];

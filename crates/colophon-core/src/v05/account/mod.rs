@@ -1226,6 +1226,9 @@ impl Account {
         if s.stopped.is_none() {
             s.stopped = self.floor();
         }
+        if s.stopped.is_some() {
+            s.detail = Some(self.stopped_write_message());
+        }
         s
     }
     /// `Some` when this reader is **stopped** for the account (§1 "A stop"): a final layout
@@ -1257,14 +1260,20 @@ impl Account {
     /// §1 "A stop": a stopped reader's host builds no entry, transition, veto, record or move
     /// step and asks to be updated: `newerFormat`.
     pub(crate) fn refuse_if_stopped(&self) -> Result<()> {
-        match self.stop_seq() {
-            Some(seq) => Err(crate::v05::Failure::NewerFormat(format!(
-                "Update to a newer Colophon to keep writing to this library: entry {seq} is in a \
-                 format Colophon {} cannot read. What this device holds stays readable.",
-                env!("CARGO_PKG_VERSION")
-            ))),
-            None => Ok(()),
+        if self.stop_seq().is_some() {
+            return Err(crate::v05::Failure::NewerFormat(self.stopped_write_message()));
         }
+        Ok(())
+    }
+
+    fn stopped_write_message(&self) -> String {
+        let release = self
+            .d
+            .verdict
+            .required_version
+            .as_deref()
+            .map_or_else(|| "a newer Colophon".into(), |v| format!("Colophon {v}"));
+        format!("Update to {release} to keep writing to this library. What this device holds stays readable.")
     }
     /// §1 "A stop", §12.3 step 4: a stopped reader builds no link or call and runs no exchange
     /// pass, whatever S would be: `unavailable`.
@@ -1961,6 +1970,14 @@ impl Account {
     /// no secret, but the engine must not take verified state from a caller, so it reads this).
     pub(crate) fn record_authority(&self) -> &crate::v05::records::RecordAuthority {
         &self.d.auth
+    }
+
+    /// Refusal handling compares law standing against the prefix the home acknowledged.
+    pub(crate) fn authority_prefix(&self, seq: u64) -> Option<crate::v05::history::State> {
+        let anchor = self.branch_digests().get(seq.checked_sub(1)? as usize)?;
+        crate::v05::history::home::verify_branch(&self.objects, &self.persisted, anchor, self.now_ms)
+            .ok()
+            .filter(|state| state.seq() == seq)
     }
     /// The epoch keys this account holds, for the engine's blob and live-state work.
     /// Crate-private: nothing outside the crate can read a key through it.

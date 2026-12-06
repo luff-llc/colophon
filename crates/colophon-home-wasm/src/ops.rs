@@ -1236,6 +1236,10 @@ fn refusal(r: &Refusal) -> Value {
     match r {
         Refusal::Conflict => json!({"outcome": "conflict"}),
         Refusal::PrimaryRequired(e) => json!({"outcome": "primary", "endpoints": e}),
+        Refusal::UnreadableEntry { kind, version } => json!({
+            "outcome": "refused", "result": r.code(),
+            "unreadableKind": kind, "requiredVersion": version,
+        }),
         other => json!({"outcome": "refused", "result": other.code()}),
     }
 }
@@ -1382,6 +1386,9 @@ fn post_authority(req: &Value) -> R<Value> {
             }
             Err(r) => {
                 outcome = refusal(&r);
+                if matches!(r, Refusal::UnreadableEntry { .. }) {
+                    outcome["refusedSeq"] = json!(seq);
+                }
                 break;
             }
         }
@@ -1404,9 +1411,13 @@ fn post_authority(req: &Value) -> R<Value> {
         }
     }
     let after = files_before(&l)?;
+    let stored = new_files(&before, &after, now_ms)?;
     let mut out = outcome;
+    if out.get("unreadableKind").is_some() {
+        out["nothingStored"] = json!(stored.is_empty());
+    }
     out["state"] = json!(l.dump()?);
-    out["store"] = json!(new_files(&before, &after, now_ms)?);
+    out["store"] = json!(stored);
     out["sign"] = json!(sign);
     out["notify"] = json!(notify);
     out["accepted"] = json!(accepted);
