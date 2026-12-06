@@ -1152,8 +1152,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                             // the home's word about one request, not a verified state of the account.
                             var refusedCall: HomeProblem? = null
                             val refusal = if (request.home == home.id) HomeRefusal.of(answer.status.toInt(), answer.headers, answer.body) else null
-                            if (refusal != null && !(refusal.status == 422 && refusal.code == "newerFormat" &&
-                                    request.method == HttpMethod.POST && request.url.endsWith("/authority"))) {
+                            val authorityUpload = request.method == HttpMethod.POST && request.url == base(configured.endpoint) + "/authority"
+                            if (refusal != null && !(authorityUpload && (refusal.status == 422 || refusal.status == 403))) {
                                 refusal.retryAfterSeconds?.let { notBefore[home.id] = nowMs + it * 1000L }
                                 if (refusal.isHomeUnavailable) {
                                     // `503 {"result":"unavailable"}` (a stopped or overloaded home, §13.6): the home is not

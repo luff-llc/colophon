@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const WINDOW: i64 = 300_000;
+const AUTHORITY_FACT: &str = "authority:";
+const MAX_AUTHORITY_FACTS: usize = 64;
 /// The persisted format of [`HomeState`]: 2 stores bytes as base64 and keeps the checkpoint's
 /// pending objects and heads replaced, not merged.
 const STATE_VERSION: u32 = 2;
@@ -909,7 +911,7 @@ fn admit_full(
             .retain(|p| stopped || p.expires_ms.is_none_or(|e| now_ms <= e));
         if next.pending.len() != before {
             let kept: BTreeSet<String> = next.pending.iter().map(|p| p.digest.clone()).collect();
-            next.facts.retain(|d, _| kept.contains(d));
+            next.facts.retain(|d, _| d.starts_with(AUTHORITY_FACT) || kept.contains(d));
             next.drafts.retain(|d, _| kept.contains(d));
         }
         // Receipts of objects that never came expire (`unmatched_expiry`).
@@ -1501,16 +1503,37 @@ fn admit_entry(
         entries: vec![incoming.to_vec()],
         ..Default::default()
     };
+    let sighting = format!("{AUTHORITY_FACT}{}", env.digest);
+    let first_seen = next.facts.get(&sighting).map_or(now_ms, |fact| fact.first_seen_ms);
     // Verify authority and schema before home-side refusals; no invalid bytes enter storage.
     let verdict = verify_history(&objects, persisted, now_ms.max(entry.issued));
     if let Some(stop) = verdict.stop {
-        // An entry this home cannot read, at N+1 on our own head, is set aside: refused and not
-        // retained, and the home is NOT stopped (galley issue 178, gap 1). One unreadable entry
-        // must never stop a library for everyone; the devices that can read it keep it, and the
-        // home takes it once it is updated. Only a final layout raise (below) stops a home.
+        // For an unreadable entry at N+1 only keep a timely, authenticated sighting. It is a
+        // fact about the signed body, never history, pending data or a reason to stop.
         if verdict.stopped == Some(entry.seq)
             && verdict.state.as_ref().is_some_and(|s| s.history() == st.history())
         {
+            if !recording {
+                if entry.issued > now_ms.saturating_add(60_000) {
+                    return Err(Refusal::Early);
+                }
+                if !covered && entry.issued < first_seen.saturating_sub(WINDOW) {
+                    return Err(Refusal::Late);
+                }
+                if !next.facts.contains_key(&sighting) {
+                    if next.facts.range(AUTHORITY_FACT.to_owned()..)
+                        .take_while(|(key, _)| key.starts_with(AUTHORITY_FACT))
+                        .count() >= MAX_AUTHORITY_FACTS
+                    {
+                        return Err(Failure::Unavailable("unreadable authority sighting capacity".into()).into());
+                    }
+                    next.facts.insert(sighting, Fact {
+                        first_seen_ms: now_ms,
+                        serving: Vec::new(),
+                        refuse_activation: false,
+                    });
+                }
+            }
             return Err(Refusal::UnreadableEntry {
                 version: super::entry_format_version(&entry.kind)
                     .filter(|version| super::newer_release(version)),
@@ -1536,7 +1559,8 @@ fn admit_entry(
     // `refused:late`, except at a non-primary home for an immediate entry a primary head
     // covers: the primary admitted it in time (its clock is the one the rule is about), and a
     // home that was offline must be able to take what the primary admitted meanwhile.
-    if (!recording || full) && !covered && entry.issued < now_ms.saturating_sub(WINDOW) {
+    let admission_time = if recording { now_ms } else { first_seen };
+    if (!recording || full) && !covered && entry.issued < admission_time.saturating_sub(WINDOW) {
         return Err(Refusal::Late);
     }
     if !recording && !covered {
@@ -1546,6 +1570,8 @@ fn admit_entry(
     }
     objects.pending = next.pending.iter().map(|p| p.envelope.clone()).collect();
     next.set_checkpoint(Persisted::checkpoint(&objects, persisted, now_ms).to_bytes()?);
+    // The sightings were alternatives for N+1. The verified branch has now advanced.
+    next.facts.retain(|key, _| !key.starts_with(AUTHORITY_FACT));
     Ok(suspend_notice(&entry, st).into_iter().collect())
 }
 

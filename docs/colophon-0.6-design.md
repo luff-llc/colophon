@@ -231,10 +231,12 @@ Decided by default on 3 December (the first option of each); the owner may revis
   Only controllers can raise the version, so a member can never stop other readers.
 - One unreadable entry never stops a library (6 December 2026, galley issue 178). A home that
   cannot read an authenticated authority entry sets it aside: it refuses it with `newerFormat`,
-  keeps none of it, and keeps serving the library. Its HTTP refusal includes
+  remembers when it first saw the signed body, and keeps serving the library. The home
+  stores no entry bytes and neither serves nor applies the entry. Its HTTP refusal includes
   `Colophon-Diagnostic` and, when the required release is known, `Colophon-Required-Version`.
-  The device keeps the entry, reports a warning and offers it again on later passes. The home's
-  usual admission rules still apply. A final layout raise still stops a home. A stopped device
+  The device keeps the entry, reports a warning and offers it again on later passes. After
+  an upgrade the home verifies the entry again and uses the remembered sighting for the
+  300-second deadline on immediate entries. A final layout raise still stops a home. A stopped device
   keeps its verified reads. Its writes say "Update to Colophon <version> to keep writing to this
   library" when the entry identifies a required release, or ask for a newer Colophon otherwise.
 - Every signed object names its algorithms. Nothing is implied by the version alone.

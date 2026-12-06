@@ -1321,7 +1321,8 @@ export class SessionWorker {
             // request, not a verified state of the account.
             let refusedCall: HomeProblem | undefined;
             const refusal = request.home === home.id ? homeRefusal(answer) : undefined;
-            if (refusal && !(refusal.status === 422 && refusal.code === 'newerFormat' && outgoing.method === 'POST' && request.url.endsWith('/authority'))) {
+            const authorityUpload = outgoing.method === 'POST' && request.url === base(configured.endpoint) + '/authority';
+            if (refusal && !(authorityUpload && (refusal.status === 422 || refusal.status === 403))) {
               if (refusal.retryAfterSeconds !== undefined) this.notBefore.set(home.id, this.nowMs + refusal.retryAfterSeconds * 1000);
               const retry = refusal.retryAfterSeconds !== undefined ? { retryAfterSeconds: refusal.retryAfterSeconds } : {};
               if (refusal.status === 503 && refusal.code === 'unavailable') {

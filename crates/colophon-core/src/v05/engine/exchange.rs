@@ -31,7 +31,7 @@ use crate::v05::calls::{
 };
 use crate::v05::encoding::{canonical, encode_base64url};
 use crate::v05::history::{
-    entry_format_version, newer_release, parse_entry, Claim, Objects, Principal,
+    entry_format_version, parse_entry, Claim, Objects, Principal,
 };
 use crate::v05::records::{HeldRecord, OperationHeader};
 use crate::v05::{malformed, require, Result};
@@ -391,6 +391,7 @@ struct Home {
     acked: u64,
     advertised_version: Option<String>,
     deferred_authority: Option<DeferredAuthority>,
+    authority_refused: bool,
     /// The request being answered.
     inflight: Option<(u64, Tag)>,
     /// Cursor resets this pass.
@@ -453,6 +454,7 @@ impl Default for Home {
             acked: 0,
             advertised_version: None,
             deferred_authority: None,
+            authority_refused: false,
             inflight: None,
             stalls: 0,
             halted: false,
@@ -491,6 +493,13 @@ struct DeferredAuthority {
     retry_at: i64,
     delay_seconds: i64,
     required_version: Option<String>,
+}
+
+impl DeferredAuthority {
+    fn waiting(&self, now: i64) -> bool {
+        // A clock correction makes the saved deadline incomparable to the current clock.
+        now >= self.refused_at && now < self.retry_at
+    }
 }
 
 /// The part of a home's memory a checkpoint keeps: the cursors and the remembered remote set
@@ -778,6 +787,7 @@ impl<S: RecordSource> Engine<S> {
             if phase == Phase::Head {
                 h.ahead = None;
                 h.head_seq = None;
+                h.authority_refused = false;
                 h.pass_pages = 0;
                 h.pass_entries = 0;
                 h.pass_seen.clear();
@@ -987,13 +997,13 @@ impl<S: RecordSource> Engine<S> {
         let branch = self.account.branch_digests().to_vec();
         let h = self.home_mut(home);
         if h.deferred_authority.as_ref().is_some_and(|deferred| {
-            acked >= deferred.seq || branch.get((deferred.seq - 1) as usize) != Some(&deferred.digest)
+            acked >= deferred.seq
+                || branch.get(deferred.seq.saturating_sub(1) as usize) != Some(&deferred.digest)
         }) {
             h.deferred_authority = None;
         }
         if let Some(deferred) = &h.deferred_authority {
-            // The hosts advance the engine clock once before running their sync passes.
-            if now <= deferred.refused_at || now < deferred.retry_at {
+            if deferred.waiting(now) {
                 let version = deferred.required_version.clone();
                 let fault = self.authority_deferred_fault(home, version.as_deref());
                 self.home_mut(home).notes.push(fault);
@@ -1264,7 +1274,7 @@ impl<S: RecordSource> Engine<S> {
 
     fn record_waits_for_authority(&self, home: &str, bytes: &[u8]) -> bool {
         let h = &self.exchange.homes[home];
-        h.deferred_authority.is_some() && OperationHeader::parse(bytes).is_ok_and(|(header, _)| {
+        (h.authority_refused || h.deferred_authority.is_some()) && OperationHeader::parse(bytes).is_ok_and(|(header, _)| {
             self.account.record_authority().needs_authority(
                 &header, self.account.epoch_keys(), h.acked,
             )
@@ -1697,7 +1707,9 @@ impl<S: RecordSource> Engine<S> {
         }
         // A batch carried its own call: its refusal is the batch's (`on_batch`), never a reason
         // to ask for a call or to end the pass.
-        if matches!(response.status, 401 | 403) && !matches!(tag, Tag::PullBatch { .. }) {
+        if matches!(response.status, 401 | 403)
+            && !matches!(tag, Tag::PullBatch { .. } | Tag::PushAuthority { .. })
+        {
             let item = self.home_mut(home).last_item.take();
             let carried = self.home_mut(home).carried_call;
             // 401 asks for a call (§14: "a request that needs a call and carries none is answered 401").
@@ -1953,17 +1965,22 @@ impl<S: RecordSource> Engine<S> {
 
     fn on_head(&mut self, home: &str, r: &Response, report: &mut Report) -> Result<()> {
         if matches!(r.status, 200 | 404) {
-            let version = header(r, "Colophon-Version").filter(|v| {
-                !v.is_empty() && v.len() <= 64
-                    && v.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
-            });
+            let version = header(r, "Colophon-Version").filter(|v| v.len() <= 64)
+                .and_then(|v| semver::Version::parse(v).ok());
             let h = self.home_mut(home);
-            if h.advertised_version.as_deref() != version {
-                h.advertised_version = version.map(str::to_owned);
-                if let Some(deferred) = &mut h.deferred_authority {
+            if let Some(deferred) = &mut h.deferred_authority {
+                let baseline = h.advertised_version.as_deref()
+                    .and_then(|v| semver::Version::parse(v).ok());
+                if let Some(newer) = version.filter(|v| {
+                    baseline.is_some_and(|old| v.cmp_precedence(&old).is_gt())
+                }) {
+                    // Keep the higher version across refusals during a rolling upgrade.
+                    h.advertised_version = Some(newer.to_string());
                     deferred.delay_seconds = 0;
                     deferred.retry_at = i64::MIN;
                 }
+            } else {
+                h.advertised_version = version.map(|v| v.to_string());
             }
         }
         match r.status {
@@ -2217,6 +2234,13 @@ impl<S: RecordSource> Engine<S> {
         r: &Response,
         report: &mut Report,
     ) -> Result<()> {
+        if r.status != 200 {
+            let h = self.home_mut(home);
+            // Every later authority batch needs this batch. Record uploads are checked separately
+            // against the acknowledged prefix, so they can still run.
+            h.queue.retain(|(tag, ..)| !matches!(tag, Tag::PushAuthority { .. }));
+            h.authority_refused = true;
+        }
         match r.status {
             200 => {
                 if let Ok(v) = body_json(r) {
@@ -2256,7 +2280,6 @@ impl<S: RecordSource> Engine<S> {
                     home: home.into(),
                     path: "authority".into(),
                 });
-                self.halt(home);
             }
             421 => {
                 let endpoints = body_json(r)
@@ -2273,9 +2296,8 @@ impl<S: RecordSource> Engine<S> {
                     home: home.into(),
                     endpoints,
                 });
-                self.halt(home);
             }
-            422 => {
+            403 | 422 => {
                 let code = body_json(r)
                     .ok()
                     .and_then(|v| {
@@ -2284,61 +2306,60 @@ impl<S: RecordSource> Engine<S> {
                             .or_else(|| v["result"].as_str().map(str::to_string))
                     })
                     .unwrap_or_else(|| "refused".into());
-                if code == "newerFormat" {
+                if r.status == 422 && code == "newerFormat" {
                     self.defer_authority(home, r, report);
                     return Ok(());
                 }
+                let entry = self.refused_authority(home, r).map(|(entry, _)| entry);
                 report.faults.push(Fault::Refused {
                     home: home.into(),
-                    what: "authority".into(),
+                    what: entry.map_or_else(|| "authority".into(), |entry| {
+                        format!("authority entry {} ({})", entry.seq, entry.kind)
+                    }),
                     code,
                 });
-                self.halt(home);
             }
             s => {
                 report.faults.push(Fault::Status {
                     home: home.into(),
                     status: s,
                 });
-                self.halt(home);
             }
+        }
+        if r.status != 200 {
+            self.home_mut(home).deferred_authority = None;
         }
         Ok(())
     }
 
+    fn refused_authority(&mut self, home: &str, r: &Response) -> Option<(crate::v05::history::Entry, bool)> {
+        let (_, _, _, body, _) = self.home_mut(home).last_item.as_ref()?;
+        let body: Value = serde_json::from_slice(body).ok()?;
+        let entries = body.get("entries")?.as_array()?;
+        let from = body.get("from")?.as_u64()?;
+        let offset = header(r, "Colophon-Refused-Seq")
+            .and_then(|seq| seq.parse::<u64>().ok()?.checked_sub(from))
+            .filter(|offset| *offset < entries.len() as u64);
+        let entry = entries.get(offset.unwrap_or(0) as usize)?;
+        Some((parse_entry(&canonical(entry).ok()?).ok()?, offset.is_some()))
+    }
+
     fn defer_authority(&mut self, home: &str, r: &Response, report: &mut Report) {
         let now = self.account.now_ms();
+        let verified = self.account.head().0;
+        let refused = self.refused_authority(home, r);
+        let version = refused.as_ref().and_then(|(entry, _)| entry_format_version(&entry.kind));
         let h = self.home_mut(home);
-        // A later batch depends on the refused entry. Keep the acknowledgement at the last
-        // confirmed entry so the next pass retries from the home's actual prefix.
-        h.queue.retain(|(tag, ..)| !matches!(tag, Tag::PushAuthority { .. }));
-        let refused = h.last_item.take()
-            .and_then(|(_, _, _, body, _)| serde_json::from_slice::<Value>(&body).ok())
-            .and_then(|body| {
-                let entries = body.get("entries")?.as_array()?;
-                let from = body.get("from")?.as_u64()?;
-                let offset = header(r, "Colophon-Refused-Seq")
-                    .and_then(|seq| seq.parse::<u64>().ok()?.checked_sub(from))
-                    .filter(|offset| *offset < entries.len() as u64)
-                    .unwrap_or(0);
-                let entry = entries.get(offset as usize)?;
-                let bytes = canonical(entry).ok()?;
-                parse_entry(&bytes).ok()
-            });
-        let version = refused.as_ref().and_then(|entry| entry_format_version(&entry.kind))
-            .or_else(|| header(r, "Colophon-Required-Version"))
-            .filter(|version| newer_release(version));
-        if let Some(entry) = refused {
+        if let Some((entry, acknowledged_prefix)) = refused {
+            if acknowledged_prefix {
+                h.acked = h.acked.max(entry.seq.saturating_sub(1).min(verified));
+            }
             let previous = h.deferred_authority.as_ref()
                 .filter(|d| d.digest == entry.env.digest)
                 .map_or(0, |d| d.delay_seconds);
             let delay_seconds = previous.saturating_mul(2).clamp(5, 3600);
             // Cool the refused authority upload. Reads and independent writes still run.
-            let retry_after = header(r, "Retry-After")
-                .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|v| v.parse::<i64>().ok())
-                .filter(|v| (1..=86_400).contains(v))
-                .unwrap_or(0);
+            let retry_after = authority_retry_after(r);
             h.deferred_authority = Some(DeferredAuthority {
                 seq: entry.seq,
                 digest: entry.env.digest,
@@ -2352,8 +2373,7 @@ impl<S: RecordSource> Engine<S> {
     }
 
     fn authority_deferred_fault(&self, home: &str, version: Option<&str>) -> Fault {
-        let release = version.filter(|version| newer_release(version))
-            .map_or_else(|| "a newer Colophon".into(), |v| format!("Colophon {v} or later"));
+        let release = version.map_or_else(|| "a newer Colophon".into(), |v| format!("Colophon {v} or later"));
         let endpoint = self.account.homes().into_iter()
             .find(|h| h.id == home)
             .and_then(|h| h.endpoints.into_iter().next())
@@ -3357,9 +3377,37 @@ fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.trim())
 }
 
+fn authority_retry_after(response: &Response) -> i64 {
+    header(response, "Retry-After")
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        .map(|v| v.parse::<i64>().unwrap_or(86_400).min(86_400))
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod intake_tests {
     use super::*;
+
+    #[test]
+    fn authority_retry_after_is_capped_and_a_backward_clock_can_retry() {
+        let response = |value: &str| Response {
+            status: 422,
+            headers: vec![("Retry-After".into(), value.into())],
+            body: Vec::new(),
+        };
+        assert_eq!(authority_retry_after(&response("172800")), 86_400);
+        assert_eq!(authority_retry_after(&response("999999999999999999999")), 86_400);
+        assert_eq!(authority_retry_after(&response("120")), 120);
+        assert_eq!(authority_retry_after(&response("-1")), 0);
+        let deferred = DeferredAuthority {
+            seq: 3, digest: String::new(), refused_at: 100, retry_at: 200,
+            delay_seconds: 5, required_version: None,
+        };
+        assert!(!deferred.waiting(99));
+        assert!(deferred.waiting(100));
+        assert!(deferred.waiting(199));
+        assert!(!deferred.waiting(200));
+    }
 
     #[test]
     fn receipt_paths_require_canonical_identifiers() -> Result<()> {

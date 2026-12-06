@@ -2230,8 +2230,9 @@ actor SessionWorker {
                     // the result grammar and bounded (`HomeRefusal`), never any other byte of the body. It is the home's
                     // word about one request, not a verified state of the account.
                     var refusedCall: HomeProblem?
+                    let authorityUpload = request.method == .post && request.url == homePrefix + "authority"
                     if request.home == home.id, let refusal = HomeRefusal(status: answer.status, headers: answer.headers, body: answer.body),
-                       !(refusal.status == 422 && refusal.code == "newerFormat" && request.method == .post && request.url.hasSuffix("/authority")) {
+                       !(authorityUpload && (refusal.status == 422 || refusal.status == 403)) {
                         if let wait = refusal.retryAfterSeconds { notBefore[home.id] = now.addingTimeInterval(Double(wait)) }
                         if refusal.isHomeUnavailable {
                             // `503 {"result":"unavailable"}` (a stopped or overloaded home, §13.6): the home is not available.

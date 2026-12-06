@@ -44,8 +44,16 @@ enum Mode {
     Unauthorized,
     /// 410 for the first change feed request that carries a cursor.
     Gone(bool),
-    Format { version: &'static str, refused_kind: Option<&'static str> },
+    Format {
+        version: &'static str,
+        refused_kind: Option<&'static str>,
+        code: &'static str,
+    },
 }
+fn format_home(version: &'static str, refused_kind: Option<&'static str>) -> Mode {
+    Mode::Format { version, refused_kind, code: "newerFormat" }
+}
+
 struct Wrapped<'a> {
     inner: &'a mut SimHome,
     mode: Mode,
@@ -57,25 +65,37 @@ impl<'a> Wire for Wrapped<'a> {
         let path = req.url.strip_prefix("https://home.example").unwrap_or("");
         match &mut self.mode {
             Mode::Honest => self.inner.call(host, req, now_ms),
-            Mode::Format { version, refused_kind } => {
-                if req.method == Method::Post && path == "/authority"
-                    && refused_kind.is_some_and(|kind| {
-                        let batch: Value = serde_json::from_slice(&req.body).unwrap();
-                        batch["entries"].as_array().unwrap().iter().any(|entry| {
+            Mode::Format { version, refused_kind, code } => {
+                if req.method == Method::Post && path == "/authority" {
+                    let mut batch: Value = serde_json::from_slice(&req.body).unwrap();
+                    let entries = batch["entries"].as_array_mut().unwrap();
+                    if let Some(offset) = refused_kind.and_then(|kind| {
+                        entries.iter().position(|entry| {
                             let body = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
                             serde_json::from_slice::<Value>(&body).unwrap()["kind"] == kind
                         })
-                    })
-                {
-                    return Response {
-                        status: 422,
-                        headers: vec![("Retry-After".into(), "120".into()),
-                            ("Colophon-Required-Version".into(), "9.9.9".into())],
-                        body: br#"{"result":"newerFormat"}"#.to_vec(),
-                    };
+                    }) {
+                        let refused = entry_seq(&canonical(&entries[offset]).unwrap());
+                        if offset > 0 {
+                            entries.truncate(offset);
+                            let mut prefix = req.clone();
+                            prefix.body = canonical(&batch).unwrap();
+                            let answer = self.inner.call(host, &prefix, now_ms);
+                            assert_eq!(answer.status, 200, "{answer:?}");
+                        }
+                        return Response {
+                            status: 422,
+                            headers: vec![
+                                ("Retry-After".into(), "172800".into()),
+                                ("Colophon-Required-Version".into(), "9.9.9".into()),
+                                ("Colophon-Refused-Seq".into(), refused.to_string()),
+                            ],
+                            body: canonical(&json!({"result": code})).unwrap(),
+                        };
+                    }
                 }
                 let mut response = self.inner.call(host, req, now_ms);
-                if path == "/head" {
+                if path == "/head" && !version.is_empty() {
                     response.headers.push(("Colophon-Version".into(), (*version).into()));
                 }
                 response
@@ -809,6 +829,25 @@ fn an_older_home_gets_only_records_independent_of_the_refused_authority() {
     let kind = |name| json!({"name": name, "version": 2, "merge": "replace",
         "maxBytes": 120, "required": ["status"], "fields": {"status": {"type": "string"}}});
     let mut task = kind("task");
+    let mut prefix_kind = kind("memo");
+    prefix_kind["version"] = json!(1);
+    let prefix = f.account.begin_add_namespaces(
+        &[NamespaceDeclaration {
+            namespace: "prefix".into(),
+            kinds: vec![prefix_kind],
+            members: Vec::new(),
+        }],
+        std::slice::from_ref(&f.d),
+        f.host.fresh(),
+    ).unwrap();
+    run(&mut f.account, &f.host, prefix);
+    let grant = f.account.begin_widen(
+        writer,
+        &[json!({"namespace": "prefix", "access": "write"})],
+        std::slice::from_ref(&f.d),
+        f.host.fresh(),
+    ).unwrap();
+    run(&mut f.account, &f.host, grant);
     let declaration = f.account.begin_add_namespaces(
         &[NamespaceDeclaration {
             namespace: "work".into(),
@@ -833,44 +872,66 @@ fn an_older_home_gets_only_records_independent_of_the_refused_authority() {
         json!({"id":"independent","text":"Independent"})).stores[0].0.clone();
     let dependent = engine_write(&mut engine, &mut f.host, &src, "work", "task",
         json!({"id":"first","status":"open"})).stores[0].0.clone();
-    let mut wire = Wrapped { inner: &mut sim, mode: Mode::Format {
-        version: "0.5.2", refused_kind: Some("namespace.add.v2"),
-    }, seen: Vec::new() };
+    let prefix_only = engine_write(&mut engine, &mut f.host, &src, "prefix", "memo",
+        json!({"id":"prefix-only","status":"open"})).stores[0].0.clone();
+    let mut wire = Wrapped {
+        inner: &mut sim, mode: format_home("0.5.2", Some("namespace.add.v2")), seen: Vec::new(),
+    };
     let faults = sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW);
     assert!(matches!(&faults[..], [Fault::AuthorityDeferred { detail, .. }]
         if detail.contains("Colophon 0.6.0 or later")), "{faults:?}");
     assert!(wire.inner.files.contains_key(&independent));
+    assert!(wire.inner.files.contains_key(&prefix_only));
     assert!(!wire.inner.files.contains_key(&dependent));
     assert!(!wire.inner.entries.contains_key(&add_seq));
     assert!(!wire.seen.iter().any(|r| r.url.ends_with(&dependent)));
-    wire.seen.clear();
-    sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 119 * SEC);
-    assert!(!wire.seen.iter().any(|r| r.method == Method::Post && r.url.ends_with("/authority")));
+    for (version, time) in [("", NOW + 119 * SEC), ("0.5.1", NOW + 120 * SEC),
+        ("0.5.2+build", NOW + 121 * SEC)]
+    {
+        wire.mode = format_home(version, Some("namespace.add.v2"));
+        wire.seen.clear();
+        sync_pass(&mut engine, &src, &home, &mut wire, &f.host, time);
+        assert!(!wire.seen.iter().any(|r| r.method == Method::Post && r.url.ends_with("/authority")));
+    }
 
-    wire.mode = Mode::Format { version: "0.6.0", refused_kind: None };
-    assert!(sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 119 * SEC).is_empty());
+    wire.mode = format_home("0.5.3", Some("namespace.add.v2"));
+    wire.seen.clear();
+    sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 121 * SEC);
+    assert!(wire.seen.iter().any(|r| r.method == Method::Post && r.url.ends_with("/authority")));
+    for version in ["0.5.2", "0.5.3"] {
+        wire.mode = format_home(version, Some("namespace.add.v2"));
+        wire.seen.clear();
+        sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 121 * SEC);
+        assert!(!wire.seen.iter().any(|r| r.method == Method::Post && r.url.ends_with("/authority")));
+    }
+
+    wire.mode = format_home("0.6.0", None);
+    assert!(sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 121 * SEC).is_empty());
     assert!(wire.inner.files.contains_key(&dependent));
     assert!(wire.inner.entries.contains_key(&add_seq));
 
-    f.account.advance(NOW + 120 * SEC).unwrap();
+    f.account.advance(NOW + 122 * SEC).unwrap();
     task["version"] = json!(3);
     task["fields"]["estimate"] = json!({"type":"integer"});
     let update = f.account.begin_update_kind("work", task, std::slice::from_ref(&f.d)).unwrap();
     run(&mut f.account, &f.host, update);
     src.store_account(&f.account);
-    engine.advance(NOW + 120 * SEC).unwrap();
+    engine.advance(NOW + 122 * SEC).unwrap();
     engine.refresh(src.listing()).unwrap();
     let updated = engine_write(&mut engine, &mut f.host, &src, "work", "task",
         json!({"id":"second","status":"open","estimate":2})).stores[0].0.clone();
     let unrelated_kind = engine_write(&mut engine, &mut f.host, &src, "work", "memo",
         json!({"id":"memo","status":"open"})).stores[0].0.clone();
-    wire.mode = Mode::Format { version: "0.6.0", refused_kind: Some("kind.update") };
+    wire.mode = Mode::Format {
+        version: "0.6.0", refused_kind: Some("kind.update"), code: "refused:late",
+    };
     wire.seen.clear();
-    let faults = sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 120 * SEC);
-    assert!(matches!(&faults[..], [Fault::AuthorityDeferred { .. }]), "{faults:?}");
+    let faults = sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 122 * SEC);
+    assert!(matches!(&faults[..], [Fault::Refused { code, what, .. }]
+        if code == "refused:late" && what.contains("kind.update")), "{faults:?}");
     assert!(wire.inner.files.contains_key(&unrelated_kind));
     assert!(!wire.seen.iter().any(|r| r.url.ends_with(&updated)));
-    wire.mode = Mode::Format { version: "0.6.1", refused_kind: None };
-    assert!(sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 121 * SEC).is_empty());
+    wire.mode = format_home("0.6.1", None);
+    assert!(sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 123 * SEC).is_empty());
     assert!(wire.inner.files.contains_key(&updated));
 }
