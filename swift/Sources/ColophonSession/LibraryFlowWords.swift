@@ -136,7 +136,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
     public func waiting(_ waiting: WaitingForDevice) -> (title: String, lines: [String]) {
         let on = waiting.approvers.isEmpty ? "a device that has your library" : Self.list(waiting.approvers)
-        return ("Bring your library here", ["Open \(appName) on \(on), choose Let a Device In in Library, and point it at this code."])
+        var lines = ["Open \(appName) on \(on), choose Let a Device In in Library, and point it at this code."]
+        if waiting.approvers.isEmpty { lines.append("On a computer, copy the request and run colophon approve with it.") }
+        return ("Bring your library here", lines)
     }
     public func waitingFor(_ approvers: [String]) -> String {
         approvers.isEmpty ? "Waiting for your other device" : "Waiting for \(Self.list(approvers))"
@@ -227,6 +229,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let copyAddress = "Copy Library Address"
         public static let copied = "Copied"
         public static let leave = "Leave This Library"
+        public static let useExisting = "Use a Library You Already Have"
+        public static let useExistingLine = "Paste the library’s address. You can copy it from the library page on a device that has it, or with the colophon command."
+        public static let addressField = "Library address"
+        public static let join = "Ask to Join"
+        public static let copyRequest = "Copy Request"
     }
     public func rowStatus(protection: LibraryProtection, home: LibraryHome?, offline: Bool) -> String {
         if offline { return Self.notSyncing }

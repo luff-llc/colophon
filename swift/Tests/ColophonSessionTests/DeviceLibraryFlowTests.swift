@@ -667,6 +667,61 @@ import ColophonKeys
 
     /// Step 2 of the full-system path: the phone lets an agent in from the line the `colophon` CLI prints (base64url of the
     /// signed request), with an end it chooses, and the agent then shows under Access with that end.
+    @Test func aLibraryAddressParsesOnlyAsAnIDAndAnHTTPSHome() {
+        let id = String(repeating: "ab", count: 32)
+        let parsed = DeviceLibraryFlow.parseAddress("  \(id.uppercased())  https://home.example/v1/libraries/slot0001\n")
+        #expect(parsed?.account == id)
+        #expect(parsed?.home.absoluteString == "https://home.example/v1/libraries/slot0001")
+        #expect(DeviceLibraryFlow.parseAddress("\(id) http://home.example/v1/libraries/x") == nil)
+        #expect(DeviceLibraryFlow.parseAddress("\(id.dropLast()) https://home.example/x") == nil)
+        #expect(DeviceLibraryFlow.parseAddress(id) == nil)
+        #expect(DeviceLibraryFlow.parseAddress("\(id) https://home.example/x extra") == nil)
+    }
+
+    @Test func aNewDeviceJoinsALibraryItHasElsewhereByItsAddressAndAnApproval() async throws {
+        let fixture = try Fixture()
+        let ownerApp = fixture.app("Owner", transport: fixture.home)
+        try await fixture.createHostedLibrary(in: ownerApp, withItem: true)
+        let owner = fixture.flow(ownerApp, named: "Owner")
+        await owner.start()
+        let ownerSession = try #require(owner.session)
+        let account = try #require(ownerSession.libraryID)
+        let address = try #require(owner.libraryAddress)
+
+        let joinerApp = fixture.app("Joiner", items: MemoryKeychainItems(), transport: fixture.home)
+        let joiner = fixture.flow(joinerApp, named: "Joiner")
+        await joiner.start()
+        #expect(joiner.state == .open(.created))
+        let ownOwnLibrary = try #require(joiner.session?.libraryID)
+        #expect(ownOwnLibrary != account)
+        #expect(joiner.canUseAnotherLibrary)
+
+        await joiner.useLibrary(address: address)
+        guard case .waiting(let waiting) = joiner.state else {
+            Issue.record("expected to wait for approval, got \(joiner.state)")
+            return
+        }
+        #expect(joiner.notice == nil)
+        #expect(DeviceLibraryFlow.requestEnvelope(waiting.code) != nil)
+
+        await joiner.checkAgain()
+        guard case .waiting = joiner.state else {
+            Issue.record("not approved yet, so still waiting; got \(joiner.state)")
+            return
+        }
+
+        let asking = try #require(await owner.read(code: waiting.code))
+        #expect(asking.kind == .device)
+        await owner.allow(asking)
+        #expect(owner.notice == nil)
+
+        await joiner.checkAgain()
+        #expect(joiner.session?.libraryID == account)
+        if case .open = joiner.state {} else { Issue.record("expected the joined library open, got \(joiner.state)") }
+        await joiner.session?.lock()
+        await ownerSession.lock()
+    }
+
     @Test func letsAnAgentInFromItsRequestLineWithAnEnd() async throws {
         let fixture = try Fixture()
         let app = fixture.app("First")
