@@ -409,7 +409,17 @@ impl State {
         kind: crate::v05::kinds::FoldContext<'_>,
     ) {
         let Some(context) = context else { return };
-        // Kind documents decide everything about their namespace: no import sidecar.
+        // Blobs are the core's own operations in every namespace: their manifests are indexed
+        // by the sidecar, which answers `blob` and `blobs`, also where kinds are declared.
+        if matches!(
+            op.kind.as_str(),
+            "colophon.blobPublish" | "colophon.blobReference"
+        ) && matches!(self.projection, ProjectionState::Kinds { .. })
+        {
+            self.sidecar.apply(&mut self.projection, op, context);
+            return;
+        }
+        // Kind documents decide everything else about their namespace: no import sidecar.
         if let ProjectionState::Kinds {
             state,
             invalid_operations,

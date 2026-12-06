@@ -992,3 +992,45 @@ fn a_tool_call_through_the_engine_is_held_to_the_budget_scope_before_it_reserves
     assert_eq!(written.stores.len(), 1);
     assert_eq!(full.account().tool_ledger().len(), 1);
 }
+
+#[test]
+fn a_blob_opens_in_a_namespace_declared_with_kinds() {
+    // Galley issue 178, gap 14: the kind reducer never indexed blob manifests, so a blob in a
+    // namespace with declared kinds could be uploaded but never read.
+    const PROJECTS: &str = "reading.projects";
+    let mut s = shared(&[NOTES]);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../kinds")
+        .join(format!("{PROJECTS}.kinds.json"));
+    let declaration: colophon_core::v05::write::records::NamespaceDeclaration =
+        serde_json::from_value(json!({
+            "namespace": PROJECTS,
+            "kinds": serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap(),
+        }))
+        .unwrap();
+    std::mem::swap(&mut s.f.host, &mut s.host);
+    let seed = s.f.host.fresh();
+    let action = s
+        .f
+        .account
+        .begin_add_namespaces(&[declaration], &[s.f.d.clone()], seed)
+        .unwrap();
+    run(&mut s.f.account, &s.f.host, action);
+    std::mem::swap(&mut s.f.host, &mut s.host);
+    s.src.store_account(&s.f.account);
+    let id = s.admit(31, terms_for(&[(PROJECTS, "write")]));
+    let mut e = s.engine(&id);
+    let d = upload(&mut s, &mut e, PROJECTS, b"a picture in a project", true);
+    match e.blob_manifest(PROJECTS, &d.digest).unwrap() {
+        Outcome::Success { value, .. } => assert_eq!(value.descriptor, d),
+        Outcome::Failure { reason, .. } => panic!("{reason}"),
+    }
+    match e.read_blob(PROJECTS, &d.digest).unwrap() {
+        BlobRead::Available(b) => assert_eq!(b, b"a picture in a project"),
+        o => panic!("{o:?}"),
+    }
+    match e.query(PROJECTS, "invalidOperations", json!({})).unwrap() {
+        Outcome::Success { value, .. } => assert_eq!(value, json!([]), "{value}"),
+        Outcome::Failure { reason, .. } => panic!("{reason}"),
+    }
+}

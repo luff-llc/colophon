@@ -2,6 +2,7 @@
 
 ## 0.6.0 (unreleased)
 
+- **Pictures and files open in namespaces declared with kinds.** The kind reducer now hands `colophon.blobPublish` and `colophon.blobReference` to the blob index, so `blob`, `blobs` and blob reads answer there as in the built-in namespaces (galley issue 178, gap 14).
 - **One way to open a new namespace to someone already in the library: `widen`.** `Account::begin_add_namespaces` (and the FFI and JS calls on it) now refuses a declaration that names members; declare the namespace, then widen. Readers still accept `namespace.add.v2` entries that carry members, so a library holding one keeps working. Working choice of 6 December 2026, easy to revert.
 - **The Rust CLI has the Typeset line's commands:** `kinds update <namespace> <file>`, `members link <member> --project <library>` and `--proof <proof>`, `members` showing each linked person checked against their history, and `create --history public|members`.
 - **`colophon` from npm.** `scripts/package-release.sh --only cli,cli-native` packs the Rust CLI as `@colophon/cli` (a launcher) and `@colophon/cli-<platform>-<arch>` (the binary for the machine that built it); `npm install -g` or `bun add -g` both tarballs. Nothing is published to a registry. The script also runs on Linux now (GNU `date`).
