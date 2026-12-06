@@ -1016,7 +1016,14 @@ public struct ExistingLibrary: Sendable {
 
     public var canUseAnotherLibrary: Bool {
         guard case .open = state, let session, !isWorking else { return false }
-        let others = session.members.filter { $0.id != session.memberID && $0.revokedAt == nil }
+        // Another device or app still using this library holds it here. The library's home is a
+        // member too, and so are requests that were never approved and grants that ended: none of
+        // them is someone using it (Sepia's gate 9: a new library with a home hid this choice).
+        let nowMs = Int64(settings.now().timeIntervalSince1970 * 1000)
+        let others = session.members.filter {
+            $0.id != session.memberID && $0.revokedAt == nil && !$0.home && !$0.provisional
+                && ($0.expiresMs.map { $0 > nowMs } ?? true)
+        }
         return others.isEmpty && (settings.itemCount?(session) ?? 0) == 0
     }
 
