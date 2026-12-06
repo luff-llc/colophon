@@ -37,6 +37,8 @@ fn choices(value: Value, valid: impl Fn(&str) -> bool) -> Result<Choices> {
     Ok(out)
 }
 
+// The JSON text of a number or boolean is what is compared, not the value against a string.
+#[allow(clippy::cmp_owned)]
 fn literal(field: &Field, text: &str) -> bool {
     let value = match field.ty {
         FieldType::Scalar(super::Scalar::Integer | super::Scalar::Boolean) => {
@@ -50,6 +52,8 @@ fn literal(field: &Field, text: &str) -> bool {
     value.is_some_and(|v| field.accepts(&v))
 }
 
+// The JSON text of a number or boolean is what is compared, not the value against a string.
+#[allow(clippy::cmp_owned)]
 fn matches(value: &Value, text: &str) -> bool {
     match value {
         Value::String(s) => s == text,
