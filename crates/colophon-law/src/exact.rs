@@ -15,11 +15,12 @@ pub struct Speakers {
 fn eval(keys: &[KeyId], table: &BTreeMap<(AccountId, Level), bool>, v: &Validator) -> bool {
     match v {
         Validator::Key(k) => keys.contains(k),
-        Validator::Account(a, l) => table.get(&(*a, *l)).copied().unwrap_or(false),
+        Validator::Account(a, l) => table.get(&(a.clone(), *l)).copied().unwrap_or(false),
         Validator::Both(x, y) => eval(keys, table, x) && eval(keys, table, y),
         Validator::Either(x, y) => eval(keys, table, x) || eval(keys, table, y),
         Validator::Anyone => true,
         Validator::Nobody => false,
+        Validator::AtLeast(k, vs) => vs.iter().filter(|v| eval(keys, table, v)).count() >= *k,
     }
 }
 
@@ -31,7 +32,7 @@ impl Speakers {
         let mut table: BTreeMap<(AccountId, Level), bool> = BTreeMap::new();
         for a in w.accounts.keys() {
             for l in Level::ALL {
-                table.insert((*a, l), false);
+                table.insert((a.clone(), l), false);
             }
         }
         loop {
@@ -40,8 +41,8 @@ impl Speakers {
             for (a, law) in &w.accounts {
                 for l in Level::ALL {
                     let now = eval(keys, &table, law.validator(l));
-                    if now && !table[&(*a, l)] {
-                        next.insert((*a, l), true);
+                    if now && !table[&(a.clone(), l)] {
+                        next.insert((a.clone(), l), true);
                         changed = true;
                     }
                 }

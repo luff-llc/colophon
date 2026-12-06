@@ -17,12 +17,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use colophon_law::evidence::Statement;
+use colophon_law::evidence::{law_digest, Statement};
 use colophon_law::exact::Speakers;
 use colophon_law::file::{law_json, read_law, write_law, FileError};
 use colophon_law::model::{AccountId, Because, Grant, KeyId, Law, Level, Validator, World};
-use colophon_law::show::{mermaid, validator_text, Names};
-use colophon_law::store::Store;
+use colophon_law::show::{mermaid, validator_text, Plain};
+use colophon_law::store::{check_id, Store};
 
 const HELP: &str = "law: the account constitution, one command per act
 
@@ -35,7 +35,7 @@ Acts on the world (no law needed):
                                              pass through them, as each owner speaks at LEVEL
                                              (default use). --joint: all owners together;
                                              default: any one of them
-  law key new ACCOUNT [--label L]            make another key on this device (in no law yet)
+  law key new ACCOUNT [--name N]                  make another key on this device (in no law yet)
 
 Use (asks the target's law):
   law check TARGET ACT --as WHO              would this be permitted, and why
@@ -54,8 +54,8 @@ Read:
   law graph [--mermaid]                      the web of accounts
   law evidence [--verify]                    the signed log of acts
 
-WHO is a key label, key:N, or an account name (every key this device made for it).
-HOLDER is an account name, a key label, or key:N.";
+WHO is a key, or an account (meaning every key this device made for it); comma separated.
+HOLDER is an account or a key. Every account and key is a plain name, which is its id.";
 
 struct Args {
     pos: Vec<String>,
@@ -93,16 +93,6 @@ impl Args {
     }
 }
 
-struct StoreNames<'a>(&'a Store);
-
-impl Names for StoreNames<'_> {
-    fn account(&self, a: AccountId) -> String {
-        self.0.account_name(a)
-    }
-    fn key(&self, k: KeyId) -> String {
-        self.0.key_name(k)
-    }
-}
 
 fn home() -> PathBuf {
     if let Some(d) = std::env::var_os("LAW_HOME") {
@@ -113,29 +103,26 @@ fn home() -> PathBuf {
 }
 
 fn holder(s: &Store, spec: &str) -> Result<Validator, FileError> {
-    if let Some(n) = spec.strip_prefix("key:") {
-        return Ok(Validator::Key(n.parse().map_err(|_| FileError(format!("bad key \"{spec}\"")))?));
-    }
-    if let Some((id, _)) = s.keys.iter().find(|(_, k)| k.label == spec) {
-        return Ok(Validator::Key(*id));
+    if s.keys.contains_key(spec) {
+        return Ok(Validator::Key(spec.to_owned()));
     }
     Ok(Validator::Account(s.account(spec)?, Level::Use))
 }
 
-fn because_text(s: &Store, law: &Law, b: &Because) -> String {
+fn because_text(law: &Law, b: &Because) -> String {
     match b {
-        Because::Level(l) => format!("speaks at the {} level ({})", l.name(), validator_text(law.validator(*l), &StoreNames(s))),
-        Because::Grant(i) => format!("holds grant {} ({})", law.grants[*i].id, validator_text(&law.grants[*i].holder, &StoreNames(s))),
+        Because::Level(l) => format!("speaks at the {} level ({})", l.name(), validator_text(law.validator(*l), &Plain)),
+        Because::Grant(i) => format!("holds grant {} ({})", law.grants[*i].id, validator_text(&law.grants[*i].holder, &Plain)),
     }
 }
 
-fn refusal_text(s: &Store, law: &Law, act: &str) -> String {
+fn refusal_text(law: &Law, act: &str) -> String {
     let l = law.level_of(act);
     let tail = if l == Level::Amend { "grants never reach the amend level" } else { "no grant for it is held" };
-    format!("{act} is at the {} level; its law asks for {}, and {tail}", l.name(), validator_text(law.validator(l), &StoreNames(s)))
+    format!("{act} is at the {} level; its law asks for {}, and {tail}", l.name(), validator_text(law.validator(l), &Plain))
 }
 
-fn exact_newly(before: &World, after: &World, keys: &[KeyId], t: AccountId, acts: &[String]) -> (Vec<String>, Vec<String>) {
+fn exact_newly(before: &World, after: &World, keys: &[KeyId], t: &str, acts: &[String]) -> (Vec<String>, Vec<String>) {
     let mut allowed = vec![];
     let mut refused = vec![];
     for a in acts {
@@ -152,10 +139,10 @@ fn exact_newly(before: &World, after: &World, keys: &[KeyId], t: AccountId, acts
 
 /// The preview: for every key in the world, what the new law would newly allow or refuse on the
 /// target, over every act either law names.
-fn preview(s: &Store, target: AccountId, new_law: &Law) -> Vec<String> {
+fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     let before = &s.world;
     let mut after = s.world.clone();
-    after.accounts.insert(target, new_law.clone());
+    after.accounts.insert(target.to_owned(), new_law.clone());
     let mut acts = before.law(target).map(Law::named_acts).unwrap_or_default();
     for a in new_law.named_acts() {
         if !acts.contains(&a) {
@@ -164,9 +151,10 @@ fn preview(s: &Store, target: AccountId, new_law: &Law) -> Vec<String> {
     }
     let mut lines = vec![];
     for k in s.keys.keys() {
-        let (allowed, refused) = exact_newly(before, &after, &[*k], target, &acts);
-        let amend_before = Speakers::compute(before, &[*k]).speaks(&[*k], &before.law(target).map_or(Validator::Nobody, |l| l.amend.clone()));
-        let amend_after = Speakers::compute(&after, &[*k]).speaks(&[*k], &new_law.amend);
+        let ks = [k.clone()];
+        let (allowed, refused) = exact_newly(before, &after, &ks, target, &acts);
+        let amend_before = Speakers::compute(before, &ks).speaks(&ks, &before.law(target).map_or(Validator::Nobody, |l| l.amend.clone()));
+        let amend_after = Speakers::compute(&after, &ks).speaks(&ks, &new_law.amend);
         let mut parts = vec![];
         if !allowed.is_empty() {
             parts.push(format!("newly allowed: {}", allowed.join(", ")));
@@ -181,7 +169,7 @@ fn preview(s: &Store, target: AccountId, new_law: &Law) -> Vec<String> {
             parts.push("loses the power to change this law".into());
         }
         if !parts.is_empty() {
-            lines.push(format!("  {}: {}", s.key_name(*k), parts.join("; ")));
+            lines.push(format!("  {k}: {}", parts.join("; ")));
         }
     }
     if lines.is_empty() {
@@ -191,36 +179,36 @@ fn preview(s: &Store, target: AccountId, new_law: &Law) -> Vec<String> {
 }
 
 /// Every change of law goes through here: preview, check under the law in force, record, save.
-fn amend_with(s: &mut Store, target: AccountId, new_law: Law, who: &str, act: &str) -> Result<(), FileError> {
+fn amend_with(s: &mut Store, target: &str, new_law: Law, who: &str, act: &str) -> Result<(), FileError> {
     let keys = s.speakers(who)?;
     let old = s.world.law(target).cloned().ok_or_else(|| FileError("no such account".into()))?;
-    println!("Preview of {act} on {}:", s.account_name(target));
+    println!("Preview of {act} on {}:", target);
     for l in preview(s, target, &new_law) {
         println!("{l}");
     }
-    let revision = s.accounts[&target].revision;
+    let revision = s.accounts[target].revision;
     let ok = Speakers::compute(&s.world, &keys).speaks(&keys, &old.amend);
-    let st = Statement { target, act: act.into(), revision };
+    let st = Statement { target: target.to_owned(), act: act.into(), revision, law: Some(law_digest(&new_law)) };
     if !ok {
-        let why = format!("changing this law asks for {}", validator_text(&old.amend, &StoreNames(s)));
+        let why = format!("changing this law asks for {}", validator_text(&old.amend, &Plain));
         s.record(st, &keys, false, why.clone())?;
         return Err(FileError(format!("refused: {why}")));
     }
-    let e = s.record(st, &keys, true, format!("speaks at the amend level ({})", validator_text(&old.amend, &StoreNames(s))))?;
-    s.world.accounts.insert(target, new_law);
-    if let Some(info) = s.accounts.get_mut(&target) {
+    let e = s.record(st, &keys, true, format!("speaks at the amend level ({})", validator_text(&old.amend, &Plain)))?;
+    s.world.accounts.insert(target.to_owned(), new_law);
+    if let Some(info) = s.accounts.get_mut(target) {
         info.revision += 1;
     }
     s.save()?;
-    println!("Adopted. {} is now at revision {} (evidence #{}).", s.account_name(target), revision + 1, e.seq);
+    println!("Adopted. {} is now at revision {} (evidence #{}).", target, revision + 1, e.seq);
     Ok(())
 }
 
-fn show(s: &Store, id: AccountId) {
+fn show(s: &Store, id: &str) {
     let Some(law) = s.world.law(id) else { return };
-    let info = &s.accounts[&id];
-    let n = StoreNames(s);
-    println!("{} (account {id}, {}, revision {})", info.name, info.kind, info.revision);
+    let info = &s.accounts[id];
+    let n = Plain;
+    println!("{id} ({}, revision {})", info.kind, info.revision);
     for l in Level::ALL {
         println!("  {:<9} {}", l.name(), validator_text(law.validator(l), &n));
     }
@@ -229,8 +217,7 @@ fn show(s: &Store, id: AccountId) {
         println!("  levels    {} (anything else: {})", lv.join(", "), law.default_level.name());
     }
     for g in &law.grants {
-        let i = g.id - 1;
-        println!("  grant {}   {} may {}{}", i + 1, validator_text(&g.holder, &n), g.acts.join(", "), if g.pass_on { ", and may pass it on" } else { "" });
+        println!("  grant {}  {} may {}{}", g.id, validator_text(&g.holder, &n), g.acts.join(", "), if g.pass_on { ", and may pass it on" } else { "" });
     }
 }
 
@@ -245,65 +232,61 @@ fn run(a: &Args) -> Result<(), FileError> {
         }
         ["account", "new", name] => {
             let mut s = Store::open(&dir)?;
+            check_id(name)?;
             if s.account(name).is_ok() {
                 return Err(FileError(format!("\"{name}\" already exists")));
             }
             let kind = a.flag("--kind").unwrap_or("person").to_owned();
             let owners: Vec<AccountId> = a.flags.get("--owner").into_iter().flatten().map(|o| s.account(o)).collect::<Result<_, _>>()?;
-            let id = s.next_account();
-            let key = s.new_key(&format!("{name}-device"), id)?;
             let owner_level = match a.flag("--through") {
                 None => Level::Use,
                 Some(l) => Level::from_name(l).ok_or_else(|| FileError(format!("unknown level \"{l}\"")))?,
             };
-            let through = |_lvl: Level| {
-                let mut v: Option<Validator> = None;
-                for o in &owners {
-                    let leaf = Validator::Account(*o, owner_level);
-                    v = Some(match v {
-                        None => leaf,
-                        Some(prev) if a.has("--joint") => Validator::both(prev, leaf),
-                        Some(prev) => Validator::either(prev, leaf),
-                    });
-                }
-                v
+            let key = s.new_key(&format!("{name}-device"), name)?;
+            let mut through: Option<Validator> = None;
+            for o in &owners {
+                let leaf = Validator::Account(o.clone(), owner_level);
+                through = Some(match through {
+                    None => leaf,
+                    Some(prev) if a.has("--joint") => Validator::both(prev, leaf),
+                    Some(prev) => Validator::either(prev, leaf),
+                });
+            }
+            let law = match through {
+                Some(v) => Law { sensitive: v.clone(), amend: v, ..Law::single(Validator::Key(key.clone())) },
+                None => Law::single(Validator::Key(key.clone())),
             };
-            let law = match (through(Level::Sensitive), through(Level::Amend)) {
-                (Some(sens), Some(am)) => Law { sensitive: sens, amend: am, ..Law::single(Validator::Key(key)) },
-                _ => Law::single(Validator::Key(key)),
-            };
-            let made = s.add_account(name, &kind, law);
-            debug_assert_eq!(made, id);
+            s.add_account(name, &kind, law)?;
             s.save()?;
-            println!("{name} exists (account {id}). This device holds its key {name}-device; nothing was asked.");
-            show(&s, id);
+            println!("{name} exists. This device holds its key {key}; nothing was asked.");
+            show(&s, name);
         }
         ["account", "list"] | ["accounts"] => {
             let s = Store::open(&dir)?;
             for id in s.world.accounts.keys() {
-                show(&s, *id);
+                show(&s, id);
             }
         }
         ["key", "new", acct] => {
             let mut s = Store::open(&dir)?;
             let id = s.account(acct)?;
             let n = s.keys.values().filter(|k| k.made_for == id).count() + 1;
-            let label = a.flag("--label").map_or_else(|| format!("{}-key{n}", s.account_name(id)), str::to_owned);
-            let k = s.new_key(&label, id)?;
+            let label = a.flag("--name").map_or_else(|| format!("{id}-key{n}"), str::to_owned);
+            let k = s.new_key(&label, &id)?;
             s.save()?;
-            println!("Made {label} (key:{k}) on this device. It speaks for nothing until a law names it.");
+            println!("Made {k} on this device. It speaks for nothing until a law names it.");
         }
         ["show"] => {
             let s = Store::open(&dir)?;
             for id in s.world.accounts.keys() {
-                show(&s, *id);
+                show(&s, id);
             }
         }
         ["show", acct] => {
             let s = Store::open(&dir)?;
             let id = s.account(acct)?;
-            show(&s, id);
-            if let Some(l) = s.world.law(id) {
+            show(&s, &id);
+            if let Some(l) = s.world.law(&id) {
                 println!("\n{}", write_law(l));
             }
         }
@@ -311,18 +294,18 @@ fn run(a: &Args) -> Result<(), FileError> {
             let s = Store::open(&dir)?;
             let t = s.account(target)?;
             let keys = s.speakers(a.who()?)?;
-            let law = s.world.law(t).cloned().ok_or_else(|| FileError("no such account".into()))?;
-            let answer = colophon_law::model::permits_because(&s.world, &keys, t, act);
+            let law = s.world.law(&t).cloned().ok_or_else(|| FileError("no such account".into()))?;
+            let answer = colophon_law::model::permits_because(&s.world, &keys, &t, act);
             let why = match &answer {
-                Some(b) => because_text(&s, &law, b),
-                None => refusal_text(&s, &law, act),
+                Some(b) => because_text(&law, b),
+                None => refusal_text(&law, act),
             };
             if *verb == "do" {
-                let st = Statement { target: t, act: (*act).into(), revision: s.accounts[&t].revision };
+                let st = Statement { target: t.clone(), act: (*act).into(), revision: s.accounts[&t].revision, law: None };
                 let e = s.record(st, &keys, answer.is_some(), why.clone())?;
-                println!("{} {act} on {}: {why} (evidence #{})", if answer.is_some() { "Done:" } else { "Refused:" }, s.account_name(t), e.seq);
+                println!("{} {act} on {}: {why} (evidence #{})", if answer.is_some() { "Done:" } else { "Refused:" }, t, e.seq);
             } else {
-                println!("{} {act} on {}: {why}", if answer.is_some() { "Permitted:" } else { "Refused:" }, s.account_name(t));
+                println!("{} {act} on {}: {why}", if answer.is_some() { "Permitted:" } else { "Refused:" }, t);
             }
             if answer.is_none() {
                 return Err(FileError(String::new()));
@@ -331,41 +314,41 @@ fn run(a: &Args) -> Result<(), FileError> {
         ["grant", target, hold, acts] => {
             let mut s = Store::open(&dir)?;
             let t = s.account(target)?;
-            let mut law = s.world.law(t).cloned().ok_or_else(|| FileError("no such account".into()))?;
+            let mut law = s.world.law(&t).cloned().ok_or_else(|| FileError("no such account".into()))?;
             // A grant's id is the revision that creates it, so an id is never reused and a link
             // to a revoked grant can never come back to life by accident.
-            let id = s.accounts[&t].revision;
+            let id = format!("g{}", s.accounts[&t].revision);
             law.grants.push(Grant { id, holder: holder(&s, hold)?, acts: acts.split(',').map(str::to_owned).collect(), pass_on: a.has("--pass-on"), expires: None });
-            amend_with(&mut s, t, law, a.who()?, "grant")?;
+            amend_with(&mut s, &t, law, a.who()?, "grant")?;
         }
         ["revoke", target, hold] => {
             let mut s = Store::open(&dir)?;
             let t = s.account(target)?;
             let h = holder(&s, hold)?;
-            let mut law = s.world.law(t).cloned().ok_or_else(|| FileError("no such account".into()))?;
+            let mut law = s.world.law(&t).cloned().ok_or_else(|| FileError("no such account".into()))?;
             let before = law.grants.len();
             law.grants.retain(|g| g.holder != h);
             if law.grants.len() == before {
                 return Err(FileError(format!("{} holds no grant on {target}", hold)));
             }
-            amend_with(&mut s, t, law, a.who()?, "revoke")?;
+            amend_with(&mut s, &t, law, a.who()?, "revoke")?;
         }
         ["level", target, act, lvl] => {
             let mut s = Store::open(&dir)?;
             let t = s.account(target)?;
             let l = Level::from_name(lvl).ok_or_else(|| FileError(format!("unknown level \"{lvl}\": use, sensitive or amend")))?;
-            let mut law = s.world.law(t).cloned().ok_or_else(|| FileError("no such account".into()))?;
+            let mut law = s.world.law(&t).cloned().ok_or_else(|| FileError("no such account".into()))?;
             law.levels.insert((*act).into(), l);
-            amend_with(&mut s, t, law, a.who()?, "level")?;
+            amend_with(&mut s, &t, law, a.who()?, "level")?;
         }
         ["draft", target, rest @ ..] => {
             let s = Store::open(&dir)?;
             let t = s.account(target)?;
-            let text = write_law(s.world.law(t).ok_or_else(|| FileError("no such account".into()))?);
+            let text = write_law(s.world.law(&t).ok_or_else(|| FileError("no such account".into()))?);
             match rest.first() {
                 Some(path) => {
                     std::fs::write(path, text + "\n").map_err(|e| FileError(e.to_string()))?;
-                    println!("Wrote {}'s law to {path}. Edit it, then `law preview {target} {path}`.", s.account_name(t));
+                    println!("Wrote {}'s law to {path}. Edit it, then `law preview {target} {path}`.", t);
                 }
                 None => println!("{text}"),
             }
@@ -374,35 +357,35 @@ fn run(a: &Args) -> Result<(), FileError> {
             let s = Store::open(&dir)?;
             let t = s.account(target)?;
             let new_law = read_law(&std::fs::read_to_string(path).map_err(|e| FileError(e.to_string()))?)?;
-            println!("If {} adopted {path}:", s.account_name(t));
-            for l in preview(&s, t, &new_law) {
+            println!("If {} adopted {path}:", t);
+            for l in preview(&s, &t, &new_law) {
                 println!("{l}");
             }
-            let old = s.world.law(t).map_or(Validator::Nobody, |l| l.amend.clone());
-            println!("Adopting it asks for {}.", validator_text(&old, &StoreNames(&s)));
+            let old = s.world.law(&t).map_or(Validator::Nobody, |l| l.amend.clone());
+            println!("Adopting it asks for {}.", validator_text(&old, &Plain));
         }
         ["adopt", target, path] => {
             let mut s = Store::open(&dir)?;
             let t = s.account(target)?;
             let new_law = read_law(&std::fs::read_to_string(path).map_err(|e| FileError(e.to_string()))?)?;
-            amend_with(&mut s, t, new_law, a.who()?, "adopt")?;
+            amend_with(&mut s, &t, new_law, a.who()?, "adopt")?;
         }
         ["graph"] => {
             let s = Store::open(&dir)?;
             if a.has("--mermaid") {
-                println!("{}", mermaid(&s.world, &StoreNames(&s)));
+                println!("{}", mermaid(&s.world, &Plain));
             } else {
-                for e in colophon_law::model::graph(&s.world, &s.world.accounts.keys().copied().collect::<Vec<_>>()) {
+                for e in colophon_law::model::graph(&s.world, &s.world.accounts.keys().cloned().collect::<Vec<_>>()) {
                     let src = match e.source {
-                        colophon_law::model::Source::Key(k) => s.key_name(k),
-                        colophon_law::model::Source::Account(x, Level::Use) => s.account_name(x),
-                        colophon_law::model::Source::Account(x, l) => format!("{} at {}", s.account_name(x), l.name()),
+                        colophon_law::model::Source::Key(k) => k,
+                        colophon_law::model::Source::Account(x, Level::Use) => x,
+                        colophon_law::model::Source::Account(x, l) => format!("{x} at {}", l.name()),
                     };
                     let why = match e.reason {
                         colophon_law::model::Reason::Level(l) => l.name().to_owned(),
                         colophon_law::model::Reason::Grant { acts, pass_on } => format!("grant {}{}", acts.join(","), if pass_on { " (pass on)" } else { "" }),
                     };
-                    println!("{src} -> {} [{why}]", s.account_name(e.target));
+                    println!("{src} -> {} [{why}]", e.target);
                 }
             }
         }
@@ -413,15 +396,15 @@ fn run(a: &Args) -> Result<(), FileError> {
                 println!("{n} entries; the chain is unbroken and every signature verifies.");
             } else {
                 for e in s.evidence()? {
-                    let who: Vec<String> = e.signatures.iter().map(|(k, _)| s.key_name(*k)).collect();
-                    println!("#{} {} {} on {} (revision {}) by {}: {}", e.seq, if e.permitted { "did" } else { "refused" }, e.statement.act, s.account_name(e.statement.target), e.statement.revision, who.join(" + "), e.because);
+                    let who: Vec<String> = e.signatures.iter().map(|(k, _)| k.clone()).collect();
+                    println!("#{} {} {} on {} (revision {}) by {}: {}", e.seq, if e.permitted { "did" } else { "refused" }, e.statement.act, e.statement.target, e.statement.revision, who.join(" + "), e.because);
                 }
             }
         }
         ["law-json", target] => {
             let s = Store::open(&dir)?;
             let t = s.account(target)?;
-            println!("{}", law_json(s.world.law(t).ok_or_else(|| FileError("no such account".into()))?));
+            println!("{}", law_json(s.world.law(&t).ok_or_else(|| FileError("no such account".into()))?));
         }
         _ => return Err(FileError(format!("unknown command `{}`; see `law help`", cmd.join(" ")))),
     }

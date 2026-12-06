@@ -5,12 +5,12 @@
 
 use std::collections::BTreeMap;
 
-/// An account's identity. It never changes; keys and laws do. Lean: `AccountId := Nat`.
-pub type AccountId = u64;
+/// An account's identity, an opaque name. It never changes; keys and laws do. Lean: `AccountId := String`.
+pub type AccountId = String;
 
 /// A key is only a name to the checker. Which algorithm proves it is outside the model.
-/// Lean: `KeyId := Nat`.
-pub type KeyId = u64;
+/// Lean: `KeyId := String`.
+pub type KeyId = String;
 
 /// An act is a plain name. Products define their own. Lean `LawFile` reads acts as `String`.
 pub type Act = String;
@@ -59,6 +59,10 @@ pub enum Validator {
     Anyone,
     /// nobody: this door is closed
     Nobody,
+    /// at least k of these (Lean `atLeast`, which the model expands to both/either; theorem
+    /// `atLeast_counts` says that equals counting, so it is counted here). k = 0 is anyone; k
+    /// greater than the list is nobody.
+    AtLeast(usize, Vec<Validator>),
 }
 
 impl Validator {
@@ -73,8 +77,9 @@ impl Validator {
     /// Lean `Graph.lean`: `Validator.keys`, in order.
     pub fn keys(&self) -> Vec<KeyId> {
         match self {
-            Validator::Key(k) => vec![*k],
+            Validator::Key(k) => vec![k.clone()],
             Validator::Account(..) | Validator::Anyone | Validator::Nobody => vec![],
+            Validator::AtLeast(_, vs) => vs.iter().flat_map(Validator::keys).collect(),
             Validator::Both(v, w) | Validator::Either(v, w) => {
                 let mut out = v.keys();
                 out.extend(w.keys());
@@ -86,8 +91,9 @@ impl Validator {
     /// Lean `Graph.lean`: `Validator.accounts`, in order.
     pub fn accounts(&self) -> Vec<(AccountId, Level)> {
         match self {
-            Validator::Account(a, l) => vec![(*a, *l)],
+            Validator::Account(a, l) => vec![(a.clone(), *l)],
             Validator::Key(_) | Validator::Anyone | Validator::Nobody => vec![],
+            Validator::AtLeast(_, vs) => vs.iter().flat_map(Validator::accounts).collect(),
             Validator::Both(v, w) | Validator::Either(v, w) => {
                 let mut out = v.accounts();
                 out.extend(w.accounts());
@@ -109,7 +115,7 @@ impl Validator {
 pub struct Grant {
     /// Lean: `Grant.id`. Unique within a law. A link rests on one grant by its id, so it cannot be
     /// satisfied by another grant, however similar.
-    pub id: u64,
+    pub id: String,
     pub holder: Validator,
     pub acts: Vec<Act>,
     /// may the holder hand part of it on to a session key?
@@ -178,8 +184,8 @@ pub struct World {
 }
 
 impl World {
-    pub fn law(&self, a: AccountId) -> Option<&Law> {
-        self.accounts.get(&a)
+    pub fn law(&self, a: &str) -> Option<&Law> {
+        self.accounts.get(a)
     }
 }
 
@@ -202,7 +208,7 @@ pub enum Because {
 ///
 /// A grant never reaches the amend level: an amend-level act is decided by the law's amend
 /// validator alone, exactly as the amendment itself is (Lean `amend_agrees_with_permits`).
-pub fn permits_because(w: &World, keys: &[KeyId], target: AccountId, act: &str) -> Option<Because> {
+pub fn permits_because(w: &World, keys: &[KeyId], target: &str, act: &str) -> Option<Because> {
     let law = w.law(target)?;
     let s = crate::exact::Speakers::compute(w, keys);
     let lvl = law.level_of(act);
@@ -219,7 +225,7 @@ pub fn permits_because(w: &World, keys: &[KeyId], target: AccountId, act: &str) 
 }
 
 /// "Is it allowed?" Lean: `permits`.
-pub fn permits(w: &World, keys: &[KeyId], target: AccountId, act: &str) -> bool {
+pub fn permits(w: &World, keys: &[KeyId], target: &str, act: &str) -> bool {
     permits_because(w, keys, target, act).is_some()
 }
 
@@ -229,7 +235,7 @@ pub struct Link {
     /// the account whose grant it rests on
     pub target: AccountId,
     /// that grant's id
-    pub grant: u64,
+    pub grant: String,
     pub issuer: Vec<KeyId>,
     pub to: KeyId,
     pub acts: Vec<Act>,
@@ -240,7 +246,7 @@ pub struct Link {
 
 /// An act done through a link. Lean: `permitsVia`. Counts only against the one grant of the one
 /// account the link names, and never for an act at the amend level.
-pub fn permits_via(w: &World, keys: &[KeyId], link: &Link, target: AccountId, act: &str) -> bool {
+pub fn permits_via(w: &World, keys: &[KeyId], link: &Link, target: &str, act: &str) -> bool {
     let Some(law) = w.law(target) else {
         return false;
     };
@@ -266,18 +272,18 @@ pub enum Refusal {
 
 /// Change a law. Lean: `amend`. Happens only if the keys speak at the amend level of the law in
 /// force now. The new law may be anything at all.
-pub fn amend_checked(w: &World, keys: &[KeyId], target: AccountId, new_law: Law) -> Result<World, Refusal> {
-    let law = w.law(target).ok_or(Refusal::NoSuchAccount(target))?;
+pub fn amend_checked(w: &World, keys: &[KeyId], target: &str, new_law: Law) -> Result<World, Refusal> {
+    let law = w.law(target).ok_or_else(|| Refusal::NoSuchAccount(target.to_owned()))?;
     if !speaks(w, keys, &law.amend) {
         return Err(Refusal::NotAtAmendLevel(law.amend.clone()));
     }
     let mut next = w.clone();
-    next.accounts.insert(target, new_law);
+    next.accounts.insert(target.to_owned(), new_law);
     Ok(next)
 }
 
 /// Lean: `amend`, as an option.
-pub fn amend(w: &World, keys: &[KeyId], target: AccountId, new_law: Law) -> Option<World> {
+pub fn amend(w: &World, keys: &[KeyId], target: &str, new_law: Law) -> Option<World> {
     amend_checked(w, keys, target, new_law).ok()
 }
 
@@ -286,7 +292,7 @@ pub fn newly_allowed(
     before: &World,
     after: &World,
     keys: &[KeyId],
-    target: AccountId,
+    target: &str,
     acts: &[Act],
 ) -> Vec<Act> {
     acts.iter()
@@ -300,7 +306,7 @@ pub fn newly_refused(
     before: &World,
     after: &World,
     keys: &[KeyId],
-    target: AccountId,
+    target: &str,
     acts: &[Act],
 ) -> Vec<Act> {
     acts.iter()
@@ -332,21 +338,21 @@ pub struct Edge {
 }
 
 /// Every arrow into one account. Lean `Graph.lean`: `edgesInto`, in the same order.
-pub fn edges_into(w: &World, target: AccountId) -> Vec<Edge> {
+pub fn edges_into(w: &World, target: &str) -> Vec<Edge> {
     let Some(law) = w.law(target) else {
         return vec![];
     };
     let mut out = vec![];
     for lvl in Level::ALL {
         for s in law.validator(lvl).sources() {
-            out.push(Edge { source: s, target, reason: Reason::Level(lvl) });
+            out.push(Edge { source: s, target: target.to_owned(), reason: Reason::Level(lvl) });
         }
     }
     for g in &law.grants {
         for s in g.holder.sources() {
             out.push(Edge {
                 source: s,
-                target,
+                target: target.to_owned(),
                 reason: Reason::Grant { acts: g.acts.clone(), pass_on: g.pass_on },
             });
         }
@@ -356,5 +362,5 @@ pub fn edges_into(w: &World, target: AccountId) -> Vec<Edge> {
 
 /// The graph over the accounts listed. Lean `Graph.lean`: `graph`.
 pub fn graph(w: &World, accounts: &[AccountId]) -> Vec<Edge> {
-    accounts.iter().flat_map(|a| edges_into(w, *a)).collect()
+    accounts.iter().flat_map(|a| edges_into(w, a)).collect()
 }

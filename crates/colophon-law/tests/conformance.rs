@@ -26,7 +26,7 @@ fn load() -> (BTreeMap<String, World>, Vec<Value>) {
 }
 
 fn keys(v: &Value) -> Vec<KeyId> {
-    v.as_array().expect("keys").iter().map(|k| k.as_u64().expect("key")).collect()
+    strs(v)
 }
 
 fn strs(v: &Value) -> Vec<String> {
@@ -47,8 +47,9 @@ fn reason_json(r: &Reason) -> Value {
     }
 }
 
-fn sorted(mut v: Vec<String>) -> Vec<String> {
+fn dedup(mut v: Vec<String>) -> Vec<String> {
     v.sort();
+    v.dedup();
     v
 }
 
@@ -64,7 +65,7 @@ fn every_vector_matches_the_lean_model() {
         let ok = match kind.as_str() {
             "permit" => {
                 let world = w(v, "world");
-                let target = v["target"].as_u64().expect("target");
+                let target = v["target"].as_str().expect("target");
                 let act = v["act"].as_str().expect("act");
                 permits(world, &keys(&v["keys"]), target, act) == v["expect"].as_bool().expect("expect")
             }
@@ -74,18 +75,18 @@ fn every_vector_matches_the_lean_model() {
                     w(v, "world"),
                     &keys(&v["keys"]),
                     &link,
-                    v["target"].as_u64().expect("target"),
+                    v["target"].as_str().expect("target"),
                     v["act"].as_str().expect("act"),
                 ) == v["expect"].as_bool().expect("expect")
             }
             "amend" => {
                 let law = parse_law(&v["law"]).expect("law reads");
-                amend(w(v, "world"), &keys(&v["keys"]), v["target"].as_u64().expect("target"), law)
+                amend(w(v, "world"), &keys(&v["keys"]), v["target"].as_str().expect("target"), law)
                     .is_some()
                     == v["expect"].as_bool().expect("expect")
             }
             "edges" => {
-                let got: Vec<String> = edges_into(w(v, "world"), v["target"].as_u64().expect("target"))
+                let got: Vec<String> = edges_into(w(v, "world"), v["target"].as_str().expect("target"))
                     .iter()
                     .map(|e| json!({"source": source_json(&e.source), "reason": reason_json(&e.reason)}).to_string())
                     .collect();
@@ -95,15 +96,23 @@ fn every_vector_matches_the_lean_model() {
                     .iter()
                     .map(|e| json!({"source": e["source"], "reason": e["reason"]}).to_string())
                     .collect();
-                sorted(got) == sorted(want)
+                // compared as a set: expanding atLeast repeats sources
+                dedup(got) == dedup(want)
             }
             "preview" => {
                 let (b, a) = (w(v, "before"), w(v, "after"));
                 let ks = keys(&v["keys"]);
-                let t = v["target"].as_u64().expect("target");
+                let t = v["target"].as_str().expect("target");
                 let acts = strs(&v["acts"]);
                 newly_allowed(b, a, &ks, t, &acts) == strs(&v["allowed"])
                     && newly_refused(b, a, &ks, t, &acts) == strs(&v["refused"])
+            }
+            "lawcheck" => {
+                let law = read_law(v["text"].as_str().expect("text")).expect("lawcheck text reads");
+                let mut world = World::default();
+                let acct = v["account"].as_str().expect("account").to_owned();
+                world.accounts.insert(acct.clone(), law);
+                permits(&world, &keys(&v["keys"]), &acct, v["act"].as_str().expect("act")) == v["expect"].as_bool().expect("expect")
             }
             "law" => read_law(v["text"].as_str().expect("text")).is_ok() == v["expect"].as_bool().expect("expect"),
             other => panic!("line {}: unknown kind {other}: this crate is behind the model", i + 1),
