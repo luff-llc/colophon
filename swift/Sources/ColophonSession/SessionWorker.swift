@@ -501,14 +501,23 @@ actor SessionWorker {
         let files = try DeviceAuthorityCopy.files(in: medium, entries: entries)
         let old = try previous.load(from: deviceKeychain)
         // A sibling may have advanced the history. Never replace its history with a stale or competing copy.
-        guard old.allSatisfy({ files[$0.key] == $0.value }) else { throw SessionError.destinationChanged }
+        guard old.allSatisfy({ files[$0.key] == $0.value }) else {
+            // The sibling is only ahead (its copy holds everything this store does): nothing here to publish, and the
+            // next reconcile imports its copy. An app that opens while a sibling declares the catalog meets this.
+            if files.allSatisfy({ old[$0.key] == $0.value }) { return }
+            throw SessionError.destinationChanged
+        }
         if files != old {
             let copy = try DeviceAuthorityCopy.save(files, to: deviceKeychain)
+            var replaced = false
             try deviceKeychain.updateAccount(account) { note in
-                guard note.home == nil else { return }
-                guard note.history == previous else { throw SessionError.destinationChanged }
+                replaced = false
+                // A sibling published while this copy was saved: keep its copy; the next reconcile compares again.
+                guard note.home == nil, note.history == previous else { return }
                 note.history = copy
+                replaced = true
             }
+            if !replaced { return }
         }
         publishedDeviceAuthority = entries
     }
