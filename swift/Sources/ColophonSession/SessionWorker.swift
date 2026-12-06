@@ -68,6 +68,11 @@ func memberReadiness(_ member: AccountMember?, nowMs: Int64, namespaces: [String
 /// A refusal that carries the fresh snapshot so the facade shows what the person must now see.
 struct SessionRefusal: Error { let snapshot: SessionSnapshot; let error: SessionError }
 
+extension SessionWorker {
+    /// What a write says when this reader is stopped for the account: reads go on, writes need a newer Colophon.
+    static let updateToWrite = "Update to a newer Colophon to keep writing to this library. What this device holds stays readable."
+}
+
 /// A batch write stopped at `index`: `receipts` are the durable commands before it, `snapshot` the one built after them
 /// or the error that kept it from being built (nil when nothing was written and the engine is unchanged).
 struct BatchStop: Error { let receipts: [WriteReceipt]; let index: Int; let error: any Error; let snapshot: Result<SessionSnapshot, any Error>? }
@@ -1805,9 +1810,15 @@ actor SessionWorker {
     /// moving does not make it stale. Without them the whole library's `observed` revision must be current. Only a
     /// refusal builds the full snapshot it carries.
     private func writable(observed: UInt64, namespaces: [String: UInt64]? = nil, touched: Set<String> = []) async throws -> (ColophonEngine, KeyCustody) {
-        if let settled = try await reconcileEngine() { throw SessionRefusal(snapshot: settled, error: .notReady) }
+        // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
+        if let settled = try await reconcileEngine() {
+            if settled.phase.isStopped { throw ColophonError.newerFormat(code: "newerFormat", detail: Self.updateToWrite) }
+            throw SessionRefusal(snapshot: settled, error: .notReady)
+        }
         guard try await readyForWrite(), let engine, let custody = memberCustody else {
-            throw SessionRefusal(snapshot: try await build(), error: .notReady)
+            let built = try await build()
+            if built.phase.isStopped { throw ColophonError.newerFormat(code: "newerFormat", detail: Self.updateToWrite) }
+            throw SessionRefusal(snapshot: built, error: .notReady)
         }
         let current: Bool
         if let namespaces, !namespaces.isEmpty {

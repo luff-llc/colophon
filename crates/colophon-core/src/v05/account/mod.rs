@@ -1252,7 +1252,9 @@ impl Account {
     pub(crate) fn refuse_if_stopped(&self) -> Result<()> {
         match self.stop_seq() {
             Some(seq) => Err(crate::v05::Failure::NewerFormat(format!(
-                "stopped for the account at seq {seq}: update to continue"
+                "Update to a newer Colophon to keep writing to this library: entry {seq} is in a \
+                 format Colophon {} cannot read. What this device holds stays readable.",
+                env!("CARGO_PKG_VERSION")
             ))),
             None => Ok(()),
         }

@@ -1092,7 +1092,9 @@ import Observation
         switch error {
         case let colophon as ColophonError:
             switch colophon {
-            case .newerFormat: phase = .updateRequired; usable = false; return
+            // An entry this version can't read stops the account for writes only: the refresh finds the stop and shows
+            // the stopped phase, whose content stays readable. It never hides what the device holds (galley issue 178).
+            case .newerFormat: Task { await self.refresh() }; return
             case .denied(_, let reason, _, let detail):
                 phase = [.notReadable, .unavailable].contains(reason) ? .unavailable(reason: detail) : .denied
             case .host, .unavailable, .reentered, .integrity: phase = .retry; return

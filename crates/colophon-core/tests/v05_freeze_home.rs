@@ -41,7 +41,7 @@ fn unknown_entry(f: &support::Fixture, seq: u64, previous: &str) -> Vec<u8> {
 }
 
 #[test]
-fn authenticated_unknown_entry_stops_at_the_held_prefix_without_storing_the_entry() {
+fn authenticated_unknown_entry_is_set_aside_and_never_stops_the_home() {
     let keys = HomeKeys::new(0x77);
     let f = fixture("public", &[(&keys, BASE_A)]);
     let home = HomeState::new(keys.id.clone(), f.account.objects(), vec![], NOW).unwrap();
@@ -82,58 +82,35 @@ fn authenticated_unknown_entry_stops_at_the_held_prefix_without_storing_the_entr
         assert!(!a.state.is_stopped(NOW).unwrap());
     }
 
-    let target = transition(&f, json!({"policy":{"callWindow":600}}), &f.k, NOW);
-    let home = take(home, &keys, &target, NOW);
+    // Galley issue 178, gap 1: an authenticated entry the home cannot read is set aside. It is
+    // refused and not retained, and the home is NOT stopped: the library keeps working.
     let before = home.persisted().unwrap().objects().unwrap().clone();
     let a = admit(&home, &entry, &format_date(NOW));
-    assert_eq!(a.result.unwrap_err().code(), "newerFormat");
+    let refused = a.result.unwrap_err();
+    assert_eq!(refused.code(), "newerFormat");
+    assert!(format!("{refused:?}").contains("keeps working"), "{refused:?}");
     assert!(a.receipts.is_empty());
-    let mut home = HomeState::from_bytes(&a.state.to_bytes().unwrap()).unwrap();
-    assert_eq!(home.persisted().unwrap().stop_floor(), Some((n + 1, None)));
+    assert_eq!(a.state.to_bytes().unwrap(), home.to_bytes().unwrap());
+    let home = HomeState::from_bytes(&a.state.to_bytes().unwrap()).unwrap();
+    assert_eq!(home.persisted().unwrap().stop_floor(), None);
+    assert!(!home.is_stopped(NOW).unwrap());
+    assert!(!home.is_stopped(support::T0).unwrap());
     assert_eq!(
         serde_json::to_value(home.persisted().unwrap().objects().unwrap()).unwrap(),
         serde_json::to_value(&before).unwrap()
     );
-    let (_, verdict) = home.verified_history(support::T0).unwrap();
-    assert!(
-        verdict.is_stopped(),
-        "even a clock reset must keep the floor"
-    );
-    let st = verdict.state.unwrap();
-    assert_eq!(st.history().len() as u64, n);
-    assert!(home
-        .guard_head(n, &previous, &format_date(NOW), &format_date(NOW))
-        .is_err());
+    // Ordinary work goes on: a later transition is taken and held.
+    let target = transition(&f, json!({"policy":{"callWindow":600}}), &f.k, NOW);
+    let home = take(home, &keys, &target, NOW);
     assert!(home
         .pending_object(&object_digest(&target), NOW)
         .unwrap()
         .is_some());
-    // Its receipt rebuilds the checkpoint without the unknown entry's evidence.
-    home = take(home, &keys, &veto(&f, &target, &f.d, NOW), NOW);
-    home = HomeState::from_bytes(&home.to_bytes().unwrap()).unwrap();
-    assert_eq!(
-        home.persisted().unwrap().objects().unwrap().entries,
-        before.entries
-    );
-    assert!(home.is_stopped(NOW).unwrap());
-
-    // A stop is kept under the format that recorded it. A checkpoint of an earlier format is
-    // folded again from the objects it holds: the floor is gone, the admitted history is not.
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    let mut stored: serde_json::Value = serde_json::from_slice(&home.to_bytes().unwrap()).unwrap();
-    let held = STANDARD.decode(stored["checkpoint"].as_str().unwrap()).unwrap();
-    let mut checkpoint: serde_json::Value = serde_json::from_slice(&held).unwrap();
-    checkpoint["version"] = json!(checkpoint["version"].as_u64().unwrap() - 1);
-    stored["checkpoint"] = json!(STANDARD.encode(serde_json::to_vec(&checkpoint).unwrap()));
-    let upgraded = HomeState::from_bytes(&serde_json::to_vec(&stored).unwrap()).unwrap();
-    assert_eq!(upgraded.persisted().unwrap().stop_floor(), None);
-    let (_, verdict) = upgraded.verified_history(NOW).unwrap();
-    assert!(!verdict.is_stopped());
-    assert_eq!(verdict.state.unwrap().history().len() as u64, n);
-    assert_eq!(
-        upgraded.persisted().unwrap().objects().unwrap().entries,
-        before.entries
-    );
+    assert!(!home.is_stopped(NOW).unwrap());
+    // The same entry offered again is refused again, and still stops nothing.
+    let again = admit(&home, &entry, &format_date(NOW));
+    assert_eq!(again.result.unwrap_err().code(), "newerFormat");
+    assert!(!again.state.is_stopped(NOW).unwrap());
 }
 
 fn setup() -> Stopped {

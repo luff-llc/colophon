@@ -1496,13 +1496,19 @@ fn admit_entry(
     // Verify authority and schema before home-side refusals; no invalid bytes enter storage.
     let verdict = verify_history(&objects, persisted, now_ms.max(entry.issued));
     if let Some(stop) = verdict.stop {
-        // Only a verifier stop at this authenticated N+1, on our own head, can set the
-        // floor. The verified history still ends at N; retain none of the refused entry.
-        // Keep the reader's stop-seq convention (the unknown entry's seq, N+1).
+        // An entry this home cannot read, at N+1 on our own head, is set aside: refused and not
+        // retained, and the home is NOT stopped (galley issue 178, gap 1). One unreadable entry
+        // must never stop a library for everyone; the devices that can read it keep it, and the
+        // home takes it once it is updated. Only a final layout raise (below) stops a home.
         if verdict.stopped == Some(entry.seq)
             && verdict.state.as_ref().is_some_and(|s| s.history() == st.history())
         {
-            next.set_checkpoint(persisted.clone().with_stop_floor(entry.seq, None).to_bytes()?);
+            return Err(Failure::NewerFormat(format!(
+                "this home cannot read entry {} yet: update the home to take it; the library \
+                 keeps working meanwhile",
+                entry.seq
+            ))
+            .into());
         }
         // The entry making a layout raise final is verified and retained. The next entry
         // will be refused by the stopped-home gate, including in the same upload.

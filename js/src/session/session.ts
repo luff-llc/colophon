@@ -589,7 +589,9 @@ export class ColophonSession {
     this.set({ lastError: describe(error) });
     let phase: SessionPhase;
     if (isAccountFault(error)) {
-      if (error.kind === 'NewerFormat') phase = { kind: 'updateRequired' };
+      // An entry this version can't read stops the account for writes only: the refresh finds the stop and shows the stopped
+      // phase, whose content stays readable. It never hides what the device holds (galley issue 178, gap 1).
+      if (error.kind === 'NewerFormat') { void this.refresh(); return; }
       else if (error.kind === 'Denied') phase = error.reason === 'notReadable' || error.reason === 'unavailable' ? { kind: 'unavailable', reason: error.detail } : { kind: 'denied' };
       else if (error.kind === 'Host' || error.kind === 'Unavailable' || error.kind === 'Reentered' || error.kind === 'Integrity') { this.set({ phase: { kind: 'retry' } }); return; }
       else if (error.kind === 'Locked') phase = { kind: 'locked' };

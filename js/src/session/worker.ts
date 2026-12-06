@@ -1,4 +1,4 @@
-import { HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted } from './errors.js';
+import { HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted, UPDATE_TO_WRITE } from './errors.js';
 import { ColophonEngine, listed, type Identity } from './engine.js';
 import { descriptorView, KeyCustody, keyDescriptorOf, keyIdOf, toPrfAnswers, toSignatures, type AsyncKeyProvider } from './keys.js';
 import type { MediumEntry, RecordMedium } from './medium.js';
@@ -1158,6 +1158,8 @@ export class SessionWorker {
     return this.gated(async () => {
       const fresh = await this.reconcile(signal);
       const engine = this.engine; const custody = this.memberCustody;
+      // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
+      if (fresh.phase.kind === 'stopped') throw new SessionRefusal(fresh, new SessionError('notReady', { message: UPDATE_TO_WRITE }));
       if (fresh.phase.kind !== 'ready' || !engine || !custody) throw new SessionRefusal(fresh, new SessionError('notReady'));
       if (observed !== this.revision) throw new SessionRefusal(fresh, new SessionError('staleRevision'));
       if (!this.configuration.namespaces.includes(command.namespace) || !this.access.includes('write')) throw new SessionError('invalidCommand');
