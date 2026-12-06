@@ -139,3 +139,10 @@ impl Entry {
 pub fn line_digest(line: &Value) -> String {
     digest(line.to_string().as_bytes())
 }
+
+/// Lean `amendStatement` with the digest taken from the law itself, as the model does: a
+/// caller cannot pair a statement with a law it does not name.
+#[allow(clippy::too_many_arguments)]
+pub fn amend_statement_law(w: &crate::model::World, now: u64, made_at: u64, domain: &str, ev: &[crate::model::Signed], s: &Statement, new_law: &Law) -> Option<crate::model::World> {
+    crate::model::amend_statement_at(w, now, made_at, domain, ev, s, new_law, &law_digest(new_law))
+}

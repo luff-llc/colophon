@@ -17,11 +17,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use colophon_law::evidence::{law_digest, DOMAIN};
+use colophon_law::evidence::{amend_statement_law, law_digest, DOMAIN};
 use colophon_law::exact::Speakers;
 use colophon_law::file::{read_law, write_law, FileError};
 use colophon_law::model::{
-    amend_statement, cancel, enact, newly_allowed, newly_refused, permits_because, permits_statement, propose, AccountId,
+    cancel, enact, newly_allowed, newly_refused, permits_because, permits_statement, propose, AccountId,
     Because, Grant, KeyId, Law, Level, Reason, Signed, Source, Statement, Validator, What, World,
 };
 use colophon_law::show::{mermaid, validator_text, Names};
@@ -202,10 +202,24 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
 }
 
 /// Sign a statement with the acting keys and turn the signatures into model evidence.
-fn signed(s: &Store, st: &Statement, keys: &[KeyId]) -> (Vec<(KeyId, String)>, Vec<Signed>) {
-    let sigs = s.sign(st, keys);
+type Sigs = (Vec<(KeyId, String)>, Vec<Signed>);
+
+fn signed(s: &Store, st: &Statement, keys: &[KeyId]) -> Result<Sigs, FileError> {
+    let sigs = s.sign(st, keys)?;
     let ev = sigs.iter().map(|(k, _)| Signed { key: k.clone(), statement: st.clone() }).collect();
-    (sigs, ev)
+    Ok((sigs, ev))
+}
+
+/// Open the world; a command that writes (and so holds the lock) first finishes or undoes an
+/// act a crash left half done.
+fn open(dir: &std::path::Path, writes: bool) -> Result<Store, FileError> {
+    let mut s = Store::open(dir)?;
+    if writes {
+        if let Some(note) = s.recover()? {
+            eprintln!("law: {note}");
+        }
+    }
+    Ok(s)
 }
 
 /// Every change of law made at once goes through here: preview, sign a statement naming the
@@ -225,19 +239,19 @@ fn amend_with(s: &mut Store, target: &str, new_law: Law, who: &str, act: &str) -
     }
     let digest = law_digest(&new_law);
     let st = Statement { domain: DOMAIN.into(), target: target.to_owned(), what: What::Amend(digest.clone()), seen: s.seen(target) };
-    let (sigs, ev) = signed(s, &st, &keys);
-    match amend_statement(&s.world, DOMAIN, &ev, &st, &new_law, &digest) {
+    let (sigs, ev) = signed(s, &st, &keys)?;
+    match amend_statement_law(&s.world, 0, 0, DOMAIN, &ev, &st, &new_law) {
         Some(next) => {
             let why = format!("speaks at the amend level ({})", validator_text(&old.amend, &N(s)));
             s.world = next;
             let rev = s.world.law(target).map_or(0, |l| l.revision);
-            let e = s.commit(st, sigs, true, why, true)?;
+            let e = s.commit(now(), st, sigs, true, why)?;
             println!("Adopted. {} is now at revision {rev} (evidence #{}).", s.account_name(target), e.seq);
             Ok(())
         }
         None => {
             let why = format!("changing this law asks for {}", validator_text(&old.amend, &N(s)));
-            s.commit(st, sigs, false, why.clone(), false)?;
+            s.commit(now(), st, sigs, false, why.clone())?;
             Err(FileError(format!("refused: {why}")))
         }
     }
@@ -273,7 +287,7 @@ fn show(s: &Store, id: &str) {
         println!("  grant {}  {} may {}{extra}", g.id, validator_text(&g.holder, &n), g.acts.join(", "));
     }
     for p in s.proposals.iter().filter(|p| p.target == id) {
-        println!("  waiting   a change proposed at {} against revision {}, takes effect from {}", p.made_at, p.revision, p.made_at + law.amend_delay);
+        println!("  waiting   a change proposed at {} against revision {}, takes effect from {}", p.made_at, p.revision, p.made_at.saturating_add(law.amend_delay));
     }
 }
 
@@ -291,7 +305,10 @@ fn fresh_grant_id(law: &Law) -> String {
 fn run(a: &Args) -> Result<(), FileError> {
     let dir = a.flag("--dir").map_or_else(home, PathBuf::from);
     let cmd: Vec<&str> = a.pos.iter().map(String::as_str).collect();
-    let writes = !matches!(cmd.as_slice(), [] | ["help"] | ["init"] | ["show", ..] | ["draft", ..] | ["preview", ..] | ["graph"] | ["check", ..] | ["accounts"] | ["account", "list"] | ["evidence"]);
+    let writes = !matches!(cmd.as_slice(), [] | ["help"] | ["show", ..] | ["draft", ..] | ["preview", ..] | ["graph"] | ["check", ..] | ["accounts"] | ["account", "list"] | ["evidence"]);
+    if cmd.as_slice() == ["init"] {
+        std::fs::create_dir_all(&dir).map_err(|e| FileError(e.to_string()))?;
+    }
     let _lock = if writes { Some(Store::lock(&dir)?) } else { None };
     match cmd.as_slice() {
         [] | ["help"] => println!("{HELP}"),
@@ -300,7 +317,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             println!("A new world in {}.", dir.display());
         }
         ["account", "new", name] => {
-            let mut s = Store::open(&dir)?;
+            let mut s = open(&dir, writes)?;
             let kind = a.flag("--kind").unwrap_or("person").to_owned();
             let owners: Vec<AccountId> = a.flags.get("--owner").into_iter().flatten().map(|o| s.account(o)).collect::<Result<_, _>>()?;
             let owner_level = match a.flag("--through") {
@@ -337,13 +354,13 @@ fn run(a: &Args) -> Result<(), FileError> {
             show(&s, &id);
         }
         ["account", "list"] | ["accounts"] | ["show"] => {
-            let s = Store::open(&dir)?;
+            let s = open(&dir, writes)?;
             for id in s.world.accounts.keys() {
                 show(&s, id);
             }
         }
         ["key", "new", acct] => {
-            let mut s = Store::open(&dir)?;
+            let mut s = open(&dir, writes)?;
             let id = s.account(acct)?;
             let n = s.keys.values().filter(|k| k.made_for == id).count() + 1;
             let name = a.flag("--name").map_or_else(|| format!("{}-key{n}", s.account_name(&id)), str::to_owned);
@@ -352,13 +369,13 @@ fn run(a: &Args) -> Result<(), FileError> {
             println!("Made {name} on this device. It speaks for nothing until a law names it.");
         }
         ["show", acct] => {
-            let s = Store::open(&dir)?;
+            let s = open(&dir, writes)?;
             let id = s.account(acct)?;
             show(&s, &id);
             println!("\n{}", write_law(&law_of(&s, &id)?));
         }
         [verb @ ("check" | "do"), target, act] => {
-            let s = Store::open(&dir)?;
+            let mut s = open(&dir, writes)?;
             let t = s.account(target)?;
             let keys = s.speakers(a.who()?)?;
             let law = law_of(&s, &t)?;
@@ -371,10 +388,10 @@ fn run(a: &Args) -> Result<(), FileError> {
             };
             if *verb == "do" {
                 let st = Statement { domain: DOMAIN.into(), target: t.clone(), what: What::Act((*act).into()), seen: s.seen(&t) };
-                let (sigs, ev) = signed(&s, &st, &keys);
+                let (sigs, ev) = signed(&s, &st, &keys)?;
                 let ok = permits_statement(&s.world, at, DOMAIN, &ev, &st);
                 debug_assert_eq!(ok, answer.is_some());
-                let e = s.commit(st, sigs, ok, why.clone(), false)?;
+                let e = s.commit(at, st, sigs, ok, why.clone())?;
                 println!("{} {act} on {}: {why} (evidence #{})", if ok { "Done:" } else { "Refused:" }, s.account_name(&t), e.seq);
             } else {
                 println!("{} {act} on {}: {why}", if answer.is_some() { "Permitted:" } else { "Refused:" }, s.account_name(&t));
@@ -384,7 +401,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             }
         }
         ["grant", target, hold, acts] => {
-            let mut s = Store::open(&dir)?;
+            let mut s = open(&dir, writes)?;
             let t = s.account(target)?;
             let mut law = law_of(&s, &t)?;
             let expires = a.flag("--until").map(|u| u.parse::<u64>().map_err(|_| FileError("--until takes a unix time".into()))).transpose()?;
@@ -400,7 +417,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             amend_with(&mut s, &t, law, a.who()?, "grant")?;
         }
         ["revoke", target, hold] => {
-            let mut s = Store::open(&dir)?;
+            let mut s = open(&dir, writes)?;
             let t = s.account(target)?;
             let h = holder(&s, hold)?;
             let mut law = law_of(&s, &t)?;
@@ -412,7 +429,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             amend_with(&mut s, &t, law, a.who()?, "revoke")?;
         }
         ["level", target, act, lvl] => {
-            let mut s = Store::open(&dir)?;
+            let mut s = open(&dir, writes)?;
             let t = s.account(target)?;
             let l = Level::from_name(lvl).ok_or_else(|| FileError(format!("unknown level \"{lvl}\": use, sensitive or amend")))?;
             let mut law = law_of(&s, &t)?;
@@ -420,7 +437,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             amend_with(&mut s, &t, law, a.who()?, "level")?;
         }
         ["draft", target, rest @ ..] => {
-            let s = Store::open(&dir)?;
+            let s = open(&dir, writes)?;
             let t = s.account(target)?;
             let text = write_law(&law_of(&s, &t)?);
             match rest.first() {
@@ -432,7 +449,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             }
         }
         ["preview", target, path] => {
-            let s = Store::open(&dir)?;
+            let s = open(&dir, writes)?;
             let t = s.account(target)?;
             let new_law = read_law(&std::fs::read_to_string(path).map_err(|e| FileError(e.to_string()))?)?;
             println!("If {} adopted {path}:", s.account_name(&t));
@@ -443,13 +460,13 @@ fn run(a: &Args) -> Result<(), FileError> {
             println!("Adopting it asks for {}{}.", validator_text(&old.amend, &N(&s)), if old.amend_delay > 0 { format!(", and a wait of {}s", old.amend_delay) } else { String::new() });
         }
         ["adopt", target, path] => {
-            let mut s = Store::open(&dir)?;
+            let mut s = open(&dir, writes)?;
             let t = s.account(target)?;
             let new_law = read_law(&std::fs::read_to_string(path).map_err(|e| FileError(e.to_string()))?)?;
             amend_with(&mut s, &t, new_law, a.who()?, "adopt")?;
         }
         ["propose", target, path] => {
-            let mut s = Store::open(&dir)?;
+            let mut s = open(&dir, writes)?;
             let t = s.account(target)?;
             let new_law = read_law(&std::fs::read_to_string(path).map_err(|e| FileError(e.to_string()))?)?;
             let keys = s.speakers(a.who()?)?;
@@ -458,33 +475,38 @@ fn run(a: &Args) -> Result<(), FileError> {
                 println!("{l}");
             }
             let st = Statement { domain: DOMAIN.into(), target: t.clone(), what: What::Amend(law_digest(&new_law)), seen: s.seen(&t) };
-            let (sigs, _) = signed(&s, &st, &keys);
-            match propose(&s.world, now(), &keys, &t, new_law) {
+            let (sigs, _) = signed(&s, &st, &keys)?;
+            let at = now();
+            match propose(&s.world, at, &keys, &t, new_law) {
                 Some(p) => {
-                    let when = p.made_at + old.amend_delay;
+                    let when = p.made_at.checked_add(old.amend_delay).ok_or_else(|| FileError("the delay runs past the end of time".into()))?;
                     s.proposals.retain(|q| q.target != t);
                     s.proposals.push(p);
-                    s.commit(st, sigs, true, format!("proposed; takes effect from {when} unless cancelled"), true)?;
+                    s.proposed_in.insert(t.clone(), s.head.0 + 1);
+                    s.commit(at, st, sigs, true, format!("proposed; takes effect from {when} unless cancelled"))?;
                     println!("Proposed. It can take effect from {when} (in {}s). Until then {} or the veto ({}) may cancel it.", old.amend_delay, validator_text(&old.amend, &N(&s)), validator_text(&old.veto, &N(&s)));
                 }
                 None => {
                     let why = format!("proposing a change asks for {}", validator_text(&old.amend, &N(&s)));
-                    s.commit(st, sigs, false, why.clone(), false)?;
+                    s.commit(at, st, sigs, false, why.clone())?;
                     return Err(FileError(format!("refused: {why}")));
                 }
             }
         }
         ["enact", target] => {
-            let mut s = Store::open(&dir)?;
+            let mut s = open(&dir, writes)?;
             let t = s.account(target)?;
             let p = s.proposals.iter().find(|p| p.target == t).cloned().ok_or_else(|| FileError("nothing is waiting".into()))?;
             let st = Statement { domain: DOMAIN.into(), target: t.clone(), what: What::Amend(law_digest(&p.new_law)), seen: s.seen(&t) };
-            let sigs = s.sign(&st, &p.keys);
-            match enact(&s.world, now(), &p) {
+            s.check_proposal(&p)?;
+            let sigs = s.sign(&st, &p.keys)?;
+            let at = now();
+            match enact(&s.world, at, &p) {
                 Some(next) => {
                     s.world = next;
                     s.proposals.retain(|q| q.target != t);
-                    s.commit(st, sigs, true, "enacted after its delay".into(), true)?;
+                    s.proposed_in.remove(&t);
+                    s.commit(at, st, sigs, true, "enacted after its delay".into())?;
                     println!("Enacted. {} is now at revision {}.", s.account_name(&t), s.world.law(&t).map_or(0, |l| l.revision));
                 }
                 None => {
@@ -495,28 +517,29 @@ fn run(a: &Args) -> Result<(), FileError> {
             }
         }
         ["cancel", target] => {
-            let mut s = Store::open(&dir)?;
+            let mut s = open(&dir, writes)?;
             let t = s.account(target)?;
             let keys = s.speakers(a.who()?)?;
             let st = Statement { domain: DOMAIN.into(), target: t.clone(), what: What::Act("cancel".into()), seen: s.seen(&t) };
-            let (sigs, _) = signed(&s, &st, &keys);
+            let (sigs, _) = signed(&s, &st, &keys)?;
             match cancel(&s.world, &keys, &t) {
                 Some(next) => {
                     s.world = next;
                     s.proposals.retain(|q| q.target != t);
-                    s.commit(st, sigs, true, "cancelled: the law moved to its next revision unchanged".into(), true)?;
+                    s.proposed_in.remove(&t);
+                    s.commit(now(), st, sigs, true, "cancelled: the law moved to its next revision unchanged".into())?;
                     println!("Cancelled. Anything proposed against the old revision is dead.");
                 }
                 None => {
                     let law = law_of(&s, &t)?;
                     let why = format!("cancelling asks for {} or {}", validator_text(&law.amend, &N(&s)), validator_text(&law.veto, &N(&s)));
-                    s.commit(st, sigs, false, why.clone(), false)?;
+                    s.commit(now(), st, sigs, false, why.clone())?;
                     return Err(FileError(format!("refused: {why}")));
                 }
             }
         }
         ["graph"] => {
-            let s = Store::open(&dir)?;
+            let s = open(&dir, writes)?;
             if a.has("--mermaid") {
                 println!("{}", mermaid(&s.world, &N(&s)));
             } else {
@@ -536,7 +559,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             }
         }
         ["evidence"] => {
-            let s = Store::open(&dir)?;
+            let s = open(&dir, writes)?;
             if a.has("--verify") {
                 let (n, head) = s.verify_evidence()?;
                 println!("{n} entries; the chain is unbroken and every signature verifies. Head: {head}");
