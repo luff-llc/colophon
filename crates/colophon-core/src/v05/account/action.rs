@@ -749,8 +749,28 @@ impl Account {
     }
 
     /// Declare namespaces after the genesis (`namespace.add`): each with its kind documents and
-    /// its epoch 1, sealed to the vault and any existing members granted the namespace.
+    /// its epoch 1, sealed to the vault. Open one to an existing member afterwards with widen.
     pub fn begin_add_namespaces(
+        &self,
+        declarations: &[NamespaceDeclaration],
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<PendingAction> {
+        // Working choice (6 December 2026): one way to open a new namespace to an existing
+        // member, `widen` after the declaration. Readers still accept `namespace.add.v2`
+        // entries with members, so a library that holds one keeps working.
+        if declarations.iter().any(|d| !d.members.is_empty()) {
+            return Err(crate::v05::malformed(
+                "namespace.add: declare the namespace, then open it to a member with widen",
+            ));
+        }
+        self.begin_add_namespaces_with_members(declarations, signers, seed)
+    }
+
+    /// `namespace.add.v2` with member grants on the declaration, which apps no longer write.
+    /// Kept for reader vectors and tests of entries already in libraries.
+    #[doc(hidden)]
+    pub fn begin_add_namespaces_with_members(
         &self,
         declarations: &[NamespaceDeclaration],
         signers: &[String],

@@ -4893,6 +4893,21 @@ fn verdict_with(f: &Fixture, body: &Value, signer: &str) -> String {
 }
 
 #[test]
+fn a_declaration_that_names_members_is_refused_in_favour_of_widen() {
+    let mut f = create(&["notes"]);
+    let member = f.host.identity(30);
+    admit(&mut f, &member, "Claude", "agent", agent_terms("write"), agent_terms("write"));
+    let mut d = declaration("board");
+    d.members = serde_json::from_value(json!([{"member": member, "access": "write"}])).unwrap();
+    let seed = f.host.fresh();
+    let refused = f.account.begin_add_namespaces(&[d], &[f.d.clone()], seed);
+    assert!(
+        matches!(&refused, Err(Failure::Malformed(m)) if m.contains("widen")),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn a_namespace_is_added_by_the_control_rule_only_and_its_entry_is_a_closed_format() {
     let mut f = create(&["notes"]);
     let member = f.host.identity(30);
@@ -5396,7 +5411,7 @@ fn kinds_v2_declare(
     };
     let action = f
         .account
-        .begin_add_namespaces(&[declaration], &[f.d.clone()], f.host.fresh())
+        .begin_add_namespaces_with_members(&[declaration], &[f.d.clone()], f.host.fresh())
         .unwrap();
     run(&mut f.account, &f.host, action)
 }

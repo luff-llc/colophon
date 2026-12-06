@@ -179,7 +179,9 @@ pub struct NamespaceDeclaration {
     pub namespace: String,
     /// Its kind documents, sorted by name. Empty for a namespace the reader knows by name.
     pub kinds: Vec<Value>,
-    /// Existing, current members who receive epoch 1 and a grant on the new namespace.
+    /// Existing, current members who receive epoch 1 and a grant on the new namespace. Apps
+    /// leave it empty: `Account::begin_add_namespaces` refuses it, and a new namespace opens to
+    /// a member with `widen` afterwards. Readers still accept entries that carry it.
     #[serde(default)]
     pub members: Vec<NamespaceGrant>,
 }

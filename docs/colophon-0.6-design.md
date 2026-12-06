@@ -96,9 +96,11 @@ tested against the owner's own library.
    - Examples in use: `docs/domains/board.kinds.json`, `docs/domains/typeset.kinds.json`.
 4. **Namespaces after creation.** A controller-signed `namespace.add` starts each new namespace at
    epoch 1, sealed to the vault. The version-2 authority form, `namespace.add.v2`, carries v2 kind
-   documents and can also grant existing current members access to the new namespace. Each
-   declaration lists its members and their access, with one matching epoch seal per recipient
-   and the vault seal. The normal control rule applies. Existing grants on other namespaces
+   documents. Its format can also grant existing current members access to the new namespace
+   (each declaration lists its members and their access, with one matching epoch seal per
+   recipient and the vault seal), and readers accept that, but writers no longer produce it:
+   a new namespace opens to an existing member with `widen` after it is declared (working
+   choice, 6 December 2026, so there is one way to do it). The normal control rule applies. Existing grants on other namespaces
    retain their bounds. An older reader stops at the new entry with `newerFormat`.
 
    ```json

@@ -279,8 +279,8 @@ export class ColophonSession {
   /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
   async scanRequest(data: Uint8Array): Promise<ScannedRequest> { this.worker.requireOwnerController(); await this.restore(); return this.worker.scanRequest(data); }
   revoke(memberId: string): Promise<void> { return this.owner(signal => this.worker.revoke(memberId, signal)); }
-  /** Declares namespaces with kind documents and optional grants to existing members. */
-  addNamespaces(declarations: { namespace: string; kinds: unknown[]; members?: { member: string; access: 'read' | 'propose' | 'write' }[] }[]): Promise<void> {
+  /** Declares namespaces with kind documents. Open one to an existing member afterwards with widen. */
+  addNamespaces(declarations: { namespace: string; kinds: unknown[] }[]): Promise<void> {
     return this.owner(signal => this.worker.addNamespaces(JSON.stringify(declarations), signal));
   }
   /** Replaces one kind document with an additive higher version. */
