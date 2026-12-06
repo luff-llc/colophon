@@ -1,13 +1,11 @@
-//! The answer with no depth limit: the least fixed point of "who speaks for which account at
-//! which level". This is proposed to the model (6 Dec 2026, GPT review gap D): two clients that
-//! follow ownership to different depths can disagree, while the least fixed point is one answer
-//! for everyone and equals "a finite derivation exists" (the model's completeness theorem is the
-//! bridge). Until the model adopts it, `model::speaks` at the world's depth is normative and
-//! this module is checked against the same vectors.
+//! The exact answer: the least fixed point of "who speaks for which account at which level".
+//! The model adopted it on 6 Dec 2026 (galley 9add244, `Proofs/Exact.lean`): it equals "a finite
+//! derivation exists", so two implementations cannot disagree by following ownership to
+//! different depths.
 
 use std::collections::BTreeMap;
 
-use crate::model::{AccountId, Because, KeyId, Level, Validator, World};
+use crate::model::{AccountId, KeyId, Level, Validator, World};
 
 /// Which (account, level) pairs these keys speak for, computed exactly.
 pub struct Speakers {
@@ -60,20 +58,6 @@ impl Speakers {
     }
 }
 
-/// `permits` with no depth limit.
-pub fn permits_because(w: &World, keys: &[KeyId], target: AccountId, act: &str) -> Option<Because> {
-    let law = w.law(target)?;
-    let s = Speakers::compute(w, keys);
-    let lvl = law.level_of(act);
-    if s.speaks(keys, law.validator(lvl)) {
-        return Some(Because::Level(lvl));
-    }
-    law.grants
-        .iter()
-        .position(|g| g.acts.iter().any(|a| a == act) && s.speaks(keys, &g.holder))
-        .map(Because::Grant)
-}
 
-pub fn permits(w: &World, keys: &[KeyId], target: AccountId, act: &str) -> bool {
-    permits_because(w, keys, target, act).is_some()
-}
+/// The amend check, exactly, with the reason for a refusal. Same as `model::amend_checked`.
+pub use crate::model::amend_checked as amend;
