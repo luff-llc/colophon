@@ -11,7 +11,7 @@ import { HomeKey, HomeModule, HomeSlot, ModuleError, SUSPENSION_FILE, isCanonica
 import { streamOptions } from './stream.js';
 import {
   ProvisionReplay, ProvisionTable, REPLAY_DIR, TABLE_FILE, clientAddressConfig, tableKind, clientAddressResolver, isJsonType, memberRequest,
-  checkPrivateListen, grantLimits, operatorGate, parseProvisionBody, provisionConfig, provisionGate, provisionRoute,
+  checkPrivateListen, grantLimits, operatorGate, parseProvisionBody, provisionConfig, provisionGate, provisionRoute, validKinds,
 } from './provision.js';
 import path from 'node:path';
 
@@ -710,7 +710,9 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
           s.home = new HomeSlot({
             slot: s, wasm: homeModule, key: homeKey, base: homeSlots.get(name).base, account: homeSlots.get(name).account,
             clock, resolve, tracing, stream: streamOptions(streamOptionsIn), scheduled: tickMs > 0,
-            deps: { HttpError, send, readBody, readBatchBody, serveBatch, clampInt, clientAddress, isJsonType, reach, firstChanges, serveChanges, serveRecord, forwarding },
+            deps: { HttpError, send, readBody, readBatchBody, serveBatch, clampInt, clientAddress, isJsonType, reach, firstChanges, serveChanges, serveRecord, forwarding,
+              // A paid slot's kinds of data (its provisioning row's `by.kinds`); undefined is every kind.
+              kinds: () => table.get(name)?.by?.kinds },
             limits: { ...effective, requestsPerMinute: effective.requestsPerMinute ?? 0 },
           });
           await s.home.open();
@@ -1060,9 +1062,10 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
 
   async function operator(req, res, url) {
     if (admitOperator && url.pathname === '/v1/operator/slots') return operatorList(req, res, url);
-    const m = /^\/v1\/operator\/slots\/([^/]+)(?:\/(suspend|resume))?$/.exec(url.pathname);
+    const m = /^\/v1\/operator\/slots\/([^/]+)(?:\/(suspend|resume|kinds))?$/.exec(url.pathname);
     if (!admitOperator || !m) { req.resume(); throw new HttpError(404, 'Not found'); }
     const [, name, sub] = m;
+    if (sub === 'kinds') return operatorKinds(req, res, url, name);
     // GET reads the state; DELETE removes the slot; POST .../suspend and .../resume act on it.
     const allow = sub ? 'POST' : 'GET, DELETE';
     if (!allow.split(', ').includes(req.method)) { req.resume(); throw new HttpError(405, 'Method not allowed', { allow }); }
@@ -1100,7 +1103,8 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
         // account's own removal of this home, which only its controllers can sign.
         const st = s.home.status();
         const standing = !st.appointed ? 'unappointed' : typeof st.standing === 'string' ? st.standing : 'unknown';
-        return { slot: name, provisioned: table.get(name) !== undefined, suspended: s.home.suspended, generation: generationOf(name), standing };
+        const kinds = table.get(name)?.by?.kinds;
+        return { slot: name, provisioned: table.get(name) !== undefined, suspended: s.home.suspended, generation: generationOf(name), standing, ...(kinds ? { kinds } : {}) };
       });
       return send(res, 200, state);
     }
@@ -1111,6 +1115,44 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       const s = await held();
       if (generationOf(name) !== generation) throw new HttpError(409, 'The slot has another generation', {}, { result: 'refused:staleGeneration' });
       await s.home.setSuspended(action === 'suspend');
+    });
+    res.writeHead(204);
+    return res.end();
+  }
+
+  /**
+   * `PUT /v1/operator/slots/<slot>/kinds?generation=<g>` with `{"kinds": [...]}`: the kinds of data
+   * a provisioned slot's library has paid for (`["*"]` for the whole library), set by the
+   * operator's provisioner when a purchase is added, narrowed or rented. Data writes outside them
+   * are refused `refused:noEntitlement`; authority, receipts and heads never are. 204, or 409
+   * `refused:staleGeneration`.
+   */
+  async function operatorKinds(req, res, url, name) {
+    if (req.method !== 'PUT') { req.resume(); throw new HttpError(405, 'Method not allowed', { allow: 'PUT' }); }
+    if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) { req.resume(); throw new HttpError(403, 'Requests from this origin are refused'); }
+    const refused = admitOperator({ address: clientAddress(req), authorization: req.headers.authorization });
+    if (refused) {
+      req.resume();
+      throw new HttpError(refused.status, 'Refused', refused.retryAfter ? { 'retry-after': String(refused.retryAfter) } : {}, { result: refused.result });
+    }
+    if (!isJsonType(req.headers['content-type'])) { req.resume(); throw new HttpError(415, 'Content-Type must be application/json'); }
+    const keys = [...url.searchParams.keys()];
+    const generation = url.searchParams.get('generation');
+    if (keys.length !== 1 || keys[0] !== 'generation' || !generation) {
+      req.resume();
+      throw new HttpError(400, "kinds needs ?generation=<the slot's generation>, from GET /v1/operator/slots/<slot>");
+    }
+    let kinds;
+    try {
+      const v = JSON.parse((await readBody(req, 4096)).toString('utf8'));
+      if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).join() === 'kinds' && validKinds(v.kinds)) kinds = [...new Set(v.kinds)].sort();
+    } catch { /* malformed below */ }
+    if (!kinds) throw new HttpError(400, 'The body is {"kinds": [<1 to 16 kinds, or "*">]}', {}, { result: 'malformed' });
+    await afterRelease(name, async () => {
+      const entry = SLOT.test(name) ? table.get(name) : undefined;
+      if (!entry || !homeSlots.has(name)) throw notProvisioned();
+      if (generationOf(name) !== generation) throw new HttpError(409, 'The slot has another generation', {}, { result: 'refused:staleGeneration' });
+      await table.write(name, { ...entry, by: { ...(entry.by ?? { gate: 'token' }), kinds } });
     });
     res.writeHead(204);
     return res.end();

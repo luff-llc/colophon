@@ -19,7 +19,7 @@ import { isIP } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { appendLines, readLogRows, replayRow, writeAll } from './files.js';
-import { isPublicPeerAddress } from './provision.js';
+import { isPublicPeerAddress, kindsAdmit } from './provision.js';
 import { HomeStream } from './stream.js';
 
 // A Buffer is encoded as it is; anything else is viewed as bytes first (no copy of a Buffer).
@@ -1191,6 +1191,12 @@ export class HomeSlot {
         // Judged first, so the caller's own call is what is refused (a request with no call is
         // challenged, as always); the reservation ends with no effect, and the call is spent.
         try { await this.refuseIfSuspended(); } catch (error) { if (key) await this.complete(key, 'completed'); throw error; }
+      }
+      if (!kindsAdmit(this.deps.kinds?.(), rest)) {
+        // A paid slot covers some kinds of data (its plan); a write of another kind is refused after
+        // the judgement, like a suspension, so the call is spent and the reservation ends unused.
+        if (key) await this.complete(key, 'completed');
+        throw new HttpError(403, "This kind of data is not part of this library's plan", {}, { result: 'refused:noEntitlement' });
       }
       let ended = false;
       try {

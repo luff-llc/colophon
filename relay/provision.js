@@ -315,20 +315,24 @@ const MAX_ROW_BYTES = Math.ceil(MAX_REQUEST_BYTES / 3) * 4 + 1024;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const ROW_FIELDS = ['account', 'base', 'at', 'request'];
 
-/** A row's `by` (who provisioned it): `{"gate":"open"}`, `{"gate":"token"}`, or
- * `{"gate":"grant","member","key","call"}` (the grant's member ID, the acting key's ID and the
- * call's digest). Older rows have none: unknown. */
+/** A row's `by` (who provisioned it): `{"gate":"open"}`, `{"gate":"token"}`,
+ * `{"gate":"entitlement","kinds"}` or `{"gate":"grant","member","key","call"}` (the grant's member
+ * ID, the acting key's ID and the call's digest). Any of them may carry `kinds`, the kinds of data
+ * the library has paid for (set at the door by the token path, or later by the operator's
+ * `PUT .../kinds`); without it, every kind. Older rows have no `by`: unknown. */
 function validBy(by) {
   if (!by || typeof by !== 'object' || Array.isArray(by)) return false;
-  const keys = Object.keys(by).sort().join();
+  const { kinds, ...rest } = by;
+  if (kinds !== undefined && !(validKinds(kinds) || (by.gate === 'entitlement' && Array.isArray(kinds) && kinds.every((k) => typeof k === 'string')))) return false;
+  const keys = Object.keys(rest).sort().join();
   if (by.gate === 'open' || by.gate === 'token') return keys === 'gate';
-  if (by.gate === 'entitlement') return keys === 'gate,kinds' && Array.isArray(by.kinds) && by.kinds.every((k) => typeof k === 'string');
+  if (by.gate === 'entitlement') return keys === 'gate' && kinds !== undefined;
   return by.gate === 'grant' && keys === 'call,gate,key,member'
     && [by.member, by.key].every((v) => typeof v === 'string' && KEY_ID.test(v)) && typeof by.call === 'string' && HEX64.test(by.call);
 }
 function copyBy(by) {
-  if (by.gate === 'entitlement') return { gate: 'entitlement', kinds: [...by.kinds] };
-  return by.gate === 'grant' ? { gate: 'grant', member: by.member, key: by.key, call: by.call } : { gate: by.gate };
+  const base = by.gate === 'grant' ? { gate: 'grant', member: by.member, key: by.key, call: by.call } : { gate: by.gate };
+  return by.kinds ? { ...base, kinds: [...by.kinds] } : base;
 }
 
 /** What is at `<dataDir>/provisioned.json`: nothing, a regular file (a table), or something else
@@ -621,7 +625,7 @@ export function provisionGate(cfg, clock) {
     return refuseUnauthorized(route, address, authorization, clock());
   };
 
-  const admitProvision = async function admitProvision({ slot, account, base, address, authorization, entitlement, held, grant }) {
+  const admitProvision = async function admitProvision({ slot, account, base, kinds: askedKinds, address, authorization, entitlement, held, grant }) {
     const now = clock();
     if (!cfg.enabled) return { status: 404, error: 'Not found' };
     const asked = { slot, account, base };
@@ -632,6 +636,8 @@ export function provisionGate(cfg, clock) {
     const refused = refuseUnauthorized(route, address, authorization, now);
     if (refused) return refused;
     if (!wellFormed(asked)) return { status: 400, result: 'malformed' };
+    // Only the operator's provisioner (the token path) names a slot's kinds.
+    if (askedKinds && route !== 'token') return { status: 400, result: 'malformed' };
     // A paid home: the library's proofs must cover at least one kind of data for this account (the
     // library), checked against Apple's chain before anything is made. Refused ones count against
     // the address's share.
@@ -652,7 +658,10 @@ export function provisionGate(cfg, clock) {
     const wait = open.over(address, now, cfg.perAddressPerHour);
     if (wait) return { status: 429, result: 'refused:overQuota', retryAfter: wait };
     open.count(address, now);
-    return { admit: true, existing: null, by: route === 'entitlement' ? { gate: route, kinds: [...kinds].sort() } : { gate: route } };
+    if (route === 'entitlement') return { admit: true, existing: null, by: { gate: route, kinds: [...kinds].sort() } };
+    // The token path is the operator's own provisioner: it names the kinds a library paid for.
+    if (route === 'token' && askedKinds) return { admit: true, existing: null, by: { gate: route, kinds: askedKinds } };
+    return { admit: true, existing: null, by: { gate: route } };
   };
   admitProvision.preflight = preflight;
   return admitProvision;
@@ -820,10 +829,44 @@ export function parseProvisionBody(bytes) {
   let v;
   try { v = JSON.parse(bytes.toString('utf8')); } catch { return null; }
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
-  const keys = Object.keys(v).sort();
-  if (keys.join() !== 'account,base,slot') return null;
+  const keys = Object.keys(v).sort().join();
+  if (keys !== 'account,base,slot' && keys !== 'account,base,kinds,slot') return null;
   if (typeof v.slot !== 'string' || typeof v.base !== 'string' || typeof v.account !== 'string') return null;
-  return { slot: v.slot, base: v.base, account: v.account };
+  if (v.kinds !== undefined && !validKinds(v.kinds)) return null;
+  return { slot: v.slot, base: v.base, account: v.account, ...(v.kinds !== undefined ? { kinds: [...new Set(v.kinds)].sort() } : {}) };
+}
+
+/** The kinds of data a paid slot covers: 1 to 16 names (`podcasts`, `books`, `saved`, `notes`,
+ * …), or `["*"]` for a whole library (a rented home). */
+export function validKinds(kinds) {
+  return Array.isArray(kinds) && kinds.length >= 1 && kinds.length <= 16
+    && kinds.every((k) => typeof k === 'string' && (k === '*' || /^[a-z][a-z0-9.-]{0,31}$/.test(k)));
+}
+
+/**
+ * The kind of data a namespace holds, for a paid slot's limit (the same map as the relay's
+ * chat-app gateways): `listening.*` podcasts; `reading.books` and `reading.projects` books;
+ * `reading.saved` saved; `notes`, `marks`, `connections` (and below) notes. `library` and
+ * `library.*` (the catalog, defaults, purchases) every paid library may write: null. Anything
+ * else is `other`, covered only by `*`.
+ */
+export function kindOfNamespace(ns) {
+  if (ns === 'library' || ns.startsWith('library.')) return null;
+  if (ns === 'listening' || ns.startsWith('listening.')) return 'podcasts';
+  if (ns === 'reading.books' || ns === 'reading.projects') return 'books';
+  if (ns === 'reading.saved') return 'saved';
+  if (['notes', 'marks', 'connections'].some((p) => ns === p || ns.startsWith(`${p}.`))) return 'notes';
+  return 'other';
+}
+
+/** Whether a slot whose `by.kinds` is `kinds` (undefined: every kind) takes a data write at
+ * `path` (`ops|state|history/<author>/<namespace>/…`; other paths, blobs included, are never limited). */
+export function kindsAdmit(kinds, path) {
+  if (!Array.isArray(kinds) || kinds.includes('*')) return true;
+  const m = /^(?:ops|state|history)\/[^/]+\/([^/]+)\//.exec(path);
+  if (!m) return true;
+  const kind = kindOfNamespace(m[1]);
+  return kind === null || kinds.includes(kind);
 }
 
 /** The door's Content-Type rule: the media type is `application/json` (a browser cannot send
