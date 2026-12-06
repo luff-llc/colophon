@@ -2,23 +2,41 @@
 //! The picture keeps "both" and "either" as junctions, so two co-owners who must act together
 //! look different from two who may act alone (GPT review gap E, 6 Dec 2026).
 
-use crate::model::{AccountId, KeyId, Level, Validator, World};
+use crate::model::{Level, Validator, World};
 
+/// How ids are shown. Ids are names already; a surface may still show them differently.
 pub trait Names {
-    fn account(&self, a: AccountId) -> String;
-    fn key(&self, k: KeyId) -> String;
+    fn account(&self, a: &str) -> String {
+        a.to_owned()
+    }
+    fn key(&self, k: &str) -> String {
+        k.to_owned()
+    }
 }
+
+/// Show every id as itself.
+pub struct Plain;
+impl Names for Plain {}
 
 pub fn validator_text(v: &Validator, n: &dyn Names) -> String {
     match v {
-        Validator::Key(k) => n.key(*k),
-        Validator::Account(a, Level::Use) => n.account(*a),
-        Validator::Account(a, l) => format!("{} at {}", n.account(*a), l.name()),
+        Validator::Key(k) => n.key(k),
+        Validator::Account(a, Level::Use) => n.account(a),
+        Validator::Account(a, l) => format!("{} at {}", n.account(a), l.name()),
         Validator::Both(x, y) => format!("both({}, {})", validator_text(x, n), validator_text(y, n)),
         Validator::Either(x, y) => format!("either({}, {})", validator_text(x, n), validator_text(y, n)),
         Validator::Anyone => "anyone".into(),
         Validator::Nobody => "nobody".into(),
+        Validator::AtLeast(k, vs) => format!("at least {k} of ({})", vs.iter().map(|v| validator_text(v, n)).collect::<Vec<_>>().join(", ")),
     }
+}
+
+/// A Mermaid node id from any name: only letters and digits survive, plus a short digest so
+/// two names never share a node.
+fn node_id(prefix: &str, name: &str) -> String {
+    let clean: String = name.chars().filter(char::is_ascii_alphanumeric).take(24).collect();
+    let d = crate::evidence::digest(name.as_bytes());
+    format!("{prefix}_{clean}_{}", &d[..6])
 }
 
 fn esc(s: &str) -> String {
@@ -39,12 +57,13 @@ impl Mermaid<'_> {
         };
         match v {
             Validator::Key(k) => {
-                self.out.push(format!("  k{k}([\"{}\"])", esc(&self.names.key(*k))));
-                self.out.push(arrow(format!("k{k}"), label));
+                let id = node_id("k", k);
+                self.out.push(format!("  {id}([\"{}\"])", esc(&self.names.key(k))));
+                self.out.push(arrow(id, label));
             }
             Validator::Account(a, l) => {
                 let lab = if *l == Level::Use { label.to_owned() } else { format!("{label}, through its {}", l.name()) };
-                self.out.push(arrow(format!("a{a}"), lab.trim()));
+                self.out.push(arrow(node_id("a", a), lab.trim()));
             }
             Validator::Both(x, y) | Validator::Either(x, y) => {
                 self.junctions += 1;
@@ -61,6 +80,15 @@ impl Mermaid<'_> {
                 self.out.push(arrow(format!("any{}", self.junctions), label));
             }
             Validator::Nobody => {}
+            Validator::AtLeast(k, vs) => {
+                self.junctions += 1;
+                let j = format!("j{}", self.junctions);
+                self.out.push(format!("  {j}{{{{\"at least {k} of {}\"}}}}", vs.len()));
+                self.out.push(arrow(j.clone(), label));
+                for v in vs {
+                    self.flow(v, &j, "");
+                }
+            }
         }
     }
 }
@@ -69,7 +97,7 @@ impl Mermaid<'_> {
 pub fn mermaid(w: &World, n: &dyn Names) -> String {
     let mut m = Mermaid { out: vec!["flowchart LR".into()], junctions: 0, names: n };
     for a in w.accounts.keys() {
-        m.out.push(format!("  a{a}[\"{}\"]", esc(&n.account(*a))));
+        m.out.push(format!("  a{a}[\"{}\"]", esc(&n.account(a))));
     }
     for (a, law) in &w.accounts {
         let into = format!("a{a}");
@@ -91,6 +119,6 @@ pub fn mermaid(w: &World, n: &dyn Names) -> String {
         }
     }
     let mut seen = std::collections::BTreeSet::new();
-    m.out.retain(|l| !l.trim_start().starts_with('k') || l.contains("-->") || seen.insert(l.clone()));
+    m.out.retain(|l| !l.trim_start().starts_with("k_") || l.contains("-->") || seen.insert(l.clone()));
     m.out.join("\n")
 }

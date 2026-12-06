@@ -11,7 +11,7 @@ use std::fmt;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
 
-use crate::model::{AccountId, Grant, Law, Level, Link, Validator, World};
+use crate::model::{Grant, Law, Level, Link, Validator, World};
 
 /// Why a file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +109,10 @@ fn only_fields(m: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(
     Ok(())
 }
 
+fn name(j: &Value, what: &str) -> Result<String, FileError> {
+    j.as_str().map(str::to_owned).ok_or_else(|| FileError(format!("{what} must be a name (a string), got {j}")))
+}
+
 fn nat(j: &Value, what: &str) -> Result<u64, FileError> {
     j.as_u64().ok_or_else(|| FileError(format!("{what} must be a whole number, got {j}")))
 }
@@ -127,13 +131,13 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
         Value::Object(m) => {
             if let Some(k) = m.get("key") {
                 only_fields(m, &["key"], "a key validator")?;
-                Ok(Validator::Key(nat(k, "\"key\"")?))
+                Ok(Validator::Key(name(k, "\"key\"")?))
             } else if let Some(a) = m.get("account") {
                 only_fields(m, &["account", "level"], "an account validator")?;
                 let lvl = m
                     .get("level")
                     .ok_or_else(|| FileError("an account validator needs a \"level\"".into()))?;
-                Ok(Validator::Account(nat(a, "\"account\"")?, parse_level(lvl)?))
+                Ok(Validator::Account(name(a, "\"account\"")?, parse_level(lvl)?))
             } else if let Some(b) = m.get("both") {
                 only_fields(m, &["both"], "\"both\"")?;
                 let (v, w) = pair(b, "both")?;
@@ -142,6 +146,17 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
                 only_fields(m, &["either"], "\"either\"")?;
                 let (v, w) = pair(e, "either")?;
                 Ok(Validator::either(v, w))
+            } else if let Some(k) = m.get("atLeast") {
+                only_fields(m, &["atLeast", "of"], "\"atLeast\"")?;
+                let k = usize::try_from(nat(k, "\"atLeast\"")?).map_err(|_| FileError("\"atLeast\" is too large".into()))?;
+                let of = m
+                    .get("of")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| FileError("\"atLeast\" needs \"of\", a list of validators".into()))?
+                    .iter()
+                    .map(parse_validator)
+                    .collect::<Result<_, _>>()?;
+                Ok(Validator::AtLeast(k, of))
             } else {
                 err(format!("unknown validator: {j}"))
             }
@@ -171,7 +186,7 @@ fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> {
 pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
     let m = obj(j, "a grant")?;
     only_fields(m, &["id", "holder", "acts", "passOn", "expires"], "a grant")?;
-    let id = nat(m.get("id").ok_or_else(|| FileError("a grant needs an \"id\"".into()))?, "a grant's \"id\"")?;
+    let id = name(m.get("id").ok_or_else(|| FileError("a grant needs an \"id\"".into()))?, "a grant's \"id\"")?;
     let expires = match m.get("expires") {
         None => None,
         Some(e) => Some(nat(e, "\"expires\"")?),
@@ -214,7 +229,7 @@ pub fn parse_law(j: &Value) -> Result<Law, FileError> {
             .map(parse_grant)
             .collect::<Result<Vec<Grant>, _>>()?,
     };
-    let mut ids: Vec<u64> = grants.iter().map(|g| g.id).collect();
+    let mut ids: Vec<&str> = grants.iter().map(|g| g.id.as_str()).collect();
     ids.sort_unstable();
     if ids.windows(2).any(|w| w[0] == w[1]) {
         return err("two grants in one law share an id");
@@ -230,8 +245,8 @@ pub fn read_law(text: &str) -> Result<Law, FileError> {
 pub fn parse_link(j: &Value) -> Result<Link, FileError> {
     let m = obj(j, "a link")?;
     only_fields(m, &["target", "grant", "issuer", "to", "acts", "passOn", "expires"], "a link")?;
-    let target = nat(m.get("target").ok_or_else(|| FileError("a link needs \"target\"".into()))?, "\"target\"")?;
-    let grant = nat(m.get("grant").ok_or_else(|| FileError("a link needs \"grant\"".into()))?, "\"grant\"")?;
+    let target = name(m.get("target").ok_or_else(|| FileError("a link needs \"target\"".into()))?, "\"target\"")?;
+    let grant = name(m.get("grant").ok_or_else(|| FileError("a link needs \"grant\"".into()))?, "\"grant\"")?;
     let pass_on = match m.get("passOn") {
         None => false,
         Some(Value::Bool(b)) => *b,
@@ -246,9 +261,9 @@ pub fn parse_link(j: &Value) -> Result<Link, FileError> {
         .and_then(Value::as_array)
         .ok_or_else(|| FileError("a link needs \"issuer\", a list of keys".into()))?
         .iter()
-        .map(|k| nat(k, "an issuer key"))
+        .map(|k| name(k, "an issuer key"))
         .collect::<Result<_, _>>()?;
-    let to = nat(m.get("to").ok_or_else(|| FileError("a link needs \"to\"".into()))?, "\"to\"")?;
+    let to = name(m.get("to").ok_or_else(|| FileError("a link needs \"to\"".into()))?, "\"to\"")?;
     let acts = str_list(m.get("acts").ok_or_else(|| FileError("a link needs \"acts\"".into()))?, "\"acts\"")?;
     Ok(Link { target, grant, issuer, to, acts, pass_on, expires })
 }
@@ -265,11 +280,8 @@ pub fn parse_accounts(j: &Value) -> Result<World, FileError> {
     let accts = obj(j, "\"accounts\"")?;
     let mut world = World::default();
     for (id, law) in accts {
-        let id: AccountId = id
-            .parse()
-            .map_err(|_| FileError(format!("account id \"{id}\" is not a whole number")))?;
         let law = parse_law(law).map_err(|e| FileError(format!("account {id}: {e}")))?;
-        world.accounts.insert(id, law);
+        world.accounts.insert(id.clone(), law);
     }
     Ok(world)
 }
@@ -286,6 +298,7 @@ pub fn validator_json(v: &Validator) -> Value {
         Validator::Either(x, y) => json!({ "either": [validator_json(x), validator_json(y)] }),
         Validator::Anyone => json!("anyone"),
         Validator::Nobody => json!("nobody"),
+        Validator::AtLeast(k, vs) => json!({ "atLeast": k, "of": vs.iter().map(validator_json).collect::<Vec<_>>() }),
     }
 }
 
@@ -312,7 +325,7 @@ pub fn law_json(l: &Law) -> Value {
 
 pub fn world_json(w: &World) -> Value {
     let accounts: Map<String, Value> =
-        w.accounts.iter().map(|(id, l)| (id.to_string(), law_json(l))).collect();
+        w.accounts.iter().map(|(id, l)| (id.clone(), law_json(l))).collect();
     json!({ "accounts": accounts })
 }
 

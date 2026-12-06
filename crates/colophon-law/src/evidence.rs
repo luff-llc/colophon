@@ -1,9 +1,16 @@
 //! Evidence: who did an act, under which law revision, and what the checker said.
 //!
 //! A statement names the target, the act and the revision of the target's law it was checked
-//! under (the shape the model is adopting, 6 Dec 2026: `{target, act, revision}`). Each key that
-//! speaks signs exactly that statement with ECDSA P-256 over SHA-256, so a signature for a note
-//! cannot be replayed for a change of law, or under a later law. Entries chain by digest.
+//! under (the shape the model is adopting, 6 Dec 2026: `{target, act, revision}`), plus a domain
+//! tag and, for a change of law, the digest of the new law (security check F1/F2, 6 Dec 2026).
+//! Each key that speaks signs exactly that statement with ECDSA P-256 over SHA-256, so a
+//! signature for a note cannot be replayed for a change of law, under a later law, or for a
+//! different new law. Entries chain by digest.
+//!
+//! The signed bytes are the statement as JSON with keys sorted and no whitespace. For the values
+//! used here (ASCII names, whole numbers) that is exactly RFC 8785 canonical JSON.
+//! Not yet covered (waits on the model's evidence layer): the revisions of every account on the
+//! derivation path, not only the target's.
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use p256::ecdsa::signature::{Signer, Verifier};
@@ -18,15 +25,31 @@ pub struct Statement {
     pub target: AccountId,
     pub act: String,
     pub revision: u64,
+    /// for a change of law: the digest of the new law's canonical file
+    pub law: Option<String>,
 }
 
+/// Every signed statement starts with this, so the bytes can mean nothing else.
+pub const DOMAIN: &str = "colophon-law/statement/v1";
+
 impl Statement {
-    /// The exact bytes a key signs. Fields in a fixed order, no whitespace.
-    pub fn bytes(&self) -> Vec<u8> {
-        json!({"target": self.target, "act": self.act, "revision": self.revision})
-            .to_string()
-            .into_bytes()
+    pub fn to_json(&self) -> Value {
+        let mut j = json!({"domain": DOMAIN, "target": self.target, "act": self.act, "revision": self.revision});
+        if let (Some(l), Some(m)) = (&self.law, j.as_object_mut()) {
+            m.insert("law".into(), json!(l));
+        }
+        j
     }
+
+    /// The exact bytes a key signs: sorted keys, no whitespace.
+    pub fn bytes(&self) -> Vec<u8> {
+        self.to_json().to_string().into_bytes()
+    }
+}
+
+/// The digest a statement carries for a new law.
+pub fn law_digest(law: &crate::model::Law) -> String {
+    digest(crate::file::law_json(law).to_string().as_bytes())
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -70,7 +93,7 @@ impl Entry {
         json!({
             "seq": self.seq,
             "prev": self.prev,
-            "statement": {"target": self.statement.target, "act": self.statement.act, "revision": self.statement.revision},
+            "statement": self.statement.to_json(),
             "signatures": self.signatures.iter().map(|(k, s)| json!({"key": k, "sig": s})).collect::<Vec<_>>(),
             "permitted": self.permitted,
             "because": self.because,
@@ -79,18 +102,22 @@ impl Entry {
 
     pub fn from_json(j: &Value) -> Option<Entry> {
         let st = &j["statement"];
+        if st["domain"].as_str()? != DOMAIN {
+            return None;
+        }
         Some(Entry {
             seq: j["seq"].as_u64()?,
             prev: j["prev"].as_str()?.to_owned(),
             statement: Statement {
-                target: st["target"].as_u64()?,
+                target: st["target"].as_str()?.to_owned(),
                 act: st["act"].as_str()?.to_owned(),
                 revision: st["revision"].as_u64()?,
+                law: st["law"].as_str().map(str::to_owned),
             },
             signatures: j["signatures"]
                 .as_array()?
                 .iter()
-                .map(|s| Some((s["key"].as_u64()?, s["sig"].as_str()?.to_owned())))
+                .map(|s| Some((s["key"].as_str()?.to_owned(), s["sig"].as_str()?.to_owned())))
                 .collect::<Option<_>>()?,
             permitted: j["permitted"].as_bool()?,
             because: j["because"].as_str()?.to_owned(),
