@@ -562,18 +562,17 @@ impl AccountView {
             return st.current_principal(id, claim, now_ms).map(|_| ());
         }
         match claim {
-            Claim::Controller {
-                suspended_ok,
-                ..
-            }
-            | Claim::CallSigner { suspended_ok } => {
+            // Authority claims need the verified law. This test/tool view only
+            // has the signing history and status of each descriptor.
+            Claim::Controller { .. } => Err(NotCurrent::Absent),
+            Claim::CallSigner { suspended_ok } => {
                 let c = self
                     .v
                     .controllers
                     .iter()
                     .find(|c| c.id == id)
                     .ok_or(NotCurrent::Absent)?;
-                let latest = c.latest().ok_or(NotCurrent::Absent)?;
+                c.latest().ok_or(NotCurrent::Absent)?;
                 match c.status {
                     ControllerStatus::PendingAddition => return Err(NotCurrent::Absent),
                     ControllerStatus::AddedNotFinal => return Err(NotCurrent::Provisional),
@@ -581,11 +580,6 @@ impl AccountView {
                         return Err(NotCurrent::Suspended)
                     }
                     _ => {}
-                }
-                if let Claim::Controller { roles, .. } = claim {
-                    if !roles.is_empty() && !roles.iter().any(|r| latest.has(r)) {
-                        return Err(NotCurrent::Role);
-                    }
                 }
                 Ok(())
             }
