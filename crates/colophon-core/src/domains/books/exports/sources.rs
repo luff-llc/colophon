@@ -322,6 +322,13 @@ pub fn parse_amazon_cart(text: &str) -> Result<Parsed, String> {
     for (n, (asin, title, creator, format, list)) in entries.into_iter().enumerate() {
         let row = n + 1;
         let id = format!("amazon:{asin}");
+        // A brand line looks like an author line ("by Tim Tam"): with no ISBN and no binding,
+        // a "by" name that is part of the title is a brand, and the item is not a book.
+        let creator = creator.filter(|who| {
+            isbn(&asin).is_some()
+                || !format.is_empty()
+                || !title.to_lowercase().contains(&who.to_lowercase())
+        });
         let Some(creator) = creator else {
             out.issues.push(Issue {
                 row,
@@ -565,11 +572,12 @@ mod tests {
 <span class=\"a-size-base sc-product-creator\" data-x=\"1\">\n by Hannah Arendt\n</span></div>\
 <div data-asin=\"022658660X\" data-itemtype=\"saved\" data-producttitle=\"The Human Condition: Second Edition\"></div>\
 <div data-asin=\"B0STAND001\" data-itemtype=\"saved\" data-producttitle=\"Laptop Stand &amp; Riser\"><span class=\"sc-product-binding\">Office Product</span></div>\
+<div data-asin=\"B07GJJYSKM\" data-itemtype=\"saved\" data-producttitle=\"Arnott's Double Coat Chocolate Tim Tam 200g\"><span class=\"sc-product-creator\">by Tim Tam</span></div>\
 <div data-asin=\"0593135202\" data-itemtype=\"saved\" data-producttitle=\"Project Hail Mary\"><span class=\"sc-product-creator\">by Andy Weir</span>\
 <span class=\"a-size-small sc-product-binding\">Hardcover</span></div>";
         let p = super::super::parse(page.as_bytes()).unwrap();
         assert_eq!(p.format, "amazon-cart-html");
-        assert_eq!(p.rows, 4);
+        assert_eq!(p.rows, 5);
         assert_eq!(p.books.len(), 2);
         assert_eq!(p.books[0].id, "amazon:022658660X");
         assert_eq!(p.books[0].creator, "Hannah Arendt");
@@ -583,8 +591,9 @@ mod tests {
         );
         assert_eq!(p.books[1].source["format"], "Hardcover");
         assert_eq!(p.books[1].isbn.as_deref(), Some("0593135202"));
-        assert_eq!(p.issues.len(), 1);
+        assert_eq!(p.issues.len(), 2);
         assert_eq!(p.issues[0].value, "Laptop Stand & Riser");
+        assert_eq!(p.issues[1].value, "Arnott's Double Coat Chocolate Tim Tam 200g");
     }
 
     #[test]
