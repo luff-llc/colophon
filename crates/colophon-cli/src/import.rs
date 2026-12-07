@@ -129,9 +129,25 @@ fn fold(s: &str) -> String {
 
 /// Read `bytes` as a Booklist CSV or the JSON export shape.
 pub fn parse(bytes: &[u8]) -> CliResult<Parsed> {
+    if bytes.starts_with(b"bplist00") {
+        // A Safari web archive: the saved page's bytes are inside as they are.
+        let text = String::from_utf8_lossy(bytes);
+        if sources::is_amazon_cart(&text) {
+            return sources::parse_amazon_cart(&text);
+        }
+        if sources::is_amazon_list(&text) {
+            return sources::parse_amazon_list(&text);
+        }
+        return Err(CliError::Usage(
+            "this web archive holds no Amazon list or cart".into(),
+        ));
+    }
     let text = std::str::from_utf8(bytes)
         .map_err(|_| CliError::Usage("the export is not UTF-8 text".into()))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if sources::is_amazon_cart(text) {
+        return sources::parse_amazon_cart(text);
+    }
     if sources::is_amazon_list(text) {
         return sources::parse_amazon_list(text);
     }

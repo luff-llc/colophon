@@ -1381,7 +1381,7 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     assert_eq!(wish["issues"][0]["reason"], "notABookLeftOut");
     let kept = rig.ok(&["call", "book", "--input", r#"{"id":"booklist:1"}"#]);
     assert_eq!(kept["result"]["value"]["value"]["currentReading"]["status"], "finished");
-    let new = rig.ok(&["call", "book", "--input", r#"{"id":"amazon-wishlist:B000000002"}"#]);
+    let new = rig.ok(&["call", "book", "--input", r#"{"id":"amazon:B000000002"}"#]);
     let new = &new["result"]["value"]["value"];
     assert_eq!(new["currentReading"]["status"], "wantToRead", "{new}");
     assert_eq!(new["extensions"]["source"]["added"], "December 1, 2026");

@@ -226,14 +226,15 @@ already in the library is never overwritten: its plan is set only if unchanged s
 added it, its holding only if it has none. The report lists reading-list rows (not books),
 unreadable dates, unknown values, rows without an index and titles on several rows.
 
-It also reads two exports from other services, chosen by their shape:
+It also reads exports from other services, chosen by their shape:
 
 - A **Goodreads** library export (CSV from Goodreads' "Import and export" page). IDs are
   `goodreads:<Book Id>`; the exclusive shelf becomes the plan (`read` finished, `to-read`
   `wantToRead`, `currently-reading` reading, other shelves by name), Date Read the finish, Owned
   Copies the holding, ISBN13 or ISBN the book's `isbn`, My Review a note on the book.
 - An **Amazon wish list** saved from a signed-in browser after scrolling to the end of the list
-  (Save Page As). IDs are `amazon-wishlist:<ASIN>`, the plan is `wantToRead`, and the format and
+  (Save Page As, an HTML file or Safari's `.webarchive`). The cart page works the same way and
+  reads both Saved for Later and the cart. IDs are `amazon:<ASIN>`, the plan is `wantToRead`, and the format and
   date added stay in `source`. Items without a "by …" line are not books and are reported.
   Amazon has no wish-list API outside the EU, and fetching a list by script breaks its terms, so
   the saved page is the route.

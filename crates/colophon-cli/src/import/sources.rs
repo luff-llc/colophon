@@ -5,8 +5,13 @@
 //!   a note on the book.
 //! - **Amazon wish list**, as the page saved from a signed-in browser after scrolling to the end
 //!   (Amazon offers no wish-list API outside the EU, and fetching a list by script breaks its
-//!   terms, so the file is the person's own copy). `amazon-wishlist:<ASIN>`, plan `wantToRead`.
+//!   terms, so the file is the person's own copy). `amazon:<ASIN>`, plan `wantToRead`.
 //!   Items without a "by …" line (not books) are reported and left out.
+//! - **Amazon cart**, saved the same way: the "Saved for Later" list and the cart's own items,
+//!   with the same `amazon:<ASIN>` IDs, so a book saved from both pages is one book.
+//!
+//! Safari saves a page as a `.webarchive` (a binary property list). Its page bytes are stored
+//! as they are, so the readers look for their markers in the file read as lossy UTF-8.
 use super::{fold, map_book, Fields, Issue, Parsed, SourceNote};
 use crate::error::{CliError, CliResult};
 use serde_json::{json, Map, Value};
@@ -207,7 +212,7 @@ pub(super) fn parse_amazon_list(text: &str) -> CliResult<Parsed> {
             });
             continue;
         };
-        let id = format!("amazon-wishlist:{asin}");
+        let id = format!("amazon:{asin}");
         if !seen.insert(id.clone()) {
             continue; // the same item is linked more than once on the page
         }
@@ -257,6 +262,117 @@ pub(super) fn parse_amazon_list(text: &str) -> CliResult<Parsed> {
         ));
     }
     Ok(out)
+}
+
+/// True when the text is a saved Amazon cart page.
+pub(super) fn is_amazon_cart(text: &str) -> bool {
+    text.contains("data-itemtype=\"saved\"") || text.contains("data-itemtype=\"active\"")
+}
+
+/// Each cart item is a `div` whose attributes carry the ASIN, title and list; the author is the
+/// item's `sc-product-creator` line and the format its `sc-product-binding`.
+pub(super) fn parse_amazon_cart(text: &str) -> CliResult<Parsed> {
+    let mut out = Parsed {
+        format: "amazon-cart-html",
+        ..Parsed::default()
+    };
+    let mut items = Vec::new();
+    let mut at = 0;
+    while let Some(found) = text[at..].find("<div ") {
+        let start = at + found;
+        let Some(end) = text[start..].find('>').map(|e| start + e) else {
+            break;
+        };
+        at = end;
+        let tag = &text[start..end];
+        let list = match attr(tag, "data-itemtype").as_deref() {
+            Some("saved") => "saved for later",
+            Some("active") => "cart",
+            _ => continue,
+        };
+        if let Some(asin) = attr(tag, "data-asin").filter(|a| a.len() == 10) {
+            items.push((
+                end,
+                asin.to_uppercase(),
+                attr(tag, "data-producttitle"),
+                list,
+            ));
+        }
+    }
+    // One entry per ASIN: the same book can be in the cart and in Saved for Later, and an
+    // entry that shows its author wins over one that doesn't (a removed cart row shows none).
+    let mut entries: Vec<(String, String, Option<String>, String, &str)> = Vec::new();
+    for (n, (start, asin, title, list)) in items.iter().enumerate() {
+        let block_end = items.get(n + 1).map_or(text.len(), |next| next.0);
+        let block = &text[*start..block_end];
+        let title = collapse(&decode(title.as_deref().unwrap_or("")));
+        let creator = class_text(block, "sc-product-creator")
+            .and_then(|b| split_byline(&format!("{b} ()")))
+            .map(|(who, _)| who);
+        let format = class_text(block, "sc-product-binding").unwrap_or_default();
+        out.rows += 1;
+        match entries.iter_mut().find(|e| e.0 == *asin) {
+            Some(e) if e.2.is_none() && creator.is_some() => {
+                *e = (asin.clone(), title, creator, format, list)
+            }
+            Some(_) => {}
+            None => entries.push((asin.clone(), title, creator, format, list)),
+        }
+    }
+    for (n, (asin, title, creator, format, list)) in entries.into_iter().enumerate() {
+        let row = n + 1;
+        let id = format!("amazon:{asin}");
+        let Some(creator) = creator else {
+            out.issues.push(Issue {
+                row,
+                id: Some(id),
+                field: "byline",
+                value: title,
+                reason: "notABookLeftOut",
+            });
+            continue;
+        };
+        let mut source = Map::new();
+        source.insert("importSource".into(), json!("amazon-cart-html"));
+        source.insert("asin".into(), json!(asin));
+        source.insert("list".into(), json!(list));
+        if !format.is_empty() {
+            source.insert("format".into(), json!(format));
+        }
+        map_book(
+            Fields {
+                row,
+                id,
+                title,
+                creator,
+                status: "want to read".into(),
+                ownership: String::new(),
+                format: String::new(),
+                started: String::new(),
+                finished: String::new(),
+                isbn: isbn(&asin),
+                source: Value::Object(source),
+            },
+            &mut out,
+        );
+    }
+    if out.rows == 0 {
+        return Err(CliError::Usage(
+            "no cart items found in the saved page".into(),
+        ));
+    }
+    Ok(out)
+}
+
+/// Text of the first element whose class list holds `class`, tags stripped.
+fn class_text(block: &str, class: &str) -> Option<String> {
+    let i = block.find(class)?;
+    let open = block[i..].find('>')? + i + 1;
+    let end = block[open..]
+        .find("</span>")
+        .map_or(block.len(), |e| open + e);
+    let t = collapse(&strip_tags(&block[open..end]));
+    (!t.is_empty()).then_some(t)
 }
 
 /// "by Jane Doe, John Roe (Paperback)" to ("Jane Doe, John Roe", "Paperback").
@@ -432,7 +548,7 @@ mod tests {
         assert_eq!(p.format, "amazon-wishlist-html");
         assert_eq!(p.books.len(), 2);
         let b = &p.books[0];
-        assert_eq!(b.id, "amazon-wishlist:1635575761");
+        assert_eq!(b.id, "amazon:1635575761");
         assert_eq!(b.creator, "Susanna Clarke");
         assert_eq!(b.isbn.as_deref(), Some("1635575761"));
         assert_eq!(b.plan.as_ref().unwrap().status, "wantToRead");
@@ -443,6 +559,34 @@ mod tests {
         assert_eq!(k.isbn, None);
         assert_eq!(p.issues.len(), 1);
         assert_eq!(p.issues[0].reason, "notABookLeftOut");
+    }
+
+    #[test]
+    fn amazon_cart_reads_saved_for_later_and_the_cart() {
+        let page = "bplist00\u{1}junk<div data-asin=\"022658660X\" data-itemtype=\"active\" data-producttitle=\"The Human Condition: Second Edition\">\
+<span class=\"a-size-base sc-product-creator\" data-x=\"1\">\n by Hannah Arendt\n</span></div>\
+<div data-asin=\"022658660X\" data-itemtype=\"saved\" data-producttitle=\"The Human Condition: Second Edition\"></div>\
+<div data-asin=\"B0STAND001\" data-itemtype=\"saved\" data-producttitle=\"Laptop Stand &amp; Riser\"><span class=\"sc-product-binding\">Office Product</span></div>\
+<div data-asin=\"0593135202\" data-itemtype=\"saved\" data-producttitle=\"Project Hail Mary\"><span class=\"sc-product-creator\">by Andy Weir</span>\
+<span class=\"a-size-small sc-product-binding\">Hardcover</span></div>";
+        let p = super::super::parse(page.as_bytes()).unwrap();
+        assert_eq!(p.format, "amazon-cart-html");
+        assert_eq!(p.rows, 4);
+        assert_eq!(p.books.len(), 2);
+        assert_eq!(p.books[0].id, "amazon:022658660X");
+        assert_eq!(p.books[0].creator, "Hannah Arendt");
+        assert_eq!(p.books[0].source["list"], "cart");
+        assert_eq!(
+            p.issues
+                .iter()
+                .filter(|i| i.id.as_deref() == Some("amazon:022658660X"))
+                .count(),
+            0
+        );
+        assert_eq!(p.books[1].source["format"], "Hardcover");
+        assert_eq!(p.books[1].isbn.as_deref(), Some("0593135202"));
+        assert_eq!(p.issues.len(), 1);
+        assert_eq!(p.issues[0].value, "Laptop Stand & Riser");
     }
 
     #[test]
