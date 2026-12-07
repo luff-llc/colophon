@@ -1,4 +1,4 @@
-# The 0.5 export surface, one name per line. Both crates must produce exactly this list.
+# The 0.5 export surface, one name per line. CombineSessionHost is native only.
 # object:T an exported object; T.m a method or static; fn:f a free function;
 # callback:HostSource.m a host callback; error:AccountError.V an error variant.
 AccountAction.account
@@ -62,6 +62,9 @@ AccountEngine.blob_availability
 AccountEngine.blob_chunk
 AccountEngine.blob_manifest_json
 AccountEngine.budget_scope_unavailable
+AccountEngine.combine_import_pending
+AccountEngine.combine_import_scope
+AccountEngine.combine_new_plan_json
 AccountEngine.combine_plan_json
 AccountEngine.combine_run
 AccountEngine.controllers
@@ -79,6 +82,7 @@ AccountEngine.finish_live_write
 AccountEngine.finish_unlock_epochs
 AccountEngine.finish_unlock_slot
 AccountEngine.fork_candidates
+AccountEngine.has_import
 AccountEngine.head_digest
 AccountEngine.head_seq
 AccountEngine.history_json
@@ -279,6 +283,11 @@ WebSocketClient.send_text
 WebSocketClient.tick
 WebSocketClient.write_failed
 WebSocketClient.written
+callback:CombineSessionHost.import_batches
+callback:CombineSessionHost.publish
+callback:CombineSessionHost.sign
+callback:CombineSessionHost.sign_law
+callback:CombineSessionHost.store
 callback:HostSource.read
 callback:HostSource.read_blob
 enum:AccessKind.Read

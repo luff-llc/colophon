@@ -295,6 +295,9 @@ impl Kind {
                 put("into", json!(successor.into));
                 put("address", json!(successor.address));
                 put("at", json!(successor.at));
+                if let Some(label) = &successor.label {
+                    put("label", json!(label));
+                }
             }
             Self::AddNamespaces { namespaces, epochs }
             | Self::AddNamespacesV2 { namespaces, epochs } => {

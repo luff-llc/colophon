@@ -204,6 +204,9 @@ pub struct CombinedLibrary {
     pub address: String,
     /// When the source recorded the successor.
     pub at: String,
+    /// The kept library's label at the time of the combine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl CombinedLibrary {
@@ -222,9 +225,11 @@ impl CombinedLibrary {
         )
     }
 
-    /// The home address's final path component, or its host if it has no path.
-    pub fn name(&self) -> &str {
-        self.address.trim_end_matches('/').rsplit('/').next().unwrap_or(&self.address)
+    pub(crate) fn check_label(label: Option<&str>) -> Result<()> {
+        crate::v05::require(
+            label.is_none_or(|label| (1..=200).contains(&label.len())),
+            "the kept library's label must be 1–200 bytes",
+        )
     }
 }
 
@@ -3335,12 +3340,14 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
             let into = AccountId::parse(&fields.string("into")?)?;
             let address = fields.string("address")?;
             let (at, at_ms) = fields.date("at")?;
+            let label = fields.opt_string("label")?;
             fields.finish_closed()?;
             CombinedLibrary::check_address(&address)?;
+            CombinedLibrary::check_label(label.as_deref())?;
             crate::v05::require(&into != s.account(), "the successor must be another library")?;
             crate::v05::require(at_ms == e.issued, "the successor time must match issued")?;
             charge_rate(&mut n, e, true)?;
-            n.combined_into = Some(CombinedLibrary { into, address, at });
+            n.combined_into = Some(CombinedLibrary { into, address, at, label });
         }
         "grant" => {
             let mut unknown = super::prescan("grant", v);

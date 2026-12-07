@@ -29,6 +29,9 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "native05")]
+mod combine;
+
 type R<T> = Result<T, AccountError>;
 #[cfg(feature = "native05")]
 type CombineReader = Arc<AccountEngine>;
@@ -385,13 +388,11 @@ impl AccountEngine {
         &self,
         into: &AccountEngine,
         readers: &[CombineReader],
-        f: impl FnOnce(&Account, &[&Account], &Account) -> R<T>,
+        into_owner: &AccountEngine,
+        f: impl FnOnce(&Account, &[&Account], &Account, &Account) -> R<T>,
     ) -> R<T> {
-        if self.owner == into.owner {
-            return Err(AccountError::bad("choose two different libraries"));
-        }
         guard(|| {
-            let mut engines = vec![self, into];
+            let mut engines = vec![self, into, into_owner];
             engines.extend(readers.iter().map(|reader| -> &AccountEngine { reader }));
             engines.sort_unstable_by_key(|engine| engine.owner);
             engines.dedup_by_key(|engine| engine.owner);
@@ -411,7 +412,7 @@ impl AccountEngine {
                 locked[index].account()
             };
             let readers = readers.iter().map(|reader| account(reader.owner)).collect::<Vec<_>>();
-            f(account(self.owner), &readers, account(into.owner))
+            f(account(self.owner), &readers, account(into.owner), account(into_owner.owner))
         })
     }
 
@@ -1046,24 +1047,35 @@ impl AccountEngine {
 
     /// Preview a combine with this engine as source signer and other engines as source readers.
     pub fn combine_plan_json(&self, readers: Vec<CombineReader>, into: &AccountEngine, keep_keys: Vec<String>) -> Result<String, AccountError> {
-        self.with_combine(into, &readers, |from, readers, kept| {
+        self.with_combine(into, &readers, into, |from, readers, kept, _| {
             let plan = Account::combine_plan(from, readers, kept, &keep_keys)?;
             serde_json::to_string(&plan).map_err(|e| AccountError::internal(&e.to_string()))
         })
     }
 
-    /// Check whether the combine is complete. An incomplete combine needs the host's signers
-    /// and storage for both libraries.
-    pub fn combine_run(&self, readers: Vec<CombineReader>, into: &AccountEngine, keep_keys: Vec<String>) -> Result<(), AccountError> {
-        self.with_combine(into, &readers, |from, readers, kept| {
-            let _ = Account::combine_plan(from, readers, kept, &keep_keys)?;
-            if from.is_combined_frozen() && from.combined_into().is_some_and(|s| &s.into == kept.id()) {
-                return Ok(());
-            }
-            Err(colophon_core::v05::Failure::Unavailable(
-                "Combining needs signing sessions for both libraries.".into(),
-            ).into())
+    /// Preview a combine into a new library.
+    pub fn combine_new_plan_json(&self, readers: Vec<CombineReader>) -> Result<String, AccountError> {
+        self.with_combine(self, &readers, self, |from, readers, _, _| {
+            Ok(from.combine_new_preview(readers)?.to_string())
         })
+    }
+
+    /// The content this device is permitted to bring into the library during a combine.
+    pub fn combine_import_scope(&self) -> Result<Vec<String>, AccountError> {
+        self.acct(|account| Ok(account.combine_import_scope()))
+    }
+
+    /// Whether access for this signed request is waiting to take effect.
+    pub fn combine_import_pending(&self, request: Vec<u8>) -> Result<bool, AccountError> {
+        self.acct(|account| Ok(account.pending_combine_import(&request).is_some()))
+    }
+
+    /// Check that the destination admitted these exact imported records.
+    pub fn has_import(&self, space: String, batch_json: String) -> Result<bool, AccountError> {
+        let value = json(&batch_json, "the import batch")?;
+        let batch = serde_json::from_value(value)
+            .map_err(|_| AccountError::bad("the imported items are invalid"))?;
+        self.acct(|account| Ok(account.has_import(&space, &batch)?))
     }
 
     /// The account ID (64 hex).
@@ -1727,6 +1739,23 @@ impl AccountEngine {
     /// Homes whose verified receipt of `object` the account holds.
     pub fn receipted_by(&self, object: String) -> Result<Vec<String>, AccountError> {
         self.run(|e| Ok(e.receipted_by(&object)))
+    }
+}
+
+#[cfg(feature = "web05")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+impl AccountEngine {
+    /// Check whether this combine is already complete.
+    pub fn combine_run(&self, readers: Vec<CombineReader>, into: &AccountEngine, keep_keys: Vec<String>) -> Result<(), AccountError> {
+        self.with_combine(into, &readers, into, |from, readers, kept, _| {
+            let _ = Account::combine_plan(from, readers, kept, &keep_keys)?;
+            if from.is_combined_frozen() && from.combined_into().is_some_and(|s| &s.into == kept.id()) {
+                return Ok(());
+            }
+            Err(colophon_core::v05::Failure::Unavailable(
+                "Combining needs signing sessions for both libraries.".into(),
+            ).into())
+        })
     }
 }
 

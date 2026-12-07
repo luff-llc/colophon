@@ -1485,15 +1485,24 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func budgetScopeUnavailable() throws  -> [String]
     
     /**
+     * Whether access for this signed request is waiting to take effect.
+     */
+    func combineImportPending(request: Data) throws  -> Bool
+    
+    /**
+     * The content this device is permitted to bring into the library during a combine.
+     */
+    func combineImportScope() throws  -> [String]
+    
+    /**
+     * Preview a combine into a new library.
+     */
+    func combineNewPlanJson(readers: [AccountEngine]) throws  -> String
+    
+    /**
      * Preview a combine with this engine as source signer and other engines as source readers.
      */
     func combinePlanJson(readers: [AccountEngine], into: AccountEngine, keepKeys: [String]) throws  -> String
-    
-    /**
-     * Check whether the combine is complete. An incomplete combine needs the host's signers
-     * and storage for both libraries.
-     */
-    func combineRun(readers: [AccountEngine], into: AccountEngine, keepKeys: [String]) throws 
     
     /**
      * The controllers of the verified keyring.
@@ -1565,6 +1574,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Fork candidates a `resolve` may choose between.
      */
     func forkCandidates() throws  -> [ForkCandidate]
+    
+    /**
+     * Check that the destination admitted these exact imported records.
+     */
+    func hasImport(space: String, batchJson: String) throws  -> Bool
     
     /**
      * The digest of the head of the verified branch.
@@ -1839,6 +1853,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Why this session may not write `namespace` now, or none.
      */
     func writeDenial(namespace: String) throws  -> AccountDenial?
+    
+    /**
+     * Run the shared combine using the host's signing, import and publication sessions.
+     */
+    func combineRun(readers: [AccountEngine], into: AccountEngine, intoOwner: AccountEngine, keepKeys: [String], host: CombineSessionHost) throws  -> String
     
     /**
      * Open a sealed seed on the new device with its transfer key and the confirmed pairing; the
@@ -2682,6 +2701,44 @@ open func budgetScopeUnavailable()throws  -> [String]  {
 }
     
     /**
+     * Whether access for this signed request is waiting to take effect.
+     */
+open func combineImportPending(request: Data)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_combine_import_pending(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(request),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The content this device is permitted to bring into the library during a combine.
+     */
+open func combineImportScope()throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_combine_import_scope(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Preview a combine into a new library.
+     */
+open func combineNewPlanJson(readers: [AccountEngine])throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_combine_new_plan_json(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeAccountEngine.lower(readers),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Preview a combine with this engine as source signer and other engines as source readers.
      */
 open func combinePlanJson(readers: [AccountEngine], into: AccountEngine, keepKeys: [String])throws  -> String  {
@@ -2694,21 +2751,6 @@ open func combinePlanJson(readers: [AccountEngine], into: AccountEngine, keepKey
         FfiConverterSequenceString.lower(keepKeys),uniffiCallStatus
     )
 })
-}
-    
-    /**
-     * Check whether the combine is complete. An incomplete combine needs the host's signers
-     * and storage for both libraries.
-     */
-open func combineRun(readers: [AccountEngine], into: AccountEngine, keepKeys: [String])throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_combine_run(
-            self.uniffiCloneHandle(),
-        FfiConverterSequenceTypeAccountEngine.lower(readers),
-        FfiConverterTypeAccountEngine_lower(into),
-        FfiConverterSequenceString.lower(keepKeys),uniffiCallStatus
-    )
-}
 }
     
     /**
@@ -2886,6 +2928,20 @@ open func forkCandidates()throws  -> [ForkCandidate]  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_fork_candidates(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Check that the destination admitted these exact imported records.
+     */
+open func hasImport(space: String, batchJson: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_has_import(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(space),
+        FfiConverterString.lower(batchJson),uniffiCallStatus
     )
 })
 }
@@ -3571,6 +3627,23 @@ open func writeDenial(namespace: String)throws  -> AccountDenial?  {
     uniffi_colophon_ffi_fn_method_accountengine_write_denial(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(namespace),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Run the shared combine using the host's signing, import and publication sessions.
+     */
+open func combineRun(readers: [AccountEngine], into: AccountEngine, intoOwner: AccountEngine, keepKeys: [String], host: CombineSessionHost)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_combine_run(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeAccountEngine.lower(readers),
+        FfiConverterTypeAccountEngine_lower(into),
+        FfiConverterTypeAccountEngine_lower(intoOwner),
+        FfiConverterSequenceString.lower(keepKeys),
+        FfiConverterCallbackInterfaceCombineSessionHost_lower(host),uniffiCallStatus
     )
 })
 }
@@ -19311,6 +19384,260 @@ public func FfiConverterTypeWriteLevel_lower(_ value: WriteLevel) -> RustBuffer 
 
 
 /**
+ * The host supplies the two libraries' keys, storage and home exchanges. Calls are made
+ * without holding any engine locks so the host can use the ordinary session operations.
+ */
+public protocol CombineSessionHost: AnyObject, Sendable {
+    
+    func sign(kept: Bool, steps: [AccountSigningStep]) throws  -> [Signature]
+    
+    func signLaw(kept: Bool, body: Data) throws  -> Data
+    
+    func importBatches(batchesJson: String) throws 
+    
+    func store(kept: Bool, stores: [Store]) throws 
+    
+    func publish(kept: Bool) throws 
+    
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceCombineSessionHost {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceCombineSessionHost = UniffiVTableCallbackInterfaceCombineSessionHost(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterCallbackInterfaceCombineSessionHost.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface CombineSessionHost: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterCallbackInterfaceCombineSessionHost.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface CombineSessionHost: handle missing in uniffiClone")
+            }
+        },
+        sign: { (
+            uniffiHandle: UInt64,
+            kept: Int8,
+            steps: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> [Signature] in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCombineSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.sign(
+                     kept: try FfiConverterBool.lift(kept),
+                     steps: try FfiConverterSequenceTypeAccountSigningStep.lift(steps)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterSequenceTypeSignature.lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        signLaw: { (
+            uniffiHandle: UInt64,
+            kept: Int8,
+            body: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> Data in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCombineSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.signLaw(
+                     kept: try FfiConverterBool.lift(kept),
+                     body: try FfiConverterData.lift(body)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterData.lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        importBatches: { (
+            uniffiHandle: UInt64,
+            batchesJson: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCombineSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.importBatches(
+                     batchesJson: try FfiConverterString.lift(batchesJson)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        store: { (
+            uniffiHandle: UInt64,
+            kept: Int8,
+            stores: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCombineSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.store(
+                     kept: try FfiConverterBool.lift(kept),
+                     stores: try FfiConverterSequenceTypeStore.lift(stores)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        publish: { (
+            uniffiHandle: UInt64,
+            kept: Int8,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCombineSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.publish(
+                     kept: try FfiConverterBool.lift(kept)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceCombineSessionHost> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceCombineSessionHost>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitCombineSessionHost() {
+    uniffi_colophon_ffi_fn_init_callback_vtable_combinesessionhost(UniffiCallbackInterfaceCombineSessionHost.vtablePtr)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceCombineSessionHost {
+    fileprivate static let handleMap = UniffiHandleMap<CombineSessionHost>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceCombineSessionHost : FfiConverter {
+    typealias SwiftType = CombineSessionHost
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceCombineSessionHost_lift(_ handle: UInt64) throws -> CombineSessionHost {
+    return try FfiConverterCallbackInterfaceCombineSessionHost.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceCombineSessionHost_lower(_ v: CombineSessionHost) -> UInt64 {
+    return FfiConverterCallbackInterfaceCombineSessionHost.lower(v)
+}
+
+
+
+
+/**
  * The record source the host supplies: synchronous and read-only. It must not call back into
  * the engine that is reading it (that fails with `Reentered`). The engine reads only paths it
  * was told about by a listing or that it wrote itself. Content versions arrive with the
@@ -22197,10 +22524,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_budget_scope_unavailable() != 8162) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json() != 55587) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_combine_import_pending() != 58006) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_combine_run() != 2534) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_combine_import_scope() != 50090) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_combine_new_plan_json() != 43575) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json() != 55587) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_controllers() != 46747) {
@@ -22240,6 +22573,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_fork_candidates() != 24794) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_has_import() != 10391) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_head_digest() != 55642) {
@@ -22399,6 +22735,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_write_denial() != 3368) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_combine_run() != 12636) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_accept_seed_transfer() != 36683) {
@@ -22866,7 +23205,23 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_hostsource_read_blob() != 9297) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_sign() != 36131) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_sign_law() != 50019) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_import_batches() != 52301) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_store() != 10532) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_publish() != 190) {
+        return InitializationResult.apiChecksumMismatch
+    }
 
+    uniffiCallbackInitCombineSessionHost()
     uniffiCallbackInitHostSource()
     return InitializationResult.ok
 }()

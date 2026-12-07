@@ -4730,19 +4730,12 @@ struct CombineFixture {
 impl CombineHost for CombineFixture {
     type Error = Failure;
 
-    fn source(&self) -> &Account {
-        &self.left.account
-    }
-
-    fn source_readers(&self) -> Vec<&Account> {
-        self.reader.iter().collect()
-    }
-
-    fn destination(&self) -> &Account {
-        &self.importer
-    }
-    fn destination_owner(&self) -> &Account {
-        &self.kept.account
+    fn inspect<T>(
+        &self,
+        f: impl FnOnce(&Account, &[&Account], &Account, &Account) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let readers: Vec<_> = self.reader.iter().collect();
+        f(&self.left.account, &readers, &self.importer, &self.kept.account)
     }
 
     fn import(
@@ -4911,7 +4904,9 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
         &host.left.account, &[host.reader.as_ref().unwrap()], &host.importer, &[],
     ).unwrap();
     assert_eq!(draft.already_imported, 1);
-    assert_eq!(draft.status.as_deref(), Some("Combined into home.example"));
+    let label = host.kept.account.library_label().unwrap();
+    assert_eq!(successor.label.as_deref(), Some(label.as_str()));
+    assert_eq!(draft.status, Some(format!("Combined into {label}")));
     assert_eq!(
         draft.open_kept_library,
         Some(format!("{} {}", successor.into, successor.address))

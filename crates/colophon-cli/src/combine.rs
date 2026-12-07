@@ -10,10 +10,10 @@ use crate::owner::{
 use crate::state::MemberFile;
 use colophon_core::imports::ImportBatch;
 use colophon_core::v05::account::{
-    Account, CombineHost, ImportDestination, LawEvidence, PendingAction, PendingTransition,
+    Account, CombineHost, ImportDestination, LawEvidence, PendingAction,
     Standing,
 };
-use colophon_core::v05::encoding::{date, decode_base64, digest, strict_parse};
+use colophon_core::v05::encoding::{date, digest};
 use colophon_core::v05::engine::RecordSource;
 use colophon_core::v05::write::format_date;
 use serde::Deserialize;
@@ -155,17 +155,14 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
             ));
         }
         let account = from.engine.account();
-        let plan = account.combine_new_plan(&readers)?;
         if opts.dry_run {
-            let mut value = json!(plan);
-            value["operations"] = value["counts"].take();
-            value["intoNew"] = json!(true);
             return Ok(Reply {
-                value,
+                value: account.combine_new_preview(&readers)?,
                 text: None,
                 exit: 0,
             });
         }
+        let plan = account.combine_new_plan(&readers)?;
         plan.imports.require_clear()?;
         let spaces = plan.counts.keys().cloned().collect::<Vec<_>>();
         let created = create_import_destination(
@@ -245,7 +242,7 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
         };
         let mut value = json!(report);
         value["ok"] = json!(true);
-        value["combinedInto"] = json!(run.source().combined_into());
+        value["combinedInto"] = json!(run.from.engine.account().combined_into());
         Ok(Reply {
             value,
             text: None,
@@ -265,22 +262,22 @@ struct LocalCombine<'a> {
 impl CombineHost for LocalCombine<'_> {
     type Error = CliError;
 
-    fn source(&self) -> &Account {
-        self.from.engine.account()
-    }
-    fn source_readers(&self) -> Vec<&Account> {
-        self.readers
+    fn inspect<T>(
+        &self,
+        f: impl FnOnce(&Account, &[&Account], &Account, &Account) -> colophon_core::v05::Result<T>,
+    ) -> CliResult<T> {
+        let readers: Vec<_> = self.readers
             .iter()
             .chain(std::iter::once(&self.from))
             .filter(|session| !session.member.controller)
             .map(|session| session.engine.account())
-            .collect()
-    }
-    fn destination(&self) -> &Account {
-        self.into.engine.account()
-    }
-    fn destination_owner(&self) -> &Account {
-        self.owner.as_ref().unwrap_or(self.into).engine.account()
+            .collect();
+        Ok(f(
+            self.from.engine.account(),
+            &readers,
+            self.into.engine.account(),
+            self.owner.as_ref().unwrap_or(self.into).engine.account(),
+        )?)
     }
 
     fn import(&mut self, batches: Vec<(String, ImportBatch)>) -> CliResult<()> {
@@ -472,7 +469,7 @@ fn prepare_importer(
             .find(|m| m.member.id == file.member)
     };
     let request = file.request_bytes()?;
-    if admission(owner).is_none() && pending_import(owner, &request).is_none() {
+    if admission(owner).is_none() && owner.engine.account().pending_combine_import(&request).is_none() {
         approve_request(owner, &request, file.terms.clone())?;
         owner.sync_required(env)?;
     }
@@ -485,7 +482,7 @@ fn prepare_importer(
         }
         Some(m) if !m.provisional => {}
         _ => {
-            let due = pending_import(owner, &request).and_then(|p| p.due_ms);
+            let due = owner.engine.account().pending_combine_import(&request).and_then(|p| p.due_ms);
             let detail = match due {
                 Some(at) => format!(
                     "the import grant waits until {}; rerun combine after it takes effect",
@@ -502,21 +499,4 @@ fn prepare_importer(
         owner.sync_required(env)?;
     }
     Ok(dir)
-}
-
-fn pending_import(owner: &Session, request: &[u8]) -> Option<PendingTransition> {
-    let account = owner.engine.account();
-    let pending = account.pending();
-    account.objects().pending.iter().find_map(|envelope| {
-        let envelope = strict_parse(envelope).ok()?;
-        let body = decode_base64(envelope["body"].as_str()?, 1 << 22).ok()?;
-        let transition = strict_parse(&body).ok()?;
-        let held =
-            decode_base64(transition["change"]["grant"]["request"].as_str()?, 1 << 16).ok()?;
-        if held != request {
-            return None;
-        }
-        let id = digest(&body);
-        pending.iter().find(|p| p.digest == id).cloned()
-    })
 }

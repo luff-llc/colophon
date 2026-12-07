@@ -60,7 +60,10 @@ impl Account {
         if let Some(successor) = self.combined_into() {
             view.value["combinedInto"] = json!(successor);
             view.value["combinedFrozen"] = json!(self.is_combined_frozen());
-            view.text.push_str(&format!("Combined into {}\n", successor.name()));
+            view.text.push_str(&format!(
+                "Combined into {}\n",
+                successor.label.as_deref().unwrap_or("another library"),
+            ));
         }
         Ok(view)
     }

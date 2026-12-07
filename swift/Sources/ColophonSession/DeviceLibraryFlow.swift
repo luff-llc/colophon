@@ -79,6 +79,7 @@ public struct ExistingLibrary: Sendable {
     public private(set) var session: ColophonSession?
     public private(set) var isWorking = false
     public private(set) var notice: LibraryNotice?
+    public private(set) var combineState: LibraryCombineState = .idle
     public var combinedInto: LibrarySuccessor? { session?.combinedInto }
     public var canAskAnotherDevice: Bool { false }
     public var unsentItemsIfLeft: Int? {
@@ -210,14 +211,80 @@ public struct ExistingLibrary: Sendable {
     }
 
     /// Preview combining the open library into another open library.
-    /// Returns the same JSON plan as the kit and the CLI.
-    public func previewCombine(into kept: ColophonSession, keepKeys: [String] = []) async throws -> Data {
+    public func previewCombine(into kept: ColophonSession, keepKeys: [String] = []) async throws -> CombinePlan {
         guard let source = session else { throw SessionError.notReady }
-        let intoEngine = try await kept.worker.requireOpenEngine()
-        let destination = try await intoEngine.run { $0 }
-        let plan = try await source.worker.previewCombine(into: destination, keepKeys: keepKeys)
+        let sourceWorker = source.worker
+        let plan = try await kept.worker.withCombineReader { snapshot in
+            let destination = try await snapshot.engine.run { $0 }
+            return try await sourceWorker.previewCombine(into: destination, keepKeys: keepKeys)
+        }
         guard session === source else { throw SessionError.destinationChanged }
-        return Data(plan.utf8)
+        return plan
+    }
+
+    /// Preview closing the open library into a new library.
+    public func previewCombineIntoNew() async throws -> CombinePlan {
+        guard let source = session else { throw SessionError.notReady }
+        let plan = try await source.worker.previewCombine(into: nil, keepKeys: [])
+        guard session === source else { throw SessionError.destinationChanged }
+        return plan
+    }
+
+    /// Close the open library into an existing library, keeping the selected keys by label.
+    public func combine(into kept: ColophonSession, keepKeys: [String] = []) async {
+        await performCombine { source in
+            guard let from = source.libraryID, let into = kept.libraryID else { throw CombineFailure.libraryRequired }
+            let scope = "\(from).\(into)"
+            let successor = try await LibraryCombine.run(from: source, into: kept, keepKeys: keepKeys,
+                                                        importerKey: app.keychain.combineKey(for: scope))
+            try? app.keychain.removeCombineKey(for: scope)
+            return successor
+        }
+    }
+
+    /// Create a new library and close the open library into it.
+    public func combineIntoNew(label: String) async {
+        await performCombine { source in
+            guard let homeRequest = settings.homeRequest else { throw CombineFailure.homeRequired }
+            let base = settings.defaultHomeBase
+            let home = HomeConfiguration(endpoint: base, label: settings.defaultHomeLabel, request: { id in
+                let address = base.appendingPathComponent(id)
+                let bytes = try await homeRequest(id, address)
+                let body = SessionWorker.requestBody(bytes)
+                guard body.account == id,
+                      body.endpoints.contains(where: { SessionWorker.base($0) == SessionWorker.base(address.absoluteString) })
+                else { throw CombineFailure.homeRequired }
+                return bytes
+            }, transport: app.homeTransport)
+            guard let id = source.libraryID else { throw CombineFailure.libraryRequired }
+            let importerKey = app.keychain.combineKey(for: id)
+            let kept = try await LibraryCombine.newLibrary(label: label, from: source, app: app, home: home, importerKey: importerKey)
+            defer { kept.stopSync() }
+            let successor = try await LibraryCombine.run(from: source, into: kept, keepKeys: [], importerKey: importerKey)
+            try? app.keychain.removeCombineKey(for: id)
+            return successor
+        }
+    }
+
+    private func performCombine(_ operation: (ColophonSession) async throws -> LibrarySuccessor) async {
+        guard !isWorking else { return }
+        guard let source = session else {
+            combineState = .failed(message: CombineFailure.libraryRequired.message)
+            return
+        }
+        isWorking = true
+        combineState = .running(progress: nil)
+        defer { isWorking = false }
+        do {
+            let successor = try await operation(source)
+            await source.refresh()
+            source.stopSync()
+            combineState = .done(successor: successor)
+        } catch {
+            Self.trace(error)
+            await source.refresh()
+            combineState = .failed(message: CombineFailure.message(for: error))
+        }
     }
 
     #if DEBUG

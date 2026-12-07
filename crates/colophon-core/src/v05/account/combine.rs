@@ -30,6 +30,30 @@ fn has_alternative(existing: &Validator, wanted: &Validator) -> bool {
 }
 
 impl Account {
+    /// The library's display label, or the label in the verified genesis entry.
+    pub fn library_label(&self) -> Option<String> {
+        self.library_display_label().or_else(|| self.genesis_label())
+    }
+
+    pub(crate) fn library_display_label(&self) -> Option<String> {
+        use crate::v05::names;
+        match self.query(names::NAMESPACE, "get", names::record_args()).ok()? {
+            crate::model::Outcome::Success { value, .. } => names::verified_label(&value, self.id().as_str()),
+            _ => None,
+        }
+    }
+
+    fn genesis_label(&self) -> Option<String> {
+        let genesis = self.branch_digests().first()?;
+        self.objects().entries.iter().find_map(|bytes| {
+            let entry = crate::v05::history::parse_entry(bytes).ok()?;
+            if &entry.env.digest != genesis {
+                return None;
+            }
+            entry.env.value["label"].as_str().filter(|label| !label.trim().is_empty()).map(str::to_owned)
+        })
+    }
+
     /// A marker in the copy's signed law. Its empty grant conveys no authority.
     pub fn test_copy_law(&self, expires_ms: u64) -> Result<Law> {
         require(
@@ -206,6 +230,7 @@ impl Account {
         &self,
         into: AccountId,
         address: String,
+        label: Option<String>,
         signers: &[String],
     ) -> Result<PendingAction> {
         self.require_writable()?;
@@ -215,11 +240,13 @@ impl Account {
         )?;
         require(self.id() != &into, "the successor must be another library")?;
         CombinedLibrary::check_address(&address)?;
+        CombinedLibrary::check_label(label.as_deref())?;
         let issued = self.now_ms.max(self.d.auth.state().last_issued_ms());
         let kind = Kind::LibraryCombined(CombinedLibrary {
             into,
             address,
             at: format_date(issued),
+            label,
         });
         let batch = prepare_signed(&self.writable_objects(), self.now_ms, kind, issued, signers)?;
         Ok(self.batch_action(CombinedLibrary::KIND, batch))

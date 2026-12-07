@@ -656,6 +656,21 @@ internal interface UniffiCallbackInterfaceHostSourceMethod0 : com.sun.jna.Callba
 internal interface UniffiCallbackInterfaceHostSourceMethod1 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`path`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
+internal interface UniffiCallbackInterfaceCombineSessionHostMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`kept`: Byte,`steps`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceCombineSessionHostMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`kept`: Byte,`body`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceCombineSessionHostMethod2 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`batchesJson`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceCombineSessionHostMethod3 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`kept`: Byte,`stores`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceCombineSessionHostMethod4 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`kept`: Byte,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 @Structure.FieldOrder("uniffiFree", "uniffiClone", "read", "readBlob")
 internal open class UniffiVTableCallbackInterfaceHostSource(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
@@ -675,6 +690,37 @@ internal open class UniffiVTableCallbackInterfaceHostSource(
         `uniffiClone` = other.`uniffiClone`
         `read` = other.`read`
         `readBlob` = other.`readBlob`
+    }
+
+}
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "sign", "signLaw", "importBatches", "store", "publish")
+internal open class UniffiVTableCallbackInterfaceCombineSessionHost(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `sign`: UniffiCallbackInterfaceCombineSessionHostMethod0? = null,
+    @JvmField internal var `signLaw`: UniffiCallbackInterfaceCombineSessionHostMethod1? = null,
+    @JvmField internal var `importBatches`: UniffiCallbackInterfaceCombineSessionHostMethod2? = null,
+    @JvmField internal var `store`: UniffiCallbackInterfaceCombineSessionHostMethod3? = null,
+    @JvmField internal var `publish`: UniffiCallbackInterfaceCombineSessionHostMethod4? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `sign`: UniffiCallbackInterfaceCombineSessionHostMethod0? = null,
+        `signLaw`: UniffiCallbackInterfaceCombineSessionHostMethod1? = null,
+        `importBatches`: UniffiCallbackInterfaceCombineSessionHostMethod2? = null,
+        `store`: UniffiCallbackInterfaceCombineSessionHostMethod3? = null,
+        `publish`: UniffiCallbackInterfaceCombineSessionHostMethod4? = null,
+    ): UniffiVTableCallbackInterfaceCombineSessionHost(`uniffiFree`,`uniffiClone`,`sign`,`signLaw`,`importBatches`,`store`,`publish`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceCombineSessionHost) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `sign` = other.`sign`
+        `signLaw` = other.`signLaw`
+        `importBatches` = other.`importBatches`
+        `store` = other.`store`
+        `publish` = other.`publish`
     }
 
 }
@@ -889,9 +935,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_budget_scope_unavailable(
     ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json(
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_combine_import_pending(
     ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_combine_run(
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_combine_import_scope(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_combine_new_plan_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_controllers(
     ): Int
@@ -918,6 +968,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_finish_unlock_slot(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_fork_candidates(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_has_import(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_head_digest(
     ): Int
@@ -1024,6 +1076,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_view_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_write_denial(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_combine_run(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_accept_seed_transfer(
     ): Int
@@ -1335,6 +1389,16 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_hostsource_read_blob(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_combinesessionhost_sign(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_combinesessionhost_sign_law(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_combinesessionhost_import_batches(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_combinesessionhost_store(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_combinesessionhost_publish(
+    ): Int
     external fun ffi_colophon_ffi_uniffi_contract_version(
     ): Int
 
@@ -1351,6 +1415,7 @@ internal object UniffiLib {
 
     init {
         Native.register(UniffiLib::class.java, findLibraryName(componentName = "colophon_ffi"))
+        uniffiCallbackInterfaceCombineSessionHost.register(this)
         uniffiCallbackInterfaceHostSource.register(this)
         
     }
@@ -1490,10 +1555,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_budget_scope_unavailable(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_combine_import_pending(`ptr`: Long,`request`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_colophon_ffi_fn_method_accountengine_combine_import_scope(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_combine_new_plan_json(`ptr`: Long,`readers`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_combine_plan_json(`ptr`: Long,`readers`: RustBuffer.ByValue,`into`: Long,`keepKeys`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_colophon_ffi_fn_method_accountengine_combine_run(`ptr`: Long,`readers`: RustBuffer.ByValue,`into`: Long,`keepKeys`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_controllers(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_copy_plan_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1520,6 +1589,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_fork_candidates(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_has_import(`ptr`: Long,`space`: RustBuffer.ByValue,`batchJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_colophon_ffi_fn_method_accountengine_head_digest(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_head_seq(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1625,6 +1696,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_view_json(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_write_denial(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_combine_run(`ptr`: Long,`readers`: RustBuffer.ByValue,`into`: Long,`intoOwner`: Long,`keepKeys`: RustBuffer.ByValue,`host`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_accept_seed_transfer(`ptr`: Long,`key`: Long,`pairing`: Long,`sealed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1977,6 +2050,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_websocketclient_written(`ptr`: Long,`id`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_init_callback_vtable_hostsource(`vtable`: UniffiVTableCallbackInterfaceHostSource,
+    ): Unit
+    external fun uniffi_colophon_ffi_fn_init_callback_vtable_combinesessionhost(`vtable`: UniffiVTableCallbackInterfaceCombineSessionHost,
     ): Unit
     external fun uniffi_colophon_ffi_fn_func_account_controller_json(`controller`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2448,10 +2523,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_budget_scope_unavailable() and 0xFFFF) != 8162) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json() and 0xFFFF) != 55587) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_import_pending() and 0xFFFF) != 58006) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_run() and 0xFFFF) != 2534) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_import_scope() and 0xFFFF) != 50090) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_new_plan_json() and 0xFFFF) != 43575) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json() and 0xFFFF) != 55587) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_controllers() and 0xFFFF) != 46747) {
@@ -2491,6 +2572,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_fork_candidates() and 0xFFFF) != 24794) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_has_import() and 0xFFFF) != 10391) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_head_digest() and 0xFFFF) != 55642) {
@@ -2650,6 +2734,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_write_denial() and 0xFFFF) != 3368) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_run() and 0xFFFF) != 12636) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_accept_seed_transfer() and 0xFFFF) != 36683) {
@@ -3115,6 +3202,21 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_hostsource_read_blob() and 0xFFFF) != 9297) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_sign() and 0xFFFF) != 36131) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_sign_law() and 0xFFFF) != 50019) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_import_batches() and 0xFFFF) != 52301) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_store() and 0xFFFF) != 10532) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_publish() and 0xFFFF) != 190) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -4926,15 +5028,24 @@ public interface AccountEngineInterface {
     fun `budgetScopeUnavailable`(): List<kotlin.String>
     
     /**
+     * Whether access for this signed request is waiting to take effect.
+     */
+    fun `combineImportPending`(`request`: kotlin.ByteArray): kotlin.Boolean
+    
+    /**
+     * The content this device is permitted to bring into the library during a combine.
+     */
+    fun `combineImportScope`(): List<kotlin.String>
+    
+    /**
+     * Preview a combine into a new library.
+     */
+    fun `combineNewPlanJson`(`readers`: List<AccountEngine>): kotlin.String
+    
+    /**
      * Preview a combine with this engine as source signer and other engines as source readers.
      */
     fun `combinePlanJson`(`readers`: List<AccountEngine>, `into`: AccountEngine, `keepKeys`: List<kotlin.String>): kotlin.String
-    
-    /**
-     * Check whether the combine is complete. An incomplete combine needs the host's signers
-     * and storage for both libraries.
-     */
-    fun `combineRun`(`readers`: List<AccountEngine>, `into`: AccountEngine, `keepKeys`: List<kotlin.String>)
     
     /**
      * The controllers of the verified keyring.
@@ -5006,6 +5117,11 @@ public interface AccountEngineInterface {
      * Fork candidates a `resolve` may choose between.
      */
     fun `forkCandidates`(): List<ForkCandidate>
+    
+    /**
+     * Check that the destination admitted these exact imported records.
+     */
+    fun `hasImport`(`space`: kotlin.String, `batchJson`: kotlin.String): kotlin.Boolean
     
     /**
      * The digest of the head of the verified branch.
@@ -5280,6 +5396,11 @@ public interface AccountEngineInterface {
      * Why this session may not write `namespace` now, or none.
      */
     fun `writeDenial`(`namespace`: kotlin.String): AccountDenial?
+    
+    /**
+     * Run the shared combine using the host's signing, import and publication sessions.
+     */
+    fun `combineRun`(`readers`: List<AccountEngine>, `into`: AccountEngine, `intoOwner`: AccountEngine, `keepKeys`: List<kotlin.String>, `host`: CombineSessionHost): kotlin.String
     
     /**
      * Open a sealed seed on the new device with its transfer key and the confirmed pairing; the
@@ -6359,6 +6480,59 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Whether access for this signed request is waiting to take effect.
+     */
+    @Throws(AccountException::class)override fun `combineImportPending`(`request`: kotlin.ByteArray): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_combine_import_pending(
+        it,
+        
+        FfiConverterByteArray.lower(`request`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The content this device is permitted to bring into the library during a combine.
+     */
+    @Throws(AccountException::class)override fun `combineImportScope`(): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_combine_import_scope(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Preview a combine into a new library.
+     */
+    @Throws(AccountException::class)override fun `combineNewPlanJson`(`readers`: List<AccountEngine>): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_combine_new_plan_json(
+        it,
+        
+        FfiConverterSequenceTypeAccountEngine.lower(`readers`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Preview a combine with this engine as source signer and other engines as source readers.
      */
     @Throws(AccountException::class)override fun `combinePlanJson`(`readers`: List<AccountEngine>, `into`: AccountEngine, `keepKeys`: List<kotlin.String>): kotlin.String {
@@ -6375,26 +6549,6 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     }
     )
     }
-    
-
-    
-    /**
-     * Check whether the combine is complete. An incomplete combine needs the host's signers
-     * and storage for both libraries.
-     */
-    @Throws(AccountException::class)override fun `combineRun`(`readers`: List<AccountEngine>, `into`: AccountEngine, `keepKeys`: List<kotlin.String>)
-        = 
-    callWithHandle {
-    uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_combine_run(
-        it,
-        
-        FfiConverterSequenceTypeAccountEngine.lower(`readers`),
-        FfiConverterTypeAccountEngine.lower(`into`),
-        FfiConverterSequenceString.lower(`keepKeys`),_status)
-}
-    }
-    
     
 
     
@@ -6635,6 +6789,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_fork_candidates(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Check that the destination admitted these exact imported records.
+     */
+    @Throws(AccountException::class)override fun `hasImport`(`space`: kotlin.String, `batchJson`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_has_import(
+        it,
+        
+        FfiConverterString.lower(`space`),
+        FfiConverterString.lower(`batchJson`),_status)
 }
     }
     )
@@ -7585,6 +7758,28 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterString.lower(`namespace`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Run the shared combine using the host's signing, import and publication sessions.
+     */
+    @Throws(AccountException::class)override fun `combineRun`(`readers`: List<AccountEngine>, `into`: AccountEngine, `intoOwner`: AccountEngine, `keepKeys`: List<kotlin.String>, `host`: CombineSessionHost): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_combine_run(
+        it,
+        
+        FfiConverterSequenceTypeAccountEngine.lower(`readers`),
+        FfiConverterTypeAccountEngine.lower(`into`),
+        FfiConverterTypeAccountEngine.lower(`intoOwner`),
+        FfiConverterSequenceString.lower(`keepKeys`),
+        FfiConverterTypeCombineSessionHost.lower(`host`),_status)
 }
     }
     )
@@ -22248,6 +22443,158 @@ public object FfiConverterTypeWriteLevel: FfiConverterRustBuffer<WriteLevel> {
 }
 
 
+
+
+
+
+
+/**
+ * The host supplies the two libraries' keys, storage and home exchanges. Calls are made
+ * without holding any engine locks so the host can use the ordinary session operations.
+ */
+public interface CombineSessionHost {
+    
+    fun `sign`(`kept`: kotlin.Boolean, `steps`: List<AccountSigningStep>): List<Signature>
+    
+    fun `signLaw`(`kept`: kotlin.Boolean, `body`: kotlin.ByteArray): kotlin.ByteArray
+    
+    fun `importBatches`(`batchesJson`: kotlin.String)
+    
+    fun `store`(`kept`: kotlin.Boolean, `stores`: List<Store>)
+    
+    fun `publish`(`kept`: kotlin.Boolean)
+    
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceCombineSessionHost {
+    internal object `sign`: UniffiCallbackInterfaceCombineSessionHostMethod0 {
+        override fun callback(`uniffiHandle`: Long,`kept`: Byte,`steps`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCombineSessionHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`sign`(
+                    FfiConverterBoolean.lift(`kept`),
+                    FfiConverterSequenceTypeAccountSigningStep.lift(`steps`),
+                )
+            }
+            val writeReturn = { value: List<Signature> -> uniffiOutReturn.setValue(FfiConverterSequenceTypeSignature.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: AccountException -> FfiConverterTypeAccountError.lower(e) }
+            )
+        }
+    }
+    internal object `signLaw`: UniffiCallbackInterfaceCombineSessionHostMethod1 {
+        override fun callback(`uniffiHandle`: Long,`kept`: Byte,`body`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCombineSessionHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`signLaw`(
+                    FfiConverterBoolean.lift(`kept`),
+                    FfiConverterByteArray.lift(`body`),
+                )
+            }
+            val writeReturn = { value: kotlin.ByteArray -> uniffiOutReturn.setValue(FfiConverterByteArray.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: AccountException -> FfiConverterTypeAccountError.lower(e) }
+            )
+        }
+    }
+    internal object `importBatches`: UniffiCallbackInterfaceCombineSessionHostMethod2 {
+        override fun callback(`uniffiHandle`: Long,`batchesJson`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCombineSessionHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`importBatches`(
+                    FfiConverterString.lift(`batchesJson`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: AccountException -> FfiConverterTypeAccountError.lower(e) }
+            )
+        }
+    }
+    internal object `store`: UniffiCallbackInterfaceCombineSessionHostMethod3 {
+        override fun callback(`uniffiHandle`: Long,`kept`: Byte,`stores`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCombineSessionHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`store`(
+                    FfiConverterBoolean.lift(`kept`),
+                    FfiConverterSequenceTypeStore.lift(`stores`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: AccountException -> FfiConverterTypeAccountError.lower(e) }
+            )
+        }
+    }
+    internal object `publish`: UniffiCallbackInterfaceCombineSessionHostMethod4 {
+        override fun callback(`uniffiHandle`: Long,`kept`: Byte,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCombineSessionHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`publish`(
+                    FfiConverterBoolean.lift(`kept`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: AccountException -> FfiConverterTypeAccountError.lower(e) }
+            )
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeCombineSessionHost.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeCombineSessionHost.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceCombineSessionHost.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `sign`,
+        `signLaw`,
+        `importBatches`,
+        `store`,
+        `publish`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_colophon_ffi_fn_init_callback_vtable_combinesessionhost(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeCombineSessionHost: FfiConverterCallbackInterface<CombineSessionHost>()
 
 
 
