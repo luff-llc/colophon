@@ -547,6 +547,7 @@ fn serve_http(
         inner: MemberTools {
             env: &mut env2,
             session,
+            synced_ms: None,
         },
         namespaces,
     };
@@ -748,6 +749,7 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
         inner: MemberTools {
             env: &mut env2,
             session,
+            synced_ms: None,
         },
         namespaces,
         propose: false,
