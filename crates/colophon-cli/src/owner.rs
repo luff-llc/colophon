@@ -667,7 +667,7 @@ fn waiting_reply(home: &str, account: &str, due_ms: Option<i64>) -> Reply {
 /// A device member for this machine with write on `spaces`, let in by the library's key and
 /// kept in `<root>/<account>/<dir_name>` with what the key's replica holds.
 #[allow(clippy::too_many_arguments)]
-fn make_device(
+pub(crate) fn make_device(
     root: &std::path::Path,
     owner: &mut Session,
     account_id: &str,
