@@ -18,6 +18,8 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 
 pub mod apply;
+pub mod douban;
+pub mod kindle;
 pub mod sources;
 
 pub use apply::{apply, find_held, Found, Held, Host, HostError, Options};
@@ -151,19 +153,15 @@ pub fn fold(s: &str) -> String {
 
 /// Read `bytes` as any supported export, recognized by its shape.
 pub fn parse(bytes: &[u8]) -> Result<Parsed, String> {
-    if bytes.starts_with(b"bplist00") {
-        // A Safari web archive: the saved page's bytes are inside as they are.
-        let text = String::from_utf8_lossy(bytes);
-        if sources::is_amazon_cart(&text) {
-            return sources::parse_amazon_cart(&text);
-        }
-        if sources::is_amazon_list(&text) {
-            return sources::parse_amazon_list(&text);
-        }
-        return Err("this web archive holds no Amazon list or cart".to_string());
-    }
-    let text =
-        std::str::from_utf8(bytes).map_err(|_| "the export is not UTF-8 text".to_string())?;
+    // A Safari web archive keeps the saved page's bytes as they are, so it is read as text too.
+    let archive = bytes.starts_with(b"bplist00");
+    let lossy;
+    let text = if archive {
+        lossy = String::from_utf8_lossy(bytes);
+        &*lossy
+    } else {
+        std::str::from_utf8(bytes).map_err(|_| "the export is not UTF-8 text".to_string())?
+    };
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if sources::is_amazon_cart(text) {
         return sources::parse_amazon_cart(text);
@@ -171,12 +169,27 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, String> {
     if sources::is_amazon_list(text) {
         return sources::parse_amazon_list(text);
     }
+    if douban::is_douban(text) {
+        return douban::parse_douban(text);
+    }
+    if archive {
+        return Err("this web archive holds no Amazon list or cart and no Douban page".to_string());
+    }
     if text.trim_start().starts_with('{') {
         let value: Value = serde_json::from_str(text)
             .map_err(|_| "could not read the export as JSON".to_string())?;
         parse_json(&value)
     } else {
         parse_csv(text)
+    }
+}
+
+/// Read several files as one export: the Kindle part of an Amazon data download (a folder),
+/// or a single file of any other kind.
+pub fn parse_files(files: &[(String, Vec<u8>)]) -> Result<Parsed, String> {
+    match files {
+        [(_, bytes)] if !files.iter().any(|(n, _)| kindle::is_kindle_file(n)) => parse(bytes),
+        _ => kindle::parse_kindle(files),
     }
 }
 
@@ -231,6 +244,9 @@ fn parse_csv(text: &str) -> Result<Parsed, String> {
     };
     if sources::is_goodreads(header) {
         return sources::parse_goodreads(header, rows);
+    }
+    if sources::is_storygraph(header) {
+        return sources::parse_storygraph(header, rows);
     }
     let names: Vec<String> = header.iter().map(|h| fold(h)).collect();
     let col = |name: &str| names.iter().position(|n| n == name);

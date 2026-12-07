@@ -318,6 +318,64 @@ fn parse_json(json: &str, code: &str) -> Result<Value, AccountError> {
     })
 }
 
+free_fn! {
+    /// [`books_import_preview`] for several files read as one export: a Kindle folder from an
+    /// Amazon data download. `names` are the files' paths, `lengths` their sizes in bytes, and
+    /// `data` their bytes one after another in the same order.
+    pub fn books_import_preview_files(names: Vec<String>, lengths: Vec<u32>, data: Vec<u8>, library_rows_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let parsed = parse_files(names, lengths, data)?;
+            let rows = rows(&library_rows_json)?;
+            Ok(colophon_core::domains::books::exports::preview(&parsed, &rows).to_string())
+        })
+    }
+
+    /// [`books_import_writes`] for several files read as one export (see
+    /// [`books_import_preview_files`]).
+    pub fn books_import_writes_files(names: Vec<String>, lengths: Vec<u32>, data: Vec<u8>, library_rows_json: String, chosen_ids_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let parsed = parse_files(names, lengths, data)?;
+            let rows = rows(&library_rows_json)?;
+            let chosen: Option<std::collections::HashSet<String>> = serde_json::from_str(&chosen_ids_json)
+                .map_err(|_| AccountError::Malformed { code: "import:chosen".into(), detail: "expected an array of IDs or null".into() })?;
+            Ok(Value::Array(colophon_core::domains::books::exports::writes(&parsed, &rows, chosen.as_ref())).to_string())
+        })
+    }
+}
+
+fn parse_files(
+    names: Vec<String>,
+    lengths: Vec<u32>,
+    data: Vec<u8>,
+) -> Result<colophon_core::domains::books::exports::Parsed, AccountError> {
+    let bad = |detail: &str| AccountError::Malformed {
+        code: "import:files".into(),
+        detail: detail.into(),
+    };
+    if names.len() != lengths.len() {
+        return Err(bad("names and lengths differ in count"));
+    }
+    let mut files = Vec::with_capacity(names.len());
+    let mut at = 0usize;
+    for (name, len) in names.into_iter().zip(lengths) {
+        let end = at
+            .checked_add(len as usize)
+            .filter(|e| *e <= data.len())
+            .ok_or_else(|| bad("lengths run past the data"))?;
+        files.push((name, data[at..end].to_vec()));
+        at = end;
+    }
+    if at != data.len() {
+        return Err(bad("data left over after the last file"));
+    }
+    colophon_core::domains::books::exports::parse_files(&files).map_err(|why| {
+        AccountError::Malformed {
+            code: "import:unreadable".into(),
+            detail: why.chars().take(512).collect(),
+        }
+    })
+}
+
 fn rows(json: &str) -> Result<Vec<Value>, AccountError> {
     serde_json::from_str(json).map_err(|_| AccountError::Malformed {
         code: "import:rows".into(),

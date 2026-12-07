@@ -739,6 +739,14 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_stream_redact_url(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_books_import_preview(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_books_import_preview_files(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_books_import_writes(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_books_import_writes_files(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_library_tools_begin(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_library_tools_failed(
@@ -827,6 +835,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_law(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_link_member(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write(
@@ -914,6 +926,16 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_law_check_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_law_graph_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_law_preview_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_law_show_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_law_statement(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_ledger_json(
     ): Int
@@ -1404,6 +1426,10 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_keyring(`ptr`: Long,`addControllers`: RustBuffer.ByValue,`addSlotsJson`: RustBuffer.ByValue,`policyJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_law(`ptr`: Long,`changeJson`: RustBuffer.ByValue,`keysJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`evidence`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_law_enact(`ptr`: Long,`proposal`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_link_member(`ptr`: Long,`proofJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_live_write(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1492,6 +1518,16 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_colophon_ffi_fn_method_accountengine_latest_epoch(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_law_check_json(`ptr`: Long,`draftJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_law_graph_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_law_preview_json(`ptr`: Long,`draftJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_law_show_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_law_statement(`ptr`: Long,`changeJson`: RustBuffer.ByValue,`keysJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_ledger_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_live_heads(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1958,6 +1994,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_stream_redact_url(`url`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_books_import_preview(`data`: RustBuffer.ByValue,`libraryRowsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_books_import_preview_files(`names`: RustBuffer.ByValue,`lengths`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`libraryRowsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_books_import_writes(`data`: RustBuffer.ByValue,`libraryRowsJson`: RustBuffer.ByValue,`chosenIdsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_books_import_writes_files(`names`: RustBuffer.ByValue,`lengths`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`libraryRowsJson`: RustBuffer.ByValue,`chosenIdsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_library_tools_begin(`body`: RustBuffer.ByValue,`toolsJson`: RustBuffer.ByValue,`mayPropose`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_library_tools_failed(`callIdJson`: RustBuffer.ByValue,`tool`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,`detail`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2159,6 +2203,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_stream_redact_url() and 0xFFFF) != 1125) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_func_books_import_preview() and 0xFFFF) != 29988) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_books_import_preview_files() and 0xFFFF) != 54789) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_books_import_writes() and 0xFFFF) != 29256) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_books_import_writes_files() and 0xFFFF) != 23726) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_begin() and 0xFFFF) != 55329) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2291,6 +2347,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() and 0xFFFF) != 44477) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law() and 0xFFFF) != 60236) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact() and 0xFFFF) != 18120) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_link_member() and 0xFFFF) != 37001) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2421,6 +2483,21 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch() and 0xFFFF) != 3767) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_check_json() and 0xFFFF) != 7767) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_graph_json() and 0xFFFF) != 55211) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_preview_json() and 0xFFFF) != 9933) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_show_json() and 0xFFFF) != 57146) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_statement() and 0xFFFF) != 39951) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_ledger_json() and 0xFFFF) != 46252) {
@@ -4666,6 +4743,18 @@ public interface AccountEngineInterface {
     fun `beginKeyring`(`addControllers`: List<ControllerSpec>, `addSlotsJson`: List<kotlin.String>, `policyJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
+     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's raw
+     * signature (no assertion) over `law_statement`'s bytes, in `signers` order. `keys_json` are descriptors
+     * for keys the new law adds. The steps then sign the body. No entropy.
+     */
+    fun `beginLaw`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
+     * Enact a held law change whose delay has passed (the home records it). No entropy.
+     */
+    fun `beginLawEnact`(`proposal`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
      * Store a member-link proof in the project under its control rule. No entropy.
      */
     fun `beginLinkMember`(`proofJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
@@ -4902,6 +4991,32 @@ public interface AccountEngineInterface {
      * The latest epoch of a namespace.
      */
     fun `latestEpoch`(`namespace`: kotlin.String): kotlin.ULong
+    
+    /**
+     * The warnings a draft law would raise: `{"warnings", "text"}`.
+     */
+    fun `lawCheckJson`(`draftJson`: kotlin.String): kotlin.String
+    
+    /**
+     * The graph of the libraries and keys the law names: `{"mermaid", "text"}`.
+     */
+    fun `lawGraphJson`(): kotlin.String
+    
+    /**
+     * What a draft law would newly allow and refuse for every key, what adopting it needs and
+     * its warnings: `{"changes", "adoptionNeeds", "warnings", "text"}`.
+     */
+    fun `lawPreviewJson`(`draftJson`: kotlin.String): kotlin.String
+    
+    /**
+     * The law in force: `{"law", "text"}`, the rules as data and in words.
+     */
+    fun `lawShowJson`(): kotlin.String
+    
+    /**
+     * The bytes each signer of a law entry signs first, with its raw key (see `begin_law`).
+     */
+    fun `lawStatement`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>): kotlin.ByteArray
     
     /**
      * The ledger (JSON array, the 0.4 ledger shape).
@@ -5609,6 +5724,49 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterSequenceString.lower(`addSlotsJson`),
         FfiConverterString.lower(`policyJson`),
         FfiConverterSequenceString.lower(`signers`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's raw
+     * signature (no assertion) over `law_statement`'s bytes, in `signers` order. `keys_json` are descriptors
+     * for keys the new law adds. The steps then sign the body. No entropy.
+     */
+    @Throws(AccountException::class)override fun `beginLaw`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_law(
+        it,
+        
+        FfiConverterString.lower(`changeJson`),
+        FfiConverterSequenceString.lower(`keysJson`),
+        FfiConverterSequenceString.lower(`signers`),
+        FfiConverterSequenceTypeSignature.lower(`evidence`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Enact a held law change whose delay has passed (the home records it). No entropy.
+     */
+    @Throws(AccountException::class)override fun `beginLawEnact`(`proposal`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_law_enact(
+        it,
+        
+        FfiConverterString.lower(`proposal`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
     }
@@ -6482,6 +6640,97 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterString.lower(`namespace`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The warnings a draft law would raise: `{"warnings", "text"}`.
+     */
+    @Throws(AccountException::class)override fun `lawCheckJson`(`draftJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_law_check_json(
+        it,
+        
+        FfiConverterString.lower(`draftJson`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The graph of the libraries and keys the law names: `{"mermaid", "text"}`.
+     */
+    @Throws(AccountException::class)override fun `lawGraphJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_law_graph_json(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * What a draft law would newly allow and refuse for every key, what adopting it needs and
+     * its warnings: `{"changes", "adoptionNeeds", "warnings", "text"}`.
+     */
+    @Throws(AccountException::class)override fun `lawPreviewJson`(`draftJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_law_preview_json(
+        it,
+        
+        FfiConverterString.lower(`draftJson`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The law in force: `{"law", "text"}`, the rules as data and in words.
+     */
+    @Throws(AccountException::class)override fun `lawShowJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_law_show_json(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The bytes each signer of a law entry signs first, with its raw key (see `begin_law`).
+     */
+    @Throws(AccountException::class)override fun `lawStatement`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_law_statement(
+        it,
+        
+        FfiConverterString.lower(`changeJson`),
+        FfiConverterSequenceString.lower(`keysJson`),
+        FfiConverterSequenceString.lower(`signers`),_status)
 }
     }
     )
@@ -20441,7 +20690,8 @@ enum class ActionKind {
     WIDEN,
     UPDATE_KIND,
     MEMBER_LINK_PROOF,
-    LINK_MEMBER;
+    LINK_MEMBER,
+    LAW;
 
     
 
@@ -22654,6 +22904,34 @@ public object FfiConverterOptionalTypeStreamBlockedKind: FfiConverterRustBuffer<
 /**
  * @suppress
  */
+public object FfiConverterSequenceUInt: FfiConverterRustBuffer<List<kotlin.UInt>> {
+    override fun read(buf: ByteBuffer): List<kotlin.UInt> {
+        val len = buf.getInt()
+        return List<kotlin.UInt>(len) {
+            FfiConverterUInt.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.UInt>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterUInt.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.UInt>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterUInt.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>> {
     override fun read(buf: ByteBuffer): List<kotlin.String> {
         val len = buf.getInt()
@@ -24428,6 +24706,85 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
         
         FfiConverterString.lower(`url`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Read a book export (Goodreads, Booklist, a saved Amazon list or cart page, HTML or
+         * `.webarchive`) into the candidates an import screen shows, each marked if the library
+         * already has it. `library_rows_json` is the array of every `reading.books__books` row.
+         * Pure: nothing is written (`colophon_core::domains::books::exports::preview`).
+         */
+    @Throws(AccountException::class) fun `booksImportPreview`(`data`: kotlin.ByteArray, `libraryRowsJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_books_import_preview(
+    
+        
+        FfiConverterByteArray.lower(`data`),
+        FfiConverterString.lower(`libraryRowsJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * [`books_import_preview`] for several files read as one export: a Kindle folder from an
+         * Amazon data download. `names` are the files' paths, `lengths` their sizes in bytes, and
+         * `data` their bytes one after another in the same order.
+         */
+    @Throws(AccountException::class) fun `booksImportPreviewFiles`(`names`: List<kotlin.String>, `lengths`: List<kotlin.UInt>, `data`: kotlin.ByteArray, `libraryRowsJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_books_import_preview_files(
+    
+        
+        FfiConverterSequenceString.lower(`names`),
+        FfiConverterSequenceUInt.lower(`lengths`),
+        FfiConverterByteArray.lower(`data`),
+        FfiConverterString.lower(`libraryRowsJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The writes for the candidates the person kept (`chosen_ids_json`: an array of candidate
+         * IDs, or `null` for all), in order: a JSON array of `{"tool", "input", "request"}`. Send
+         * each through the session with its request ID, in batches; if one is refused because the
+         * request ledger is full, prune finished receipts and send it once more.
+         */
+    @Throws(AccountException::class) fun `booksImportWrites`(`data`: kotlin.ByteArray, `libraryRowsJson`: kotlin.String, `chosenIdsJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_books_import_writes(
+    
+        
+        FfiConverterByteArray.lower(`data`),
+        FfiConverterString.lower(`libraryRowsJson`),
+        FfiConverterString.lower(`chosenIdsJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * [`books_import_writes`] for several files read as one export (see
+         * [`books_import_preview_files`]).
+         */
+    @Throws(AccountException::class) fun `booksImportWritesFiles`(`names`: List<kotlin.String>, `lengths`: List<kotlin.UInt>, `data`: kotlin.ByteArray, `libraryRowsJson`: kotlin.String, `chosenIdsJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_books_import_writes_files(
+    
+        
+        FfiConverterSequenceString.lower(`names`),
+        FfiConverterSequenceUInt.lower(`lengths`),
+        FfiConverterByteArray.lower(`data`),
+        FfiConverterString.lower(`libraryRowsJson`),
+        FfiConverterString.lower(`chosenIdsJson`),_status)
 }
     )
     }

@@ -19921,6 +19921,31 @@ fileprivate struct FfiConverterOptionTypeStreamBlockedKind: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceUInt32: FfiConverterRustBuffer {
+    typealias SwiftType = [UInt32]
+
+    public static func write(_ value: [UInt32], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterUInt32.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [UInt32] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [UInt32]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterUInt32.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
     typealias SwiftType = [String]
 
@@ -21480,6 +21505,69 @@ public func streamRedactUrl(url: String) -> String  {
 })
 }
 /**
+ * Read a book export (Goodreads, Booklist, a saved Amazon list or cart page, HTML or
+ * `.webarchive`) into the candidates an import screen shows, each marked if the library
+ * already has it. `library_rows_json` is the array of every `reading.books__books` row.
+ * Pure: nothing is written (`colophon_core::domains::books::exports::preview`).
+ */
+public func booksImportPreview(data: Data, libraryRowsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_books_import_preview(
+        FfiConverterData.lower(data),
+        FfiConverterString.lower(libraryRowsJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * [`books_import_preview`] for several files read as one export: a Kindle folder from an
+ * Amazon data download. `names` are the files' paths, `lengths` their sizes in bytes, and
+ * `data` their bytes one after another in the same order.
+ */
+public func booksImportPreviewFiles(names: [String], lengths: [UInt32], data: Data, libraryRowsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_books_import_preview_files(
+        FfiConverterSequenceString.lower(names),
+        FfiConverterSequenceUInt32.lower(lengths),
+        FfiConverterData.lower(data),
+        FfiConverterString.lower(libraryRowsJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * The writes for the candidates the person kept (`chosen_ids_json`: an array of candidate
+ * IDs, or `null` for all), in order: a JSON array of `{"tool", "input", "request"}`. Send
+ * each through the session with its request ID, in batches; if one is refused because the
+ * request ledger is full, prune finished receipts and send it once more.
+ */
+public func booksImportWrites(data: Data, libraryRowsJson: String, chosenIdsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_books_import_writes(
+        FfiConverterData.lower(data),
+        FfiConverterString.lower(libraryRowsJson),
+        FfiConverterString.lower(chosenIdsJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * [`books_import_writes`] for several files read as one export (see
+ * [`books_import_preview_files`]).
+ */
+public func booksImportWritesFiles(names: [String], lengths: [UInt32], data: Data, libraryRowsJson: String, chosenIdsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_books_import_writes_files(
+        FfiConverterSequenceString.lower(names),
+        FfiConverterSequenceUInt32.lower(lengths),
+        FfiConverterData.lower(data),
+        FfiConverterString.lower(libraryRowsJson),
+        FfiConverterString.lower(chosenIdsJson),uniffiCallStatus
+    )
+})
+}
+/**
  * Read one MCP message (`body`, a JSON-RPC object) from a chat app paired through the
  * gateway. `tools_json` is the device's own tool list (the engine's `tools_json`); the
  * pairing sees its reads and, when `may_propose`, its operations as proposals, never a write.
@@ -21726,6 +21814,18 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_stream_redact_url() != 1125) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_books_import_preview() != 29988) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_books_import_preview_files() != 54789) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_books_import_writes() != 29256) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_books_import_writes_files() != 23726) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_library_tools_begin() != 55329) {

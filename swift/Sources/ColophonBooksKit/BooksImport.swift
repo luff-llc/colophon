@@ -1,7 +1,8 @@
 import ColophonKit
 import Foundation
 
-/// A book export (Goodreads, Booklist, a saved Amazon list or cart page, HTML or `.webarchive`) read
+/// A book export (Goodreads, StoryGraph, Booklist, a saved Amazon list or cart page or Douban page, HTML or
+/// `.webarchive`, or Amazon's Kindle data folder) read
 /// into what an import screen shows, and the books the person keeps written into `reading.books`.
 /// The reading and the rules are Colophon's core (`colophon_core::domains::books::exports`), the
 /// same copy `colophon import books` runs: a book the library already has (its own ID, or another
@@ -14,6 +15,8 @@ public enum BooksImport {
         public let title: String
         public let creator: String
         public let isbn: String?
+        /// Amazon's identifier, for a book from an Amazon page or the Kindle data.
+        public let asin: String?
         /// `wantToRead`, `reading`, `finished`, … or `unplanned`.
         public let status: String
         public let started: String?
@@ -46,7 +49,32 @@ public enum BooksImport {
     /// Reads `data` and marks each book the library already has. Nothing is written.
     @MainActor public static func preview(_ data: Data, in session: ColophonSession) async throws -> Preview {
         let rows = try await libraryRows(session)
-        let answer = try booksImportPreview(data: data, libraryRowsJson: rows)
+        return try decode(booksImportPreview(data: data, libraryRowsJson: rows))
+    }
+
+    /// Reads an export that comes as several files (Amazon's Kindle data folder: each file's path inside the folder and
+    /// its bytes) and marks each book the library already has. Nothing is written.
+    @MainActor public static func preview(files: [String: Data], in session: ColophonSession) async throws -> Preview {
+        let rows = try await libraryRows(session)
+        let (names, lengths, data) = try packed(files)
+        return try decode(booksImportPreviewFiles(names: names, lengths: lengths, data: data, libraryRowsJson: rows))
+    }
+
+    /// The files in path order, their byte lengths and all their bytes in that order, as the core reads them.
+    static func packed(_ files: [String: Data]) throws -> ([String], [UInt32], Data) {
+        let names = files.keys.sorted()
+        var data = Data()
+        var lengths: [UInt32] = []
+        for name in names {
+            let bytes = files[name] ?? Data()
+            guard let length = UInt32(exactly: bytes.count) else { throw SessionError.invalidCommand }
+            lengths.append(length)
+            data.append(bytes)
+        }
+        return (names, lengths, data)
+    }
+
+    static func decode(_ answer: String) throws -> Preview {
         let bytes = Data(answer.utf8)
         struct Shape: Decodable { let format: String; let candidates: [Candidate] }
         let shape = try JSONDecoder().decode(Shape.self, from: bytes)
@@ -66,7 +94,19 @@ public enum BooksImport {
     @MainActor public static func apply(_ data: Data, chosen: [String]?, in session: ColophonSession) async throws -> Result {
         let rows = try await libraryRows(session)
         let chosenJSON = try String(decoding: JSONEncoder().encode(chosen), as: UTF8.self)
-        let answer = try booksImportWrites(data: data, libraryRowsJson: rows, chosenIdsJson: chosenJSON)
+        return try await write(booksImportWrites(data: data, libraryRowsJson: rows, chosenIdsJson: chosenJSON), in: session)
+    }
+
+    /// `apply` for an export that comes as several files (see `preview(files:in:)`).
+    @MainActor public static func apply(files: [String: Data], chosen: [String]?, in session: ColophonSession) async throws -> Result {
+        let rows = try await libraryRows(session)
+        let chosenJSON = try String(decoding: JSONEncoder().encode(chosen), as: UTF8.self)
+        let (names, lengths, data) = try packed(files)
+        return try await write(booksImportWritesFiles(names: names, lengths: lengths, data: data, libraryRowsJson: rows,
+                                                      chosenIdsJson: chosenJSON), in: session)
+    }
+
+    @MainActor static func write(_ answer: String, in session: ColophonSession) async throws -> Result {
         guard let writes = try JSONSerialization.jsonObject(with: Data(answer.utf8)) as? [[String: Any]] else {
             throw SessionError.invalidCommand
         }

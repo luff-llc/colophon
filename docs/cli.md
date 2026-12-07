@@ -264,6 +264,17 @@ It also reads exports from other services, chosen by their shape:
   Amazon has no wish-list API outside the EU, and fetching a list by script breaks its terms, so
   the saved page is the route.
 
+- A **StoryGraph** export (CSV). StoryGraph has no book ID, so IDs are `storygraph:<ISBN/UID>`
+  (title and author when it is empty); Read Status becomes the plan, the last "Dates Read" range
+  the start and finish, Owned? and Format the holding, Review a note.
+- A **Douban** (豆瓣读书) page saved or shared from the person's own browser: a collection page
+  (读过 / 在读 / 想读, about 15 books a page) or one book's page. IDs are `douban:<subject id>`;
+  读过 is finished on the mark's date, 在读 reading since it, 想读 want to read; a comment is a
+  note. Douban has no API or export, and nothing is fetched: one page in, its books out.
+- A **folder**: an unzipped Amazon "Request your data" download, read for its Kindle files.
+  Books with an ASIN and title are owned ebooks; a "completed" file gives finishes with their
+  dates. IDs are `amazon:<ASIN>`, like the cart and wish list.
+
 A book the library already has under another ID (same ISBN, or the same title without subtitle
 and a shared author name) is not added again: the report lists it under `matched`, and its plan
 is filled only if it is still unplanned. A book with the same title but different authors is

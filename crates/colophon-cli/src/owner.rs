@@ -1208,8 +1208,7 @@ fn namespaces_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
 }
 
 /// `namespace add <name> --kinds <file>`: declare a namespace with its kind documents, then
-/// give this machine's device write on it. A grant is never widened, so the device takes a
-/// fresh key let in for the old namespaces and the new one, and the old device is removed.
+/// give this machine's device write on it in place (a widen): the same device and key.
 /// Every step looks at what the library already holds, so the command can be run again.
 fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &["--kinds"], &[])?;
@@ -1287,46 +1286,46 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
         }
     }
 
-    // 3. This machine's device writes it: a fresh device for old and new, the old one removed.
+    // 3. This machine's device writes it: the same device, given the new namespace in place (a
+    // widen). Replacing the device would end it under any other run using it (Sepia, 7 December).
     let old = MemberFile::load(&device_dir)?;
-    let mut new_member = old.member.clone();
+    let new_member = old.member.clone();
     if !old.namespaces.contains(name) {
-        let mut spaces = old.namespaces.clone();
-        spaces.push(name.clone());
-        spaces.sort();
         let mut owner = Session::open(env, owner_dir.clone())?;
         owner.sync(env)?;
-        let next_name = "device-next";
-        let stale = MemberDir::new(&env.root, &old.account, next_name)?;
-        if stale.exists() {
-            stale.open(false)?.shred(crate::dir::KEY_FILE)?;
-            std::fs::remove_dir_all(&stale.path)?;
+        let held = owner
+            .engine
+            .members()
+            .into_iter()
+            .find(|m| m.member.id == old.member)
+            .is_some_and(|m| {
+                m.member
+                    .grant
+                    .as_ref()
+                    .is_some_and(|g| g.namespaces.iter().any(|n| n == name))
+            });
+        if !held {
+            let me = owner.id().to_string();
+            let records = [json!({"namespace": name, "access": "write"})];
+            let action = owner.engine.account().begin_widen(
+                &old.member,
+                &records,
+                &[me],
+                fresh()?,
+            )?;
+            owner.act(action)?;
+            owner.sync(env)?;
         }
-        let now = env.now();
-        let (next_dir, member) = make_device(
-            &env.root,
-            &mut owner,
-            &old.account,
-            &old.home,
-            &old.label,
-            &spaces,
-            next_name,
-            now,
-        )?;
-        new_member = member;
-        let me = owner.id().to_string();
-        let action = owner.engine.account().begin_revoke(
-            &old.member,
-            &RevokeKeep::Everything,
-            &[me],
-            fresh()?,
-        )?;
-        owner.act(action)?;
-        owner.sync(env)?;
         drop(owner);
-        device_dir.open(false)?.shred(crate::dir::KEY_FILE)?;
-        std::fs::remove_dir_all(&device_dir.path)?;
-        std::fs::rename(&next_dir.path, &device_dir.path)?;
+        {
+            let _held = lock(&device_dir)?;
+            let mut m = MemberFile::load(&device_dir)?;
+            if !m.namespaces.contains(name) {
+                m.namespaces.push(name.clone());
+                m.namespaces.sort();
+                m.store(&device_dir)?;
+            }
+        }
         let mut d = Session::open(env, device_dir)?;
         d.sync(env)?;
     }
@@ -2030,7 +2029,9 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         )?;
         s.act(action)?;
     }
-    if let Some(at) = end_ms {
+    // No end asked of a member that already has none: nothing to renew.
+    let renew = end_ms.filter(|at| !(*at == LAST_MS && m.expires_ms.is_none()));
+    if let Some(at) = renew {
         let action = s.engine.account().begin_renew(
             &m.member.id,
             at,
