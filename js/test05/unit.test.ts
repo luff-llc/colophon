@@ -1,6 +1,6 @@
 // Unit tests of the session layer under Bun: the rules the other SDKs' checks found broken, each shown not to be here.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -267,10 +267,21 @@ describe('stores are all or none', () => {
     expect(() => medium.listing()).toThrow(/in use by another process/);
     expect(new TextDecoder().decode(readFileSync(lock))).toBe(`${process.pid}:another-live-holder`);
     rmSync(lock);
+    // A fresh lock that names no process is waited for (its holder may still be writing); an old one is taken over.
+    writeFileSync(lock, '');
+    expect(() => medium.listing()).toThrow(/in use by another process/);
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    expect(medium.listing().map(e => e.path)).toEqual(['ops/a.json']);
+    expect(existsSync(lock)).toBe(false);
+    writeFileSync(lock, 'garbled');
+    utimesSync(lock, old, old);
+    await medium.write([{ path: 'ops/c.json', bytes: bytes('c') }]);
+    expect(existsSync(lock)).toBe(false);
     // The lock is lost between staging and the commit point: nothing of the batch is published.
     const displaced = new FileMedium(root, { onStep: step => { if (step === 'staged') writeFileSync(lock, '999999999:took-it'); } });
     await expect(displaced.write(batch)).rejects.toMatchObject({ reason: 'unavailable' });
-    expect(new FileMedium(root).listing().map(e => e.path)).toEqual(['ops/a.json']);
+    expect(new FileMedium(root).listing().map(e => e.path)).toEqual(['ops/a.json', 'ops/c.json']);
     expect(readdirSync(join(root, '.colophon.nosync'))).toEqual([]);
   });
 
