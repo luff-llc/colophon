@@ -63,6 +63,20 @@ fn ok(value: Value, text: String) -> Reply {
     }
 }
 
+/// Whether an owner command may change the library (and so takes the owner's run lock).
+fn changes_library(name: &str, rest: &[String]) -> bool {
+    let first = rest.first().map(String::as_str);
+    match name {
+        "approve" | "revoke" | "access" | "keys" | "kinds" | "accept" | "decline" | "namespace"
+        | "write" | "rename" | "say" | "import" => !rest.iter().any(|a| a == "--dry-run"),
+        "members" => first == Some("link"),
+        "home" => first != Some("list"),
+        "law" => matches!(first, Some("adopt" | "propose" | "cancel" | "enact")),
+        "lookup" => first == Some("covers") && !rest.iter().any(|a| a == "--dry-run" || a == "--check"),
+        _ => false,
+    }
+}
+
 /// The answer to a preview: `--yes` goes ahead; otherwise the person is asked on the terminal,
 /// and with no terminal nothing happens, so a script never applies what it printed unasked.
 fn agree(env: &mut Env, o: &Opts, question: &str, refused: &str) -> CliResult<()> {
@@ -94,6 +108,17 @@ fn dry_run() -> Reply {
 
 /// Run `name` with its own options.
 pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> CliResult<Reply> {
+    // A command that changes the library holds the owner's run lock from start to end, so two
+    // owner commands never interleave their owner and device steps. A directory without a
+    // library's key has no owner to lock: its one member's own lock serves.
+    let _run = if changes_library(name, rest) {
+        match dirs(env, wanted) {
+            Ok((owner, _)) => Some(crate::dir::owner_run_lock(&owner)?),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     match name {
         "create" => create(env, rest, None),
         "copy" => crate::copy::cli(env, rest),

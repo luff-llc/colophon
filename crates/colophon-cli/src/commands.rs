@@ -49,6 +49,11 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
     let wanted = wanted.as_deref();
     match &args.command {
         Command::Help => Ok(Reply::ok(json!({"ok": true, "usage": USAGE})).with_text(USAGE.into())),
+        Command::Version => {
+            let (version, commit) = (env!("CARGO_PKG_VERSION"), env!("COLOPHON_COMMIT"));
+            Ok(Reply::ok(json!({"ok": true, "version": version, "commit": commit}))
+                .with_text(format!("colophon {version} ({commit})")))
+        }
         Command::Join {
             invite,
             label,

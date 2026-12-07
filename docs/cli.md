@@ -88,6 +88,12 @@ runs `read` in its original directory. It fetches verified admission from the ho
 `approve`, `access` and `keys add` print what they would do and ask before they sign. With no
 terminal to ask on (a script, an agent) they change nothing unless given `--yes`; `--dry-run`
 prints the preview and stops.
+
+An owner command that changes the library (`approve`, `revoke`, `access`, `keys add`, `namespace
+add`, `write`, `import`, `law adopt` and the like) holds the owner's run lock from start to end, so
+a second one started meanwhile is refused with "another owner command is changing this library"
+instead of running between its steps. `colophon version` (or `--version`) prints the version and
+the commit the CLI was built from.
 For a token-gated relay, set `COLOPHON_PROVISION_TOKEN` for the owner’s `create`.
 
 `say` and `inbox` use `notes`. `--to` filters inbox display. Anyone with read

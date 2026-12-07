@@ -358,6 +358,8 @@ pub enum Command {
     },
     /// `help`.
     Help,
+    /// `version` / `--version`: the version and the commit this CLI was built from.
+    Version,
 }
 
 /// The parsed command line.
@@ -432,6 +434,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
                 );
             }
             "-h" | "--help" => rest.push("help".to_string()),
+            "-V" | "--version" => rest.push("version".to_string()),
             _ => rest.push(a.clone()),
         }
         i += 1;
@@ -447,6 +450,10 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
     };
     let command = match name.as_str() {
         "help" => Command::Help,
+        "version" => {
+            no_more(&mut c)?;
+            Command::Version
+        }
         "join" => parse_join(&mut c)?,
         "status" => {
             no_more(&mut c)?;
@@ -889,6 +896,8 @@ mod tests {
     fn the_rest() {
         assert_eq!(p(&[]).unwrap().command, Command::Help);
         assert_eq!(p(&["--help"]).unwrap().command, Command::Help);
+        assert_eq!(p(&["--version"]).unwrap().command, Command::Version);
+        assert_eq!(p(&["version"]).unwrap().command, Command::Version);
         assert_eq!(p(&["status"]).unwrap().command, Command::Status);
         assert!(p(&["status", "x"]).is_err());
         assert_eq!(p(&["tools", "--json"]).unwrap().command, Command::Tools);
