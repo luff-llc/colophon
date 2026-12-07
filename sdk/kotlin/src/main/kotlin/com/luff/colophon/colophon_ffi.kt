@@ -889,7 +889,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_budget_scope_unavailable(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_combine_run(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_controllers(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_copy_plan_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_copy_run(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer(
     ): Int
@@ -1004,6 +1012,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_status(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_suggest_signers(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_test_copy_law_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_tools_json(
     ): Int
@@ -1480,7 +1490,15 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_budget_scope_unavailable(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_combine_plan_json(`ptr`: Long,`readers`: RustBuffer.ByValue,`into`: Long,`keepKeys`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_combine_run(`ptr`: Long,`readers`: RustBuffer.ByValue,`into`: Long,`keepKeys`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_controllers(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_copy_plan_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_copy_run(`ptr`: Long,`into`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_answer(`ptr`: Long,`home`: RustBuffer.ByValue,`ticket`: Long,`answer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1595,6 +1613,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_status(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_suggest_signers(`ptr`: Long,`available`: RustBuffer.ByValue,`need`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_test_copy_law_json(`ptr`: Long,`expiresMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_tools_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2203,7 +2223,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_stream_redact_url() and 0xFFFF) != 1125) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_books_import_preview() and 0xFFFF) != 29988) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_books_import_preview() and 0xFFFF) != 53565) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_books_import_preview_files() and 0xFFFF) != 54789) {
@@ -2428,7 +2448,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_budget_scope_unavailable() and 0xFFFF) != 8162) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json() and 0xFFFF) != 55587) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_run() and 0xFFFF) != 2534) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_controllers() and 0xFFFF) != 46747) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_copy_plan_json() and 0xFFFF) != 64772) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_copy_run() and 0xFFFF) != 47609) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer() and 0xFFFF) != 46719) {
@@ -2600,6 +2632,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_suggest_signers() and 0xFFFF) != 58391) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_test_copy_law_json() and 0xFFFF) != 8309) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_tools_json() and 0xFFFF) != 21819) {
@@ -4891,9 +4926,30 @@ public interface AccountEngineInterface {
     fun `budgetScopeUnavailable`(): List<kotlin.String>
     
     /**
+     * Preview a combine with this engine as source signer and other engines as source readers.
+     */
+    fun `combinePlanJson`(`readers`: List<AccountEngine>, `into`: AccountEngine, `keepKeys`: List<kotlin.String>): kotlin.String
+    
+    /**
+     * Check whether the combine is complete. An incomplete combine needs the host's signers
+     * and storage for both libraries.
+     */
+    fun `combineRun`(`readers`: List<AccountEngine>, `into`: AccountEngine, `keepKeys`: List<kotlin.String>)
+    
+    /**
      * The controllers of the verified keyring.
      */
     fun `controllers`(): List<Controller>
+    
+    /**
+     * Counts in this source member's readable snapshot.
+     */
+    fun `copyPlanJson`(): kotlin.String
+    
+    /**
+     * Return the detached publications for the destination host to sign with begin_import.
+     */
+    fun `copyRun`(`into`: AccountEngine): kotlin.String
     
     /**
      * Answer the request with `ticket`. Everything the home sent is verified before anything
@@ -5193,6 +5249,11 @@ public interface AccountEngineInterface {
      * Controllers (IDs) that together meet the rule `need`, from those the host can sign with.
      */
     fun `suggestSigners`(`available`: List<kotlin.String>, `need`: SignerNeed): List<kotlin.String>
+    
+    /**
+     * Draft for the fresh library's ordinary law-adoption flow.
+     */
+    fun `testCopyLawJson`(`expiresMs`: kotlin.ULong): kotlin.String
     
     /**
      * The tools this session can call (JSON array).
@@ -6298,6 +6359,46 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Preview a combine with this engine as source signer and other engines as source readers.
+     */
+    @Throws(AccountException::class)override fun `combinePlanJson`(`readers`: List<AccountEngine>, `into`: AccountEngine, `keepKeys`: List<kotlin.String>): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_combine_plan_json(
+        it,
+        
+        FfiConverterSequenceTypeAccountEngine.lower(`readers`),
+        FfiConverterTypeAccountEngine.lower(`into`),
+        FfiConverterSequenceString.lower(`keepKeys`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Check whether the combine is complete. An incomplete combine needs the host's signers
+     * and storage for both libraries.
+     */
+    @Throws(AccountException::class)override fun `combineRun`(`readers`: List<AccountEngine>, `into`: AccountEngine, `keepKeys`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_combine_run(
+        it,
+        
+        FfiConverterSequenceTypeAccountEngine.lower(`readers`),
+        FfiConverterTypeAccountEngine.lower(`into`),
+        FfiConverterSequenceString.lower(`keepKeys`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * The controllers of the verified keyring.
      */
     @Throws(AccountException::class)override fun `controllers`(): List<Controller> {
@@ -6307,6 +6408,41 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_controllers(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Counts in this source member's readable snapshot.
+     */
+    @Throws(AccountException::class)override fun `copyPlanJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_copy_plan_json(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Return the detached publications for the destination host to sign with begin_import.
+     */
+    @Throws(AccountException::class)override fun `copyRun`(`into`: AccountEngine): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_copy_run(
+        it,
+        
+        FfiConverterTypeAccountEngine.lower(`into`),_status)
 }
     }
     )
@@ -7340,6 +7476,24 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         
         FfiConverterSequenceString.lower(`available`),
         FfiConverterTypeSignerNeed.lower(`need`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Draft for the fresh library's ordinary law-adoption flow.
+     */
+    @Throws(AccountException::class)override fun `testCopyLawJson`(`expiresMs`: kotlin.ULong): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_test_copy_law_json(
+        it,
+        
+        FfiConverterULong.lower(`expiresMs`),_status)
 }
     }
     )
@@ -22960,6 +23114,34 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeAccountEngine: FfiConverterRustBuffer<List<AccountEngine>> {
+    override fun read(buf: ByteBuffer): List<AccountEngine> {
+        val len = buf.getInt()
+        return List<AccountEngine>(len) {
+            FfiConverterTypeAccountEngine.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AccountEngine>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAccountEngine.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AccountEngine>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAccountEngine.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeAccountMember: FfiConverterRustBuffer<List<AccountMember>> {
     override fun read(buf: ByteBuffer): List<AccountMember> {
         val len = buf.getInt()
@@ -24715,7 +24897,7 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
          * Read a book export (Goodreads, Booklist, a saved Amazon list or cart page, HTML or
          * `.webarchive`) into the candidates an import screen shows, each marked if the library
          * already has it. `library_rows_json` is the array of every `reading.books__books` row.
-         * Pure: nothing is written (`colophon_core::domains::books::exports::preview`).
+         * Pure: nothing is written (`colophon_books::exports::preview`).
          */
     @Throws(AccountException::class) fun `booksImportPreview`(`data`: kotlin.ByteArray, `libraryRowsJson`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(

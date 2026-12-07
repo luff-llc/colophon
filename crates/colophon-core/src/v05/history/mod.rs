@@ -14,7 +14,7 @@ mod state;
 pub mod work;
 
 pub use state::{
-    check_pending_transition, check_pending_veto, Activation, Claim, HomeStatus, MemberRecord,
+    check_pending_transition, check_pending_veto, Activation, Claim, CombinedLibrary, HomeStatus, MemberRecord,
     NotCurrent, Principal, State, Suspension,
 };
 pub(crate) use state::{check_pending_veto_with, check_transition, TCheck};
@@ -503,7 +503,7 @@ pub struct Verdict {
     pub state: Option<State>,
     /// Why verification stopped, if it did before the branch ended.
     pub stop: Option<Stop>,
-    /// Refused law envelopes by SHA-256 of the received bytes. These do not stop the fold.
+    /// Refused law, successor and post-freeze envelopes by SHA-256 of the received bytes.
     pub set_aside: BTreeMap<String, Failure>,
     /// The persisted high-water mark is not on this branch, or beyond it (§13.3).
     pub rollback: bool,
@@ -947,7 +947,11 @@ impl Folder<'_> {
                         .collect()
                 })
                 .unwrap_or_default();
+            let frozen = st.as_ref().is_some_and(State::combined_frozen);
             if candidates.is_empty() {
+                if frozen {
+                    break;
+                }
                 if let Some((_, f)) = self.parse_failures.get(&seq) {
                     verdict.required_version = None;
                     verdict.unverified_suffix = st.is_some();
@@ -996,7 +1000,7 @@ impl Folder<'_> {
                             chosen_ok = Some((*e, next));
                             break;
                         }
-                        Err(state::Outcome::Fail(f)) if e.is_law() => {
+                        Err(state::Outcome::Fail(f)) if frozen || e.is_law() || e.kind == CombinedLibrary::KIND => {
                             verdict
                                 .set_aside
                                 .insert(crate::v05::encoding::digest(&e.raw), f);

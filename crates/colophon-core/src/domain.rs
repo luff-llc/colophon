@@ -3,7 +3,7 @@ use crate::model::OperationView;
 use crate::v05::kinds::{KindState, Kinds};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 /// A portable tool/operation/query description using JSON Schema.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -97,6 +97,14 @@ pub trait DomainModule: Send + Sync {
     /// Additional checks on children of a common import batch.
     fn validate_import_child(&self, _kind: &str, _payload: &Value) -> crate::Result<()> {
         Ok(())
+    }
+
+    /// Remap domain-specific references to imported revisions.
+    fn translate_import_revisions(
+        &self,
+        _payload: &mut Value,
+        _revisions: &BTreeMap<String, String>,
+    ) {
     }
 
     /// The slot for an operation whose payload qualifies for replaceable live state.
@@ -441,6 +449,28 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(crate) fn publication_digest(&self, key: &str) -> Option<&str> {
+        self.sidecar.publication_digest(key)
+    }
+    pub(crate) fn blob_descriptor(&self, digest: &str) -> Option<&crate::blobs::BlobDescriptor> {
+        self.sidecar.blob_descriptor(digest)
+    }
+
+    pub(crate) fn import_evidence(&self, key: &str) -> Option<&Value> {
+        self.sidecar.evidence(key)
+    }
+
+    pub(crate) fn validate_import(
+        &self,
+        batch: &crate::imports::ImportBatch,
+        kind: Option<&crate::v05::kinds::Kind>,
+    ) -> crate::Result<()> {
+        let payload = serde_json::to_value(batch)?;
+        self.sidecar
+            .validate_batch(&payload, &self.projection, self.module, kind)?;
+        Ok(())
+    }
+
     pub fn new(namespace: &str, kinds: Option<&Arc<Kinds>>, modules: &ModuleRegistry) -> Self {
         let module = if kinds.is_none() {
             modules.module(namespace)
@@ -547,14 +577,14 @@ impl State {
         // by the sidecar, which answers `blob` and `blobs`, also where kinds are declared.
         if matches!(
             op.kind.as_str(),
-            "colophon.blobPublish" | "colophon.blobReference"
+            "colophon.blobPublish" | "colophon.blobReference" | crate::imports::BATCH_KIND
         ) && matches!(self.projection, ProjectionState::Kinds { .. })
         {
             self.sidecar
-                .apply(&mut self.projection, self.module, op, context);
+                .apply(&mut self.projection, self.module, op, context, kind);
             return;
         }
-        // Kind documents decide everything else about their namespace: no import sidecar.
+        // Kind documents decide ordinary writes in their namespace.
         if let ProjectionState::Kinds {
             state,
             invalid_operations,
@@ -564,7 +594,7 @@ impl State {
             return;
         }
         self.sidecar
-            .apply(&mut self.projection, self.module, op, context);
+            .apply(&mut self.projection, self.module, op, context, kind);
     }
     pub(crate) fn bind_admitted_prefix(&mut self, digest: [u8; 32]) {
         if let ProjectionState::Module(state) = &mut self.projection {

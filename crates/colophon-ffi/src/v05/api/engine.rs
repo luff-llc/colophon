@@ -30,6 +30,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 type R<T> = Result<T, AccountError>;
+#[cfg(feature = "native05")]
+type CombineReader = Arc<AccountEngine>;
+#[cfg(not(feature = "native05"))]
+type CombineReader = AccountEngine;
 
 const DEFAULT_BATCH: u64 = 16_384;
 
@@ -364,6 +368,53 @@ impl AccountEngine {
             }
         })
     }
+    // Acquire the two engines in a stable order even when two apps request opposite combines.
+    fn with_destination<T>(&self, into: &AccountEngine, f: impl FnOnce(&Account, &Account) -> R<T>) -> R<T> {
+        if self.owner == into.owner {
+            return Err(AccountError::bad("choose two different libraries"));
+        }
+        if self.owner < into.owner {
+            self.acct(|from| into.acct(|kept| f(from, kept)))
+        } else {
+            into.acct(|kept| self.acct(|from| f(from, kept)))
+        }
+    }
+    // Hold the source signer, readers and destination at one verified snapshot, taking
+    // the locks in the same order as with_destination.
+    fn with_combine<T>(
+        &self,
+        into: &AccountEngine,
+        readers: &[CombineReader],
+        f: impl FnOnce(&Account, &[&Account], &Account) -> R<T>,
+    ) -> R<T> {
+        if self.owner == into.owner {
+            return Err(AccountError::bad("choose two different libraries"));
+        }
+        guard(|| {
+            let mut engines = vec![self, into];
+            engines.extend(readers.iter().map(|reader| -> &AccountEngine { reader }));
+            engines.sort_unstable_by_key(|engine| engine.owner);
+            engines.dedup_by_key(|engine| engine.owner);
+            let mut locked = Vec::with_capacity(engines.len());
+            for engine in &engines {
+                let mut held = engine.eng.lock()?;
+                held.advance(0).map_err(|failure| {
+                    AccountError::integrity(format!("{}: {}", failure.code(), failure.detail()))
+                })?;
+                if held.is_locked() {
+                    return Err(AccountError::locked());
+                }
+                locked.push(held);
+            }
+            let account = |id| {
+                let index = engines.binary_search_by_key(&id, |engine| engine.owner).unwrap();
+                locked[index].account()
+            };
+            let readers = readers.iter().map(|reader| account(reader.owner)).collect::<Vec<_>>();
+            f(account(self.owner), &readers, account(into.owner))
+        })
+    }
+
     pub(crate) fn acct<T>(&self, f: impl FnOnce(&Account) -> R<T>) -> R<T> {
         self.run(|e| f(e.account()))
     }
@@ -970,6 +1021,51 @@ begin_methods! {
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 impl AccountEngine {
+    /// Counts in this source member's readable snapshot.
+    pub fn copy_plan_json(&self) -> Result<String, AccountError> {
+        self.acct(|from| {
+            serde_json::to_string(&from.copy_plan()?)
+                .map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
+
+    /// Draft for the fresh library's ordinary law-adoption flow.
+    pub fn test_copy_law_json(&self, expires_ms: u64) -> Result<String, AccountError> {
+        self.acct(|copy| {
+            Ok(colophon_law::file::law_json(&copy.test_copy_law(expires_ms)?).to_string())
+        })
+    }
+
+    /// Return the detached publications for the destination host to sign with begin_import.
+    pub fn copy_run(&self, into: &AccountEngine) -> Result<String, AccountError> {
+        self.with_destination(into, |from, copy| {
+            let writes = copy.copy_run(&from.copy_plan()?)?;
+            serde_json::to_string(&writes).map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
+
+    /// Preview a combine with this engine as source signer and other engines as source readers.
+    pub fn combine_plan_json(&self, readers: Vec<CombineReader>, into: &AccountEngine, keep_keys: Vec<String>) -> Result<String, AccountError> {
+        self.with_combine(into, &readers, |from, readers, kept| {
+            let plan = Account::combine_plan(from, readers, kept, &keep_keys)?;
+            serde_json::to_string(&plan).map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
+
+    /// Check whether the combine is complete. An incomplete combine needs the host's signers
+    /// and storage for both libraries.
+    pub fn combine_run(&self, readers: Vec<CombineReader>, into: &AccountEngine, keep_keys: Vec<String>) -> Result<(), AccountError> {
+        self.with_combine(into, &readers, |from, readers, kept| {
+            let _ = Account::combine_plan(from, readers, kept, &keep_keys)?;
+            if from.is_combined_frozen() && from.combined_into().is_some_and(|s| &s.into == kept.id()) {
+                return Ok(());
+            }
+            Err(colophon_core::v05::Failure::Unavailable(
+                "Combining needs signing sessions for both libraries.".into(),
+            ).into())
+        })
+    }
+
     /// The account ID (64 hex).
     pub fn id(&self) -> Result<String, AccountError> {
         self.acct(|a| Ok(a.id().as_str().to_string()))

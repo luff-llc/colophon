@@ -24,6 +24,8 @@ const STANDING_REASONS: &[&str] = &[
 /// A command's failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliError {
+    /// A sync could not yet verify the authority named by the home.
+    HeadAhead,
     /// The command line is wrong.
     Usage(String),
     /// Something on this machine failed.
@@ -88,7 +90,7 @@ impl CliError {
     pub fn exit_code(&self) -> i32 {
         match self {
             Self::Usage(_) | Self::Local(_) => EXIT_LOCAL,
-            Self::Refused { .. } => EXIT_REFUSED,
+            Self::Refused { .. } | Self::HeadAhead => EXIT_REFUSED,
             Self::Standing { .. } => EXIT_NOT_JOINED,
             Self::Transport { .. } => EXIT_TRANSPORT,
         }
@@ -97,6 +99,7 @@ impl CliError {
     pub fn reason(&self) -> &str {
         match self {
             Self::Usage(_) => "usage",
+            Self::HeadAhead => "unavailable",
             Self::Local(_) => "local",
             Self::Refused { reason, .. } | Self::Standing { reason, .. } => reason,
             Self::Transport { retry_after, .. } => {
@@ -112,6 +115,7 @@ impl CliError {
     pub fn detail(&self) -> &str {
         match self {
             Self::Usage(d) | Self::Local(d) => d,
+            Self::HeadAhead => "the home's head is ahead of it",
             Self::Refused { detail, .. }
             | Self::Standing { detail, .. }
             | Self::Transport { detail, .. } => detail,

@@ -15,6 +15,7 @@ import Observation
     public private(set) var libraryID: String?
     public private(set) var memberID: String?
     public private(set) var members: [AccountMember] = []
+    private(set) var combinedInto: LibrarySuccessor?
     private(set) var libraryKeys: [Controller] = []
     /// The library's current passkeys that can change its keys, as verified history names them: cosigners for
     /// `addController(cosigners:)` (`PasskeyProvider(descriptor: KeyDescriptor(passkey:))`).
@@ -1075,6 +1076,7 @@ import Observation
         phase = snapshot.phase; revision = snapshot.revision; namespaceRevisions = snapshot.namespaceRevisions
         if snapshot.phase.isStopped { syncState = .disabled }
         libraryID = snapshot.libraryID ?? libraryID; memberID = snapshot.memberID ?? memberID
+        combinedInto = snapshot.combinedInto
         libraryKeys = snapshot.controllers; libraryOwnerSlots = snapshot.ownerSlots
         members = snapshot.members; requests = snapshot.requests; notices = snapshot.notices; homes = snapshot.homes
         var duties = snapshot.duties; duties.submissions = submissions.values.sorted { $0.object < $1.object }; self.duties = duties
@@ -1084,7 +1086,7 @@ import Observation
         lastError = nil
     }
     private func invalidateContext() {
-        context = UUID(); usable = false; members = []; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
+        context = UUID(); usable = false; members = []; combinedInto = nil; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
         for invalidate in caches.values { invalidate([], true) }
     }
     /// A read the engine refused as malformed is the caller's mistake (an argument outside the query's

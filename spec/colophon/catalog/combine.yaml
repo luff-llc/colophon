@@ -1,0 +1,38 @@
+- id: library.combine
+  title: Combine libraries
+  summary: Bring another library's records into the kept library and show which access would change.
+  surfaces: [library]
+  interactions:
+    - trigger: Select the two libraries and the keys to keep.
+      result: Preview the records, shared items, expected conflicts and access changes.
+    - trigger: Confirm the combine.
+      result: The left library closes only after the kept library has the records and the agreed access.
+  states: [preview, unavailable, combined]
+  settings: []
+  data:
+    reads: [admitted operations, current laws, encrypted import evidence]
+    writes: [import publications, kept library amendment, left library close]
+  copy: []
+  accessibility: {label: Combine libraries, identifier: library.combine, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms:
+    core:
+      status: partial
+      source: [crates/colophon-core/src/v05/account/combine.rs#combine_plan_with_keys]
+      tests: [crates/colophon-core/tests/v05_account.rs#combine_law_is_judged_under_the_kept_librarys_prior_law]
+    cli:
+      status: partial
+      source: [crates/colophon-cli/src/combine.rs, crates/colophon-cli/src/mcp.rs]
+      tests: []
+    swift: {status: partial, source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#previewCombine, crates/colophon-ffi/src/v05/api/engine.rs#combine_plan_json], tests: []}
+    kotlin: {status: partial, source: [crates/colophon-ffi/src/v05/api/engine.rs#combine_plan_json], tests: []}
+    js: {status: partial, source: [crates/colophon-wasm/src/v05/mod.rs], tests: []}
+  acceptance:
+    - given: Two libraries contain the same book with different ratings.
+      when: A device previews a combine.
+      then: The preview counts the shared book and its conflict.
+    - given: The current law cannot name a successor library.
+      when: A device requests a combine.
+      then: The request fails before either library changes.

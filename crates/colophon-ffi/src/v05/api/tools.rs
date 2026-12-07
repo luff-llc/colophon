@@ -227,7 +227,7 @@ free_fn! {
     /// Read a book export (Goodreads, Booklist, a saved Amazon list or cart page, HTML or
     /// `.webarchive`) into the candidates an import screen shows, each marked if the library
     /// already has it. `library_rows_json` is the array of every `reading.books__books` row.
-    /// Pure: nothing is written (`colophon_core::domains::books::exports::preview`).
+    /// Pure: nothing is written (`colophon_books::exports::preview`).
     pub fn books_import_preview(data: Vec<u8>, library_rows_json: String) -> Result<String, AccountError> {
         guard(|| {
             let parsed = colophon_books::exports::parse(&data).map_err(|why| AccountError::Malformed {

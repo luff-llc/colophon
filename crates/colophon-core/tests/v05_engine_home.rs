@@ -994,7 +994,7 @@ fn display_names_sync_as_records_and_leave_verified_permissions_alone() {
         }
     };
     assert_eq!(display(&second), &controller[..8]);
-    let payload = json!({"id":"names","labels":{(&controller): "Mike"}});
+    let payload = json!({"id":"names","labels":{(&controller): "New name"}});
     let denied = writer.begin_write(
         names::NAMESPACE, names::RECORD, payload.clone(), Level::Write, f.host.fresh(),
     );
@@ -1018,10 +1018,58 @@ fn display_names_sync_as_records_and_leave_verified_permissions_alone() {
     assert!(sync_pass(&mut device, &owner_src, &home, &mut sim, &f.host, NOW + SEC).is_empty());
     assert!(sync_pass(&mut second, &reader_src, &home, &mut sim, &f.host, NOW + SEC).is_empty());
     assert!(sync_pass(&mut old_reader, &old_src, &home, &mut sim, &f.host, NOW + SEC).is_empty());
-    assert_eq!(display(&second), "Mike");
+    assert_eq!(display(&second), "New name");
     assert!(second.account().controllers().iter().any(|c| c.id == controller && c.label == "Owner"));
     assert_eq!(second.account().head(), head_before);
     assert_eq!(permissions(&second), permission_before);
     assert_eq!(serde_json::to_value(old_reader.view("notes").unwrap()).unwrap(), before);
     assert!(!old_src.listing().contains(&renamed.stores[0].0));
+
+    let mut kept = create_v(&["notes"], 2);
+    let declaration = NamespaceDeclaration {
+        namespace: names::NAMESPACE.into(),
+        kinds: serde_json::from_str(include_str!("../../../kinds/library.names.kinds.json")).unwrap(),
+        members: vec![],
+    };
+    let action = kept.account.begin_add_namespaces(
+        &[declaration], std::slice::from_ref(&kept.d), kept.host.fresh(),
+    ).unwrap();
+    run(&mut kept.account, &kept.host, action);
+    let importer = kept.host.identity(33);
+    let asked = terms_for(&[(names::NAMESPACE, "write")]);
+    let request = request_for(&kept, &kept.host, &importer, "Importer", "device", asked.clone(), T0);
+    let mut granted = asked;
+    granted["import"] = json!(true);
+    granted["expires"] = json!(colophon_core::v05::write::format_date(NOW + HOUR));
+    let action = kept.account.begin_grant_transition(
+        &colophon_core::v05::account::Change::grant(&request.raw, granted),
+        std::slice::from_ref(&kept.d),
+        colophon_core::v05::write::authority::TransitionRule::Control, paired(&kept, &request),
+    ).unwrap();
+    run(&mut kept.account, &kept.host, action);
+    kept.account.record_due().unwrap();
+    let action = kept.account.begin_renew_shares(
+        &importer, std::slice::from_ref(&kept.d), kept.host.fresh(),
+    ).unwrap();
+    run(&mut kept.account, &kept.host, action);
+    appoint_home(&mut kept);
+    let proof = kept.account.begin_member_link_proof(
+        kept.account.id().as_str(), &importer, "https://home.example",
+    ).unwrap();
+    let proof = run(&mut kept.account, &kept.host, proof).artifact.unwrap();
+    let link = kept.account.begin_link_member(
+        serde_json::from_slice(&proof).unwrap(), std::slice::from_ref(&kept.d),
+    ).unwrap();
+    run(&mut kept.account, &kept.host, link);
+    let store = MemSource::new();
+    store.store_account(&kept.account);
+    let mut into = member_engine(&kept, &kept.host, &store, &importer, NOW);
+    let rename = second.account().admitted_operations().unwrap().into_iter()
+        .find(|operation| operation.namespace() == names::NAMESPACE).unwrap();
+    let batch = into.account().import_operation(&rename, &mut Default::default()).unwrap().unwrap();
+    assert_eq!(batch.evidence["version"], 2);
+    let action = into.begin_import(names::NAMESPACE, &batch, kept.host.fresh()).unwrap().unwrap();
+    engine_finish(&mut into, &kept.host, &store, action);
+    assert_eq!(display(&into), "New name");
+    assert!(!into.account().controllers().iter().any(|c| c.id == controller));
 }

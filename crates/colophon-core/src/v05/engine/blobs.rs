@@ -79,6 +79,28 @@ impl<S: RecordSource> Engine<S> {
         ))
     }
 
+    pub(super) fn check_import_blob(&self, namespace: &str, manifest: &BlobManifest) -> Result<()> {
+        manifest.validate().map_err(|error| malformed(error.to_string()))?;
+        let account = self.account.id();
+        let key = self.account.epoch_keys().get(account, namespace, manifest.epoch)
+            .ok_or_else(|| malformed("the import blob needs a destination epoch key"))?;
+        let library = account.projection_id();
+        let mut verifier = BlobVerifier::default();
+        for (index, chunk) in manifest.chunks.iter().enumerate() {
+            let BlobRead::Available(ciphertext) = self.source.read_blob(&chunk.path)
+                .map_err(|error| crate::v05::Failure::Unavailable(error.0))? else {
+                return Err(crate::v05::Failure::Unavailable(
+                    "store the destination's encrypted chunks before publishing the blob".into(),
+                ));
+            };
+            let plaintext = zeroize::Zeroizing::new(crate::blobs::open_chunk(
+                key.expose(), library, namespace, manifest, index, &ciphertext,
+            ).map_err(|error| malformed(error.to_string()))?);
+            verifier.update(&plaintext);
+        }
+        verifier.finish(&manifest.descriptor).map_err(|error| malformed(error.to_string()))
+    }
+
     /// The signed manifest, through the same current grant check as every namespace query.
     pub fn blob_manifest(&self, namespace: &str, digest: &str) -> Result<Outcome<BlobManifest>> {
         match self.query(namespace, "blob", json!({"digest": digest}))? {

@@ -8,7 +8,7 @@ pub mod domain;
 pub mod engine;
 pub mod gateway;
 pub mod hpke;
-pub mod imports;
+pub use v05::account::imports;
 pub mod keys;
 pub mod marks;
 pub mod model;

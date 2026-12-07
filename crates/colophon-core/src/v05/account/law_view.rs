@@ -56,7 +56,13 @@ impl Account {
     /// The law in force: `{"law"}` and its rules in words.
     pub fn law_show(&self) -> crate::v05::Result<LawView> {
         let (_, _, law, n) = self.law_parts()?;
-        Ok(show(&law, &n))
+        let mut view = show(&law, &n);
+        if let Some(successor) = self.combined_into() {
+            view.value["combinedInto"] = json!(successor);
+            view.value["combinedFrozen"] = json!(self.is_combined_frozen());
+            view.text.push_str(&format!("Combined into {}\n", successor.name()));
+        }
+        Ok(view)
     }
 
     /// The graph of the libraries and keys the law names: `{"mermaid"}`, and the same text.

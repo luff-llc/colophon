@@ -316,6 +316,25 @@ impl State {
         &self.constitution.law.0
     }
 
+    /// Expiry of the signed test-copy marker, in milliseconds since the Unix epoch.
+    pub fn test_copy_expiry(&self) -> Option<u64> {
+        self.law_in_force()
+            .grants
+            .iter()
+            .find(|g| {
+                g.id == "library.test-copy" && g.holder == Validator::Nobody && g.acts.is_empty()
+            })
+            .and_then(|g| g.expires)?
+            .checked_mul(1000)
+    }
+
+    /// Whether the signed test-copy expiry has passed on this clock.
+    pub fn test_copy_expired(&self, now_ms: i64) -> bool {
+        u64::try_from(now_ms).ok().is_some_and(|now| {
+            self.test_copy_expiry().is_some_and(|expiry| now >= expiry)
+        })
+    }
+
     /// Revision under which the next amendment is judged. The genesis law starts at revision zero.
     pub fn law_revision(&self) -> u64 {
         self.law_in_force().revision
