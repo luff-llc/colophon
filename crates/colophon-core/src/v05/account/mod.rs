@@ -133,6 +133,8 @@
 //! | (new) shares owed | [`Account::owed_shares`], [`Account::begin_renew`] |
 //! | (new) proposals (§11.6) | [`Account::proposals`], [`Account::begin_propose`], [`Account::begin_resolution`] |
 mod action;
+mod law_view;
+pub use law_view::LawView;
 mod create;
 mod derived;
 #[doc(hidden)]
@@ -146,7 +148,7 @@ mod unlock;
 pub(crate) mod intake;
 pub use intake::WaitingLimits;
 
-pub use action::{
+pub use action::{LawChange, LawEvidence, 
     ActionInfo, AddController, AddMode, CallTarget, Change, Finished, HomeCall, KeyringEdit, PendingAction,
     RevokeKeep, SignerChoice,
 };

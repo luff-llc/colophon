@@ -41,6 +41,12 @@ pub fn cancel_statement(state: &State) -> model::Statement {
     make_statement(state, model::What::Act("cancel".into()), false)
 }
 
+/// Bind an ordinary act (not `cancel`) to this account. Everyday acts are judged under the law
+/// in force when the home records them, so their revisions need not be current.
+pub fn act_statement(state: &State, act: &str) -> model::Statement {
+    make_statement(state, model::What::Act(act.into()), false)
+}
+
 fn make_statement(state: &State, what: model::What, recovery: bool) -> model::Statement {
     let target = state.account().as_str();
     let world = state.world();
@@ -327,7 +333,8 @@ impl State {
             .unwrap_or(&self.keyring.controllers)
     }
 
-    fn world(&self) -> World {
+    /// This library's law in force with the verified laws of the libraries it relies on.
+    pub fn world(&self) -> World {
         let mut accounts: BTreeMap<_, _> = self
             .libraries
             .accounts

@@ -105,6 +105,16 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "sign" => sign(env, wanted, rest),
         "inbox" => inbox(env, wanted, rest),
         "read" => read_namespace(env, wanted, rest),
+        "law" if matches!(rest.first().map(String::as_str), Some("adopt" | "propose" | "cancel" | "enact")) => {
+            let (owner, _) = dirs(env, wanted)?;
+            let mut s = Session::open(env, owner)?;
+            s.sync(env)?;
+            crate::law::write(env, s, rest)
+        }
+        "law" => {
+            let s = acting(env, wanted)?;
+            crate::law::run(env, s, rest)
+        }
         "import" => {
             // The owner's device when this directory holds a library's key; otherwise the one
             // member here, within its own access.
