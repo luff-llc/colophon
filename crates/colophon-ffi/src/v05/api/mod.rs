@@ -330,3 +330,7 @@ pub(crate) fn guard<T>(f: impl FnOnce() -> Result<T, AccountError>) -> Result<T,
         )),
     }
 }
+
+fn modules() -> colophon_core::domain::ModuleRegistry {
+    colophon_core::domain::ModuleRegistry::builtins().with(&colophon_books::ReadingBooks)
+}

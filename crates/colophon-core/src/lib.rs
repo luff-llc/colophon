@@ -11,6 +11,7 @@ pub mod gateway;
 pub mod hpke;
 pub mod imports;
 pub mod keys;
+pub mod marks;
 pub mod model;
 pub mod protocol;
 pub mod v05;

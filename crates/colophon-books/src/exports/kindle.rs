@@ -36,11 +36,11 @@ fn asin_ok(a: &str) -> Option<String> {
 
 fn not_a_book(kind: &str) -> bool {
     let k = kind.to_lowercase();
-    !k.is_empty()
-        && !(k.contains("book")
-            || k.contains("kindle")
-            || k.contains("pdoc")
-            || k.contains("ebook"))
+    !(k.is_empty()
+        || k.contains("book")
+        || k.contains("kindle")
+        || k.contains("pdoc")
+        || k.contains("ebook"))
 }
 
 /// Every object in `v` that names an ASIN and a title.

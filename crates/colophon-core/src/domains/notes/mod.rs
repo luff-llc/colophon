@@ -1,7 +1,7 @@
 //! Notebook, cell, entry, material and proposal reducers. No I/O or code execution.
 //! `apply_with_member_kind` is the explicit engine seam for the review role fence.
 use crate::{
-    domain::{AdmittedOperation, DomainModule, Reducer, Spec},
+    domain::{AdmittedOperation, AuthorContext, DomainModule, ModuleState, Reducer, Spec},
     model::MemberKind,
     Error, Result,
 };
@@ -412,6 +412,38 @@ impl NotesData {
     }
 }
 impl DomainModule for Notes {
+    fn new_state(&self) -> Box<dyn ModuleState> {
+        Box::new(NotesState::default())
+    }
+
+    fn restore_state(&self, checkpoint: Value) -> crate::Result<Box<dyn ModuleState>> {
+        Ok(Box::new(serde_json::from_value::<NotesState>(checkpoint)?))
+    }
+
+    fn identity_category(&self, kind: &str) -> &'static str {
+        match kind {
+            "createNotebook" | "renameNotebook" | "archiveNotebook" => "notebook",
+            "putEntry" | "resolveEntry" => "entry",
+            "proposeEntry" | "reviewProposal" => "proposal",
+            "addAttachment" => "attachment",
+            "recordOutput" => "run",
+            _ => "cell",
+        }
+    }
+
+    fn creates_identity(&self, kind: &str, payload: &Value) -> bool {
+        matches!(kind, "createNotebook" | "addNote")
+            || matches!(kind, "putCell" | "putEntry")
+                && payload.get("expect").is_some_and(Value::is_null)
+    }
+
+    fn validate_import_child(&self, kind: &str, payload: &Value) -> crate::Result<()> {
+        crate::ensure(
+            validate_payload(kind, payload),
+            "Invalid notes import child",
+        )
+    }
+
     fn namespace(&self) -> &'static str {
         "notes"
     }
@@ -981,5 +1013,27 @@ impl NotesState {
             "proposal" => self.proposals.contains_key(id),
             _ => false,
         }
+    }
+}
+
+impl ModuleState for NotesState {
+    fn clone_box(&self) -> Box<dyn ModuleState> {
+        Box::new(self.clone())
+    }
+
+    fn apply(&mut self, op: &AdmittedOperation, author: &AuthorContext, _baseline: bool) {
+        Notes.apply_with_member_kind(self, op, Some(author.kind));
+    }
+
+    fn query(&self, name: &str, args: &Value) -> crate::Result<Value> {
+        Notes.query(self, name, args)
+    }
+
+    fn identity_exists(&self, category: &str, id: &str) -> bool {
+        self.identity_exists(category, id)
+    }
+
+    fn checkpoint(&self) -> crate::Result<Value> {
+        Ok(serde_json::to_value(self)?)
     }
 }

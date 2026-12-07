@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used)]
+use colophon_books::{
+    import::{transform, ImportState, SourceOperation},
+    validate, BooksState, ReadingBooks,
+};
 use colophon_core::{
     domain::{DomainModule, Reducer},
-    domains::books::{
-        import::{transform, ImportState, SourceOperation},
-        validate, BooksState, ReadingBooks,
-    },
     model::{MemberKind, OperationView},
 };
 use serde_json::{json, Value};
@@ -349,10 +349,7 @@ fn validation_boundaries_and_generated_specs() {
             .into_iter()
             .find(|s| s.name == kind)
             .unwrap();
-        assert!(!colophon_core::domain::validate_input(
-            &spec.input_schema,
-            &payload
-        ));
+        assert!(!ReadingBooks.validate_input(&spec.input_schema, &payload));
     }
     assert!(validate(
         "setPlan",
@@ -474,7 +471,7 @@ fn reading_dates_keep_the_precision_the_reader_knows() {
     for date in ["2019-3", "19", "2019-03-1", "2019 ", "201é", "2019-é"] {
         let payload = json!({"id":"b","status":"finished","finished":date});
         assert!(
-            !colophon_core::domain::validate_input(&spec.input_schema, &payload),
+            !ReadingBooks.validate_input(&spec.input_schema, &payload),
             "{date}"
         );
     }

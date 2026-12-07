@@ -150,7 +150,7 @@ pub(crate) fn validate_with_optional_id(kind: &str, payload: &Value, optional_id
     let optional_id = optional_id && matches!(kind, "addBook" | "addNote");
     if required
         .iter()
-        .any(|k| !p.contains_key(*k) && !(optional_id && *k == "id"))
+        .any(|k| !(p.contains_key(*k) || (optional_id && *k == "id")))
     {
         return false;
     }
@@ -173,8 +173,7 @@ pub(crate) fn validate_with_optional_id(kind: &str, payload: &Value, optional_id
                 .as_str()
                 .is_some_and(|s| !s.trim().is_empty() && s.len() <= 16384),
             "creator" | "location" | "via" => v.as_str().is_some_and(|s| s.len() <= 4096),
-            // Where a copy is kept (Mike, 7 December 2026: books at hand at home, others away at
-            // his parents'): a short word or a place's name, apart from the reading plan.
+            // Where a copy is kept: a short word or a place name, independent of the reading plan.
             "place" => v
                 .as_str()
                 .is_some_and(|s| !s.trim().is_empty() && s.len() <= 256),
@@ -206,8 +205,7 @@ pub(crate) fn validate_with_optional_id(kind: &str, payload: &Value, optional_id
         }
     })
 }
-/// A cover image by address (Mike, 7 December 2026: covers for his Chinese books from WeRead, where
-/// Open Library has none): `{url, source, id?}`, https only. An image kept in the library comes later.
+/// An HTTPS cover image reference with a source and optional source ID.
 fn cover(v: &Value) -> bool {
     let Some(o) = v.as_object() else { return false };
     let url = o.get("url").and_then(Value::as_str);

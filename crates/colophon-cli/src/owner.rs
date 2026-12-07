@@ -23,7 +23,6 @@ use crate::state::{KeyFile, MemberFile};
 use crate::transport::{home_result, HttpRequest};
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use colophon_core::domain::NAMESPACES;
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
     finish_request, prepare_request, request_info, Account, Change, CreateParams, CreateProgress,
@@ -315,7 +314,8 @@ fn create_account(
         entropy: fresh()?,
         epoch_seed: fresh()?,
     };
-    let creation = Creation::begin(params, Identity::Controller(me), now)?;
+    let creation =
+        Creation::begin_with_modules(params, Identity::Controller(me), now, crate::modules())?;
     if !creation.prf_requests().is_empty() {
         return Err(CliError::local("this library would need a passkey"));
     }
@@ -443,13 +443,14 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
             "a label is 1 to 200 bytes, without control characters",
         ));
     }
+    let modules = crate::modules();
     let mut spaces: Vec<String> = match o.list("--namespaces")? {
         Some(n) => n,
-        None => NAMESPACES.iter().map(|s| s.to_string()).collect(),
+        None => modules.namespaces().map(str::to_owned).collect(),
     };
     spaces.sort();
     spaces.dedup();
-    if let Some(n) = spaces.iter().find(|n| !NAMESPACES.contains(&n.as_str())) {
+    if let Some(n) = spaces.iter().find(|n| modules.module(n).is_none()) {
         return Err(usage(format!(
             "`{n}` is not a built-in namespace: create the library, then add it with \
              `colophon namespace add`"

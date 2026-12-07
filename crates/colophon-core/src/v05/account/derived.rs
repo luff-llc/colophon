@@ -8,7 +8,7 @@
 //! succeeds, so a failed merge or finish leaves no partial change.
 use super::unlock::SeedRing;
 use super::Identity;
-use crate::domain::AuthorContext;
+use crate::domain::{AuthorContext, ModuleRegistry};
 use crate::engine::{CheckpointPolicy, Namespace};
 use crate::model::{Grant, MemberKind as ModelKind, OperationView};
 use crate::v05::history::envelope::AuthEnvelope;
@@ -139,6 +139,7 @@ pub(super) struct Overlaid {
 }
 
 pub(super) struct Derived {
+    pub modules: ModuleRegistry,
     /// The pending transitions and vetoes among `effective` that verify against the state.
     pub verified_pending: BTreeSet<Vec<u8>>,
     /// The held objects with one envelope per pending transition and veto body: several
@@ -228,7 +229,7 @@ impl WriteIndex {
                 }
             }
             let signed = !matches!(r.outcome, Outcome::Invalid(_)) && auth.member(a).is_some();
-            if !(signed && !r.live) {
+            if !signed || r.live {
                 continue;
             }
             let Some(d) = r.digest.as_ref() else {
@@ -360,6 +361,7 @@ impl Derived {
         inputs: &Inputs<'_>,
         prior: Option<&Derived>,
         extra: Option<&EpochKeys>,
+        modules: &ModuleRegistry,
     ) -> Result<Self> {
         let verdict = verify_history(inputs.objects, inputs.persisted, inputs.now_ms);
         let Some(state) = verdict.state.as_ref() else {
@@ -436,6 +438,7 @@ impl Derived {
         let windex = WriteIndex::of(&judgement, &auth);
         let head_order = Self::head_order_of(&live);
         let mut derived = Self {
+            modules: modules.clone(),
             effective,
             verified_pending,
             verdict,
@@ -688,7 +691,10 @@ impl Derived {
                 // and the snapshots after it are gone with the operations they covered.
                 let (state, from) = match f.fold.checkpoints.pop() {
                     Some(s) => (s.state, s.position),
-                    None => (crate::domain::State::new(&ns, self.auth.kinds(&ns)), 0),
+                    None => (
+                        crate::domain::State::new(&ns, self.auth.kinds(&ns), &self.modules),
+                        0,
+                    ),
                 };
                 let mut tail: Vec<FoldItem> = Vec::new();
                 for i in from..f.keys.len() {
@@ -1107,7 +1113,10 @@ impl Derived {
         let (mut state, from) = match snap {
             Some(s) => (s.state.clone(), s.position),
             None if p == base.keys.len() => (base.fold.state.clone(), p),
-            None => (crate::domain::State::new(ns, self.auth.kinds(ns)), 0),
+            None => (
+                crate::domain::State::new(ns, self.auth.kinds(ns), &self.modules),
+                0,
+            ),
         };
         let mut h = base.fold.hashes.get(from).copied()?;
         let mut tail: Vec<OperationView> = Vec::new();
@@ -1141,7 +1150,7 @@ impl Derived {
         let _ = h;
         Some(Overlaid {
             fold: {
-                let mut n = crate::engine::Namespace::new(ns, self.auth.kinds(ns));
+                let mut n = crate::engine::Namespace::new(ns, self.auth.kinds(ns), &self.modules);
                 n.state = state;
                 n
             },
@@ -1207,7 +1216,11 @@ impl Derived {
             };
             let (mut fold, mut admitted, start) = match chosen {
                 Some(f) => (f.fold.clone(), f.admitted.clone(), f.fold.order.len()),
-                None => (Namespace::new(&ns, self.auth.kinds(&ns)), Vec::new(), 0),
+                None => (
+                    Namespace::new(&ns, self.auth.kinds(&ns), &self.modules),
+                    Vec::new(),
+                    0,
+                ),
             };
             // Snapshots are copies of the state, so a fold from far back lays down only those
             // it will keep: at the multiples of the interval in the last `SNAPSHOTS_KEPT`.
@@ -1391,7 +1404,7 @@ pub(super) fn effective_objects(
 /// Everything a derivation holds that a rebuild over the same inputs must reproduce, as one
 /// string: the judgement of every record, the proposals, the write index, the live judgement
 /// and each namespace fold. [`super::Account::verify_derivation`] compares it with a rebuild.
-pub(super) fn fingerprint(d: &Derived) -> Vec<(String, String)> {
+pub(super) fn fingerprint(d: &Derived) -> Result<Vec<(String, String)>> {
     let mut v: Vec<(String, String)> = vec![
         ("judgement".into(), format!("{:?}", d.judgement)),
         ("windex".into(), format!("{:?}", d.windex)),
@@ -1440,7 +1453,7 @@ pub(super) fn fingerprint(d: &Derived) -> Vec<(String, String)> {
                 f.revision,
                 f.fold.order,
                 f.keys,
-                serde_json::to_string(&f.fold.state).unwrap_or_default(),
+                f.fold.state.checkpoint().map_err(|e| malformed(e.0))?,
                 serde_json::to_string(&f.admitted).unwrap_or_default(),
             ),
         ));
@@ -1452,20 +1465,22 @@ pub(super) fn fingerprint(d: &Derived) -> Vec<(String, String)> {
                     "{}:{}:{}:{}",
                     o.revision,
                     o.split,
-                    serde_json::to_string(&o.fold.state).unwrap_or_default(),
+                    o.fold.state.checkpoint().map_err(|e| malformed(e.0))?,
                     serde_json::to_string(&o.admitted).unwrap_or_default(),
                 ),
             ));
         }
     }
-    v
+    Ok(v)
 }
 
 /// What readers see of `ns` when the live heads are folded together with the durable records
 /// by one plain fold of the merged order from nothing: the reference the overlay must equal.
 /// Costs a full fold of the namespace.
-pub(super) fn reference_merged(d: &Derived, ns: &str) -> Option<(u64, String, String)> {
-    let base = d.folded.get(ns)?;
+pub(super) fn reference_merged(d: &Derived, ns: &str) -> Result<Option<(u64, Value, String)>> {
+    let Some(base) = d.folded.get(ns) else {
+        return Ok(None);
+    };
     let heads = d.head_items(ns);
     type Op = (
         (u64, String, String, String),
@@ -1491,17 +1506,17 @@ pub(super) fn reference_merged(d: &Derived, ns: &str) -> Option<(u64, String, St
         every: 0,
         retain: 0,
     };
-    let mut fold = Namespace::new(ns, d.auth.kinds(ns));
+    let mut fold = Namespace::new(ns, d.auth.kinds(ns), &d.modules);
     let mut admitted = Vec::new();
     for (k, v, c) in &ops {
         fold.append(&k.3, v, c.clone(), d.kind_context(ns, v, k), &policy);
         admitted.push(v.clone());
     }
-    Some((
+    Ok(Some((
         Derived::revision_of(&fold),
-        serde_json::to_string(&fold.state).unwrap_or_default(),
+        fold.state.checkpoint().map_err(|e| malformed(e.0))?,
         serde_json::to_string(&admitted).unwrap_or_default(),
-    ))
+    )))
 }
 
 /// What a derivation holds in memory per kind, in bytes (see [`super::Account::held_bytes`]).

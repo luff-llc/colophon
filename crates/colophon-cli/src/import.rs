@@ -1,6 +1,6 @@
 //! `colophon import books FILE|FOLDER [--dry-run]`: bring a reading history into `reading.books`.
 //!
-//! A thin caller: reading is `colophon_core::domains::books::exports` (Booklist CSV or JSON,
+//! A thin caller: reading is `colophon_books::exports` (Booklist CSV or JSON,
 //! Goodreads, StoryGraph, a saved Amazon wish list or cart, a Douban page, HTML or
 //! `.webarchive`; a folder is an unzipped Amazon data download, read for its Kindle files), and writing
 //! is `exports::apply`, the same copy the apps use: never duplicate, never overwrite, removed
@@ -11,7 +11,7 @@
 use crate::commands::Reply;
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
-use colophon_core::domains::books::exports::{self, Host, HostError, Options};
+use colophon_books::exports::{self, Host, HostError, Options};
 use colophon_core::v05::account::CallResult;
 use serde_json::{json, Value};
 

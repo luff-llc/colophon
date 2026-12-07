@@ -12,7 +12,7 @@
 //! - **Batches.** The host is asked to save its state (`Host::checkpoint`) after every
 //!   `Options::batch` books, so a long import that stops keeps what it wrote.
 use super::{sources, Parsed, SourceBook};
-use crate::v05::account::CallResult;
+use colophon_core::v05::account::CallResult;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 

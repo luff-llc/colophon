@@ -1,7 +1,7 @@
 //! Encrypted import publication, immutable evidence and historical alternatives.
 //! The enclosing ordinary operation supplies encryption, signature, admission and namespace scope.
 use crate::{
-    domain::{AuthorContext, ProjectionState},
+    domain::{AuthorContext, DomainModule, ProjectionState},
     ensure,
     model::OperationView,
     records::{canonical, digest},
@@ -141,6 +141,7 @@ impl ImportState {
         &self,
         payload: &Value,
         projection: &ProjectionState,
+        module: Option<&dyn DomainModule>,
     ) -> Result<ImportBatch> {
         ensure(
             canonical(payload)?.len() <= MAX_BATCH_BYTES,
@@ -179,28 +180,23 @@ impl ImportState {
                 "Nested engine command",
             )?;
             ensure(child.payload.is_object(), "Invalid import child payload")?;
-            let spec = crate::domain::module(&self.namespace)
-                .and_then(|m| m.operations().into_iter().find(|s| s.name == child.kind))
+            let module = module.ok_or_else(|| Error("Unknown import child kind".into()))?;
+            let spec = module
+                .operations()
+                .into_iter()
+                .find(|s| s.name == child.kind)
                 .ok_or_else(|| Error("Unknown import child kind".into()))?;
             ensure(
-                crate::domain::validate_input(&spec.input_schema, &child.payload),
+                module.validate_input(&spec.input_schema, &child.payload),
                 "Invalid import child schema",
             )?;
-            if self.namespace == "notes" {
-                ensure(
-                    crate::domains::notes::validate_payload(&child.kind, &child.payload),
-                    "Invalid notes import child",
-                )?;
-            }
-            if creates_identity(&self.namespace, &child.kind, &child.payload) {
+            module.validate_import_child(&child.kind, &child.payload)?;
+            if module.creates_identity(&child.kind, &child.payload) {
                 if let Some(id) = child.payload["id"].as_str() {
+                    let category = module.identity_category(&child.kind);
                     ensure(
-                        !projection
-                            .identity_exists(identity_category(&self.namespace, &child.kind), id)
-                            && !self.occupied.contains(&identity_key(
-                                identity_category(&self.namespace, &child.kind),
-                                id,
-                            )),
+                        !projection.identity_exists(category, id)
+                            && !self.occupied.contains(&identity_key(category, id)),
                         "Destination identity occupied; use occurrence_id",
                     )?;
                 }
@@ -235,6 +231,7 @@ impl ImportState {
     pub fn apply(
         &mut self,
         projection: &mut ProjectionState,
+        module: Option<&dyn DomainModule>,
         op: &OperationView,
         context: &AuthorContext,
     ) {
@@ -250,7 +247,7 @@ impl ImportState {
                 self.invalid.insert(op.id.clone());
                 return;
             }
-            let Ok(batch) = self.validate_batch(&op.payload, projection) else {
+            let Ok(batch) = self.validate_batch(&op.payload, projection, module) else {
                 self.invalid.insert(op.id.clone());
                 return;
             };
@@ -287,7 +284,7 @@ impl ImportState {
                 child_op.payload = child.payload.clone();
                 if let Some(id) = child.payload["id"].as_str() {
                     self.occupied.insert(identity_key(
-                        identity_category(&self.namespace, &child.kind),
+                        module.map_or("object", |m| m.identity_category(&child.kind)),
                         id,
                     ));
                 }
@@ -394,10 +391,10 @@ impl ImportState {
             let blob = blob.to_owned();
             self.mark_required(&blob, &op.payload);
         } else {
-            if creates_identity(&self.namespace, &op.kind, &op.payload)
+            if module.is_some_and(|m| m.creates_identity(&op.kind, &op.payload))
                 && op.payload["id"].as_str().is_some_and(|id| {
                     self.reserved.contains(&identity_key(
-                        identity_category(&self.namespace, &op.kind),
+                        module.map_or("object", |m| m.identity_category(&op.kind)),
                         id,
                     ))
                 })
@@ -405,15 +402,15 @@ impl ImportState {
                 self.invalid.insert(op.id.clone());
                 return;
             }
-            if self.namespace == "reading.saved"
-                && !crate::domain::role_allows(&self.namespace, &op.kind, context.kind)
+            if module.is_some_and(|m| m.fences_replay())
+                && !crate::domain::role_allows(module, &op.kind, context.kind)
             {
                 self.invalid.insert(op.id.clone());
                 return;
             }
             if let Some(id) = op.payload["id"].as_str() {
                 self.occupied.insert(identity_key(
-                    identity_category(&self.namespace, &op.kind),
+                    module.map_or("object", |m| m.identity_category(&op.kind)),
                     id,
                 ));
             }
@@ -592,59 +589,4 @@ pub(crate) fn query_specs() -> Vec<crate::domain::Spec> {
             effect: None,
         })
         .collect()
-}
-
-pub(crate) fn creates_identity(namespace: &str, kind: &str, payload: &Value) -> bool {
-    matches!(
-        (namespace, kind),
-        ("reading.books", "addBook" | "addNote")
-            | ("reading.saved", "capture")
-            | ("notes", "createNotebook" | "addNote")
-            | ("listening.podcasts", "addNote")
-    ) || matches!(
-        (namespace, kind),
-        ("notes", "putCell" | "putEntry") | ("listening.podcasts", "follow")
-    ) && payload.get("expect").is_some_and(Value::is_null)
-}
-
-/// Category used by the common identity reservation index. The namespace supplies the outer scope.
-pub fn identity_category(namespace: &str, kind: &str) -> &'static str {
-    match namespace {
-        "reading.books" => {
-            if kind.contains("Note") {
-                "note"
-            } else {
-                "book"
-            }
-        }
-        "notes" => match kind {
-            "createNotebook" | "renameNotebook" | "archiveNotebook" => "notebook",
-            "putEntry" | "resolveEntry" => "entry",
-            "proposeEntry" | "reviewProposal" => "proposal",
-            "addAttachment" => "attachment",
-            "recordOutput" => "run",
-            _ => "cell",
-        },
-        "listening.podcasts" => match kind {
-            "follow" | "unfollow" | "editShow" => "show",
-            "addNote" | "editNote" | "resolveNote" | "deleteNote" => "note",
-            "putPlaylist" | "deletePlaylist" => "playlist",
-            "queue" => "queue",
-            _ => "episode",
-        },
-        "reading.saved" => match kind {
-            "followFeed" | "unfollowFeed" | "organizeFeed" | "refreshFeed" => "feed",
-            "retainSource" | "selectSource" => "source",
-            "retainSourceMetadata" | "attachOriginal" => "sourceMetadata",
-            "retainImages" => "image",
-            "keepAnswer" | "setAnswerVisibility" => "answer",
-            "setMagazineSubscription" => "subscription",
-            "captureReading" | "selectReadingCheckpoint" => "checkpoint",
-            "reviseAnnotation" | "tagAnnotations" => "annotation",
-            "reviseView" => "view",
-            "reviseConnection" => "connection",
-            _ => "item",
-        },
-        _ => "object",
-    }
 }

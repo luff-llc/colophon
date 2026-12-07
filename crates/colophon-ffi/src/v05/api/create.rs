@@ -145,7 +145,12 @@ impl AccountCreation {
                 entropy: seeds[1],
                 epoch_seed: seeds[2],
             };
-            let c = Creation::begin(p, identity_of_record(&identity_of)?, now_ms)?;
+            let c = Creation::begin_with_modules(
+                p,
+                identity_of_record(&identity_of)?,
+                now_ms,
+                super::modules(),
+            )?;
             let stage = if c.prf_requests().is_empty() {
                 CreateStage::Genesis
             } else {

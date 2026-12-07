@@ -47,7 +47,6 @@ use colophon_cli::host::{fresh, identity_of, sign_steps, Env, Session};
 use colophon_cli::join::exceptions;
 use colophon_cli::state::{KeyFile, MemberFile};
 use colophon_cli::transport::{home_result, HttpRequest};
-use colophon_core::domain::NAMESPACES;
 use colophon_core::v05::account::{
     finish_request, prepare_request, request_info, Account, Change, CreateParams, CreateProgress,
     Creation, Identity,
@@ -321,7 +320,10 @@ fn account_stores(a: &Account) -> CliResult<Vec<(String, Vec<u8>)>> {
 
 /// The built-in namespaces, sorted.
 fn all_namespaces() -> Vec<String> {
-    let mut namespaces: Vec<String> = NAMESPACES.iter().map(|s| s.to_string()).collect();
+    let mut namespaces: Vec<String> = colophon_cli::modules()
+        .namespaces()
+        .map(str::to_owned)
+        .collect();
     namespaces.sort();
     namespaces
 }
@@ -357,7 +359,12 @@ fn create_account(
         entropy: fresh()?,
         epoch_seed: fresh()?,
     };
-    let creation = Creation::begin(params, Identity::Controller(me), now)?;
+    let creation = Creation::begin_with_modules(
+        params,
+        Identity::Controller(me),
+        now,
+        colophon_cli::modules(),
+    )?;
     if !creation.prf_requests().is_empty() {
         return Err(CliError::local("this account would need a passkey"));
     }

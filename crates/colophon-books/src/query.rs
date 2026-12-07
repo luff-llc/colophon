@@ -187,7 +187,7 @@ fn note_row(n: &Note) -> Value {
     let (quote, q) = preview(&n.value["quote"]);
     json!({"id":n.value["id"],"textPreview":text,"quotePreview":quote,"location":n.value["location"],"revision":n.value["revision"],"alternativeCount":n.alternatives.len(),"authorLabel":n.value["authorLabel"],"truncated":t||q})
 }
-pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> crate::Result<Value> {
+pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> colophon_core::Result<Value> {
     let Some(normal) = normalize(name, args) else {
         return Ok(failure("invalidArgument"));
     };

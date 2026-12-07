@@ -3,19 +3,22 @@
 //! `apply_with_member_kind` is the deliberately small engine integration seam for loan
 //! authorization: the current `OperationView` erases member kind. Ordinary `apply`
 //! fails closed for loans rather than trusting a payload or treating servers as devices.
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
 pub mod exports;
 pub mod import;
 mod query;
 mod specs;
-use crate::{
-    domain::{AdmittedOperation, DomainModule, Reducer, Spec},
+use colophon_core::{
+    domain::{AdmittedOperation, AuthorContext, DomainModule, ModuleState, Reducer, Spec},
     model::MemberKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 pub use specs::validate;
-pub(crate) use specs::validate_with_optional_id;
+use specs::validate_with_optional_id;
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
@@ -144,6 +147,40 @@ pub struct BooksState {
 /// The `reading.books` domain module.
 pub struct ReadingBooks;
 impl DomainModule for ReadingBooks {
+    fn new_state(&self) -> Box<dyn ModuleState> {
+        Box::new(BooksState::default())
+    }
+
+    fn restore_state(&self, checkpoint: Value) -> colophon_core::Result<Box<dyn ModuleState>> {
+        Ok(Box::new(serde_json::from_value::<BooksState>(checkpoint)?))
+    }
+
+    fn identity_category(&self, kind: &str) -> &'static str {
+        if kind.contains("Note") {
+            "note"
+        } else {
+            "book"
+        }
+    }
+
+    fn generates_id(&self, kind: &str) -> bool {
+        matches!(kind, "addBook" | "addNote")
+    }
+
+    fn creates_identity(&self, kind: &str, _payload: &Value) -> bool {
+        self.generates_id(kind)
+    }
+
+    fn validate_input(&self, schema: &Value, input: &Value) -> bool {
+        if let Some(kind) = schema["x-colophon-books-kind"].as_str() {
+            let optional_id = schema["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().all(|field| field != "id"));
+            return validate_with_optional_id(kind, input, optional_id);
+        }
+        colophon_core::domain::validate_input(schema, input)
+    }
+
     fn namespace(&self) -> &'static str {
         "reading.books"
     }
@@ -173,8 +210,8 @@ impl DomainModule for ReadingBooks {
             ("book", "books")
         }
     }
-    fn agent_policies(&self) -> &'static [(&'static str, crate::domain::AgentPolicy)] {
-        use crate::domain::AgentPolicy::{Allowed, ProposeOnly, Withheld};
+    fn agent_policies(&self) -> &'static [(&'static str, colophon_core::domain::AgentPolicy)] {
+        use colophon_core::domain::AgentPolicy::{Allowed, ProposeOnly, Withheld};
         // docs/agent-access.md §8.1: edits that replace a person's words are proposed;
         // deletions and loans stay with the person.
         &[
@@ -199,7 +236,7 @@ impl DomainModule for ReadingBooks {
     }
     fn queries(&self) -> Vec<Spec> {
         let mut specs = query::specs();
-        specs.push(crate::domains::marks::spec());
+        specs.push(colophon_core::marks::spec());
         specs
     }
     fn fold(&self, ops: &[AdmittedOperation]) -> Value {
@@ -555,18 +592,18 @@ impl Reducer for ReadingBooks {
     fn apply(&self, state: &mut BooksState, op: &AdmittedOperation) {
         self.apply_with_member_kind(state, op, None)
     }
-    fn query(&self, state: &BooksState, name: &str, args: &Value) -> crate::Result<Value> {
+    fn query(&self, state: &BooksState, name: &str, args: &Value) -> colophon_core::Result<Value> {
         if name == "marks" {
-            return Ok(crate::domains::marks::page(state.marks(), args));
+            return Ok(colophon_core::marks::page(state.marks(), args));
         }
         query::query(state, name, args)
     }
 }
 
 impl BooksState {
-    /// Every live note on a live book as a shared mark (`domains::marks`).
-    pub(crate) fn marks(&self) -> Vec<crate::domains::marks::Mark> {
-        use crate::domains::marks::{mark, Attribution};
+    /// Every live note on a live book as a shared mark (`colophon_core::marks`).
+    pub(crate) fn marks(&self) -> Vec<colophon_core::marks::Mark> {
+        use colophon_core::marks::{mark, Attribution};
         self.notes
             .iter()
             .filter(|(_, n)| !n.deleted)
@@ -602,5 +639,27 @@ impl BooksState {
             "note" => self.notes.contains_key(id),
             _ => false,
         }
+    }
+}
+
+impl ModuleState for BooksState {
+    fn clone_box(&self) -> Box<dyn ModuleState> {
+        Box::new(self.clone())
+    }
+
+    fn apply(&mut self, op: &AdmittedOperation, author: &AuthorContext, _baseline: bool) {
+        ReadingBooks.apply_with_member_kind(self, op, Some(author.kind));
+    }
+
+    fn query(&self, name: &str, args: &Value) -> colophon_core::Result<Value> {
+        ReadingBooks.query(self, name, args)
+    }
+
+    fn identity_exists(&self, category: &str, id: &str) -> bool {
+        self.identity_exists(category, id)
+    }
+
+    fn checkpoint(&self) -> colophon_core::Result<Value> {
+        Ok(serde_json::to_value(self)?)
     }
 }

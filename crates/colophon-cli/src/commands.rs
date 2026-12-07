@@ -223,7 +223,7 @@ pub fn call_tool(
     publish: bool,
 ) -> CliResult<Reply> {
     let result = s.call(tool, input, request_id).map_err(|e| {
-        if e.reason() == "notGranted" && Account::has_tool(tool) {
+        if e.reason() == "notGranted" && Account::has_tool(&crate::modules(), tool) {
             CliError::refused("outOfScope", "This tool is not offered to this member")
         } else {
             e

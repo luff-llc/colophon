@@ -10,7 +10,7 @@
 use serde_json::{json, Value};
 
 /// One mark before paging.
-pub(crate) struct Mark {
+pub struct Mark {
     /// Fold-order key: clock, author, mark id.
     pub order: (u64, String, String),
     /// The mark in the shared shape.
@@ -18,16 +18,21 @@ pub(crate) struct Mark {
 }
 
 /// Fields every domain fills the same way.
-pub(crate) struct Attribution<'a> {
+pub struct Attribution<'a> {
+    /// Authenticated author ID.
     pub author: &'a str,
+    /// Authenticated author label, if held.
     pub author_label: &'a Value,
+    /// Reducer origin for the authenticated author.
     pub origin: &'a str,
+    /// Operation clock.
     pub clock: u64,
+    /// The claimed time, if held.
     pub at: Value,
 }
 
 /// Build one mark.
-pub(crate) fn mark(
+pub fn mark(
     reference: Value,
     id: &str,
     quote: Option<&str>,
@@ -59,7 +64,7 @@ pub(crate) fn mark(
 }
 
 /// The `marks` query's input contract.
-pub(crate) fn spec() -> crate::domain::Spec {
+pub fn spec() -> crate::domain::Spec {
     crate::domain::Spec {
         name: "marks".into(),
         description: "Highlights and notes in one shared shape, newest first (default 50, maximum 200); nextOffset is null at the end".into(),
@@ -72,7 +77,7 @@ pub(crate) fn spec() -> crate::domain::Spec {
 }
 
 /// One page of marks, newest first.
-pub(crate) fn page(mut marks: Vec<Mark>, args: &Value) -> Value {
+pub fn page(mut marks: Vec<Mark>, args: &Value) -> Value {
     let offset = args["offset"].as_u64();
     let limit = args["limit"].as_u64();
     let bad = |v: &Value| !v.is_null() && !v.is_u64();

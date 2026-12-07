@@ -98,6 +98,7 @@ pub fn default_policy() -> Value {
 
 /// A creation in progress.
 pub struct Creation {
+    modules: crate::domain::ModuleRegistry,
     params: CreateParams,
     me: Identity,
     now_ms: i64,
@@ -148,6 +149,21 @@ impl Creation {
     /// Start a creation at the clock `now_ms`, to be opened as `me` (a controller of the new
     /// keyring, or a member the account will have).
     pub fn begin(params: CreateParams, me: Identity, now_ms: i64) -> Result<Self> {
+        Self::begin_with_modules(
+            params,
+            me,
+            now_ms,
+            crate::domain::ModuleRegistry::builtins(),
+        )
+    }
+
+    /// Start a creation with the registry the new account will use.
+    pub fn begin_with_modules(
+        params: CreateParams,
+        me: Identity,
+        now_ms: i64,
+        modules: crate::domain::ModuleRegistry,
+    ) -> Result<Self> {
         crate::v05::write::check_issued(now_ms)?;
         require(
             (1..=200).contains(&params.label.len()),
@@ -198,6 +214,7 @@ impl Creation {
             .flat_map(|b| b.prf_requests().iter().cloned())
             .collect();
         let c = Self {
+            modules,
             params,
             me,
             now_ms,
@@ -234,6 +251,7 @@ impl Creation {
     /// opened again and checked, and the genesis body is made.
     pub fn provide_prf(self, mut results: Vec<PrfResult>) -> Result<Self> {
         let Self {
+            modules,
             params,
             me,
             now_ms,
@@ -285,6 +303,7 @@ impl Creation {
             now_ms,
         )?;
         Ok(Self {
+            modules,
             params,
             me,
             now_ms,
@@ -300,6 +319,7 @@ impl Creation {
     /// second round (the first `rekey`) when namespaces are declared; then the account.
     pub fn provide_signatures(self, signatures: Vec<SignatureResult>) -> Result<CreateProgress> {
         let Self {
+            modules,
             params,
             me,
             now_ms,
@@ -315,7 +335,7 @@ impl Creation {
                     ..Objects::default()
                 };
                 if params.namespaces.is_empty() {
-                    let account = open_created(objects, me, now_ms, seed)?;
+                    let account = open_created(objects, me, now_ms, seed, &modules)?;
                     return Ok(CreateProgress::Done(Box::new(account)));
                 }
                 let (batch, keys) = prepare_rekey(
@@ -328,6 +348,7 @@ impl Creation {
                 )?;
                 let steps = batch.steps().to_vec();
                 Ok(CreateProgress::Continue(Box::new(Self {
+                    modules,
                     params,
                     me,
                     now_ms,
@@ -351,15 +372,21 @@ impl Creation {
                     .entries
                     .extend(records.entries.iter().map(|(_, e)| e.clone()));
                 drop(keys);
-                let account = open_created(objects, me, now_ms, seed)?;
+                let account = open_created(objects, me, now_ms, seed, &modules)?;
                 Ok(CreateProgress::Done(Box::new(account)))
             }
         }
     }
 }
 
-fn open_created(objects: Objects, me: Identity, now_ms: i64, seed: VaultSeed) -> Result<Account> {
-    let mut account = Account::open(objects, Vec::new(), None, me, now_ms)?;
+fn open_created(
+    objects: Objects,
+    me: Identity,
+    now_ms: i64,
+    seed: VaultSeed,
+    modules: &crate::domain::ModuleRegistry,
+) -> Result<Account> {
+    let mut account = Account::open_with_modules(objects, Vec::new(), None, me, now_ms, modules)?;
     let id = account.id().clone();
     account.adopt_seed(seed, &id)?;
     Ok(account)

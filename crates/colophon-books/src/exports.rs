@@ -569,8 +569,7 @@ fn status(raw: &str) -> Status {
     )
 }
 
-/// Booklist's At Hand and On the Shelf say where a copy is, not what to read (Mike, 7 December
-/// 2026: at hand is his home library, on the shelf his parents' house).
+/// Booklist's At Hand and On the Shelf describe where a copy is kept.
 fn place(raw: &str) -> Option<&'static str> {
     match fold(raw).as_str() {
         "at hand" => Some("atHand"),

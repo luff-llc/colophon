@@ -21,6 +21,7 @@ path = "src/main.rs"
 test-hooks = []
 
 [dependencies]
+colophon-books = { path = "../colophon-books" }
 colophon-core = { path = "../colophon-core", version = "=0.7.0-dev" }
 colophon-law = { path = "../colophon-law" }
 serde.workspace = true

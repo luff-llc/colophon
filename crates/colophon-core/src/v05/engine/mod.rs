@@ -70,6 +70,8 @@ pub struct EngineOptions {
     pub batch: usize,
     /// Intake bounds for objects waiting for authority or a pending target.
     pub waiting: crate::v05::account::WaitingLimits,
+    /// Data modules for this session.
+    pub modules: crate::domain::ModuleRegistry,
 }
 impl EngineOptions {
     /// Options for `account` with the device-held `checkpoint_key`.
@@ -80,6 +82,7 @@ impl EngineOptions {
             namespaces: Vec::new(),
             batch: 16_384,
             waiting: Default::default(),
+            modules: crate::domain::ModuleRegistry::builtins(),
         }
     }
 }
@@ -496,13 +499,14 @@ impl<S: RecordSource> Engine<S> {
                 }
             }
         }
-        let mut account = Account::open_with_waiting_limits(
+        let mut account = Account::open_configured(
             objects,
             Vec::new(),
             saved.map(|s| (s.verifier.as_slice(), &key.0)),
             me.clone(),
             now_ms,
             options.waiting,
+            &options.modules,
         )?;
         let held_receipts: BTreeSet<_> = account
             .objects()
@@ -630,9 +634,10 @@ impl<S: RecordSource> Engine<S> {
         source: S,
         listing: Vec<String>,
         created: Account,
-        options: EngineOptions,
+        mut options: EngineOptions,
         now_ms: i64,
     ) -> Result<Self> {
+        options.modules = created.modules().clone();
         let me = created.identity().clone();
         let mut e = Self::open(source, listing, me, options, None, now_ms)?;
         let same_set = |a: &Objects, b: &Objects| {
@@ -1522,7 +1527,10 @@ impl<S: RecordSource> Engine<S> {
             .split_once("__")
             .map(|(ns, k)| (ns.to_string(), k.to_string()));
         let operation = namespace.as_ref().is_some_and(|(ns, k)| {
-            crate::domain::module(ns).is_some_and(|m| m.operations().iter().any(|s| s.name == *k))
+            self.account
+                .modules()
+                .module(ns)
+                .is_some_and(|m| m.operations().iter().any(|s| s.name == *k))
         });
         if operation {
             self.account.refuse_if_stopped()?;

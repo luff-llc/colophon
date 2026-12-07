@@ -8,7 +8,7 @@ mod specs;
 mod validate;
 
 use crate::{
-    domain::{AdmittedOperation, DomainModule, Reducer, Spec},
+    domain::{AdmittedOperation, AuthorContext, DomainModule, ModuleState, Reducer, Spec},
     ensure, Error, Result,
 };
 use serde::{Deserialize, Serialize};
@@ -263,6 +263,45 @@ pub fn validate_with_sources(
     Ok(())
 }
 impl DomainModule for ReadingSaved {
+    fn new_state(&self) -> Box<dyn ModuleState> {
+        Box::new(SavedState::default())
+    }
+
+    fn restore_state(&self, checkpoint: Value) -> crate::Result<Box<dyn ModuleState>> {
+        Ok(Box::new(serde_json::from_value::<SavedState>(checkpoint)?))
+    }
+
+    fn identity_category(&self, kind: &str) -> &'static str {
+        match kind {
+            "followFeed" | "unfollowFeed" | "organizeFeed" | "refreshFeed" => "feed",
+            "retainSource" | "selectSource" => "source",
+            "retainSourceMetadata" | "attachOriginal" => "sourceMetadata",
+            "retainImages" => "image",
+            "keepAnswer" | "setAnswerVisibility" => "answer",
+            "setMagazineSubscription" => "subscription",
+            "captureReading" | "selectReadingCheckpoint" => "checkpoint",
+            "reviseAnnotation" | "tagAnnotations" => "annotation",
+            "reviseView" => "view",
+            "reviseConnection" => "connection",
+            _ => "item",
+        }
+    }
+
+    fn creates_identity(&self, kind: &str, _payload: &Value) -> bool {
+        kind == "capture"
+    }
+
+    fn validate_input(&self, schema: &Value, input: &Value) -> bool {
+        if let Some(kind) = schema["x-colophon-saved-command"].as_str() {
+            return validate_command_input(kind, input);
+        }
+        crate::domain::validate_input(schema, input)
+    }
+
+    fn fences_replay(&self) -> bool {
+        true
+    }
+
     fn namespace(&self) -> &'static str {
         "reading.saved"
     }
@@ -321,7 +360,7 @@ impl DomainModule for ReadingSaved {
         specs::queries()
             .into_iter()
             .filter(|s| s.name != "position")
-            .chain([crate::domains::marks::spec()])
+            .chain([crate::marks::spec()])
             .collect()
     }
     fn fold(&self, ops: &[AdmittedOperation]) -> Value {
@@ -360,7 +399,7 @@ impl Reducer for ReadingSaved {
     }
     fn query(&self, s: &SavedState, name: &str, args: &Value) -> Result<Value> {
         if name == "marks" {
-            return Ok(crate::domains::marks::page(s.marks(), args));
+            return Ok(crate::marks::page(s.marks(), args));
         }
         queries::query(s, name, args)
     }
@@ -433,8 +472,8 @@ impl SavedState {
     /// The current text of every live annotation thread on a live item as a shared mark
     /// (`domains::marks`). A thread with several heads shows its latest by fold order. The
     /// reference is the item, anchored at the annotation's anchor (passage, page or item).
-    pub(crate) fn marks(&self) -> Vec<crate::domains::marks::Mark> {
-        use crate::domains::marks::{mark, Attribution};
+    pub(crate) fn marks(&self) -> Vec<crate::marks::Mark> {
+        use crate::marks::{mark, Attribution};
         self.annotations
             .iter()
             .filter(|(_, g)| !g.deleted)
@@ -1652,5 +1691,34 @@ impl SavedState {
             "receipt" => self.receipts.contains_key(id),
             _ => false,
         }
+    }
+}
+
+impl ModuleState for SavedState {
+    fn clone_box(&self) -> Box<dyn ModuleState> {
+        Box::new(self.clone())
+    }
+
+    fn apply(&mut self, op: &AdmittedOperation, _author: &AuthorContext, _baseline: bool) {
+        ReadingSaved.apply(self, op);
+    }
+
+    fn query(&self, name: &str, args: &Value) -> crate::Result<Value> {
+        ReadingSaved.query(self, name, args)
+    }
+
+    fn identity_exists(&self, category: &str, id: &str) -> bool {
+        self.identity_exists(category, id)
+    }
+
+    fn checkpoint(&self) -> crate::Result<Value> {
+        Ok(serde_json::to_value(self)?)
+    }
+
+    fn check_write(&self, kind: &str, payload: &Value) -> crate::Result<()> {
+        if kind == "reviseConnection" {
+            self.check_connection_creation(payload)?;
+        }
+        Ok(())
     }
 }

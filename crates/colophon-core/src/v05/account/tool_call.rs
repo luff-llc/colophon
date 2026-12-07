@@ -296,15 +296,11 @@ pub(super) fn kind_operation_specs(kinds: &crate::v05::kinds::Kinds) -> Vec<Spec
         .collect()
 }
 
-fn creates_book_object(ns: &str, name: &str) -> bool {
-    ns == "reading.books" && matches!(name, "addBook" | "addNote")
-}
-
 /// Create tools may supply an ID before validating against the operation schema.
 pub(super) fn operation_specs(module: &dyn domain::DomainModule) -> Vec<Spec> {
     let mut specs = module.operations();
     for spec in &mut specs {
-        if creates_book_object(module.namespace(), &spec.name) {
+        if module.generates_id(&spec.name) {
             if let Some(required) = spec.input_schema["required"].as_array_mut() {
                 required.retain(|field| field != "id");
             }
@@ -342,12 +338,12 @@ fn operation_of(path: &str) -> Option<&str> {
 
 impl Account {
     /// Whether a fully qualified name resolves to a domain tool, regardless of member access.
-    pub fn has_tool(tool: &str) -> bool {
+    pub fn has_tool(modules: &domain::ModuleRegistry, tool: &str) -> bool {
         let Some((ns, name)) = tool.split_once("__") else {
             return false;
         };
-        domain::module(ns).is_some_and(|module| {
-            resolve(&query_specs(module.as_ref()), &module.operations(), name).is_some()
+        modules.module(ns).is_some_and(|module| {
+            resolve(&query_specs(module), &module.operations(), name).is_some()
         })
     }
 
@@ -384,7 +380,11 @@ impl Account {
         // A namespace declared with kind documents offers the generic kind tools, even when a
         // built-in domain has its name (the core folds it by its kinds then).
         let kinds = self.d.auth.kinds(ns).cloned();
-        let module = domain::module(ns);
+        let module = if kinds.is_none() {
+            self.modules().module(ns)
+        } else {
+            None
+        };
         if kinds.is_none() && module.is_none() {
             return Ok(deny("unavailable", "Unknown tool"));
         }
@@ -401,15 +401,15 @@ impl Account {
                 "The input is too large or nests more than 63 levels deep",
             ));
         };
-        let (queries, operations) = match (&kinds, &module) {
+        let (queries, operations) = match (&kinds, module) {
             (Some(k), _) => (crate::v05::kinds::query_specs(), kind_operation_specs(k)),
-            (None, Some(m)) => (query_specs(m.as_ref()), m.operations()),
+            (None, Some(m)) => (query_specs(m), m.operations()),
             (None, None) => return Ok(deny("unavailable", "Unknown tool")),
         };
         let spec = match resolve(&queries, &operations, name) {
             None => return Ok(deny("unavailable", "Unknown tool")),
             Some(Resolved::Query(spec)) => {
-                return self.answer_query(ns, name, spec, input);
+                return self.answer_query(ns, name, spec, input, module);
             }
             Some(Resolved::Operation(spec)) => spec,
         };
@@ -459,7 +459,8 @@ impl Account {
             ));
         };
         let keyed_kind = kinds.as_ref().and_then(|k| k.get(name)).map(|k| k.keyed());
-        let record_id = if creates_book_object(ns, name) || keyed_kind == Some(true) {
+        let record_id = if module.is_some_and(|m| m.generates_id(name)) || keyed_kind == Some(true)
+        {
             if input.get("id").is_none() {
                 input["id"] = json!(new_object_id(seed));
                 if canonical_bounded_at(&input, MAX_TOOL_INPUT_BYTES, MAX_TOOL_INPUT_DEPTH).is_err() {
@@ -470,7 +471,10 @@ impl Account {
         } else {
             None
         };
-        if !domain::validate_input(&spec.input_schema, &input) {
+        if !module.map_or_else(
+            || domain::validate_input(&spec.input_schema, &input),
+            |m| m.validate_input(&spec.input_schema, &input),
+        ) {
             return Ok(deny(
                 "invalidPayload",
                 "The input does not match the tool's schema",
@@ -538,8 +542,12 @@ impl Account {
         name: &str,
         spec: &Spec,
         input: Value,
+        module: Option<&dyn domain::DomainModule>,
     ) -> Result<Outcome<ToolCall>> {
-        if !domain::validate_input(&spec.input_schema, &input) {
+        if !module.map_or_else(
+            || domain::validate_input(&spec.input_schema, &input),
+            |m| m.validate_input(&spec.input_schema, &input),
+        ) {
             return Ok(deny(
                 "invalidPayload",
                 "The input does not match the tool's schema",
@@ -652,7 +660,8 @@ impl Account {
         let me = self.me.id().to_string();
         // A namespace with a built-in module, or one the library declares (kind documents).
         let declared = self.d.auth.namespaces();
-        let known = |ns: &str| domain::module(ns).is_some() || declared.iter().any(|d| d == ns);
+        let known =
+            |ns: &str| self.modules().module(ns).is_some() || declared.iter().any(|d| d == ns);
         let mut fresh = std::collections::BTreeMap::new();
         for e in entries {
             if !valid_entry(&e, &me, &known) {
@@ -883,12 +892,11 @@ mod tests {
 
     #[test]
     fn no_built_in_domain_uses_one_name_for_a_query_and_an_operation() {
-        for ns in domain::NAMESPACES {
-            let module = domain::module(ns).unwrap();
-            let queries: std::collections::BTreeSet<String> = query_specs(module.as_ref())
-                .into_iter()
-                .map(|s| s.name)
-                .collect();
+        let modules = domain::ModuleRegistry::builtins();
+        for ns in modules.namespaces() {
+            let module = modules.module(ns).unwrap();
+            let queries: std::collections::BTreeSet<String> =
+                query_specs(module).into_iter().map(|s| s.name).collect();
             for op in module.operations() {
                 assert!(!queries.contains(&op.name), "{ns}: {}", op.name);
             }
@@ -910,9 +918,10 @@ mod tests {
         use crate::v05::encoding::canonical;
         let mut kind_max = 0;
         let mut ns_max = 0;
-        for ns in domain::NAMESPACES {
+        let modules = domain::ModuleRegistry::builtins();
+        for ns in modules.namespaces() {
             ns_max = ns_max.max(ns.len());
-            for op in domain::module(ns).unwrap().operations() {
+            for op in modules.module(ns).unwrap().operations() {
                 kind_max = kind_max.max(op.name.len());
             }
         }

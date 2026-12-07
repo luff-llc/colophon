@@ -7,7 +7,7 @@ mod specs;
 mod validation;
 
 use crate::{
-    domain::{AdmittedOperation, DomainModule, Reducer, Spec},
+    domain::{AdmittedOperation, AuthorContext, DomainModule, ModuleState, Reducer, Spec},
     model::MemberKind,
     records::{canonical, digest},
 };
@@ -57,8 +57,8 @@ pub struct PodcastsState {
 impl PodcastsState {
     /// Every live note (transcript highlights and episode notes) as a shared mark
     /// (`domains::marks`). The reference is the episode, anchored at its second when known.
-    pub(crate) fn marks(&self) -> Vec<crate::domains::marks::Mark> {
-        use crate::domains::marks::{mark, Attribution};
+    pub(crate) fn marks(&self) -> Vec<crate::marks::Mark> {
+        use crate::marks::{mark, Attribution};
         self.notes
             .iter()
             .filter(|(_, v)| v["deleted"] != true && v["creation"].is_object())
@@ -95,12 +95,6 @@ impl PodcastsState {
                 )
             })
             .collect()
-    }
-
-    pub(crate) fn playback_revision_is(&self, episode: &str, revision: &str) -> bool {
-        self.episodes.get(episode).is_some_and(|row| {
-            row["positionRevision"] == revision || row["stateRevision"] == revision
-        })
     }
 }
 impl Default for PodcastsState {
@@ -261,6 +255,30 @@ fn recording_key(episode: &str, recording: &str, kind: &str) -> String {
     key(&[episode, recording, kind])
 }
 impl DomainModule for ListeningPodcasts {
+    fn new_state(&self) -> Box<dyn ModuleState> {
+        Box::new(PodcastsState::default())
+    }
+
+    fn restore_state(&self, checkpoint: Value) -> crate::Result<Box<dyn ModuleState>> {
+        Ok(Box::new(serde_json::from_value::<PodcastsState>(
+            checkpoint,
+        )?))
+    }
+
+    fn identity_category(&self, kind: &str) -> &'static str {
+        match kind {
+            "follow" | "unfollow" | "editShow" => "show",
+            "addNote" | "editNote" | "resolveNote" | "deleteNote" => "note",
+            "putPlaylist" | "deletePlaylist" => "playlist",
+            "queue" => "queue",
+            _ => "episode",
+        }
+    }
+
+    fn creates_identity(&self, kind: &str, payload: &Value) -> bool {
+        kind == "addNote" || kind == "follow" && payload.get("expect").is_some_and(Value::is_null)
+    }
+
     fn namespace(&self) -> &'static str {
         "listening.podcasts"
     }
@@ -327,7 +345,7 @@ impl DomainModule for ListeningPodcasts {
     }
     fn queries(&self) -> Vec<Spec> {
         let mut specs = specs::queries();
-        specs.push(crate::domains::marks::spec());
+        specs.push(crate::marks::spec());
         specs
     }
     fn fold(&self, ops: &[AdmittedOperation]) -> Value {
@@ -345,7 +363,7 @@ impl Reducer for ListeningPodcasts {
     }
     fn query(&self, state: &PodcastsState, name: &str, args: &Value) -> crate::Result<Value> {
         if name == "marks" {
-            return Ok(crate::domains::marks::page(state.marks(), args));
+            return Ok(crate::marks::page(state.marks(), args));
         }
         query::query(state, name, args)
     }
@@ -1279,6 +1297,40 @@ impl PodcastsState {
             "preference" => self.preferences.contains_key(id),
             _ => false,
         }
+    }
+}
+
+impl ModuleState for PodcastsState {
+    fn clone_box(&self) -> Box<dyn ModuleState> {
+        Box::new(self.clone())
+    }
+
+    fn apply(&mut self, op: &AdmittedOperation, author: &AuthorContext, baseline: bool) {
+        ListeningPodcasts.apply_with_context(
+            self,
+            op,
+            ApplyContext {
+                member_kind: Some(author.kind),
+                imported_baseline: baseline,
+            },
+        );
+    }
+
+    fn query(&self, name: &str, args: &Value) -> crate::Result<Value> {
+        ListeningPodcasts.query(self, name, args)
+    }
+
+    fn identity_exists(&self, category: &str, id: &str) -> bool {
+        self.identity_exists(category, id)
+    }
+
+    fn checkpoint(&self) -> crate::Result<Value> {
+        Ok(serde_json::to_value(self)?)
+    }
+
+    fn bind_admitted_prefix(&mut self, digest: [u8; 32]) -> bool {
+        self.prefix = crate::records::hex(&digest);
+        true
     }
 }
 

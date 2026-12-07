@@ -63,7 +63,7 @@ impl Surface for MemberTools<'_> {
     }
 
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
-        if !Account::has_tool(tool) {
+        if !Account::has_tool(&crate::modules(), tool) {
             return Called::Unknown;
         }
         if let Err(e) = self.session.sync(self.env) {

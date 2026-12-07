@@ -3,7 +3,7 @@
 repo_root = "../.."
 
 [platforms]
-# The Rust core: the protocol, the domains and the shared queries.
+# The Rust implementation: the protocol, the domains and the shared queries.
 core = "."
 swift = "."
 kotlin = "."
@@ -12,10 +12,10 @@ js = "."
 cli = "."
 
 [source_globs.core]
-all = ["crates/colophon-core/src/**/*.rs", "kinds/*.json"]
+all = ["crates/colophon-core/src/**/*.rs", "crates/colophon-books/src/**/*.rs", "kinds/*.json"]
 user_visible = []
 strings = []
-tests = ["crates/colophon-core/tests/**/*.rs"]
+tests = ["crates/colophon-core/tests/**/*.rs", "crates/colophon-books/tests/**/*.rs"]
 [source_globs.swift]
 all = ["swift/Sources/**/*.swift"]
 user_visible = ["swift/Sources/ColophonSessionUI/**/*.swift"]

@@ -427,6 +427,7 @@ impl AccountEngine {
                 }
             }
             let mut options = EngineOptions::new(&account, k);
+            options.modules = super::modules();
             options.namespaces = ns;
             options.batch = usize::try_from(if batch == 0 { DEFAULT_BATCH } else { batch })
                 .map_err(|_| AccountError::bound("batch"))?;

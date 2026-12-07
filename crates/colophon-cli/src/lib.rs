@@ -22,3 +22,8 @@ pub mod relay;
 pub mod saved;
 pub mod state;
 pub mod transport;
+
+/// Data modules shipped with the Colophon CLI.
+pub fn modules() -> colophon_core::domain::ModuleRegistry {
+    colophon_core::domain::ModuleRegistry::builtins().with(&colophon_books::ReadingBooks)
+}
