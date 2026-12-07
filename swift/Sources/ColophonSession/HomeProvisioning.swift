@@ -65,6 +65,12 @@ public struct HomeProvisioning: Sendable {
         return Self.located(data, account: account)?.home
     }
 
+    /// Every https place the service names for `account`, in its order; empty when it doesn't know the library.
+    public func locateHomes(account: String) async -> [URL] {
+        guard let data = await ask(locate: ["library": account]) else { return [] }
+        return Self.places(data, account: account)
+    }
+
     /// The library a purchase pays for, or a rented home's setup code sets up, and its place: the way back in for someone
     /// whose passkey isn't on this device. With no setup code, the app's purchase (`entitlement`) is the proof.
     public func locate(setupCode: String?) async -> (account: String, home: URL)? {
@@ -93,6 +99,14 @@ public struct HomeProvisioning: Sendable {
         return data
     }
 
+    /// The https places in a locate answer for `account`.
+    static func places(_ data: Data, account: String) -> [URL] {
+        guard let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              answer["found"] as? Bool == true, let library = answer["library"] as? String,
+              library.lowercased() == account.lowercased(), let homes = answer["homes"] as? [String] else { return [] }
+        return homes.compactMap { URL(string: $0) }.filter { $0.scheme == "https" && $0.host() != nil }
+    }
+
     /// The library and its first https home in a locate answer; when `account` is given, only if it is that library.
     static func located(_ data: Data, account: String?) -> (account: String, home: URL)? {
         guard let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -113,6 +127,7 @@ public extension LibraryFlowSettings {
                   relyingParty: relyingParty, otherApps: otherApps, itemCount: itemCount,
                   homeRequest: { account, url in try await home.request(account: account, home: url) },
                   locate: { account in await home.locate(account: account) },
-                  findHosted: { code in await home.locate(setupCode: code) })
+                  findHosted: { code in await home.locate(setupCode: code) },
+                  locateHomes: { account in await home.locateHomes(account: account) })
     }
 }

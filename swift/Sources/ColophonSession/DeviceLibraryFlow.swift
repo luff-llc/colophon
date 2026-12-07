@@ -23,6 +23,9 @@ public struct LibraryFlowSettings: Sendable {
     /// Where a library the app's service hosts lives, by its ID (what a passkey gives): its place on a home, or nil to
     /// try the default home. Passkey sign-in asks it first, so a library on another home opens with the passkey alone.
     public let locate: (@Sendable (_ account: String) async -> URL?)?
+    /// Every place the service names for the library, in its order. Passkey sign-in tries each, then the default home,
+    /// so a library with several homes opens while one of them is down. Nil: only `locate`.
+    public let locateHomes: (@Sendable (_ account: String) async -> [URL])?
     /// The library the person's purchase pays for (no setup code), or a rented home's setup code sets up, and its place.
     public let findHosted: (@Sendable (_ setupCode: String?) async -> (account: String, home: URL)?)?
 
@@ -33,7 +36,8 @@ public struct LibraryFlowSettings: Sendable {
                 securityKeyRelyingParty: String? = nil,
                 homeRequest: (@Sendable (_ account: String, _ home: URL) async throws -> Data)? = nil,
                 locate: (@Sendable (_ account: String) async -> URL?)? = nil,
-                findHosted: (@Sendable (_ setupCode: String?) async -> (account: String, home: URL)?)? = nil) {
+                findHosted: (@Sendable (_ setupCode: String?) async -> (account: String, home: URL)?)? = nil,
+                locateHomes: (@Sendable (_ account: String) async -> [URL])? = nil) {
         self.appName = appName
         self.defaultHomeBase = defaultHomeBase
         self.defaultHomeLabel = defaultHomeLabel
@@ -46,6 +50,7 @@ public struct LibraryFlowSettings: Sendable {
         self.itemCount = itemCount
         self.homeRequest = homeRequest
         self.locate = locate
+        self.locateHomes = locateHomes
         self.findHosted = findHosted
     }
 }
@@ -716,19 +721,53 @@ public struct ExistingLibrary: Sendable {
         } else {
             typed = nil
         }
-        let located: URL? = typed == nil ? await settings.locate?(account) : nil
-        let address = typed ?? located ?? defaultAddress
-        let isDefaultHome = SessionWorker.base(address.absoluteString) == SessionWorker.base(defaultAddress.absoluteString)
-        let homeLabel = isDefaultHome ? settings.defaultHomeLabel : (address.host() ?? settings.defaultHomeLabel)
-        let configuration = HomeConfiguration(endpoint: address, label: homeLabel, transport: app.homeTransport)
-        guard configuration.isAllowed else { throw SessionError.insecureHome }
+        // Where to read the history, in order: the typed home alone; else every home the service names, then the
+        // default home. A place that can't be reached or doesn't hold the library is skipped for the next; the one
+        // passkey assertion already made is over a body this device chose, so trying another place asks for nothing new.
+        var places: [URL] = []
+        if let typed {
+            places = [typed]
+        } else {
+            places = await settings.locateHomes?(account) ?? []
+            if places.isEmpty, let one = await settings.locate?(account) { places = [one] }
+            places.append(defaultAddress)
+        }
+        var seen = Set<String>()
+        places = places.filter { seen.insert(SessionWorker.base($0.absoluteString)).inserted }
 
-        // A cancelled or refused ceremony must leave the app’s previous records and note alone.
+        var address = defaultAddress
+        var configuration = HomeConfiguration(endpoint: defaultAddress, label: settings.defaultHomeLabel, transport: app.homeTransport)
         var staging = app
-        staging.records = .memory(MemoryMedium())
-        staging.privateContainer = app.privateContainer.appendingPathComponent("Passkey sign-in " + UUID().uuidString)
-        let join = ColophonJoin.recovery(configuration: staging.configuration(home: configuration), account: account, home: address)
-        let history = try await join.readHistoryWithPasskey(passkeys, first: discovery)
+        var join: ColophonJoin?
+        var read: PasskeyHistory?
+        var lastError: (any Error)?
+        for (index, place) in places.enumerated() {
+            let isDefault = SessionWorker.base(place.absoluteString) == SessionWorker.base(defaultAddress.absoluteString)
+            let label = isDefault ? settings.defaultHomeLabel : (place.host() ?? settings.defaultHomeLabel)
+            let candidate = HomeConfiguration(endpoint: place, label: label, transport: app.homeTransport)
+            guard candidate.isAllowed else { lastError = SessionError.insecureHome; continue }
+            // A cancelled or refused ceremony must leave the app’s previous records and note alone.
+            var attempt = app
+            attempt.records = .memory(MemoryMedium())
+            attempt.privateContainer = app.privateContainer.appendingPathComponent("Passkey sign-in " + UUID().uuidString)
+            let attemptJoin = ColophonJoin.recovery(configuration: attempt.configuration(home: candidate), account: account, home: place)
+            do {
+                read = try await attemptJoin.readHistoryWithPasskey(passkeys, first: discovery)
+            } catch where index < places.count - 1 && Self.isNotHere(error) {
+                Self.log.notice("passkey sign-in: place \(index, privacy: .public) of \(places.count, privacy: .public) unavailable, trying the next")
+                try? FileManager.default.removeItem(at: attempt.privateContainer)
+                lastError = error
+                continue
+            } catch {
+                try? FileManager.default.removeItem(at: attempt.privateContainer)
+                throw error
+            }
+            address = place; configuration = candidate; staging = attempt; join = attemptJoin
+            break
+        }
+        guard let join, let history = read else { throw lastError ?? SessionError.insecureHome }
+        let isDefaultHome = SessionWorker.base(address.absoluteString) == SessionWorker.base(defaultAddress.absoluteString)
+        let homeLabel = configuration.label
         guard history.signerController.roles.contains(.control), history.signerController.ownSlot else {
             throw SessionError.ownerRequired
         }
@@ -1213,6 +1252,18 @@ public struct ExistingLibrary: Sendable {
     /// `<library ID> <https home>`: a 64-hex library ID and its home. The home is usually its origin
     /// (`https://host`), and the library's place there is named by its ID, so an address carries no name; a full URL of
     /// a place someone named is taken as given.
+    /// A sign-in read that failed because this place can't be reached or doesn't hold the library, so the next place
+    /// is worth trying. A refusal of the passkey itself, or a history that doesn't verify, is not.
+    nonisolated static func isNotHere(_ error: any Error) -> Bool {
+        if error is URLError { return true }
+        switch error {
+        case JoinError.refused: return true
+        case JoinError.rejected(let code, _): return code == "unavailable"
+        case SessionError.insecureHome: return true
+        default: return false
+        }
+    }
+
     /// A home the person typed for passkey sign-in: a home's address (`https://host`, the library's place there named by
     /// `account`) or a whole library address (`<library ID> <home address>`), which then names its own library.
     nonisolated static func parseHome(_ text: String, account: String) -> (account: String, home: URL)? {

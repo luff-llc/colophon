@@ -761,6 +761,22 @@ import ColophonKeys
         #expect(DeviceLibraryFlow.parseHome("mini.example", account: id) == nil)
     }
 
+    /// A library with several homes: the service's answer names each place, and sign-in moves to the next place only when
+    /// one can't be reached or doesn't hold the library, never when the passkey or the history is refused.
+    @Test func passkeySignInTriesEveryPlaceTheServiceNames() throws {
+        let id = String(repeating: "ab", count: 32)
+        let answer = try JSONSerialization.data(withJSONObject: ["found": true, "library": id,
+            "homes": ["https://a.example/v1/libraries/\(id)", "http://plain.example/x", "https://b.example/v1/libraries/\(id)"]])
+        let hosts: [String?] = HomeProvisioning.places(answer, account: id).map { $0.host() }
+        #expect(hosts == ["a.example", "b.example"])
+        #expect(HomeProvisioning.places(answer, account: String(repeating: "cd", count: 32)).isEmpty)
+        #expect(DeviceLibraryFlow.isNotHere(URLError(.cannotConnectToHost)))
+        #expect(DeviceLibraryFlow.isNotHere(JoinError.refused(status: 404, code: nil)))
+        #expect(DeviceLibraryFlow.isNotHere(JoinError.rejected(code: "unavailable", detail: "")))
+        #expect(!DeviceLibraryFlow.isNotHere(JoinError.rejected(code: "badSignature", detail: "")))
+        #expect(!DeviceLibraryFlow.isNotHere(SessionError.destinationChanged))
+    }
+
     /// A device signs a key change only when its whole change adds that device's own key to its own library.
     @Test func aKeyChangeIsSignedOnlyWhenItAddsThisDeviceAlone() throws {
         let account = String(repeating: "ab", count: 32)
