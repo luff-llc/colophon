@@ -1,7 +1,8 @@
 //! `colophon import books FILE [--dry-run]`: bring a reading history into `reading.books`.
 //!
 //! Reads a Booklist CSV export (`index,Title,Author,Format,Status,Ownership,Added date,Started
-//! date,Finished date,Archived`) or the JSON shape the JavaScript CLI took (`items` and `notes`).
+//! date,Finished date,Archived`), the JSON shape the JavaScript CLI took (`items` and `notes`), a
+//! Goodreads library export or a saved Amazon wish-list page (`sources`).
 //! It runs as this directory's device member, so it needs a library made with `create` here.
 //!
 //! The rules, from what a history is worth to its owner:
@@ -26,6 +27,8 @@ use colophon_core::v05::account::CallResult;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod sources;
+
 const BOOKS: &str = "reading.books";
 
 /// One book as the source has it, already mapped.
@@ -37,6 +40,8 @@ pub struct SourceBook {
     pub id: String,
     pub title: String,
     pub creator: String,
+    /// A checked ISBN-10 or ISBN-13, when the source has one.
+    pub isbn: Option<String>,
     /// The plan to write, if the source says more than "unplanned".
     pub plan: Option<Plan>,
     /// The holding to write, if the source says who has the book.
@@ -127,6 +132,9 @@ pub fn parse(bytes: &[u8]) -> CliResult<Parsed> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| CliError::Usage("the export is not UTF-8 text".into()))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if sources::is_amazon_list(text) {
+        return sources::parse_amazon_list(text);
+    }
     if text.trim_start().starts_with('{') {
         let value: Value = serde_json::from_str(text)
             .map_err(|_| CliError::Usage("could not read the export as JSON".into()))?;
@@ -185,6 +193,9 @@ fn parse_csv(text: &str) -> CliResult<Parsed> {
     let Some((header, rows)) = records.split_first() else {
         return Err(CliError::Usage("the CSV is empty".into()));
     };
+    if sources::is_goodreads(header) {
+        return sources::parse_goodreads(header, rows);
+    }
     let names: Vec<String> = header.iter().map(|h| fold(h)).collect();
     let col = |name: &str| names.iter().position(|n| n == name);
     let title_at =
@@ -250,6 +261,7 @@ fn parse_csv(text: &str) -> CliResult<Parsed> {
             format: get("format"),
             started: get("started date"),
             finished: get("finished date"),
+            isbn: None,
             source: Value::Object(source),
         };
         map_book(fields, &mut out);
@@ -308,6 +320,7 @@ fn parse_json(value: &Value) -> CliResult<Parsed> {
             format: text(&item["format"]),
             started: text(&item["started_date"]),
             finished: text(&item["finished_date"]),
+            isbn: sources::isbn(&text(&item["isbn"])),
             source: Value::Object(source),
         };
         map_book(fields, &mut out);
@@ -380,6 +393,7 @@ struct Fields {
     format: String,
     started: String,
     finished: String,
+    isbn: Option<String>,
     source: Value,
 }
 
@@ -454,6 +468,7 @@ fn map_book(f: Fields, out: &mut Parsed) {
         id: f.id,
         title: f.title,
         creator: f.creator,
+        isbn: f.isbn,
         plan,
         holding,
         source: f.source,
@@ -611,8 +626,44 @@ struct Existing {
     has_holding: bool,
 }
 
+/// A book the library has, as its list row shows it, for matching another source's copy.
+struct Held {
+    id: String,
+    title: String,
+    names: HashSet<String>,
+    isbn: Option<String>,
+    status: String,
+}
+
+enum Found<'a> {
+    /// Same ISBN, or same title and a shared author name.
+    Same(&'a Held, &'static str),
+    /// Same title, authors that don't agree: added, and listed for a look.
+    TitleOnly(&'a Held),
+}
+
+fn find_held<'a>(shelf: &'a [Held], b: &SourceBook) -> Option<Found<'a>> {
+    if let Some(i) = &b.isbn {
+        if let Some(h) = shelf.iter().find(|h| h.isbn.as_ref() == Some(i)) {
+            return Some(Found::Same(h, "isbn"));
+        }
+    }
+    let title = sources::title_key(&b.title);
+    if title.is_empty() {
+        return None;
+    }
+    let names = sources::name_words(&b.creator);
+    let same_title: Vec<&Held> = shelf.iter().filter(|h| h.title == title).collect();
+    same_title
+        .iter()
+        .find(|h| !h.names.is_disjoint(&names))
+        .map(|h| Found::Same(h, "titleAndAuthor"))
+        .or_else(|| same_title.first().map(|h| Found::TitleOnly(h)))
+}
+
 #[derive(Default)]
 struct Counts {
+    matched: usize,
     added: usize,
     unchanged: usize,
     removed: usize,
@@ -662,6 +713,7 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
     // What the library has: one bounded read per page, then one detail per source book present.
     let mut existing: HashMap<String, Existing> = HashMap::new();
     let mut live = HashSet::new();
+    let mut shelf: Vec<Held> = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
         let mut input = json!({"limit": 100});
@@ -672,6 +724,13 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
         for row in page["rows"].as_array().into_iter().flatten() {
             if let Some(id) = row["id"].as_str() {
                 live.insert(id.to_string());
+                shelf.push(Held {
+                    id: id.to_string(),
+                    title: sources::title_key(row["title"].as_str().unwrap_or("")),
+                    names: sources::name_words(row["creator"].as_str().unwrap_or("")),
+                    isbn: row["isbn"].as_str().and_then(sources::isbn),
+                    status: row["status"].as_str().unwrap_or("").to_string(),
+                });
             }
         }
         match page["next"].as_str() {
@@ -728,6 +787,10 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
 
     let mut c = Counts::default();
     let mut refusals = Vec::new();
+    let mut matched = Vec::new();
+    let mut maybe_same = Vec::new();
+    // A source book the library already has under another ID: notes follow it there.
+    let mut moved: HashMap<String, String> = HashMap::new();
     let mut wrote = false;
     for b in &parsed.books {
         let found = existing.get(&b.id);
@@ -735,11 +798,51 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
             c.removed += 1;
             continue;
         }
+        if found.is_none() {
+            match find_held(&shelf, b) {
+                Some(Found::Same(h, by)) => {
+                    c.matched += 1;
+                    moved.insert(b.id.clone(), h.id.clone());
+                    let fill = b.plan.as_ref().filter(|_| h.status == "unplanned");
+                    matched.push(json!({"row": b.row, "id": b.id, "title": b.title, "inLibrary": h.id, "by": by,
+                        "fillsPlan": fill.map(|p| p.status)}));
+                    if let Some(p) = fill {
+                        let cmd = json!({"id": h.id, "status": p.status, "started": p.started, "finished": p.finished});
+                        if dry_run {
+                            c.plans += 1;
+                        } else {
+                            match write(
+                                &mut session,
+                                "setPlan",
+                                cmd,
+                                &format!("import:{}:plan:{}", b.id, h.id),
+                            ) {
+                                Ok(_) => {
+                                    wrote = true;
+                                    c.plans += 1;
+                                }
+                                Err(err) => refusals.push(refusal(b, "setPlan", &err)),
+                            }
+                        }
+                    } else if b.plan.is_some() {
+                        c.plans_unchanged += 1;
+                    }
+                    continue;
+                }
+                Some(Found::TitleOnly(h)) => {
+                    maybe_same.push(json!({"row": b.row, "id": b.id, "title": b.title, "creator": b.creator, "inLibrary": h.id}));
+                }
+                None => {}
+            }
+        }
         let mut plan_expect: Option<String> = None;
         let new = found.is_none();
         if new {
             let mut add =
                 json!({"id": b.id, "title": b.title, "creator": b.creator, "source": b.source});
+            if let Some(i) = &b.isbn {
+                add["isbn"] = json!(i);
+            }
             if let Some(p) = &b.plan {
                 add["source_plan"] =
                     json!({"status": p.status, "started": p.started, "finished": p.finished});
@@ -824,6 +927,7 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
         live.insert(b.id.clone());
     }
     for n in &parsed.notes {
+        let book = moved.get(&n.book).unwrap_or(&n.book);
         let exists = matches!(
             session.call(&format!("{BOOKS}__note"), json!({"id": n.id}), None),
             Ok(CallResult::Read { value }) if value.get("value").is_some() || value["reason"] == "deleted"
@@ -832,7 +936,7 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
             c.notes_unchanged += 1;
             continue;
         }
-        if !live.contains(&n.book) {
+        if !live.contains(book) {
             refusals
                 .push(json!({"kind": "addNote", "row": n.row, "id": n.id, "reason": "noLiveBook"}));
             continue;
@@ -841,7 +945,7 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
             c.notes += 1;
             continue;
         }
-        let cmd = json!({"id": n.id, "book": n.book, "text": n.text, "quote": n.quote, "location": n.location, "source": n.source});
+        let cmd = json!({"id": n.id, "book": book, "text": n.text, "quote": n.quote, "location": n.location, "source": n.source});
         match write(&mut session, "addNote", cmd, &format!("import:{}:note", n.id)) {
             Ok(_) => {
                 wrote = true;
@@ -884,10 +988,10 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
     let duplicates = parsed.duplicates();
     let word = if dry_run { "would add" } else { "added" };
     let text = format!(
-        "{} rows read ({}): {word} {} books, {} already here, {} removed and left removed; plans {} set, {} left as edited; holdings {} set, {} kept; notes {} added, {} already here. {} finishes known only to the year or month. {} rows need a look, {} titles appear more than once, {} refused.{}",
-        parsed.rows, parsed.format, c.added, c.unchanged, c.removed, c.plans, c.plans_unchanged,
+        "{} rows read ({}): {word} {} books, {} already here, {} already here under another source, {} removed and left removed; plans {} set, {} left as edited; holdings {} set, {} kept; notes {} added, {} already here. {} finishes known only to the year or month. {} rows need a look, {} titles appear more than once, {} added books share a title with one already here, {} refused.{}",
+        parsed.rows, parsed.format, c.added, c.unchanged, c.matched, c.removed, c.plans, c.plans_unchanged,
         c.holdings, c.holdings_unchanged, c.notes, c.notes_unchanged, year_only, issues.len(),
-        duplicates.len(), refusals.len(),
+        duplicates.len(), maybe_same.len(), refusals.len(),
         if dry_run { " Nothing was written." } else { "" }
     );
     let exit = if refusals.is_empty() { 0 } else { 1 };
@@ -895,11 +999,11 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
         value: json!({
             "ok": refusals.is_empty(), "dryRun": dry_run, "file": path,
             "source": {"format": parsed.format, "rows": parsed.rows, "books": parsed.books.len(), "notes": parsed.notes.len()},
-            "books": {"added": c.added, "unchanged": c.unchanged, "removedLeftAlone": c.removed, "byStatus": by_status, "yearOrMonthOnlyFinishes": year_only},
+            "books": {"added": c.added, "unchanged": c.unchanged, "matched": c.matched, "removedLeftAlone": c.removed, "byStatus": by_status, "yearOrMonthOnlyFinishes": year_only},
             "plans": {"set": c.plans, "leftAsEdited": c.plans_unchanged},
             "holdings": {"set": c.holdings, "kept": c.holdings_unchanged},
             "notes": {"added": c.notes, "unchanged": c.notes_unchanged},
-            "issues": issues, "duplicates": duplicates, "refusals": refusals, "published": published,
+            "issues": issues, "duplicates": duplicates, "matched": matched, "sameTitleAdded": maybe_same, "refusals": refusals, "published": published,
         }),
         text: Some(text),
         exit,

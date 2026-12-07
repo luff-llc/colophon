@@ -1358,4 +1358,31 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     assert_eq!(edited["result"]["value"]["value"]["currentReading"]["status"], "reading");
     let all = rig.ok(&["call", "books", "--input", "{}"]);
     assert_eq!(all["result"]["value"]["value"]["total"], 4);
+
+    // A saved wish-list page: a book already here (another edition) is matched, not added
+    // again, and keeps its plan; a new book comes in as Want to Read; a cable is left out.
+    let page = rig.root.join("wishlist.html");
+    std::fs::write(
+        &page,
+        r#"<li><a id="itemName_I1" title="Synthetic Classic: A Novel" href="/dp/B000000001/">x</a>
+<span id="item-byline-I1">by Writer A (Kindle Edition)</span></li>
+<li><a id="itemName_I2" title="Another Synthetic Book" href="/dp/B000000002/">x</a>
+<span id="item-byline-I2">by Writer E (Paperback)</span>
+<span id="itemAddedDate_I2">Item added December 1, 2026</span></li>
+<li><a id="itemName_I3" title="Cable" href="/dp/B000000003/">x</a><span id="item-byline-I3"></span></li>"#,
+    )
+    .unwrap();
+    rig.later(5 * SEC);
+    let wish = rig.ok(&["import", "books", page.to_str().unwrap()]);
+    assert_eq!(wish["source"]["format"], "amazon-wishlist-html", "{wish}");
+    assert_eq!(wish["books"]["added"], 1);
+    assert_eq!(wish["books"]["matched"], 1);
+    assert_eq!(wish["matched"][0]["inLibrary"], "booklist:1");
+    assert_eq!(wish["issues"][0]["reason"], "notABookLeftOut");
+    let kept = rig.ok(&["call", "book", "--input", r#"{"id":"booklist:1"}"#]);
+    assert_eq!(kept["result"]["value"]["value"]["currentReading"]["status"], "finished");
+    let new = rig.ok(&["call", "book", "--input", r#"{"id":"amazon-wishlist:B000000002"}"#]);
+    let new = &new["result"]["value"]["value"];
+    assert_eq!(new["currentReading"]["status"], "wantToRead", "{new}");
+    assert_eq!(new["extensions"]["source"]["added"], "December 1, 2026");
 }
