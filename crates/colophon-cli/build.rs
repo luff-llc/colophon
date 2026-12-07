@@ -15,8 +15,8 @@ fn main() {
     println!("cargo:rerun-if-changed=../../.git/index");
     let commit = std::env::var("COLOPHON_COMMIT").ok().or_else(|| {
         let head = git(&["rev-parse", "--short=8", "HEAD"])?;
-        let dirty = git(&["status", "--porcelain", "--untracked-files=no"])
-            .is_some_and(|s| !s.is_empty());
+        let dirty =
+            git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
         Some(if dirty { format!("{head}+") } else { head })
     });
     println!(
