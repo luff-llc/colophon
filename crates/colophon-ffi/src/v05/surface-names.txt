@@ -64,9 +64,9 @@ AccountEngine.blob_manifest_json
 AccountEngine.budget_scope_unavailable
 AccountEngine.combine_plan_json
 AccountEngine.combine_run
+AccountEngine.controllers
 AccountEngine.copy_plan_json
 AccountEngine.copy_run
-AccountEngine.controllers
 AccountEngine.exchange_abort
 AccountEngine.exchange_answer
 AccountEngine.exchange_begin_call
@@ -545,6 +545,8 @@ fn:books_import_preview
 fn:books_import_preview_files
 fn:books_import_writes
 fn:books_import_writes_files
+fn:books_lookup_rank
+fn:books_lookup_requests
 fn:library_tools_begin
 fn:library_tools_failed
 fn:library_tools_proposed

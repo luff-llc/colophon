@@ -21687,6 +21687,37 @@ public func booksImportWritesFiles(names: [String], lengths: [UInt32], data: Dat
 })
 }
 /**
+ * The ranked editions for one book from the answers the app fetched (`answers_json`: an
+ * array of `{"source","status","body"}`, body as text): `{"editions":[...],"failures":[...]}`,
+ * each edition with its covers, the sources' IDs, `confidence` (`sure`, `likely`,
+ * `unsure`), `automatic` on the one an automatic fill may take, and the attribution to show.
+ */
+public func booksLookupRank(queryJson: String, answersJson: String, googleKey: String?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_books_lookup_rank(
+        FfiConverterString.lower(queryJson),
+        FfiConverterString.lower(answersJson),
+        FfiConverterOptionString.lower(googleKey),uniffiCallStatus
+    )
+})
+}
+/**
+ * The catalogue requests for one book (`query_json`: `{"title","creator","isbn"?}`): a JSON
+ * array of `{"source","url"}` for the app to GET. Only the title, author and ISBN go out;
+ * Google Books is included only with `google_key`, which the app holds, never the library.
+ * Pure (`colophon_books::lookup::requests`).
+ */
+public func booksLookupRequests(queryJson: String, googleKey: String?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_books_lookup_requests(
+        FfiConverterString.lower(queryJson),
+        FfiConverterOptionString.lower(googleKey),uniffiCallStatus
+    )
+})
+}
+/**
  * Read one MCP message (`body`, a JSON-RPC object) from a chat app paired through the
  * gateway. `tools_json` is the device's own tool list (the engine's `tools_json`); the
  * pairing sees its reads and, when `may_propose`, its operations as proposals, never a write.
@@ -21945,6 +21976,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_books_import_writes_files() != 23726) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_books_lookup_rank() != 29663) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_books_lookup_requests() != 41521) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_library_tools_begin() != 55329) {

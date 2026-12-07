@@ -144,6 +144,9 @@ public enum HistoryAccess: String, Sendable {
 }
 
 public struct SessionConfiguration: Sendable {
+    #if DEBUG
+    var rehearsal = false
+    #endif
     public let memberLabel: String
     public let memberKind: AccountMemberKind
     public let namespaces: [String]
