@@ -768,8 +768,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
   };
 
   /**
-   * Release one provisioned slot that holds no genesis (never appointed) and is not suspended,
-   * in three steps, so the door's lock is never held while work on the slot drains:
+   * Release a provisioned slot eligible for sweeping or explicitly released, in three steps, so the door's lock is never held while work on the slot drains:
    *
    * 1. Under the provisioning lock (`startRelease`), never waiting on the slot's own lock: if the
    *    slot looks unclaimed, it is marked for release and taken out of dispatch (new requests answer refused:notProvisioned, long polls
@@ -790,8 +789,14 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
    * claimed it is, appointed or suspended, by the same three steps. `done` resolves to whether
    * the slot was removed.
    */
+  async function sweepEligible(s, unclaimedDue) {
+    const status = s.home.status();
+    if (status.testCopyExpired === true) return true;
+    return unclaimedDue && !status.appointed && !await claimed(s);
+  }
+
   const releases = new Map(); // slot name -> the promise of its release's end
-  async function startRelease(name, e, { force = false } = {}) {
+  async function startRelease(name, e, { force = false, unclaimedDue = true } = {}) {
     if (releases.has(name)) return null;
     let s;
     // A slot that cannot be opened now (503), or whose release was interrupted after it left
@@ -799,7 +804,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     try { s = await slot(name); } catch (error) { if (error instanceof HttpError && (error.status === 503 || error.status === 404)) return null; throw error; }
     // A first look at the state as it stands, without waiting for the slot's lock (a slow request
     // may hold it): the decision is made again under that lock in step 3, before anything goes.
-    if (!force && await claimed(s)) return null;
+    if (!force && !await sweepEligible(s, unclaimedDue)) return null;
     s.releasing = true;
     homeSlots.delete(name);
     for (const waiter of [...s.waiters]) waiter.wake();
@@ -811,7 +816,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       s.closing = true;
       await s.chain;
       await reach(`release drained ${name}`);
-      const trash = await provisionLock(() => finishRelease(name, e, s, force));
+      const trash = await provisionLock(() => finishRelease(name, e, s, force, unclaimedDue));
       // The released directory was renamed aside under the lock; it is removed outside it.
       if (trash) await fsp.rm(trash, { recursive: true, force: true });
       return trash !== null;
@@ -819,11 +824,11 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     releases.set(name, done);
     return { done }; // wrapped: an async function returning the promise itself would wait for it
   }
-  async function finishRelease(name, e, s, force = false) {
+  async function finishRelease(name, e, s, force, unclaimedDue) {
     const same = table.get(name) === e && slots.get(name) === s && !s.released;
     const trash = path.join(path.resolve(dataDir), `${RELEASED_PREFIX}${name}.${randomBytes(8).toString('hex')}`);
     const removed = same && await s.home.lock(async () => {
-      if (!force && await claimed(s)) return false;
+      if (!force && !await sweepEligible(s, unclaimedDue)) return false;
       const refuse = () => Promise.reject(new Error(`slot ${name} was released`));
       s.released = true;
       await s.home.replayLock(() => s.home.closeReplay());
@@ -847,21 +852,18 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     return trash;
   }
 
-  /** A provisioned slot holding no genesis `unclaimedHours` after it was provisioned is
-   * released (on the relay's clock), and the sweep waits for those releases to end, outside the
-   * provisioning lock. Configured slots never are released. An appointed home is never released:
-   * it witnesses and receipts until the account's revocation of it is final. A suspended slot is
-   * never released either. */
-  async function sweepUnclaimed() {
+  /** Release expired signed test copies and old slots holding no genesis. The sweep waits
+   * outside the provisioning lock, and configured slots remain under operator control. */
+  async function sweepProvisioned() {
     const started = await provisionLock(async () => {
       const now = clock();
       const out = [];
       for (const name of [...table.keys()]) {
         const e = table.get(name);
-        if (configured.has(name) || now - e.at < provisioning.unclaimedHours * 3_600_000) continue;
-        // Appointed is for good (HomeSlot.appointed): no lock, no module call to find it claimed.
-        if (slots.get(name)?.home?.appointed === true) continue;
-        const started = await startRelease(name, e);
+        if (configured.has(name)) continue;
+        const unclaimedDue = now - e.at >= provisioning.unclaimedHours * 3_600_000;
+        if (!unclaimedDue && !slots.get(name)?.home?.appointed) continue;
+        const started = await startRelease(name, e, { unclaimedDue });
         if (started) out.push(started.done);
       }
       return out;
@@ -998,7 +1000,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     // for before the request is decided. A grant request sweeps only once its call passes the
     // module's stateless judgement (possession, account, audience, purpose, args): anything else
     // is refused under the lock as before, having started nothing.
-    if (route !== 'grant' || grantPassesEarly(call, body)) await sweepUnclaimed();
+    if (route !== 'grant' || grantPassesEarly(call, body)) await sweepProvisioned();
     const answer = await afterRelease(asked.slot, async (waitFor) => {
       const valid = typeof asked.slot === 'string' && SLOT.test(asked.slot);
       const occupied = valid && (configured.has(asked.slot)
@@ -1593,7 +1595,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     try { await slot(name); }
     catch (error) { if (!(error instanceof HttpError && error.status === 503)) throw error; }
   }
-  if (table.size > 0) await sweepUnclaimed();
+  if (table.size > 0) await sweepProvisioned();
   // The timer runs whenever a home slot may exist: provisioning adds slots at run time, and
   // `tickAll` reads the slot table on every pass.
   if ((homeSlots.size > 0 || provisioning.enabled) && tickMs > 0) { timer = setInterval(timedTick, tickMs); timer.unref?.(); }

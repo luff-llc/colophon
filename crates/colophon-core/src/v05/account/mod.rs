@@ -134,7 +134,7 @@
 //! | (new) proposals (§11.6) | [`Account::proposals`], [`Account::begin_propose`], [`Account::begin_resolution`] |
 mod action;
 mod combine;
-pub use combine::{CombineHost, CombinePlan, CopyPlan};
+pub use combine::{CombineHost, CombinePlan, CopyPlan, ImportDestination, ImportIssue, ImportReport};
 mod law_view;
 pub use law_view::LawView;
 mod create;

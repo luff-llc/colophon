@@ -458,8 +458,53 @@ impl Session {
 
     pub(crate) fn publish_imports(
         &mut self,
-        batches: Vec<(String, colophon_core::imports::ImportBatch)>,
+        mut batches: Vec<(String, colophon_core::imports::ImportBatch)>,
+        mut read_blob: impl FnMut(&str, &str) -> CliResult<Vec<u8>>,
     ) -> CliResult<()> {
+        use colophon_core::blobs::{BlobManifest, CHUNK_BYTES};
+        use colophon_core::v05::engine::blobs::BlobAvailability;
+        let mut sealed = std::collections::BTreeMap::<_, BlobManifest>::new();
+        // Authenticate and reseal every needed blob before signing any of the import records.
+        for (namespace, batch) in &mut batches {
+            for child in &mut batch.children {
+                if child.kind != "colophon.blobPublish" {
+                    continue;
+                }
+                let source: BlobManifest = serde_json::from_value(child.payload["manifest"].clone())
+                    .map_err(|error| CliError::local(error.to_string()))?;
+                let descriptor = source.descriptor;
+                let key = (namespace.clone(), descriptor.digest.clone());
+                if let Some(manifest) = sealed.get(&key) {
+                    child.payload["manifest"] = json!(manifest);
+                    continue;
+                }
+                let manifest = match self.engine.blob_manifest(namespace, &descriptor.digest)? {
+                    Outcome::Success { value, .. } if value.descriptor == descriptor
+                        && self.engine.blob_availability(namespace, &descriptor.digest)? == BlobAvailability::Complete => value,
+                    _ => {
+                        let data = zeroize::Zeroizing::new(read_blob(namespace, &descriptor.digest)?);
+                        let mut writer = match self.engine.begin_blob(
+                            namespace, descriptor.media_type.clone(), fresh()?,
+                        )? {
+                            Outcome::Success { value, .. } => value,
+                            Outcome::Failure { reason, detail, .. } =>
+                                return Err(CliError::refused(&reason, &detail)),
+                        };
+                        for part in data.chunks(CHUNK_BYTES) {
+                            let store = writer.push(part).map_err(|e| CliError::local(e.to_string()))?;
+                            self.store_chunks(&[store])?;
+                        }
+                        let manifest = writer.finish().map_err(|e| CliError::local(e.to_string()))?;
+                        if manifest.descriptor != descriptor {
+                            return Err(CliError::local("the source blob did not match its signed descriptor"));
+                        }
+                        manifest
+                    }
+                };
+                child.payload["manifest"] = json!(manifest);
+                sealed.insert(key, manifest);
+            }
+        }
         for (namespace, batch) in batches {
             let action = self
                 .engine
@@ -578,6 +623,33 @@ impl Session {
             .into_iter()
             .find(|t| t.name == tool)
             .and_then(|t| t.effect)
+    }
+
+    /// Fetch optional chunks through this reader's normal signed exchange.
+    pub(crate) fn import_blob(
+        &mut self,
+        env: &mut Env,
+        namespace: &str,
+        digest: &str,
+    ) -> CliResult<Vec<u8>> {
+        use colophon_core::blobs::BlobRead;
+        match self.engine.read_blob(namespace, digest)? {
+            BlobRead::Available(bytes) => return Ok(bytes),
+            BlobRead::Missing => {}
+            BlobRead::Inaccessible(detail) | BlobRead::Invalid(detail) =>
+                return Err(CliError::refused("unavailable", &detail)),
+        }
+        self.sync_required(env)?;
+        let homes = self.engine.exchange_homes();
+        for home in homes {
+            if self.engine.exchange_want_blob(&home.id, namespace, digest)? != 0 {
+                self.sync_required(env)?;
+                if let BlobRead::Available(bytes) = self.engine.read_blob(namespace, digest)? {
+                    return Ok(bytes);
+                }
+            }
+        }
+        Err(CliError::refused("unavailable", &format!("cannot read blob {namespace}/{digest}")))
     }
 
     /// Sync a step that must finish before a multi-library operation can continue.

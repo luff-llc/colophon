@@ -6442,6 +6442,10 @@ fn releasing_a_test_copy_requires_its_amend_key_and_the_exact_generation() {
     let action = copy.account.begin_home_call(&key, &release, [1; 32]).unwrap();
     let signatures = copy.host.sign(action.steps());
     assert!(copy.account.finish(action, signatures).is_err(), "ordinary libraries cannot be released");
+    let ordinary = colophon_core::v05::history::verify_history(
+        copy.account.objects(), &Persisted::default(), T0,
+    );
+    assert!(!ordinary.state.unwrap().test_copy_expired(T0 + HOUR));
 
     let law = copy.account.test_copy_law((T0 + HOUR) as u64).unwrap();
     let evidence = copy.account.begin_law_evidence(
@@ -6461,6 +6465,9 @@ fn releasing_a_test_copy_requires_its_amend_key_and_the_exact_generation() {
     hold_head_at(&mut copy.account, &copy.host, &home, T0);
     let objects = copy.account.objects();
     let verdict = colophon_core::v05::history::verify_history(objects, &Persisted::default(), T0);
+    let state = verdict.state.as_ref().unwrap();
+    assert!(!state.test_copy_expired(T0 + HOUR - 1));
+    assert!(state.test_copy_expired(T0 + HOUR));
     let view = calls::AccountView::from_history_verifier(&verdict, objects, T0).unwrap();
     let config = calls::CallConfig {
         now_ms: T0,

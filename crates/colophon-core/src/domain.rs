@@ -398,6 +398,24 @@ impl State {
     pub(crate) fn publication_digest(&self, key: &str) -> Option<&str> {
         self.sidecar.publication_digest(key)
     }
+    pub(crate) fn blob_descriptor(&self, digest: &str) -> Option<&crate::blobs::BlobDescriptor> {
+        self.sidecar.blob_descriptor(digest)
+    }
+
+    pub(crate) fn import_evidence(&self, key: &str) -> Option<&Value> {
+        self.sidecar.evidence(key)
+    }
+
+    pub(crate) fn validate_import(
+        &self,
+        batch: &crate::imports::ImportBatch,
+        kind: Option<&crate::v05::kinds::Kind>,
+    ) -> crate::Result<()> {
+        let payload = serde_json::to_value(batch)?;
+        self.sidecar.validate_batch(&payload, &self.projection, kind)?;
+        Ok(())
+    }
+
     pub fn new(namespace: &str, kinds: Option<&Arc<Kinds>>) -> Self {
         Self {
             projection: ProjectionState::new(namespace, kinds),

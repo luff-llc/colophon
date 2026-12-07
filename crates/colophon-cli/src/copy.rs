@@ -3,7 +3,7 @@ use crate::commands::Reply;
 use crate::dir::{list_members, lock, select_member, MemberDir, KEY_FILE};
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
-use crate::owner::{create, split_home, DEVICE, OWNER};
+use crate::owner::{split_home, DEVICE, OWNER};
 use crate::transport::{home_result, HttpRequest};
 use colophon_core::v05::encoding::{encode_base64url, is_lower_hex};
 use colophon_core::v05::engine::exchange::Method;
@@ -81,7 +81,7 @@ fn reply(value: Value) -> Reply {
     }
 }
 
-pub(crate) fn run(env: &mut Env, serving: Option<&Session>, opts: Options) -> CliResult<Reply> {
+pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -> CliResult<Reply> {
     if opts.gc || opts.delete.is_some() {
         if opts.from.is_some()
             || opts.expires.is_some()
@@ -126,26 +126,24 @@ pub(crate) fn run(env: &mut Env, serving: Option<&Session>, opts: Options) -> Cl
         .as_deref()
         .ok_or_else(|| CliError::Usage("copy needs --from <member>".into()))?;
     let dir = select_member(&env.root, Some(from))?;
-    let (plan, declarations, source_home) = {
-        let opened;
-        let source = match serving {
-            Some(s) if s.dir.path == dir.path => s,
-            Some(_) => {
-                return Err(CliError::Usage(
-                    "from must name the member serving this tool".into(),
-                ))
-            }
-            None => {
-                opened = Session::open_snapshot(env, dir)?;
-                &opened
-            }
-        };
-        (
-            source.engine.account().copy_plan()?,
-            source.engine.account().declared_namespaces(),
-            source.member.home.clone(),
-        )
+    let mut opened;
+    let source = match serving {
+        Some(s) if s.dir.path == dir.path => s,
+        Some(_) => {
+            return Err(CliError::Usage(
+                "from must name the member serving this tool".into(),
+            ))
+        }
+        None => {
+            opened = if opts.dry_run {
+                Session::open_snapshot(env, dir)?
+            } else {
+                Session::open(env, dir)?
+            };
+            &mut opened
+        }
     };
+    let plan = source.engine.account().copy_plan()?;
     let days = opts
         .expires
         .as_deref()
@@ -162,7 +160,13 @@ pub(crate) fn run(env: &mut Env, serving: Option<&Session>, opts: Options) -> Cl
         .ok_or_else(|| {
             CliError::Usage("expires needs a positive number of days, such as 7d".into())
         })?;
-    let (source_origin, _) = split_home(&source_home)?;
+    if opts.dry_run {
+        let mut value = json!(plan);
+        value["expiresAt"] = json!(format_date(end));
+        return Ok(reply(value));
+    }
+    plan.imports.require_clear()?;
+    let (source_origin, _) = split_home(&source.member.home)?;
     let staging = std::env::var("COLOPHON_STAGING_PREFIX").ok();
     let home = staging.as_deref().map_or(source_origin.as_str(), |s| {
         let s = s.trim_end_matches('/');
@@ -172,52 +176,36 @@ pub(crate) fn run(env: &mut Env, serving: Option<&Session>, opts: Options) -> Cl
     if slot.is_some() {
         return Err(CliError::Usage("the staging home must be an origin".into()));
     }
-    if opts.dry_run {
-        return Ok(reply(
-            json!({"expiresAt":format_date(end),"counts":plan.counts}),
-        ));
-    }
     if plan.counts.is_empty() {
         return Err(CliError::Usage(
             "the source member has no readable namespace".into(),
         ));
     }
-    let spaces = plan.counts.keys().cloned().collect::<Vec<_>>().join(",");
-    let rows: Vec<_> = declarations
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|r| {
-            r["namespace"]
-                .as_str()
-                .is_some_and(|ns| plan.counts.contains_key(ns))
-        })
-        .cloned()
-        .collect();
-    let created = create(
+    let spaces = plan.counts.keys().cloned().collect::<Vec<_>>();
+    let created = crate::owner::create_import_destination(
         env,
-        &[
-            "--home".into(),
-            origin,
-            "--label".into(),
-            "Test copy".into(),
-            "--namespaces".into(),
-            spaces,
-        ],
-        Some((end as u64, &rows)),
+        &origin,
+        "Test copy",
+        &spaces,
+        &source.engine.account().declared_namespaces(),
+        Some(end as u64),
     )?;
     let id = created.value["account"]
         .as_str()
         .ok_or_else(|| CliError::local("creation returned no library ID"))?;
     let mut into = Session::open(env, MemberDir::new(&env.root, id, DEVICE)?)?;
     let batches = into.engine.account().copy_run(&plan)?;
-    into.publish_imports(batches)?;
+    into.publish_imports(batches, |namespace, digest| {
+        source.import_blob(env, namespace, digest)
+    })?;
     into.sync_required(env)?;
-    Ok(reply(json!({
-        "copy": id, "address": created.value["address"], "home": created.value["home"],
-        "keyFile": std::fs::canonicalize(into.dir.path.join(KEY_FILE))?,
-        "expiresAt": format_date(end), "counts": plan.counts,
-    })))
+    let mut value = json!(plan);
+    value["copy"] = json!(id);
+    value["address"] = created.value["address"].clone();
+    value["home"] = created.value["home"].clone();
+    value["keyFile"] = json!(std::fs::canonicalize(into.dir.path.join(KEY_FILE))?);
+    value["expiresAt"] = json!(format_date(end));
+    Ok(reply(value))
 }
 
 fn remove_copy(env: &mut Env, mut owner: Session) -> CliResult<()> {

@@ -24,6 +24,7 @@ use colophon_core::v05::write::calls::RequestSpec;
 use colophon_core::v05::write::{format_date, SignatureResult};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use support::{Host, SimHome, Wire, SEC, T0};
@@ -37,8 +38,8 @@ struct World {
     host: Host,
     home: String,
     owner_root: PathBuf,
-    provisioned: Option<(String, String)>,
-    sim: Option<SimHome>,
+    provisioned: BTreeMap<String, String>,
+    sims: BTreeMap<String, SimHome>,
 }
 
 struct Net {
@@ -115,20 +116,19 @@ impl Transport for Net {
                 assertion: None,
             };
             let raw = finish_request(&prepared, &sig).unwrap().raw;
-            w.provisioned = Some((base.to_string(), account.as_str().to_string()));
+            w.provisioned.insert(base.to_owned(), account.as_str().into());
             return Ok(Response {
                 status: 200,
                 headers: vec![],
                 body: raw,
             });
         }
-        let (base, account) = w
-            .provisioned
-            .clone()
+        let (base, account) = w.provisioned.iter()
+            .find(|(base, _)| req.url.strip_prefix(base.as_str()).is_some_and(|suffix| suffix.starts_with('/') || suffix.is_empty()))
             .expect("the slot is provisioned first");
-        assert!(req.url.starts_with(&base), "{}", req.url);
-        if w.sim.is_none() {
-            w.sim = Some(boot(w, &base, &account, now));
+        let base = base.clone();
+        if !w.sims.contains_key(&base) {
+            w.sims.insert(base.clone(), boot(w, &base, account, now));
         }
         let r = Request {
             ticket: 0,
@@ -138,8 +138,7 @@ impl Transport for Net {
             headers: req.headers.clone(),
             body: req.body.clone(),
         };
-        let World { host, sim, .. } = w;
-        Ok(sim.as_mut().unwrap().call(host, &r, now))
+        Ok(w.sims.get_mut(&base).unwrap().call(&w.host, &r, now))
     }
 }
 
@@ -174,8 +173,8 @@ impl Rig {
                 host,
                 home,
                 owner_root: owner_root.clone(),
-                provisioned: None,
-                sim: None,
+                provisioned: BTreeMap::new(),
+                sims: BTreeMap::new(),
             })),
             clock: Rc::new(Cell::new(T0 + 60 * SEC)),
             diag: Rc::new(RefCell::new(Vec::new())),
@@ -223,9 +222,7 @@ impl Rig {
     }
     fn home_ops(&self) -> usize {
         let w = self.world.borrow();
-        w.sim.as_ref().map_or(0, |s| {
-            s.files.keys().filter(|p| p.starts_with("ops/")).count()
-        })
+        w.sims.values().map(|s| s.files.keys().filter(|p| p.starts_with("ops/")).count()).sum()
     }
 }
 
@@ -242,7 +239,7 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     assert_eq!(keys, ["account", "head", "home", "seq"]);
     {
         let w = rig.world.borrow();
-        let sim = w.sim.as_ref().expect("the owner reached the home");
+        let sim = w.sims.get(&base).expect("the owner reached the home");
         assert_eq!(sim.account, invite["account"]);
         assert_eq!(sim.head_seq(), invite["seq"].as_u64().unwrap());
     }
@@ -448,4 +445,48 @@ fn grants_never_widen_and_only_test_homes_go_unnamed() {
     ] {
         assert!(!owner::looks_like_test_home(production), "{production}");
     }
+}
+
+#[test]
+fn combine_creates_the_kept_library_and_closes_in_one_run() {
+    let rig = Rig::new();
+    let cli = |argv: &[&str]| {
+        rig.clock.set(rig.clock.get() + 5 * SEC);
+        let mut env = rig.env(&rig.owner_root);
+        let args = args::parse(&strs(argv)).unwrap();
+        colophon_cli::commands::run(&mut env, &args)
+            .unwrap_or_else(|error| {
+                let world = rig.world.borrow();
+                let homes = world.sims.values().map(|sim| (
+                    &sim.account, sim.head_seq(), sim.files.keys().filter(|path| path.starts_with("ops/")).count(),
+                    &sim.requests[sim.requests.len().saturating_sub(25)..],
+                )).collect::<Vec<_>>();
+                panic!("{argv:?}: {error}; diagnostics {:?}; homes {homes:?}", rig.diag.borrow())
+            })
+            .value
+    };
+    let made = cli(&["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    let left = made["account"].as_str().unwrap();
+    let device = format!("{left}/device");
+    assert_eq!(cli(&["--as", &device, "write", "notes", "createNotebook",
+        r#"{"id":"one","title":"One"}"#])["published"], true);
+    let plan = cli(&["combine", "--from", left, "--into-new", "--dry-run"]);
+    assert_eq!(plan["operations"]["notes"]["createNotebook"], 1);
+    assert_eq!(rig.world.borrow().provisioned.len(), 1);
+    let source_home = made["home"].as_str().unwrap();
+    let before_close = rig.world.borrow().sims[source_home].head_seq();
+    let combined = cli(&["combine", "--from", left, "--into-new", "--label", "Kept"]);
+    assert_eq!(rig.world.borrow().sims[source_home].head_seq(), before_close + 2);
+    let kept = combined["combinedInto"]["into"].as_str().unwrap();
+    assert_ne!(kept, left);
+    let member = format!("{kept}/device");
+    let read = cli(&["--as", &member, "read", "notes", "notebooks"]);
+    assert!(read.to_string().contains("One"), "{read}");
+    let args = args::parse(&strs(&["--as", &device, "write", "notes", "createNotebook",
+        r#"{"id":"closed","title":"Closed"}"#])).unwrap();
+    let refusal = colophon_cli::commands::run(&mut rig.env(&rig.owner_root), &args)
+        .err().expect("the local source device must refuse a write after close");
+    assert_eq!(refusal.reason(), "notGranted");
+    assert_eq!(cli(&["combine", "--from", left, "--into", &member])["combinedInto"],
+        combined["combinedInto"]);
 }

@@ -327,6 +327,13 @@ impl State {
             .checked_mul(1000)
     }
 
+    /// Whether the signed test-copy expiry has passed on this clock.
+    pub fn test_copy_expired(&self, now_ms: i64) -> bool {
+        u64::try_from(now_ms).ok().is_some_and(|now| {
+            self.test_copy_expiry().is_some_and(|expiry| now >= expiry)
+        })
+    }
+
     /// Revision under which the next amendment is judged. The genesis law starts at revision zero.
     pub fn law_revision(&self) -> u64 {
         self.law_in_force().revision

@@ -406,6 +406,18 @@ pub fn admit_opened(
         return Admission::Refused(Reason::OutOfScope);
     }
     let payload = plaintext.get("payload").unwrap_or(&Value::Null);
+    if kind == crate::imports::BATCH_KIND {
+        if let Some(children) = payload["children"].as_array() {
+            for child in children {
+                if child["kind"].as_str().is_some_and(crate::domains::import::blob_kind) {
+                    let admission = admit_opened(child, entry, terms);
+                    if admission != Admission::Admitted {
+                        return admission;
+                    }
+                }
+            }
+        }
+    }
     match terms.conditions_on(payload) {
         super::terms::Truth::True => Admission::Admitted,
         super::terms::Truth::False => Admission::Refused(Reason::OutOfScope),

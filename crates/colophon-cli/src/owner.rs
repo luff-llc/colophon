@@ -429,10 +429,32 @@ fn provision(
     Ok((answer.body, generation))
 }
 
-pub(crate) fn create(
+pub(crate) const COMBINE_IMPORTER: &str = "importer";
+
+struct InitialImport<'a> {
+    declarations: &'a [Value],
+    copy_expiry: Option<u64>,
+}
+
+pub(crate) fn create_import_destination(
+    env: &mut Env,
+    origin: &str,
+    label: &str,
+    spaces: &[String],
+    declarations: &Value,
+    copy_expiry: Option<u64>,
+) -> CliResult<Reply> {
+    let rows = declarations.as_array().ok_or_else(|| CliError::local("invalid namespaces"))?;
+    create(env, &[
+        "--home".into(), origin.into(), "--label".into(), label.into(),
+        "--namespaces".into(), spaces.join(","),
+    ], Some(InitialImport { declarations: rows, copy_expiry }))
+}
+
+fn create(
     env: &mut Env,
     rest: &[String],
-    copy: Option<(u64, &[Value])>,
+    import: Option<InitialImport<'_>>,
 ) -> CliResult<Reply> {
     let o = Opts::parse(
         rest,
@@ -462,14 +484,14 @@ pub(crate) fn create(
     spaces.dedup();
     if let Some(n) = spaces
         .iter()
-        .find(|n| copy.is_none() && !NAMESPACES.contains(&n.as_str()))
+        .find(|n| import.is_none() && !NAMESPACES.contains(&n.as_str()))
     {
         return Err(usage(format!(
             "`{n}` is not a built-in namespace: create the library, then add it with \
              `colophon namespace add`"
         )));
     }
-    if copy.is_none() && list_members(&env.root)?.iter().any(|m| m.name == OWNER) {
+    if import.is_none() && list_members(&env.root)?.iter().any(|m| m.name == OWNER) {
         return Err(usage(
             "this directory already holds a library's key: use another --dir for a new library",
         ));
@@ -480,10 +502,11 @@ pub(crate) fn create(
     let owner_key = KeyFile::generate()?;
     let owner_id = identity_of(&owner_key)?;
     let me = owner_id.id();
-    let declarations: Vec<_> = copy
+    let declarations: Vec<_> = import.as_ref()
         .into_iter()
-        .flat_map(|(_, rows)| rows.iter())
-        .filter(|r| r["kinds"].as_array().is_some_and(|k| !k.is_empty()))
+        .flat_map(|setup| setup.declarations.iter())
+        .filter(|r| r["kinds"].as_array().is_some_and(|k| !k.is_empty())
+            && r["namespace"].as_str().is_some_and(|ns| spaces.iter().any(|s| s == ns)))
         .map(
             |r| colophon_core::v05::write::records::NamespaceDeclaration {
                 namespace: r["namespace"].as_str().unwrap_or_default().to_owned(),
@@ -535,52 +558,57 @@ pub(crate) fn create(
     }
     let mut owner = Session::open(env, owner_dir)?;
 
-    if let Some((expires, _)) = copy {
+    let copy_expiry = import.as_ref().and_then(|setup| setup.copy_expiry);
+    if let Some(expires) = copy_expiry {
         if let Some(generation) = generation {
-            owner
-                .dir
-                .open(false)?
-                .create_new("copy-generation", generation.as_bytes())?;
+            owner.dir.open(false)?.create_new("copy-generation", generation.as_bytes())?;
         }
         let law = owner.engine.account().test_copy_law(expires)?;
-        let change = colophon_core::v05::account::LawChange::Amend(law);
-        let evidence =
-            owner
-                .engine
-                .account()
-                .begin_law_evidence(change, vec![], std::slice::from_ref(&me))?;
+        let evidence = owner.engine.account().begin_law_evidence(
+            colophon_core::v05::account::LawChange::Amend(law), vec![], std::slice::from_ref(&me),
+        )?;
         owner.adopt(evidence)?;
-        if !declarations.is_empty() {
-            let action = owner.engine.account().begin_add_namespaces(
-                &declarations,
-                std::slice::from_ref(&me),
-                fresh()?,
-            )?;
-            owner.act(action)?;
-        }
+    }
+    if !declarations.is_empty() {
+        let action = owner.engine.account().begin_add_namespaces(
+            &declarations, std::slice::from_ref(&me), fresh()?,
+        )?;
+        owner.act(action)?;
     }
 
-    // A test copy admits its importer before the first home starts witnessing transitions.
-    let import_expiry = copy.map(|(end, _)| end as i64);
-    if import_expiry.is_none() {
+    if import.is_none() {
         appoint_first_home(&mut owner, &home_request, &home, false)?;
     }
-    let device_label = format!("{label}'s device");
     let (device_dir, device_member) = make_device(
-        &env.root,
-        &mut owner,
-        &account_id,
-        &home,
-        &device_label,
-        &spaces,
-        DEVICE,
-        import_expiry,
-        now,
+        &env.root, &mut owner, &account_id, &home, &format!("{label}'s device"),
+        &spaces, DEVICE, copy_expiry.map(|end| end as i64), now,
     )?;
 
-    if import_expiry.is_some() {
-        appoint_first_home(&mut owner, &home_request, &home, copy.is_some())?;
-        Replica::open(&device_dir)?.store(&account_stores(owner.engine.account())?)?;
+    if import.is_some() {
+        use colophon_core::v05::account::ImportDestination;
+        let delay = owner.engine.account().import_grant_delay(ImportDestination::New);
+        if delay != 0 {
+            return Err(CliError::local("initial import access requires a zero recovery wait"));
+        }
+        let importer = if copy_expiry.is_none() {
+            let expiry = (now.div_euclid(1000) + 7 * 86_400) * 1000;
+            Some(make_device(
+                &env.root, &mut owner, &account_id, &home, "Library combine importer",
+                &spaces, COMBINE_IMPORTER, Some(expiry), now,
+            )?)
+        } else {
+            None
+        };
+        appoint_first_home(&mut owner, &home_request, &home, copy_expiry.is_some())?;
+        if spaces.iter().any(|ns| ns == names::NAMESPACE) {
+            let member = importer.as_ref().map_or(&device_member, |(_, id)| id);
+            link_importer(&mut owner, member)?;
+        }
+        let stores = account_stores(owner.engine.account())?;
+        Replica::open(&device_dir)?.store(&stores)?;
+        if let Some((dir, _)) = importer {
+            Replica::open(&dir)?.store(&stores)?;
+        }
     }
 
     // 7. The first upload, then the device catches up.
@@ -849,6 +877,19 @@ pub(crate) fn prepare_device(
         )
     }
     .store(dir)
+}
+
+/// Endorse this importer's display-name writes under the library's ordinary control rule.
+pub(crate) fn link_importer(owner: &mut Session, member: &str) -> CliResult<()> {
+    let account = owner.engine.account();
+    let proof = account.begin_member_link_proof(
+        account.id().as_str(), member, owner.member.home.trim_end_matches('/'),
+    )?;
+    let bytes = owner.sign_artifact(proof)?;
+    let proof = strict_parse(&bytes)?;
+    let action = owner.engine.account().begin_link_member(proof, &[owner.id().to_owned()])?;
+    owner.act(action)?;
+    Ok(())
 }
 
 /// Give an admitted importer the epoch shares its grant did not carry.

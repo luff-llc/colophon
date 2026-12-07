@@ -362,6 +362,7 @@ fn status(req: &Value) -> R<Value> {
         "headMaxAge": policy.head_max_age(),
         "headQuorum": policy.head_quorum(),
         "lawWarnings": st.law_warning_codes(),
+        "testCopyExpired": !v.stopped && v.fork.is_none() && st.test_copy_expired(now_ms),
         "peers": peers,
         "standing": standing,
         "fork": v.fork,

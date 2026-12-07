@@ -68,6 +68,18 @@ pub struct ImportBatch {
     #[serde(default)]
     pub blobs: Vec<crate::blobs::BlobManifest>,
 }
+fn check_blob_operation(kind: &str, payload: &Value) -> Result<()> {
+    ensure(payload["reference"].as_str().is_some_and(|r| !r.is_empty()),
+        "Invalid blob reference")?;
+    if kind == "colophon.blobPublish" {
+        serde_json::from_value::<crate::blobs::BlobManifest>(payload["manifest"].clone())?.validate()?;
+    } else {
+        ensure(payload["digest"].as_str().is_some_and(|d| crate::v05::encoding::is_lower_hex(d, 64))
+            && payload["retain"].is_boolean(), "Invalid blob reference")?;
+    }
+    Ok(())
+}
+
 /// Stable virtual output revision, scoped by destination library, namespace and source unit.
 /// The enclosing signed operation authenticates this binding; it is not an old author's signature.
 pub fn output_id(library: &str, namespace: &str, batch: &str, child: &str) -> Result<String> {
@@ -110,6 +122,14 @@ impl ImportState {
     pub(crate) fn publication_digest(&self, key: &str) -> Option<&str> {
         self.batches.get(key)?.get("digest")?.as_str()
     }
+    pub(crate) fn blob_descriptor(&self, digest: &str) -> Option<&crate::blobs::BlobDescriptor> {
+        self.blobs.get(digest).map(|manifest| &manifest.descriptor)
+    }
+
+    pub(crate) fn evidence(&self, key: &str) -> Option<&Value> {
+        self.batches.get(key)?.get("evidence")
+    }
+
     pub(crate) fn bind_admitted_prefix(&mut self, prefix: String) {
         self.revision = prefix;
     }
@@ -178,6 +198,12 @@ impl ImportState {
                 !child.key.is_empty() && outputs.insert(&child.key),
                 "Duplicate import output key",
             )?;
+            if crate::domains::import::blob_kind(&child.kind) {
+                ensure(crate::domains::import::preserves_identity(&batch, &self.namespace),
+                    "a blob operation needs a single current import")?;
+                check_blob_operation(&child.kind, &child.payload)?;
+                continue;
+            }
             ensure(
                 !child.kind.starts_with("colophon."),
                 "Nested engine command",
@@ -189,6 +215,11 @@ impl ImportState {
                 let kind = declared.filter(|k| k.name == child.kind)
                     .ok_or_else(|| Error("Unknown import child kind".into()))?;
                 kind.check(&child.payload).map_err(|why| Error(why.into()))?;
+                if crate::domains::import::is_display_name(&self.namespace, &child.kind) {
+                    let mut payload = child.payload.clone();
+                    crate::v05::names::normalize_payload(&mut payload).map_err(|e| Error(e.to_string()))?;
+                    ensure(payload == child.payload, "Invalid display-name import")?;
+                }
                 continue;
             }
             let spec = crate::domain::module(&self.namespace)
@@ -299,6 +330,14 @@ impl ImportState {
                 child_op.id = id.clone();
                 child_op.kind = child.kind.clone();
                 child_op.payload = child.payload.clone();
+                if crate::domains::import::blob_kind(&child.kind) {
+                    if self.apply_blob(&child_op, true).is_err() {
+                        self.invalid.insert(op.id.clone());
+                        return;
+                    }
+                    outputs.insert(child.key.clone(), id);
+                    continue;
+                }
                 if let Some(id) = child.payload["id"].as_str() {
                     self.occupied.insert(identity_key(
                         identity_category(&self.namespace, &child.kind),
@@ -360,57 +399,10 @@ impl ImportState {
                 return;
             }
             self.alternatives.retain(|key, _| !actual.contains(key));
-        } else if op.kind == "colophon.blobPublish" {
-            let manifest = serde_json::from_value::<crate::blobs::BlobManifest>(
-                op.payload["manifest"].clone(),
-            );
-            let Some(reference) = op.payload["reference"].as_str().filter(|v| !v.is_empty()) else {
+        } else if crate::domains::import::blob_kind(&op.kind) {
+            if self.apply_blob(op, false).is_err() {
                 self.invalid.insert(op.id.clone());
-                return;
-            };
-            let Ok(manifest) =
-                manifest.and_then(|m| m.validate().map(|_| m).map_err(serde::de::Error::custom))
-            else {
-                self.invalid.insert(op.id.clone());
-                return;
-            };
-            if self
-                .blobs
-                .get(&manifest.descriptor.digest)
-                .is_some_and(|old| old.descriptor != manifest.descriptor)
-            {
-                self.invalid.insert(op.id.clone());
-                return;
             }
-            self.references
-                .entry(manifest.descriptor.digest.clone())
-                .or_default()
-                .insert(reference.into());
-            self.mark_required(&manifest.descriptor.digest, &op.payload);
-            self.blobs
-                .entry(manifest.descriptor.digest.clone())
-                .or_insert(manifest);
-        } else if op.kind == "colophon.blobReference" {
-            let Some(blob) = op.payload["digest"].as_str() else {
-                self.invalid.insert(op.id.clone());
-                return;
-            };
-            let Some(reference) = op.payload["reference"].as_str() else {
-                self.invalid.insert(op.id.clone());
-                return;
-            };
-            if !self.blobs.contains_key(blob) {
-                self.invalid.insert(op.id.clone());
-                return;
-            }
-            let refs = self.references.entry(blob.into()).or_default();
-            if op.payload["retain"] == true {
-                refs.insert(reference.into());
-            } else if op.payload["retain"] == false {
-                refs.remove(reference);
-            }
-            let blob = blob.to_owned();
-            self.mark_required(&blob, &op.payload);
         } else {
             if creates_identity(&self.namespace, &op.kind, &op.payload)
                 && op.payload["id"].as_str().is_some_and(|id| {
@@ -438,6 +430,37 @@ impl ImportState {
             projection.apply_with_context(op, context, false);
         }
     }
+    fn apply_blob(&mut self, op: &OperationView, replace_manifest: bool) -> Result<()> {
+        let reference = op.payload["reference"].as_str()
+            .ok_or_else(|| Error("Missing blob reference".into()))?;
+        if op.kind == "colophon.blobPublish" {
+            ensure(!reference.is_empty(), "Invalid blob reference")?;
+            let manifest: crate::blobs::BlobManifest = serde_json::from_value(op.payload["manifest"].clone())?;
+            manifest.validate()?;
+            let digest = manifest.descriptor.digest.clone();
+            ensure(self.blob_descriptor(&digest).is_none_or(|old| old == &manifest.descriptor),
+                "Blob descriptor conflicts with the stored descriptor")?;
+            self.references.entry(digest.clone()).or_default().insert(reference.into());
+            self.mark_required(&digest, &op.payload);
+            if replace_manifest {
+                self.blobs.insert(digest, manifest);
+            } else {
+                self.blobs.entry(digest).or_insert(manifest);
+            }
+        } else {
+            let digest = op.payload["digest"].as_str().filter(|digest| self.blobs.contains_key(*digest))
+                .ok_or_else(|| Error("Missing referenced blob".into()))?;
+            let references = self.references.entry(digest.into()).or_default();
+            if op.payload["retain"] == true {
+                references.insert(reference.into());
+            } else if op.payload["retain"] == false {
+                references.remove(reference);
+            }
+            self.mark_required(digest, &op.payload);
+        }
+        Ok(())
+    }
+
     pub fn query(
         &self,
         name: &str,

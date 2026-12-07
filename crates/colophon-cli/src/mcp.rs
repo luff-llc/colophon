@@ -115,7 +115,7 @@ impl Surface for LocalTools<'_> {
             let options = match serde_json::from_value(input) {
                 Ok(opts) => opts, Err(e) => return Called::Failed(crate::error::CliError::Usage(e.to_string()).to_json()),
             };
-            return match crate::copy::run(self.0.env, Some(&self.0.session), options) {
+            return match crate::copy::run(self.0.env, Some(&mut self.0.session), options) {
                 Ok(r) => Called::Reply(r.value), Err(e) => Called::Failed(e.to_json()),
             };
         }

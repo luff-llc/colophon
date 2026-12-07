@@ -893,6 +893,9 @@ impl<S: RecordSource> Engine<S> {
     /// Queue the requests of `phase`.
     fn plan(&mut self, home: &str, endpoint: &str, phase: Phase) -> Result<()> {
         match phase {
+            // A frozen source can only upload its committed close. Its old home can
+            // acknowledge authority but its heads are no longer current for this library.
+            Phase::Head if self.account.is_combined_frozen() => {}
             Phase::Head => {
                 self.enqueue(home, Tag::Head, Method::Get, "/head".into(), vec![], vec![]);
                 // With `headQuorum` above 1 a call needs other homes' heads too: they are public,
@@ -2281,7 +2284,9 @@ impl<S: RecordSource> Engine<S> {
                     if let Ok(rs) = receipt_envelopes(&v["receipts"]) {
                         o.pending = rs;
                     }
-                    if !v["head"].is_null() {
+                    // A closed source has no current home keys. An upload of its
+                    // verified freeze still receives the normal authority acknowledgement.
+                    if !self.account.is_combined_frozen() && !v["head"].is_null() {
                         if let Ok(h) = canonical(&v["head"]) {
                             o.heads.push(h);
                         }

@@ -60,9 +60,11 @@ a library's owner (in its own --dir):
   copy --from <member> [--expires 7d] [--dry-run] | --delete <copy> | --gc
                       copy readable records to COLOPHON_STAGING_PREFIX or a local home;
                       --gc removes expired copies and --delete removes one by its full ID
-  combine --from <library-or-member> --into <member> [--keep-key <label>]... [--dry-run]
-                      combine two local libraries, then close the source under its amend rule;
-                      if a new import grant is pending, rerun after it takes effect
+  combine --from <library-or-member> (--into <member> | --into-new [--label L])
+          [--keep-key <label>]... [--dry-run]
+                      close the source under its amend rule after importing its records
+                      --into-new creates an empty kept library with immediate import access
+                      an existing kept library's new grant waits out its recovery window
   import books <file|folder> [--dry-run]
   import saved <reader-export.json> [--dry-run]
                       bring an export in as this directory's device; a dry run reports
