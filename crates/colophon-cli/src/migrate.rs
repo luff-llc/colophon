@@ -460,6 +460,34 @@ fn migrate_owner(
         // Opening unlocks the slot this key controls: a key that controls none is refused here.
         let mut owner = Session::open(env, owner_dir.clone())?;
         owner.sync(env)?;
+        // The library's key opens every namespace the account declares, including those added
+        // after the old cli.json was written.
+        let all: Vec<String> = owner
+            .engine
+            .account()
+            .declared_namespaces()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d["namespace"].as_str().map(str::to_string))
+            .collect();
+        let mut wanted = spaces.clone();
+        wanted.extend(all);
+        wanted.sort();
+        wanted.dedup();
+        if wanted == spaces {
+            return Ok(owner);
+        }
+        drop(owner);
+        {
+            let _held = crate::dir::lock(&owner_dir)?;
+            let mut m = MemberFile::load(&owner_dir)?;
+            m.namespaces = wanted.clone();
+            m.store(&owner_dir)?;
+        }
+        spaces = wanted;
+        let mut owner = Session::open(env, owner_dir.clone())?;
+        owner.sync(env)?;
         Ok(owner)
     })();
     let mut owner = match made {

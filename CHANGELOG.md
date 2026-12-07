@@ -3,6 +3,8 @@
 ## 0.7.0 (unreleased)
 
 - **`colophon migrate` takes over a JavaScript owner directory**: its library key becomes `owner` over the history the old store kept, and a fresh `device` is let in, so the owner commands work from the Rust CLI. A key that opens no slot is refused. A member move that fails for any reason but waiting for approval no longer leaves a partial member directory.
+- **`kind.update` can add a kind** to a namespace that is already declared (at most 64); records citing earlier authority find no such kind, and homes take the entry. `colophon kinds update` adds one when the document names a new kind.
+- **`namespace add <name>` without `--kinds`** gives a namespace the library already declares to this machine's device. `migrate` of an owner directory lets its fresh device into every namespace the account declares, not only those the old `cli.json` listed.
 
 ## 0.6.0 (6 December 2026)
 

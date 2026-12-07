@@ -47,9 +47,9 @@ a library's owner (in its own --dir):
                       messages to this member or to everyone; --watch prints each as it comes
   read <namespace> [<query> [<json>]]
                       the namespace as this member reads it, or one of its queries
-  sign --audience <url> --purpose <p> [--args <json>]
+  sign --audience <https URL or urn:> --purpose <p> [--args <json>]
                       a signed call for a service the grant names (request and approve take
-                      --service <url> --purposes a,b for it)
+                      --service <https URL or urn:> --purposes a,b for it)
   import books <file.csv|file.json> [--dry-run]
   import saved <reader-export.json> [--dry-run]
                       bring a reading history in as this directory's device: a Booklist CSV or

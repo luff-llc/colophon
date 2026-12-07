@@ -412,17 +412,27 @@ impl Kinds {
         }
         Ok(Self(kinds))
     }
+    /// The documents after a `kind.update`: a declared kind replaced by a higher version with
+    /// only additive changes, or a kind the namespace does not declare yet added (itself an
+    /// additive change: operations citing earlier authority still find no such kind).
     pub(crate) fn update(&self, kind: Kind) -> Result<Self> {
-        let index = self
-            .0
-            .binary_search_by(|k| k.name.cmp(&kind.name))
-            .map_err(|_| malformed("kind.update: the namespace declares no such kind"))?;
-        require(
-            kind.widens(&self.0[index]),
-            "kind.update: expected a higher version with only additive changes",
-        )?;
         let mut next = self.clone();
-        next.0[index] = kind;
+        match self.0.binary_search_by(|k| k.name.cmp(&kind.name)) {
+            Ok(index) => {
+                require(
+                    kind.widens(&self.0[index]),
+                    "kind.update: expected a higher version with only additive changes",
+                )?;
+                next.0[index] = kind;
+            }
+            Err(at) => {
+                require(
+                    self.0.len() < MAX_KINDS,
+                    "kind.update: a namespace declares at most 64 kinds",
+                )?;
+                next.0.insert(at, kind);
+            }
+        }
         Ok(next)
     }
 
