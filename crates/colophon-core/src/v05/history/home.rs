@@ -1725,15 +1725,7 @@ fn admit_entry(
             recording: Some((env.digest.clone(), now_ms)),
             ..Default::default()
         };
-        state::apply(
-            st,
-            &entry,
-            &pending,
-            &HeadSet::default(),
-            Vec::new(),
-            now_ms,
-        )
-        .map_err(step_failure)?;
+        state::apply(st, &entry, &pending, &HeadSet::default(), now_ms).map_err(step_failure)?;
         None
     } else {
         let clock = if entry.is_law() {

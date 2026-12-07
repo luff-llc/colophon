@@ -2443,7 +2443,6 @@ pub(crate) fn apply(
     e: &Entry,
     pending: &Pending,
     heads: &super::state::HeadSet,
-    all: Vec<&Entry>,
     now_ms: i64,
 ) -> Step<State> {
     // A final layout raise stops the reader: nothing after it is applied (§1 "A stop", §20).
@@ -2472,7 +2471,7 @@ pub(crate) fn apply(
         }
         "activate" => activate(s, e, now_ms),
         "vetoed" => vetoed(s, e),
-        "final" => final_entry(s, e, &all),
+        "final" => final_entry(s, e),
         "suspend" => suspend(s, e),
         "vault" => vault_entry(s, e),
         "genesis" => return Err(malformed("a second genesis").into()),
@@ -2795,7 +2794,7 @@ fn vetoed(s: &State, e: &Entry) -> Step<State> {
     Ok(n)
 }
 
-fn final_entry(s: &State, e: &Entry, all: &[&Entry]) -> Step<State> {
+fn final_entry(s: &State, e: &Entry) -> Step<State> {
     unsigned(e)?;
     let v = &e.env.value;
     let act = v
@@ -2880,7 +2879,6 @@ fn final_entry(s: &State, e: &Entry, all: &[&Entry]) -> Step<State> {
         return Err(malformed("final: issued is not determined").into());
     }
     super::prescan("final", v).check()?;
-    let _ = all;
     let mut n = s.clone();
     make_final(&mut n, a.seq);
     mark_witnessed(&mut n, a.seq);
@@ -3966,14 +3964,7 @@ fn final_covers(ctx: &Ctx, act: &Entry, after: &State) -> bool {
         let Some(prev) = f.previous.as_deref().and_then(|p| states.get(p)) else {
             continue;
         };
-        let Ok(next) = apply(
-            prev,
-            f,
-            ctx.pending,
-            ctx.heads,
-            ctx.all.to_vec(),
-            ctx.now_ms,
-        ) else {
+        let Ok(next) = apply(prev, f, ctx.pending, ctx.heads, ctx.now_ms) else {
             continue;
         };
         if is_final(&next) {
@@ -4054,14 +4045,7 @@ fn home_current_at(
         } else {
             (&empty_pending, &empty_heads)
         };
-        match apply(
-            &st,
-            e,
-            pending,
-            heads,
-            all.to_vec(),
-            i64::MAX,
-        ) {
+        match apply(&st, e, pending, heads, i64::MAX) {
             Ok(n) => st = n,
             Err(_) => return false,
         }
@@ -4076,13 +4060,13 @@ pub(crate) fn resolve_conflict(
     s: &State,
     valid: &[(&Entry, State)],
     heads: &HeadSet,
-    all: Vec<&Entry>,
+    all: &[&Entry],
     pending: &Pending,
     now_ms: i64,
 ) -> Option<usize> {
     let ctx = Ctx {
         heads,
-        all: &all,
+        all,
         pending,
         now_ms,
     };

@@ -21,6 +21,7 @@ pub(crate) use state::{check_pending_veto_with, check_transition, TCheck};
 
 use crate::v05::{Failure, Unknown};
 use envelope::AuthEnvelope;
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 /// How a transition is timed at a state (§8.7 "Times"), for the builders of recording entries.
@@ -892,6 +893,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         libraries: &persisted.libraries,
         prepared,
         by_seq: &by_seq,
+        fork_entries: OnceCell::new(),
         parse_failures: &parse_failures,
         pending: &pending,
         heads: &heads,
@@ -921,6 +923,7 @@ struct Folder<'a> {
     libraries: &'a law::LibrarySnapshot,
     prepared: crate::v05::signature::PreparedKeys,
     by_seq: &'a BTreeMap<u64, Vec<Result<Entry, Failure>>>,
+    fork_entries: OnceCell<Vec<&'a Entry>>,
     parse_failures: &'a BTreeMap<u64, (String, Failure)>,
     pending: &'a state::Pending,
     heads: &'a state::HeadSet,
@@ -981,14 +984,7 @@ impl Folder<'_> {
                             s.libraries = self.libraries.clone();
                             s
                         }),
-                        Some(s) => state::apply(
-                            s,
-                            e,
-                            self.pending,
-                            self.heads,
-                            by_seq_all(self.by_seq),
-                            now_ms,
-                        ),
+                        Some(s) => state::apply(s, e, self.pending, self.heads, now_ms),
                     };
                     match r {
                         Ok(next) => {
@@ -1063,7 +1059,7 @@ impl Folder<'_> {
                             s,
                             &valid,
                             self.heads,
-                            by_seq_all(self.by_seq),
+                            self.fork_entries.get_or_init(|| by_seq_all(self.by_seq)),
                             self.pending,
                             now_ms,
                         )
