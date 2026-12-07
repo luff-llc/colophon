@@ -612,11 +612,15 @@ fn create(
     }
 
     // 7. The first upload, then the device catches up.
-    owner.sync(env)?;
+    if copy_expiry.is_none() {
+        owner.sync(env)?;
+    }
     let (seq, head) = owner.engine.account().head();
     drop(owner);
-    let mut device = Session::open(env, device_dir)?;
-    device.sync(env)?;
+    if copy_expiry.is_none() {
+        let mut device = Session::open(env, device_dir)?;
+        device.sync(env)?;
+    }
     Ok(ok(
         json!({"ok": true, "account": account_id, "home": home, "device": device_member,
                "namespaces": spaces, "seq": seq, "head": head,

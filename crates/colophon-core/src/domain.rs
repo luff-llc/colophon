@@ -4,6 +4,7 @@ use crate::model::OperationView;
 use crate::v05::kinds::{KindState, Kinds};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// A portable tool/operation/query description using JSON Schema.
@@ -100,6 +101,9 @@ pub trait DomainModule {
         }
         specs
     }
+
+    /// Remap domain-specific references to imported revisions.
+    fn translate_import_revisions(&self, _payload: &mut Value, _revisions: &BTreeMap<String, String>) {}
 
     /// Fold known kinds, retaining unknown payload fields and ignoring unknown kinds.
     fn fold(&self, operations: &[OperationView]) -> Value;
@@ -247,6 +251,7 @@ pub fn validate_input(schema: &Value, input: &Value) -> bool {
     }
     true
 }
+
 /// Built-in module lookup; unknown namespaces may still store operations but have an empty fold.
 pub fn module(namespace: &str) -> Option<Box<dyn DomainModule>> {
     match namespace {

@@ -1,6 +1,6 @@
 //! Combine verified replicas through the ordinary import and authority writers.
 use super::{Account, LawChange, LawEvidence, PendingAction};
-use crate::domains::import::{blob_kind, evidence_key, VerifiedOperation};
+use crate::imports::{blob_kind, evidence_key, VerifiedOperation};
 use crate::v05::history::CombinedLibrary;
 use crate::v05::ids::AccountId;
 use crate::v05::records::{Level, Outcome, ProposalState};
@@ -498,7 +498,7 @@ impl Account {
                 "unsupported kind version",
             )?;
             kind.check(&op.payload).map_err(malformed)?;
-            if crate::domains::import::is_display_name(&op.namespace, &op.kind) {
+            if crate::imports::is_display_name(&op.namespace, &op.kind) {
                 let mut payload = op.payload.clone();
                 crate::v05::names::normalize_payload(&mut payload)?;
                 require(payload == op.payload, "invalid display-name record")?;
@@ -541,7 +541,7 @@ impl Account {
                 && batch.children.iter().all(|child| !child.baseline),
             "source import contains historical alternatives, baseline outputs or legacy blobs",
         )?;
-        let current = crate::domains::import::preserves_identity(&batch, &op.namespace);
+        let current = crate::imports::preserves_identity(&batch, &op.namespace);
         batch
             .children
             .iter()
@@ -1212,7 +1212,7 @@ impl Account {
                 if let ProjectionState::Kinds { state, .. } = projection {
                     let kind = self.d.auth.state().kind_at(ns, &op.kind, seq);
                     let controller =
-                        controller || crate::domains::import::is_display_name(ns, &op.kind);
+                        controller || crate::imports::is_display_name(ns, &op.kind);
                     let Some(kind) = kind else {
                         ImportReport::issue(
                             &mut report.operation_blockers,

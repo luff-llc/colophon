@@ -261,6 +261,21 @@ fn recording_key(episode: &str, recording: &str, kind: &str) -> String {
     key(&[episode, recording, kind])
 }
 impl DomainModule for ListeningPodcasts {
+    fn translate_import_revisions(&self, payload: &mut Value, revisions: &BTreeMap<String, String>) {
+        for event in payload
+            .get_mut("events")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            for field in ["expectedPosition", "expectedState"] {
+                if let Some(value) = event.get_mut(field) {
+                    crate::imports::map_revision(value, revisions);
+                }
+            }
+        }
+    }
+
     fn namespace(&self) -> &'static str {
         "listening.podcasts"
     }

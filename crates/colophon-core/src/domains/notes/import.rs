@@ -263,7 +263,7 @@ pub fn translate(op: &VerifiedOperation, ctx: &ImportContext) -> Translation {
         match clean(op, ctx, &mut evidence.reasons, &mut result.blobs) {
             Ok((kind, mut payload)) => {
                 let child_key = hash(json!([key, 0]).to_string().as_bytes());
-                let mut source = crate::domains::import::source_tuple(&op.source_library, "notes", &op.author_id, &op.operation_id, &op.signed_body_digest);
+                let mut source = crate::imports::source_tuple(&op.source_library, "notes", &op.author_id, &op.operation_id, &op.signed_body_digest);
                 source["authorLabel"] = json!(op.author_label);
                 source["digestAlgorithm"] = json!("SHA-256");
                 source["digestPurpose"] = json!("exact authenticated signed body");

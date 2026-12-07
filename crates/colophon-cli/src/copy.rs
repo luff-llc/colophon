@@ -5,6 +5,7 @@ use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
 use crate::owner::{split_home, DEVICE, OWNER};
 use crate::transport::{home_result, HttpRequest};
+use colophon_core::v05::account::CopyPlan;
 use colophon_core::v05::encoding::{encode_base64url, is_lower_hex};
 use colophon_core::v05::engine::exchange::Method;
 use colophon_core::v05::write::format_date;
@@ -20,6 +21,7 @@ pub(crate) struct Options {
     dry_run: bool,
     gc: bool,
     delete: Option<String>,
+    resume: Option<String>,
 }
 
 pub(crate) fn cli(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
@@ -28,7 +30,7 @@ pub(crate) fn cli(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
     while let Some(flag) = args.next() {
         let value = match flag.as_str() {
             "--gc" | "--dry-run" => json!(true),
-            "--from" | "--expires" | "--delete" => json!(args
+            "--from" | "--expires" | "--delete" | "--resume" => json!(args
                 .next()
                 .filter(|v| !v.starts_with("--"))
                 .ok_or_else(|| CliError::Usage(format!("{flag} needs a value")))?),
@@ -86,6 +88,7 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
         if opts.from.is_some()
             || opts.expires.is_some()
             || opts.dry_run
+            || opts.resume.is_some()
             || (opts.gc && opts.delete.is_some())
             || serving.is_some()
         {
@@ -120,6 +123,27 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
             }
         }
         return Ok(reply(json!({"deleted":removed})));
+    }
+    if let Some(id) = opts.resume.as_deref() {
+        if opts.from.is_some() || opts.expires.is_some() || opts.dry_run || serving.is_some() {
+            return Err(CliError::Usage("use copy --resume <copy> from the local CLI".into()));
+        }
+        let device = MemberDir::new(&env.root, id, DEVICE)?;
+        let selector = device
+            .open(false)?
+            .read("copy-source", 512)?
+            .ok_or_else(|| CliError::Usage("this copy has no recorded source member".into()))?;
+        let selector = std::str::from_utf8(&selector)
+            .map_err(|_| CliError::local("invalid copy source member"))?;
+        let dir = select_member(&env.root, Some(selector))?;
+        if dir.account == id {
+            return Err(CliError::Usage("the copy and source must be different libraries".into()));
+        }
+        return with_resume_hint(env, &device, |env| {
+            let mut source = Session::open(env, dir)?;
+            let plan = source.engine.account().copy_plan()?;
+            finish_copy(env, &mut source, device.clone(), plan, true)
+        });
     }
     let from = opts
         .from
@@ -193,28 +217,97 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
     let id = created.value["account"]
         .as_str()
         .ok_or_else(|| CliError::local("creation returned no library ID"))?;
-    let mut into = Session::open(env, MemberDir::new(&env.root, id, DEVICE)?)?;
+    let device = MemberDir::new(&env.root, id, DEVICE)?;
+    let selector = format!("{}/{}", source.dir.account, source.dir.name);
+    device
+        .open(false)?
+        .create_new("copy-source", selector.as_bytes())?;
+    with_resume_hint(env, &device, |env| {
+        finish_copy(env, source, device.clone(), plan, false)
+    })
+}
+
+fn with_resume_hint(
+    env: &mut Env,
+    device: &MemberDir,
+    run: impl FnOnce(&mut Env) -> CliResult<Reply>,
+) -> CliResult<Reply> {
+    run(env).inspect_err(|_| {
+        env.say(&format!(
+            "Kept the partial copy and its keys. Resume with `colophon copy --resume {}` using the same directory.",
+            device.account,
+        ));
+    })
+}
+
+fn finish_copy(
+    env: &mut Env,
+    source: &mut Session,
+    device: MemberDir,
+    plan: CopyPlan,
+    resume: bool,
+) -> CliResult<Reply> {
+    // The controller publishes the initial authority. Keep this step retryable as well.
+    let files = device.open(false)?;
+    if !files.has("copy-ready") {
+        let mut owner = Session::open(env, MemberDir::new(&env.root, &device.account, OWNER)?)?;
+        copy_home(&owner)?;
+        copy_expiry(&owner, env.now())?;
+        owner.sync_import(env)?;
+        files.write_atomic("copy-ready", b"")?;
+    }
+    let mut into = Session::open(env, device)?;
+    copy_home(&into)?;
+    let end = copy_expiry(&into, env.now())?;
+    if resume {
+        if !into.member.namespaces.iter().all(|ns| plan.counts.contains_key(ns)) {
+            return Err(CliError::refused(
+                "unavailable",
+                "the source member can no longer read all namespaces in the copy",
+            ));
+        }
+        into.sync_import(env)?;
+    }
     let batches = into.engine.account().copy_run(&plan)?;
-    into.publish_imports(batches, |namespace, digest| {
-        source.import_blob(env, namespace, digest)
-    })?;
-    into.sync_required(env)?;
+    if !batches.is_empty() {
+        into.publish_imports(batches, |namespace, digest| {
+            source.import_blob(env, namespace, digest)
+        })?;
+        into.sync_import(env)?;
+    } else if !resume {
+        into.sync_import(env)?;
+    }
+    let id = &into.dir.account;
     let mut value = json!(plan);
     value["copy"] = json!(id);
-    value["address"] = created.value["address"].clone();
-    value["home"] = created.value["home"].clone();
+    value["address"] = json!(crate::join::address(id, &into.member.home));
+    value["home"] = json!(into.member.home);
     value["keyFile"] = json!(std::fs::canonicalize(into.dir.path.join(KEY_FILE))?);
-    value["expiresAt"] = json!(format_date(end));
+    value["expiresAt"] = json!(format_date(end as i64));
     Ok(reply(value))
 }
 
-fn remove_copy(env: &mut Env, mut owner: Session) -> CliResult<()> {
-    let (_, slot) = allowed(&owner.member.home)?;
-    if slot.as_deref() != Some(owner.dir.account.as_str())
-        || !matches!(owner.engine.account().homes().as_slice(), [only] if matches!(only.endpoints.as_slice(), [e] if e.trim_end_matches('/') == owner.member.home.trim_end_matches('/')))
+fn copy_expiry(session: &Session, now: i64) -> CliResult<u64> {
+    session
+        .engine
+        .account()
+        .test_copy_expiry()
+        .filter(|end| *end > now.max(0) as u64)
+        .ok_or_else(|| CliError::Usage("choose an unexpired test copy".into()))
+}
+
+fn copy_home(session: &Session) -> CliResult<()> {
+    let (_, slot) = allowed(&session.member.home)?;
+    if slot.as_deref() != Some(session.dir.account.as_str())
+        || !matches!(session.engine.account().homes().as_slice(), [only] if matches!(only.endpoints.as_slice(), [e] if e.trim_end_matches('/') == session.member.home.trim_end_matches('/')))
     {
         return Err(CliError::Usage("copy has no unique home".into()));
     }
+    Ok(())
+}
+
+fn remove_copy(env: &mut Env, mut owner: Session) -> CliResult<()> {
+    copy_home(&owner)?;
     let device = MemberDir::new(&env.root, &owner.dir.account, DEVICE)?;
     let _device_lock = lock(&device)?;
     let bytes = owner

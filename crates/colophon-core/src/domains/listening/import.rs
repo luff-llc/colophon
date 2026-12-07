@@ -230,7 +230,7 @@ fn unique_strings(v: &Value) -> Value {
 /// context this intentionally emits only evidence: signatures cannot prove old effectiveness.
 /// The caller atomically persists the sidecar and child-index/output-ID map after signing.
 pub fn import_operation(op: &VerifiedOperation, c: &ImportContext) -> ImportPlan {
-    let mut source = crate::domains::import::source_tuple(&op.source_library, "listening.podcasts", &op.author_id, &op.operation_id, &op.signed_body_digest);
+    let mut source = crate::imports::source_tuple(&op.source_library, "listening.podcasts", &op.author_id, &op.operation_id, &op.signed_body_digest);
     source["transformVersion"] = json!(1);
     let evidence_id = digest(&canonical(&source).unwrap_or_default());
     let mut commands = vec![];

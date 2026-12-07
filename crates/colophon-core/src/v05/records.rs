@@ -409,7 +409,7 @@ pub fn admit_opened(
     if kind == crate::imports::BATCH_KIND {
         if let Some(children) = payload["children"].as_array() {
             for child in children {
-                if child["kind"].as_str().is_some_and(crate::domains::import::blob_kind) {
+                if child["kind"].as_str().is_some_and(crate::imports::blob_kind) {
                     let admission = admit_opened(child, entry, terms);
                     if admission != Admission::Admitted {
                         return admission;
