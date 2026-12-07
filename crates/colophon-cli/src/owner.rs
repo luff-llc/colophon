@@ -808,9 +808,15 @@ fn service_terms(service: Option<&str>, purposes: Option<&str>) -> CliResult<Opt
                 .map(str::trim)
                 .filter(|x| !x.is_empty())
                 .collect();
-            if !a.starts_with("https://") || list.is_empty() {
+            // The audiences and purposes the terms accept (an https URL or a urn:).
+            if !colophon_core::v05::terms::valid_audience(a)
+                || list.is_empty()
+                || !list
+                    .iter()
+                    .all(|x| colophon_core::v05::terms::valid_purpose(x))
+            {
                 return Err(usage(
-                    "--service is an https audience and --purposes names at least one",
+                    "--service is an https or urn: audience and --purposes names at least one",
                 ));
             }
             Ok(Some(json!([{"audience": a, "purposes": list}])))
@@ -1928,6 +1934,21 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    #[test]
+    fn a_service_grant_takes_an_https_or_urn_audience() {
+        let t = super::service_terms(Some("urn:typeset"), Some("typeset.check")).unwrap();
+        assert_eq!(
+            t,
+            Some(serde_json::json!([{"audience": "urn:typeset", "purposes": ["typeset.check"]}]))
+        );
+        assert!(super::service_terms(Some("https://typeset.example/api"), Some("a,b")).is_ok());
+        for bad in ["urn:", "http://typeset.example", "typeset"] {
+            assert!(super::service_terms(Some(bad), Some("typeset.check")).is_err(), "{bad}");
+        }
+        assert!(super::service_terms(Some("urn:typeset"), Some(" , ")).is_err());
+        assert!(super::service_terms(Some("urn:typeset"), None).is_err());
+    }
+
     use super::*;
 
     fn v(s: &[&str]) -> Option<Vec<String>> {
