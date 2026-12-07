@@ -84,7 +84,10 @@ commands:
   migrate <directory> [--as <name>]
                       keep using a key the JavaScript colophon kept in <directory> (its
                       --dir): copied here and checked against the library's history; the old
-                      directory is left unchanged
+                      directory is left unchanged. A member's key writes nothing to the
+                      library. A library's own key also lets in a fresh device for this
+                      machine (one entry in the library: read and write on its namespaces),
+                      as `create` does; revoke the old device afterwards
   law show | law graph
                       this library's rules in force, in words, or as a graph (Mermaid)
   law check <file> | law preview <file>
