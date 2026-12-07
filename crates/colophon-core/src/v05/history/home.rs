@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const WINDOW: i64 = 300_000;
+const AUTHORITY_FACT: &str = "authority:";
+const MAX_AUTHORITY_FACTS: usize = 64;
 /// The persisted format of [`HomeState`]: 2 stores bytes as base64 and keeps the checkpoint's
 /// pending objects and heads replaced, not merged.
 const STATE_VERSION: u32 = 2;
@@ -25,6 +27,13 @@ const WEEK: i64 = 7 * 86_400_000;
 pub enum Refusal {
     /// A parse, authentication or authority failure.
     Verification(Failure),
+    /// A verified candidate at the head whose format this home cannot read, left with its uploader.
+    UnreadableEntry {
+        /// The kind of the refused authority entry.
+        kind: String,
+        /// The first release that reads its declared format, when known.
+        version: Option<&'static str>,
+    },
     /// `refused:early`.
     Early,
     /// `refused:late` (including a persisted permanent late-activation decision).
@@ -45,6 +54,7 @@ impl Refusal {
     pub fn code(&self) -> String {
         match self {
             Self::Verification(f) => f.code(),
+            Self::UnreadableEntry { .. } => "newerFormat".into(),
             Self::Early => "refused:early".into(),
             Self::Late => "refused:late".into(),
             Self::ProposerFull => "refused:proposerFull".into(),
@@ -60,6 +70,21 @@ impl From<Failure> for Refusal {
         Self::Verification(f)
     }
 }
+
+fn unreadable_entry(entry: &super::Entry) -> Refusal {
+    Refusal::UnreadableEntry {
+        kind: entry.kind.clone(),
+        version: super::entry_format_version(&entry.kind).filter(|v| super::newer_release(v)),
+    }
+}
+
+fn set_aside_refusal(entry: &super::Entry, failure: &Failure) -> Refusal {
+    match failure {
+        Failure::NewerFormat(_) => unreadable_entry(entry),
+        failure => failure.clone().into(),
+    }
+}
+
 type AdmitResult<T> = std::result::Result<T, Refusal>;
 
 /// A closed interval in milliseconds during which the home served this account.
@@ -998,7 +1023,8 @@ fn admit_full(
             .retain(|p| stopped || p.expires_ms.is_none_or(|e| now_ms <= e));
         if next.pending.len() != before {
             let kept: BTreeSet<String> = next.pending.iter().map(|p| p.digest.clone()).collect();
-            next.facts.retain(|d, _| kept.contains(d));
+            next.facts
+                .retain(|d, _| d.starts_with(AUTHORITY_FACT) || kept.contains(d));
             next.drafts
                 .retain(|d, _| kept.contains(d) || law_receipt_entry(&persisted, d).is_some());
         }
@@ -1717,12 +1743,16 @@ fn admit_entry(
         };
         Some(verify_history(&objects, persisted, clock))
     };
+    let sighting = format!("{AUTHORITY_FACT}{}", env.digest);
+    let first_seen = next.facts.get(&sighting).map_or(now_ms, |fact| fact.first_seen_ms);
     if let Some(verdict) = verdict {
         if let Some(failure) = verdict
             .set_aside
             .get(&crate::v05::encoding::digest(incoming))
         {
-            return Err(failure.clone().into());
+            // Law verification authenticates update-required candidates before reporting them.
+            // They leave no evidence in this home's history, pending objects or receipt drafts.
+            return Err(set_aside_refusal(&entry, failure));
         }
         if let Some(stop) = verdict.stop {
             // An entry this home cannot read, at N+1 on our own head, is set aside: refused and not
@@ -1735,12 +1765,28 @@ fn admit_entry(
                     .as_ref()
                     .is_some_and(|s| s.history() == st.history())
             {
-                return Err(Failure::NewerFormat(format!(
-                    "this home cannot read entry {} yet: update the home to take it; the library \
-                     keeps working meanwhile",
-                    entry.seq
-                ))
-                .into());
+                if !recording {
+                    if entry.issued > now_ms.saturating_add(60_000) {
+                        return Err(Refusal::Early);
+                    }
+                    if !covered && entry.issued < first_seen.saturating_sub(WINDOW) {
+                        return Err(Refusal::Late);
+                    }
+                    if !next.facts.contains_key(&sighting) {
+                        if next.facts.range(AUTHORITY_FACT.to_owned()..)
+                            .take_while(|(key, _)| key.starts_with(AUTHORITY_FACT))
+                            .count() >= MAX_AUTHORITY_FACTS
+                        {
+                            return Err(Failure::Unavailable("unreadable authority sighting capacity".into()).into());
+                        }
+                        next.facts.insert(sighting, Fact {
+                            first_seen_ms: now_ms,
+                            serving: Vec::new(),
+                            refuse_activation: false,
+                        });
+                    }
+                }
+                return Err(unreadable_entry(&entry));
             }
             // The entry making a layout raise final is verified and retained. The next entry
             // will be refused by the stopped-home gate, including in the same upload.
@@ -1767,7 +1813,8 @@ fn admit_entry(
     // `refused:late`, except at a non-primary home for an immediate entry a primary head
     // covers: the primary admitted it in time (its clock is the one the rule is about), and a
     // home that was offline must be able to take what the primary admitted meanwhile.
-    if (!recording || full) && !covered && entry.issued < now_ms.saturating_sub(WINDOW) {
+    let admission_time = if recording { now_ms } else { first_seen };
+    if (!recording || full) && !covered && entry.issued < admission_time.saturating_sub(WINDOW) {
         return Err(Refusal::Late);
     }
     if !recording && !covered {
@@ -1791,7 +1838,12 @@ fn admit_entry(
         next.drafts.insert(env.digest.clone(), draft);
     }
     objects.pending = next.pending.iter().map(|p| p.envelope.clone()).collect();
-    next.set_checkpoint(Persisted::checkpoint(&objects, persisted, now_ms).to_bytes()?);
+    let checkpoint = Persisted::checkpoint(&objects, persisted, now_ms);
+    if checkpoint.checkpoint.as_ref().and_then(|c| c.state.as_ref()).is_some_and(|s| s.seq() > st.seq()) {
+        // The sightings were alternatives to the next entry, which has now been verified.
+        next.facts.retain(|key, _| !key.starts_with(AUTHORITY_FACT));
+    }
+    next.set_checkpoint(checkpoint.to_bytes()?);
     Ok(suspend_notice(&entry, st).into_iter().collect())
 }
 
@@ -1977,7 +2029,7 @@ fn admit_candidate(
         now_ms.max(entry.issued),
     );
     if let Some(failure) = own.set_aside.get(&crate::v05::encoding::digest(incoming)) {
-        return Err(failure.clone().into());
+        return Err(set_aside_refusal(entry, failure));
     }
     let stops_here = own.stopped.is_some()
         && own.state.as_ref().is_some_and(|s| s.history().last() == Some(&entry.env.digest));
@@ -2168,7 +2220,17 @@ fn resolve_anchor(home: &HomeState, env: &AuthEnvelope, protocol: &str) -> Optio
 /// the home's history stops at the fork it settles (as `write::authority` builds its
 /// `activate`).
 fn branch_state(persisted: &Persisted, anchor: &str, now_ms: i64) -> Result<State> {
-    let o = persisted.objects().cloned().unwrap_or_default();
+    let empty = Objects::default();
+    let o = persisted.objects().unwrap_or(&empty);
+    verify_branch(o, persisted, anchor, now_ms)
+}
+
+pub(crate) fn verify_branch(
+    o: &Objects,
+    persisted: &Persisted,
+    anchor: &str,
+    now_ms: i64,
+) -> Result<State> {
     let held: Vec<super::Entry> = o.entries.iter().filter_map(|b| parse_entry(b).ok()).collect();
     let chain = ancestry(&held, anchor);
     require(
@@ -2178,8 +2240,8 @@ fn branch_state(persisted: &Persisted, anchor: &str, now_ms: i64) -> Result<Stat
     let v = verify_history(
         &Objects {
             entries: chain,
-            pending: o.pending,
-            heads: o.heads,
+            pending: o.pending.clone(),
+            heads: o.heads.clone(),
         },
         &Persisted {
             libraries: persisted.libraries.clone(),
@@ -2377,10 +2439,10 @@ fn first_upload(
         ..Default::default()
     };
     let verdict = verify_history(&objects, &Persisted::from_libraries(libraries), now_ms);
-    if let Some(failure) = objects.entries.last().and_then(|entry| {
-        verdict.set_aside.get(&crate::v05::encoding::digest(entry))
-    }) {
-        return Err(failure.clone().into());
+    if let Some(bytes) = objects.entries.last() {
+        if let Some(failure) = verdict.set_aside.get(&crate::v05::encoding::digest(bytes)) {
+            return Err(set_aside_refusal(&parse_entry(bytes)?, failure));
+        }
     }
     if let Some(stop) = verdict.stop {
         return Err(stop_failure(stop).into());

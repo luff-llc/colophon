@@ -5,8 +5,9 @@ import {
   gateContent, glue, homeRefusal, HomeWords, init, isResultCode, MemoryDeviceSecrets, MemoryMedium, MemoryPrivateStore, StoppedWords,
   WebCryptoKeyProvider, type HomeAnswer, type HomeConfiguration, type HomeRequest, type HomeTransport,
 } from '../src/session/index.js';
-import { admitted, Device, note, RelayHome } from './support.ts';
+import { admitted, approveByScan, Device, note, RelayHome } from './support.ts';
 import { BunRelayHost } from './relay-bun.ts';
+import { authorityOnly, settle, untilApproved } from './journey.ts';
 
 const host = new BunRelayHost();
 beforeAll(async () => { await init(); });
@@ -183,6 +184,87 @@ describe("a home's refusals", () => {
     const transport: HomeTransport = { send: async (request, signal) => { sent.n++; return answer.fn?.(request) ?? inner.send(request, signal); } };
     return { relay, transport, answer, sent };
   }
+
+  test('an owner-signed namespace.add.v2 leaves record sync running and is retried after the home upgrades', async () => {
+    const { relay, transport, answer } = await world();
+    let clockOffset = 0;
+    const homes: HomeConfiguration[] = [{
+      endpoint: `${relay.base}/`, transport,
+      request: async account => { await relay.start(account, []); return relay.memberRequest(account); },
+    }];
+    const device = await Device.make({ homes, history: 'public', now: () => Date.now() + clockOffset });
+    await device.session.create();
+    device.session.stopSync();
+    await note(device.session, 'before');
+    expect(await settle(device)).toBe(true);
+    const second = await Device.make({
+      medium: authorityOnly(device.medium as MemoryMedium),
+      homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }],
+    });
+    await second.session.restore();
+    second.session.stopSync();
+    await approveByScan(second.session, device.session);
+    expect(await settle(device)).toBe(true);
+    await untilApproved(second);
+    expect(await settle(second)).toBe(true);
+
+    const uploads: string[] = [];
+    const records = new Set<string>();
+    let oldHome = true;
+    answer.fn = request => {
+      if (request.method === 'PUT' && request.url.includes('/records/ops/')) records.add(request.url);
+      if (request.method !== 'POST' || !request.url.endsWith('/authority')) return;
+      const { entries } = JSON.parse(new TextDecoder().decode(request.body)) as { entries: { body: string }[] };
+      const entry = entries.find(e => JSON.parse(atob(e.body)).kind === 'namespace.add.v2');
+      if (!entry) return;
+      uploads.push(entry.body);
+      if (oldHome) return {
+        status: 422, headers: [{ name: 'Retry-After', value: '10' }],
+        body: refusalBody('newerFormat'),
+      };
+    };
+    await device.session.addNamespaces([{
+      namespace: 'work',
+      kinds: [{ name: 'task', version: 2, merge: 'replace', maxBytes: 120, required: ['status'], fields: { status: { type: 'string' } } }],
+    }]);
+    expect(await device.session.syncNow()).toBe(true);
+    expect(device.session.homeFaults).toEqual([]);
+    expect(device.session.homeIssues).toEqual([{
+      home: relay.id, problem: { kind: 'authorityDeferred',
+        warning: 'Home https://home.test needs Colophon 0.6.0 or later to read the refused entry. This device will retry the upload.' },
+    }]);
+    expect(device.session.phase.kind).toBe('ready');
+    expect(await admitted(device.session)).toBe(1);
+    expect(uploads.length).toBe(1);
+    await note(second.session, 'from-the-other-device');
+    expect(await settle(second)).toBe(true);
+    expect(await device.session.syncNow()).toBe(true);
+    expect(await admitted(device.session)).toBe(2);
+    for (const id of ['while-home-is-old', 'still-writing']) {
+      await note(device.session, id);
+      expect(await device.session.syncNow()).toBe(true);
+    }
+    expect(records.size).toBe(2);
+    expect(await admitted(device.session)).toBe(4);
+    expect(uploads.length).toBe(1);
+    const refusedEntry = uploads.at(-1);
+    expect(refusedEntry).toBeDefined();
+    const beforeUpgrade = uploads.length;
+    oldHome = false;
+    clockOffset += 10_000;
+    expect(await device.session.syncNow()).toBe(true);
+    expect(uploads[beforeUpgrade]).toBe(refusedEntry);
+    expect(device.session.homeIssues).toEqual([]);
+    expect(device.session.homeFaults).toEqual([]);
+    expect(await settle(second)).toBe(true);
+    expect(second.session.phase.kind).toBe('ready');
+    await note(second.session, 'after-receiving-the-owner-entry');
+    expect(await settle(second)).toBe(true);
+    expect(await settle(device)).toBe(true);
+    expect(await admitted(device.session)).toBe(5);
+    second.close();
+    device.close();
+  });
 
   test('unknown and reserved names refuse only that request; Retry-After is honoured; a 503 is an unavailable home', async () => {
     const { relay, transport, answer, sent } = await world();

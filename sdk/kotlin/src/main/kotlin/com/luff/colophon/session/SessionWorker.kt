@@ -1018,7 +1018,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val fresh = reconcile()
         val engine = engine; val custody = memberCustody
         // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
-        if (fresh.phase.isStopped) throw SessionRefusal(fresh, SessionError.NotReady("Update to a newer Colophon to keep writing to this library. What this device holds stays readable."))
+        if (fresh.phase.isStopped) {
+            val detail = engine?.run { it.status().detail }
+                ?: "Update to a newer Colophon to keep writing to this library. What this device holds stays readable."
+            throw SessionRefusal(fresh, SessionError.NotReady(detail))
+        }
         if (fresh.phase != SessionPhase.Ready || engine == null || custody == null) throw SessionRefusal(fresh, SessionError.NotReady())
         if (observed != revision) throw SessionRefusal(fresh, SessionError.StaleRevision())
         if (command.namespace !in configuration.namespaces || AccessKind.WRITE !in configuration.access) throw SessionError.InvalidCommand()
@@ -1133,7 +1137,6 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                     request.headers.none { it.name.equals("authorization", ignoreCase = true) } && other != null && other.isAllowed) other
                                 else { stopped = HomeProblem.CallNotBound("a request for another host than the configured home"); break@homeLoop }
                             }
-                            if (request.method != HttpMethod.GET) progress = true
                             // The exchange deadline covers the transport: a home that does not answer in the time left ends the pass.
                             val left = exchangeTimeMs - (System.nanoTime() - started) / 1_000_000
                             val sent: HttpAnswer? = try {
@@ -1143,12 +1146,14 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                             val answer: HttpAnswer = sent ?: run { stopped = HomeProblem.TooSlow((exchangeTimeMs / 1000).toInt()); break@homeLoop }
                             val limit = HomeLimits.responseBytes(request.url)
                             if (answer.body.size > limit) { stopped = HomeProblem.ResponseTooLarge(limit); break@homeLoop }
+                            if (request.method != HttpMethod.GET && answer.status < 400u) progress = true
                             // A home's answer that carries a §1 result (spec §14, §19): read only the `result`, validated
                             // against the result grammar and bounded ([HomeRefusal]), never any other byte of the body. It is
                             // the home's word about one request, not a verified state of the account.
                             var refusedCall: HomeProblem? = null
                             val refusal = if (request.home == home.id) HomeRefusal.of(answer.status.toInt(), answer.headers, answer.body) else null
-                            if (refusal != null) {
+                            val authorityUpload = request.method == HttpMethod.POST && request.url == base(configured.endpoint) + "/authority"
+                            if (refusal != null && !(authorityUpload && (refusal.status == 422 || refusal.status == 403))) {
                                 refusal.retryAfterSeconds?.let { notBefore[home.id] = nowMs + it * 1000L }
                                 if (refusal.isHomeUnavailable) {
                                     // `503 {"result":"unavailable"}` (a stopped or overloaded home, §13.6): the home is not
@@ -1189,6 +1194,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                 }
                             }
                             for (fault in report.faults) {
+                                val warning = fault.why
+                                if (fault.code == "newerFormat" && fault.what == "authority" && warning != null) {
+                                    val issue = HomeIssue(home.id, HomeProblem.AuthorityDeferred(warning))
+                                    if (issue !in result.issues) result.issues.add(issue)
+                                    continue
+                                }
                                 result.faults.add(HomeFault(home.id, fault))
                                 if (fault.kind == ExchangeFaultKind.UNAUTHORIZED) result.unauthorized = true
                             }

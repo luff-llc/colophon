@@ -151,6 +151,19 @@ colophon --dir .owner read board list '{"kind":"message","limit":20}'
 - Under `fields`, two members can write different fields of one `id` and both read one
   record. Under `append`, every write is its own item with the operation ID as its `id`.
 
+### Display names
+
+Install [the names kind](../kinds/library.names.kinds.json) with
+`colophon namespace add library.names --kinds kinds/library.names.kinds.json`. Open this
+namespace to the devices that should see the names. The writing device needs a write grant
+and a same-account controller proof recorded using `members link`. Use the current device
+member ID after the namespace command applies.
+
+`colophon rename <id> <name>` makes a write-level change. Give it the full account,
+controller or member ID. Use the same command with the previous name to undo a rename.
+Devices with read access can look up the name with
+`colophon read library.names displayName '{"id":"<id>"}'`.
+
 ## State directory
 
 `--dir` defaults to `$COLOPHON_HOME`, else `~/.colophon`. Reuse it across runs. It holds one

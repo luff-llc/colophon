@@ -1031,10 +1031,19 @@ impl Account {
         if let Some(d) = self.notreadable(namespace) {
             return Ok(Outcome::failure(d));
         }
-        let answered = match self.d.overlaid(namespace) {
-            Some(o) => o.fold.query(name, &args),
-            None => self.d.folded[namespace].fold.query(name, &args),
+        let overlay = self.d.overlaid(namespace);
+        let fold = match &overlay {
+            Some(o) => &o.fold,
+            None => &self.d.folded[namespace].fold,
         };
+        if namespace == crate::v05::names::NAMESPACE && name == "displayName" {
+            let id = args["id"].as_str().filter(|_| args.as_object().is_some_and(|m| m.len() == 1))
+                .ok_or_else(|| crate::v05::malformed("displayName needs an id"))?;
+            let record = fold.query("get", &crate::v05::names::record_args())
+                .map_err(|e| crate::v05::malformed(e.to_string()))?;
+            return Ok(Outcome::success(json!({"name": crate::v05::names::label(&record, id)})));
+        }
+        let answered = fold.query(name, &args);
         match answered {
             Ok(v) => Ok(Outcome::success(v)),
             Err(e) => Err(crate::v05::malformed(e.to_string())),

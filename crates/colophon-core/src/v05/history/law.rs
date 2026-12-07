@@ -919,7 +919,7 @@ impl State {
                     return Err(bad_signature(detail).into());
                 }
                 let law = law.map_err(|version| {
-                    Failure::Unavailable(format!(
+                    Failure::NewerFormat(format!(
                         "law language version {version} requires an update"
                     ))
                 })?;
