@@ -283,6 +283,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func addPasskey() async
     /// Asks for a passkey of an existing library and lets this device in with it.
     func signInWithPasskey() async
+    /// `signInWithPasskey()` at a home the app's service does not know (see the default below).
+    func signInWithPasskey(home: String) async
     /// Adds a hardware security key as a key of the library.
     func addSecurityKey(named name: String) async
     /// Adds and proves a key of the same kind before removing the old key.
