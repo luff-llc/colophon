@@ -2096,12 +2096,13 @@ fn record_due(req: &Value) -> R<Value> {
         }
     }
     let objects = held(&h)?;
-    match Account::open(
+    match Account::open_with_modules(
         objects.clone(),
         Vec::new(),
         None,
         Identity::Member(l.slot.home.clone()),
         now_ms,
+        &colophon_core::domain::ModuleRegistry::default(),
     ) {
         Err(e) => {
             note = json!(e.to_string());

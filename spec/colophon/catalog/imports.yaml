@@ -45,15 +45,15 @@
       "core": {
         "status": "implemented",
         "source": [
-          "crates/colophon-core/src/domains/books/exports.rs#parse",
-          "crates/colophon-core/src/domains/books/exports.rs#preview",
-          "crates/colophon-core/src/domains/books/exports/sources.rs",
-          "crates/colophon-core/src/domains/books/exports/douban.rs",
-          "crates/colophon-core/src/domains/books/exports/kindle.rs",
+          "crates/colophon-books/src/exports.rs#parse",
+          "crates/colophon-books/src/exports.rs#preview",
+          "crates/colophon-books/src/exports/sources.rs",
+          "crates/colophon-books/src/exports/douban.rs",
+          "crates/colophon-books/src/exports/kindle.rs",
           "crates/colophon-ffi/src/v05/api/tools.rs#books_import_preview"
         ],
         "tests": [
-          "crates/colophon-core/src/domains/books/exports/sources.rs#preview_marks_what_the_library_has_and_writes_add_only_the_rest"
+          "crates/colophon-books/src/exports/sources.rs#preview_marks_what_the_library_has_and_writes_add_only_the_rest"
         ]
       },
       "swift": {
@@ -130,12 +130,12 @@
       "core": {
         "status": "implemented",
         "source": [
-          "crates/colophon-core/src/domains/books/exports/apply.rs#apply",
-          "crates/colophon-core/src/domains/books/exports.rs#writes",
+          "crates/colophon-books/src/exports/apply.rs#apply",
+          "crates/colophon-books/src/exports.rs#writes",
           "crates/colophon-ffi/src/v05/api/tools.rs#books_import_writes"
         ],
         "tests": [
-          "crates/colophon-core/src/domains/books/exports/sources.rs#preview_marks_what_the_library_has_and_writes_add_only_the_rest"
+          "crates/colophon-books/src/exports/sources.rs#preview_marks_what_the_library_has_and_writes_add_only_the_rest"
         ]
       },
       "swift": {

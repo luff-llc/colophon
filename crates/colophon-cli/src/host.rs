@@ -202,6 +202,7 @@ impl Session {
         let replica = Replica::open(&dir)?;
         let listing = replica.listing()?;
         let mut options = EngineOptions::new(&member.account, *key.seal);
+        options.modules = crate::modules();
         options.namespaces = member.namespaces.clone();
         let saved = state.saved.as_ref().and_then(SavedState::to_saved);
         let now = env.now();

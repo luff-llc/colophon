@@ -14,9 +14,12 @@ import ColophonKit
 ///
 /// Real homes sign heads on their own clock, so between passes it waits for a home's `Retry-After` (at most 2 s a pass,
 /// bounded overall). This is the one test that waits on wall time; every other test drives a test clock.
-@MainActor @Suite(.serialized, .enabled(if: RealTwoHomesTests.configured)) struct RealTwoHomesTests {
+// Outside the suite: a trait that names the suite's own type is a circular reference for the @Suite macro.
+private let realHomesConfigured = ProcessInfo.processInfo.environment["COLOPHON_REAL_HOME_A"] != nil
+    && ProcessInfo.processInfo.environment["COLOPHON_REAL_HOME_B"] != nil
+
+@MainActor @Suite(.serialized, .enabled(if: realHomesConfigured)) struct RealTwoHomesTests {
     nonisolated static let environment = ProcessInfo.processInfo.environment
-    nonisolated static let configured = environment["COLOPHON_REAL_HOME_A"] != nil && environment["COLOPHON_REAL_HOME_B"] != nil
 
     private static func provisioning(_ name: String) throws -> HomeProvisioning {
         let text = try #require(environment["COLOPHON_REAL_HOME_\(name)"])

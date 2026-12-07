@@ -1,7 +1,7 @@
 // The now-playing adapter against a fake machine and a fake cell host: that it delivers every input the contract
 // (docs/now-playing-core.md §3) lists, in order, carries out every effect (§4) in order without dropping one, runs all
 // machine calls on one serial queue, and does the platform work (timer, provider, cancellation, life cycle). What the
-// machine decides is tested in the core's own suite (crates/colophon-core/tests/v06_now_playing_machine.rs); the
+// machine decides is tested in the listening crate's suite (crates/colophon-listening/tests/v06_now_playing_machine.rs); the
 // adapter and the real machine together run in now-playing-session.test.ts.
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { init } from '../src/session/index.js';

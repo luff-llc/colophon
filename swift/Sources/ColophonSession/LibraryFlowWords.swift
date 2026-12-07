@@ -246,7 +246,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let byPurchase = "From Your Purchase or Rented Home"
         public static let findLibrary = "Find My Library"
         public static let setupCodeField = "Setup code (rented home only)"
-        public static let byPurchaseLine = "Your purchase in this app finds the library it pays for. For a rented home, enter a setup code from your account page. A device that has your library then lets this one in."
+        public static let byPurchaseLine = "Your purchase in this app finds the library it pays for. For a rented home, enter the setup code from the page where you rent it. A device that has your library then lets this one in."
         public static let byDevice = "From Another Device"
         public static let byDeviceLine = "A device that has your library lets this one in."
         public static let byAddress = "By Its Address"

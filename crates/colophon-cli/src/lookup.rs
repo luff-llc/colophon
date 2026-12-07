@@ -1,5 +1,5 @@
 //! `colophon lookup`: find a book's edition and cover in outside catalogues
-//! (`colophon_books_lookup`, the same copy the apps call).
+//! (`colophon_books::lookup`, the same copy the apps call).
 //!
 //! - `lookup books --title T [--author A] [--isbn I]`: the ranked editions, each with its covers,
 //!   the source's IDs and how sure the match is. Needs no library.
@@ -17,7 +17,7 @@ use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
 use crate::import::CliHost;
 use crate::transport::HttpRequest;
-use colophon_books_lookup::{self as lookup, Fetch, FillOptions, Query, Sources};
+use colophon_books::lookup::{self, Fetch, FillOptions, Query, Sources};
 use colophon_core::v05::engine::exchange::Method;
 use serde_json::{json, Value};
 

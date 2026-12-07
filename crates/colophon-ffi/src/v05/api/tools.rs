@@ -230,12 +230,12 @@ free_fn! {
     /// Pure: nothing is written (`colophon_core::domains::books::exports::preview`).
     pub fn books_import_preview(data: Vec<u8>, library_rows_json: String) -> Result<String, AccountError> {
         guard(|| {
-            let parsed = colophon_core::domains::books::exports::parse(&data).map_err(|why| AccountError::Malformed {
+            let parsed = colophon_books::exports::parse(&data).map_err(|why| AccountError::Malformed {
                 code: "import:unreadable".into(),
                 detail: why.chars().take(512).collect(),
             })?;
             let rows = rows(&library_rows_json)?;
-            Ok(colophon_core::domains::books::exports::preview(&parsed, &rows).to_string())
+            Ok(colophon_books::exports::preview(&parsed, &rows).to_string())
         })
     }
 
@@ -245,24 +245,24 @@ free_fn! {
     /// request ledger is full, prune finished receipts and send it once more.
     pub fn books_import_writes(data: Vec<u8>, library_rows_json: String, chosen_ids_json: String) -> Result<String, AccountError> {
         guard(|| {
-            let parsed = colophon_core::domains::books::exports::parse(&data).map_err(|why| AccountError::Malformed {
+            let parsed = colophon_books::exports::parse(&data).map_err(|why| AccountError::Malformed {
                 code: "import:unreadable".into(),
                 detail: why.chars().take(512).collect(),
             })?;
             let rows = rows(&library_rows_json)?;
             let chosen: Option<std::collections::HashSet<String>> = serde_json::from_str(&chosen_ids_json)
                 .map_err(|_| AccountError::Malformed { code: "import:chosen".into(), detail: "expected an array of IDs or null".into() })?;
-            Ok(Value::Array(colophon_core::domains::books::exports::writes(&parsed, &rows, chosen.as_ref())).to_string())
+            Ok(Value::Array(colophon_books::exports::writes(&parsed, &rows, chosen.as_ref())).to_string())
         })
     }
 
     /// The catalogue requests for one book (`query_json`: `{"title","creator","isbn"?}`): a JSON
     /// array of `{"source","url"}` for the app to GET. Only the title, author and ISBN go out;
     /// Google Books is included only with `google_key`, which the app holds, never the library.
-    /// Pure (`colophon_books_lookup::requests`).
+    /// Pure (`colophon_books::lookup::requests`).
     pub fn books_lookup_requests(query_json: String, google_key: Option<String>) -> Result<String, AccountError> {
         guard(|| {
-            use colophon_books_lookup as lookup;
+            use colophon_books::lookup;
             let q = lookup::Query::from_book(&parse_json(&query_json, "lookup:query")?);
             let sources = lookup::Sources { google_key, ..lookup::Sources::default() };
             let out: Vec<Value> = lookup::requests(&q, &sources)
@@ -279,7 +279,7 @@ free_fn! {
     /// `unsure`), `automatic` on the one an automatic fill may take, and the attribution to show.
     pub fn books_lookup_rank(query_json: String, answers_json: String, google_key: Option<String>) -> Result<String, AccountError> {
         guard(|| {
-            use colophon_books_lookup as lookup;
+            use colophon_books::lookup;
             let q = lookup::Query::from_book(&parse_json(&query_json, "lookup:query")?);
             let answers = parse_json(&answers_json, "lookup:answers")?;
             let sources = lookup::Sources { google_key, ..lookup::Sources::default() };
@@ -326,7 +326,7 @@ free_fn! {
         guard(|| {
             let parsed = parse_files(names, lengths, data)?;
             let rows = rows(&library_rows_json)?;
-            Ok(colophon_core::domains::books::exports::preview(&parsed, &rows).to_string())
+            Ok(colophon_books::exports::preview(&parsed, &rows).to_string())
         })
     }
 
@@ -338,7 +338,7 @@ free_fn! {
             let rows = rows(&library_rows_json)?;
             let chosen: Option<std::collections::HashSet<String>> = serde_json::from_str(&chosen_ids_json)
                 .map_err(|_| AccountError::Malformed { code: "import:chosen".into(), detail: "expected an array of IDs or null".into() })?;
-            Ok(Value::Array(colophon_core::domains::books::exports::writes(&parsed, &rows, chosen.as_ref())).to_string())
+            Ok(Value::Array(colophon_books::exports::writes(&parsed, &rows, chosen.as_ref())).to_string())
         })
     }
 }
@@ -347,7 +347,7 @@ fn parse_files(
     names: Vec<String>,
     lengths: Vec<u32>,
     data: Vec<u8>,
-) -> Result<colophon_core::domains::books::exports::Parsed, AccountError> {
+) -> Result<colophon_books::exports::Parsed, AccountError> {
     let bad = |detail: &str| AccountError::Malformed {
         code: "import:files".into(),
         detail: detail.into(),
@@ -368,11 +368,9 @@ fn parse_files(
     if at != data.len() {
         return Err(bad("data left over after the last file"));
     }
-    colophon_core::domains::books::exports::parse_files(&files).map_err(|why| {
-        AccountError::Malformed {
-            code: "import:unreadable".into(),
-            detail: why.chars().take(512).collect(),
-        }
+    colophon_books::exports::parse_files(&files).map_err(|why| AccountError::Malformed {
+        code: "import:unreadable".into(),
+        detail: why.chars().take(512).collect(),
     })
 }
 

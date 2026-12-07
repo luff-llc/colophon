@@ -23,7 +23,6 @@ use crate::state::{KeyFile, MemberFile};
 use crate::transport::{home_result, HttpRequest};
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use colophon_core::domain::NAMESPACES;
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
     finish_request, prepare_request, request_info, Account, Change, CreateParams, CreateProgress,
@@ -322,7 +321,8 @@ fn create_account(
         entropy: fresh()?,
         epoch_seed: fresh()?,
     };
-    let creation = Creation::begin(params, Identity::Controller(me), now)?;
+    let creation =
+        Creation::begin_with_modules(params, Identity::Controller(me), now, crate::modules())?;
     if !creation.prf_requests().is_empty() {
         return Err(CliError::local("this library would need a passkey"));
     }
@@ -450,13 +450,14 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
             "a label is 1 to 200 bytes, without control characters",
         ));
     }
+    let modules = crate::modules();
     let mut spaces: Vec<String> = match o.list("--namespaces")? {
         Some(n) => n,
-        None => NAMESPACES.iter().map(|s| s.to_string()).collect(),
+        None => modules.namespaces().map(str::to_owned).collect(),
     };
     spaces.sort();
     spaces.dedup();
-    if let Some(n) = spaces.iter().find(|n| !NAMESPACES.contains(&n.as_str())) {
+    if let Some(n) = spaces.iter().find(|n| modules.module(n).is_none()) {
         return Err(usage(format!(
             "`{n}` is not a built-in namespace: create the library, then add it with \
              `colophon namespace add`"
@@ -1142,6 +1143,27 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         expires_ms,
         allowed.as_ref(),
     )?;
+    // A namespace the library doesn't declare is refused now, by name, before the prompt.
+    let declared = s.engine.account().declared_namespaces();
+    let missing: Vec<&str> = terms["records"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["namespace"].as_str())
+        .filter(|ns| {
+            !declared
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|d| d["namespace"] == *ns)
+        })
+        .collect();
+    if !missing.is_empty() {
+        return Err(usage(format!(
+            "this library doesn't have {}: leave it out with --read/--propose/--write, or add it first with `colophon namespace add`",
+            missing.join(", ")
+        )));
+    }
     env.say(&format!(
         "\"{}\" ({}) asks for {}.\n  Its key: {}\n  Letting it in: {}.",
         info.label,
@@ -1428,27 +1450,33 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         Err(d) => return Err(CliError::refused(&d.reason, &d.detail)),
     };
     s.act(action)?;
-    let published = match s.sync(env) {
-        Ok(_) => true,
+    // Written on this machine either way; a refused or failed publication exits as `call` does.
+    let (published, sync, exit) = match s.sync(env) {
+        Ok(_) => (true, Value::Null, 0),
         Err(e) => {
             env.say(&format!(
                 "written on this machine, not yet published: {}",
                 e.detail()
             ));
-            false
+            (false, e.to_json(), e.exit_code())
         }
     };
-    Ok(ok(
-        json!({"ok": true, "namespace": ns, "kind": kind, "published": published}),
-        format!(
+    let mut value = json!({"ok": true, "namespace": ns, "kind": kind, "published": published});
+    if !published {
+        value["sync"] = sync;
+    }
+    Ok(Reply {
+        value,
+        text: Some(format!(
             "Wrote {kind} in {ns}{}.",
             if published {
                 ""
             } else {
                 " (not yet published)"
             }
-        ),
-    ))
+        )),
+        exit,
+    })
 }
 
 fn read_namespace(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {

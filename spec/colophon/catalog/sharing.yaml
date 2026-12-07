@@ -202,15 +202,15 @@
       "core": {
         "status": "implemented",
         "source": [
-          "crates/colophon-core/src/domains/marks.rs",
-          "crates/colophon-core/src/domains/saved/mod.rs#marks",
-          "crates/colophon-core/src/domains/books/mod.rs#marks",
-          "crates/colophon-core/src/domains/listening/mod.rs#marks"
+          "crates/colophon-core/src/marks.rs",
+          "crates/colophon-saved/src/lib.rs#marks",
+          "crates/colophon-books/src/lib.rs#marks",
+          "crates/colophon-listening/src/lib.rs#marks"
         ],
         "tests": [
-          "crates/colophon-core/tests/domain_saved.rs#marks_lists_the_current_head_of_each_live_thread_at_its_passage",
-          "crates/colophon-core/tests/domain_books.rs#marks_lists_live_notes_with_their_book_and_location",
-          "crates/colophon-core/tests/domain_listening.rs#marks_lists_notes_at_their_second_with_agent_attribution"
+          "crates/colophon-saved/tests/domain_saved.rs#marks_lists_the_current_head_of_each_live_thread_at_its_passage",
+          "crates/colophon-books/tests/domain_books.rs#marks_lists_live_notes_with_their_book_and_location",
+          "crates/colophon-listening/tests/domain_listening.rs#marks_lists_notes_at_their_second_with_agent_attribution"
         ]
       },
       "swift": {

@@ -292,7 +292,7 @@ fills, for books with no cover, the blank cover (an Open Library `coverID`, or a
 image address as `cover`), catalogue key, ISBN, year and pages from a sure or likely match, never
 replacing a value, and lists every write; books without one are listed under `needsALook`.
 `--check` also lists filled covers whose edition no longer matches (`doubtful`); it rewrites
-none. The logic is the crate `colophon-books-lookup`; the apps call it through
+none. The logic is `colophon-books` (`lookup`); the apps call it through
 `books_lookup_requests` and `books_lookup_rank`.
 
 ```sh

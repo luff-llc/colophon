@@ -2701,7 +2701,7 @@ fn check_veto(
         let c = s
             .current(id)
             .ok_or_else(|| malformed("a vetoer is not current"))?;
-        if !s.adopted() && !(c.has(&Role::Control) || c.has(&Role::Recover)) {
+        if !(s.adopted() || c.has(&Role::Control) || c.has(&Role::Recover)) {
             return Err(malformed("a vetoer holds neither control nor recover").into());
         }
     }

@@ -3,7 +3,7 @@
 //! shown (§17.5).
 use super::derived::{grant_of, model_kind, readable};
 use super::{Account, Identity};
-use crate::domain::{self, AgentPolicy, Effect, Spec};
+use crate::domain::{AgentPolicy, Effect, Spec};
 use crate::model::{Denial, LedgerEntry, Member, NamespaceView, Outcome, Rejection};
 use crate::v05::descriptor::Role;
 use crate::v05::encoding::{bounds, decode_base64};
@@ -1094,14 +1094,14 @@ impl Account {
     /// member's role, is not listed.
     pub fn tools(&self) -> Vec<Spec> {
         let mut tools = Vec::new();
-        for ns in domain::NAMESPACES {
+        for ns in self.modules().namespaces() {
             if self.d.auth.kinds(ns).is_some() {
                 continue;
             }
-            let Some(module) = domain::module(ns) else {
+            let Some(module) = self.modules().module(ns) else {
                 continue;
             };
-            let queries = super::tool_call::query_specs(module.as_ref());
+            let queries = super::tool_call::query_specs(module);
             let query_names: BTreeSet<String> = queries.iter().map(|s| s.name.clone()).collect();
             if self.authorize(ns, Access::Read).is_none() {
                 for mut spec in queries {
@@ -1110,7 +1110,7 @@ impl Account {
                     tools.push(spec);
                 }
             }
-            for mut spec in super::tool_call::operation_specs(module.as_ref()) {
+            for mut spec in super::tool_call::operation_specs(module) {
                 // A name a query also uses is the query's (the dispatcher resolves it so).
                 if query_names.contains(&spec.name) {
                     continue;
@@ -1188,10 +1188,10 @@ impl Account {
             });
         }
         let role = model_kind(&member.request.kind);
-        if !domain::role_allows(namespace, kind, role) {
+        if !self.modules().role_allows(namespace, kind, role) {
             return None;
         }
-        match domain::agent_policy(namespace, kind, role) {
+        match self.modules().agent_policy(namespace, kind, role) {
             AgentPolicy::Withheld => None,
             AgentPolicy::ProposeOnly => Some(Effect::Propose),
             AgentPolicy::Allowed if access == Access::Write => Some(Effect::Write),
@@ -1392,7 +1392,7 @@ impl Account {
                 Admission::Admitted => {
                     let phrase = kind
                         .as_deref()
-                        .and_then(|k| domain::module(ns).and_then(|m| m.write_phrase(k)))
+                        .and_then(|k| self.modules().module(ns).and_then(|m| m.write_phrase(k)))
                         .unwrap_or("wrote a record");
                     ("wrote", format!("{who} {phrase}."))
                 }

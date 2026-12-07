@@ -1,4 +1,7 @@
 //! Signed, synthetic histories using the same host and builders as the /5 journeys.
+#[path = "../data_modules/mod.rs"]
+mod data_modules;
+
 use super::*;
 use colophon_core::v05::history::{home, law as authority, Claim};
 use colophon_law::{evidence, file, Grant, Law, Level, Link, Validator};
@@ -1062,12 +1065,13 @@ fn installed_law_warnings_are_available_in_account_notices() {
     host.add(&owner);
     chain.signed(&host, grant_kind(&chain.account(), 21), chain.now, &[&owner]);
     let notices = |c: &Chain| {
-        Account::open(
+        Account::open_with_modules(
             c.objects.clone(),
             vec![],
             None,
             Identity::Controller(owner.id.clone()),
             c.now,
+            &data_modules::registry(),
         )
         .unwrap()
         .notices(0, &Default::default(), &[])

@@ -162,22 +162,26 @@ pub struct Ask {
 /// domain's `Allowed` kinds; `propose`, its `Allowed` and `ProposeOnly` kinds; `read`, none (no
 /// `kinds` entry). A namespace whose domain this program does not know offers none.
 pub fn default_kinds(namespace: &str, access: &str) -> Option<Vec<String>> {
-    use colophon_core::domain::{agent_policy, module, AgentPolicy};
+    use colophon_core::domain::AgentPolicy;
     use colophon_core::model::MemberKind;
     if access == "read" {
         return None;
     }
-    let ops = module(namespace)
+    let modules = crate::modules();
+    let ops = modules
+        .module(namespace)
         .map(|m| m.operations())
         .unwrap_or_default();
     Some(
         ops.into_iter()
             .map(|s| s.name)
-            .filter(|k| match agent_policy(namespace, k, MemberKind::Agent) {
-                AgentPolicy::Allowed => true,
-                AgentPolicy::ProposeOnly => access == "propose",
-                AgentPolicy::Withheld => false,
-            })
+            .filter(
+                |k| match modules.agent_policy(namespace, k, MemberKind::Agent) {
+                    AgentPolicy::Allowed => true,
+                    AgentPolicy::ProposeOnly => access == "propose",
+                    AgentPolicy::Withheld => false,
+                },
+            )
             .collect(),
     )
 }

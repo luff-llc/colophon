@@ -1,6 +1,9 @@
 //! Device-local incremental projections and bounded replay checkpoints.
-use crate::{domain::State, model::{OperationView, Records}, Error, Result};
-use serde::{Deserialize, Serialize};
+use crate::{
+    domain::State,
+    model::{OperationView, Records},
+    Error, Result,
+};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -61,7 +64,7 @@ impl Default for CheckpointPolicy {
         }
     }
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub(crate) struct Snapshot {
     pub position: usize,
     pub digest: [u8; 32],
@@ -77,9 +80,13 @@ pub(crate) struct Namespace {
     pub applied: u64,
 }
 impl Namespace {
-    pub fn new(ns: &str, kinds: Option<&Arc<crate::v05::kinds::Kinds>>) -> Self {
+    pub fn new(
+        ns: &str,
+        kinds: Option<&Arc<crate::v05::kinds::Kinds>>,
+        modules: &crate::domain::ModuleRegistry,
+    ) -> Self {
         Self {
-            state: State::new(ns, kinds),
+            state: State::new(ns, kinds, modules),
             order: Vec::new(),
             hashes: vec![[0; 32]],
             clock: 0,

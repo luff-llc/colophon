@@ -7,7 +7,7 @@ those kits.
 
 The logic of the cell (when to publish an anchor, what the holder does with an ask, the pass, how a playback request
 ends, the restart and late-pass rules, translation, presence, offset measurement) is written once, in Rust, as a
-sans-IO state machine: `colophon_core::v06::now_playing::NowPlaying`, exported by both bindings as `NowPlayingCore`.
+sans-IO state machine: `colophon_listening::now_playing::NowPlaying`, exported by both bindings as `NowPlayingCore`.
 A platform kit is an adapter: it delivers inputs, carries out effects in order, and owns only what a platform must
 (the audio engine's callbacks, timers, durable storage, the page or process life cycle). It decides nothing about the
 role.

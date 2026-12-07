@@ -17,7 +17,8 @@
 //!   one, the call is made as `colophon call` makes it without `--request-id`: no ledger entry.
 //!   The JSON-RPC `id` is never used as a request ID: it names a message, not an intent.
 //! - **Sync.** The server catches up with the home before it lists the tools and before each
-//!   call, as `call` does, and publishes after a write. A home's `Retry-After` is honoured as
+//!   call, as `call` does (a read within five seconds of the last catch-up uses this machine's
+//!   copy), and publishes after a write. A home's `Retry-After` is honoured as
 //!   it is for `call`: a call made while the home asked us to wait is refused `rateLimited`.
 //! - **One writer.** The member's lock is taken when the server starts and held until it ends:
 //!   on end of input, the session is dropped and the lock released. Killed, the lock is released
@@ -50,7 +51,13 @@ pub struct MemberTools<'a> {
     pub env: &'a mut Env,
     /// The member's session.
     pub session: Session,
+    /// When a read last caught up with the home (ms): reads within [`READ_SYNC_MS`] of it use
+    /// this machine's copy, so a run of reads costs one round trip, not one each.
+    pub synced_ms: Option<i64>,
 }
+
+/// How long a catch-up serves the reads after it. Writes always catch up first.
+pub const READ_SYNC_MS: i64 = 5_000;
 
 impl Surface for MemberTools<'_> {
     fn list(&mut self) -> Vec<Spec> {
@@ -63,11 +70,21 @@ impl Surface for MemberTools<'_> {
     }
 
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
-        if !Account::has_tool(tool) {
+        if !Account::has_tool(&crate::modules(), tool) {
             return Called::Unknown;
         }
-        if let Err(e) = self.session.sync(self.env) {
-            return Called::Failed(e.to_json());
+        let read = self
+            .session
+            .tools()
+            .iter()
+            .any(|t| t.name == tool && t.effect == Some(colophon_core::domain::Effect::Read));
+        let now = self.env.now();
+        let fresh = read && self.synced_ms.is_some_and(|at| now >= at && now - at < READ_SYNC_MS);
+        if !fresh {
+            if let Err(e) = self.session.sync(self.env) {
+                return Called::Failed(e.to_json());
+            }
+            self.synced_ms = Some(now);
         }
         match call_tool(self.env, &mut self.session, tool, input, request_id, true) {
             Ok(r) => Called::Reply(r.value),
@@ -89,7 +106,7 @@ pub fn serve(
         "colophon mcp: serving member `{}` on standard input and output",
         session.member.name
     ));
-    let mut server = Server::new(MemberTools { env, session });
+    let mut server = Server::new(MemberTools { env, session, synced_ms: None });
     run(&mut server, input, output)
 }
 

@@ -40,11 +40,11 @@
       "core": {
         "status": "implemented",
         "source": [
-          "crates/colophon-core/src/domains/books/specs.rs",
-          "crates/colophon-core/src/domains/books/exports.rs#place"
+          "crates/colophon-books/src/specs.rs",
+          "crates/colophon-books/src/exports.rs#place"
         ],
         "tests": [
-          "crates/colophon-core/tests/domain_books.rs#compact_book_rows_keep_only_shelf_fields"
+          "crates/colophon-books/tests/domain_books.rs#compact_book_rows_keep_only_shelf_fields"
         ]
       },
       "swift": {
@@ -109,10 +109,10 @@
       "core": {
         "status": "implemented",
         "source": [
-          "crates/colophon-core/src/domains/books/query.rs#book_row"
+          "crates/colophon-books/src/query.rs#book_row"
         ],
         "tests": [
-          "crates/colophon-core/tests/domain_books.rs#compact_book_rows_keep_only_shelf_fields"
+          "crates/colophon-books/tests/domain_books.rs#compact_book_rows_keep_only_shelf_fields"
         ]
       },
       "swift": {
@@ -193,11 +193,11 @@
       "core": {
         "status": "implemented",
         "source": [
-          "crates/colophon-books-lookup/src/lib.rs"
+          "crates/colophon-books/src/lookup.rs"
         ],
         "tests": [
-          "crates/colophon-books-lookup/src/lib.rs#fill_writes_blanks_only_and_lists_the_rest",
-          "crates/colophon-books-lookup/src/lib.rs#ranks_sure_then_likely_and_merges_by_isbn"
+          "crates/colophon-books/src/lookup.rs#fill_writes_blanks_only_and_lists_the_rest",
+          "crates/colophon-books/src/lookup.rs#ranks_sure_then_likely_and_merges_by_isbn"
         ]
       },
       "swift": {

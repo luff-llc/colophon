@@ -21,9 +21,12 @@ bindgen = ["uniffi/cli"]
 zero-on-free = []
 
 [dependencies]
+colophon-books = { path = "../colophon-books" }
+colophon-listening = { path = "../colophon-listening" }
+colophon-notes = { path = "../colophon-notes" }
+colophon-saved = { path = "../colophon-saved" }
 zeroize.workspace = true
 colophon-core = { path = "../colophon-core", version = "=0.7.0-dev" }
-colophon-books-lookup = { path = "../colophon-books-lookup", version = "=0.7.0-dev" }
 colophon-law = { path = "../colophon-law", version = "=0.7.0" }
 serde_json.workspace = true
 uniffi = { version = "=0.32.2", default-features = false }

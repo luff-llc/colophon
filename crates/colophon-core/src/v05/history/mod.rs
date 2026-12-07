@@ -144,7 +144,8 @@ pub struct Persisted {
 /// grants and member links are replayed too (a build of the other line also wrote 10).
 /// 12: the state holds the account's constitution (its law, derived from the keyring until a
 /// law is adopted). A 0.6 checkpoint has none, so it is folded again from its objects.
-const CHECKPOINT_VERSION: u32 = 12;
+/// 13: module projections use namespace-tagged local engine checkpoints.
+const CHECKPOINT_VERSION: u32 = 13;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
