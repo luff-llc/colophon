@@ -105,6 +105,16 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "sign" => sign(env, wanted, rest),
         "inbox" => inbox(env, wanted, rest),
         "read" => read_namespace(env, wanted, rest),
+        "law" if matches!(rest.first().map(String::as_str), Some("adopt" | "propose" | "cancel" | "enact")) => {
+            let (owner, _) = dirs(env, wanted)?;
+            let mut s = Session::open(env, owner)?;
+            s.sync(env)?;
+            crate::law::write(env, s, rest)
+        }
+        "law" => {
+            let s = acting(env, wanted)?;
+            crate::law::run(env, s, rest)
+        }
         "import" => {
             // The owner's device when this directory holds a library's key; otherwise the one
             // member here, within its own access.
@@ -811,9 +821,15 @@ fn service_terms(service: Option<&str>, purposes: Option<&str>) -> CliResult<Opt
                 .map(str::trim)
                 .filter(|x| !x.is_empty())
                 .collect();
-            if !a.starts_with("https://") || list.is_empty() {
+            // The audiences and purposes the terms accept (an https URL or a urn:).
+            if !colophon_core::v05::terms::valid_audience(a)
+                || list.is_empty()
+                || !list
+                    .iter()
+                    .all(|x| colophon_core::v05::terms::valid_purpose(x))
+            {
                 return Err(usage(
-                    "--service is an https audience and --purposes names at least one",
+                    "--service is an https or urn: audience and --purposes names at least one",
                 ));
             }
             Ok(Some(json!([{"audience": a, "purposes": list}])))
@@ -1172,31 +1188,38 @@ fn namespaces_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
 fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &["--kinds"], &[])?;
     let [verb, name] = o.positionals.as_slice() else {
-        return Err(usage("namespace add <name> --kinds <file>"));
+        return Err(usage("namespace add <name> [--kinds <file>]"));
     };
     if verb != "add" {
-        return Err(usage("namespace add <name> --kinds <file>"));
+        return Err(usage("namespace add <name> [--kinds <file>]"));
     }
     if !valid_namespace(name) {
         return Err(usage(format!("`{name}` is not a namespace")));
     }
-    let path = o
-        .get("--kinds")
-        .ok_or_else(|| usage("namespace add needs --kinds <file>"))?;
-    let text = crate::args::read_limited(
-        std::fs::File::open(path)
-            .map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?,
-        1 << 20,
-    )?;
-    let mut kinds: Vec<Value> = match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Array(k)) if !k.is_empty() && k.iter().all(|d| d["name"].is_string()) => k,
-        _ => {
-            return Err(usage(
-                "the kinds file holds a JSON array of kind documents, each with a name",
-            ))
+    // Without --kinds, a namespace the library already declares is only given to this
+    // machine's device (as after `migrate`, or for a namespace another tool added).
+    let kinds: Option<Vec<Value>> = match o.get("--kinds") {
+        None => None,
+        Some(path) => {
+            let text = crate::args::read_limited(
+                std::fs::File::open(path)
+                    .map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?,
+                1 << 20,
+            )?;
+            let mut kinds: Vec<Value> = match serde_json::from_str::<Value>(&text) {
+                Ok(Value::Array(k)) if !k.is_empty() && k.iter().all(|d| d["name"].is_string()) => {
+                    k
+                }
+                _ => {
+                    return Err(usage(
+                        "the kinds file holds a JSON array of kind documents, each with a name",
+                    ))
+                }
+            };
+            kinds.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+            Some(kinds)
         }
     };
-    kinds.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     let (owner_dir, device_dir) = dirs(env, wanted)?;
 
     // 1. Declare it, unless the library already does.
@@ -1209,15 +1232,20 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
         .flatten()
         .find(|d| d["namespace"] == name.as_str())
         .cloned();
-    match found {
-        Some(d) if d["kinds"] != Value::Array(kinds.clone()) => {
+    let kinds = match (found, kinds) {
+        (Some(d), Some(k)) if d["kinds"] != Value::Array(k.clone()) => {
             return Err(CliError::refused(
                 "conflict",
-                "the namespace is already declared with other kinds",
+                "the namespace is already declared with other kinds: change one with `kinds update`",
             ))
         }
-        Some(_) => {}
-        None => {
+        (Some(d), _) => d["kinds"].as_array().cloned().unwrap_or_default(),
+        (None, None) => {
+            return Err(usage(format!(
+                "the library does not declare `{name}` yet: pass --kinds <file>"
+            )))
+        }
+        (None, Some(kinds)) => {
             let me = owner.id().to_string();
             let decl = colophon_core::v05::write::records::NamespaceDeclaration {
                 namespace: name.clone(),
@@ -1230,8 +1258,9 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
                 .begin_add_namespaces(&[decl], &[me], fresh()?)?;
             owner.act(action)?;
             owner.sync(env)?;
+            kinds
         }
-    }
+    };
     drop(owner);
 
     // 2. The library's key opens the new namespace too.
@@ -1961,6 +1990,21 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    #[test]
+    fn a_service_grant_takes_an_https_or_urn_audience() {
+        let t = super::service_terms(Some("urn:typeset"), Some("typeset.check")).unwrap();
+        assert_eq!(
+            t,
+            Some(serde_json::json!([{"audience": "urn:typeset", "purposes": ["typeset.check"]}]))
+        );
+        assert!(super::service_terms(Some("https://typeset.example/api"), Some("a,b")).is_ok());
+        for bad in ["urn:", "http://typeset.example", "typeset"] {
+            assert!(super::service_terms(Some(bad), Some("typeset.check")).is_err(), "{bad}");
+        }
+        assert!(super::service_terms(Some("urn:typeset"), Some(" , ")).is_err());
+        assert!(super::service_terms(Some("urn:typeset"), None).is_err());
+    }
+
     use super::*;
 
     fn v(s: &[&str]) -> Option<Vec<String>> {

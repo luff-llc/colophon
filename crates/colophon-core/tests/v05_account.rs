@@ -5344,6 +5344,49 @@ fn widen_opens_a_new_namespace_to_an_existing_member_with_its_history() {
     assert!(widen(&mut f, &device, json!([{"namespace": "connections", "access": "write"}])).is_err());
 }
 
+#[test]
+fn a_kind_namespace_offers_search_and_a_write_tool_per_kind_by_grant() {
+    let mut f = create(&["notes"]);
+    let seed = f.host.fresh();
+    let action = f.account.begin_add_namespaces(&[catalog("reading.projects")], &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    let writer = f.host.identity(60);
+    admit(&mut f, &writer, "Agent", "agent", ns_terms("reading.projects", "write"), ns_terms("reading.projects", "write"));
+    let suggester = f.host.identity(61);
+    admit(&mut f, &suggester, "Chat", "agent", ns_terms("reading.projects", "propose"), ns_terms("reading.projects", "propose"));
+
+    let effects = |a: &Account| -> Vec<(String, String)> {
+        a.tools()
+            .into_iter()
+            .filter(|t| t.name.starts_with("reading.projects__"))
+            .map(|t| (t.name, format!("{:?}", t.effect.unwrap())))
+            .collect()
+    };
+    let mut w = member_session(&f, &writer);
+    let listed = effects(&w);
+    for (tool, effect) in [("search", "Read"), ("list", "Read"), ("get", "Read"), ("kinds", "Read"), ("project", "Write"), ("entry", "Write")] {
+        assert!(listed.contains(&(format!("reading.projects__{tool}"), effect.to_string())), "{tool}: {listed:?}");
+    }
+    let p = member_session(&f, &suggester);
+    assert!(effects(&p).contains(&("reading.projects__project".to_string(), "Propose".to_string())));
+
+    // A write with no id makes one; a payload the kind refuses is refused before signing.
+    let made = call_tool(&mut w, &mut f.host, "reading.projects__project", json!({"name": "Slow Tolstoy", "form": "ordered"}), None);
+    let id = match made {
+        colophon_core::model::Outcome::Success { value: CallResult::Written { id: Some(id), .. }, .. } => id,
+        other => panic!("expected a write with an id: {other:?}"),
+    };
+    let wrong = call_tool(&mut w, &mut f.host, "reading.projects__project", json!({"name": 7}), None);
+    assert_eq!(refused(wrong), "invalidPayload");
+    let found = call_tool(&mut w, &mut f.host, "reading.projects__search", json!({"text": "tolstoy"}), None);
+    match found {
+        colophon_core::model::Outcome::Success { value: CallResult::Read { value }, .. } => {
+            assert_eq!(value["items"][0]["id"], json!(id), "{value}");
+        }
+        other => panic!("expected search results: {other:?}"),
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // reading.projects (kinds/): a reading project and its entries, references to books only.
 
@@ -5631,6 +5674,67 @@ fn kinds_v2_update_uses_the_cited_document() {
 }
 
 #[test]
+fn kind_update_adds_a_kind_the_namespace_does_not_declare_yet() {
+    let mut f = create(&["notes"]);
+    kinds_v2_declare(&mut f, vec![]);
+    let member = f.host.identity(31);
+    admit(
+        &mut f,
+        &member,
+        "Writer",
+        "device",
+        ns_terms("work", "write"),
+        ns_terms("work", "write"),
+    );
+    let result = json!({"name": "result", "version": 1, "merge": "fields", "maxBytes": 200,
+                        "required": ["outcome"], "fields": {"outcome": {"type": "string"}}});
+    let payload = json!({"id": "r1", "outcome": "pass"});
+    // Before it is added, the kind is unknown to a writer.
+    let session = member_session(&f, &member);
+    assert!(session
+        .begin_write("work", "result", payload.clone(), Level::Write, f.host.fresh())
+        .is_err());
+    let home_id = appoint_home(&mut f);
+    let home =
+        colophon_core::v05::history::home::HomeState::new(home_id, f.account.objects(), vec![], T0)
+            .unwrap();
+    let update = f
+        .account
+        .begin_update_kind("work", result.clone(), &[f.d.clone()])
+        .unwrap();
+    let signed = run(&mut f.account, &f.host, update);
+    // A home takes it too.
+    let admitted = colophon_core::v05::history::home::admit(
+        &home,
+        &signed.entries[0].1,
+        &colophon_core::v05::write::format_date(T0),
+    );
+    assert!(admitted.result.is_ok(), "{:?}", admitted.result);
+    let kinds = f.account.declared_namespaces()[1]["kinds"].clone();
+    assert_eq!(kinds.as_array().unwrap().len(), 2, "{kinds}");
+    assert_eq!(kinds[0], result, "sorted by name");
+    // Adding it again at the same version is not a widening.
+    assert!(matches!(
+        f.account.begin_update_kind("work", result.clone(), &[f.d.clone()]),
+        Err(Failure::Malformed(_))
+    ));
+    let mut session = member_session(&f, &member);
+    let write = session
+        .begin_write("work", "result", payload, Level::Write, f.host.fresh())
+        .unwrap()
+        .unwrap();
+    let record = run(&mut session, &f.host, write).records.remove(0);
+    kinds_v2_merge(&mut f, record);
+    let read = kinds_v2_read(&f.account);
+    assert_eq!(read["invalid"], 0, "{read}");
+    assert_eq!(
+        read["records"]["result"][0]["value"],
+        json!({"outcome": "pass"}),
+        "{read}"
+    );
+}
+
+#[test]
 fn kinds_v2_namespace_seals_are_atomic_grants() {
     use colophon_core::v05::write::records::NamespaceGrant;
     let vector = kinds_v2_vector("namespace-add");
@@ -5895,4 +5999,84 @@ fn kinds_v2_controllers_writer_uses_a_local_controller_attestation() {
         kinds_v2_read(&project.account)["records"]["task"][0]["value"]["priority"],
         7
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Law acts through the account: evidence first, then the entry.
+
+fn law_signatures(host: &Host, evidence: &LawEvidence) -> Vec<SignatureResult> {
+    let bytes = evidence.statement_bytes();
+    evidence
+        .signers()
+        .iter()
+        .map(|id| SignatureResult {
+            signature: host.ids[id].sign(&bytes).to_vec(),
+            assertion: None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_device_key_adopts_a_law_and_the_account_runs_under_it() {
+    let mut f = create(&["notes"]);
+    let (me, world) = f.account.law_world();
+    let mut law = world.law(&me).unwrap().clone();
+    let before = f.account.law_revision();
+    law.levels
+        .insert("notes.read".into(), colophon_law::Level::Use);
+
+    // A passkey can't give law evidence yet, and is refused before anything is signed.
+    let passkey = f
+        .account
+        .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.p.clone()])
+        .unwrap();
+    let refused = f.account.begin_law(
+        passkey,
+        vec![SignatureResult {
+            signature: vec![0; 64],
+            assertion: None,
+        }],
+    );
+    assert!(refused.is_err());
+
+    // A wrong evidence signature is refused.
+    let evidence = f
+        .account
+        .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.d.clone()])
+        .unwrap();
+    let mut wrong = law_signatures(&f.host, &evidence);
+    wrong[0].signature = f.host.ids[&f.d].sign(b"something else").to_vec();
+    assert!(matches!(
+        f.account.begin_law(evidence.clone(), wrong),
+        Err(Failure::BadSignature(_))
+    ));
+
+    let sigs = law_signatures(&f.host, &evidence);
+    let action = f.account.begin_law(evidence, sigs).unwrap();
+    assert_eq!(action.info().name, "law.amend");
+    let done = run(&mut f.account, &f.host, action);
+    assert_eq!(done.entries.len(), 1);
+    assert_eq!(f.account.law_revision(), before + 1);
+    let (_, after) = f.account.law_world();
+    assert_eq!(
+        after.law(&me).unwrap().levels.get("notes.read"),
+        Some(&colophon_law::Level::Use)
+    );
+
+    // Evidence made before a change is refused after it.
+    let stale = f
+        .account
+        .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.d.clone()])
+        .unwrap();
+    let sigs = law_signatures(&f.host, &stale);
+    let again = f.account.begin_law(stale, sigs).unwrap();
+    run(&mut f.account, &f.host, again);
+    let old = f
+        .account
+        .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.d.clone()])
+        .unwrap();
+    let sigs = law_signatures(&f.host, &old);
+    let next = f.account.begin_law(old.clone(), law_signatures(&f.host, &old)).unwrap();
+    run(&mut f.account, &f.host, next);
+    assert!(f.account.begin_law(old, sigs).is_err());
 }

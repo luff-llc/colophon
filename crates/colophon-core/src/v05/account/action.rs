@@ -9,6 +9,9 @@
 //! objects before anything changes, so an action prepared against a history that has since
 //! moved is refused by the verifier and leaves the account as it was.
 use super::{Account, Changes, Incoming};
+
+mod law;
+pub use law::{LawChange, LawEvidence};
 use crate::crypto::Entropy;
 use crate::v05::calls::CallConfig;
 use crate::v05::descriptor::{Controller, MemberRule, Role};

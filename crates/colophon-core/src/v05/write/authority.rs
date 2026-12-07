@@ -560,6 +560,64 @@ pub fn prepare_signed(
     })
 }
 
+/// A `law` entry (`colophon/authority/6`): `body` from [`crate::v05::history::law::signed_body`]
+/// or [`crate::v05::history::law::enact_body`]. Each signer signs the body raw, in the order of
+/// its evidence; the first is the primary. With no signers it is an enact, recorded by the home
+/// (a body only). The signers are the law's directory and the descriptors the body adds.
+pub fn prepare_law(
+    objects: &Objects,
+    now_ms: i64,
+    body: Vec<u8>,
+    signers: &[String],
+) -> Result<PendingBatch> {
+    let state = head_state(objects, now_ms)?;
+    let fields = crate::v05::encoding::strict_parse(&body)?;
+    let seq = fields["seq"]
+        .as_u64()
+        .ok_or_else(|| malformed("law body without a seq"))?;
+    require(
+        seq == state.history().len() as u64 + 1,
+        "the law body does not follow the head",
+    )?;
+    let mut added = BTreeMap::new();
+    for value in fields["keys"].as_array().into_iter().flatten() {
+        let c = Controller::parse(value.clone(), "keys[]")?;
+        added.insert(c.id(), c);
+    }
+    let path = authority_path(seq);
+    let mut steps = Vec::new();
+    for (i, id) in signers.iter().enumerate() {
+        let c = match state.signer_directory().get(id) {
+            Some(c) => c,
+            None => added
+                .get(id)
+                .ok_or_else(|| bad_signature("a law signer is not in the law's directory"))?,
+        };
+        require(
+            c.key().webauthn().is_none(),
+            "law evidence requires a raw P-256 signer",
+        )?;
+        steps.push(SigningStep::new(
+            path.clone(),
+            body.clone(),
+            id.clone(),
+            if i == 0 {
+                StepRole::Primary
+            } else {
+                StepRole::Cosignature
+            },
+            c.key().clone(),
+            false,
+        ));
+    }
+    Ok(PendingBatch {
+        steps,
+        objects: objects.clone(),
+        now_ms,
+        plan: Plan::Entry { seq, body },
+    })
+}
+
 /// Prepare an `endSessions` the member signs for itself (§8.4 "Member rule": raw, one
 /// signer, `by` is the member).
 pub fn prepare_end_sessions_by_member(
