@@ -236,10 +236,21 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let addressField = "Library address"
         public static let join = "Ask to Join"
         public static let copyRequest = "Copy Request"
+        // The ways back in, in this order: a passkey, what you bought or rent, another device, and the address last.
+        public static let byPasskey = "With a Passkey"
+        public static let byPasskeyLine = "Your passkey opens your library wherever it’s kept."
+        public static let byPurchase = "From Your Purchase or Rented Home"
+        public static let findLibrary = "Find My Library"
+        public static let setupCodeField = "Setup code (rented home only)"
+        public static let byPurchaseLine = "Your purchase in this app finds the library it pays for. For a rented home, enter a setup code from your account page. A device that has your library then lets this one in."
+        public static let byDevice = "From Another Device"
+        public static let byDeviceLine = "A device that has your library lets this one in."
+        public static let byAddress = "By Its Address"
     }
     public func rowStatus(protection: LibraryProtection, home: LibraryHome?, offline: Bool) -> String {
         if offline { return Self.notSyncing }
-        guard let home, protection != .thisDeviceOnly else { return "On \(thisDevice) only" }
+        // A library with a home is kept there, whoever holds its keys (a device let in to it isn't "this device only").
+        guard let home else { return "On \(thisDevice) only" }
         return "Kept at \(home.name)"
     }
 
