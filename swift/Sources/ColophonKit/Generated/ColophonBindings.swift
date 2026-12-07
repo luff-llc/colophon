@@ -21480,6 +21480,37 @@ public func streamRedactUrl(url: String) -> String  {
 })
 }
 /**
+ * Read a book export (Goodreads, Booklist, a saved Amazon list or cart page, HTML or
+ * `.webarchive`) into the candidates an import screen shows, each marked if the library
+ * already has it. `library_rows_json` is the array of every `reading.books__books` row.
+ * Pure: nothing is written (`colophon_core::domains::books::exports::preview`).
+ */
+public func booksImportPreview(data: Data, libraryRowsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_books_import_preview(
+        FfiConverterData.lower(data),
+        FfiConverterString.lower(libraryRowsJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * The writes for the candidates the person kept (`chosen_ids_json`: an array of candidate
+ * IDs, or `null` for all), in order: a JSON array of `{"tool", "input", "request"}`. Send
+ * each through the session with its request ID, in batches; if one is refused because the
+ * request ledger is full, prune finished receipts and send it once more.
+ */
+public func booksImportWrites(data: Data, libraryRowsJson: String, chosenIdsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_books_import_writes(
+        FfiConverterData.lower(data),
+        FfiConverterString.lower(libraryRowsJson),
+        FfiConverterString.lower(chosenIdsJson),uniffiCallStatus
+    )
+})
+}
+/**
  * Read one MCP message (`body`, a JSON-RPC object) from a chat app paired through the
  * gateway. `tools_json` is the device's own tool list (the engine's `tools_json`); the
  * pairing sees its reads and, when `may_propose`, its operations as proposals, never a write.
@@ -21726,6 +21757,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_stream_redact_url() != 1125) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_books_import_preview() != 29988) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_books_import_writes() != 29256) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_library_tools_begin() != 55329) {
