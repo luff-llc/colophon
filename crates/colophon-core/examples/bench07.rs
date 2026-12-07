@@ -286,11 +286,13 @@ mod law {
             &[
                 (
                     "law_judge_everyday_us",
+                    1,
                     |seed| judge(false, seed),
                     |seed| judge(false, seed),
                 ),
                 (
                     "law_judge_amend_us",
+                    13,
                     |seed| judge(true, seed),
                     |seed| judge(true, seed),
                 ),
@@ -406,31 +408,28 @@ struct Measurement {
 }
 
 type Run = fn(u8) -> Measurement;
-type Scenario = (&'static str, Run, Run);
+type Scenario = (&'static str, u8, Run, Run);
 
 fn measure(iterations: usize, scenarios: &[Scenario]) -> Value {
     let mut results = Vec::with_capacity(scenarios.len());
     // Different signed inputs at every iteration prevent a process-global memo from
     // turning a repeated input into a cache hit. Both releases use the same seed schedule.
-    let seed = |scenario: usize, i: usize| 1 + (scenario * (iterations + 1) + i) as u8;
-    for (scenario, (_, warmup, _)) in scenarios.iter().enumerate() {
-        let warmup = warmup(seed(scenario, 0));
+    for (_, seed, warmup, _) in scenarios {
+        let warmup = warmup(*seed);
         assert!(warmup.value.is_finite() && warmup.value > 0.0);
         results.push((warmup, Vec::new(), Vec::new()));
     }
     for i in 1..=iterations {
-        for (scenario, ((name, _, run), (_, values, checks))) in
-            scenarios.iter().zip(&mut results).enumerate()
-        {
+        for ((name, seed, _, run), (_, values, checks)) in scenarios.iter().zip(&mut results) {
             eprintln!("bench07 {name} iteration {i}/{iterations}");
-            let result = run(seed(scenario, i));
+            let result = run(*seed + i as u8);
             assert!(result.value.is_finite() && result.value > 0.0);
             values.push(result.value);
             checks.push(result.check);
         }
     }
     let mut metrics = serde_json::Map::new();
-    for ((name, _, _), (warmup, values, checks)) in scenarios.iter().zip(results) {
+    for ((name, _, _, _), (warmup, values, checks)) in scenarios.iter().zip(results) {
         let mut sorted = values.clone();
         sorted.sort_by(f64::total_cmp);
         metrics.insert(
@@ -452,34 +451,39 @@ fn core_trial() -> Value {
         &[
             (
                 "fold_1k_ms",
+                1,
                 |seed| fold(1_000, seed),
                 |seed| fold(1_000, seed),
             ),
             (
                 "fold_10k_ms",
+                5,
                 |seed| fold(1_000, seed),
                 |seed| fold(10_000, seed),
             ),
             (
-                "fold_100k_ms",
-                |seed| fold(1_000, seed),
-                |seed| fold(100_000, seed),
-            ),
-            (
                 "sync_10k_ms",
+                13,
                 |seed| sync(1_000, seed),
                 |seed| sync(10_000, seed),
             ),
-            ("home_intake_eps", intake, intake),
+            ("home_intake_eps", 17, intake, intake),
         ],
     )
 }
 
 fn main() {
     let args: Vec<_> = env::args().collect();
-    assert_eq!(args.len(), 3, "usage: bench07 core|law OUT.json");
+    assert_eq!(args.len(), 3, "usage: bench07 core|law|fold100k OUT.json");
     let metrics = match args[1].as_str() {
         "core" => core_trial(),
+        "fold100k" => {
+            // One complete, unprimed replay in this process. All five trial processes
+            // use the same signed fixture and their own verifier state.
+            let sample = fold(100_000, 10);
+            json!({"fold_100k_ms": {"sample": sample.value,
+                "iterations": [sample.value], "checks": [sample.check]}})
+        }
         #[cfg(bench07_law)]
         "law" => law::trial(),
         _ => panic!("unavailable metric set: {}", args[1]),

@@ -7,9 +7,12 @@ if [[ $# -lt 1 || $# -gt 2 ]]; then
   exit 2
 fi
 lane=$1
-trials=${2:-7}
 case "$lane" in
-  mac-mini-rust-1.99.1-core|mac-mini-rust-1.99.1-law) ;;
+  mac-mini-rust-1.99.1-core|mac-mini-rust-1.99.1-law) trials=${2:-7} ;;
+  mac-mini-rust-1.99.1-fold100k)
+    trials=${2:-5}
+    [[ "$trials" == 5 ]] || { echo 'The fold100k lane requires exactly five concurrent trials.' >&2; exit 2; }
+    ;;
   *) echo "unknown Register lane: $lane" >&2; exit 2 ;;
 esac
 [[ "$trials" =~ ^[1-9][0-9]*$ && "$trials" -ge 5 ]]
