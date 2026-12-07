@@ -2,6 +2,7 @@
 
 ## 0.7.0 (unreleased)
 
+- **A controller's daily entry budget is the account's** (256 entries and 16 MiB by default), not the per-signer cap of 64 meant for one member or device, so the library's key is not locked out after a busy evening of approvals. Strictly a relaxation: every history valid before stays valid. Spec §13.1 "Rate" reads this way from 0.7.
 - **`colophon migrate` takes over a JavaScript owner directory**: its library key becomes `owner` over the history the old store kept, and a fresh `device` is let in, so the owner commands work from the Rust CLI. A key that opens no slot is refused. A member move that fails for any reason but waiting for approval no longer leaves a partial member directory.
 - **`kind.update` can add a kind** to a namespace that is already declared (at most 64); records citing earlier authority find no such kind, and homes take the entry. `colophon kinds update` adds one when the document names a new kind.
 - **`namespace add <name>` without `--kinds`** gives a namespace the library already declares to this machine's device. `migrate` of an owner directory lets its fresh device into every namespace the account declares, not only those the old `cli.json` listed.

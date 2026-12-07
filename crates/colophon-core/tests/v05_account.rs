@@ -5735,6 +5735,31 @@ fn kind_update_adds_a_kind_the_namespace_does_not_declare_yet() {
 }
 
 #[test]
+fn a_controller_signs_up_to_the_account_budget_in_a_day() {
+    // The default policy caps one signer at 64 entries a day and the account at 256. The
+    // library's key is held to the account's budget, not the per-signer one.
+    let mut f = create(&["notes"]);
+    kinds_v2_declare(&mut f, vec![]);
+    let mut document = kinds_v2_vector("rules")["document"].clone();
+    let start = document["version"].as_u64().unwrap();
+    let mut max = document["maxBytes"].as_u64().unwrap();
+    for i in 0..80u64 {
+        document["version"] = json!(start + 1 + i);
+        max += 1;
+        document["maxBytes"] = json!(max);
+        let update = f
+            .account
+            .begin_update_kind("work", document.clone(), &[f.d.clone()])
+            .unwrap_or_else(|e| panic!("update {i}: {e:?}"));
+        run(&mut f.account, &f.host, update);
+    }
+    assert_eq!(
+        f.account.declared_namespaces()[1]["kinds"][0]["version"],
+        json!(start + 80)
+    );
+}
+
+#[test]
 fn kinds_v2_namespace_seals_are_atomic_grants() {
     use colophon_core::v05::write::records::NamespaceGrant;
     let vector = kinds_v2_vector("namespace-add");
