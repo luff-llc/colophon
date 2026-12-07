@@ -1337,6 +1337,18 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginKeyring(addControllers: [ControllerSpec], addSlotsJson: [String], policyJson: String, signers: [String], entropy: Data) throws  -> AccountAction
     
     /**
+     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's raw
+     * signature (no assertion) over `law_statement`'s bytes, in `signers` order. `keys_json` are descriptors
+     * for keys the new law adds. The steps then sign the body. No entropy.
+     */
+    func beginLaw(changeJson: String, keysJson: [String], signers: [String], evidence: [Signature], entropy: Data) throws  -> AccountAction
+    
+    /**
+     * Enact a held law change whose delay has passed (the home records it). No entropy.
+     */
+    func beginLawEnact(proposal: String, entropy: Data) throws  -> AccountAction
+    
+    /**
      * Store a member-link proof in the project under its control rule. No entropy.
      */
     func beginLinkMember(proofJson: String, signers: [String], entropy: Data) throws  -> AccountAction
@@ -1573,6 +1585,32 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * The latest epoch of a namespace.
      */
     func latestEpoch(namespace: String) throws  -> UInt64
+    
+    /**
+     * The warnings a draft law would raise: `{"warnings", "text"}`.
+     */
+    func lawCheckJson(draftJson: String) throws  -> String
+    
+    /**
+     * The graph of the libraries and keys the law names: `{"mermaid", "text"}`.
+     */
+    func lawGraphJson() throws  -> String
+    
+    /**
+     * What a draft law would newly allow and refuse for every key, what adopting it needs and
+     * its warnings: `{"changes", "adoptionNeeds", "warnings", "text"}`.
+     */
+    func lawPreviewJson(draftJson: String) throws  -> String
+    
+    /**
+     * The law in force: `{"law", "text"}`, the rules as data and in words.
+     */
+    func lawShowJson() throws  -> String
+    
+    /**
+     * The bytes each signer of a law entry signs first, with its raw key (see `begin_law`).
+     */
+    func lawStatement(changeJson: String, keysJson: [String], signers: [String]) throws  -> Data
     
     /**
      * The ledger (JSON array, the 0.4 ledger shape).
@@ -2182,6 +2220,39 @@ open func beginKeyring(addControllers: [ControllerSpec], addSlotsJson: [String],
         FfiConverterSequenceString.lower(addSlotsJson),
         FfiConverterString.lower(policyJson),
         FfiConverterSequenceString.lower(signers),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's raw
+     * signature (no assertion) over `law_statement`'s bytes, in `signers` order. `keys_json` are descriptors
+     * for keys the new law adds. The steps then sign the body. No entropy.
+     */
+open func beginLaw(changeJson: String, keysJson: [String], signers: [String], evidence: [Signature], entropy: Data)throws  -> AccountAction  {
+    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_law(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(changeJson),
+        FfiConverterSequenceString.lower(keysJson),
+        FfiConverterSequenceString.lower(signers),
+        FfiConverterSequenceTypeSignature.lower(evidence),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Enact a held law change whose delay has passed (the home records it). No entropy.
+     */
+open func beginLawEnact(proposal: String, entropy: Data)throws  -> AccountAction  {
+    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_law_enact(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(proposal),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
 })
@@ -2835,6 +2906,72 @@ open func latestEpoch(namespace: String)throws  -> UInt64  {
     uniffi_colophon_ffi_fn_method_accountengine_latest_epoch(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(namespace),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The warnings a draft law would raise: `{"warnings", "text"}`.
+     */
+open func lawCheckJson(draftJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_law_check_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(draftJson),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The graph of the libraries and keys the law names: `{"mermaid", "text"}`.
+     */
+open func lawGraphJson()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_law_graph_json(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What a draft law would newly allow and refuse for every key, what adopting it needs and
+     * its warnings: `{"changes", "adoptionNeeds", "warnings", "text"}`.
+     */
+open func lawPreviewJson(draftJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_law_preview_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(draftJson),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The law in force: `{"law", "text"}`, the rules as data and in words.
+     */
+open func lawShowJson()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_law_show_json(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The bytes each signer of a law entry signs first, with its raw key (see `begin_law`).
+     */
+open func lawStatement(changeJson: String, keysJson: [String], signers: [String])throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_law_statement(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(changeJson),
+        FfiConverterSequenceString.lower(keysJson),
+        FfiConverterSequenceString.lower(signers),uniffiCallStatus
     )
 })
 }
@@ -15693,6 +15830,7 @@ public enum ActionKind: Equatable, Hashable {
     case updateKind
     case memberLinkProof
     case linkMember
+    case law
 
 
 
@@ -15767,6 +15905,8 @@ public struct FfiConverterTypeActionKind: FfiConverterRustBuffer {
         case 26: return .memberLinkProof
         
         case 27: return .linkMember
+        
+        case 28: return .law
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -15882,6 +16022,10 @@ public struct FfiConverterTypeActionKind: FfiConverterRustBuffer {
         
         case .linkMember:
             writeInt(&buf, Int32(27))
+        
+        
+        case .law:
+            writeInt(&buf, Int32(28))
         
         }
     }
@@ -21716,6 +21860,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() != 44477) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law() != 60236) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact() != 18120) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_link_member() != 37001) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -21846,6 +21996,21 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch() != 3767) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_law_check_json() != 7767) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_law_graph_json() != 55211) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_law_preview_json() != 9933) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_law_show_json() != 57146) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_law_statement() != 39951) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_ledger_json() != 46252) {
