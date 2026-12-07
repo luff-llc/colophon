@@ -1831,7 +1831,8 @@ sequence conflicts and malformed entries keep their ordinary results (409, §8.5
   entries), its **charged signer** is its `by`, or, when `by` was added by an immediate `keyring`
   entry, that entry's charged signer. Over E and the immediate entries **preceding E in the
   sequence** with `issued` in the 24 hours ending at E's `issued`, those charged to E's charged
-  signer MUST NOT exceed `policy.rate.signer`, and those of the account MUST NOT exceed
+  signer MUST NOT exceed `policy.rate.signer` (from 0.7, `policy.rate.account` when the charged
+  signer is a current controller), and those of the account MUST NOT exceed
   `policy.rate.account`, in entries and in body bytes; `revoke`, `endSessions`, `rekey`, `vault`
   and `suspend` count toward the signer limit only. Every verifier and home refuses an entry
   exceeding either as `malformed` (§8.5). A verifier checks the window over `issued`; only a home
