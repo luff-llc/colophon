@@ -138,5 +138,92 @@
         "tests": []
       }
     }
+  },
+  {
+    "id": "books.lookup",
+    "title": "Find a book's edition and cover",
+    "summary": "One lookup asks every catalogue source (Open Library; Google Books with a key; WeRead planned as a plug-in) with only the title, author and ISBN, merges results that share an ISBN and ranks them sure (ISBN), likely (same main title and a shared author, Chinese marks and roles folded) or unsure, after calibre's metadata sources. A person picks in Edit Book; an automatic fill takes only sure or likely matches, fills blanks only and lists every write. Mike, 7 Dec 2026.",
+    "surfaces": [
+      "books",
+      "edit book"
+    ],
+    "interactions": [
+      {
+        "trigger": "Search for a book's edition in Edit Book",
+        "result": "Editions from every source, best first, each with its covers and source attribution"
+      },
+      {
+        "trigger": "Pick an edition",
+        "result": "Its cover, ISBN, year and pages replace the book's"
+      },
+      {
+        "trigger": "Run lookup covers",
+        "result": "Books with no cover get one from a sure or likely match; the rest are listed for a look"
+      }
+    ],
+    "states": [
+      "sure",
+      "likely",
+      "unsure",
+      "source failed",
+      "no key (Google Books skipped)"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "reading.books books",
+        "reading.books book"
+      ],
+      "writes": [
+        "reading.books editBook (coverID, catalogKey, isbn, publicationYear, pages; blanks only when automatic)"
+      ]
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "books.cover-reference (proposed: cover url or blob on editBook, 0.7)"
+    ],
+    "impact": "medium",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-books-lookup/src/lib.rs"
+        ],
+        "tests": [
+          "crates/colophon-books-lookup/src/lib.rs#fill_writes_blanks_only_and_lists_the_rest",
+          "crates/colophon-books-lookup/src/lib.rs#ranks_sure_then_likely_and_merges_by_isbn"
+        ]
+      },
+      "swift": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/lookup.rs"
+        ],
+        "tests": [
+          "crates/colophon-cli/tests/lookup.rs"
+        ]
+      }
+    }
   }
 ]
