@@ -1911,6 +1911,16 @@ RustBuffer uniffi_colophon_ffi_fn_func_books_import_writes(RustBuffer data, Rust
 RustBuffer uniffi_colophon_ffi_fn_func_books_import_writes_files(RustBuffer names, RustBuffer lengths, RustBuffer data, RustBuffer library_rows_json, RustBuffer chosen_ids_json, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_BOOKS_LOOKUP_RANK
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_BOOKS_LOOKUP_RANK
+RustBuffer uniffi_colophon_ffi_fn_func_books_lookup_rank(RustBuffer query_json, RustBuffer answers_json, RustBuffer google_key, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_BOOKS_LOOKUP_REQUESTS
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_BOOKS_LOOKUP_REQUESTS
+RustBuffer uniffi_colophon_ffi_fn_func_books_lookup_requests(RustBuffer query_json, RustBuffer google_key, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_BEGIN
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_BEGIN
 RustBuffer uniffi_colophon_ffi_fn_func_library_tools_begin(RustBuffer body, RustBuffer tools_json, int8_t may_propose, RustCallStatus *_Nonnull out_status
@@ -2371,6 +2381,18 @@ uint16_t uniffi_colophon_ffi_checksum_func_books_import_writes(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_BOOKS_IMPORT_WRITES_FILES
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_BOOKS_IMPORT_WRITES_FILES
 uint16_t uniffi_colophon_ffi_checksum_func_books_import_writes_files(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_BOOKS_LOOKUP_RANK
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_BOOKS_LOOKUP_RANK
+uint16_t uniffi_colophon_ffi_checksum_func_books_lookup_rank(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_BOOKS_LOOKUP_REQUESTS
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_BOOKS_LOOKUP_REQUESTS
+uint16_t uniffi_colophon_ffi_checksum_func_books_lookup_requests(void
     
 );
 #endif
