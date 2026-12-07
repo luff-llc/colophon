@@ -1472,7 +1472,7 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     rig.later(5 * SEC);
     let dry = rig.ok(&["import", "books", path, "--dry-run"]);
     assert_eq!(dry["books"]["added"], 4, "{dry}");
-    assert_eq!(dry["holdings"]["set"], 2);
+    assert_eq!(dry["holdings"]["set"], 3, "At Hand is a place: a holding");
     assert_eq!(dry["books"]["yearOrMonthOnlyFinishes"], 1);
     let reasons: Vec<&str> = dry["issues"]
         .as_array()
@@ -1488,7 +1488,7 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     rig.later(5 * SEC);
     let first = rig.ok(&["import", "books", path]);
     assert_eq!(first["books"]["added"], 4, "{first}");
-    assert_eq!(first["plans"]["set"], 4);
+    assert_eq!(first["plans"]["set"], 3, "At Hand sets a place, not a plan");
     assert_eq!(first["published"], true);
     let book = rig.ok(&["call", "book", "--input", r#"{"id":"booklist:1"}"#]);
     let book = &book["result"]["value"]["value"];
