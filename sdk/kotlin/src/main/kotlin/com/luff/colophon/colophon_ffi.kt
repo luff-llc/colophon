@@ -741,7 +741,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_books_import_preview(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_books_import_preview_files(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_books_import_writes(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_books_import_writes_files(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_library_tools_begin(
     ): Int
@@ -1992,7 +1996,11 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_books_import_preview(`data`: RustBuffer.ByValue,`libraryRowsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_books_import_preview_files(`names`: RustBuffer.ByValue,`lengths`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`libraryRowsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_books_import_writes(`data`: RustBuffer.ByValue,`libraryRowsJson`: RustBuffer.ByValue,`chosenIdsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_books_import_writes_files(`names`: RustBuffer.ByValue,`lengths`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`libraryRowsJson`: RustBuffer.ByValue,`chosenIdsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_library_tools_begin(`body`: RustBuffer.ByValue,`toolsJson`: RustBuffer.ByValue,`mayPropose`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2198,7 +2206,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_books_import_preview() and 0xFFFF) != 29988) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_func_books_import_preview_files() and 0xFFFF) != 54789) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_func_books_import_writes() and 0xFFFF) != 29256) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_books_import_writes_files() and 0xFFFF) != 23726) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_begin() and 0xFFFF) != 55329) {
@@ -22890,6 +22904,34 @@ public object FfiConverterOptionalTypeStreamBlockedKind: FfiConverterRustBuffer<
 /**
  * @suppress
  */
+public object FfiConverterSequenceUInt: FfiConverterRustBuffer<List<kotlin.UInt>> {
+    override fun read(buf: ByteBuffer): List<kotlin.UInt> {
+        val len = buf.getInt()
+        return List<kotlin.UInt>(len) {
+            FfiConverterUInt.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.UInt>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterUInt.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.UInt>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterUInt.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>> {
     override fun read(buf: ByteBuffer): List<kotlin.String> {
         val len = buf.getInt()
@@ -24689,6 +24731,26 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
 
         /**
+         * [`books_import_preview`] for several files read as one export: a Kindle folder from an
+         * Amazon data download. `names` are the files' paths, `lengths` their sizes in bytes, and
+         * `data` their bytes one after another in the same order.
+         */
+    @Throws(AccountException::class) fun `booksImportPreviewFiles`(`names`: List<kotlin.String>, `lengths`: List<kotlin.UInt>, `data`: kotlin.ByteArray, `libraryRowsJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_books_import_preview_files(
+    
+        
+        FfiConverterSequenceString.lower(`names`),
+        FfiConverterSequenceUInt.lower(`lengths`),
+        FfiConverterByteArray.lower(`data`),
+        FfiConverterString.lower(`libraryRowsJson`),_status)
+}
+    )
+    }
+    
+
+        /**
          * The writes for the candidates the person kept (`chosen_ids_json`: an array of candidate
          * IDs, or `null` for all), in order: a JSON array of `{"tool", "input", "request"}`. Send
          * each through the session with its request ID, in batches; if one is refused because the
@@ -24700,6 +24762,26 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     UniffiLib.uniffi_colophon_ffi_fn_func_books_import_writes(
     
         
+        FfiConverterByteArray.lower(`data`),
+        FfiConverterString.lower(`libraryRowsJson`),
+        FfiConverterString.lower(`chosenIdsJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * [`books_import_writes`] for several files read as one export (see
+         * [`books_import_preview_files`]).
+         */
+    @Throws(AccountException::class) fun `booksImportWritesFiles`(`names`: List<kotlin.String>, `lengths`: List<kotlin.UInt>, `data`: kotlin.ByteArray, `libraryRowsJson`: kotlin.String, `chosenIdsJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_books_import_writes_files(
+    
+        
+        FfiConverterSequenceString.lower(`names`),
+        FfiConverterSequenceUInt.lower(`lengths`),
         FfiConverterByteArray.lower(`data`),
         FfiConverterString.lower(`libraryRowsJson`),
         FfiConverterString.lower(`chosenIdsJson`),_status)
