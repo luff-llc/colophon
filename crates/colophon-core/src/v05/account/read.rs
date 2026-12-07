@@ -769,6 +769,19 @@ impl Account {
             .filter(|t| !shown_transitions.contains(&t.digest))
             .collect();
         let mut activations = Vec::new();
+        // A member sees only what happened after it joined: the library's setup before its
+        // grant is not news to it (a device that joins an existing library).
+        let joined = match &self.me {
+            super::Identity::Member(id) => st
+                .members()
+                .iter()
+                .filter(|m| &m.request.member_id() == id)
+                .map(|m| m.granted_seq)
+                .max()
+                .unwrap_or(0),
+            super::Identity::Controller(_) => 0,
+        };
+        let shown_seq = shown_seq.max(joined);
         let branch: BTreeMap<&String, u64> = self
             .d
             .verdict

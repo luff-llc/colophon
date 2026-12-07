@@ -88,7 +88,9 @@ public struct ExistingLibrary: Sendable {
     }
 
     public var passkeyNudgeDue: Bool {
-        guard let session, session.hasUsableContent, protection == .thisDeviceOnly, nudge.count < 3 else { return false }
+        // The nudge says the library lives on this device only and nothing was sent anywhere: true only without a home.
+        guard let session, session.hasUsableContent, protection == .thisDeviceOnly, home == nil, homes.isEmpty,
+              nudge.count < 3 else { return false }
         let now = settings.now()
         if let last = nudge.last {
             var calendar = Calendar(identifier: .gregorian)
@@ -370,14 +372,14 @@ public struct ExistingLibrary: Sendable {
                 home = LibraryHome(name: note.homeLabel, address: address, isDefault: isDefault)
             }
             let previousApps = try registerApp(in: note.account)
-            let arrival: LibraryArrival
-            if !records.hasRecords, !previousApps.contains(settings.appName) {
-                let knownApps = previousApps.filter { $0 != settings.appName }
-                arrival = .sharedWithOtherApps(otherApps: knownApps.isEmpty ? settings.otherApps : knownApps, protection: protection(for: candidate.libraryKeys))
-            } else {
-                arrival = .returning
-            }
-            if arrival != .returning { await acceptHistory(candidate) }
+            let firstOpenHere = !records.hasRecords && !previousApps.contains(settings.appName)
+            // Name only the apps that registered with this library on this device: a sibling that is not installed (or
+            // never opened it here) is not "already using" it.
+            let knownApps = previousApps.filter { $0 != settings.appName }
+            let arrival: LibraryArrival = firstOpenHere && !knownApps.isEmpty
+                ? .sharedWithOtherApps(otherApps: knownApps, protection: protection(for: candidate.libraryKeys))
+                : .returning
+            if firstOpenHere { await acceptHistory(candidate) }
             loadNudge(for: note.account)
             session = candidate
             state = .open(arrival)

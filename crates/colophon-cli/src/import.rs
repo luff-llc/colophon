@@ -920,7 +920,20 @@ fn read(s: &mut Session, query: &str, input: Value) -> CliResult<Value> {
 }
 
 fn write(s: &mut Session, kind: &str, input: Value, request: &str) -> CliResult<String> {
-    match s.call(&format!("{BOOKS}__{kind}"), input, Some(request))? {
+    let tool = format!("{BOOKS}__{kind}");
+    let result = match s.call(&tool, input.clone(), Some(request)) {
+        // A large import fills the request ledger (4,096 receipts). Each row is checked
+        // against the library before it is written, so a repeat is harmless: forget the
+        // finished receipts and go on, rather than refusing the rest of the file.
+        Err(e) if e.detail().contains("request ledger is full") => {
+            let now = s.engine.account().now_ms();
+            s.engine.prune_tool_receipts(now.saturating_add(1));
+            s.persist()?;
+            s.call(&tool, input, Some(request))?
+        }
+        other => other?,
+    };
+    match result {
         CallResult::Written { operation, .. } => Ok(operation),
         _ => Err(CliError::Usage(format!("`{kind}` was not written"))),
     }
