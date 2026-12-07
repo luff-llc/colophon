@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "product": "colophon",
+  "suite": "colophon-0.7-real",
+  "lanes": {
+    "mac-mini-rust-1.99.1-real": {
+      "environment_kind": "host",
+      "fixture": "staging-home-backup-sha256-d1a86da1adbf4ff9",
+      "min_samples": 5,
+      "metrics": {
+        "home_cold_start_ms": {"unit": "ms", "direction": "lower", "relative_tolerance": 0.10, "absolute_tolerance": 1},
+        "checkpoint_fold_ms_total": {"unit": "ms", "direction": "lower", "relative_tolerance": 0.10, "absolute_tolerance": 1},
+        "real_client_fold_ms_total": {"unit": "ms", "direction": "lower", "relative_tolerance": 0.10, "absolute_tolerance": 1},
+        "real_client_sync_ms_total": {"unit": "ms", "direction": "lower", "relative_tolerance": 0.10, "absolute_tolerance": 1},
+        "real_query_ms_total": {"unit": "ms", "direction": "lower", "relative_tolerance": 0.10, "absolute_tolerance": 1},
+        "steady_sync_ms": {"unit": "ms", "direction": "lower", "relative_tolerance": 0.10, "absolute_tolerance": 1}
+      }
+    }
+  }
+}
