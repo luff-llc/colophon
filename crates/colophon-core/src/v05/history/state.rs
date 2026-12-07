@@ -195,6 +195,8 @@ struct Retiring {
     current_at_anchor: BTreeSet<String>,
 }
 
+type KindHistory = BTreeMap<String, BTreeMap<String, Vec<(u64, Option<Kinds>)>>>;
+
 /// The folded state of §17.2 at one entry.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct State {
@@ -206,7 +208,8 @@ pub struct State {
     pub(crate) digests: Vec<String>,
     pub(crate) issued: Vec<i64>,
     pub(crate) keyring: Keyring,
-    keyring_at: Vec<BTreeSet<String>>,
+    #[serde(with = "keyring_history")]
+    keyring_at: Vec<Arc<BTreeSet<String>>>,
     delay_at: Vec<u64>,
     pub(crate) policies: Vec<(u64, Policy)>,
     meta: BTreeMap<String, CtrlMeta>,
@@ -219,7 +222,7 @@ pub struct State {
     /// The outgoing document and the sequence that replaced it, in authority order; `None`
     /// for a kind that `kind.update` added, before which no document applies.
     #[serde(default)]
-    kind_history: BTreeMap<String, BTreeMap<String, Vec<(u64, Option<Kinds>)>>>,
+    kind_history: KindHistory,
     #[serde(default)]
     member_links: BTreeMap<String, Value>,
     #[serde(default)]
@@ -250,6 +253,59 @@ pub struct State {
     /// `vetoed` or a resolved fork can still displace it.
     #[serde(default)]
     pub(crate) raises: Vec<u64>,
+}
+
+mod keyring_history {
+    use super::{Arc, BTreeSet};
+    use serde::ser::SerializeSeq;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        history: &[Arc<BTreeSet<String>>],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(history.len()))?;
+        for ids in history {
+            seq.serialize_element(ids.as_ref())?;
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<Arc<BTreeSet<String>>>, D::Error> {
+        let sets = Vec::<BTreeSet<String>>::deserialize(deserializer)?;
+        let mut history: Vec<Arc<BTreeSet<String>>> = Vec::with_capacity(sets.len());
+        for ids in sets {
+            let shared = match history.last() {
+                Some(previous) if previous.as_ref() == &ids => Arc::clone(previous),
+                _ => Arc::new(ids),
+            };
+            history.push(shared);
+        }
+        Ok(history)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn preserves_legacy_json_and_shares_consecutive_sets() {
+        #[derive(serde::Serialize, Deserialize)]
+        struct History(#[serde(with = "super::keyring_history")] Vec<Arc<BTreeSet<String>>>);
+
+        let legacy = vec![
+            BTreeSet::from(["b".to_owned(), "a".to_owned()]),
+            BTreeSet::from(["a".to_owned(), "b".to_owned()]),
+            BTreeSet::from(["b".to_owned()]),
+        ];
+        let bytes = serde_json::to_vec(&legacy).expect("encode legacy history");
+        let history: History = serde_json::from_slice(&bytes).expect("read legacy history");
+        assert!(Arc::ptr_eq(&history.0[0], &history.0[1]));
+        assert!(!Arc::ptr_eq(&history.0[1], &history.0[2]));
+        assert_eq!(
+            serde_json::to_vec(&history).expect("encode shared history"),
+            bytes
+        );
+    }
 }
 
 mod kinds_by_namespace {
@@ -1066,7 +1122,7 @@ pub(crate) fn genesis(
         digests: vec![e.env.digest.clone()],
         issued: vec![e.issued],
         keyring,
-        keyring_at: vec![ids],
+        keyring_at: vec![Arc::new(ids)],
         delay_at: vec![delay],
         rule_at: vec![rule0],
         policies: vec![(1, policy)],
@@ -2011,7 +2067,7 @@ pub(super) fn apply_delta(s: &State, t: &TCheck, act_seq: u64) -> Result<State> 
             current_at_anchor: s
                 .keyring_at
                 .get((anchor - 1) as usize)
-                .cloned()
+                .map(|ids| ids.as_ref().clone())
                 .unwrap_or_default(),
         });
         changed = true;
@@ -2397,7 +2453,6 @@ fn recorded_issued(prev: i64, at: i64) -> i64 {
     prev.max(at)
 }
 
-
 /// Whether a rejected body has an authenticated current signer. Used only to
 /// distinguish diagnostics from write barriers after the ordinary entry checks fail.
 pub(super) fn authenticated_body(s: &State, e: &Entry) -> bool {
@@ -2437,14 +2492,7 @@ pub(super) fn authenticated_body(s: &State, e: &Entry) -> bool {
         })
 }
 
-/// Apply entry `e` to state `s` (§8.7's table).
-pub(crate) fn apply(
-    s: &State,
-    e: &Entry,
-    pending: &Pending,
-    heads: &super::state::HeadSet,
-    now_ms: i64,
-) -> Step<State> {
+fn check_entry_header(s: &State, e: &Entry) -> Step<()> {
     // A final layout raise stops the reader: nothing after it is applied (§1 "A stop", §20).
     if let Some(r) = s.stopped_at() {
         return Err(Failure::NewerFormat(format!(
@@ -2459,6 +2507,27 @@ pub(crate) fn apply(
     if e.issued < s.last_issued() {
         return Err(malformed("issued earlier than the preceding entry's").into());
     }
+    Ok(())
+}
+
+fn check_issued<T>(result: Step<T>, issued: i64, now_ms: i64) -> Step<T> {
+    if issued > now_ms.saturating_add(60 * SEC)
+        && matches!(&result, Ok(_) | Err(Outcome::Fail(Failure::NewerFormat(_))))
+    {
+        return Err(Outcome::Held("issued more than 60 s ahead".into()));
+    }
+    result
+}
+
+/// Apply entry `e` to state `s` (§8.7's table).
+pub(crate) fn apply(
+    s: &State,
+    e: &Entry,
+    pending: &Pending,
+    heads: &HeadSet,
+    now_ms: i64,
+) -> Step<State> {
+    check_entry_header(s, e)?;
     let result: Step<State> = match e.kind.as_str() {
         "law" if e.is_law() => {
             crate::v05::require(
@@ -2475,21 +2544,53 @@ pub(crate) fn apply(
         "suspend" => suspend(s, e),
         "vault" => vault_entry(s, e),
         "genesis" => return Err(malformed("a second genesis").into()),
-        "grant" | "renew" | "widen" | "revoke" | "endSessions" | "rekey"
-            if s.immediate_signature_rule(&e.kind) == AuthorityRule::Single
-                || (e.kind == "endSessions" && !s.controller_in_law(&e.by)) =>
-        {
-            immediate(s, e).map_err(limited_rule_error)
-        }
-        _ => immediate(s, e),
+        _ => prepare_immediate(s, e).map(|plan| match plan {
+            Immediate::Update(change, rate) => {
+                let mut next = s.clone();
+                change.commit(&mut next, e.seq);
+                record_rate(&mut next, rate);
+                next
+            }
+            Immediate::Folded(next) => *next,
+        }),
     };
-    if e.issued > now_ms.saturating_add(60 * SEC)
-        && matches!(&result, Ok(_) | Err(Outcome::Fail(Failure::NewerFormat(_))))
+    let mut n = check_issued(result, e.issued, now_ms)?;
+    finish_entry(s, &mut n, e)?;
+    Ok(n)
+}
+
+/// Judge a lone candidate against the current state. Rejection leaves the folded state intact.
+pub(super) fn apply_in_place(
+    s: &mut State,
+    e: &Entry,
+    pending: &Pending,
+    heads: &HeadSet,
+    now_ms: i64,
+) -> Step<()> {
+    // Keep the copy path when the post-entry checks need a view of the candidate's
+    // state, including possible revocations when an activation becomes final.
+    if !linear_immediate(&e.kind)
+        || !s.suspensions.is_empty()
+        || s.activations.iter().any(|a| !a.final_)
     {
-        return Err(Outcome::Held("issued more than 60 s ahead".into()));
+        *s = apply(s, e, pending, heads, now_ms)?;
+        return Ok(());
     }
-    let mut n = result?;
-    finalize_empty_witnesses(&mut n);
+    check_entry_header(s, e)?;
+    let plan = check_issued(prepare_immediate(s, e), e.issued, now_ms)?;
+    let Immediate::Update(change, rate) = plan else {
+        unreachable!("linear immediate entry has a prepared update");
+    };
+    let law = s.law_after_immediate(change.added(), change.revoked(s), e.issued)?;
+    change.commit(s, e.seq);
+    record_rate(s, rate);
+    s.install_entry_law(law);
+    record_entry(s, e);
+    Ok(())
+}
+
+fn finish_entry(previous: &State, n: &mut State, e: &Entry) -> Step<()> {
+    finalize_empty_witnesses(n);
     // Suspensions end with an entry past their due time + 7 days, or when the entry makes
     // their transition invalid at a hypothetical activate.
     let issued = e.issued;
@@ -2499,7 +2600,7 @@ pub(crate) fn apply(
         .map(|sp| {
             issued <= sp.ends_ms()
                 && !n.recorded.contains(&sp.transition)
-                && check_transition(&n, &sp.t_bytes, &sp.receipts, true, true).is_ok()
+                && check_transition(n, &sp.t_bytes, &sp.receipts, true, true).is_ok()
         })
         .collect();
     let mut i = 0;
@@ -2507,11 +2608,19 @@ pub(crate) fn apply(
         i += 1;
         keep[i - 1]
     });
-    n.update_law_after(s, e.issued)?;
+    n.update_law_after(previous, e.issued)?;
+    record_entry(n, e);
+    Ok(())
+}
+
+fn record_entry(n: &mut State, e: &Entry) {
     n.digests.push(e.env.digest.clone());
     n.issued.push(e.issued);
-    n.keyring_at
-        .push(n.keyring.controllers.keys().cloned().collect());
+    let ids = match n.keyring_at.last() {
+        Some(ids) if ids.iter().eq(n.keyring.controllers.keys()) => Arc::clone(ids),
+        _ => Arc::new(n.keyring.controllers.keys().cloned().collect()),
+    };
+    n.keyring_at.push(ids);
     n.delay_at.push(n.keyring.policy.recovery_delay());
     n.rule_at.push((n.keyring.threshold, n.keyring.holders));
     if n.policies.last().map(|(_, p)| p) != Some(&n.keyring.policy) {
@@ -2542,7 +2651,6 @@ pub(crate) fn apply(
     for member in n.local_link_signers.keys().cloned().collect::<Vec<_>>() {
         n.record_controller_member(member, e.seq, e.issued);
     }
-    Ok(n)
 }
 
 fn unsigned(e: &Entry) -> Result<()> {
@@ -3112,9 +3220,15 @@ fn charged(s: &State, by: &str) -> String {
 }
 
 fn charge_rate(n: &mut State, e: &Entry, account: bool) -> Result<()> {
-    let who = charged(n, &e.by);
+    let item = check_rate(n, e, account)?;
+    record_rate(n, item);
+    Ok(())
+}
+
+fn check_rate(s: &State, e: &Entry, account: bool) -> Result<RateItem> {
+    let who = charged(s, &e.by);
     let from = e.issued.saturating_sub(DAY);
-    let window: Vec<&RateItem> = n
+    let window: Vec<&RateItem> = s
         .rate
         .iter()
         .filter(|r| r.issued > from && r.issued <= e.issued)
@@ -3126,11 +3240,11 @@ fn charge_rate(n: &mut State, e: &Entry, account: bool) -> Result<()> {
         .map(|r| r.size)
         .sum::<usize>()
         + e.size;
-    let p = &n.keyring.policy;
+    let p = &s.keyring.policy;
     // A controller acts as the account: its own budget is the account's (0.7), so the library's
     // key is not stopped by the per-signer cap meant for one member or device. The account cap
     // still bounds everything it signs that counts toward the account.
-    let signer_cap = if n.keyring.raw_controllers().contains_key(&who) {
+    let signer_cap = if s.keyring.raw_controllers().contains_key(&who) {
         p.rate_account()
     } else {
         p.rate_signer()
@@ -3153,15 +3267,18 @@ fn charge_rate(n: &mut State, e: &Entry, account: bool) -> Result<()> {
             "rate: the account's limit is exceeded",
         )?;
     }
-    n.rate.push(RateItem {
+    Ok(RateItem {
         issued: e.issued,
         charged: who,
         size: e.size,
         account,
-    });
-    let cutoff = e.issued.saturating_sub(DAY);
+    })
+}
+
+fn record_rate(n: &mut State, item: RateItem) {
+    let cutoff = item.issued.saturating_sub(DAY);
+    n.rate.push(item);
     n.rate.retain(|r| r.issued > cutoff);
-    Ok(())
 }
 
 fn limited_rule_error(error: Outcome) -> Outcome {
@@ -3171,8 +3288,143 @@ fn limited_rule_error(error: Outcome) -> Outcome {
     }
 }
 
+fn linear_immediate(kind: &str) -> bool {
+    matches!(
+        kind,
+        "grant" | "renew" | "widen" | "revoke" | "endSessions" | "rekey"
+    )
+}
+
+enum Immediate<'a> {
+    Update(ImmediateChange<'a>, RateItem),
+    Folded(Box<State>),
+}
+
+enum ImmediateChange<'a> {
+    Grant(Box<MemberRecord>),
+    Renew(Renew),
+    Widen(usize, Widen, BTreeSet<(String, u64)>),
+    Revoke(usize, Revoke),
+    EndSessions(String),
+    Rekey(&'a [Value]),
+}
+
+impl ImmediateChange<'_> {
+    fn added(&self) -> Option<&MemberRecord> {
+        match self {
+            Self::Grant(member) => Some(member),
+            _ => None,
+        }
+    }
+
+    fn revoked(&self, s: &State) -> Option<&str> {
+        match self {
+            Self::Revoke(index, revoke) if s.members[*index].revoked_seq.is_none() => {
+                Some(&revoke.member)
+            }
+            _ => None,
+        }
+    }
+
+    fn commit(self, n: &mut State, seq: u64) {
+        match self {
+            Self::Grant(member) => {
+                for point in [&member.request.signing, &member.request.agreement] {
+                    n.points.insert(point.clone());
+                    n.points.insert(key_id(point).into_bytes());
+                }
+                n.members.push(*member);
+            }
+            Self::Renew(renew) => {
+                if let Some(m) = n
+                    .members
+                    .iter_mut()
+                    .find(|m| m.request.member_id() == renew.member)
+                {
+                    if let Some(expires) = renew.expires_ms {
+                        m.expires_ms = Some(expires);
+                        m.renewals.push((seq, expires));
+                    }
+                    for share in &renew.shares {
+                        if share.recipients.contains(&renew.member) {
+                            m.sealed.insert((share.namespace.clone(), share.epoch));
+                        }
+                    }
+                }
+            }
+            Self::Widen(index, widen, sealed) => {
+                let m = &mut n.members[index];
+                m.sealed.extend(sealed);
+                let mut records = m.terms.records().unwrap_or_default().to_vec();
+                for entry in widen.records {
+                    let namespace = entry.namespace.clone();
+                    let previous = if let Some(prior) =
+                        records.iter_mut().find(|r| r.namespace == namespace)
+                    {
+                        Some(std::mem::replace(prior, entry))
+                    } else {
+                        records.push(entry);
+                        None
+                    };
+                    m.record_widens.push((seq, namespace, previous));
+                }
+                m.terms.replace_records(records);
+            }
+            Self::Revoke(index, revoke) => {
+                n.members[index].revoked_seq = Some(seq);
+                for ep in &revoke.epochs {
+                    n.epochs.insert(ep.namespace.clone(), ep.epoch);
+                    for m in &mut n.members {
+                        if ep.recipients.contains(&m.request.member_id()) {
+                            m.sealed.insert((ep.namespace.clone(), ep.epoch));
+                        }
+                    }
+                }
+            }
+            Self::EndSessions(member) => {
+                if let Some(m) = n
+                    .members
+                    .iter_mut()
+                    .find(|m| m.request.member_id() == member)
+                {
+                    m.end_sessions.push(seq);
+                }
+            }
+            Self::Rekey(epochs) => {
+                for ep in epochs {
+                    if let (Some(ns), Some(no)) = (
+                        ep.get("namespace").and_then(Value::as_str),
+                        ep.get("epoch").and_then(Value::as_u64),
+                    ) {
+                        n.epochs.insert(ns.to_string(), no);
+                        if let Some(seals) = ep.get("seals").and_then(Value::as_object) {
+                            for m in &mut n.members {
+                                if seals.contains_key(&m.request.member_id()) {
+                                    m.sealed.insert((ns.to_string(), no));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn prepare_immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
+    let limited_rule = linear_immediate(&e.kind)
+        && (s.immediate_signature_rule(&e.kind) == AuthorityRule::Single
+            || (e.kind == "endSessions" && !s.controller_in_law(&e.by)));
+    let result = immediate(s, e);
+    if limited_rule {
+        result.map_err(limited_rule_error)
+    } else {
+        result
+    }
+}
+
 /// Immediate entries (§8.4) and unknown kinds.
-fn immediate(s: &State, e: &Entry) -> Step<State> {
+fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
     let v = &e.env.value;
     let mut undecidable = false;
     let primary = e
@@ -3207,16 +3459,11 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
                 "member rule: endSessions names another member",
             )
             .map_err(Outcome::from)?;
-            let mut n = s.clone();
-            charge_rate(&mut n, e, false)?;
-            if let Some(m) = n
-                .members
-                .iter_mut()
-                .find(|m| m.request.member_id() == member)
-            {
-                m.end_sessions.push(e.seq);
-            }
-            return Ok(n);
+            let rate = check_rate(s, e, false)?;
+            return Ok(Immediate::Update(
+                ImmediateChange::EndSessions(member),
+                rate,
+            ));
         }
     }
     let by = s
@@ -3255,8 +3502,7 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
     if e.kind != "keyring" || s.adopted() {
         s.check_immediate_votes(&e.kind, &signers, e.issued)?;
     }
-    let mut n = s.clone();
-    match e.kind.as_str() {
+    let (change, rate) = match e.kind.as_str() {
         "grant" => {
             let mut unknown = super::prescan("grant", v);
             unknown.check()?;
@@ -3274,32 +3520,16 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
             if g.terms.serves_home() || g.terms.import() {
                 return Err(malformed("a home or import grant is a transition").into());
             }
-            charge_rate(&mut n, e, true)?;
-            for p in [&g.request.signing, &g.request.agreement] {
-                n.points.insert(p.clone());
-                n.points.insert(key_id(p).into_bytes());
-            }
-            n.members.push(MemberRecord {
-                expires_ms: g.terms.expires_ms(),
-                request: g.request,
-                terms: g.terms,
-                granted_seq: e.seq,
-                renewals: Vec::new(),
-                record_widens: Vec::new(),
-                end_sessions: Vec::new(),
-                revoked_seq: None,
-                provisional: None,
-                sealed: Default::default(),
-                home: HomeStatus::NotHome,
-            });
-            let id = n.members.last().map(|m| m.request.member_id());
-            if let (Some(id), Some(m)) = (id, n.members.last_mut()) {
-                for sh in &g.shares {
-                    if sh.recipients.contains(&id) {
-                        m.sealed.insert((sh.namespace.clone(), sh.epoch));
-                    }
+            let rate = check_rate(s, e, true)?;
+            let mut member = member_record(g.request, g.terms, e.seq, false);
+            member.provisional = None;
+            let id = member.request.member_id();
+            for sh in &g.shares {
+                if sh.recipients.contains(&id) {
+                    member.sealed.insert((sh.namespace.clone(), sh.epoch));
                 }
             }
+            (ImmediateChange::Grant(Box::new(member)), rate)
         }
         "renew" => {
             super::prescan("renew", v).check()?;
@@ -3332,28 +3562,17 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
                     crate::v05::require(seen.insert(key), "renew: one share per epoch")?;
                 }
             }
-            charge_rate(&mut n, e, true)?;
-            if let Some(m) = n
-                .members
-                .iter_mut()
-                .find(|m| m.request.member_id() == r.member)
-            {
-                if let Some(x) = r.expires_ms {
-                    m.expires_ms = Some(x);
-                    m.renewals.push((e.seq, x));
-                }
-                for sh in &r.shares {
-                    if sh.recipients.contains(&r.member) {
-                        m.sealed.insert((sh.namespace.clone(), sh.epoch));
-                    }
-                }
-            }
+            (ImmediateChange::Renew(r), check_rate(s, e, true)?)
         }
         "widen" => {
             super::prescan("widen", v).check()?;
             let (_, fields) = AuthorityHeader::split(v.clone())?;
             let w = Widen::parse(fields)?;
-            let m = n.members.iter_mut().find(|m| m.request.member_id() == w.member)
+            let (index, m) = s
+                .members
+                .iter()
+                .enumerate()
+                .find(|(_, m)| m.request.member_id() == w.member)
                 .ok_or_else(|| malformed("widen of an unknown member"))?;
             let added = m.check_widen(e.issued, &s.namespaces, &w.records)?;
             let mut seen = BTreeSet::new();
@@ -3368,20 +3587,7 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
             }
             let expected: u64 = added.iter().map(|ns| s.epochs.get(*ns).copied().unwrap_or(0)).sum();
             crate::v05::require(seen.len() as u64 == expected, "widen: missing historical shares")?;
-            m.sealed.extend(seen);
-            let mut records = m.terms.records().unwrap_or_default().to_vec();
-            for entry in w.records {
-                let namespace = entry.namespace.clone();
-                let previous = if let Some(prior) = records.iter_mut().find(|r| r.namespace == namespace) {
-                    Some(std::mem::replace(prior, entry))
-                } else {
-                    records.push(entry);
-                    None
-                };
-                m.record_widens.push((e.seq, namespace, previous));
-            }
-            m.terms.replace_records(records);
-            charge_rate(&mut n, e, false)?;
+            (ImmediateChange::Widen(index, w, seen), check_rate(s, e, false)?)
         }
         "revoke" => {
             super::prescan("revoke", v).check()?;
@@ -3441,22 +3647,14 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
                 )
                 .map_err(Outcome::from)?;
             }
-            charge_rate(&mut n, e, false)?;
-            if let Some(m) = n
+            let rate = check_rate(s, e, false)?;
+            // The legacy fold checks the current record and updates the first match.
+            let index = s
                 .members
-                .iter_mut()
-                .find(|m| m.request.member_id() == r.member)
-            {
-                m.revoked_seq = Some(e.seq);
-            }
-            for ep in &r.epochs {
-                n.epochs.insert(ep.namespace.clone(), ep.epoch);
-                for m in n.members.iter_mut() {
-                    if ep.recipients.contains(&m.request.member_id()) {
-                        m.sealed.insert((ep.namespace.clone(), ep.epoch));
-                    }
-                }
-            }
+                .iter()
+                .position(|m| m.request.member_id() == r.member)
+                .expect("a current member was found");
+            (ImmediateChange::Revoke(index, r), rate)
         }
         "endSessions" => {
             super::prescan("endSessions", v).check()?;
@@ -3468,14 +3666,10 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
                 "endSessions of a member that isn't current",
             )
             .map_err(Outcome::from)?;
-            charge_rate(&mut n, e, false)?;
-            if let Some(m) = n
-                .members
-                .iter_mut()
-                .find(|m| m.request.member_id() == member)
-            {
-                m.end_sessions.push(e.seq);
-            }
+            (
+                ImmediateChange::EndSessions(member),
+                check_rate(s, e, false)?,
+            )
         }
         "rekey" => {
             let epochs = v
@@ -3520,23 +3714,21 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
                 )
                 .map_err(Outcome::from)?;
             }
-            charge_rate(&mut n, e, false)?;
-            for ep in epochs {
-                if let (Some(ns), Some(no)) = (
-                    ep.get("namespace").and_then(Value::as_str),
-                    ep.get("epoch").and_then(Value::as_u64),
-                ) {
-                    n.epochs.insert(ns.to_string(), no);
-                    if let Some(seals) = ep.get("seals").and_then(Value::as_object) {
-                        for m in n.members.iter_mut() {
-                            if seals.contains_key(&m.request.member_id()) {
-                                m.sealed.insert((ns.to_string(), no));
-                            }
-                        }
-                    }
-                }
-            }
+            (ImmediateChange::Rekey(epochs), check_rate(s, e, false)?)
         }
+        _ => {
+            return other_immediate(s, e, &signers, undecidable)
+                .map(|n| Immediate::Folded(Box::new(n)))
+        }
+    };
+    check_immediate_tail(s, e, undecidable)?;
+    Ok(Immediate::Update(change, rate))
+}
+
+fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bool) -> Step<State> {
+    let v = &e.env.value;
+    let mut n = s.clone();
+    match e.kind.as_str() {
         "member.link" => {
             let (_, fields) = AuthorityHeader::split(v.clone())?;
             let (link, proof) = s.check_member_link(fields, e.issued)?;
@@ -3595,20 +3787,24 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
             }
             n.namespaces.sort();
         }
-        "keyring" => keyring_entry(s, &mut n, e, &signers, &mut undecidable)?,
+        "keyring" => keyring_entry(s, &mut n, e, signers, &mut undecidable)?,
         other => {
             // Unknown kind: control rule passed; now its content is unknown.
             return Err(Failure::NewerFormat(format!("unknown kind {other}")).into());
         }
     }
-    if s.namespaces.is_empty() || e.seq != 2 || e.kind == "rekey" {
-    } else {
+    check_immediate_tail(s, e, undecidable)?;
+    Ok(n)
+}
+
+fn check_immediate_tail(s: &State, e: &Entry, undecidable: bool) -> Step<()> {
+    if !s.namespaces.is_empty() && e.seq == 2 && e.kind != "rekey" {
         return Err(malformed("seq 2 must be a rekey when the account declares namespaces").into());
     }
     if undecidable {
         return Err(Failure::NewerFormat("a signer's key form is unknown".into()).into());
     }
-    Ok(n)
+    Ok(())
 }
 
 fn fields_member(v: &Value) -> Result<String> {

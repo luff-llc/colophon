@@ -979,11 +979,15 @@ impl Folder<'_> {
                 let mut chosen_ok: Option<(&Entry, State)> = None;
                 let mut first_result: Option<(&Entry, state::Outcome)> = None;
                 for e in group {
-                    let r = match &st {
+                    let r = match &mut st {
                         None => state::genesis(e, now_ms, &self.prepared).map(|mut s| {
                             s.libraries = self.libraries.clone();
                             s
                         }),
+                        Some(s) if groups.len() == 1 && group.len() == 1 => {
+                            state::apply_in_place(s, e, self.pending, self.heads, now_ms)
+                                .map(|()| st.take().expect("a candidate applied to existing state"))
+                        }
                         Some(s) => state::apply(s, e, self.pending, self.heads, now_ms),
                     };
                     match r {
@@ -1208,6 +1212,43 @@ mod tests {
         }
     }
     const NOW: i64 = 1_795_132_800_000; // 2026-11-20T00:00:00Z
+
+    #[test]
+    fn an_in_place_grant_commits_only_after_freshness_and_law_checks() {
+        let objects = vector("f2-end-sessions-current-unknown-field");
+        let genesis = parse_entry(&objects.entries[0]).unwrap();
+        let grant = parse_entry(&objects.entries[1]).unwrap();
+        assert_eq!(grant.kind, "grant");
+        let pending = state::Pending::default();
+        let heads = state::HeadSet::default();
+        let mut before = state::genesis(&genesis, NOW, &Default::default()).unwrap();
+        let bytes = serde_json::to_vec(&before).unwrap();
+        let early = grant.issued - 60_001;
+        let result = state::apply_in_place(&mut before, &grant, &pending, &heads, early);
+        assert!(
+            matches!(result, Err(state::Outcome::Held(reason)) if reason == "issued more than 60 s ahead")
+        );
+        assert_eq!(serde_json::to_vec(&before).unwrap(), bytes);
+
+        let mut guarded = serde_json::to_value(&before).unwrap();
+        guarded["constitution"]["directory"] =
+            serde_json::to_value(&before.keyring.controllers).unwrap();
+        guarded["constitution"]["law"]["amendDelay"] = serde_json::json!(1);
+        let mut guarded: State = serde_json::from_value(guarded).unwrap();
+        let guarded_bytes = serde_json::to_vec(&guarded).unwrap();
+        let result = state::apply_in_place(&mut guarded, &grant, &pending, &heads, NOW);
+        assert!(
+            matches!(result, Err(state::Outcome::Fail(Failure::Malformed(reason))) if reason == "install the member grant through propose and enact first")
+        );
+        assert_eq!(serde_json::to_vec(&guarded).unwrap(), guarded_bytes);
+
+        let copied = state::apply(&before, &grant, &pending, &heads, NOW).unwrap();
+        state::apply_in_place(&mut before, &grant, &pending, &heads, NOW).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&before).unwrap(),
+            serde_json::to_vec(&copied).unwrap()
+        );
+    }
 
     #[test]
     fn checkpoint_resumes_with_a_missing_retained_legacy_entry() {

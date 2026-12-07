@@ -606,7 +606,44 @@ impl State {
     }
 
     pub(super) fn update_law_after(&mut self, previous: &State, issued_ms: i64) -> Result<()> {
-        let old = previous.law_in_force();
+        let law = self.law_after_members(
+            previous.law_in_force(),
+            self.members.iter().skip(previous.members.len()),
+            previous
+                .members
+                .iter()
+                .zip(&self.members)
+                .filter(|(was, m)| was.revoked_seq.is_none() && m.revoked_seq.is_some())
+                .map(|(_, m)| m.request.member_id()),
+            |id| self.member_granted_at(id, false, issued_ms),
+        )?;
+        self.install_entry_law(law);
+        Ok(())
+    }
+
+    pub(super) fn law_after_immediate(
+        &self,
+        added: Option<&MemberRecord>,
+        revoked: Option<&str>,
+        issued_ms: i64,
+    ) -> Result<Option<Law>> {
+        self.law_after_members(
+            self.law_in_force(),
+            added.into_iter(),
+            revoked.into_iter(),
+            // The new record is the latest for its ID and starts unrevoked. The law and
+            // libraries used to check its grant are still those of the preceding state.
+            |id| self.member_has_law_grant_at(id, false, issued_ms),
+        )
+    }
+
+    fn law_after_members<'a>(
+        &self,
+        old: &Law,
+        added: impl Iterator<Item = &'a MemberRecord>,
+        revoked: impl Iterator<Item = impl AsRef<str>>,
+        authorized: impl Fn(&str) -> bool,
+    ) -> Result<Option<Law>> {
         let mut law = if self.adopted() {
             self.law_in_force().clone()
         } else {
@@ -625,11 +662,11 @@ impl State {
             );
             law
         };
-        for m in self.members.iter().skip(previous.members.len()) {
+        for m in added {
             let grant = member_grant(m);
             if law.grants.iter().any(|g| g.id == grant.id) {
                 require(
-                    self.member_granted_at(&grant.id, false, issued_ms),
+                    authorized(&grant.id),
                     "existing grant does not authorize this member",
                 )?;
             } else {
@@ -640,23 +677,23 @@ impl State {
                 law.grants.push(grant);
             }
         }
-        for (was, m) in previous.members.iter().zip(&self.members) {
-            if was.revoked_seq.is_none() && m.revoked_seq.is_some() {
-                let id = m.request.member_id();
-                // A guarded law can be edited only by enactment. Revocation still
-                // ends the /5 record immediately, including all of its session links.
-                if law.amend_delay == 0 {
-                    law.grants.retain(|g| g.id != id);
-                }
+        for id in revoked {
+            // A guarded law can be edited only by enactment. Revocation still
+            // ends the /5 record immediately, including all of its session links.
+            if law.amend_delay == 0 {
+                law.grants.retain(|g| g.id != id.as_ref());
             }
         }
         // A /5 entry that changes a validator or grant also invalidates old statements.
-        if law != *old && law.revision == old.revision {
-            self.constitution.law = LawFile(old.install(&law));
+        Ok((law != *old && law.revision == old.revision).then(|| old.install(&law)))
+    }
+
+    pub(super) fn install_entry_law(&mut self, law: Option<Law>) {
+        if let Some(law) = law {
+            self.constitution.law = LawFile(law);
             self.constitution.proposals.clear();
             self.constitution.proposal_homes.clear();
         }
-        Ok(())
     }
 
     fn waiting_proposal(&self, id: &str) -> Result<Entry> {
