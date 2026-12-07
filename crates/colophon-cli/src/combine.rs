@@ -86,7 +86,7 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
         let opened = if opts.dry_run {
             Session::open_snapshot(env, dir)
         } else {
-            Session::open(env, dir)
+            crate::join::open(env, dir)
         };
         match opened {
             Ok(session) => source.push(session),

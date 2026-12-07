@@ -305,6 +305,7 @@ impl Method {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Tag {
     Head,
+    RefreshHead,
     /// The head of another home of the account (`peer`, at its `base`): a call needs fresh heads
     /// from `headQuorum` homes (§12.3 step 4), fetched before anything that needs a call.
     PeerHead {
@@ -376,6 +377,10 @@ type Queued = (Tag, Method, String, Vec<u8>, Vec<(String, String)>);
 struct Home {
     phase: Phase,
     queue: VecDeque<Queued>,
+    /// Start of the current head fetch, measured on the exchange clock.
+    heads_requested_ms: i64,
+    /// Try one refresh for a queued call, even if fetching the heads was slow itself.
+    refreshed_for_call: bool,
     /// The home's own pending cursor (0 to start).
     pending_after: u64,
     /// The change feed's opaque cursor, bound to the namespace scope.
@@ -444,6 +449,8 @@ impl Default for Home {
         Self {
             phase: Phase::Head,
             queue: VecDeque::new(),
+            heads_requested_ms: 0,
+            refreshed_for_call: false,
             pending_after: 0,
             changes_cursor: None,
             retry_changes: false,
@@ -586,7 +593,11 @@ pub struct State {
 fn is_public(tag: &Tag) -> bool {
     matches!(
         tag,
-        Tag::Head | Tag::PeerHead { .. } | Tag::PushAuthority { .. } | Tag::PushPending { .. }
+        Tag::Head
+            | Tag::RefreshHead
+            | Tag::PeerHead { .. }
+            | Tag::PushAuthority { .. }
+            | Tag::PushPending { .. }
     )
 }
 fn purpose_of(method: Method) -> String {
@@ -761,6 +772,22 @@ impl<S: RecordSource> Engine<S> {
                 // start without one until challenged.
                 let needs = matches!(item.0, Tag::PullBatch { .. })
                     || (!is_public(&item.0) && (item.1 != Method::Get || h.require_read));
+                if needs
+                    && !std::mem::take(&mut h.refreshed_for_call)
+                    && !self.account.is_combined_frozen()
+                    && self.account.now_ms().saturating_sub(h.heads_requested_ms)
+                        >= (self.account.policy().head_max_age as i64) * 500
+                {
+                    // Leave the feeds and their queued work in place. Refresh before signing
+                    // with time to spare for clock skew and for fetching the other heads.
+                    h.queue.push_front(item);
+                    let mut queued = std::mem::take(&mut h.queue);
+                    self.plan_heads(home, Tag::RefreshHead);
+                    let h = self.home_mut(home);
+                    h.queue.append(&mut queued);
+                    h.refreshed_for_call = true;
+                    continue;
+                }
                 let ticket = self.exchange.next_ticket;
                 self.exchange.next_ticket += 1;
                 if needs {
@@ -784,6 +811,7 @@ impl<S: RecordSource> Engine<S> {
             if phase == Phase::Head {
                 h.ahead = None;
                 h.head_seq = None;
+                h.refreshed_for_call = false;
                 h.authority_refused = false;
                 h.pass_pages = 0;
                 h.pass_entries = 0;
@@ -830,6 +858,7 @@ impl<S: RecordSource> Engine<S> {
             h.carried_call = false;
             h.queue.clear();
             h.phase = Phase::Head;
+            h.refreshed_for_call = false;
             h.ahead = None;
             h.halted = false;
             h.stalls = 0;
@@ -890,37 +919,36 @@ impl<S: RecordSource> Engine<S> {
         self.exchange.homes.entry(home.to_string()).or_default()
     }
 
+    fn plan_heads(&mut self, home: &str, tag: Tag) {
+        self.home_mut(home).heads_requested_ms = self.account.now_ms();
+        self.enqueue(home, tag, Method::Get, "/head".into(), vec![], vec![]);
+        // With headQuorum above 1 a call needs the other homes' public heads too.
+        if self.account.policy().head_quorum > 1 {
+            for peer in self.account.homes() {
+                if peer.id == home {
+                    continue;
+                }
+                if let Some(base) = peer.endpoints.first().map(|e| base_of(e)) {
+                    self.enqueue(
+                        home,
+                        Tag::PeerHead { peer: peer.id, base },
+                        Method::Get,
+                        "/head".into(),
+                        vec![],
+                        vec![],
+                    );
+                }
+            }
+        }
+    }
+
     /// Queue the requests of `phase`.
     fn plan(&mut self, home: &str, endpoint: &str, phase: Phase) -> Result<()> {
         match phase {
             // A frozen source can only upload its committed close. Its old home can
             // acknowledge authority but its heads are no longer current for this library.
             Phase::Head if self.account.is_combined_frozen() => {}
-            Phase::Head => {
-                self.enqueue(home, Tag::Head, Method::Get, "/head".into(), vec![], vec![]);
-                // With `headQuorum` above 1 a call needs other homes' heads too: they are public,
-                // and fetched here, before anything that may need a call.
-                if self.account.policy().head_quorum > 1 {
-                    for peer in self.account.homes() {
-                        if peer.id == home {
-                            continue;
-                        }
-                        if let Some(base) = peer.endpoints.first().map(|e| base_of(e)) {
-                            self.enqueue(
-                                home,
-                                Tag::PeerHead {
-                                    peer: peer.id.clone(),
-                                    base,
-                                },
-                                Method::Get,
-                                "/head".into(),
-                                vec![],
-                                vec![],
-                            );
-                        }
-                    }
-                }
-            }
+            Phase::Head => self.plan_heads(home, Tag::Head),
             Phase::PullAuthority => {
                 let after = self.account.head().0;
                 // The home's accepted head covers nothing beyond what we hold: there is nothing
@@ -1791,7 +1819,20 @@ impl<S: RecordSource> Engine<S> {
             return Ok(report);
         }
         match tag {
-            Tag::Head => self.on_head(home, &response, &mut report)?,
+            Tag::Head | Tag::RefreshHead => {
+                let refresh = tag == Tag::RefreshHead;
+                // The authority pull can still catch up to a later head between its pages.
+                let authority_pull_pending = self.home_mut(home).phase == Phase::PushAuthority;
+                self.on_head(
+                    home,
+                    &response,
+                    refresh && !authority_pull_pending,
+                    &mut report,
+                )?;
+                if refresh && !report.faults.is_empty() {
+                    self.halt(home);
+                }
+            }
             Tag::PeerHead { .. } => {}
             Tag::PullAuthority => self.on_pull_authority(home, &response, &mut report)?,
             Tag::PushAuthority { last } => {
@@ -1999,7 +2040,13 @@ impl<S: RecordSource> Engine<S> {
         }
     }
 
-    fn on_head(&mut self, home: &str, r: &Response, report: &mut Report) -> Result<()> {
+    fn on_head(
+        &mut self,
+        home: &str,
+        r: &Response,
+        authority_already_pulled: bool,
+        report: &mut Report,
+    ) -> Result<()> {
         if matches!(r.status, 200 | 404) {
             let version = header(r, "Colophon-Version").filter(|v| v.len() <= 64)
                 .and_then(|v| semver::Version::parse(v).ok());
@@ -2030,7 +2077,9 @@ impl<S: RecordSource> Engine<S> {
                     self.halt(home);
                     return Ok(());
                 }
-                self.judge_head(home, r.body.clone(), false, report)?;
+                // A mid-pass head ahead of us requires a new pass to pull authority before
+                // we send any more calls. The initial head can use this pass's authority pull.
+                self.judge_head(home, r.body.clone(), authority_already_pulled, report)?;
             }
             s => report.faults.push(Fault::Status {
                 home: home.into(),
