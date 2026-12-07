@@ -199,6 +199,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .couldNotFinish: return "That didn’t finish. Nothing changed."
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."
         case .notAvailableYet: return "This key isn’t available on this device yet."
+        case .noHostedLibraryFound: return "No library was found for that purchase or code. Try a passkey, or ask a device that has your library."
+        case .ownerChangesKeys: return "Passkeys are added from a device that can change your library’s keys, such as the one that made it."
         case .keyPending: return "Your home is still checking the key change. Try again to finish."
         case .homeNeedsSecondKey: return "Add a passkey before a second home. With one key, a home that stops working could never be removed."
         case .homeAddressInvalid: return "That address can’t be used. Enter the home’s address, starting with https://."

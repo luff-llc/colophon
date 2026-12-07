@@ -733,6 +733,35 @@ import ColophonKeys
         #expect(DeviceLibraryFlow.parseAddress("\(id) https://home.example/x extra") == nil)
     }
 
+    /// Mike, 7 December 2026: an address shouldn't carry a name. It is the library's ID and its home's origin.
+    @Test func aLibraryAddressIsItsIDAndItsHomesOrigin() {
+        let id = String(repeating: "cd", count: 32)
+        let place = "https://home.example/v1/libraries/\(id)"
+        let parsed = DeviceLibraryFlow.parseAddress("\(id) https://home.example/")
+        #expect(parsed?.home.absoluteString == place)
+        let address = DeviceLibraryFlow.address(account: id, home: URL(string: place)!)
+        #expect(address == "\(id) https://home.example")
+        let named = URL(string: "https://home.example/v1/libraries/someones-library")!
+        let kept = DeviceLibraryFlow.address(account: id, home: named)
+        #expect(kept == "\(id) \(named.absoluteString)")
+        #expect(DeviceLibraryFlow.parseAddress("\(id) https://home.example/?x=1") == nil)
+    }
+
+    @Test func aLocateAnswerGivesOnlyThisLibrarysHTTPSHome() throws {
+        let id = String(repeating: "ef", count: 32)
+        let answer = try JSONSerialization.data(withJSONObject: [
+            "found": true, "library": id, "homes": ["http://plain.example/v1/libraries/\(id)", "https://home.example/v1/libraries/\(id)"],
+        ])
+        let home = HomeProvisioning.located(answer, account: id)?.home
+        #expect(home?.absoluteString == "https://home.example/v1/libraries/\(id)")
+        let byPurchase = HomeProvisioning.located(answer, account: nil)?.account
+        #expect(byPurchase == id)
+        let other = HomeProvisioning.located(answer, account: String(repeating: "00", count: 32))
+        #expect(other == nil)
+        let none = try JSONSerialization.data(withJSONObject: ["found": false])
+        #expect(HomeProvisioning.located(none, account: id) == nil)
+    }
+
     /// Sepia's gate 9: a new, empty library with a home still offers "Use a Library You Already Have". The home is a member
     /// of the library, but not another device or app using it.
     @Test func aNewLibraryWithAHomeStillOffersAnotherLibrary() async throws {
@@ -791,6 +820,15 @@ import ColophonKeys
         await joiner.checkAgain()
         #expect(joiner.session?.libraryID == account)
         if case .open = joiner.state {} else { Issue.record("expected the joined library open, got \(joiner.state)") }
+        // Let in to use the library, not to change its keys (Sepia, Mike's phone, 7 December): no passkey nudge, and Add
+        // Passkey says who can.
+        #expect(owner.canChangeKeys)
+        #expect(!joiner.canChangeKeys)
+        #expect(!joiner.passkeyNudgeDue)
+        await joiner.addPasskey()
+        #expect(joiner.notice?.kind == .ownerChangesKeys)
+        // The address it took is the ID and the home's origin: no name.
+        #expect(!address.contains("/v1/libraries/"))
         await joiner.session?.lock()
         await ownerSession.lock()
     }
