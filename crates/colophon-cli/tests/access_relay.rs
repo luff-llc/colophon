@@ -124,7 +124,9 @@ fn a_member_is_given_more_in_place() {
     let text = row.to_string();
     assert!(text.contains("reading.saved"), "{text}");
     assert!(text.contains("write"), "{text}");
-    assert!(text.contains("9999"), "{text}");
+    // No end reads as none, like a member that never had one.
+    assert!(!text.contains("9999"), "{text}");
+    assert!(row["expires_ms"].is_null(), "{text}");
 
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);

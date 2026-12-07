@@ -50,6 +50,9 @@ pub struct ControllerInfo {
     pub added_by: Vec<String>,
 }
 
+/// The last moment a date can name (9999-12-31T23:59:59Z): an expiry there is no end.
+pub const NO_END_MS: i64 = 253_402_300_799_000;
+
 /// A member, with the 0.4 shape and what 0.5 adds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MemberInfo {
@@ -642,7 +645,9 @@ impl Account {
                         revoked_at: m.revoked_seq,
                         writes: self.d.durable.writes_of(&id),
                     },
-                    expires_ms: m.expires_ms,
+                    // A renew to the last date there is (9999-12-31T23:59:59Z) is how a member is
+                    // given no end after it had one: shown as none, like a member that never had one.
+                    expires_ms: m.expires_ms.filter(|at| *at < NO_END_MS),
                     provisional: m.provisional.is_some(),
                     home: m.home != HomeStatus::NotHome,
                     session: m.end_sessions.len() as u64,

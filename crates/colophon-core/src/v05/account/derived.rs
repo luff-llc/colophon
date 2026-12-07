@@ -313,7 +313,11 @@ pub(super) fn grant_of(m: &MemberRecord) -> Grant {
     Grant {
         namespaces,
         access,
-        expires: m.expires_ms.map(crate::v05::write::format_date),
+        // The last date there is reads as no end (see `NO_END_MS`).
+        expires: m
+            .expires_ms
+            .filter(|at| *at < super::read::NO_END_MS)
+            .map(crate::v05::write::format_date),
         write_budget: m.terms.writes(),
         import: m.terms.import().then_some(true),
     }
