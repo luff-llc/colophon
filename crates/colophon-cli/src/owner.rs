@@ -2023,7 +2023,9 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         )?;
         s.act(action)?;
     }
-    if let Some(at) = end_ms {
+    // No end asked of a member that already has none: nothing to renew.
+    let renew = end_ms.filter(|at| !(*at == LAST_MS && m.expires_ms.is_none()));
+    if let Some(at) = renew {
         let action = s.engine.account().begin_renew(
             &m.member.id,
             at,

@@ -128,6 +128,33 @@ fn a_member_is_given_more_in_place() {
     assert!(!text.contains("9999"), "{text}");
     assert!(row["expires_ms"].is_null(), "{text}");
 
+    // One more namespace, with the ones it has listed again and no end again (the phone getting
+    // collections, Sepia, 7 December): only the new one changes.
+    let more = run(
+        &owner,
+        p,
+        &[
+            "access",
+            &member,
+            "--write",
+            "reading.books,reading.saved,notes",
+            "--expires",
+            "never",
+            "--yes",
+        ],
+    )
+    .unwrap();
+    assert_eq!(more["member"], member.as_str(), "{more}");
+    let members = run(&owner, p, &["members"]).unwrap();
+    assert!(members.to_string().contains("\"notes\""), "{members}");
+    // The same again changes nothing, and says so.
+    let same = run(
+        &owner,
+        p,
+        &["access", &member, "--write", "notes", "--yes"],
+    );
+    assert!(same.is_err(), "{same:?}");
+
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);
 }
