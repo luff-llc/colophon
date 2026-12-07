@@ -650,9 +650,12 @@ impl Account {
     /// account holds stands. Returns the request IDs settled.
     pub fn restore_tool_ledger(&mut self, entries: Vec<ToolLedgerEntry>) -> Result<Vec<String>> {
         let me = self.me.id().to_string();
+        // A namespace with a built-in module, or one the library declares (kind documents).
+        let declared = self.d.auth.namespaces();
+        let known = |ns: &str| domain::module(ns).is_some() || declared.iter().any(|d| d == ns);
         let mut fresh = std::collections::BTreeMap::new();
         for e in entries {
-            if !valid_entry(&e, &me) {
+            if !valid_entry(&e, &me, &known) {
                 return Err(malformed("a tool ledger entry is not well formed"));
             }
             if fresh.contains_key(&e.request_id) {
@@ -798,15 +801,15 @@ fn call_digest(tool: &str, input: &[u8]) -> Result<String> {
 }
 
 /// Whether a restored entry could have come from this member's own ledger.
-fn valid_entry(e: &ToolLedgerEntry, me: &str) -> bool {
+fn valid_entry(e: &ToolLedgerEntry, me: &str, known: &dyn Fn(&str) -> bool) -> bool {
     if !valid_request_id(&e.request_id) || !is_lower_hex(&e.digest, 64) {
         return false;
     }
-    let known = |ns: &str| domain::module(ns).is_some();
-    let valid_object = |ns: &str, id: &Option<String>| {
-        id.as_deref().is_none_or(|value| {
-            ns == "reading.books" && crate::domains::books::valid_id(value)
-        })
+    // A record ID in any namespace (it was books only, so a write with a request ID to any
+    // other namespace left an entry that refused the whole ledger: every later call failed).
+    let valid_object = |_ns: &str, id: &Option<String>| {
+        id.as_deref()
+            .is_none_or(|value| !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control))
     };
     match &e.state {
         ToolLedgerState::InFlight {

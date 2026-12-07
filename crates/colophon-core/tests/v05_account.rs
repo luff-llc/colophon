@@ -2518,6 +2518,18 @@ fn a_forged_or_garbled_ledger_is_refused_whole() {
         "requestId": "x", "digest": "0".repeat(64), "state": "nothing"
     }));
     assert!(garbled.is_err());
+    // A receipt naming a record in a namespace other than books restores (Booklist sync,
+    // 7 December: one such entry refused the whole ledger, and every later call with it).
+    let mut other = synthetic_receipt("saved-1", 11, 0);
+    other.state = ToolLedgerState::Finished {
+        result: CallResult::Written {
+            namespace: "reading.saved".into(),
+            operation: format!("{:032x}", 11),
+            id: Some("harvard-classics".into()),
+        },
+        finished_ms: 0,
+    };
+    a.restore_tool_ledger(vec![other]).unwrap();
     // A well-formed entry for a request ID already held does not replace it.
     let mut shadow = synthetic_receipt("real-1", 9, 0);
     shadow.digest = before[0].digest.clone();
