@@ -433,7 +433,7 @@ import Observation
     /// write access to it, when this device holds the library's own key as a device key. A passkey owner is never asked:
     /// nothing happens then, and another device or the CLI declares it. Safe to call on every open; it writes only what is
     /// missing.
-    public func ensureCatalog(_ catalog: [CatalogNamespace] = LibraryCatalog.namespaces) async throws {
+    public func ensureCatalog(_ catalog: [CatalogNamespace] = LibraryCatalog.defaultNamespaces) async throws {
         await restore()
         let lease = context
         // Housekeeping, not a command the person gave: a failure is thrown to the caller and not shown as `lastError`.
@@ -473,6 +473,34 @@ import Observation
         guard hasUsableContent else { throw SessionError.notReady }
         return try await worker.tools()
     }
+    /// Writes a display label using this member's existing grant and local controller link.
+    @discardableResult public func rename(_ id: String, _ name: String) async throws -> WriteReceipt {
+        let (result, observed) = try await queryObserving(
+            namespace: "library.names", name: "get", arguments: Data(#"{"kind":"names","id":"names"}"#.utf8)
+        )
+        let record = try JSONSerialization.jsonObject(with: result, options: .fragmentsAllowed) as? [String: Any]
+        guard record?["ok"] as? Bool != false else { throw SessionError.invalidCommand }
+        let value = record?["value"] as? [String: Any]
+        var labels = value?["labels"] as? [String: String] ?? [:]
+        labels[id] = name
+        struct Names: Encodable, Sendable {
+            let id = "names"
+            let labels: [String: String]
+        }
+        let command = try DomainCommand(namespace: "library.names", kind: "names", payload: Names(labels: labels))
+        return try await perform(command, observed: observed)
+    }
+
+    /// A display label or the short ID. Keep the ID visible when confirming an identity.
+    public func displayName(_ id: String) async -> String {
+        let fallback = String(id.prefix(8))
+        guard let arguments = try? JSONEncoder().encode(["id": id]),
+              let result = try? await query(namespace: "library.names", name: "displayName", arguments: arguments),
+              let label = (try? JSONDecoder().decode([String: String].self, from: result))?["name"]
+        else { return fallback }
+        return label
+    }
+
     /// Reads a bounded core query. Results are fenced against namespace and identity changes.
     public func query(namespace: String, name: String, arguments: Data) async throws -> Data {
         await restore()

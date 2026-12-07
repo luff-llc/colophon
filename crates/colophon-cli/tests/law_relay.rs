@@ -1,0 +1,73 @@
+//! `colophon law` against the reference relay: a library is made, its law in force is shown
+//! and drawn, a draft that would lock everyone out is checked and previewed, and a draft is
+//! adopted and recorded at the home. It needs `bun` and the home module's wasm build, so it runs only when asked:
+//!
+//! ```text
+//! cargo build --target wasm32-unknown-unknown --release -p colophon-home-wasm
+//! COLOPHON_HOME_WASM=<target>/wasm32-unknown-unknown/release/colophon_home_wasm.wasm \
+//!   cargo test -p colophon-cli --test law_relay -- --ignored
+//! ```
+#![allow(clippy::unwrap_used)]
+
+mod relay_support;
+use relay_support::{env, start, strs, ORIGIN, TOKEN};
+
+use colophon_cli::args;
+use serde_json::{json, Value};
+use std::path::Path;
+
+fn run(root: &Path, port: u16, argv: &[&str]) -> Value {
+    let r = colophon_cli::commands::run(&mut env(root, port), &args::parse(&strs(argv)).unwrap())
+        .unwrap();
+    assert_eq!(r.exit, 0, "{argv:?}: {}", r.value);
+    r.value
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-law-{tag}"));
+    let relay = start(&tmp.join("relay"));
+    let p = relay.port;
+    let owner = tmp.join("owner");
+    std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
+    run(&owner, p, &["create", "--home", &format!("{ORIGIN}/v1/libraries/lawlib01")]);
+    std::env::remove_var("COLOPHON_PROVISION_TOKEN");
+
+    let shown = run(&owner, p, &["law", "show"]);
+    let law = shown["law"].clone();
+    assert!(law["amend"].is_object() || law["amend"].is_string(), "{law}");
+    let graph = run(&owner, p, &["law", "graph"]);
+    assert!(graph["mermaid"].as_str().unwrap().contains("flowchart"), "{graph}");
+
+    // The same law: nothing changes. (A 0.6 library's law is derived from its keyring, so
+    // each member's grant is held by its bare key, which the drafting tool points out.)
+    let same = tmp.join("same.json");
+    std::fs::write(&same, law.to_string()).unwrap();
+    let plain = run(&owner, p, &["law", "check", same.to_str().unwrap()])["warnings"].to_string();
+    assert!(!plain.contains("nobody could ever change"), "{plain}");
+    assert_eq!(run(&owner, p, &["law", "preview", same.to_str().unwrap()])["changes"], json!([]));
+
+    // Nobody may change it: frozen and locked out, and every key loses the amend level.
+    let mut frozen = law.clone();
+    frozen["amend"] = json!("nobody");
+    let file = tmp.join("frozen.json");
+    std::fs::write(&file, frozen.to_string()).unwrap();
+    let warned = run(&owner, p, &["law", "check", file.to_str().unwrap()]);
+    let text = warned["warnings"].to_string();
+    assert!(text.contains("nobody could ever change"), "{text}");
+    let preview = run(&owner, p, &["law", "preview", file.to_str().unwrap()]);
+    assert!(!preview["adoptionNeeds"].as_str().unwrap().is_empty(), "{preview}");
+
+    // Adopt the same law with a level for reading notes: signed here, recorded at the home.
+    let mut adopted = law.clone();
+    adopted["levels"]["notes.read"] = json!("use");
+    let file = tmp.join("adopted.json");
+    std::fs::write(&file, adopted.to_string()).unwrap();
+    let done = run(&owner, p, &["law", "adopt", file.to_str().unwrap()]);
+    assert_eq!(done["revision"], json!(done["was"].as_u64().unwrap() + 1), "{done}");
+    let shown = run(&owner, p, &["law", "show"]);
+    assert_eq!(shown["law"]["levels"]["notes.read"], json!("use"), "{shown}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}

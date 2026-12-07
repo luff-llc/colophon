@@ -20,13 +20,20 @@ public struct LibraryFlowSettings: Sendable {
     public let itemCount: (@MainActor @Sendable (ColophonSession) -> Int)?
     /// Returns the default home's signed request for this library before registering a passkey.
     public let homeRequest: (@Sendable (_ account: String, _ home: URL) async throws -> Data)?
+    /// Where a library the app's service hosts lives, by its ID (what a passkey gives): its place on a home, or nil to
+    /// try the default home. Passkey sign-in asks it first, so a library on another home opens with the passkey alone.
+    public let locate: (@Sendable (_ account: String) async -> URL?)?
+    /// The library the person's purchase pays for (no setup code), or a rented home's setup code sets up, and its place.
+    public let findHosted: (@Sendable (_ setupCode: String?) async -> (account: String, home: URL)?)?
 
     public init(appName: String, defaultHomeBase: URL, defaultHomeLabel: String, relyingParty: String,
                 otherApps: [String] = [], nudgeItemCount: Int = 20, nudgeAge: TimeInterval = 7 * 86_400,
                 now: @escaping @Sendable () -> Date = { Date() },
                 itemCount: (@MainActor @Sendable (ColophonSession) -> Int)? = nil,
                 securityKeyRelyingParty: String? = nil,
-                homeRequest: (@Sendable (_ account: String, _ home: URL) async throws -> Data)? = nil) {
+                homeRequest: (@Sendable (_ account: String, _ home: URL) async throws -> Data)? = nil,
+                locate: (@Sendable (_ account: String) async -> URL?)? = nil,
+                findHosted: (@Sendable (_ setupCode: String?) async -> (account: String, home: URL)?)? = nil) {
         self.appName = appName
         self.defaultHomeBase = defaultHomeBase
         self.defaultHomeLabel = defaultHomeLabel
@@ -38,6 +45,8 @@ public struct LibraryFlowSettings: Sendable {
         self.now = now
         self.itemCount = itemCount
         self.homeRequest = homeRequest
+        self.locate = locate
+        self.findHosted = findHosted
     }
 }
 
@@ -87,8 +96,19 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
+    /// A key held on this device changes the library's keys: the device's own key, or a passkey stored for it here.
+    public var canChangeKeys: Bool {
+        guard session != nil else { return false }
+        if keys.contains(where: { $0.kind == .thisDevice && $0.changesKeys }) { return true }
+        // Passkey sign-in stores the passkey only after checking it can change the library's keys.
+        return (try? app.keychain.account())?.ownerPasskey != nil
+    }
+
     public var passkeyNudgeDue: Bool {
-        guard let session, session.hasUsableContent, protection == .thisDeviceOnly, nudge.count < 3 else { return false }
+        // The nudge says the library lives on this device only and nothing was sent anywhere: true only without a home,
+        // and only where this device can add the passkey.
+        guard let session, session.hasUsableContent, protection == .thisDeviceOnly, home == nil, homes.isEmpty, canChangeKeys,
+              nudge.count < 3 else { return false }
         let now = settings.now()
         if let last = nudge.last {
             var calendar = Calendar(identifier: .gregorian)
@@ -370,14 +390,14 @@ public struct ExistingLibrary: Sendable {
                 home = LibraryHome(name: note.homeLabel, address: address, isDefault: isDefault)
             }
             let previousApps = try registerApp(in: note.account)
-            let arrival: LibraryArrival
-            if !records.hasRecords, !previousApps.contains(settings.appName) {
-                let knownApps = previousApps.filter { $0 != settings.appName }
-                arrival = .sharedWithOtherApps(otherApps: knownApps.isEmpty ? settings.otherApps : knownApps, protection: protection(for: candidate.libraryKeys))
-            } else {
-                arrival = .returning
-            }
-            if arrival != .returning { await acceptHistory(candidate) }
+            let firstOpenHere = !records.hasRecords && !previousApps.contains(settings.appName)
+            // Name only the apps that registered with this library on this device: a sibling that is not installed (or
+            // never opened it here) is not "already using" it.
+            let knownApps = previousApps.filter { $0 != settings.appName }
+            let arrival: LibraryArrival = firstOpenHere && !knownApps.isEmpty
+                ? .sharedWithOtherApps(otherApps: knownApps, protection: protection(for: candidate.libraryKeys))
+                : .returning
+            if firstOpenHere { await acceptHistory(candidate) }
             loadNudge(for: note.account)
             session = candidate
             state = .open(arrival)
@@ -502,6 +522,10 @@ public struct ExistingLibrary: Sendable {
     public func addPasskey() async {
         await manage { session in
             guard let account = session.libraryID else { throw SessionError.notReady }
+            guard canChangeKeys else {
+                notice = LibraryNotice(kind: .ownerChangesKeys)
+                return
+            }
             let address = settings.defaultHomeBase.appendingPathComponent(account)
             guard home?.isDefault != false, let request = settings.homeRequest else {
                 notice = LibraryNotice(kind: .notAvailableYet)
@@ -663,8 +687,11 @@ public struct ExistingLibrary: Sendable {
             }
         }
         state = .signingIn
-        let address = settings.defaultHomeBase.appendingPathComponent(account)
-        let configuration = HomeConfiguration(endpoint: address, label: settings.defaultHomeLabel, transport: app.homeTransport)
+        let defaultAddress = settings.defaultHomeBase.appendingPathComponent(account)
+        let address = await settings.locate?(account) ?? defaultAddress
+        let isDefaultHome = SessionWorker.base(address.absoluteString) == SessionWorker.base(defaultAddress.absoluteString)
+        let homeLabel = isDefaultHome ? settings.defaultHomeLabel : (address.host() ?? settings.defaultHomeLabel)
+        let configuration = HomeConfiguration(endpoint: address, label: homeLabel, transport: app.homeTransport)
         guard configuration.isAllowed else { throw SessionError.insecureHome }
 
         // A cancelled or refused ceremony must leave the app’s previous records and note alone.
@@ -734,7 +761,7 @@ public struct ExistingLibrary: Sendable {
             throw SessionError.destinationChanged
         }
         try await ColophonJoin.store(accepted.files, request: accepted.request, member: member, medium: app.records.resolve())
-        var note = DeviceAccount(account: account, home: address, homeLabel: settings.defaultHomeLabel)
+        var note = DeviceAccount(account: account, home: address, homeLabel: homeLabel)
         note.apps = [settings.appName]
         note.memberID = member
         if !deviceOwns { note.ownerPasskey = try descriptor.stored }
@@ -749,7 +776,7 @@ public struct ExistingLibrary: Sendable {
         await acceptHistory(candidate)
         loadNudge(for: account)
         session = candidate
-        home = LibraryHome(name: settings.defaultHomeLabel, address: address, isDefault: true)
+        home = LibraryHome(name: homeLabel, address: address, isDefault: isDefaultHome)
         state = .open(.welcomedBack(itemsOnTheirWay: nil))
         return true
     }
@@ -1027,6 +1054,22 @@ public struct ExistingLibrary: Sendable {
         return others.isEmpty && (settings.itemCount?(session) ?? 0) == 0
     }
 
+    public var canFindHostedLibrary: Bool { settings.findHosted != nil && canUseAnotherLibrary }
+
+    /// Finds the library the person's purchase pays for, or that a rented home's setup code sets up, and asks to join
+    /// it, as `useLibrary(address:)` does. Nothing is set aside when nothing is found.
+    public func findHostedLibrary(setupCode: String?) async {
+        guard let find = settings.findHosted, canUseAnotherLibrary, !isWorking else { return }
+        isWorking = true
+        let found = await find(setupCode)
+        isWorking = false
+        guard let found else {
+            notice = LibraryNotice(kind: .noHostedLibraryFound)
+            return
+        }
+        await useLibrary(address: Self.address(account: found.account, home: found.home))
+    }
+
     public func useLibrary(address: String) async {
         guard canUseAnotherLibrary, let target = Self.parseAddress(address) else {
             if !isWorking { notice = LibraryNotice(kind: .couldNotFinish) }
@@ -1074,12 +1117,33 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
-    /// `<library ID> <https home address>`: a 64-hex library ID and the library's address on its home.
+    /// `<library ID> <https home>`: a 64-hex library ID and its home. The home is usually its origin
+    /// (`https://host`), and the library's place there is named by its ID, so an address carries no name; a full URL of
+    /// a place someone named is taken as given.
     nonisolated static func parseAddress(_ text: String) -> (account: String, home: URL)? {
         let parts = text.split(whereSeparator: \.isWhitespace).map(String.init)
         guard parts.count == 2, parts[0].count == 64, parts[0].allSatisfy(\.isHexDigit),
-              let url = URL(string: parts[1]), url.scheme == "https", url.host() != nil else { return nil }
-        return (parts[0].lowercased(), url)
+              let url = URL(string: parts[1]), url.scheme == "https", url.host() != nil,
+              url.query == nil, url.fragment == nil else { return nil }
+        let account = parts[0].lowercased()
+        let path = url.path(percentEncoded: false)
+        guard path.isEmpty || path == "/" else { return (account, url) }
+        var origin = url.absoluteString
+        while origin.hasSuffix("/") { origin.removeLast() }
+        guard let place = URL(string: origin + "/v1/libraries/" + account) else { return nil }
+        return (account, place)
+    }
+
+    /// The address another device or app takes: `<library ID> <home>`, with the home's origin when the library's place
+    /// there is named by its ID.
+    nonisolated static func address(account: String, home: URL) -> String {
+        var place = home.absoluteString
+        while place.hasSuffix("/") { place.removeLast() }
+        let suffix = "/v1/libraries/" + account
+        if place.hasSuffix(suffix), home.path(percentEncoded: false).trimmingCharacters(in: ["/"]) == "v1/libraries/" + account {
+            return "\(account) \(place.dropLast(suffix.count))"
+        }
+        return "\(account) \(place)"
     }
 
     /// The waiting screen for a request: its envelope as one base64url line, which `colophon approve` and another
@@ -1178,7 +1242,7 @@ public struct ExistingLibrary: Sendable {
 
     public var libraryAddress: String? {
         guard let id = session?.libraryID, let home else { return nil }
-        return "\(id) \(home.address.absoluteString)"
+        return Self.address(account: id, home: home.address)
     }
 
     public func suggestions() async -> [LibrarySuggestion] {

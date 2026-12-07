@@ -1296,6 +1296,16 @@ export class HomeSlot {
     const { send } = this.deps;
     if (r.outcome === 'conflict') return send(res, 409, (await this.headIfFresh()) ?? null);
     if (r.outcome === 'primary') return send(res, 421, { endpoints: r.endpoints });
+    if (r.result === 'newerFormat' && typeof r.unreadableKind === 'string') {
+      const kind = /^[A-Za-z0-9._-]{1,80}$/.test(r.unreadableKind) ? r.unreadableKind : 'authority entry';
+      const upgrade = r.requiredVersion ? `Colophon ${r.requiredVersion} or later` : 'a newer Colophon';
+      const storage = r.nothingStored ? 'Nothing was stored.' : 'The refused entry was not stored.';
+      return send(res, 422, { result: r.result }, {
+        'Colophon-Diagnostic': `Home ${new URL(this.base).origin} runs an older Colophon and cannot read this ${kind}. Upgrade the home to ${upgrade}. ${storage} Upload the entry again after upgrading.`,
+        ...(r.requiredVersion ? { 'Colophon-Required-Version': r.requiredVersion } : {}),
+        ...(Number.isSafeInteger(r.refusedSeq) ? { 'Colophon-Refused-Seq': String(r.refusedSeq) } : {}),
+      });
+    }
     return send(res, 422, { result: r.result });
   }
 
@@ -1610,8 +1620,9 @@ export class HomeSlot {
       await this.saveForward();
       return sendBatch(fwd.from, fwd.entries.map((e) => JSON.parse(unb64(e))));
     };
+    const receipts = (fwd.receipts ?? []).map((r) => JSON.parse(unb64(r)));
     const sendBatch = async (from, entries) => {
-      const body = JSON.stringify({ from, entries, receipts: [] });
+      const body = JSON.stringify({ from, entries, receipts });
       const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
       if (timeout <= 0) return 0;
       const r = await this.fetchPeer(`${base}/authority`, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body });

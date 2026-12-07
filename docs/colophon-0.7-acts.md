@@ -1,0 +1,147 @@
+# Colophon 0.7: the act list
+
+Status: draft for review, 6 December 2026. This is the shared list agreed on galley issue 178.
+The Marginalia app suite project drafts it. The constitution thread checks it against the model
+(galley `claude/project-thread-l2yjms` @ `793ef7c`). The core thread (colophon
+`claude/project-thread-y6ezxf-law-train`) wires it.
+
+Article 9 of the constitution: every act has one name. That name is the command an agent types
+and the control a person presses. This file gives each act four things:
+
+- the **code name**: the law's act string, the CLI verb and the MCP tool;
+- the **level**: use, sensitive or amend;
+- whether it **can be undone**;
+- the **words** a person sees.
+
+Screens use only the words: library, key, passkey, security key, device, home, access. The code
+names are for engineers.
+
+## How acts are named
+
+- **Record acts** are grouped by namespace: `<namespace>.read`, `<namespace>.propose`,
+  `<namespace>.write` and `<namespace>.accept`. A grant lists these four at most. Each record
+  operation a kind or domain defines (`addBook`, `setState`, `captureReading`, a kind document's
+  kind) is a tool that maps to exactly one of them. So a grant does not change when a kind gains
+  an operation.
+  - `read` maps from the domain's queries and a kind's `list`, `get`, `search` and `kinds`.
+  - `propose` maps from any operation sent as a §11.6 proposal.
+  - `write` maps from any operation admitted directly.
+  - `accept` maps from accepting or declining a proposal, which writes under the accepter's own
+    access.
+- **Law acts** change who may do what. In the model every one of them is an amendment, because
+  grants and validators live in the law. The names below are shapes of an amendment that the
+  SDKs, CLI and screens build and preview; on the wire there is one `law` entry. Each one shows
+  a preview (`previewAll`) before it is signed.
+- **Account acts** are use or sensitive acts on the library itself that change no law.
+
+The tool name on MCP and in `colophon call` stays `<namespace>__<operation>`, as today.
+
+## Record acts
+
+| Code name | Level | Undo | Words |
+| --- | --- | --- | --- |
+| `<ns>.read` | use | yes (nothing changes) | "See your books" (per namespace: books, saved items, podcasts, notes) |
+| `<ns>.propose` | use | yes (the proposal waits for you) | "Suggest changes to your books" |
+| `<ns>.write` | use | yes (records are edits) | "Change your books" |
+| `<ns>.accept` | use | yes | "Accept" / "Decline" on a suggestion |
+
+Agent reading tools for saved items (Readwise comparison, Tawny thread): `reading.saved__text {item}` returns an item's retained article as Markdown, decrypted by the answering member from its blob, using the extractor moved from Tawny's reader into the core. `reading.saved__search` covers metadata (titles, authors, summaries, tags, highlights) in the core, and article text through the member's own local index. Both are `reading.saved.read`. Semantic search on a server is a paid hosted service, not part of 0.7.
+
+Namespace `machines` (disk care, Pressroom): one `fields` status record per build machine, keyed by the machine's account id. Readers trust it only when its id equals the account that last wrote it, so no input condition is needed. The words are "See your machines" (`machines.read`), "Ask a machine for room or a job" (`machines.propose`) and "Accept" / "Decline" on a delete suggestion (`machines.accept`).
+
+## Law acts (each an amendment of the library's law)
+
+| Code name | What the law change is | Undo | Words |
+| --- | --- | --- | --- |
+| `device.add` | Adds the device's key to the library's validators, and to the law of each app account on that device | yes, by `device.remove`; what it read stays read | "Let this device in" |
+| `device.remove` | Removes the key everywhere it speaks. Starts a new epoch for every namespace it could read | yes, by adding it again | "Remove this device" |
+| `passkey.add` | Adds a passkey as a key in the amend validator | yes | "Add a passkey" |
+| `securityKey.add` | Adds a security key as a key in the amend validator | yes | "Add a security key" |
+| `key.remove` | Removes a passkey or security key. Warns (`lawFrozen`) if no key could then change the rules | yes | "Remove this key" |
+| `app.add` | Creates an app account owned by the library (its amend validator is the library), whose law names this device's key, and grants it record acts | yes, by `app.remove` | "Let Sepia use your books" |
+| `app.access` | Changes the record acts an app's grant lists | yes | "Change what Sepia can use" |
+| `app.default` | Moves the `<ns>.write` grant for a kind of data from one app account to another. The old app keeps `read` | yes | "Make Taupe your podcast app" |
+| `app.remove` | Drops the app account's grant. New epoch for what it could read | yes | "Remove Sepia's access" |
+| `agent.add` | An agent account, or a bare key, gets a grant with an expiry. Propose by default, write only when chosen | yes, by `agent.remove`; what it read stays read | "Let Claude suggest changes to your books until Friday" |
+| `agent.remove` | Drops the grant. New epoch | yes | "Remove Claude's access" |
+| `exit.allow` | A grant for the relay's device half to answer a chat app: which namespaces, read or propose, until when. This replaces pairing scopes | **no**: data leaves the library | "Let ChatGPT see your books until …" |
+| `exit.end` | Drops that grant | yes | "Stop ChatGPT's access" |
+| `machine.add` | Creates an account owned by the library whose law names only the machine's key, granted `machines.read` and `machines.write`. Not `device.add`, which would let it read every namespace | yes, by `machine.remove` | "Let your Mac mini report to your library" |
+| `machine.remove` | Drops that account's grant | yes, by adding it again | "Remove your Mac mini" |
+| `home.add` | Adds a place to the law's places (see "Not in the model yet") | yes | "Add a home" |
+| `home.main` | Makes a home the one that orders changes and stamps receipts | yes | "Use this home first" |
+| `home.remove` | Drops a home | yes, by adding it again | "Remove this home" |
+| `recovery.set` | Sets the recovery validator and its delay | yes | "Set up recovery" |
+| `delay.set` | Sets the amend delay and the veto validator | yes | "Make changes wait …" |
+| `namespace.add` | Declares a namespace and its kind documents | yes (it can be emptied, not undeclared) | not shown; done by the app that brings the data |
+| `kind.update` | Replaces a namespace's kind documents under the rules in the 0.6 design | yes | not shown |
+| `law.adopt` | Any other law file, drafted and previewed with `colophon law draft` / `preview` | depends on the law | "Change the rules" (advanced screen only) |
+
+Guards from the model, applied to every law act:
+
+- `propose` then `enact` when the law has a delay.
+- `cancel` by the veto validator, which makes every statement in flight on the library stale.
+- `recover` through the recovery slot after its wait.
+
+| Code name | Level | Undo | Words |
+| --- | --- | --- | --- |
+| `change.cancel` | amend door (veto validator) | yes | "Cancel this change" |
+| `change.enact` | the waiting statement, after the delay counted from the home's receipt | no | shown as "Takes effect on …" |
+| `recover` | recovery slot | **no** | "Recover your library" |
+
+How a law act is written today (colophon `claude/project-thread-se7vmo`): every signer signs
+the statement first, then the entry. `Account::begin_law_evidence(change, keys, signers)` gives
+the statement bytes, `Account::begin_law(evidence, signatures)` builds the entry, and
+`Account::finish` signs and stores it, as with any other action. `begin_law_enact(proposal)`
+enacts a held change. The bindings are `law_statement` and `begin_law` / `begin_law_enact` (one
+`ActionKind.Law`); the views are `law_show_json`, `law_graph_json`, `law_check_json` and
+`law_preview_json`, drawn by the core so the CLI and the apps show the same words. In the CLI:
+`colophon law adopt|propose <file>`, `law cancel`, `law enact <proposal>`. Each named act above
+is a preset that builds the new law and calls this path. A passkey or security key can't sign
+law evidence yet (raw P-256 only): asked on galley issue 178.
+
+## Account acts (no change of law)
+
+| Code name | Level | Undo | Words |
+| --- | --- | --- | --- |
+| `rename` | use | yes | "Rename" (a library, a device, a key: display names are state, not law) |
+| `link.make` | use (within the holder's own grant) | yes, it expires | "Let this session use … until …" (a shorter, narrower key for a browser tab or a chat) |
+| `rekey` | sensitive | no | not shown; runs after a removal |
+| `export` | sensitive | **no**: everything leaves | "Take your library with you" |
+
+## Later, not in 0.7 unless Mike asks
+
+| Code name | What the law change is | Undo | Words |
+| --- | --- | --- | --- |
+| `machine.offer` | On the machine's own account: grants `machines.jobs.propose` to an account in another library, with an expiry. Jobs live in their own namespace, so the grant needs no input condition | yes, by `machine.withdraw` | "Let Dana run builds on your Mac mini until …" |
+| `machine.withdraw` | Drops that grant | yes | "Stop Dana's builds" |
+
+## What this asks of the model
+
+1. **Places.** `home.add`, `home.main` and `home.remove` need places in the law, or a stated
+   binding like the read-key one ("places and encryption" is listed as not modelled). Until
+   then, the core keeps the home list where 0.6 keeps it and treats these three as amend-level
+   acts with no grant.
+2. **App accounts owned by the library.** Is an app account whose amend validator is
+   `{"account": <library>, "level": "amend"}` and whose `use` validator names device keys the
+   intended shape of "an app is an account whose own law names the device keys it runs on"?
+3. **Default level of the law acts.** All amend. Should `exit.allow` and `export` be marked
+   irreversible so the drafting tool's friction applies, and is "irreversible" a field the model
+   wants on acts?
+
+## What it asks of each SDK
+
+- One call per act in this list, with that act's name: Swift, Kotlin, JS and the Rust CLI.
+- `preview(<act>)` before every law act. Screens show its "newly allowed" and "newly refused" in
+  the words column.
+- The Access page lists who holds what from `graph()` and offers only the acts the law in force
+  lets this device do.
+- Concordance: one catalog entry per group (record acts, law acts, account acts) in
+  `spec/colophon`, so Android and the web build from it.
+
+## Removed by this list
+
+`widen` (now `app.access` or `agent.add`), `member.link` (an account in the other library's
+law), relay pairing scopes `library.read` and `library.propose` (now `exit.allow`), kinds v2
+`writers` (now a condition on `<ns>.write` in a grant), and `grant`, `renew`, `revoke` and
+`endSessions` as separate entry kinds.

@@ -448,8 +448,8 @@ fn current_passkeys(state: &crate::v05::history::State, now_ms: i64) -> Vec<Pass
         .filter(|s| s.controllers().len() == 1)
         .flat_map(|s| s.controllers().to_vec())
         .collect();
-    keyring
-        .controllers
+    state
+        .signer_directory()
         .values()
         .filter(|c| c.key().webauthn().is_some())
         .filter(|c| {

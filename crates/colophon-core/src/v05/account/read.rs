@@ -195,6 +195,8 @@ pub struct Notices {
     pub vault_retiring: bool,
     /// The account has no home: no witness of time or order (§13.1).
     pub no_home: bool,
+    /// Semantic warning codes for the law in force.
+    pub law_warnings: Vec<String>,
 }
 
 /// A share a member is owed (§9.4): an epoch of a namespace in its scope that no epoch object
@@ -279,8 +281,7 @@ pub(super) fn verified_pending_transitions(
     }
     let label = |id: &str| -> String {
         state
-            .keyring()
-            .controllers
+            .signer_directory()
             .get(id)
             .map(|c| c.label().to_string())
             .or_else(|| {
@@ -436,8 +437,9 @@ impl Account {
             .filter(|s| *s > 1)
             .collect();
         let signers = self.entry_signers(&added);
-        k.controllers
+        st.signer_directory()
             .values()
+            .filter(|c| st.controller_in_law(&c.id()))
             .map(|c| ControllerInfo {
                 id: c.id(),
                 key: c.key().clone(),
@@ -619,20 +621,15 @@ impl Account {
 
     /// The members: 0.4's counts of admitted writes are derived from admission, not counters.
     pub fn members(&self) -> Vec<MemberInfo> {
-        let granted: BTreeSet<u64> = self
-            .d
-            .auth
-            .state()
-            .members()
-            .iter()
-            .map(|m| m.granted_seq)
-            .collect();
+        let st = self.d.auth.state();
+        let granted: BTreeSet<u64> = st.members().iter().map(|m| m.granted_seq).collect();
         let signers = self.entry_signers(&granted);
-        self.d
-            .auth
-            .state()
-            .members()
+        st.members()
             .iter()
+            .filter(|m| {
+                m.revoked_seq.is_some()
+                    || st.member_granted_at(&m.request.member_id(), false, self.now_ms)
+            })
             .map(|m| {
                 let id = m.request.member_id();
                 MemberInfo {
@@ -677,7 +674,11 @@ impl Account {
         let primary = st.keyring().policy.primary_home().map(str::to_string);
         st.members()
             .iter()
-            .filter(|m| m.home != HomeStatus::NotHome && m.revoked_seq.is_none())
+            .filter(|m| {
+                m.home != HomeStatus::NotHome
+                    && m.revoked_seq.is_none()
+                    && st.member_granted_at(&m.request.member_id(), false, self.now_ms)
+            })
             .map(|m| HomeInfo {
                 id: m.request.member_id(),
                 label: m.request.label.clone(),
@@ -738,8 +739,7 @@ impl Account {
             Identity::Member(_) => Vec::new(),
         };
         let may_veto = mine.iter().any(|id| {
-            st.keyring()
-                .controllers
+            st.signer_directory()
                 .get(*id)
                 .is_some_and(|c| c.has(&Role::Control) || c.has(&Role::Recover))
         });
@@ -769,6 +769,19 @@ impl Account {
             .filter(|t| !shown_transitions.contains(&t.digest))
             .collect();
         let mut activations = Vec::new();
+        // A member sees only what happened after it joined: the library's setup before its
+        // grant is not news to it (a device that joins an existing library).
+        let joined = match &self.me {
+            super::Identity::Member(id) => st
+                .members()
+                .iter()
+                .filter(|m| &m.request.member_id() == id)
+                .map(|m| m.granted_seq)
+                .max()
+                .unwrap_or(0),
+            super::Identity::Controller(_) => 0,
+        };
+        let shown_seq = shown_seq.max(joined);
         let branch: BTreeMap<&String, u64> = self
             .d
             .verdict
@@ -875,6 +888,11 @@ impl Account {
                 .collect(),
             vault_retiring: st.vault_retiring(),
             no_home: st.current_homes().is_empty(),
+            law_warnings: st
+                .law_warning_codes()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
         }
     }
 
@@ -889,7 +907,7 @@ impl Account {
         }
         match &self.me {
             Identity::Controller(id) => {
-                if !self.d.auth.state().keyring().controllers.contains_key(id) {
+                if !self.d.auth.state().controller_may_read(id, self.now_ms) {
                     return deny("notGranted", "This key is not a controller of the account");
                 }
                 if need == Access::Read {
@@ -902,7 +920,13 @@ impl Account {
                 let Some(m) = self.d.auth.member(id) else {
                     return deny("notGranted", "This key is not a member of the account");
                 };
-                if m.revoked_seq.is_some() {
+                if m.revoked_seq.is_some()
+                    || !self
+                        .d
+                        .auth
+                        .state()
+                        .member_granted_at(id, false, self.now_ms)
+                {
                     return deny("revoked", "This member's access was ended");
                 }
                 if m.expires_ms.is_some_and(|e| self.now_ms > e) {
@@ -1020,10 +1044,19 @@ impl Account {
         if let Some(d) = self.notreadable(namespace) {
             return Ok(Outcome::failure(d));
         }
-        let answered = match self.d.overlaid(namespace) {
-            Some(o) => o.fold.query(name, &args),
-            None => self.d.folded[namespace].fold.query(name, &args),
+        let overlay = self.d.overlaid(namespace);
+        let fold = match &overlay {
+            Some(o) => &o.fold,
+            None => &self.d.folded[namespace].fold,
         };
+        if namespace == crate::v05::names::NAMESPACE && name == "displayName" {
+            let id = args["id"].as_str().filter(|_| args.as_object().is_some_and(|m| m.len() == 1))
+                .ok_or_else(|| crate::v05::malformed("displayName needs an id"))?;
+            let record = fold.query("get", &crate::v05::names::record_args())
+                .map_err(|e| crate::v05::malformed(e.to_string()))?;
+            return Ok(Outcome::success(json!({"name": crate::v05::names::label(&record, id)})));
+        }
+        let answered = fold.query(name, &args);
         match answered {
             Ok(v) => Ok(Outcome::success(v)),
             Err(e) => Err(crate::v05::malformed(e.to_string())),
@@ -1057,6 +1090,9 @@ impl Account {
     pub fn tools(&self) -> Vec<Spec> {
         let mut tools = Vec::new();
         for ns in domain::NAMESPACES {
+            if self.d.auth.kinds(ns).is_some() {
+                continue;
+            }
             let Some(module) = domain::module(ns) else {
                 continue;
             };
@@ -1072,6 +1108,31 @@ impl Account {
             for mut spec in super::tool_call::operation_specs(module.as_ref()) {
                 // A name a query also uses is the query's (the dispatcher resolves it so).
                 if query_names.contains(&spec.name) {
+                    continue;
+                }
+                let Some(effect) = self.operation_effect(ns, &spec.name) else {
+                    continue;
+                };
+                spec.name = format!("{ns}__{}", spec.name);
+                spec.effect = Some(effect);
+                tools.push(spec);
+            }
+        }
+        // Namespaces declared with kind documents: the generic queries where the grant reads,
+        // and one write tool per kind where it writes or proposes.
+        for ns in self.d.auth.namespaces() {
+            let Some(kinds) = self.d.auth.kinds(ns) else {
+                continue;
+            };
+            if self.authorize(ns, Access::Read).is_none() {
+                for mut spec in crate::v05::kinds::query_specs() {
+                    spec.name = format!("{ns}__{}", spec.name);
+                    spec.effect = Some(Effect::Read);
+                    tools.push(spec);
+                }
+            }
+            for mut spec in super::tool_call::kind_operation_specs(kinds) {
+                if matches!(spec.name.as_str(), "kinds" | "list" | "get" | "search" | "read") {
                     continue;
                 }
                 let Some(effect) = self.operation_effect(ns, &spec.name) else {
@@ -1112,6 +1173,15 @@ impl Account {
         {
             return None;
         }
+        // A kind-document namespace has no role fence or agent policy: its kinds' own rules
+        // are checked by every reader, and the grant's access is the whole answer.
+        if self.d.auth.kinds(namespace).is_some() {
+            return Some(if access == Access::Write {
+                Effect::Write
+            } else {
+                Effect::Propose
+            });
+        }
         let role = model_kind(&member.request.kind);
         if !domain::role_allows(namespace, kind, role) {
             return None;
@@ -1151,13 +1221,40 @@ impl Account {
             .collect()
     }
 
+    /// The revision of the law in force: a law entry's statement names it.
+    pub fn law_revision(&self) -> u64 {
+        self.d.auth.state().law_revision()
+    }
+
+    /// The constitution's world as this account sees it: its own law in force (with its id)
+    /// and the verified laws of the libraries it relies on. For drafting tools: `colophon law`
+    /// previews, checks and draws from it; nothing here signs or changes anything.
+    pub fn law_world(&self) -> (String, colophon_law::World) {
+        let st = self.d.auth.state();
+        (st.account().as_str().to_owned(), st.world())
+    }
+
+    /// A person's label for each key this account knows (controllers and members), by key ID,
+    /// for showing a law in words.
+    pub fn key_labels(&self) -> BTreeMap<String, String> {
+        let st = self.d.auth.state();
+        let mut out: BTreeMap<String, String> = st
+            .members()
+            .iter()
+            .map(|m| (m.request.member_id(), m.request.label.clone()))
+            .collect();
+        for (id, c) in &st.keyring().controllers {
+            out.insert(id.clone(), c.label().to_string());
+        }
+        out
+    }
+
     /// The plain-language story: authority entries in order, then what each member wrote,
     /// with held and refused records marked.
     pub fn ledger(&self) -> Vec<LedgerEntry> {
         let st = self.d.auth.state();
         let label_of = |id: &str| -> String {
-            st.keyring()
-                .controllers
+            st.signer_directory()
                 .get(id)
                 .map(|c| c.label().to_string())
                 .or_else(|| {
@@ -1340,7 +1437,7 @@ impl Account {
 
     /// Whether this session's identity may read `namespace` at all (not whether it holds keys).
     pub fn may_read(&self, namespace: &str) -> bool {
-        readable(&self.d.auth, &self.me, namespace)
+        readable(&self.d.auth, &self.me, namespace, self.now_ms)
             && self.authorize(namespace, Access::Read).is_none()
     }
 

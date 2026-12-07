@@ -1,0 +1,286 @@
+[
+  {
+    "id": "ways-in.address",
+    "title": "A library's address is its ID and its home",
+    "summary": "One line, `<library ID> <home origin>`: the library's place on the home is named by its ID, so the address carries no name. A full URL of a place someone named is taken as given. Mike, 7 Dec 2026.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Copy Library Address on one device, paste it in Use a Library You Already Have on another, or give it to `colophon join`",
+        "result": "The other device asks to join that library at that home"
+      }
+    ],
+    "states": [
+      "origin form",
+      "named place"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library ID",
+        "home"
+      ],
+      "writes": []
+    },
+    "copy": [
+      "Library address"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.useExisting.address",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#parseAddress",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#address"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#aLibraryAddressIsItsIDAndItsHomesOrigin"
+        ]
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/join.rs#address",
+          "crates/colophon-cli/src/owner.rs#split_home"
+        ],
+        "tests": [
+          "crates/colophon-cli/src/join.rs#invites"
+        ]
+      }
+    }
+  },
+  {
+    "id": "ways-in.locate",
+    "title": "Find where a hosted library lives",
+    "summary": "The app's service answers where a library it hosts lives (POST <origin>/v1/locate): by library ID, or by the purchase or rented-home setup code that pays for it. A location only: the ID and its homes. Not trusted; the history is verified with the person's key.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Passkey sign-in on a new device, for a library on a home other than the app's default",
+        "result": "The passkey opens the library at its own home"
+      }
+    ],
+    "states": [
+      "found",
+      "not found"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library ID",
+        "purchase or setup code"
+      ],
+      "writes": []
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/HomeProvisioning.swift#locate",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#signInWithPasskey"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#aLocateAnswerGivesOnlyThisLibrarysHTTPSHome"
+        ]
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    }
+  },
+  {
+    "id": "ways-in.ordered",
+    "title": "Ways back in, first-party first",
+    "summary": "Use a Library You Already Have lists the ways in, in order: a passkey; the purchase or rented home that pays for a hosted library; another device; the address last. Mike, 7 Dec 2026: first-party access gets priority over pasting an address.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "A person opens Use a Library You Already Have",
+        "result": "They see Sign in with a passkey first, then Find My Library, then Use Another Device, then the address field"
+      }
+    ],
+    "states": [
+      "passkey",
+      "purchase or rental",
+      "another device",
+      "address"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "purchase",
+        "setup code"
+      ],
+      "writes": []
+    },
+    "copy": [
+      "With a Passkey",
+      "From Your Purchase or Rented Home",
+      "Find My Library",
+      "From Another Device",
+      "By Its Address"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.useExisting.passkey",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.locate",
+      "ways-in.address"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#findHostedLibrary",
+          "swift/Sources/ColophonSession/LibraryFlowWords.swift"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    }
+  },
+  {
+    "id": "ways-in.key-changes",
+    "title": "Only a device that can change keys offers to",
+    "summary": "canChangeKeys: a device let in to use the library (read, propose or write) gets no passkey nudge and no Add Passkey or Add Key; it says a device that can change the library's keys adds them.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "A phone let in to read books opens the library page",
+        "result": "No Add Passkey; one line says who adds keys"
+      }
+    ],
+    "states": [
+      "can change keys",
+      "uses the library only"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library keys"
+      ],
+      "writes": []
+    },
+    "copy": [
+      "Passkeys are added from a device that can change your library’s keys, such as the one that made it."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.keys.ownerChanges",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#canChangeKeys"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#aNewDeviceJoinsALibraryItHasElsewhereByItsAddressAndAnApproval"
+        ]
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    }
+  }
+]

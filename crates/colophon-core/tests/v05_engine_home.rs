@@ -44,7 +44,16 @@ enum Mode {
     Unauthorized,
     /// 410 for the first change feed request that carries a cursor.
     Gone(bool),
+    Format {
+        version: &'static str,
+        refused_kind: Option<&'static str>,
+        code: &'static str,
+    },
 }
+fn format_home(version: &'static str, refused_kind: Option<&'static str>) -> Mode {
+    Mode::Format { version, refused_kind, code: "newerFormat" }
+}
+
 struct Wrapped<'a> {
     inner: &'a mut SimHome,
     mode: Mode,
@@ -56,6 +65,41 @@ impl<'a> Wire for Wrapped<'a> {
         let path = req.url.strip_prefix("https://home.example").unwrap_or("");
         match &mut self.mode {
             Mode::Honest => self.inner.call(host, req, now_ms),
+            Mode::Format { version, refused_kind, code } => {
+                if req.method == Method::Post && path == "/authority" {
+                    let mut batch: Value = serde_json::from_slice(&req.body).unwrap();
+                    let entries = batch["entries"].as_array_mut().unwrap();
+                    if let Some(offset) = refused_kind.and_then(|kind| {
+                        entries.iter().position(|entry| {
+                            let body = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
+                            serde_json::from_slice::<Value>(&body).unwrap()["kind"] == kind
+                        })
+                    }) {
+                        let refused = entry_seq(&canonical(&entries[offset]).unwrap());
+                        if offset > 0 {
+                            entries.truncate(offset);
+                            let mut prefix = req.clone();
+                            prefix.body = canonical(&batch).unwrap();
+                            let answer = self.inner.call(host, &prefix, now_ms);
+                            assert_eq!(answer.status, 200, "{answer:?}");
+                        }
+                        return Response {
+                            status: 422,
+                            headers: vec![
+                                ("Retry-After".into(), "172800".into()),
+                                ("Colophon-Required-Version".into(), "9.9.9".into()),
+                                ("Colophon-Refused-Seq".into(), refused.to_string()),
+                            ],
+                            body: canonical(&json!({"result": code})).unwrap(),
+                        };
+                    }
+                }
+                let mut response = self.inner.call(host, req, now_ms);
+                if path == "/head" && !version.is_empty() {
+                    response.headers.push(("Colophon-Version".into(), (*version).into()));
+                }
+                response
+            }
             Mode::Stale(frozen) => frozen.call(host, req, now_ms),
             Mode::Forked => {
                 if path == "/head" {
@@ -772,4 +816,212 @@ fn a_full_set_drops_a_silent_only_home_and_the_account_appoints_another() {
         .requests
         .iter()
         .any(|r| r.starts_with("Post /pending")));
+}
+
+#[test]
+fn an_older_home_gets_only_records_independent_of_the_refused_authority() {
+    use colophon_core::v05::write::records::NamespaceDeclaration;
+
+    let (Setup { mut f, home, mut sim, authority: src }, writers) =
+        setup("notes", &[("Writer", 30, "write")]);
+    let writer = &writers[0];
+    f.account.advance(NOW).unwrap();
+    let kind = |name| json!({"name": name, "version": 2, "merge": "replace",
+        "maxBytes": 120, "required": ["status"], "fields": {"status": {"type": "string"}}});
+    let mut task = kind("task");
+    let mut prefix_kind = kind("memo");
+    prefix_kind["version"] = json!(1);
+    let prefix = f.account.begin_add_namespaces(
+        &[NamespaceDeclaration {
+            namespace: "prefix".into(),
+            kinds: vec![prefix_kind],
+            members: Vec::new(),
+        }],
+        std::slice::from_ref(&f.d),
+        f.host.fresh(),
+    ).unwrap();
+    run(&mut f.account, &f.host, prefix);
+    let grant = f.account.begin_widen(
+        writer,
+        &[json!({"namespace": "prefix", "access": "write"})],
+        std::slice::from_ref(&f.d),
+        f.host.fresh(),
+    ).unwrap();
+    run(&mut f.account, &f.host, grant);
+    let declaration = f.account.begin_add_namespaces(
+        &[NamespaceDeclaration {
+            namespace: "work".into(),
+            kinds: vec![kind("memo"), task.clone()],
+            members: Vec::new(),
+        }],
+        std::slice::from_ref(&f.d),
+        f.host.fresh(),
+    ).unwrap();
+    let added = run(&mut f.account, &f.host, declaration);
+    let add_seq = entry_seq(&added.entries[0].1);
+    let grant = f.account.begin_widen(
+        writer,
+        &[json!({"namespace": "work", "access": "write"})],
+        std::slice::from_ref(&f.d),
+        f.host.fresh(),
+    ).unwrap();
+    run(&mut f.account, &f.host, grant);
+    src.store_account(&f.account);
+    let mut engine = member_engine(&f, &f.host, &src, writer, NOW);
+    let independent = engine_write(&mut engine, &mut f.host, &src, "notes", "note.put",
+        json!({"id":"independent","text":"Independent"})).stores[0].0.clone();
+    let dependent = engine_write(&mut engine, &mut f.host, &src, "work", "task",
+        json!({"id":"first","status":"open"})).stores[0].0.clone();
+    let prefix_only = engine_write(&mut engine, &mut f.host, &src, "prefix", "memo",
+        json!({"id":"prefix-only","status":"open"})).stores[0].0.clone();
+    let mut wire = Wrapped {
+        inner: &mut sim, mode: format_home("0.5.2", Some("namespace.add.v2")), seen: Vec::new(),
+    };
+    let faults = sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW);
+    assert!(matches!(&faults[..], [Fault::AuthorityDeferred { detail, .. }]
+        if detail.contains("Colophon 0.6.0 or later")), "{faults:?}");
+    assert!(wire.inner.files.contains_key(&independent));
+    assert!(wire.inner.files.contains_key(&prefix_only));
+    assert!(!wire.inner.files.contains_key(&dependent));
+    assert!(!wire.inner.entries.contains_key(&add_seq));
+    assert!(!wire.seen.iter().any(|r| r.url.ends_with(&dependent)));
+    for (version, time) in [("", NOW + 119 * SEC), ("0.5.1", NOW + 120 * SEC),
+        ("0.5.2+build", NOW + 121 * SEC)]
+    {
+        wire.mode = format_home(version, Some("namespace.add.v2"));
+        wire.seen.clear();
+        sync_pass(&mut engine, &src, &home, &mut wire, &f.host, time);
+        assert!(!wire.seen.iter().any(|r| r.method == Method::Post && r.url.ends_with("/authority")));
+    }
+
+    wire.mode = format_home("0.5.3", Some("namespace.add.v2"));
+    wire.seen.clear();
+    sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 121 * SEC);
+    assert!(wire.seen.iter().any(|r| r.method == Method::Post && r.url.ends_with("/authority")));
+    for version in ["0.5.2", "0.5.3"] {
+        wire.mode = format_home(version, Some("namespace.add.v2"));
+        wire.seen.clear();
+        sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 121 * SEC);
+        assert!(!wire.seen.iter().any(|r| r.method == Method::Post && r.url.ends_with("/authority")));
+    }
+
+    wire.mode = format_home("0.6.0", None);
+    assert!(sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 121 * SEC).is_empty());
+    assert!(wire.inner.files.contains_key(&dependent));
+    assert!(wire.inner.entries.contains_key(&add_seq));
+
+    f.account.advance(NOW + 122 * SEC).unwrap();
+    task["version"] = json!(3);
+    task["fields"]["estimate"] = json!({"type":"integer"});
+    let update = f.account.begin_update_kind("work", task, std::slice::from_ref(&f.d)).unwrap();
+    run(&mut f.account, &f.host, update);
+    src.store_account(&f.account);
+    engine.advance(NOW + 122 * SEC).unwrap();
+    engine.refresh(src.listing()).unwrap();
+    let updated = engine_write(&mut engine, &mut f.host, &src, "work", "task",
+        json!({"id":"second","status":"open","estimate":2})).stores[0].0.clone();
+    let unrelated_kind = engine_write(&mut engine, &mut f.host, &src, "work", "memo",
+        json!({"id":"memo","status":"open"})).stores[0].0.clone();
+    wire.mode = Mode::Format {
+        version: "0.6.0", refused_kind: Some("kind.update"), code: "refused:late",
+    };
+    wire.seen.clear();
+    let faults = sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 122 * SEC);
+    assert!(matches!(&faults[..], [Fault::Refused { code, what, .. }]
+        if code == "refused:late" && what.contains("kind.update")), "{faults:?}");
+    assert!(wire.inner.files.contains_key(&unrelated_kind));
+    assert!(!wire.seen.iter().any(|r| r.url.ends_with(&updated)));
+    wire.mode = format_home("0.6.1", None);
+    assert!(sync_pass(&mut engine, &src, &home, &mut wire, &f.host, NOW + 123 * SEC).is_empty());
+    assert!(wire.inner.files.contains_key(&updated));
+}
+
+#[test]
+fn display_names_sync_as_records_and_leave_verified_permissions_alone() {
+    use colophon_core::model::Outcome;
+    use colophon_core::v05::{names, records::Level, write::records::NamespaceDeclaration, Failure};
+
+    let mut f = create_with_owner_label(&["notes"], 0, "Owner");
+    let home = appoint_home(&mut f);
+    let declaration = NamespaceDeclaration {
+        namespace: names::NAMESPACE.into(),
+        kinds: serde_json::from_str(include_str!("../../../kinds/library.names.kinds.json")).unwrap(),
+        members: Vec::new(),
+    };
+    let add = f.account.begin_add_namespaces(
+        &[declaration],
+        std::slice::from_ref(&f.d),
+        f.host.fresh(),
+    ).unwrap();
+    run(&mut f.account, &f.host, add);
+    let owner = f.host.identity(30);
+    let writer = f.host.identity(31);
+    let reader = f.host.identity(32);
+    for (member, label, access) in [
+        (&owner, "Owner device", "write"),
+        (&writer, "Writer", "write"),
+        (&reader, "Second device", "read"),
+    ] {
+        let terms = terms_for(&[(names::NAMESPACE, access), ("notes", access)]);
+        admit(&mut f, member, label, "device", terms.clone(), terms);
+    }
+    let account = f.account.id().as_str().to_owned();
+    let proof = f.account.begin_member_link_proof(&account, &owner, "https://home.example").unwrap();
+    let proof = run(&mut f.account, &f.host, proof).artifact.unwrap();
+    let link = f.account.begin_link_member(
+        serde_json::from_slice(&proof).unwrap(),
+        std::slice::from_ref(&f.d),
+    ).unwrap();
+    run(&mut f.account, &f.host, link);
+    let mut sim = SimHome::new(&f, &home, "https://home.example", NOW);
+    let (owner_src, writer_src, reader_src, old_src) =
+        (MemSource::new(), MemSource::new(), MemSource::new(), MemSource::new());
+    for source in [&owner_src, &writer_src, &reader_src, &old_src] {
+        source.store_account(&f.account);
+    }
+    let mut device = member_engine(&f, &f.host, &owner_src, &owner, NOW);
+    let writer = member_engine(&f, &f.host, &writer_src, &writer, NOW);
+    let mut second = member_engine(&f, &f.host, &reader_src, &reader, NOW);
+    // This reader opens only the existing namespace and never queries or downloads names.
+    let mut old_reader = member_engine(&f, &f.host, &old_src, &reader, NOW);
+    old_reader.set_read_scope(vec!["notes".into()]).unwrap();
+    let controller = f.d.clone();
+    assert!(second.account().controllers().iter().any(|c| c.id == controller && c.label == "Owner"));
+    let display = |e: &Engine<MemSource>| {
+        match e.query(names::NAMESPACE, "displayName", json!({"id": controller})).unwrap() {
+            Outcome::Success { value, .. } => value["name"].as_str().unwrap().to_owned(),
+            other => panic!("displayName: {other:?}"),
+        }
+    };
+    assert_eq!(display(&second), &controller[..8]);
+    let payload = json!({"id":"names","labels":{(&controller): "Mike"}});
+    let denied = writer.begin_write(
+        names::NAMESPACE, names::RECORD, payload.clone(), Level::Write, f.host.fresh(),
+    );
+    assert!(matches!(denied, Err(Failure::Malformed(detail)) if detail.contains("writers: labels")));
+
+    let note = engine_write(&mut device, &mut f.host, &owner_src, "notes", "note.put",
+        json!({"id":"before","text":"Verified before the rename"}));
+    assert!(sync_pass(&mut device, &owner_src, &home, &mut sim, &f.host, NOW).is_empty());
+    assert!(sync_pass(&mut old_reader, &old_src, &home, &mut sim, &f.host, NOW).is_empty());
+    let before = serde_json::to_value(old_reader.view("notes").unwrap()).unwrap();
+    assert!(old_src.listing().contains(&note.stores[0].0));
+    let permissions = |e: &Engine<MemSource>| {
+        serde_json::to_value(["notes", names::NAMESPACE].map(|ns| (
+            e.access(ns).unwrap(), e.account().write_denial(ns),
+        ))).unwrap()
+    };
+    let permission_before = permissions(&second);
+    let head_before = second.account().head();
+    let renamed = engine_write(&mut device, &mut f.host, &owner_src, names::NAMESPACE,
+        names::RECORD, payload);
+    assert!(sync_pass(&mut device, &owner_src, &home, &mut sim, &f.host, NOW + SEC).is_empty());
+    assert!(sync_pass(&mut second, &reader_src, &home, &mut sim, &f.host, NOW + SEC).is_empty());
+    assert!(sync_pass(&mut old_reader, &old_src, &home, &mut sim, &f.host, NOW + SEC).is_empty());
+    assert_eq!(display(&second), "Mike");
+    assert!(second.account().controllers().iter().any(|c| c.id == controller && c.label == "Owner"));
+    assert_eq!(second.account().head(), head_before);
+    assert_eq!(permissions(&second), permission_before);
+    assert_eq!(serde_json::to_value(old_reader.view("notes").unwrap()).unwrap(), before);
+    assert!(!old_src.listing().contains(&renamed.stores[0].0));
 }

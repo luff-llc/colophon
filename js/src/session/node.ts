@@ -28,6 +28,16 @@ function writeDurably(path: string, bytes: Uint8Array): void {
     fs.fsyncSync(fd);
   } finally { fs.closeSync(fd); }
 }
+/** How old a lock that names no process must be before it is taken over. */
+const STALE_NAMELESS_LOCK_MS = 5_000;
+/** The process ID a lock names (`pid:random`), or 0 when it names none. */
+function lockHolderPid(holder: string): number {
+  const match = /^([1-9][0-9]{0,9}):./.exec(holder);
+  return match ? Number(match[1]) : 0;
+}
+function lockAgeMs(path: string): number {
+  try { return Date.now() - fs.lstatSync(path).mtimeMs; } catch { return 0; }
+}
 function syncDirectory(path: string): void {
   let fd: number;
   try { fd = fs.openSync(path, 'r'); } catch { return; }
@@ -197,7 +207,8 @@ export class FileMedium implements RecordMedium {
 
   /**
    * Runs `body` holding the store's lock: the file `.colophon.nosync/lock`, created exclusively, holding this
-   * holder's token (its process ID and a random part). A lock whose process is dead is taken over by renaming it away
+   * holder's token (its process ID and a random part), linked into place with its token already written. A lock whose
+   * process is dead, or an empty or garbled one older than five seconds, is taken over by renaming it away
    * and checking that what was moved is the dead holder's token; anything else is put back. There is no kernel lock
    * here (Node and Bun have none that is portable), so a live holder can still be displaced in the instant between
    * another process's check and its rename. That is why `holding()` is asked again just before a batch's commit point:
@@ -208,12 +219,22 @@ export class FileMedium implements RecordMedium {
     const token = `${process.pid}:${randomUUID()}`;
     const read = (path: string): string | undefined => { try { return new TextDecoder().decode(fs.readFileSync(path)); } catch { return undefined; } };
     for (let attempt = 0; ; attempt++) {
-      try { writeDurably(lock, new TextEncoder().encode(token)); break; } catch { /* held, or being taken */ }
+      // The lock appears with its token already in it: written to a private file, then linked into place, which
+      // fails if a lock exists. A holder that dies at any point leaves either no lock or a lock that names it.
+      const staged = join(this.journal, `lock-${randomUUID()}`);
+      let taken = false;
+      try { writeDurably(staged, new TextEncoder().encode(token)); fs.linkSync(staged, lock); taken = true; }
+      catch { /* held, or being taken */ }
+      finally { fs.rmSync(staged, { force: true }); }
+      if (taken) break;
       const holder = read(lock);
-      const pid = holder === undefined ? 0 : Number(holder.split(':')[0]);
+      const pid = holder === undefined ? 0 : lockHolderPid(holder);
       let alive = pid === process.pid;
       if (!alive && pid > 0) { try { process.kill(pid, 0); alive = true; } catch { alive = false; } }
-      if (holder !== undefined && pid > 0 && !alive) {
+      // A lock that names no process (empty or garbled, as an older build that died mid-write left it) is stale once
+      // it is older than any holder would take to write its token.
+      const nameless = holder !== undefined && pid === 0 && lockAgeMs(lock) > STALE_NAMELESS_LOCK_MS;
+      if (holder !== undefined && ((pid > 0 && !alive) || nameless)) {
         const grave = join(this.journal, `dead-${randomUUID()}`);
         try { fs.renameSync(lock, grave); } catch { continue; }
         if (read(grave) !== holder) {

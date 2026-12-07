@@ -376,7 +376,7 @@ impl Account {
         let auth = &self.d.auth;
         let mut out = Vec::new();
         for ns in auth.namespaces() {
-            if !super::derived::readable(auth, &self.me, ns)
+            if !super::derived::readable(auth, &self.me, ns, self.now_ms)
                 || self.scope.as_ref().is_some_and(|s| !s.contains(ns))
             {
                 continue;

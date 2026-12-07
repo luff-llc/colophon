@@ -55,6 +55,54 @@ public struct HomeProvisioning: Sendable {
         guard status == 200 else { throw Refused(status: status) }
         return data
     }
+
+    /// Where a library this service hosts lives: `POST <origin>/v1/locate {library}` answers the homes the library has
+    /// a place at, a location and nothing more. Nil when the service doesn't know the library, has no such door (a
+    /// self-hosted home) or can't be reached; the caller then tries its default home. Not trusted: the history read
+    /// from the answer is verified with the person's passkey, so a wrong answer only fails to open.
+    public func locate(account: String) async -> URL? {
+        guard let data = await ask(locate: ["library": account]) else { return nil }
+        return Self.located(data, account: account)?.home
+    }
+
+    /// The library a purchase pays for, or a rented home's setup code sets up, and its place: the way back in for someone
+    /// whose passkey isn't on this device. With no setup code, the app's purchase (`entitlement`) is the proof.
+    public func locate(setupCode: String?) async -> (account: String, home: URL)? {
+        let proof: [String: String]
+        if let setupCode = setupCode?.trimmingCharacters(in: .whitespacesAndNewlines), !setupCode.isEmpty {
+            proof = ["store": "site", "siteGrant": setupCode]
+        } else if let entitlement, let jws = await entitlement(), !jws.isEmpty {
+            proof = ["store": "appstore", "signedTransaction": jws]
+        } else {
+            return nil
+        }
+        guard let data = await ask(locate: ["proof": proof]) else { return nil }
+        return Self.located(data, account: nil)
+    }
+
+    private func ask(locate body: [String: Any]) async -> Data? {
+        var request = URLRequest(url: origin.appending(path: "v1/locate"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        guard let bytes = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        request.httpBody = bytes
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 15
+        guard let (data, response) = try? await URLSession(configuration: configuration).data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return data
+    }
+
+    /// The library and its first https home in a locate answer; when `account` is given, only if it is that library.
+    static func located(_ data: Data, account: String?) -> (account: String, home: URL)? {
+        guard let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              answer["found"] as? Bool == true, let library = answer["library"] as? String,
+              library.count == 64, library.allSatisfy(\.isHexDigit), account == nil || library == account,
+              let homes = answer["homes"] as? [String],
+              let home = homes.lazy.compactMap({ URL(string: $0) }).first(where: { $0.scheme == "https" && $0.host() != nil })
+        else { return nil }
+        return (library.lowercased(), home)
+    }
 }
 
 public extension LibraryFlowSettings {
@@ -63,6 +111,8 @@ public extension LibraryFlowSettings {
          itemCount: (@MainActor @Sendable (ColophonSession) -> Int)? = nil) {
         self.init(appName: appName, defaultHomeBase: home.libraries, defaultHomeLabel: homeLabel,
                   relyingParty: relyingParty, otherApps: otherApps, itemCount: itemCount,
-                  homeRequest: { account, url in try await home.request(account: account, home: url) })
+                  homeRequest: { account, url in try await home.request(account: account, home: url) },
+                  locate: { account in await home.locate(account: account) },
+                  findHosted: { code in await home.locate(setupCode: code) })
     }
 }

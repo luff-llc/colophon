@@ -248,6 +248,7 @@ dependencies = [
  "base64 0.22.1",
  "colophon-cli",
  "colophon-core",
+ "colophon-law",
  "getrandom 0.4.3",
  "hkdf",
  "hmac",
@@ -290,12 +291,15 @@ version = "0.7.0-dev"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
+ "colophon-law",
  "hkdf",
  "hmac",
  "p256",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
+ "unicode-normalization",
  "x25519-dalek",
  "zeroize",
 ]
@@ -306,6 +310,7 @@ version = "0.7.0-dev"
 dependencies = [
  "base64 0.22.1",
  "colophon-core",
+ "colophon-law",
  "serde_json",
  "uniffi",
  "zeroize",
@@ -324,10 +329,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "colophon-law"
+version = "0.7.0"
+dependencies = [
+ "base64 0.22.1",
+ "p256",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "colophon-wasm"
 version = "0.7.0-dev"
 dependencies = [
  "colophon-core",
+ "colophon-law",
  "serde_json",
  "wasm-bindgen",
 ]
@@ -1288,6 +1305,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyvec"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
 name = "toml"
 version = "1.2.1+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1355,6 +1378,15 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-width"

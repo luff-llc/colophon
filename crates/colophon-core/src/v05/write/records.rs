@@ -742,6 +742,9 @@ pub fn prepare_operation(
     let member = auth
         .member(spec.author)
         .ok_or(Failure::Refused(Reason::NotGranted))?;
+    if member.revoked_seq.is_none() && !auth.state().member_granted_at(spec.author, false, now_ms) {
+        return Err(Failure::Refused(Reason::NotGranted));
+    }
     let signing = member.request.signing.clone();
     require(
         crate::v05::terms::valid_namespace(spec.namespace),
@@ -945,6 +948,9 @@ pub(crate) fn prepare_operation_fast_claimed(
             ms
         }
     };
+    if member.revoked_seq.is_none() && !auth.state().member_granted_at(spec.author, false, now_ms) {
+        return Err(Failure::Refused(Reason::NotGranted));
+    }
     let signing = member.request.signing.clone();
     let member_signing = signing.clone();
     require(

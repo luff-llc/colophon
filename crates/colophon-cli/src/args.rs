@@ -9,7 +9,7 @@ pub const USAGE: &str = "\
 usage: colophon [--json] [--dir <directory>] [--as <member>] <command> [options]
 
 a library's owner (in its own --dir):
-  create --home <https://host/v1/libraries/<slot>> [--namespaces a,b] [--label <label>]
+  create --home <https://host> [--namespaces a,b] [--label <label>]
        [--history public|members]
                       make a library with its owner key and this machine's device, and give it
                       that home (COLOPHON_PROVISION_TOKEN is the provisioning bearer, if any);
@@ -36,11 +36,12 @@ a library's owner (in its own --dir):
   kinds update <namespace> <file>
                       replace one kind document of a namespace (a JSON object with its name)
   homes               the library's homes
-  home add <https://host/v1/libraries/<slot>>
+  home add <https://host>
                       ask another home for a place and appoint it (COLOPHON_PROVISION_TOKEN is
                       its setup code); with this key alone it waits the recovery delay
   write <namespace> <kind> <json> [--propose]
                       write one record as the acting member (a suggestion with --propose)
+  rename <id> <name>  a write-level display name change; undo it by renaming again
   say <text> [--to <member>]   a short message in notes (anyone reading notes reads it)
   inbox [--since <cursor>] [--watch]
                       messages to this member or to everyone; --watch prints each as it comes
@@ -84,6 +85,16 @@ commands:
                       keep using a key the JavaScript colophon kept in <directory> (its
                       --dir): copied here and checked against the library's history; the old
                       directory is left unchanged
+  law show | law graph
+                      this library's rules in force, in words, or as a graph (Mermaid)
+  law check <file> | law preview <file>
+                      a draft law file (\"-\" reads standard input): its warnings, or what
+                      it would newly allow and refuse for every key this library knows.
+                      Nothing is signed or changed
+  law adopt <file> | law propose <file> | law cancel | law enact <proposal>
+                      change the rules, at once or after the delay; cancel changes that
+                      are waiting; enact one whose delay has passed. Signed by this
+                      device's key
   mcp                 serve this member's tools over MCP on standard input and output
                       (tools/list, tools/call); standard output carries only the protocol
   mcp --relay <origin> [--namespaces a,b]
@@ -423,7 +434,8 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "request" | "approve" | "members" | "revoke" | "proposals" | "accept"
         | "decline" | "import" | "namespace" | "namespaces" | "kinds" | "home" | "homes"
-        | "write" | "read" | "say" | "inbox" | "sign" | "mcp-pairings" | "mcp-approve"
+        | "write" | "read" | "law" | "rename" | "say" | "inbox" | "sign" | "mcp-pairings"
+        | "mcp-approve"
         | "mcp-deny" | "mcp-revoke" | "mcp-code" | "mcp-status" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),

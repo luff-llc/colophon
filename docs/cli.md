@@ -151,6 +151,19 @@ colophon --dir .owner read board list '{"kind":"message","limit":20}'
 - Under `fields`, two members can write different fields of one `id` and both read one
   record. Under `append`, every write is its own item with the operation ID as its `id`.
 
+### Display names
+
+Install [the names kind](../kinds/library.names.kinds.json) with
+`colophon namespace add library.names --kinds kinds/library.names.kinds.json`. Open this
+namespace to the devices that should see the names. The writing device needs a write grant
+and a same-account controller proof recorded using `members link`. Use the current device
+member ID after the namespace command applies.
+
+`colophon rename <id> <name>` makes a write-level change. Give it the full account,
+controller or member ID. Use the same command with the previous name to undo a rename.
+Devices with read access can look up the name with
+`colophon read library.names displayName '{"id":"<id>"}'`.
+
 ## State directory
 
 `--dir` defaults to `$COLOPHON_HOME`, else `~/.colophon`. Reuse it across runs. It holds one
@@ -174,8 +187,20 @@ colophon migrate ~/path/to/old-dir --as galley-agent
 The key and its own signed request are copied into a member directory here, then the library's
 history is read from the home and checked: the member is taken as joined only when that history
 admits exactly this key. One the library has not let in yet waits for approval, as `request`
-does. The old directory is left unchanged; delete it once the new member works. An owner
-directory's owner key is not moved: only its member key is.
+does. If the move fails for any other reason it leaves nothing here, so it can be run again.
+The old directory is left unchanged; delete it once the new member works.
+
+An owner directory (`"role": "owner"` in `cli.json`) moves as the library's key:
+
+```sh
+colophon --dir ~/.config/colophon/projects/studio/owner-rust migrate ~/.config/colophon/projects/studio/owner
+```
+
+Its `owner/member-keys.bin` becomes this directory's `owner`, over a copy of the history the old
+store verified (`records/`, without blobs), and is taken only when a slot of the library opens
+with it; a key that opens none is refused and leaves nothing. The library's key then lets in a
+fresh `device`, as `create` does, so `namespace add`, `approve` and the other owner commands
+work at once. The old device is named in the output (`oldDevice`): revoke it once this works.
 
 ## Import saved articles from Reader
 
