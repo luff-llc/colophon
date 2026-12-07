@@ -526,8 +526,14 @@ public struct ExistingLibrary: Sendable {
                 notice = LibraryNotice(kind: .ownerChangesKeys)
                 return
             }
+            // A library kept at a home other than the app's default (made with the colophon CLI, say): the passkey is
+            // added as a key there, and no home is asked for.
+            if home?.isDefault == false {
+                try await addHostedKey(.passkey, relyingParty: settings.relyingParty, named: passkeyName(), to: session)
+                return
+            }
             let address = settings.defaultHomeBase.appendingPathComponent(account)
-            guard home?.isDefault != false, let request = settings.homeRequest else {
+            guard let request = settings.homeRequest else {
                 notice = LibraryNotice(kind: .notAvailableYet)
                 return
             }
