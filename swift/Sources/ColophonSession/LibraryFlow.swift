@@ -344,6 +344,10 @@ public extension LibraryFlow {
     /// `colophon` CLI give it). The library open here is set aside, and the flow ends in `.waiting`: its `code` is the
     /// request, one line that a device or the CLI that has the library approves (`colophon approve <code>`).
     func useLibrary(address: String) async {}
+    /// `signInWithPasskey()` for a library whose home the app's service does not know (a home the person runs): `home`
+    /// is that home's address (`https://host`) or the library's whole address (`<library ID> <home address>`). The
+    /// passkey still names the library; the home only says where to read its history.
+    func signInWithPasskey(home: String) async { await signInWithPasskey() }
     /// Finds the library the person's purchase pays for (no setup code), or a rented home's setup code sets up, and asks
     /// to join it, as `useLibrary(address:)` does.
     func findHostedLibrary(setupCode: String?) async {}

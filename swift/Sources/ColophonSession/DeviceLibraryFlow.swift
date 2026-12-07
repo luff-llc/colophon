@@ -613,7 +613,18 @@ public struct ExistingLibrary: Sendable {
         } catch { Self.trace(error); throw KeyProviderError.map(error) }
         return try KeyDescriptor(registration: registration, relyingParty: relyingParty)
     }
-    public func signInWithPasskey() async {
+    public func signInWithPasskey() async { await signInWithPasskey(typedHome: nil) }
+
+    public func signInWithPasskey(home: String) async {
+        let text = home.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.parseHome(text, account: String(repeating: "0", count: 64)) != nil else {
+            notice = LibraryNotice(kind: .homeAddressInvalid)
+            return
+        }
+        await signInWithPasskey(typedHome: text)
+    }
+
+    private func signInWithPasskey(typedHome: String?) async {
         guard !isWorking else { return }
         // An open library can be exchanged for the passkey's only while it lives on this device alone: what it holds
         // is set aside, never merged and never deleted.
@@ -625,7 +636,7 @@ public struct ExistingLibrary: Sendable {
         if replacing == nil { state = .signingIn }
         defer { isWorking = false }
         do {
-            _ = try await openWithPasskey(immediatelyAvailable: false, replacing: replacing)
+            _ = try await openWithPasskey(immediatelyAvailable: false, replacing: replacing, typedHome: typedHome)
         } catch {
             Self.trace(error)
             Self.log.notice("passkey sign-in failed: \(Self.kind(of: error), privacy: .public)")
@@ -641,7 +652,7 @@ public struct ExistingLibrary: Sendable {
     }
 
     @discardableResult
-    private func openWithPasskey(immediatelyAvailable: Bool, replacing: ColophonSession? = nil) async throws -> Bool {
+    private func openWithPasskey(immediatelyAvailable: Bool, replacing: ColophonSession? = nil, typedHome: String? = nil) async throws -> Bool {
         // A device that holds a library's records but not its keys knows which library it is and which passkeys open
         // it: offer only those, so another app's or another library's passkey is not offered at all.
         let found = replacing == nil ? try await LibraryRecords.inspect(app.records, now: settings.now()).account : nil
@@ -694,7 +705,19 @@ public struct ExistingLibrary: Sendable {
         }
         state = .signingIn
         let defaultAddress = settings.defaultHomeBase.appendingPathComponent(account)
-        let address = await settings.locate?(account) ?? defaultAddress
+        // A home the person typed (one they run, which the app's service does not know), else where the service says the
+        // library lives, else the app's default home. None of these is trusted: the history read there is checked with
+        // the passkey, so a wrong place only fails to open.
+        let typed: URL?
+        if let typedHome {
+            guard let place = Self.parseHome(typedHome, account: account) else { throw SessionError.insecureHome }
+            guard place.account == account else { throw PasskeySignInRefusal.anotherLibrary }
+            typed = place.home
+        } else {
+            typed = nil
+        }
+        let located: URL? = typed == nil ? await settings.locate?(account) : nil
+        let address = typed ?? located ?? defaultAddress
         let isDefaultHome = SessionWorker.base(address.absoluteString) == SessionWorker.base(defaultAddress.absoluteString)
         let homeLabel = isDefaultHome ? settings.defaultHomeLabel : (address.host() ?? settings.defaultHomeLabel)
         let configuration = HomeConfiguration(endpoint: address, label: homeLabel, transport: app.homeTransport)
@@ -1190,6 +1213,13 @@ public struct ExistingLibrary: Sendable {
     /// `<library ID> <https home>`: a 64-hex library ID and its home. The home is usually its origin
     /// (`https://host`), and the library's place there is named by its ID, so an address carries no name; a full URL of
     /// a place someone named is taken as given.
+    /// A home the person typed for passkey sign-in: a home's address (`https://host`, the library's place there named by
+    /// `account`) or a whole library address (`<library ID> <home address>`), which then names its own library.
+    nonisolated static func parseHome(_ text: String, account: String) -> (account: String, home: URL)? {
+        if let whole = parseAddress(text) { return whole }
+        return parseAddress("\(account) \(text)")
+    }
+
     nonisolated static func parseAddress(_ text: String) -> (account: String, home: URL)? {
         let parts = text.split(whereSeparator: \.isWhitespace).map(String.init)
         guard parts.count == 2, parts[0].count == 64, parts[0].allSatisfy(\.isHexDigit),
