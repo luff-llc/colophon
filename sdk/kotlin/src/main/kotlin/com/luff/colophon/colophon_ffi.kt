@@ -793,6 +793,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_books_import_writes_files(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_books_lookup_rank(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_books_lookup_requests(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_library_tools_begin(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_library_tools_failed(
@@ -2097,6 +2101,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_books_import_writes_files(`names`: RustBuffer.ByValue,`lengths`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`libraryRowsJson`: RustBuffer.ByValue,`chosenIdsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_books_lookup_rank(`queryJson`: RustBuffer.ByValue,`answersJson`: RustBuffer.ByValue,`googleKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_books_lookup_requests(`queryJson`: RustBuffer.ByValue,`googleKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_library_tools_begin(`body`: RustBuffer.ByValue,`toolsJson`: RustBuffer.ByValue,`mayPropose`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_library_tools_failed(`callIdJson`: RustBuffer.ByValue,`tool`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,`detail`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2308,6 +2316,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_books_import_writes_files() and 0xFFFF) != 23726) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_books_lookup_rank() and 0xFFFF) != 29663) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_books_lookup_requests() and 0xFFFF) != 41521) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_begin() and 0xFFFF) != 55329) {
@@ -25314,6 +25328,45 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
         FfiConverterByteArray.lower(`data`),
         FfiConverterString.lower(`libraryRowsJson`),
         FfiConverterString.lower(`chosenIdsJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The ranked editions for one book from the answers the app fetched (`answers_json`: an
+         * array of `{"source","status","body"}`, body as text): `{"editions":[...],"failures":[...]}`,
+         * each edition with its covers, the sources' IDs, `confidence` (`sure`, `likely`,
+         * `unsure`), `automatic` on the one an automatic fill may take, and the attribution to show.
+         */
+    @Throws(AccountException::class) fun `booksLookupRank`(`queryJson`: kotlin.String, `answersJson`: kotlin.String, `googleKey`: kotlin.String?): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_books_lookup_rank(
+    
+        
+        FfiConverterString.lower(`queryJson`),
+        FfiConverterString.lower(`answersJson`),
+        FfiConverterOptionalString.lower(`googleKey`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The catalogue requests for one book (`query_json`: `{"title","creator","isbn"?}`): a JSON
+         * array of `{"source","url"}` for the app to GET. Only the title, author and ISBN go out;
+         * Google Books is included only with `google_key`, which the app holds, never the library.
+         * Pure (`colophon_books::lookup::requests`).
+         */
+    @Throws(AccountException::class) fun `booksLookupRequests`(`queryJson`: kotlin.String, `googleKey`: kotlin.String?): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_books_lookup_requests(
+    
+        
+        FfiConverterString.lower(`queryJson`),
+        FfiConverterOptionalString.lower(`googleKey`),_status)
 }
     )
     }
