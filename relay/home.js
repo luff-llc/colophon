@@ -34,7 +34,7 @@ const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
  * Reading stops at the first byte (the refusal then closes the connection), so a sender cannot
  * make the home buffer anything.
  */
-async function carriesNoBody(req) {
+export async function carriesNoBody(req) {
   const declared = req.headers['content-length'];
   if (declared !== undefined && declared !== '0') return false;
   if (!req.headers['transfer-encoding']) {
@@ -373,6 +373,7 @@ export class HomeSlot {
       if (st.home !== this.key.memberId) throw new Error('state belongs to another home key');
       if (st.account !== this.account) throw new Error(`state belongs to account ${st.account}, not ${this.account}`);
       this.appointed = st.appointed;
+      this.testCopyExpiry = st.testCopyExpiry;
       files = this.wasm.call({ op: 'objects', state: this.state, now: this.clock() }).files;
     } catch (error) {
       throw new Error(`Home slot ${this.slot.name}: cannot open ${this.file('home-state.json')}: ${error.message}; restore the state file from a backup`);
@@ -675,6 +676,7 @@ export class HomeSlot {
     // every module call of the pass was asked at.
     const st = this.status(now);
     this.lastStatus = st; // for the operator's metrics (stopped)
+    this.testCopyExpiry = st.testCopyExpiry;
     if (!st.appointed) {
       // An unappointed slot's answers change only with its state.
       this.quiet = { state: asked, now, until: Infinity, status: st };
@@ -693,6 +695,7 @@ export class HomeSlot {
       this.publishNotices(r.notify);
       await this.signReceipts(r.sign);
       this.trace('record_due end');
+      if (r.state) this.testCopyExpiry = this.status(now).testCopyExpiry;
       // When what is due now could not be determined, no head is produced now (it stays due:
       // a GET is answered 503, a peer is sent none) and the next pass asks again.
       if (r.settled === false) return 'due';
@@ -994,6 +997,14 @@ export class HomeSlot {
         default: throw new HttpError(r.status ?? 404, 'Not found');
       }
     });
+  }
+
+  /** Judge a release while the slot is locked, before the relay takes it out of dispatch. */
+  async authorizeCopyRelease(req) {
+    const { HttpError } = this.deps;
+    await this.rateGate(req, 'release');
+    if (await this.settleForRead() === 'due') throw new HttpError(503, 'The home is unavailable');
+    await this.access(req, 'release', undefined, null, Buffer.alloc(0));
   }
 
   /** A principal's replay rows (`{key, at}`) as the module counts them at `now` (§12.4): how many

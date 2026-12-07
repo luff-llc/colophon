@@ -95,7 +95,9 @@ fn dry_run() -> Reply {
 /// Run `name` with its own options.
 pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> CliResult<Reply> {
     match name {
-        "create" => create(env, rest),
+        "create" => create(env, rest, None),
+        "copy" => crate::copy::cli(env, rest),
+        "combine" => crate::combine::cli(env, rest),
         "request" => request(env, wanted, rest),
         "approve" => approve(env, wanted, rest),
         "members" => match rest.first().map(String::as_str) {
@@ -371,7 +373,7 @@ fn create_account(
 /// A home given as its origin, `https://host` (the library's place there is then named by the
 /// library's ID, so an address carries no name), or as a full `https://host/v1/libraries/<slot>`:
 /// `(origin, slot if given)`.
-fn split_home(home: &str) -> CliResult<(String, Option<String>)> {
+pub(crate) fn split_home(home: &str) -> CliResult<(String, Option<String>)> {
     let bad = || usage("a home is https://host (or https://host/v1/libraries/<slot>)");
     let home = home.trim_end_matches('/');
     let (scheme, rest) = home.split_once("://").ok_or_else(bad)?;
@@ -420,7 +422,7 @@ fn provision(
     slot: &str,
     base: &str,
     account: &str,
-) -> CliResult<Vec<u8>> {
+) -> CliResult<(Vec<u8>, Option<String>)> {
     let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
     let token = Zeroizing::new(std::env::var("COLOPHON_PROVISION_TOKEN").unwrap_or_default());
     if !token.is_empty() {
@@ -455,10 +457,41 @@ fn provision(
             "the home's answer is not a home's member request",
         ));
     }
-    Ok(answer.body)
+    let generation = answer
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("Colophon-Slot-Generation"))
+        .map(|(_, v)| v.clone());
+    Ok((answer.body, generation))
 }
 
-fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
+pub(crate) const COMBINE_IMPORTER: &str = "importer";
+
+struct InitialImport<'a> {
+    declarations: &'a [Value],
+    copy_expiry: Option<u64>,
+}
+
+pub(crate) fn create_import_destination(
+    env: &mut Env,
+    origin: &str,
+    label: &str,
+    spaces: &[String],
+    declarations: &Value,
+    copy_expiry: Option<u64>,
+) -> CliResult<Reply> {
+    let rows = declarations.as_array().ok_or_else(|| CliError::local("invalid namespaces"))?;
+    create(env, &[
+        "--home".into(), origin.into(), "--label".into(), label.into(),
+        "--namespaces".into(), spaces.join(","),
+    ], Some(InitialImport { declarations: rows, copy_expiry }))
+}
+
+fn create(
+    env: &mut Env,
+    rest: &[String],
+    import: Option<InitialImport<'_>>,
+) -> CliResult<Reply> {
     let o = Opts::parse(
         rest,
         &["--home", "--namespaces", "--label", "--history"],
@@ -486,13 +519,16 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
     };
     spaces.sort();
     spaces.dedup();
-    if let Some(n) = spaces.iter().find(|n| modules.module(n).is_none()) {
+    if let Some(n) = spaces
+        .iter()
+        .find(|n| import.is_none() && modules.module(n).is_none())
+    {
         return Err(usage(format!(
             "`{n}` is not a built-in namespace: create the library, then add it with \
              `colophon namespace add`"
         )));
     }
-    if list_members(&env.root)?.iter().any(|m| m.name == OWNER) {
+    if import.is_none() && list_members(&env.root)?.iter().any(|m| m.name == OWNER) {
         return Err(usage(
             "this directory already holds a library's key: use another --dir for a new library",
         ));
@@ -503,13 +539,31 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
     let owner_key = KeyFile::generate()?;
     let owner_id = identity_of(&owner_key)?;
     let me = owner_id.id();
-    let account = create_account(&owner_id, &label, spaces.clone(), history, now)?;
+    let declarations: Vec<_> = import.as_ref()
+        .into_iter()
+        .flat_map(|setup| setup.declarations.iter())
+        .filter(|r| r["kinds"].as_array().is_some_and(|k| !k.is_empty())
+            && r["namespace"].as_str().is_some_and(|ns| spaces.iter().any(|s| s == ns)))
+        .map(
+            |r| colophon_core::v05::write::records::NamespaceDeclaration {
+                namespace: r["namespace"].as_str().unwrap_or_default().to_owned(),
+                kinds: r["kinds"].as_array().cloned().unwrap_or_default(),
+                members: vec![],
+            },
+        )
+        .collect();
+    let initial = spaces
+        .iter()
+        .filter(|ns| !declarations.iter().any(|d| &d.namespace == *ns))
+        .cloned()
+        .collect();
+    let account = create_account(&owner_id, &label, initial, history, now)?;
     let account_id = account.id().as_str().to_string();
     let home = library_url(&origin, slot.as_deref(), &account_id);
     let slot = slot.unwrap_or_else(|| account_id.clone());
 
     // 2. The home's place for it, and the home's member request.
-    let home_request = provision(env, &origin, &slot, &home, &account_id)?;
+    let (home_request, generation) = provision(env, &origin, &slot, &home, &account_id)?;
 
     // 3. The library key's directory, then its session over it.
     let owner_dir = MemberDir::new(&env.root, &account_id, OWNER)?;
@@ -541,38 +595,69 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
     }
     let mut owner = Session::open(env, owner_dir)?;
 
-    // 4. Appoint the home (recorded at once: no home witnesses time yet).
-    let change = Change::homes(json!({"appoint": [{
-        "request": STANDARD.encode(&home_request), "terms": {"serves": ["home"]}}]}));
-    let action = owner.engine.account().begin_transition(
-        &change,
-        std::slice::from_ref(&me),
-        TransitionRule::Control,
-    )?;
-    owner.act(action)?;
-    if owner.engine.account().homes().is_empty() {
-        return Err(CliError::local("the home's appointment was not recorded"));
+    let copy_expiry = import.as_ref().and_then(|setup| setup.copy_expiry);
+    if let Some(expires) = copy_expiry {
+        if let Some(generation) = generation {
+            owner.dir.open(false)?.create_new("copy-generation", generation.as_bytes())?;
+        }
+        let law = owner.engine.account().test_copy_law(expires)?;
+        let evidence = owner.engine.account().begin_law_evidence(
+            colophon_core::v05::account::LawChange::Amend(law), vec![], std::slice::from_ref(&me),
+        )?;
+        owner.adopt(evidence)?;
+    }
+    if !declarations.is_empty() {
+        let action = owner.engine.account().begin_add_namespaces(
+            &declarations, std::slice::from_ref(&me), fresh()?,
+        )?;
+        owner.act(action)?;
     }
 
-    // 5–6. This machine's device: write on every namespace, let in by the library's key.
-    let device_label = format!("{label}'s device");
+    if import.is_none() {
+        appoint_first_home(&mut owner, &home_request, &home, false)?;
+    }
     let (device_dir, device_member) = make_device(
-        &env.root,
-        &mut owner,
-        &account_id,
-        &home,
-        &device_label,
-        &spaces,
-        DEVICE,
-        now,
+        &env.root, &mut owner, &account_id, &home, &format!("{label}'s device"),
+        &spaces, DEVICE, copy_expiry.map(|end| end as i64), now,
     )?;
 
+    if import.is_some() {
+        use colophon_core::v05::account::ImportDestination;
+        let delay = owner.engine.account().import_grant_delay(ImportDestination::New);
+        if delay != 0 {
+            return Err(CliError::local("initial import access requires a zero recovery wait"));
+        }
+        let importer = if copy_expiry.is_none() {
+            let expiry = (now.div_euclid(1000) + 7 * 86_400) * 1000;
+            Some(make_device(
+                &env.root, &mut owner, &account_id, &home, "Library combine importer",
+                &spaces, COMBINE_IMPORTER, Some(expiry), now,
+            )?)
+        } else {
+            None
+        };
+        appoint_first_home(&mut owner, &home_request, &home, copy_expiry.is_some())?;
+        if spaces.iter().any(|ns| ns == names::NAMESPACE) {
+            let member = importer.as_ref().map_or(&device_member, |(_, id)| id);
+            link_importer(&mut owner, member)?;
+        }
+        let stores = account_stores(owner.engine.account())?;
+        Replica::open(&device_dir)?.store(&stores)?;
+        if let Some((dir, _)) = importer {
+            Replica::open(&dir)?.store(&stores)?;
+        }
+    }
+
     // 7. The first upload, then the device catches up.
-    owner.sync(env)?;
+    if copy_expiry.is_none() {
+        owner.sync(env)?;
+    }
     let (seq, head) = owner.engine.account().head();
     drop(owner);
-    let mut device = Session::open(env, device_dir)?;
-    device.sync(env)?;
+    if copy_expiry.is_none() {
+        let mut device = Session::open(env, device_dir)?;
+        device.sync(env)?;
+    }
     Ok(ok(
         json!({"ok": true, "account": account_id, "home": home, "device": device_member,
                "namespaces": spaces, "seq": seq, "head": head,
@@ -585,6 +670,33 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
 }
 
 // ---------------------------------------------------------------------------------------------
+fn appoint_first_home(
+    owner: &mut Session,
+    home_request: &[u8],
+    home: &str,
+    copy: bool,
+) -> CliResult<()> {
+    let change = Change::homes(json!({"appoint": [{
+        "request": STANDARD.encode(home_request), "terms": {"serves": ["home"]}}]}));
+    let action = owner.engine.account().begin_transition(
+        &change,
+        &[owner.id().to_owned()],
+        TransitionRule::Control,
+    )?;
+    owner.act(action)?;
+    if copy
+        && !matches!(owner.engine.account().homes().as_slice(),
+            [only] if matches!(only.endpoints.as_slice(), [e] if e.trim_end_matches('/') == home.trim_end_matches('/')))
+    {
+        return Err(usage("the copy requires exactly its own home address"));
+    }
+    if owner.engine.account().homes().is_empty() {
+        return Err(CliError::local("the home's appointment was not recorded"));
+    }
+
+    Ok(())
+}
+
 // homes (as the library's key)
 
 fn homes_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
@@ -660,7 +772,7 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if let Some(p) = waiting_appointment(&s, &home) {
         return Ok(waiting_reply(&home, &account, p.due_ms));
     }
-    let request = provision(env, &origin, &slot, &home, &account)?;
+    let (request, _) = provision(env, &origin, &slot, &home, &account)?;
     let me = s.id().to_string();
     let change = Change::homes(json!({"appoint": [{
         "request": STANDARD.encode(&request), "terms": {"serves": ["home"]}}]}));
@@ -737,60 +849,118 @@ pub(crate) fn make_device(
     label: &str,
     spaces: &[String],
     dir_name: &str,
+    import_expiry: Option<i64>,
     now: i64,
 ) -> CliResult<(MemberDir, String)> {
-    let device_key = KeyFile::generate()?;
+    let dir = MemberDir::new(root, account_id, dir_name)?;
+    prepare_device(owner, &dir, home, label, spaces, import_expiry, now)?;
+    let file = MemberFile::load(&dir)?;
+    approve_request(owner, &file.request_bytes()?, file.terms.clone())?;
+    let member = file.member.clone();
+    finish_device(owner, &dir, file)?;
+    Ok((dir, member))
+}
+
+/// Persist the device's key and request before proposing its admission.
+pub(crate) fn prepare_device(
+    owner: &Session,
+    dir: &MemberDir,
+    home: &str,
+    label: &str,
+    spaces: &[String],
+    import_expiry: Option<i64>,
+    now: i64,
+) -> CliResult<()> {
+    let _held = lock(dir)?;
+    let opened = dir.open(false)?;
+    let device_key = if opened.has(crate::dir::KEY_FILE) {
+        KeyFile::load(dir)?
+    } else {
+        let key = KeyFile::generate()?;
+        key.create(dir)?;
+        key
+    };
     let device_id = identity_of(&device_key)?;
     let dp = device_id.public();
-    let terms = json!({"records": spaces.iter()
+    let mut terms = json!({"records": spaces.iter()
         .map(|ns| json!({"namespace": ns, "access": "write"})).collect::<Vec<_>>()});
-    let at = owner.engine.account().now_ms();
     let prepared = prepare_request(&RequestSpec {
-        account: &AccountId::parse(account_id)?,
+        account: owner.engine.account().id(),
         signing: &dp.signing,
         agreement: &dp.agreement,
         label,
         kind: "device",
         terms: terms.clone(),
-        created: &format_date(at),
+        created: &format_date(owner.engine.account().now_ms()),
         custody: Some("software"),
         operator: None,
         endpoints: None,
     })?;
     let signature = sign_steps(&device_id, std::slice::from_ref(prepared.step()))?;
-    let device_request = finish_request(&prepared, &signature[0])?;
-    approve_request(owner, &device_request.raw, terms.clone())?;
-    let device_dir = MemberDir::new(root, account_id, dir_name)?;
-    {
-        device_dir.open(true)?;
-        let _held = lock(&device_dir)?;
-        Replica::open(&device_dir)?.store(&account_stores(owner.engine.account())?)?;
-        device_key.create(&device_dir)?;
-        let head = owner.engine.account().head();
-        let file = MemberFile::new(
-            DEVICE,
-            account_id,
+    let request = finish_request(&prepared, &signature[0])?;
+    if let Some(end) = import_expiry {
+        terms["import"] = json!(true);
+        terms["expires"] = json!(format_date(end));
+    }
+    let head = owner.engine.account().head();
+    MemberFile {
+        pinned: true,
+        ..MemberFile::new(
+            &dir.name,
+            &dir.account,
             home,
             (head.0, &head.1),
             label,
-            &device_request.member,
+            &request.member,
             terms,
-            &device_request.raw,
+            &request.raw,
             now,
-        );
-        MemberFile {
-            joined: true,
-            pinned: true,
-            ..file
-        }
-        .store(&device_dir)?;
+        )
     }
-    Ok((device_dir, device_request.member))
+    .store(dir)
+}
+
+/// Endorse this importer's display-name writes under the library's ordinary control rule.
+pub(crate) fn link_importer(owner: &mut Session, member: &str) -> CliResult<()> {
+    let account = owner.engine.account();
+    let proof = account.begin_member_link_proof(
+        account.id().as_str(), member, owner.member.home.trim_end_matches('/'),
+    )?;
+    let bytes = owner.sign_artifact(proof)?;
+    let proof = strict_parse(&bytes)?;
+    let action = owner.engine.account().begin_link_member(proof, &[owner.id().to_owned()])?;
+    owner.act(action)?;
+    Ok(())
+}
+
+/// Give an admitted importer the epoch shares its grant did not carry.
+pub(crate) fn share_import_epochs(owner: &mut Session, member: &str) -> CliResult<bool> {
+    if !owner.engine.account().owed_shares().iter().any(|owed| owed.member == member) {
+        return Ok(false);
+    }
+    let action = owner.engine.account().begin_renew_shares(
+        member,
+        &[owner.id().to_owned()],
+        fresh()?,
+    )?;
+    owner.act(action)?;
+    Ok(true)
+}
+
+/// Seed the new device from the owner before the library has synced.
+fn finish_device(owner: &mut Session, dir: &MemberDir, mut file: MemberFile) -> CliResult<()> {
+    let _held = lock(dir)?;
+    if file.terms["import"] == true {
+        share_import_epochs(owner, &file.member)?;
+    }
+    Replica::open(dir)?.store(&account_stores(owner.engine.account())?)?;
+    file.joined = true;
+    file.store(dir)
 }
 
 /// Let `request` in with `terms`, as the library's key. The request was read from the
 /// requester's own output: this machine's stand-in for scanning it (§9.1).
-fn approve_request(owner: &mut Session, request: &[u8], terms: Value) -> CliResult<()> {
+pub(crate) fn approve_request(owner: &mut Session, request: &[u8], terms: Value) -> CliResult<()> {
     let account = owner.engine.account();
     let at = account.now_ms();
     let permit = FailureLimiter::new()
@@ -799,7 +969,16 @@ fn approve_request(owner: &mut Session, request: &[u8], terms: Value) -> CliResu
     let pairing = scanned_request(account.id(), request, permit)
         .map_err(|e| CliError::refused("outOfScope", &format!("the request: {e:?}")))?;
     let me = owner.id().to_string();
-    let action = account.begin_approve(request, terms, &[me], fresh()?, pairing)?;
+    let action = if terms["import"] == true {
+        account.begin_grant_transition(
+            &Change::grant(request, terms),
+            &[me],
+            TransitionRule::Control,
+            pairing,
+        )?
+    } else {
+        account.begin_approve(request, terms, &[me], fresh()?, pairing)?
+    };
     owner.act(action)?;
     Ok(())
 }

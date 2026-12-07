@@ -25,6 +25,22 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+// A single-child import uses the child's kind document at the parent's cited authority.
+fn projected_kind<'a>(auth: &'a RecordAuthority, ns: &str, op: &OperationView) -> Option<&'a crate::v05::kinds::Kind> {
+    let seq = op.authority.unwrap_or(0);
+    let name = if op.kind == crate::imports::BATCH_KIND {
+        let name = op.payload["children"].get(0)?.get("kind")?.as_str()?;
+        let member = auth.member(&op.author)?;
+        let scope = member.record_entry_at(ns, seq)?;
+        if scope.kinds.as_ref().is_some_and(|kinds| !kinds.iter().any(|k| k == name))
+            || member.terms.conditions().is_some() {
+            return None;
+        }
+        name
+    } else { &op.kind };
+    auth.state().kind_at(ns, name, seq)
+}
+
 /// Operations between the fold snapshots kept along each namespace (see [`SNAPSHOTS_KEPT`]).
 /// A record that lands at position `p` takes the namespace back to the snapshot at or before
 /// `p`, so the work is the distance to it (under this many operations) plus what follows `p`.
@@ -666,7 +682,7 @@ impl Derived {
             return true;
         }
         let account = self.auth.account().clone();
-        let library = account.as_str().chars().take(32).collect::<String>();
+        let library = account.projection_id().to_owned();
         let policy_normal = CheckpointPolicy {
             every: snapshot_every(),
             retain: SNAPSHOTS_KEPT,
@@ -746,10 +762,7 @@ impl Derived {
                 } else {
                     policy.clone()
                 };
-                let kind = self
-                    .auth
-                    .state()
-                    .kind_at(&ns, &view.kind, view.authority.unwrap_or(0));
+                let kind = projected_kind(&self.auth, &ns, view);
                 let controller = self
                     .auth
                     .state()
@@ -1008,7 +1021,7 @@ impl Derived {
     ) -> FoldContext<'a> {
         let seq = view.authority.unwrap_or(0);
         let state = self.auth.state();
-        let kind = state.kind_at(namespace, &view.kind, seq);
+        let kind = projected_kind(&self.auth, namespace, view);
         FoldContext {
             kind,
             controller: kind.is_some() && state.member_is_controller_at(&view.author, seq),
@@ -1017,13 +1030,7 @@ impl Derived {
     }
 
     fn ctx_of(&self, author: &str) -> Option<AuthorContext> {
-        let library = self
-            .auth
-            .account()
-            .as_str()
-            .chars()
-            .take(32)
-            .collect::<String>();
+        let library = self.auth.account().projection_id().to_owned();
         self.auth.member(author).map(|m| AuthorContext {
             kind: model_kind(&m.request.kind),
             library,
@@ -1164,7 +1171,7 @@ impl Derived {
 
     fn fold(&mut self, inputs: &Inputs<'_>, prior: Option<(&BTreeMap<String, Folded>, [u8; 32])>) {
         let account = self.auth.account().clone();
-        let library = account.as_str().chars().take(32).collect::<String>();
+        let library = account.projection_id().to_owned();
         let namespaces: Vec<String> = self.auth.namespaces().to_vec();
         for ns in namespaces {
             if !readable(&self.auth, inputs.me, &ns, inputs.now_ms)

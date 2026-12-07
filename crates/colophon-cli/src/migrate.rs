@@ -478,6 +478,7 @@ fn migrate_owner(
         &format!("{label}'s device"),
         &spaces,
         DEVICE,
+        None,
         now,
     )?;
     owner.sync(env)?;

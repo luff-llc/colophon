@@ -272,6 +272,10 @@ fn immediate_rule(
     let k = state.keyring();
     let unmet = || bad_signature("the entry's rule is not met by these signers");
     match kind {
+        Kind::LibraryCombined(_) => {
+            state.check_combined_signers(signers, issued_ms)?;
+            Ok(AuthorityRule::Control)
+        }
         Kind::Grant { .. }
         | Kind::Renew { .. }
         | Kind::Widen { .. }

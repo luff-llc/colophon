@@ -310,6 +310,19 @@ impl DomainModule for ListeningPodcasts {
         kind == "addNote" || kind == "follow" && payload.get("expect").is_some_and(Value::is_null)
     }
 
+    fn translate_import_revisions(&self, payload: &mut Value, revisions: &BTreeMap<String, String>) {
+        use colophon_core::imports::translate_revision_fields;
+        translate_revision_fields(payload, &["expect", "expectedPosition", "expectedState", "resolves"], revisions);
+        for event in payload
+            .get_mut("events")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            translate_revision_fields(event, &["expectedPosition", "expectedState"], revisions);
+        }
+    }
+
     fn namespace(&self) -> &'static str {
         "listening.podcasts"
     }

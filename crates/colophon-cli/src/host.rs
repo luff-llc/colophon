@@ -185,7 +185,20 @@ impl Session {
     /// Open a joined member: take its lock, read its key and state, open and unlock the engine
     /// and take back its request ledger.
     pub fn open(env: &Env, dir: MemberDir) -> CliResult<Self> {
-        let held = lock(&dir)?;
+        Self::open_impl(env, dir, true)
+    }
+
+    /// Read the last verified replica without committing source ledger state.
+    pub(crate) fn open_snapshot(env: &Env, dir: MemberDir) -> CliResult<Self> {
+        Self::open_impl(env, dir, false)
+    }
+
+    fn open_impl(env: &Env, dir: MemberDir, persist: bool) -> CliResult<Self> {
+        let held = if persist {
+            lock(&dir)?
+        } else {
+            crate::dir::snapshot_lock(&dir)?
+        };
         let member = MemberFile::load(&dir)?;
         if !member.joined {
             return Err(CliError::standing(
@@ -199,7 +212,11 @@ impl Session {
             return Err(CliError::local("the key file is not this member's"));
         }
         let state = state::load(&dir)?;
-        let replica = Replica::open(&dir)?;
+        let replica = if persist {
+            Replica::open(&dir)?
+        } else {
+            Replica::snapshot(&dir)?
+        };
         let listing = replica.listing()?;
         let mut options = EngineOptions::new(&member.account, *key.seal);
         options.modules = crate::modules();
@@ -243,7 +260,7 @@ impl Session {
             seal_nonce: fresh()?,
             _lock: held,
         };
-        if !settled.is_empty() {
+        if persist && !settled.is_empty() {
             s.commit_ledger()?;
         }
         Ok(s)
@@ -370,6 +387,12 @@ impl Session {
     /// that no home has to witness yet), and commit. Publishing is the next sync. Returns the
     /// stores written.
     pub fn act(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
+        let stores = self.act_stored(action)?;
+        self.persist()?;
+        Ok(stores)
+    }
+
+    fn act_stored(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
         let signatures = sign_steps(&self.identity, action.steps())?;
         let written = self.engine.finish_write(action, signatures)?;
         self.replica.store(&written.stores)?;
@@ -378,7 +401,6 @@ impl Session {
             self.replica.store(&w.stores)?;
             stores.extend(w.stores);
         }
-        self.persist()?;
         Ok(stores)
     }
 
@@ -426,6 +448,84 @@ impl Session {
         Ok(stores)
     }
 
+    /// Sign and record an amendment under the law currently in force.
+    pub(crate) fn adopt(
+        &mut self,
+        evidence: colophon_core::v05::account::LawEvidence,
+    ) -> CliResult<()> {
+        let signature = SignatureResult {
+            signature: self.sign_raw(&evidence.statement_bytes()),
+            assertion: None,
+        };
+        let action = self.engine.account().begin_law(evidence, vec![signature])?;
+        self.act(action)?;
+        Ok(())
+    }
+
+    pub(crate) fn publish_imports(
+        &mut self,
+        mut batches: Vec<(String, colophon_core::imports::ImportBatch)>,
+        mut read_blob: impl FnMut(&str, &str) -> CliResult<Vec<u8>>,
+    ) -> CliResult<()> {
+        use colophon_core::blobs::{BlobManifest, CHUNK_BYTES};
+        use colophon_core::v05::engine::blobs::BlobAvailability;
+        let mut sealed = std::collections::BTreeMap::<_, BlobManifest>::new();
+        // Authenticate and reseal every needed blob before signing any of the import records.
+        for (namespace, batch) in &mut batches {
+            for child in &mut batch.children {
+                if child.kind != "colophon.blobPublish" {
+                    continue;
+                }
+                let source: BlobManifest = serde_json::from_value(child.payload["manifest"].clone())
+                    .map_err(|error| CliError::local(error.to_string()))?;
+                let descriptor = source.descriptor;
+                let key = (namespace.clone(), descriptor.digest.clone());
+                if let Some(manifest) = sealed.get(&key) {
+                    child.payload["manifest"] = json!(manifest);
+                    continue;
+                }
+                let manifest = match self.engine.blob_manifest(namespace, &descriptor.digest)? {
+                    Outcome::Success { value, .. } if value.descriptor == descriptor
+                        && self.engine.blob_availability(namespace, &descriptor.digest)? == BlobAvailability::Complete => value,
+                    _ => {
+                        let data = zeroize::Zeroizing::new(read_blob(namespace, &descriptor.digest)?);
+                        let mut writer = match self.engine.begin_blob(
+                            namespace, descriptor.media_type.clone(), fresh()?,
+                        )? {
+                            Outcome::Success { value, .. } => value,
+                            Outcome::Failure { reason, detail, .. } =>
+                                return Err(CliError::refused(&reason, &detail)),
+                        };
+                        for part in data.chunks(CHUNK_BYTES) {
+                            let store = writer.push(part).map_err(|e| CliError::local(e.to_string()))?;
+                            self.store_chunks(&[store])?;
+                        }
+                        let manifest = writer.finish().map_err(|e| CliError::local(e.to_string()))?;
+                        if manifest.descriptor != descriptor {
+                            return Err(CliError::local("the source blob did not match its signed descriptor"));
+                        }
+                        manifest
+                    }
+                };
+                child.payload["manifest"] = json!(manifest);
+                sealed.insert(key, manifest);
+            }
+        }
+        for (namespace, batch) in batches {
+            let action = self
+                .engine
+                .begin_import(&namespace, &batch, fresh()?)?
+                .map_err(|denial| CliError::refused(&denial.reason, &denial.detail))?;
+            // The record itself is durable. Reopening can replay any records beyond the
+            // last sealed checkpoint, so there is no need to serialize that state per import.
+            self.act_stored(action)?;
+            if !self.engine.account().has_import(&namespace, &batch)? {
+                return Err(CliError::local("the destination did not admit the import"));
+            }
+        }
+        self.persist()
+    }
+
     /// This device key's raw signature (`r ‖ s`) over exact bytes: a law statement's evidence.
     pub fn sign_raw(&self, bytes: &[u8]) -> Vec<u8> {
         self.identity.sign(bytes).to_vec()
@@ -457,6 +557,24 @@ impl Session {
     /// Store blob chunks this member sealed in its replica; the next sync uploads them.
     pub fn store_chunks(&self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
         self.replica.store(stores)
+    }
+
+    /// Sign an empty, generation-bound request to release this test copy's home slot.
+    pub fn sign_copy_release(&mut self, path: &str, now: i64) -> CliResult<Vec<u8>> {
+        use colophon_core::v05::account::HomeCall;
+        use colophon_core::v05::encoding::digest;
+        self.engine.advance(now)?;
+        let call = HomeCall {
+            audience: self.member.home.trim_end_matches('/').to_owned(),
+            method: "POST".into(),
+            path: path.into(),
+            body_sha256: digest(b""),
+            as_of: None,
+        };
+        let action = self.engine.account().begin_home_call(
+            &self.identity.public().signing, &call, fresh()?,
+        )?;
+        self.sign_artifact(action)
     }
 
     /// A call this member signs for a service (§12.3): the envelope's bytes, for the service to
@@ -513,6 +631,58 @@ impl Session {
             .into_iter()
             .find(|t| t.name == tool)
             .and_then(|t| t.effect)
+    }
+
+    /// Fetch optional chunks through this reader's normal signed exchange.
+    pub(crate) fn import_blob(
+        &mut self,
+        env: &mut Env,
+        namespace: &str,
+        digest: &str,
+    ) -> CliResult<Vec<u8>> {
+        use colophon_core::blobs::BlobRead;
+        match self.engine.read_blob(namespace, digest)? {
+            BlobRead::Available(bytes) => return Ok(bytes),
+            BlobRead::Missing => {}
+            BlobRead::Inaccessible(detail) | BlobRead::Invalid(detail) =>
+                return Err(CliError::refused("unavailable", &detail)),
+        }
+        self.sync_import(env)?;
+        let homes = self.engine.exchange_homes();
+        for home in homes {
+            if self.engine.exchange_want_blob(&home.id, namespace, digest)? != 0 {
+                self.sync_import(env)?;
+                if let BlobRead::Available(bytes) = self.engine.read_blob(namespace, digest)? {
+                    return Ok(bytes);
+                }
+            }
+        }
+        Err(CliError::refused("unavailable", &format!("cannot read blob {namespace}/{digest}")))
+    }
+
+    /// Sync a step that must finish before a multi-library operation can continue.
+    pub(crate) fn sync_required(&mut self, env: &mut Env) -> CliResult<()> {
+        let outcome = self.sync(env)?;
+        if let Some(detail) = outcome
+            .stopped
+            .or_else(|| outcome.faults.into_iter().next())
+            .or_else(|| outcome.warnings.into_iter().next())
+        {
+            return Err(CliError::refused("unavailable", &detail));
+        }
+        Ok(())
+    }
+
+    /// An immutable upload may already be at the home when its response is lost. A new
+    /// exchange lists what the home has before publishing the remaining local records.
+    pub(crate) fn sync_import(&mut self, env: &mut Env) -> CliResult<()> {
+        for _ in 0..2 {
+            match self.sync_required(env) {
+                Err(CliError::HeadAhead | CliError::Transport { retry_after: None, .. }) => {}
+                result => return result,
+            }
+        }
+        self.sync_required(env)
     }
 
     /// Catch up with every current home of the account and publish what this member holds
@@ -592,6 +762,10 @@ impl Session {
     fn pass(&mut self, env: &mut Env, home: &str, out: &mut Synced) -> CliResult<bool> {
         let mut moved = false;
         for _ in 0..MAX_STEPS {
+            if let Err(error) = self.advance_exchange_clock(env.now()) {
+                self.abort(home);
+                return Err(error);
+            }
             let step = match self.engine.exchange_next(home) {
                 Ok(s) => s,
                 Err(e) => {
@@ -628,6 +802,10 @@ impl Session {
                     let wait = matches!(answer.status, 429 | 503)
                         .then(|| retry_after(&answer).unwrap_or(5));
                     let refusal = home_result(&answer);
+                    if let Err(error) = self.advance_exchange_clock(env.now()) {
+                        self.abort(home);
+                        return Err(error);
+                    }
                     let report = match self.engine.exchange_answer(home, r.ticket, answer) {
                         Ok(rep) => rep,
                         Err(e) => {
@@ -656,8 +834,8 @@ impl Session {
                             continue;
                         }
                         out.faults.push(describe(f));
-                        if out.failure.is_none() {
-                            out.failure = failure_of(f);
+                        if matches!(out.failure, None | Some(CliError::HeadAhead)) {
+                            out.failure = failure_of(f).or(out.failure.take());
                         }
                     }
                     if let Some(secs) = wait {
@@ -677,6 +855,14 @@ impl Session {
         }
         self.abort(home);
         Err(CliError::local("an exchange pass did not end"))
+    }
+
+    fn advance_exchange_clock(&mut self, now: i64) -> CliResult<()> {
+        // A large upload can outlast the head verifier's 60-second allowance.
+        if now.saturating_sub(self.engine.account().now_ms()) >= 15_000 {
+            self.engine.advance(now)?;
+        }
+        Ok(())
     }
 
     fn abort(&mut self, home: &str) {
@@ -795,7 +981,7 @@ fn failure_of(f: &Fault) -> Option<CliError> {
         Fault::Conflict { path, .. } => {
             refused("conflict", &format!("the home holds other bytes at {path}"))
         }
-        Fault::HeadAhead { .. } => refused("unavailable", "the home's head is ahead of it"),
+        Fault::HeadAhead { .. } => Some(CliError::HeadAhead),
         Fault::Redirect { .. } => refused("unavailable", "the home sent us to another home"),
         Fault::Status { status, .. } if *status >= 500 => {
             Some(CliError::transport(format!("the home answered {status}")))

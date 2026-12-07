@@ -1805,6 +1805,17 @@ impl<S: RecordSource> Engine<S> {
             crate::v05::encoding::canonical(&payload)?.len() <= 1 << 20,
             "an import batch is at most 1 MiB",
         )?;
+        for child in &batch.children {
+            if crate::imports::is_display_name(namespace, &child.kind) {
+                require(self.account.can_import_display_names(),
+                    "display names need a controller-linked importer")?;
+            }
+            if child.kind == "colophon.blobPublish" {
+                let manifest = serde_json::from_value(child.payload["manifest"].clone())
+                    .map_err(|error| malformed(format!("invalid import blob: {error}")))?;
+                self.check_import_blob(namespace, &manifest)?;
+            }
+        }
         self.account.begin_write(
             namespace,
             crate::imports::BATCH_KIND,

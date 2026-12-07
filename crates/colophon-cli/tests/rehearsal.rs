@@ -24,6 +24,7 @@ use colophon_core::v05::write::calls::RequestSpec;
 use colophon_core::v05::write::{format_date, SignatureResult};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use support::{Host, SimHome, Wire, SEC, T0};
@@ -34,11 +35,15 @@ const SLOT: &str = "rehearsal-journey";
 /// The home: its provisioning door, then the slot, simulated from the moment the account
 /// first reaches it (the history the owner uploads).
 struct World {
+    origin: &'static str,
     host: Host,
     home: String,
     owner_root: PathBuf,
-    provisioned: Option<(String, String)>,
-    sim: Option<SimHome>,
+    provisioned: BTreeMap<String, String>,
+    sims: BTreeMap<String, SimHome>,
+    lose_copy_ack: bool,
+    copy_heads_ahead: Option<usize>,
+    slow_head: bool,
 }
 
 struct Net {
@@ -87,13 +92,13 @@ fn boot(w: &World, base: &str, account: &str, now: i64) -> SimHome {
 
 impl Transport for Net {
     fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
-        let now = self.clock.get();
+        let mut now = self.clock.get();
         let w = &mut *self.world.borrow_mut();
-        if req.url == format!("{ORIGIN}/v1/provision") {
+        if req.url == format!("{}/v1/provision", w.origin) {
             assert_eq!(req.method, Method::Post);
             let v: Value = serde_json::from_slice(&req.body).unwrap();
             let (slot, base) = (v["slot"].as_str().unwrap(), v["base"].as_str().unwrap());
-            assert_eq!(base, format!("{ORIGIN}/v1/libraries/{slot}"));
+            assert_eq!(base, format!("{}/v1/libraries/{slot}", w.origin));
             let account = AccountId::parse(v["account"].as_str().unwrap()).unwrap();
             let id = &w.host.ids[&w.home];
             let p = id.public();
@@ -115,20 +120,19 @@ impl Transport for Net {
                 assertion: None,
             };
             let raw = finish_request(&prepared, &sig).unwrap().raw;
-            w.provisioned = Some((base.to_string(), account.as_str().to_string()));
+            w.provisioned.insert(base.to_owned(), account.as_str().into());
             return Ok(Response {
                 status: 200,
                 headers: vec![],
                 body: raw,
             });
         }
-        let (base, account) = w
-            .provisioned
-            .clone()
+        let (base, account) = w.provisioned.iter()
+            .find(|(base, _)| req.url.strip_prefix(base.as_str()).is_some_and(|suffix| suffix.starts_with('/') || suffix.is_empty()))
             .expect("the slot is provisioned first");
-        assert!(req.url.starts_with(&base), "{}", req.url);
-        if w.sim.is_none() {
-            w.sim = Some(boot(w, &base, &account, now));
+        let base = base.clone();
+        if !w.sims.contains_key(&base) {
+            w.sims.insert(base.clone(), boot(w, &base, account, now));
         }
         let r = Request {
             ticket: 0,
@@ -138,8 +142,30 @@ impl Transport for Net {
             headers: req.headers.clone(),
             body: req.body.clone(),
         };
-        let World { host, sim, .. } = w;
-        Ok(sim.as_mut().unwrap().call(host, &r, now))
+        if w.slow_head && req.url == format!("{base}/head") {
+            now += 61 * SEC;
+            self.clock.set(now);
+        }
+        let response = w.sims.get_mut(&base).unwrap().call(&w.host, &r, now);
+        if w.lose_copy_ack
+            && req.method == Method::Put
+            && req.url.starts_with(&format!("{base}/records/ops/"))
+            && response.status == 201
+        {
+            w.lose_copy_ack = false;
+            w.copy_heads_ahead = Some(0);
+            return Err("lost the copy's upload acknowledgement".into());
+        }
+        if req.url == format!("{base}/head") {
+            if let Some(seen) = &mut w.copy_heads_ahead {
+                *seen += 1;
+                return Ok(Response {
+                    body: w.sims[&base].head_env(&w.host, now + 61 * SEC).unwrap(),
+                    ..response
+                });
+            }
+        }
+        Ok(response)
     }
 }
 
@@ -163,6 +189,9 @@ fn strs(a: &[&str]) -> Vec<String> {
 
 impl Rig {
     fn new() -> Self {
+        Self::at(ORIGIN)
+    }
+    fn at(origin: &'static str) -> Self {
         let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..8]);
         let tmp = std::env::temp_dir();
         let owner_root = tmp.join(format!("colophon-owner-{}-{tag}", std::process::id()));
@@ -171,11 +200,15 @@ impl Rig {
         let home = host.identity(70);
         Self {
             world: Rc::new(RefCell::new(World {
+                origin,
                 host,
                 home,
                 owner_root: owner_root.clone(),
-                provisioned: None,
-                sim: None,
+                provisioned: BTreeMap::new(),
+                sims: BTreeMap::new(),
+                lose_copy_ack: false,
+                copy_heads_ahead: None,
+                slow_head: false,
             })),
             clock: Rc::new(Cell::new(T0 + 60 * SEC)),
             diag: Rc::new(RefCell::new(Vec::new())),
@@ -223,10 +256,42 @@ impl Rig {
     }
     fn home_ops(&self) -> usize {
         let w = self.world.borrow();
-        w.sim.as_ref().map_or(0, |s| {
-            s.files.keys().filter(|p| p.starts_with("ops/")).count()
-        })
+        w.sims.values().map(|s| s.files.keys().filter(|p| p.starts_with("ops/")).count()).sum()
     }
+}
+
+#[test]
+fn copy_resumes_after_a_lost_upload_ack_and_head_ahead() {
+    let origin = "https://localhost";
+    let rig = Rig::at(origin);
+    let cli = |argv: &[&str]| {
+        rig.clock.set(rig.clock.get() + 5 * SEC);
+        colophon_cli::commands::run(&mut rig.env(&rig.owner_root), &args::parse(&strs(argv))?)
+    };
+    let source = cli(&["create", "--home", origin, "--namespaces", "notes"]).unwrap().value;
+    let member = format!("{}/device", source["account"].as_str().unwrap());
+    cli(&["--as", &member, "write", "notes", "createNotebook",
+        r#"{"id":"one","title":"One"}"#]).unwrap();
+
+    rig.world.borrow_mut().lose_copy_ack = true;
+    let error = cli(&["copy", "--from", &member, "--expires", "1d"]).err().unwrap();
+    assert_eq!(error, colophon_cli::error::CliError::HeadAhead);
+    let copy = {
+        let mut world = rig.world.borrow_mut();
+        assert!(world.copy_heads_ahead.take().unwrap() >= 2);
+        assert_eq!(world.sims.len(), 2);
+        // Let the home sign at the real response time, more than a minute after sync began.
+        world.slow_head = true;
+        world.sims.values().find(|sim| source["account"] != sim.account).unwrap().account.clone()
+    };
+    assert!(rig.diag.borrow().iter().any(|line| line.contains(&format!("copy --resume {copy}"))));
+    let resumed = cli(&["copy", "--resume", &copy]).unwrap().value;
+    assert_eq!(resumed["copy"], copy);
+    assert_eq!(rig.world.borrow().sims.len(), 2);
+    assert_eq!(rig.home_ops(), 2);
+    let view = cli(&["--as", &format!("{copy}/device"), "read", "notes", "notebooks"])
+        .unwrap().value;
+    assert!(view.to_string().contains("One"), "{view}");
 }
 
 #[test]
@@ -242,7 +307,7 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     assert_eq!(keys, ["account", "head", "home", "seq"]);
     {
         let w = rig.world.borrow();
-        let sim = w.sim.as_ref().expect("the owner reached the home");
+        let sim = w.sims.get(&base).expect("the owner reached the home");
         assert_eq!(sim.account, invite["account"]);
         assert_eq!(sim.head_seq(), invite["seq"].as_u64().unwrap());
     }
@@ -448,4 +513,48 @@ fn grants_never_widen_and_only_test_homes_go_unnamed() {
     ] {
         assert!(!owner::looks_like_test_home(production), "{production}");
     }
+}
+
+#[test]
+fn combine_creates_the_kept_library_and_closes_in_one_run() {
+    let rig = Rig::new();
+    let cli = |argv: &[&str]| {
+        rig.clock.set(rig.clock.get() + 5 * SEC);
+        let mut env = rig.env(&rig.owner_root);
+        let args = args::parse(&strs(argv)).unwrap();
+        colophon_cli::commands::run(&mut env, &args)
+            .unwrap_or_else(|error| {
+                let world = rig.world.borrow();
+                let homes = world.sims.values().map(|sim| (
+                    &sim.account, sim.head_seq(), sim.files.keys().filter(|path| path.starts_with("ops/")).count(),
+                    &sim.requests[sim.requests.len().saturating_sub(25)..],
+                )).collect::<Vec<_>>();
+                panic!("{argv:?}: {error}; diagnostics {:?}; homes {homes:?}", rig.diag.borrow())
+            })
+            .value
+    };
+    let made = cli(&["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    let left = made["account"].as_str().unwrap();
+    let device = format!("{left}/device");
+    assert_eq!(cli(&["--as", &device, "write", "notes", "createNotebook",
+        r#"{"id":"one","title":"One"}"#])["published"], true);
+    let plan = cli(&["combine", "--from", left, "--into-new", "--dry-run"]);
+    assert_eq!(plan["operations"]["notes"]["createNotebook"], 1);
+    assert_eq!(rig.world.borrow().provisioned.len(), 1);
+    let source_home = made["home"].as_str().unwrap();
+    let before_close = rig.world.borrow().sims[source_home].head_seq();
+    let combined = cli(&["combine", "--from", left, "--into-new", "--label", "Kept"]);
+    assert_eq!(rig.world.borrow().sims[source_home].head_seq(), before_close + 2);
+    let kept = combined["combinedInto"]["into"].as_str().unwrap();
+    assert_ne!(kept, left);
+    let member = format!("{kept}/device");
+    let read = cli(&["--as", &member, "read", "notes", "notebooks"]);
+    assert!(read.to_string().contains("One"), "{read}");
+    let args = args::parse(&strs(&["--as", &device, "write", "notes", "createNotebook",
+        r#"{"id":"closed","title":"Closed"}"#])).unwrap();
+    let refusal = colophon_cli::commands::run(&mut rig.env(&rig.owner_root), &args)
+        .err().expect("the local source device must refuse a write after close");
+    assert_eq!(refusal.reason(), "notGranted");
+    assert_eq!(cli(&["combine", "--from", left, "--into", &member])["combinedInto"],
+        combined["combinedInto"]);
 }

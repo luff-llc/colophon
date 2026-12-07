@@ -148,6 +148,14 @@ pub struct BooksState {
 /// The `reading.books` domain module.
 pub struct ReadingBooks;
 impl DomainModule for ReadingBooks {
+    fn translate_import_revisions(
+        &self,
+        payload: &mut Value,
+        revisions: &std::collections::BTreeMap<String, String>,
+    ) {
+        colophon_core::imports::translate_revision_fields(payload, &["expect", "resolves"], revisions);
+    }
+
     fn new_state(&self) -> Box<dyn ModuleState> {
         Box::new(BooksState::default())
     }

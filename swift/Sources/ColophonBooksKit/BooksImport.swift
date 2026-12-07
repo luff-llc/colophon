@@ -4,9 +4,8 @@ import Foundation
 /// A book export (Goodreads, StoryGraph, Booklist, a saved Amazon list or cart page or Douban page, HTML or
 /// `.webarchive`, or Amazon's Kindle data folder) read
 /// into what an import screen shows, and the books the person keeps written into `reading.books`.
-/// The reading and the rules are Colophon's core (`colophon_core::domains::books::exports`), the
-/// same copy `colophon import books` runs: a book the library already has (its own ID, or another
-/// source's copy) is never added again or overwritten, and a removed book stays removed.
+/// This uses the same books module (`colophon_books::exports`) as `colophon import books`.
+/// Existing books keep their data, including books matched across sources, and removed books stay removed.
 public enum BooksImport {
     /// One book in an export, as the import screen lists it.
     public struct Candidate: Decodable, Equatable, Sendable, Identifiable {

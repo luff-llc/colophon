@@ -266,6 +266,14 @@ pub fn validate_with_sources(
     Ok(())
 }
 impl DomainModule for ReadingSaved {
+    fn translate_import_revisions(
+        &self,
+        payload: &mut Value,
+        revisions: &std::collections::BTreeMap<String, String>,
+    ) {
+        colophon_core::imports::translate_revision_fields(payload, &["expect", "expectActivity", "resolves"], revisions);
+    }
+
     fn new_state(&self) -> Box<dyn ModuleState> {
         Box::new(SavedState::default())
     }

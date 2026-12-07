@@ -31,6 +31,16 @@ public enum LibraryState: Sendable, Equatable {
     case unreachable
 }
 
+/// The kept library named by the open library's verified authority history.
+public struct LibrarySuccessor: Decodable, Equatable, Sendable {
+    public let into: String
+    public let address: String
+    public let at: String
+
+    public var name: String { address.split(separator: "/").last.map(String.init) ?? address }
+    public var status: String { "Combined into \(name)" }
+}
+
 /// How the person arrived at an open library. Each value is reported once.
 public enum LibraryArrival: Sendable, Equatable {
     /// Nothing to say: an ordinary launch.
@@ -258,6 +268,10 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent to
     /// name this library. Nil without an open library and a home.
     var libraryAddress: String? { get }
+    /// The kept library named by the verified history.
+    var combinedInto: LibrarySuccessor? { get }
+    /// Open the kept library through the ordinary device join.
+    func openKeptLibrary() async
     /// Whether this device may switch to a library it already has elsewhere (`useLibrary(address:)`).
     /// A requirement, not only an extension member: screens hold `any LibraryFlow`, and an extension-only member
     /// would always answer the default there.
@@ -334,6 +348,9 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
 }
 
 public extension LibraryFlow {
+    var combinedInto: LibrarySuccessor? { nil }
+    func openKeptLibrary() async {}
+
     /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent
     /// (`colophon request --account <ID> --home <address>`) to name this library. Nil without an open library and a home.
     var libraryAddress: String? { nil }

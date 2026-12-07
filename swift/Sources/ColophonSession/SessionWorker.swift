@@ -41,6 +41,7 @@ struct SessionSnapshot: Sendable {
     var notices: SessionNotices = .empty
     var homes: [Home] = []
     var duties: HostDuties = .none
+    var combinedInto: LibrarySuccessor? = nil
     var usable: Bool { [.ready, .refreshing, .waitingForDownload, .retry].contains(phase) || phase.isStopped }
 }
 
@@ -635,11 +636,16 @@ actor SessionWorker {
 
     // MARK: Snapshot
 
+    private struct LibraryCombineStatus: Decodable, Sendable {
+        let combinedInto: LibrarySuccessor?
+        let combinedFrozen: Bool?
+    }
+
     private func snapshot(phase: SessionPhase, members: [AccountMember] = [], requests: [AccessRequest] = [],
-                          controllers: [Controller] = [], ownerSlots: [Set<String>] = [], notices: SessionNotices = .empty, revisions: [String: UInt64] = [:], homes: [Home] = [], duties: HostDuties = .none) -> SessionSnapshot {
+                          controllers: [Controller] = [], ownerSlots: [Set<String>] = [], notices: SessionNotices = .empty, revisions: [String: UInt64] = [:], homes: [Home] = [], duties: HostDuties = .none, combinedInto: LibrarySuccessor? = nil) -> SessionSnapshot {
         advanceRevision(phase: phase, revisions: revisions)
         return SessionSnapshot(phase: phase, revision: revision, namespaceRevisions: revisions, libraryID: accountID, memberID: memberID,
-                               members: members, controllers: controllers, ownerSlots: ownerSlots, requests: requests, notices: notices, homes: homes, duties: duties)
+                               members: members, controllers: controllers, ownerSlots: ownerSlots, requests: requests, notices: notices, homes: homes, duties: duties, combinedInto: combinedInto)
     }
 
     /// The revision counter moves whenever the published phase or namespace revisions change.
@@ -654,7 +660,13 @@ actor SessionWorker {
         let status = try await engine.run { try $0.status() }
         if let stop = status.stopped { return try await stoppedSnapshot(engine, stop: stop, standing: standing) }
         if status.kind == .newerFormat { return snapshot(phase: .updateRequired) }
+        let combine = try await engine.run {
+            try JSONDecoder().decode(LibraryCombineStatus.self, from: Data($0.lawShowJson().utf8))
+        }
         let members = try await engine.run { try $0.members() }
+        if combine.combinedFrozen == true {
+            return snapshot(phase: .denied, members: members, combinedInto: combine.combinedInto)
+        }
         let pending = try await pendingRequests(members: members)
         let homes = try await engine.run { try $0.homes() }
         if standing.kind == .unknown {
@@ -670,7 +682,7 @@ actor SessionWorker {
         let notices = try await currentNotices()
         let duties = try await hostDuties(notices: notices, homes: homes)
         return snapshot(phase: phase, members: members, requests: pending, controllers: controllers, ownerSlots: ownerSlots, notices: notices, revisions: phase == .ready ? revisions : [:],
-                        homes: homes, duties: duties)
+                        homes: homes, duties: duties, combinedInto: combine.combinedInto)
     }
 
     /// The phase and the published revisions of a controller or member standing: everything in a snapshot that decides
@@ -1098,6 +1110,18 @@ actor SessionWorker {
     }
 
     // MARK: Owner operations
+
+    func previewCombine(into destination: AccountEngine, keepKeys: [String]) async throws -> String {
+        try await gated {
+            let member = try await requireOpenEngine()
+            let reader = try await member.run { $0 }
+            return try await withOwner { owner, _, _ in
+                try await owner.run {
+                    try $0.combinePlanJson(readers: [reader], into: destination, keepKeys: keepKeys)
+                }
+            }
+        }
+    }
 
     /// Opens a controller engine for the owner, unlocks it by the owner's slot, runs `body`, locks it.
     /// A passkey owner is asked once per call (the PRF ceremony). The owner key must be a controller of the account.

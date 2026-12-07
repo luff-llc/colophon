@@ -263,7 +263,15 @@ pub fn translate(op: &VerifiedOperation, ctx: &ImportContext) -> Translation {
         match clean(op, ctx, &mut evidence.reasons, &mut result.blobs) {
             Ok((kind, mut payload)) => {
                 let child_key = hash(json!([key, 0]).to_string().as_bytes());
-                payload["importSource"] = json!({"sourceLibrary":op.source_library,"namespace":"notes","authorID":op.author_id,"authorLabel":op.author_label,"operationID":op.operation_id,"signedBodyDigest":op.signed_body_digest,"digestAlgorithm":"SHA-256","digestPurpose":"exact authenticated signed body","admittedOrder":op.admitted_order,"transformVersion":1,"childIndex":0,"historical":true});
+                let mut source = colophon_core::imports::source_tuple(&op.source_library, "notes", &op.author_id, &op.operation_id, &op.signed_body_digest);
+                source["authorLabel"] = json!(op.author_label);
+                source["digestAlgorithm"] = json!("SHA-256");
+                source["digestPurpose"] = json!("exact authenticated signed body");
+                source["admittedOrder"] = json!(op.admitted_order);
+                source["transformVersion"] = json!(1);
+                source["childIndex"] = json!(0);
+                source["historical"] = json!(true);
+                payload["importSource"] = source;
                 if validate_payload(&kind, &payload) {
                     evidence.disposition = "mapped".into();
                     evidence.children.push(child_key.clone());

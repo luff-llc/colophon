@@ -129,6 +129,8 @@ pub enum Kind {
         /// The signed proof envelope.
         proof: Value,
     },
+    /// Records the kept library under the source amend rule.
+    LibraryCombined(crate::v05::history::CombinedLibrary),
     /// Admits a member (§9.2).
     Grant {
         /// The embedded request envelope.
@@ -242,6 +244,7 @@ impl Kind {
             Self::AddNamespacesV2 { .. } => "namespace.add.v2",
             Self::UpdateKind { .. } => "kind.update",
             Self::LinkMember { .. } => "member.link",
+            Self::LibraryCombined(_) => crate::v05::history::CombinedLibrary::KIND,
             Self::Grant { .. } => "grant",
             Self::Renew { .. } => "renew",
             Self::Widen { .. } => "widen",
@@ -288,6 +291,11 @@ impl Kind {
                 put("document", document.clone());
             }
             Self::LinkMember { proof } => put("proof", proof.clone()),
+            Self::LibraryCombined(successor) => {
+                put("into", json!(successor.into));
+                put("address", json!(successor.address));
+                put("at", json!(successor.at));
+            }
             Self::AddNamespaces { namespaces, epochs }
             | Self::AddNamespacesV2 { namespaces, epochs } => {
                 put("namespaces", Value::Array(namespaces.clone()));
