@@ -30,6 +30,7 @@ use std::rc::Rc;
 use support::{Host, SimHome, Wire, SEC, T0};
 
 const ORIGIN: &str = "https://home.example";
+const LOOPBACK_ORIGIN: &str = "https://localhost";
 const SLOT: &str = "rehearsal-journey";
 
 /// The home: its provisioning door, then the slot, simulated from the moment the account
@@ -38,17 +39,18 @@ struct World {
     origin: &'static str,
     host: Host,
     home: String,
-    owner_root: PathBuf,
     provisioned: BTreeMap<String, String>,
     sims: BTreeMap<String, SimHome>,
     lose_copy_ack: bool,
     copy_heads_ahead: Option<usize>,
     slow_head: bool,
+    slow_pending: bool,
 }
 
 struct Net {
     world: Rc<RefCell<World>>,
     clock: Rc<Cell<i64>>,
+    root: PathBuf,
 }
 
 fn read_dir(dir: &Path) -> Vec<Vec<u8>> {
@@ -65,8 +67,8 @@ fn read_dir(dir: &Path) -> Vec<Vec<u8>> {
 }
 
 /// The slot as it stands once the owner's history reaches it: what the owner holds.
-fn boot(w: &World, base: &str, account: &str, now: i64) -> SimHome {
-    let dir = w.owner_root.join(account).join(owner::OWNER);
+fn boot(w: &World, root: &Path, base: &str, account: &str, now: i64) -> SimHome {
+    let dir = root.join(account).join(owner::OWNER);
     let member: Value =
         serde_json::from_slice(&std::fs::read(dir.join("member.json")).unwrap()).unwrap();
     let replica = dir.join("replica");
@@ -132,7 +134,7 @@ impl Transport for Net {
             .expect("the slot is provisioned first");
         let base = base.clone();
         if !w.sims.contains_key(&base) {
-            w.sims.insert(base.clone(), boot(w, &base, account, now));
+            w.sims.insert(base.clone(), boot(w, &self.root, &base, account, now));
         }
         let r = Request {
             ticket: 0,
@@ -147,6 +149,12 @@ impl Transport for Net {
             self.clock.set(now);
         }
         let response = w.sims.get_mut(&base).unwrap().call(&w.host, &r, now);
+        if w.slow_pending
+            && req.url.starts_with(&format!("{base}/pending?"))
+            && response.status == 200
+        {
+            self.clock.set(now + 306 * SEC);
+        }
         if w.lose_copy_ack
             && req.method == Method::Put
             && req.url.starts_with(&format!("{base}/records/ops/"))
@@ -203,12 +211,12 @@ impl Rig {
                 origin,
                 host,
                 home,
-                owner_root: owner_root.clone(),
                 provisioned: BTreeMap::new(),
                 sims: BTreeMap::new(),
                 lose_copy_ack: false,
                 copy_heads_ahead: None,
                 slow_head: false,
+                slow_pending: false,
             })),
             clock: Rc::new(Cell::new(T0 + 60 * SEC)),
             diag: Rc::new(RefCell::new(Vec::new())),
@@ -225,6 +233,7 @@ impl Rig {
             transport: Box::new(Net {
                 world: self.world.clone(),
                 clock: self.clock.clone(),
+                root: root.to_path_buf(),
             }),
             clock: Box::new(move || clock.get()),
             sleep: Box::new(move |ms| tick.set(tick.get() + ms as i64)),
@@ -262,7 +271,7 @@ impl Rig {
 
 #[test]
 fn copy_resumes_after_a_lost_upload_ack_and_head_ahead() {
-    let origin = "https://localhost";
+    let origin = LOOPBACK_ORIGIN;
     let rig = Rig::at(origin);
     let cli = |argv: &[&str]| {
         rig.clock.set(rig.clock.get() + 5 * SEC);
@@ -275,7 +284,8 @@ fn copy_resumes_after_a_lost_upload_ack_and_head_ahead() {
 
     rig.world.borrow_mut().lose_copy_ack = true;
     let error = cli(&["copy", "--from", &member, "--expires", "1d"]).err().unwrap();
-    assert_eq!(error, colophon_cli::error::CliError::HeadAhead);
+    assert_eq!(error.reason(), "unavailable");
+    assert!(error.detail().contains("Copy library: the home's head is ahead"));
     let copy = {
         let mut world = rig.world.borrow_mut();
         assert!(world.copy_heads_ahead.take().unwrap() >= 2);
@@ -284,7 +294,7 @@ fn copy_resumes_after_a_lost_upload_ack_and_head_ahead() {
         world.slow_head = true;
         world.sims.values().find(|sim| source["account"] != sim.account).unwrap().account.clone()
     };
-    assert!(rig.diag.borrow().iter().any(|line| line.contains(&format!("copy --resume {copy}"))));
+    assert!(error.detail().contains(&format!("copy --resume {copy}")));
     let resumed = cli(&["copy", "--resume", &copy]).unwrap().value;
     assert_eq!(resumed["copy"], copy);
     assert_eq!(rig.world.borrow().sims.len(), 2);
@@ -292,6 +302,91 @@ fn copy_resumes_after_a_lost_upload_ack_and_head_ahead() {
     let view = cli(&["--as", &format!("{copy}/device"), "read", "notes", "notebooks"])
         .unwrap().value;
     assert!(view.to_string().contains("One"), "{view}");
+}
+
+fn approve_copy_reader(rig: &Rig) -> Value {
+    let invite = rig.owner_ok(&["--home", LOOPBACK_ORIGIN, "create", "--slot", SLOT]);
+    let joined = rig
+        .agent(&[
+            "join",
+            &invite.to_string(),
+            "--label",
+            "Reader",
+            "--ask",
+            "notes:read",
+            "--as",
+            "reader",
+        ])
+        .unwrap();
+    assert_eq!(joined.exit, 3);
+    rig.owner_ok(&[
+        "approve",
+        "--request",
+        joined.value["request"].as_str().unwrap(),
+        "--access",
+        "notes:read",
+        "--yes",
+    ]);
+    invite
+}
+
+#[test]
+fn long_copy_refreshes_source_and_copy_heads_mid_pass() {
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let invite = approve_copy_reader(&rig);
+    let member = format!("{}/device", invite["account"].as_str().unwrap());
+    let args = args::parse(&strs(&[
+        "--as",
+        &member,
+        "write",
+        "notes",
+        "createNotebook",
+        r#"{"id":"one","title":"One"}"#,
+    ]))
+    .unwrap();
+    colophon_cli::commands::run(&mut rig.env(&rig.owner_root), &args).unwrap();
+    rig.agent_ok(&["--as", "reader", "sync"]);
+
+    for sim in rig.world.borrow_mut().sims.values_mut() {
+        sim.requests.clear();
+    }
+    rig.world.borrow_mut().slow_pending = true;
+    let copied = rig.agent_ok(&["copy", "--from", "reader"]);
+    assert_eq!(copied["counts"]["notes"]["createNotebook"], 1);
+    {
+        let world = rig.world.borrow();
+        for home in [&invite["home"], &copied["home"]] {
+            let requests = &world.sims[home.as_str().unwrap()].requests;
+            assert!(
+                requests.windows(3).any(|steps| steps == [
+                    "Get /pending",
+                    "Get /head",
+                    "Get /changes",
+                ]),
+                "{requests:?}"
+            );
+        }
+    }
+    let view = rig.agent_ok(&[
+        "--as",
+        &format!("{}/device", copied["copy"].as_str().unwrap()),
+        "read",
+        "notes",
+        "notebooks",
+    ]);
+    assert!(view.to_string().contains("One"), "{view}");
+}
+
+#[test]
+fn copy_picks_up_a_pending_source_approval() {
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    approve_copy_reader(&rig);
+    assert_eq!(
+        rig.agent_ok(&["status"])["members"][0]["state"],
+        "awaitingApproval"
+    );
+    let copied = rig.agent_ok(&["copy", "--from", "reader"]);
+    assert!(copied["counts"]["notes"].is_object(), "{copied}");
 }
 
 #[test]

@@ -69,7 +69,12 @@ fn allowed(address: &str) -> CliResult<(String, Option<String>)> {
         });
     if !local && !staging {
         return Err(CliError::Usage(
-            "choose the configured staging home or a loopback home".into(),
+            concat!(
+                "set COLOPHON_STAGING_PREFIX to the staging home's HTTPS origin ",
+                "(https://staging.example or https://staging.example/v1/libraries), ",
+                "or use a loopback home",
+            )
+            .into(),
         ));
     }
     Ok((origin, slot))
@@ -140,8 +145,8 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
             return Err(CliError::Usage("the copy and source must be different libraries".into()));
         }
         return with_resume_hint(env, &device, |env| {
-            let mut source = Session::open(env, dir)?;
-            let plan = source.engine.account().copy_plan()?;
+            let mut source = crate::join::open(env, dir).map_err(source_error)?;
+            let plan = synced_plan(env, &mut source)?;
             finish_copy(env, &mut source, device.clone(), plan, true)
         });
     }
@@ -162,12 +167,11 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
             opened = if opts.dry_run {
                 Session::open_snapshot(env, dir)?
             } else {
-                Session::open(env, dir)?
+                crate::join::open(env, dir).map_err(source_error)?
             };
             &mut opened
         }
     };
-    let plan = source.engine.account().copy_plan()?;
     let days = opts
         .expires
         .as_deref()
@@ -185,11 +189,11 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
             CliError::Usage("expires needs a positive number of days, such as 7d".into())
         })?;
     if opts.dry_run {
+        let plan = source.engine.account().copy_plan()?;
         let mut value = json!(plan);
         value["expiresAt"] = json!(format_date(end));
         return Ok(reply(value));
     }
-    plan.imports.require_clear()?;
     let (source_origin, _) = split_home(&source.member.home)?;
     let staging = std::env::var("COLOPHON_STAGING_PREFIX").ok();
     let home = staging.as_deref().map_or(source_origin.as_str(), |s| {
@@ -198,8 +202,12 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
     });
     let (origin, slot) = allowed(home)?;
     if slot.is_some() {
-        return Err(CliError::Usage("the staging home must be an origin".into()));
+        return Err(CliError::Usage(
+            "COLOPHON_STAGING_PREFIX needs the staging home's HTTPS origin or /v1/libraries prefix".into(),
+        ));
     }
+    let plan = synced_plan(env, source)?;
+    plan.imports.require_clear()?;
     if plan.counts.is_empty() {
         return Err(CliError::Usage(
             "the source member has no readable namespace".into(),
@@ -232,12 +240,44 @@ fn with_resume_hint(
     device: &MemberDir,
     run: impl FnOnce(&mut Env) -> CliResult<Reply>,
 ) -> CliResult<Reply> {
-    run(env).inspect_err(|_| {
-        env.say(&format!(
-            "Kept the partial copy and its keys. Resume with `colophon copy --resume {}` using the same directory.",
-            device.account,
-        ));
+    run(env).map_err(|error| {
+        copy_error(error, |detail| {
+            format!(
+                "{detail}. Resume with `colophon copy --resume {}` using the same directory.",
+                device.account,
+            )
+        })
     })
+}
+
+fn synced_plan(env: &mut Env, source: &mut Session) -> CliResult<CopyPlan> {
+    source.sync_import(env).map_err(source_error)?;
+    source
+        .engine
+        .account()
+        .copy_plan()
+        .map_err(|error| source_error(error.into()))
+}
+
+fn source_error(error: CliError) -> CliError {
+    copy_error(error, |detail| format!("Source library: {detail}"))
+}
+
+fn destination_error(error: CliError) -> CliError {
+    copy_error(error, |detail| format!("Copy library: {detail}"))
+}
+
+fn copy_error(mut error: CliError, describe: impl FnOnce(&str) -> String) -> CliError {
+    let detail = match &mut error {
+        CliError::HeadAhead => return CliError::refused(error.reason(), &describe(error.detail())),
+        CliError::Usage(detail)
+        | CliError::Local(detail)
+        | CliError::Refused { detail, .. }
+        | CliError::Standing { detail, .. }
+        | CliError::Transport { detail, .. } => detail,
+    };
+    *detail = describe(detail);
+    error
 }
 
 fn finish_copy(
@@ -253,7 +293,7 @@ fn finish_copy(
         let mut owner = Session::open(env, MemberDir::new(&env.root, &device.account, OWNER)?)?;
         copy_home(&owner)?;
         copy_expiry(&owner, env.now())?;
-        owner.sync_import(env)?;
+        owner.sync_import(env).map_err(destination_error)?;
         files.write_atomic("copy-ready", b"")?;
     }
     let mut into = Session::open(env, device)?;
@@ -261,21 +301,26 @@ fn finish_copy(
     let end = copy_expiry(&into, env.now())?;
     if resume {
         if !into.member.namespaces.iter().all(|ns| plan.counts.contains_key(ns)) {
-            return Err(CliError::refused(
+            return Err(source_error(CliError::refused(
                 "unavailable",
-                "the source member can no longer read all namespaces in the copy",
-            ));
+                "the member can no longer read all namespaces in the copy",
+            )));
         }
-        into.sync_import(env)?;
+        into.sync_import(env).map_err(destination_error)?;
     }
-    let batches = into.engine.account().copy_run(&plan)?;
-    if !batches.is_empty() {
+    let batches = into
+        .engine
+        .account()
+        .copy_run(&plan)
+        .map_err(|error| destination_error(error.into()))?;
+    let publishing = !batches.is_empty();
+    if publishing {
         into.publish_imports(batches, |namespace, digest| {
-            source.import_blob(env, namespace, digest)
+            source.import_blob(env, namespace, digest).map_err(source_error)
         })?;
-        into.sync_import(env)?;
-    } else if !resume {
-        into.sync_import(env)?;
+    }
+    if publishing || !resume {
+        into.sync_import(env).map_err(destination_error)?;
     }
     let id = &into.dir.account;
     let mut value = json!(plan);
