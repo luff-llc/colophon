@@ -142,7 +142,9 @@ pub struct Persisted {
 /// 10: record grants retain their history across `widen`, and pre-widen stops are rebuilt.
 /// 11: one format for both 0.6 lines: stops at the authority entries for v2 kinds, namespace
 /// grants and member links are replayed too (a build of the other line also wrote 10).
-const CHECKPOINT_VERSION: u32 = 11;
+/// 12: the state holds the account's constitution (its law, derived from the keyring until a
+/// law is adopted). A 0.6 checkpoint has none, so it is folded again from its objects.
+const CHECKPOINT_VERSION: u32 = 12;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
@@ -1255,6 +1257,23 @@ mod tests {
         assert!(verdict.set_aside.contains_key(&digest(&envelope)));
         assert!(verdict.state.is_some());
         assert!(verdict.stop.is_none());
+    }
+
+    /// A 0.6 checkpoint (format 11, no constitution in its state) is not read as current: a
+    /// home folds it again from its objects, and a device rebuilds it, instead of refusing it.
+    #[test]
+    fn a_checkpoint_without_a_constitution_is_folded_again() {
+        let objects = vector("f2-unknown-kind-single-approve");
+        let saved = Persisted::checkpoint(&objects, &Persisted::default(), NOW);
+        let mut old: serde_json::Value = serde_json::from_slice(&saved.to_bytes().unwrap()).unwrap();
+        old["version"] = serde_json::json!(11);
+        let state = old["state"].as_object_mut().unwrap();
+        assert!(state.remove("constitution").is_some());
+        let bytes = serde_json::to_vec(&old).unwrap();
+        assert!(Persisted::from_bytes(&bytes).is_err());
+        let folded = Persisted::refold_other_format(&bytes).unwrap();
+        let again = Persisted::from_bytes(&folded.to_bytes().unwrap()).unwrap();
+        assert_eq!(again.to_bytes().unwrap(), saved.to_bytes().unwrap());
     }
 
     /// §1 "A stop": a `newerFormat` authority entry stops the reader at its seq, and the
