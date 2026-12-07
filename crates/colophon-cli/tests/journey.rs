@@ -678,7 +678,7 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
         "Home https://home.example needs Colophon 0.6.0 or later to read the refused entry. This device will retry the upload."
     ]));
     assert_eq!(rig.home_ops().len(), 2);
-    assert!(rig.world.borrow().sim.entries.get(&seq).is_none());
+    assert!(!rig.world.borrow().sim.entries.contains_key(&seq));
     assert!(rig
         .ok(&["--as", "helper", "query", "books"])
         .to_string()
