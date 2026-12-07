@@ -71,7 +71,7 @@ colophon --dir .owner create --home "$home" --namespaces notes
 account='<account from create>'
 request=$(colophon --dir .agent request --account "$account" --home "$home" \
   --role agent --label 'Project agent' --read notes)
-colophon --dir .owner approve "$request" --read notes --expires 7d
+colophon --dir .owner approve "$request" --read notes --expires 7d --yes
 colophon --dir .owner write notes note.put '{"id":"first","text":"Hello"}'
 colophon --dir .owner read notes
 colophon --dir .agent read notes
@@ -84,6 +84,10 @@ runs `request` and pastes the single output line back to the owner over a channe
 where the owner can identify the sender. The line contains a signed request and
 public keys. The owner runs `approve` with the intended limits. The agent then
 runs `read` in its original directory. It fetches verified admission from the home.
+
+`approve`, `access` and `keys add` print what they would do and ask before they sign. With no
+terminal to ask on (a script, an agent) they change nothing unless given `--yes`; `--dry-run`
+prints the preview and stops.
 For a token-gated relay, set `COLOPHON_PROVISION_TOKEN` for the owner’s `create`.
 
 `say` and `inbox` use `notes`. `--to` filters inbox display. Anyone with read
@@ -279,6 +283,21 @@ A book the library already has under another ID (same ISBN, or the same title wi
 and a shared author name) is not added again: the report lists it under `matched`, and its plan
 is filled only if it is still unplanned. A book with the same title but different authors is
 added and listed under `sameTitleAdded` for a look.
+
+`lookup books --title T [--author A] [--isbn I]` finds a book's editions and covers in outside
+catalogues and ranks them: `sure` (shares the ISBN), `likely` (same title once a subtitle and
+book-title marks are removed, and an author in common once nationality marks and roles such as
+著 or 译 are removed) or `unsure`. Sources are Open Library (no key) and Google Books (only with
+`COLOPHON_GOOGLE_BOOKS_KEY` in the environment; show its attribution and link with its results).
+WeRead is asked only when `COLOPHON_WEREAD_SEARCH` names the person's own search (an https URL
+with `{q}`, served by their own skill or proxy that holds their key); it has no ISBNs, so its
+matches are at most likely. Only the title, author and ISBN are sent. `lookup covers [--dry-run]`
+fills, for books with no cover, the blank cover (an Open Library `coverID`, or another source's
+image address as `cover`), catalogue key, ISBN, year and pages from a sure or likely match, never
+replacing a value, and lists every write; books without one are listed under `needsALook`.
+`--check` also lists filled covers whose edition no longer matches (`doubtful`); it rewrites
+none. The logic is `colophon-books` (`lookup`); the apps call it through
+`books_lookup_requests` and `books_lookup_rank`.
 
 ```sh
 colophon --dir .owner import books books.json

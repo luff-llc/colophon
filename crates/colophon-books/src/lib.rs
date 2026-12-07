@@ -8,6 +8,7 @@
 
 pub mod exports;
 pub mod import;
+pub mod lookup;
 mod query;
 mod specs;
 use colophon_core::{

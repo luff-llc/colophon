@@ -17,9 +17,9 @@ use serde_json::{json, Value};
 
 /// `exports::Host` over this directory's session; keeps the last CLI error so a failure the
 /// import can't go on from is reported as the CLI would report it.
-struct CliHost<'a> {
-    session: &'a mut Session,
-    last: Option<CliError>,
+pub(crate) struct CliHost<'a> {
+    pub(crate) session: &'a mut Session,
+    pub(crate) last: Option<CliError>,
 }
 
 impl CliHost<'_> {

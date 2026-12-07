@@ -15,6 +15,7 @@ pub mod host;
 mod import;
 pub mod join;
 pub mod law;
+mod lookup;
 pub mod mcp;
 pub mod migrate;
 pub mod owner;

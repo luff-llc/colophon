@@ -16,8 +16,9 @@ a library's owner (in its own --dir):
                       --history public lets anyone read its history, which a person's library
                       needs for its member links to be checked elsewhere
   approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w]
-       [--yes]        let in the app, agent or device that printed <request>: no wider than it
-                      asked; the namespace options narrow it, --expires gives it an end
+       [--yes] [--dry-run]
+                      let in the app, agent or device that printed <request>: no wider than it
+                      asked; with no terminal it needs --yes; the namespace options narrow it, --expires gives it an end
   members [list]      everyone with access, with what they can do and when it ends, and the
                       person a member is linked to (checked against that person's history)
   members link <member> --project <library>
@@ -26,11 +27,11 @@ a library's owner (in its own --dir):
   members link <member> --proof <proof>
                       in the project library: check the person's proof at their home and keep it
   revoke <member>     end a member's access (its ID, a prefix of it, or its label)
-  keys add <request> [--yes]
+  keys add <request> [--yes] [--dry-run]
                       make another device's key a key of the library (it can then change
                       keys, let devices in and add its own passkey): the device checks the
                       change and signs it, pasted back here; run again once it is in effect
-  access <member> [--read a,b] [--propose a,b] [--write a,b] [--expires 30d|never] [--yes]
+  access <member> [--read a,b] [--propose a,b] [--write a,b] [--expires 30d|never] [--yes] [--dry-run]
                       give a member already in more, in place: namespaces it may read,
                       suggest to or change (never less), and a later end or none
   proposals [--namespace <namespace>]
@@ -61,6 +62,14 @@ a library's owner (in its own --dir):
   import saved <reader-export.json> [--dry-run]
                       bring a reading history in as this directory's device: a Booklist CSV or
                       the JSON export; a dry run reports what would change and writes nothing
+  lookup books --title <t> [--author <a>] [--isbn <i>]
+                      a book's editions and covers in outside catalogues (Open Library; Google
+                      Books with COLOPHON_GOOGLE_BOOKS_KEY), ranked sure/likely/unsure; only the
+                      title, author and ISBN are sent; needs no library
+  lookup covers [--dry-run] [--check] [--limit N]
+                      fill blank covers (and blank ISBN, year, pages) from sure or likely
+                      matches, never replacing a value; --check lists filled covers that look
+                      wrong; the report lists every write
 
 an app or agent asking to be let in:
   request --account <id> --home <url> --label <label> [--role agent|device|server]
@@ -448,8 +457,8 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
         | "proposals" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
-        | "home" | "homes" | "write" | "read" | "law" | "rename" | "say" | "inbox" | "sign"
-        | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
+        | "home" | "homes" | "write" | "read" | "law" | "lookup" | "rename" | "say" | "inbox"
+        | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "mcp-status" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),

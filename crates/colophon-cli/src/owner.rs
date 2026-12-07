@@ -63,6 +63,35 @@ fn ok(value: Value, text: String) -> Reply {
     }
 }
 
+/// The answer to a preview: `--yes` goes ahead; otherwise the person is asked on the terminal,
+/// and with no terminal nothing happens, so a script never applies what it printed unasked.
+fn agree(env: &mut Env, o: &Opts, question: &str, refused: &str) -> CliResult<()> {
+    if o.has("--yes") || o.has("-y") {
+        return Ok(());
+    }
+    match env.confirm.as_mut() {
+        Some(ask) => {
+            if ask(question) {
+                Ok(())
+            } else {
+                Err(usage(refused))
+            }
+        }
+        None => Err(usage(
+            "nothing changed: there is no terminal to ask on. Pass --yes to go ahead, or \
+             --dry-run to only see what it would do",
+        )),
+    }
+}
+
+/// What `--dry-run` answers after the preview: nothing was signed or sent.
+fn dry_run() -> Reply {
+    ok(
+        json!({"ok": true, "dryRun": true}),
+        "Nothing changed (dry run).".into(),
+    )
+}
+
 /// Run `name` with its own options.
 pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> CliResult<Reply> {
     match name {
@@ -121,7 +150,8 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             let s = acting(env, wanted)?;
             crate::law::run(env, s, rest)
         }
-        "import" => {
+        "lookup" if !crate::lookup::needs_library(rest) => crate::lookup::books(env, rest),
+        "lookup" | "import" => {
             // The owner's device when this directory holds a library's key; otherwise the one
             // member here, within its own access.
             let s = if list_members(&env.root)?.iter().any(|m| m.name == OWNER) {
@@ -131,6 +161,12 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
                 s.sync(env)?;
                 s
             };
+            if name == "lookup" {
+                return match rest.first().map(String::as_str) {
+                    Some("covers") => crate::lookup::covers(env, s, rest),
+                    _ => Err(usage("lookup books --title <title> [--author <a>] [--isbn <i>], or lookup covers [--dry-run] [--check] [--limit N]")),
+                };
+            }
             crate::import::run(env, s, rest)
         }
         other => Err(usage(format!("unknown command `{other}`"))),
@@ -1112,7 +1148,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
             "--service",
             "--purposes",
         ],
-        &["--yes", "-y"],
+        &["--yes", "-y", "--dry-run"],
     )?;
     let [line] = o.positionals.as_slice() else {
         return Err(usage(
@@ -1165,13 +1201,10 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         info.member,
         describe(&terms),
     ));
-    if !(o.has("--yes") || o.has("-y")) {
-        if let Some(ask) = env.confirm.as_mut() {
-            if !ask("Let it in? [y/N] ") {
-                return Err(usage("not let in"));
-            }
-        }
+    if o.has("--dry-run") {
+        return Ok(dry_run());
     }
+    agree(env, &o, "Let it in? [y/N] ", "not let in")?;
     approve_request(&mut s, &raw, terms.clone())?;
     s.sync(env)?;
     Ok(ok(
@@ -1322,12 +1355,11 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
         if !held {
             let me = owner.id().to_string();
             let records = [json!({"namespace": name, "access": "write"})];
-            let action = owner.engine.account().begin_widen(
-                &old.member,
-                &records,
-                &[me],
-                fresh()?,
-            )?;
+            let action =
+                owner
+                    .engine
+                    .account()
+                    .begin_widen(&old.member, &records, &[me], fresh()?)?;
             owner.act(action)?;
             owner.sync(env)?;
         }
@@ -1973,7 +2005,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     let o = Opts::parse(
         rest,
         &["--read", "--propose", "--write", "--expires"],
-        &["--yes", "-y"],
+        &["--yes", "-y", "--dry-run"],
     )?;
     let [target] = o.positionals.as_slice() else {
         return Err(usage(
@@ -2033,13 +2065,10 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         m.member.id,
         said.join("; ")
     ));
-    if !(o.has("--yes") || o.has("-y")) {
-        if let Some(ask) = env.confirm.as_mut() {
-            if !ask("Give it this? [y/N] ") {
-                return Err(usage("nothing changed"));
-            }
-        }
+    if o.has("--dry-run") {
+        return Ok(dry_run());
     }
+    agree(env, &o, "Give it this? [y/N] ", "nothing changed")?;
     let me = s.id().to_string();
     if !records.is_empty() {
         let action = s.engine.account().begin_widen(
@@ -2131,7 +2160,7 @@ pub fn parse_key_signature(line: &str, signer: &str) -> CliResult<Vec<u8>> {
 /// slot). Every step looks at what the library already holds, so it can be run again.
 fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     use colophon_core::v05::descriptor::Controller;
-    let o = Opts::parse(rest, &[], &["--yes", "-y"])?;
+    let o = Opts::parse(rest, &[], &["--yes", "-y", "--dry-run"])?;
     let [verb, line] = o.positionals.as_slice() else {
         return Err(usage("keys add <the key request the device shows>"));
     };
@@ -2216,13 +2245,15 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         "\"{label}\" asks to become a key of library {account}, able to {}.\n  Its key: {id}",
         describe_roles(&roles)
     ));
-    if !(o.has("--yes") || o.has("-y")) {
-        if let Some(ask) = env.confirm.as_mut() {
-            if !ask("Make it a key of this library? [y/N] ") {
-                return Err(usage("nothing changed"));
-            }
-        }
+    if o.has("--dry-run") {
+        return Ok(dry_run());
     }
+    agree(
+        env,
+        &o,
+        "Make it a key of this library? [y/N] ",
+        "nothing changed",
+    )?;
     let change = Change::add_controllers(vec![controller]);
     let action = s.engine.account().begin_transition(
         &change,
