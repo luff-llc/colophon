@@ -34,7 +34,7 @@ const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
  * Reading stops at the first byte (the refusal then closes the connection), so a sender cannot
  * make the home buffer anything.
  */
-async function carriesNoBody(req) {
+export async function carriesNoBody(req) {
   const declared = req.headers['content-length'];
   if (declared !== undefined && declared !== '0') return false;
   if (!req.headers['transfer-encoding']) {
@@ -994,6 +994,14 @@ export class HomeSlot {
         default: throw new HttpError(r.status ?? 404, 'Not found');
       }
     });
+  }
+
+  /** Judge a release while the slot is locked, before the relay takes it out of dispatch. */
+  async authorizeCopyRelease(req) {
+    const { HttpError } = this.deps;
+    await this.rateGate(req, 'release');
+    if (await this.settleForRead() === 'due') throw new HttpError(503, 'The home is unavailable');
+    await this.access(req, 'release', undefined, null, Buffer.alloc(0));
   }
 
   /** A principal's replay rows (`{key, at}`) as the module counts them at `now` (§12.4): how many

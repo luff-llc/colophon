@@ -62,6 +62,10 @@ AccountEngine.blob_availability
 AccountEngine.blob_chunk
 AccountEngine.blob_manifest_json
 AccountEngine.budget_scope_unavailable
+AccountEngine.combine_plan_json
+AccountEngine.combine_run
+AccountEngine.copy_plan_json
+AccountEngine.copy_run
 AccountEngine.controllers
 AccountEngine.exchange_abort
 AccountEngine.exchange_answer
@@ -131,6 +135,7 @@ AccountEngine.status
 AccountEngine.stream_begin_call
 AccountEngine.stream_client
 AccountEngine.suggest_signers
+AccountEngine.test_copy_law_json
 AccountEngine.tools_json
 AccountEngine.transfer_seed
 AccountEngine.verdict_of

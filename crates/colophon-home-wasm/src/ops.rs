@@ -455,6 +455,8 @@ enum Class {
     /// `POST {base}/routes` or `DELETE {base}/routes/<route ID>`: notice-route upkeep by the
     /// route's owner.
     RouteWrite,
+    /// Release an appointed test copy under its own amend rule.
+    ReleaseCopy,
     /// `POST {base}/stream/ticket` (0.6 draft): a `colophon.home.stream` call mints a stream
     /// ticket for the principal that signed it.
     StreamTicket,
@@ -544,6 +546,12 @@ fn access(req: &Value) -> R<Value> {
         ("stream", None) => match method {
             "GET" => Class::RecordsRead,
             _ => return not_allowed("GET"),
+        },
+        ("release", None) => match method {
+            "POST" if str_of(req, "path")?.strip_prefix("/release?generation=")
+                .is_some_and(|g| colophon_core::v05::encoding::is_lower_hex(g, 32)) => Class::ReleaseCopy,
+            "POST" => return answer(400),
+            _ => return not_allowed("POST"),
         },
         ("routes", None) => match method {
             "GET" => Class::RecordsRead,

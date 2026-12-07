@@ -395,6 +395,9 @@ pub(crate) struct State {
     playback_order: std::collections::BTreeMap<String, (u64, String, String)>,
 }
 impl State {
+    pub(crate) fn publication_digest(&self, key: &str) -> Option<&str> {
+        self.sidecar.publication_digest(key)
+    }
     pub fn new(namespace: &str, kinds: Option<&Arc<Kinds>>) -> Self {
         Self {
             projection: ProjectionState::new(namespace, kinds),
@@ -413,13 +416,13 @@ impl State {
         // by the sidecar, which answers `blob` and `blobs`, also where kinds are declared.
         if matches!(
             op.kind.as_str(),
-            "colophon.blobPublish" | "colophon.blobReference"
+            "colophon.blobPublish" | "colophon.blobReference" | crate::imports::BATCH_KIND
         ) && matches!(self.projection, ProjectionState::Kinds { .. })
         {
-            self.sidecar.apply(&mut self.projection, op, context);
+            self.sidecar.apply(&mut self.projection, op, context, kind);
             return;
         }
-        // Kind documents decide everything else about their namespace: no import sidecar.
+        // Kind documents decide ordinary writes in their namespace.
         if let ProjectionState::Kinds {
             state,
             invalid_operations,
@@ -428,7 +431,7 @@ impl State {
             invalid_operations.extend(state.apply_with_rejection(op, kind));
             return;
         }
-        self.sidecar.apply(&mut self.projection, op, context);
+        self.sidecar.apply(&mut self.projection, op, context, kind);
         if matches!(
             op.kind.as_str(),
             "position" | "setState" | "recoverPosition" | "completePlayback"

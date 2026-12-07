@@ -501,6 +501,23 @@ pub fn select_member(root: &Path, wanted: Option<&str>) -> CliResult<MemberDir> 
     }
 }
 
+/// Hold an existing member still while reading, without creating or sweeping any files.
+pub(crate) fn snapshot_lock(dir: &MemberDir) -> CliResult<MemberLock> {
+    let d = dir.open(false)?;
+    let fd = rustix::fs::openat(
+        &d.fd,
+        "lock",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| os_error("source member lock", e))?;
+    check_private(&fd, false, "source member lock")?;
+    let file = File::from(fd);
+    file.try_lock_shared()
+        .map_err(|_| CliError::local("the source member is in use"))?;
+    Ok(MemberLock { _file: file })
+}
+
 /// The exclusive lock a process holds while it acts as a member. Dropped, it is released.
 #[derive(Debug)]
 pub struct MemberLock {
@@ -555,6 +572,12 @@ impl Replica {
             dir: Arc::new(member.open(true)?.sub("replica", true)?),
         })
     }
+    pub(crate) fn snapshot(member: &MemberDir) -> CliResult<Self> {
+        Ok(Self {
+            dir: Arc::new(member.open(false)?.sub("replica", false)?),
+        })
+    }
+
     /// Every stored path, sorted; hidden and temporary files are not listed.
     pub fn listing(&self) -> CliResult<Vec<String>> {
         let mut out = Vec::new();

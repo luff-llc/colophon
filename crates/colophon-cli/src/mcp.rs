@@ -76,6 +76,64 @@ impl Surface for MemberTools<'_> {
     }
 }
 
+// Selecting a second local replica requires the local device surface. An HTTP bearer,
+// relay pairing or agent grant is scoped to a single member.
+struct LocalTools<'a>(MemberTools<'a>);
+
+impl LocalTools<'_> {
+    fn can_select_library(&self) -> bool {
+        use colophon_core::v05::account::Standing;
+        match self.0.session.engine.account().me() {
+            Standing::Controller(_) => true,
+            Standing::Member(m) => m.member.kind == colophon_core::model::MemberKind::Device && m.member.revoked_at.is_none(),
+            _ => false,
+        }
+    }
+}
+
+impl Surface for LocalTools<'_> {
+    fn list(&mut self) -> Vec<Spec> {
+        let mut tools = self.0.list();
+        tools.push(Spec {
+            name:"copy".into(), description:"Make a test copy of this member’s readable records.".into(),
+            input_schema:serde_json::json!({"type":"object","required":["from"],"additionalProperties":false,"properties":{"from":{"type":"string"},"expires":{"type":"string"},"dry-run":{"type":"boolean"}}}),
+            effect:Some(colophon_core::domain::Effect::Write),
+        });
+        if !self.can_select_library() { return tools; }
+        tools.push(Spec {
+            name: "combine".into(),
+            description: "Combine another local library into this member’s library. Set from to a library ID or one of its local members. Use dry-run for a preview.".into(),
+            input_schema: serde_json::json!({"type":"object","required":["from","into"],
+                "additionalProperties":false,"properties":{"from":{"type":"string"},"into":{"type":"string"},
+                "keep-key":{"type":"array","items":{"type":"string"}},"dry-run":{"type":"boolean"}}}),
+            effect: Some(colophon_core::domain::Effect::Write),
+        });
+        tools
+    }
+    fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
+        if tool == "copy" {
+            let options = match serde_json::from_value(input) {
+                Ok(opts) => opts, Err(e) => return Called::Failed(crate::error::CliError::Usage(e.to_string()).to_json()),
+            };
+            return match crate::copy::run(self.0.env, Some(&self.0.session), options) {
+                Ok(r) => Called::Reply(r.value), Err(e) => Called::Failed(e.to_json()),
+            };
+        }
+        if tool == "combine" {
+            if !self.can_select_library() { return Called::Unknown; }
+            let options = match serde_json::from_value(input) {
+                Ok(options) => options,
+                Err(e) => return Called::Failed(crate::error::CliError::Usage(e.to_string()).to_json()),
+            };
+            return match crate::combine::run(self.0.env, Some(&mut self.0.session), options) {
+                Ok(r) => Called::Reply(r.value),
+                Err(e) => Called::Failed(e.to_json()),
+            };
+        }
+        self.0.call(tool, input, request_id)
+    }
+}
+
 /// Serve the member `wanted` names over `input` and `output` until `input` ends.
 pub fn serve(
     env: &mut Env,
@@ -89,7 +147,7 @@ pub fn serve(
         "colophon mcp: serving member `{}` on standard input and output",
         session.member.name
     ));
-    let mut server = Server::new(MemberTools { env, session });
+    let mut server = Server::new(LocalTools(MemberTools { env, session }));
     run(&mut server, input, output)
 }
 

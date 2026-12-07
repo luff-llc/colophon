@@ -6031,3 +6031,506 @@ fn a_device_key_adopts_a_law_and_the_account_runs_under_it() {
     run(&mut f.account, &f.host, next);
     assert!(f.account.begin_law(old, sigs).is_err());
 }
+
+struct CombineFixture {
+    left: Fixture,
+    kept: Fixture,
+    reader: Option<Account>,
+    importer: Account,
+    interrupt_before_freeze: bool,
+}
+
+impl CombineHost for CombineFixture {
+    type Error = Failure;
+
+    fn source(&self) -> &Account {
+        &self.left.account
+    }
+
+    fn source_readers(&self) -> Vec<&Account> {
+        self.reader.iter().collect()
+    }
+
+    fn destination(&self) -> &Account {
+        &self.importer
+    }
+    fn destination_owner(&self) -> &Account {
+        &self.kept.account
+    }
+
+    fn import(
+        &mut self,
+        batches: Vec<(String, colophon_core::imports::ImportBatch)>,
+    ) -> Result<(), Failure> {
+        for (namespace, batch) in batches {
+            let action = self
+                .importer
+                .begin_write(
+                    &namespace,
+                    colophon_core::imports::BATCH_KIND,
+                    serde_json::to_value(&batch).unwrap(),
+                    Level::Write,
+                    self.kept.host.fresh(),
+                )?
+                .unwrap();
+            run(&mut self.importer, &self.kept.host, action);
+            assert!(self.importer.has_import(&namespace, &batch)?);
+        }
+        Ok(())
+    }
+
+    fn adopt(&mut self, evidence: LawEvidence) -> Result<(), Failure> {
+        let proofs = law_signatures(&self.kept.host, &evidence);
+        let action = self.kept.account.begin_law(evidence, proofs)?;
+        run(&mut self.kept.account, &self.kept.host, action);
+        Ok(())
+    }
+
+    fn publish_destination(&mut self) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn record_successor(&mut self, action: PendingAction) -> Result<(), Failure> {
+        run(&mut self.left.account, &self.left.host, action);
+        Ok(())
+    }
+
+    fn freeze(&mut self, evidence: LawEvidence) -> Result<(), Failure> {
+        if self.interrupt_before_freeze {
+            return Err(Failure::Unavailable("interrupted before freeze".into()));
+        }
+        let proofs = law_signatures(&self.left.host, &evidence);
+        let action = self.left.account.begin_law(evidence, proofs)?;
+        run(&mut self.left.account, &self.left.host, action);
+        Ok(())
+    }
+
+    fn publish_source(&mut self) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+#[test]
+fn combine_records_one_successor_and_resumes_after_interruption() {
+    let mut left = create_v(&["notes"], 0);
+    let writer = left.host.identity(41);
+    let write_terms = agent_terms("write");
+    let writer_request = request_for(
+        &left,
+        &left.host,
+        &writer,
+        "Writer",
+        "device",
+        write_terms.clone(),
+        T0,
+    );
+    admit(
+        &mut left,
+        &writer,
+        "Writer",
+        "device",
+        write_terms.clone(),
+        write_terms,
+    );
+    let left_home = appoint_home(&mut left);
+    let home_prefix = left.account.head().0 as usize;
+    let mut home = colophon_core::v05::history::home::HomeState::new(
+        left_home.clone(),
+        left.account.objects(),
+        vec![colophon_core::v05::history::home::ServingInterval {
+            from_ms: T0,
+            through_ms: None,
+        }],
+        T0,
+    )
+    .unwrap();
+    let mut reader = member_session(&left, &writer);
+    let record = write_note(&mut reader, &mut left.host, "first", "First")
+        .records
+        .remove(0);
+    left.account
+        .merge(
+            Incoming {
+                records: vec![record],
+                ..Default::default()
+            },
+            T0,
+        )
+        .unwrap();
+
+    let mut kept = create_v(&["notes"], 1);
+    let importer_id = kept.host.identity(42);
+    let request = request_for(
+        &kept,
+        &kept.host,
+        &importer_id,
+        "Importer",
+        "device",
+        agent_terms("write"),
+        T0,
+    );
+    let pairing = colophon_core::v05::pairing::scanned_request(
+        kept.account.id(),
+        &request.raw,
+        FailureLimiter::new().permit(T0).unwrap(),
+    )
+    .unwrap();
+    let mut grant = agent_terms("write");
+    grant["import"] = json!(true);
+    let action = kept
+        .account
+        .begin_grant_transition(
+            &Change::grant(&request.raw, grant),
+            &[kept.d.clone(), kept.k.clone()],
+            TransitionRule::Control,
+            pairing,
+        )
+        .unwrap();
+    run(&mut kept.account, &kept.host, action);
+    kept.account.record_due().unwrap();
+    let action = kept
+        .account
+        .begin_renew_shares(&importer_id, &[kept.d.clone()], kept.host.fresh())
+        .unwrap();
+    run(&mut kept.account, &kept.host, action);
+    appoint_home(&mut kept);
+    let importer = member_session(&kept, &importer_id);
+
+    let mut host = CombineFixture {
+        left,
+        kept,
+        reader: Some(reader),
+        importer,
+        interrupt_before_freeze: true,
+    };
+    let reader = host.reader.as_ref().unwrap();
+    let refusal = Account::combine_plan(reader, &[], &host.importer, &[]).unwrap_err();
+    assert!(matches!(refusal, Failure::BadSignature(_)));
+    let refusal = Account::combine_plan(&host.left.account, &[], &host.importer, &[]).unwrap_err();
+    assert!(refusal.detail().contains("No source member can read notes"));
+    let plan = Account::combine_plan(&host.left.account, &[reader], &host.importer, &[]).unwrap();
+    assert_eq!(plan.operations["notes"]["createNotebook"], 1);
+    assert!(host.importer.records().is_empty());
+
+    let refusal = Account::combine_run(&mut host, &["Mac".into()]).unwrap_err();
+    assert_eq!(refusal.detail(), "interrupted before freeze");
+    assert_eq!(host.importer.records().len(), 1);
+    let successor = host.left.account.combined_into().unwrap().clone();
+    assert_eq!(&successor.into, host.kept.account.id());
+    assert_eq!(successor.address, "https://home.example/");
+    assert!(!host.left.account.is_combined_frozen());
+    host.reader = Some(member_session(&host.left, &writer));
+    let draft = Account::combine_plan(
+        &host.left.account, &[host.reader.as_ref().unwrap()], &host.importer, &[],
+    ).unwrap();
+    assert_eq!(draft.already_imported, 1);
+    assert_eq!(draft.status.as_deref(), Some("Combined into home.example"));
+    assert_eq!(
+        draft.open_kept_library,
+        Some(format!("{} {}", successor.into, successor.address))
+    );
+    assert_eq!(draft.combined_into, Some(successor.clone()));
+
+    let mut reader = member_session(&host.left, &writer);
+    let record = write_note(&mut reader, &mut host.left.host, "second", "Second")
+        .records
+        .remove(0);
+    host.left
+        .account
+        .merge(
+            Incoming {
+                records: vec![record],
+                ..Default::default()
+            },
+            T0,
+        )
+        .unwrap();
+
+    host.reader = Some(member_session(&host.left, &writer));
+    host.interrupt_before_freeze = false;
+    Account::combine_run(&mut host, &["Mac".into()]).unwrap();
+    assert_eq!(host.importer.records().len(), 2);
+    let heads = (host.left.account.head(), host.kept.account.head());
+    Account::combine_run(&mut host, &["Mac".into()]).unwrap();
+    assert_eq!(heads, (host.left.account.head(), host.kept.account.head()));
+    assert_eq!(host.importer.records().len(), 2);
+
+    let mut objects = host.left.account.objects().clone();
+    let now = host.left.account.now_ms();
+    let mut fresh = Account::open(
+        objects.clone(),
+        vec![],
+        None,
+        Identity::Member(writer.clone()),
+        now,
+    )
+    .unwrap();
+    assert!(fresh.is_combined_frozen());
+    assert_eq!(fresh.combined_into(), Some(&successor));
+
+    // An existing device can read a closed private history even after the last home head expires.
+    use colophon_core::v05::write::calls::{
+        finish_history_read, prepare_history_read, HistoryReadSpec,
+    };
+    use colophon_core::v05::{calls, join, replay::MemoryReplayStore};
+    let now_later = now + HOUR;
+    let home_clock = colophon_core::v05::write::format_date(now_later);
+    let written = &objects.entries[home_prefix..];
+    assert_eq!(written.len(), 2, "the successor and the ordinary freeze");
+    for entry in written.iter().chain(written) {
+        let accepted = colophon_core::v05::history::home::admit(&home, entry, &home_clock);
+        accepted.result.unwrap();
+        home = accepted.state;
+    }
+    let account = host.left.account.id();
+    let reading = prepare_history_read(&HistoryReadSpec {
+        account,
+        as_of: (1, account.as_str()),
+        signing: &host.left.host.ids[&writer].public().signing,
+        audience: "https://home.example",
+        path: &join::history_page_path(0),
+        request_id: [7; 32],
+        created: &colophon_core::v05::write::format_date(now_later),
+    })
+    .unwrap();
+    let call = finish_history_read(
+        &reading,
+        &host.left.host.sign(std::slice::from_ref(reading.step()))[0],
+    )
+    .unwrap();
+    let verdict =
+        colophon_core::v05::history::verify_history(&objects, &Persisted::default(), now_later);
+    let view = calls::AccountView::from_history_verifier(&verdict, &objects, now_later).unwrap();
+    let homes = ["https://home.example".to_owned()];
+    let config = calls::CallConfig {
+        now_ms: now_later,
+        audiences: &homes,
+        home_endpoints: &homes,
+        call_origins: &Default::default(),
+        controller_purposes: &[],
+    };
+    let path = join::history_page_path(0);
+    let empty = digest(b"");
+    let request = calls::HomeRequest {
+        method: "GET",
+        path: &path,
+        body_sha256: &empty,
+        writes: &[],
+    };
+    assert!(calls::verify_home_request(
+        &call,
+        &view,
+        &config,
+        &mut MemoryReplayStore::new(),
+        &request
+    )
+    .is_ok());
+    let request = calls::HomeRequest {
+        path: "/changes",
+        ..request
+    };
+    assert!(calls::verify_home_request(
+        &call,
+        &view,
+        &config,
+        &mut MemoryReplayStore::new(),
+        &request
+    )
+    .is_err());
+    let joined = join::verify_at_head(
+        account,
+        1,
+        account.as_str(),
+        &writer,
+        &writer_request.raw,
+        &homes[0],
+        &[],
+        objects.entries.clone(),
+        now_later,
+    )
+    .unwrap();
+    let join::AtHead::Admitted(files) = joined else {
+        panic!("the existing device can restore the terminal history")
+    };
+    assert_eq!(files.len(), fresh.head().0 as usize);
+    assert!(verdict
+        .state
+        .as_ref()
+        .unwrap()
+        .current_homes()
+        .iter()
+        .all(|m| m.request.member_id() != left_home));
+    assert_eq!(
+        fresh.law_show().unwrap().value["combinedInto"],
+        json!(successor)
+    );
+    assert!(fresh
+        .begin_write(
+            "notes",
+            "createNotebook",
+            json!({"id":"third","title":"Third"}),
+            Level::Write,
+            [1; 32]
+        )
+        .is_err());
+    assert!(fresh
+        .begin_law_evidence(
+            LawChange::Amend(colophon_law::Law::single(colophon_law::Validator::Anyone)),
+            vec![],
+            &[host.left.d.clone()]
+        )
+        .is_err());
+
+    // Test the verifier with a correctly signed entry made after the freeze, independently of the builder.
+    use colophon_core::v05::write::{envelope, Header, Kind, Signature};
+    let (seq, previous) = fresh.head();
+    let late = colophon_core::v05::history::CombinedLibrary {
+        address: "https://another.example/".into(),
+        ..successor.clone()
+    };
+    let body = Kind::LibraryCombined(late)
+        .body(&Header {
+            seq: seq + 1,
+            previous: Some(previous),
+            issued: successor.at.clone(),
+            by: host.left.d.clone(),
+        })
+        .unwrap();
+    let signature = Signature {
+        signer: host.left.d.clone(),
+        signature: host.left.host.ids[&host.left.d].sign(&body).to_vec(),
+        assertion: None,
+    };
+    let late = envelope(&body, Some(&signature), &[], &[]).unwrap();
+    objects.entries.push(late.clone());
+    let verdict = colophon_core::v05::history::verify_history(&objects, &Persisted::default(), now);
+    assert!(matches!(
+        verdict.set_aside.get(&digest(&late)),
+        Some(Failure::Refused(Reason::NotGranted))
+    ));
+    fresh
+        .merge(
+            Incoming {
+                objects: Objects {
+                    entries: vec![late],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(fresh.head().0, seq);
+    assert_eq!(fresh.combined_into(), Some(&successor));
+}
+
+#[test]
+fn releasing_a_test_copy_requires_its_amend_key_and_the_exact_generation() {
+    use colophon_core::v05::{calls, replay::MemoryReplayStore};
+    let mut copy = create_v(&["notes"], 0);
+    let member = copy.host.identity(43);
+    admit(&mut copy, &member, "Reader", "device", terms("read"), terms("read"));
+    let home = appoint_home(&mut copy);
+    let release = HomeCall {
+        audience: "https://home.example/".into(),
+        method: "POST".into(),
+        path: format!("/release?generation={}", "a".repeat(32)),
+        body_sha256: digest(b""),
+        as_of: None,
+    };
+    let key = copy.host.ids[&copy.d].public().signing;
+    let action = copy.account.begin_home_call(&key, &release, [1; 32]).unwrap();
+    let signatures = copy.host.sign(action.steps());
+    assert!(copy.account.finish(action, signatures).is_err(), "ordinary libraries cannot be released");
+
+    let law = copy.account.test_copy_law((T0 + HOUR) as u64).unwrap();
+    let evidence = copy.account.begin_law_evidence(
+        LawChange::Amend(law), vec![], std::slice::from_ref(&copy.d),
+    ).unwrap();
+    let action = copy.account.begin_law(evidence.clone(), law_signatures(&copy.host, &evidence)).unwrap();
+    run(&mut copy.account, &copy.host, action);
+    let mut reader = member_session(&copy, &member);
+    let key = copy.host.ids[&member].public().signing;
+    let action = reader.begin_home_call(&key, &release, [2; 32]).unwrap();
+    let signatures = copy.host.sign(action.steps());
+    assert!(reader.finish(action, signatures).is_err(), "a read grant cannot release a copy");
+
+    let key = copy.host.ids[&copy.d].public().signing;
+    let action = copy.account.begin_home_call(&key, &release, [3; 32]).unwrap();
+    let call = run(&mut copy.account, &copy.host, action).artifact.unwrap();
+    hold_head_at(&mut copy.account, &copy.host, &home, T0);
+    let objects = copy.account.objects();
+    let verdict = colophon_core::v05::history::verify_history(objects, &Persisted::default(), T0);
+    let view = calls::AccountView::from_history_verifier(&verdict, objects, T0).unwrap();
+    let config = calls::CallConfig {
+        now_ms: T0,
+        audiences: std::slice::from_ref(&release.audience),
+        home_endpoints: std::slice::from_ref(&release.audience),
+        call_origins: &Default::default(),
+        controller_purposes: &[],
+    };
+    let checked = calls::HomeRequest {
+        method: &release.method,
+        path: &release.path,
+        body_sha256: &release.body_sha256,
+        writes: &[],
+    };
+    let mut replay = MemoryReplayStore::new();
+    let other_path = format!("/release?generation={}", "b".repeat(32));
+    let other = calls::HomeRequest { path: &other_path, ..checked };
+    assert!(calls::verify_home_request(&call, &view, &config, &mut replay, &other).is_err());
+    assert!(calls::verify_home_request(&call, &view, &config, &mut replay, &checked).is_ok());
+    assert!(calls::verify_home_request(&call, &view, &config, &mut replay, &checked).is_err());
+}
+
+#[test]
+fn combine_law_is_judged_under_the_kept_librarys_prior_law() {
+    let left = create_v(&["notes"], 0);
+    let mut kept = create_v(&["notes"], 1);
+    let labels = vec!["Mac".to_owned()];
+    let revision = kept.account.law_revision();
+    let plan = Account::combine_plan(&left.account, &[&left.account], &kept.account, &labels).unwrap();
+    let draft = colophon_law::file::parse_law(&plan.draft).unwrap();
+    assert!(draft.amend.keys().contains(&left.d));
+    let descriptor = left.host.raw_controller(&left.d, "Mac", &["approve", "control"]);
+    let evidence = kept.account.begin_law_evidence(
+        LawChange::Amend(draft), vec![descriptor], std::slice::from_ref(&left.d)).unwrap();
+    let proofs = law_signatures(&left.host, &evidence);
+    let action = kept.account.begin_law(evidence, proofs).unwrap();
+    let signatures = left.host.sign(action.steps());
+    assert!(kept.account.finish(action, signatures).is_err());
+    assert_eq!(kept.account.law_revision(), revision);
+
+    let evidence = Account::begin_combine_law_evidence(&left.account, &kept.account,
+        &labels, &kept.d).unwrap().unwrap();
+    let proofs = law_signatures(&kept.host, &evidence);
+    let action = kept.account.begin_law(evidence, proofs).unwrap();
+    run(&mut kept.account, &kept.host, action);
+    assert_eq!(kept.account.law_revision(), revision + 1);
+    // A resumed run after adoption must not add another copy of the selected validator.
+    assert!(Account::begin_combine_law_evidence(&left.account, &kept.account,
+        &labels, &kept.d).unwrap().is_none());
+}
+
+#[test]
+fn combine_frozen_law_denies_new_writes_and_amendments() {
+    let mut f = create(&["notes"]);
+    let device = f.host.identity(41);
+    let terms = agent_terms("write");
+    admit(&mut f, &device, "Writer", "device", terms.clone(), terms);
+    let frozen = colophon_law::Law::single(colophon_law::Validator::Nobody);
+    let evidence = f.account.begin_law_evidence(LawChange::Amend(frozen),
+        vec![], std::slice::from_ref(&f.d)).unwrap();
+    let action = f.account.begin_law(evidence.clone(), law_signatures(&f.host,&evidence)).unwrap();
+    run(&mut f.account, &f.host, action);
+    let member = Account::open(f.account.objects().clone(), f.account.records().to_vec(), None,
+        Identity::Member(device), f.account.now_ms()).unwrap();
+    assert!(member.write_denial("notes").is_some());
+
+    let open = colophon_law::Law::single(colophon_law::Validator::Anyone);
+    let evidence = f.account.begin_law_evidence(LawChange::Amend(open), vec![],
+        std::slice::from_ref(&f.d)).unwrap();
+    let action = f.account.begin_law(evidence.clone(), law_signatures(&f.host,&evidence)).unwrap();
+    let signatures = f.host.sign(action.steps());
+    assert!(f.account.finish(action, signatures).is_err());
+}

@@ -434,18 +434,25 @@ impl Account {
         if call {
             self.refuse_call_if_stopped()
         } else {
-            self.refuse_if_stopped()
+            self.refuse_if_stopped()?;
+            if self.is_combined_frozen() {
+                return Err(Failure::Refused(Reason::NotGranted));
+            }
+            Ok(())
         }
     }
 
-    fn writable_objects(&self) -> std::borrow::Cow<'_, Objects> {
+    pub(super) fn writable_objects(&self) -> std::borrow::Cow<'_, Objects> {
         self.d.verdict.writable_objects(&self.d.effective)
     }
 
     /// Writes need a clean history and no rollback (§13.3).
-    fn require_writable(&self) -> Result<()> {
+    pub(super) fn require_writable(&self) -> Result<()> {
         self.refuse_if_stopped()?;
         self.d.auth.require_clean()?;
+        if self.is_combined_frozen() {
+            return Err(Failure::Refused(Reason::NotGranted));
+        }
         if self.d.verdict.rollback {
             return Err(Failure::Refused(Reason::Rollback));
         }
@@ -482,7 +489,7 @@ impl Account {
         }
     }
 
-    fn batch_action(&self, name: &str, batch: PendingBatch) -> PendingAction {
+    pub(super) fn batch_action(&self, name: &str, batch: PendingBatch) -> PendingAction {
         let steps = batch.steps().to_vec();
         self.pending_for(name, Work::Batch(batch), steps)
     }

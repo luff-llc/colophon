@@ -79,6 +79,7 @@ public struct ExistingLibrary: Sendable {
     public private(set) var session: ColophonSession?
     public private(set) var isWorking = false
     public private(set) var notice: LibraryNotice?
+    public var combinedInto: LibrarySuccessor? { session?.combinedInto }
     public var canAskAnotherDevice: Bool { false }
     public var unsentItemsIfLeft: Int? {
         guard let session, session.hasUsableContent,
@@ -195,6 +196,17 @@ public struct ExistingLibrary: Sendable {
     public func start() async {
         guard !isWorking, session == nil, pendingAdoption == nil else { return }
         await performLaunch()
+    }
+
+    /// Preview combining the open library into another open library.
+    /// Returns the same JSON plan as the kit and the CLI.
+    public func previewCombine(into kept: ColophonSession, keepKeys: [String] = []) async throws -> Data {
+        guard let source = session else { throw SessionError.notReady }
+        let intoEngine = try await kept.worker.requireOpenEngine()
+        let destination = try await intoEngine.run { $0 }
+        let plan = try await source.worker.previewCombine(into: destination, keepKeys: keepKeys)
+        guard session === source else { throw SessionError.destinationChanged }
+        return Data(plan.utf8)
     }
 
     public func adopt(_ existing: ExistingLibrary) async {
@@ -373,6 +385,12 @@ public struct ExistingLibrary: Sendable {
             var keepSession = false
             defer { if !keepSession { candidate.stopSync() } }
             if note.home != nil { await candidate.syncNow() }
+            if candidate.combinedInto != nil, candidate.libraryID == note.account, !candidate.hasUsableContent {
+                session = candidate
+                state = .open(.returning)
+                keepSession = true
+                return
+            }
             if candidate.members.contains(where: { $0.id == memberID && $0.revokedAt != nil }) {
                 state = .removed(RemovedDevice(since: nil, canStillRead: candidate.hasUsableContent))
                 return
@@ -1163,11 +1181,24 @@ public struct ExistingLibrary: Sendable {
         await useLibrary(address: Self.address(account: found.account, home: found.home))
     }
 
+    public func openKeptLibrary() async {
+        guard !isWorking, let successor = combinedInto,
+              let target = Self.parseAddress("\(successor.into) \(successor.address)") else {
+            if !isWorking { notice = LibraryNotice(kind: .couldNotFinish) }
+            return
+        }
+        await switchLibrary(to: target)
+    }
+
     public func useLibrary(address: String) async {
         guard canUseAnotherLibrary, let target = Self.parseAddress(address) else {
             if !isWorking { notice = LibraryNotice(kind: .couldNotFinish) }
             return
         }
+        await switchLibrary(to: target)
+    }
+
+    private func switchLibrary(to target: (account: String, home: URL)) async {
         var setAside = false
         await manage { session in
             guard target.account != session.libraryID, let account = session.libraryID,

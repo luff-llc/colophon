@@ -185,7 +185,20 @@ impl Session {
     /// Open a joined member: take its lock, read its key and state, open and unlock the engine
     /// and take back its request ledger.
     pub fn open(env: &Env, dir: MemberDir) -> CliResult<Self> {
-        let held = lock(&dir)?;
+        Self::open_impl(env, dir, true)
+    }
+
+    /// Read the last verified replica without committing source ledger state.
+    pub(crate) fn open_snapshot(env: &Env, dir: MemberDir) -> CliResult<Self> {
+        Self::open_impl(env, dir, false)
+    }
+
+    fn open_impl(env: &Env, dir: MemberDir, persist: bool) -> CliResult<Self> {
+        let held = if persist {
+            lock(&dir)?
+        } else {
+            crate::dir::snapshot_lock(&dir)?
+        };
         let member = MemberFile::load(&dir)?;
         if !member.joined {
             return Err(CliError::standing(
@@ -199,7 +212,11 @@ impl Session {
             return Err(CliError::local("the key file is not this member's"));
         }
         let state = state::load(&dir)?;
-        let replica = Replica::open(&dir)?;
+        let replica = if persist {
+            Replica::open(&dir)?
+        } else {
+            Replica::snapshot(&dir)?
+        };
         let listing = replica.listing()?;
         let mut options = EngineOptions::new(&member.account, *key.seal);
         options.namespaces = member.namespaces.clone();
@@ -242,7 +259,7 @@ impl Session {
             seal_nonce: fresh()?,
             _lock: held,
         };
-        if !settled.is_empty() {
+        if persist && !settled.is_empty() {
             s.commit_ledger()?;
         }
         Ok(s)
@@ -425,6 +442,37 @@ impl Session {
         Ok(stores)
     }
 
+    /// Sign and record an amendment under the law currently in force.
+    pub(crate) fn adopt(
+        &mut self,
+        evidence: colophon_core::v05::account::LawEvidence,
+    ) -> CliResult<()> {
+        let signature = SignatureResult {
+            signature: self.sign_raw(&evidence.statement_bytes()),
+            assertion: None,
+        };
+        let action = self.engine.account().begin_law(evidence, vec![signature])?;
+        self.act(action)?;
+        Ok(())
+    }
+
+    pub(crate) fn publish_imports(
+        &mut self,
+        batches: Vec<(String, colophon_core::imports::ImportBatch)>,
+    ) -> CliResult<()> {
+        for (namespace, batch) in batches {
+            let action = self
+                .engine
+                .begin_import(&namespace, &batch, fresh()?)?
+                .map_err(|denial| CliError::refused(&denial.reason, &denial.detail))?;
+            self.act(action)?;
+            if !self.engine.account().has_import(&namespace, &batch)? {
+                return Err(CliError::local("the destination did not admit the import"));
+            }
+        }
+        Ok(())
+    }
+
     /// This device key's raw signature (`r ‖ s`) over exact bytes: a law statement's evidence.
     pub fn sign_raw(&self, bytes: &[u8]) -> Vec<u8> {
         self.identity.sign(bytes).to_vec()
@@ -456,6 +504,24 @@ impl Session {
     /// Store blob chunks this member sealed in its replica; the next sync uploads them.
     pub fn store_chunks(&self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
         self.replica.store(stores)
+    }
+
+    /// Sign an empty, generation-bound request to release this test copy's home slot.
+    pub fn sign_copy_release(&mut self, path: &str, now: i64) -> CliResult<Vec<u8>> {
+        use colophon_core::v05::account::HomeCall;
+        use colophon_core::v05::encoding::digest;
+        self.engine.advance(now)?;
+        let call = HomeCall {
+            audience: self.member.home.trim_end_matches('/').to_owned(),
+            method: "POST".into(),
+            path: path.into(),
+            body_sha256: digest(b""),
+            as_of: None,
+        };
+        let action = self.engine.account().begin_home_call(
+            &self.identity.public().signing, &call, fresh()?,
+        )?;
+        self.sign_artifact(action)
     }
 
     /// A call this member signs for a service (§12.3): the envelope's bytes, for the service to
@@ -512,6 +578,19 @@ impl Session {
             .into_iter()
             .find(|t| t.name == tool)
             .and_then(|t| t.effect)
+    }
+
+    /// Sync a step that must finish before a multi-library operation can continue.
+    pub(crate) fn sync_required(&mut self, env: &mut Env) -> CliResult<()> {
+        let outcome = self.sync(env)?;
+        if let Some(detail) = outcome
+            .stopped
+            .or_else(|| outcome.faults.into_iter().next())
+            .or_else(|| outcome.warnings.into_iter().next())
+        {
+            return Err(CliError::refused("unavailable", &detail));
+        }
+        Ok(())
     }
 
     /// Catch up with every current home of the account and publish what this member holds

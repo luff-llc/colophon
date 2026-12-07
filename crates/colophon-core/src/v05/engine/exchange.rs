@@ -632,7 +632,7 @@ fn json_post() -> Vec<(String, String)> {
 impl<S: RecordSource> Engine<S> {
     /// The homes this account names and their endpoints, as the verified state has them.
     pub fn exchange_homes(&self) -> Vec<crate::v05::account::HomeInfo> {
-        self.account.homes()
+        self.account.authority_exchange_homes()
     }
 
     /// Give the engine the call the host built for the request `NeedCall` named. It is bound to
@@ -714,8 +714,7 @@ impl<S: RecordSource> Engine<S> {
         // A stopped reader runs no exchange pass (§1 "A stop"): it accepts no head and asks no call.
         self.account.refuse_call_if_stopped()?;
         let info = self
-            .account
-            .homes()
+            .exchange_homes()
             .into_iter()
             .find(|h| h.id == home)
             .ok_or_else(|| malformed("not a home of this account"))?;
@@ -797,8 +796,10 @@ impl<S: RecordSource> Engine<S> {
                 h.batch_off_pass = false;
             }
             h.phase = match phase {
+                Phase::Head if self.account.is_combined_frozen() => Phase::PushAuthority,
                 Phase::Head => Phase::PullAuthority,
                 Phase::PullAuthority => Phase::PushAuthority,
+                Phase::PushAuthority if self.account.is_combined_frozen() => Phase::Done,
                 Phase::PushAuthority => Phase::Pending,
                 Phase::Pending => Phase::Changes,
                 Phase::Changes => Phase::PushBlobs,

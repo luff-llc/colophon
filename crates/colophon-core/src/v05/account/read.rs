@@ -675,7 +675,19 @@ impl Account {
 
     /// The homes (§13.1), current and pending removal.
     pub fn homes(&self) -> Vec<HomeInfo> {
-        let st = self.d.auth.state();
+        self.homes_at(self.d.auth.state())
+    }
+
+    pub(crate) fn authority_exchange_homes(&self) -> Vec<HomeInfo> {
+        if self.is_combined_frozen() {
+            if let Some(before) = self.authority_prefix(self.head().0.saturating_sub(1)) {
+                return self.homes_at(&before);
+            }
+        }
+        self.homes()
+    }
+
+    fn homes_at(&self, st: &crate::v05::history::State) -> Vec<HomeInfo> {
         let primary = st.keyring().policy.primary_home().map(str::to_string);
         st.members()
             .iter()

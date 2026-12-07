@@ -107,6 +107,9 @@ pub(crate) struct ImportState {
     invalid: BTreeSet<String>,
 }
 impl ImportState {
+    pub(crate) fn publication_digest(&self, key: &str) -> Option<&str> {
+        self.batches.get(key)?.get("digest")?.as_str()
+    }
     pub(crate) fn bind_admitted_prefix(&mut self, prefix: String) {
         self.revision = prefix;
     }
@@ -141,6 +144,7 @@ impl ImportState {
         &self,
         payload: &Value,
         projection: &ProjectionState,
+        declared: Option<&crate::v05::kinds::Kind>,
     ) -> Result<ImportBatch> {
         ensure(
             canonical(payload)?.len() <= MAX_BATCH_BYTES,
@@ -179,6 +183,14 @@ impl ImportState {
                 "Nested engine command",
             )?;
             ensure(child.payload.is_object(), "Invalid import child payload")?;
+            if matches!(projection, ProjectionState::Kinds { .. }) {
+                ensure(crate::domains::import::preserves_identity(&batch, &self.namespace),
+                    "a declared kind needs a single current import")?;
+                let kind = declared.filter(|k| k.name == child.kind)
+                    .ok_or_else(|| Error("Unknown import child kind".into()))?;
+                kind.check(&child.payload).map_err(|why| Error(why.into()))?;
+                continue;
+            }
             let spec = crate::domain::module(&self.namespace)
                 .and_then(|m| m.operations().into_iter().find(|s| s.name == child.kind))
                 .ok_or_else(|| Error("Unknown import child kind".into()))?;
@@ -192,7 +204,8 @@ impl ImportState {
                     "Invalid notes import child",
                 )?;
             }
-            if creates_identity(&self.namespace, &child.kind, &child.payload) {
+            if !crate::domains::import::preserves_identity(&batch, &self.namespace)
+                && creates_identity(&self.namespace, &child.kind, &child.payload) {
                 if let Some(id) = child.payload["id"].as_str() {
                     ensure(
                         !projection
@@ -237,6 +250,7 @@ impl ImportState {
         projection: &mut ProjectionState,
         op: &OperationView,
         context: &AuthorContext,
+        kind: crate::v05::kinds::FoldContext<'_>,
     ) {
         // Every admitted attempt invalidates overlay cursors, including refused engine commands.
         let previous_revision = self.revision.clone();
@@ -250,7 +264,7 @@ impl ImportState {
                 self.invalid.insert(op.id.clone());
                 return;
             }
-            let Ok(batch) = self.validate_batch(&op.payload, projection) else {
+            let Ok(batch) = self.validate_batch(&op.payload, projection, kind.kind) else {
                 self.invalid.insert(op.id.clone());
                 return;
             };
@@ -291,7 +305,11 @@ impl ImportState {
                         id,
                     ));
                 }
-                projection.apply_with_context(&child_op, context, child.baseline);
+                if let ProjectionState::Kinds { state, invalid_operations } = projection {
+                    invalid_operations.extend(state.apply_with_rejection(&child_op, kind));
+                } else {
+                    projection.apply_with_context(&child_op, context, child.baseline);
+                }
                 outputs.insert(child.key.clone(), id);
             }
             for (candidate, id) in batch.alternatives.iter().zip(alternative_ids) {

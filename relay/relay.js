@@ -7,7 +7,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { appendLines, writeAll } from './files.js';
 import { failingChecks, healthChecks } from './health.js';
-import { HomeKey, HomeModule, HomeSlot, ModuleError, SUSPENSION_FILE, isCanonicalHomePath, moduleMemoryBytes } from './home.js';
+import { carriesNoBody, HomeKey, HomeModule, HomeSlot, ModuleError, SUSPENSION_FILE, isCanonicalHomePath, moduleMemoryBytes } from './home.js';
 import { streamOptions } from './stream.js';
 import {
   ProvisionReplay, ProvisionTable, REPLAY_DIR, TABLE_FILE, clientAddressConfig, tableKind, clientAddressResolver, isJsonType, memberRequest,
@@ -1199,6 +1199,34 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     return endResponse(res, 204, {}, undefined, ignoredUpload(req));
   }
 
+  /** Release a provisioned test copy on the same listener that serves its library. */
+  async function releaseCopy(req, res, name) {
+    if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed', { allow: 'POST' });
+    const path = `/v1/libraries/${name}/release?generation=`;
+    const generation = req.url.slice(path.length);
+    if (!req.url.startsWith(path) || !/^[0-9a-f]{32}$/.test(generation)) {
+      throw new HttpError(400, 'Release needs the slot generation');
+    }
+    if (!await carriesNoBody(req)) throw new HttpError(400, 'A release request takes no body', { connection: 'close' });
+    const started = await afterRelease(name, async () => {
+      const entry = table.get(name);
+      if (configured.has(name) || entry?.account !== name) throw notProvisioned();
+      if (generationOf(name) !== generation) {
+        throw new HttpError(409, 'The slot has another generation', {}, { result: 'refused:staleGeneration' });
+      }
+      if (!homeSlots.has(name)) throw new HttpError(503, 'Slot release unavailable');
+      const s = await slot(name);
+      return s.home.lock(async () => {
+        await s.home.authorizeCopyRelease(req);
+        return startRelease(name, entry, { force: true });
+      });
+    });
+    if (!started || !await started.done) {
+      throw new HttpError(503, 'The slot could not be released now; try again', { 'retry-after': '60' }, { result: 'unavailable' });
+    }
+    return endResponse(res, 204, {}, undefined, ignoredUpload(req));
+  }
+
   /** Finishes a delete that stopped after its slot left dispatch: its directory (if still there)
    * is renamed aside and its row removed, under the provisioning lock (the caller's), then the
    * directory is removed. Resolves true. */
@@ -1295,9 +1323,14 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (scope !== 'all' && (scope === 'private') !== privatePath(url.pathname)) throw new HttpError(404, 'Not found');
     if (provisioning.enabled && url.pathname === '/v1/provision') return door(req, res);
     if (url.pathname.startsWith('/v1/operator/')) return operator(req, res, url);
-    const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|routes|stream)(?:\/(.*))?)?$/.exec(url.pathname);
+    const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|routes|stream|release)(?:\/(.*))?)?$/.exec(url.pathname);
     if (!route) throw new HttpError(404, 'Not found');
     const [, name, section, recordPath] = route;
+    // The release drains the slot's requests, so it must run outside the slot's work count.
+    if (section === 'release') {
+      if (recordPath !== undefined || !SLOT.test(name)) throw new HttpError(404, 'Not found');
+      return releaseCopy(req, res, name);
+    }
     // With provisioning on, a slot this home does not hold is named as such (an app asks for its
     // slot at the door); off, it is the 0.3 answer, unchanged.
     if (provisioning.enabled && !homeSlots.has(name) && !auth.has(name)) {

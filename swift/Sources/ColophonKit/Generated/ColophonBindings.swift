@@ -1485,9 +1485,30 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func budgetScopeUnavailable() throws  -> [String]
     
     /**
+     * Preview a combine with this engine as source signer and other engines as source readers.
+     */
+    func combinePlanJson(readers: [AccountEngine], into: AccountEngine, keepKeys: [String]) throws  -> String
+    
+    /**
+     * Check whether the combine is complete. An incomplete combine needs the host's signers
+     * and storage for both libraries.
+     */
+    func combineRun(readers: [AccountEngine], into: AccountEngine, keepKeys: [String]) throws 
+    
+    /**
      * The controllers of the verified keyring.
      */
     func controllers() throws  -> [Controller]
+    
+    /**
+     * Counts in this source member's readable snapshot.
+     */
+    func copyPlanJson() throws  -> String
+    
+    /**
+     * Return the detached publications for the destination host to sign with begin_import.
+     */
+    func copyRun(into: AccountEngine) throws  -> String
     
     /**
      * Answer the request with `ticket`. Everything the home sent is verified before anything
@@ -1787,6 +1808,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Controllers (IDs) that together meet the rule `need`, from those the host can sign with.
      */
     func suggestSigners(available: [String], need: SignerNeed) throws  -> [String]
+    
+    /**
+     * Draft for the fresh library's ordinary law-adoption flow.
+     */
+    func testCopyLawJson(expiresMs: UInt64) throws  -> String
     
     /**
      * The tools this session can call (JSON array).
@@ -2656,6 +2682,36 @@ open func budgetScopeUnavailable()throws  -> [String]  {
 }
     
     /**
+     * Preview a combine with this engine as source signer and other engines as source readers.
+     */
+open func combinePlanJson(readers: [AccountEngine], into: AccountEngine, keepKeys: [String])throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_combine_plan_json(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeAccountEngine.lower(readers),
+        FfiConverterTypeAccountEngine_lower(into),
+        FfiConverterSequenceString.lower(keepKeys),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Check whether the combine is complete. An incomplete combine needs the host's signers
+     * and storage for both libraries.
+     */
+open func combineRun(readers: [AccountEngine], into: AccountEngine, keepKeys: [String])throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_combine_run(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeAccountEngine.lower(readers),
+        FfiConverterTypeAccountEngine_lower(into),
+        FfiConverterSequenceString.lower(keepKeys),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * The controllers of the verified keyring.
      */
 open func controllers()throws  -> [Controller]  {
@@ -2663,6 +2719,31 @@ open func controllers()throws  -> [Controller]  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_controllers(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Counts in this source member's readable snapshot.
+     */
+open func copyPlanJson()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_copy_plan_json(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Return the detached publications for the destination host to sign with begin_import.
+     */
+open func copyRun(into: AccountEngine)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_copy_run(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAccountEngine_lower(into),uniffiCallStatus
     )
 })
 }
@@ -3411,6 +3492,19 @@ open func suggestSigners(available: [String], need: SignerNeed)throws  -> [Strin
             self.uniffiCloneHandle(),
         FfiConverterSequenceString.lower(available),
         FfiConverterTypeSignerNeed_lower(need),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Draft for the fresh library's ordinary law-adoption flow.
+     */
+open func testCopyLawJson(expiresMs: UInt64)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_test_copy_law_json(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(expiresMs),uniffiCallStatus
     )
 })
 }
@@ -19971,6 +20065,31 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeAccountEngine: FfiConverterRustBuffer {
+    typealias SwiftType = [AccountEngine]
+
+    public static func write(_ value: [AccountEngine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAccountEngine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AccountEngine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AccountEngine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAccountEngine.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeAccountMember: FfiConverterRustBuffer {
     typealias SwiftType = [AccountMember]
 
@@ -22041,7 +22160,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_budget_scope_unavailable() != 8162) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json() != 55587) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_combine_run() != 2534) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_controllers() != 46747) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_copy_plan_json() != 64772) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_copy_run() != 47609) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer() != 46719) {
@@ -22213,6 +22344,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_suggest_signers() != 58391) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_test_copy_law_json() != 8309) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_tools_json() != 21819) {

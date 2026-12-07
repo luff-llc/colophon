@@ -799,7 +799,7 @@ fn home_head(f: &Fixture, home: &str, at: i64) -> Vec<u8> {
 /// activated when due, made final by a home's head, its shares sealed by a shares-only renew; the
 /// member then publishes a `colophon.importBatch` that folds once.
 #[test]
-fn an_import_grant_is_made_through_the_account_and_its_batch_folds() {
+fn combine_import_with_a_granted_member_folds_once_across_reopen() {
     use colophon_core::v05::account::{Change, Incoming};
     use colophon_core::v05::history::Objects;
     use colophon_core::v05::write::authority::TransitionRule;
@@ -874,22 +874,28 @@ fn an_import_grant_is_made_through_the_account_and_its_batch_folds() {
     src.store_account(&f.account);
     let mut host = std::mem::replace(&mut f.host, Host::new());
     let mut e = member_engine(&f, &host, &src, &importer, now + 3 * HOUR);
-    let batch = colophon_core::imports::ImportBatch {
-        key: "unit-1".into(),
-        evidence: json!({"source": "synthetic"}),
-        children: vec![colophon_core::imports::ImportChild {
-            key: "c1".into(),
-            kind: "createNotebook".into(),
-            payload: json!({"id": "imported", "title": "Imported"}),
-            baseline: false,
-        }],
-        alternatives: vec![],
-        identities: Default::default(),
-        blobs: vec![],
-    };
+    let mut left = create_v(&[NOTES], 1);
+    let writer = left.host.identity(62);
+    let terms = terms_for(&[(NOTES,"write")]);
+    admit(&mut left, &writer, "Writer", "device", terms.clone(), terms);
+    let mut member = member_session(&left,&writer);
+    let seed = left.host.fresh();
+    let write = member.begin_write(NOTES,"createNotebook",json!({"id":"imported","title":"Imported"}),
+        colophon_core::v05::records::Level::Write,seed).unwrap().unwrap();
+    let written = run(&mut member,&left.host,write);
+    let now = left.account.now_ms();
+    merge_done(&mut left.account,&written,now);
+    let records = left.account.admitted_operations().unwrap();
+    assert_eq!(records.len(),1);
+    let mut revisions = Default::default();
+    let batch = e.account().import_operation(&records[0], &mut revisions).unwrap().unwrap();
     let seed = host.fresh();
     let action = e.begin_import(NOTES, &batch, seed).unwrap().unwrap();
     engine_finish(&mut e, &host, &src, action);
+    let reopened = member_engine(&f,&host,&src,&importer,now + 3 * HOUR);
+    assert!(reopened.account().import_operation(&records[0], &mut Default::default()).unwrap().is_none());
+    let plan = colophon_core::v05::account::Account::combine_plan(&left.account,&[&member],reopened.account(),&[]).unwrap();
+    assert_eq!(plan.already_imported,1);
     let nb = match e.query(NOTES, "notebooks", json!({})).unwrap() {
         Outcome::Success { value, .. } => value.to_string(),
         o => panic!("{o:?}"),
@@ -898,6 +904,121 @@ fn an_import_grant_is_made_through_the_account_and_its_batch_folds() {
         nb.contains("imported"),
         "the batch folds for a member whose terms carry import: {nb}"
     );
+}
+
+#[test]
+fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
+    use colophon_core::v05::account::LawChange;
+    use colophon_core::v05::write::SignatureResult;
+    let mut source = create_v(&[LISTEN, NOTES], 1);
+    let writer = source.host.identity(40);
+    let reader = source.host.identity(41);
+    let terms = terms_for(&[(NOTES, "write")]);
+    admit(
+        &mut source,
+        &writer,
+        "Writer",
+        "device",
+        terms.clone(),
+        terms,
+    );
+    let terms = terms_for(&[(NOTES, "read")]);
+    admit(
+        &mut source,
+        &reader,
+        "Reader",
+        "agent",
+        terms.clone(),
+        terms,
+    );
+    let mut session = member_session(&source, &writer);
+    let write = session
+        .begin_write(
+            NOTES,
+            "createNotebook",
+            json!({"id":"a","title":"A"}),
+            colophon_core::v05::records::Level::Write,
+            source.host.fresh(),
+        )
+        .unwrap()
+        .unwrap();
+    let written = run(&mut session, &source.host, write);
+    merge_done(&mut source.account, &written, T0);
+    let from = member_session(&source, &reader);
+    let before = (from.head(), from.records().len(), from.law_revision());
+    let plan = from.copy_plan().unwrap();
+    assert_eq!(json!(plan.counts), json!({"notes":{"createNotebook":1}}));
+    let mut copy = create(&[NOTES]);
+    assert!(copy.account.copy_run(&plan).is_err());
+    let law = copy.account.test_copy_law((T0 + HOUR) as u64).unwrap();
+    let evidence = copy
+        .account
+        .begin_law_evidence(LawChange::Amend(law), vec![], &[copy.d.clone()])
+        .unwrap();
+    let sig = SignatureResult {
+        signature: copy.host.ids[&copy.d]
+            .sign(&evidence.statement_bytes())
+            .to_vec(),
+        assertion: None,
+    };
+    let action = copy.account.begin_law(evidence, vec![sig]).unwrap();
+    run(&mut copy.account, &copy.host, action);
+    let device = copy.host.identity(42);
+    let asked = terms_for(&[(NOTES, "write")]);
+    let request = request_for(
+        &copy,
+        &copy.host,
+        &device,
+        "Copy writer",
+        "device",
+        asked.clone(),
+        T0,
+    );
+    let mut granted = asked;
+    granted["import"] = json!(true);
+    granted["expires"] = json!(colophon_core::v05::write::format_date(T0 + HOUR));
+    let action = copy
+        .account
+        .begin_grant_transition(
+            &colophon_core::v05::account::Change::grant(&request.raw, granted),
+            &[copy.d.clone()],
+            colophon_core::v05::write::authority::TransitionRule::Control,
+            paired(&copy, &request),
+        )
+        .unwrap();
+    run(&mut copy.account, &copy.host, action);
+    copy.account.record_due().unwrap();
+    let action = copy
+        .account
+        .begin_renew_shares(&device, &[copy.d.clone()], copy.host.fresh())
+        .unwrap();
+    run(&mut copy.account, &copy.host, action);
+    let store = MemSource::new();
+    store.store_account(&copy.account);
+    let mut destination = member_engine(&copy, &copy.host, &store, &device, T0);
+    let writes = copy.account.copy_run(&plan).unwrap();
+    assert_eq!(writes.len(), 1);
+    let batch = &writes[0].1;
+    let body = json!(batch).to_string();
+    assert!(!body.contains(from.id().as_str()) && !body.contains(&writer));
+    assert_eq!(batch.children[0].payload, json!({"id":"a","title":"A"}));
+    let action = destination
+        .begin_import(NOTES, batch, copy.host.fresh())
+        .unwrap()
+        .unwrap();
+    engine_finish(&mut destination, &copy.host, &store, action);
+    assert!(destination.account().has_import(NOTES, batch).unwrap());
+    assert!(destination.account().copy_run(&plan).unwrap().is_empty());
+    assert_eq!(
+        destination.account().copy_plan().unwrap().counts,
+        plan.counts
+    );
+    assert_eq!(
+        before,
+        (from.head(), from.records().len(), from.law_revision())
+    );
+    copy.account.advance(T0 + HOUR).unwrap();
+    assert!(copy.account.copy_run(&plan).is_err());
 }
 
 /// The verifier's caveat rule for live state (0.3 §5.1 as §11.8 reads it) is decided per

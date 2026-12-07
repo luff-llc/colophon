@@ -316,6 +316,17 @@ impl State {
         &self.constitution.law.0
     }
 
+    pub(crate) fn test_copy_expiry(&self) -> Option<u64> {
+        self.law_in_force()
+            .grants
+            .iter()
+            .find(|g| {
+                g.id == "library.test-copy" && g.holder == Validator::Nobody && g.acts.is_empty()
+            })
+            .and_then(|g| g.expires)?
+            .checked_mul(1000)
+    }
+
     /// Revision under which the next amendment is judged. The genesis law starts at revision zero.
     pub fn law_revision(&self) -> u64 {
         self.law_in_force().revision

@@ -195,6 +195,39 @@ struct Retiring {
     current_at_anchor: BTreeSet<String>,
 }
 
+/// A destination attested by the source library's amend rule.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CombinedLibrary {
+    /// The kept library's ID.
+    pub into: AccountId,
+    /// Its HTTPS home endpoint.
+    pub address: String,
+    /// When the source recorded the successor.
+    pub at: String,
+}
+
+impl CombinedLibrary {
+    pub(crate) const KIND: &str = "library.combined";
+
+    pub(crate) fn check_address(address: &str) -> Result<()> {
+        let authority = address.strip_prefix("https://").unwrap_or_default()
+            .split('/').next().unwrap_or_default();
+        crate::v05::require(
+            !authority.is_empty()
+                && !authority.contains('@')
+                && address.len() <= 512
+                && !address.contains(['?', '#', '\\'])
+                && !address.chars().any(|c| c.is_control() || c.is_whitespace()),
+            "the kept library needs an HTTPS home address",
+        )
+    }
+
+    /// The home address's final path component, or its host if it has no path.
+    pub fn name(&self) -> &str {
+        self.address.trim_end_matches('/').rsplit('/').next().unwrap_or(&self.address)
+    }
+}
+
 /// The folded state of §17.2 at one entry.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct State {
@@ -203,6 +236,10 @@ pub struct State {
     pub(super) constitution: super::law::Constitution,
     pub(super) libraries: super::law::LibrarySnapshot,
     pub(crate) account: AccountId,
+    #[serde(default)]
+    pub(crate) combined_into: Option<CombinedLibrary>,
+    #[serde(default)]
+    combined_history_readers: BTreeSet<String>,
     pub(crate) digests: Vec<String>,
     pub(crate) issued: Vec<i64>,
     pub(crate) keyring: Keyring,
@@ -282,6 +319,34 @@ pub(crate) struct AddedNamespace {
 pub(crate) const LAYOUT_5: u64 = 2;
 
 impl State {
+    pub(crate) fn combined_frozen(&self) -> bool {
+        let mut frozen = colophon_law::Law::single(colophon_law::Validator::Nobody);
+        frozen.revision = self.law_revision();
+        self.combined_into.is_some() && self.law_in_force() == &frozen
+    }
+
+    pub(crate) fn combined_history_reader(&self, id: &str, now_ms: i64) -> Option<&MemberRecord> {
+        if !self.combined_frozen() || !self.combined_history_readers.contains(id) {
+            return None;
+        }
+        self.members.iter().rev().find(|m| m.request.member_id() == id)
+            .filter(|m| m.expires_ms.is_none_or(|end| now_ms <= end))
+    }
+
+    pub(crate) fn check_combined_signers(&self, signers: &[String], issued: i64) -> Result<()> {
+        if signers.is_empty()
+            || signers.iter().any(|id| {
+                !self.signer_directory().contains_key(id)
+                    || self.controller_provisional(id).is_some()
+                    || self.suspended(id, issued)
+            })
+            || !colophon_law::model::speaks(&self.world(), signers, &self.law_in_force().amend)
+        {
+            return Err(bad_signature("the left library's amend rule must sign the successor"));
+        }
+        Ok(())
+    }
+
     pub(super) fn check_checkpoint_shape(&self) -> Result<()> {
         let len = self.digests.len();
         crate::v05::require(
@@ -1062,6 +1127,8 @@ pub(crate) fn genesis(
         libraries: Default::default(),
         prepared: prepared.clone(),
         account: AccountId::of_genesis(&e.env.body),
+        combined_into: None,
+        combined_history_readers: BTreeSet::new(),
         digests: vec![e.env.digest.clone()],
         issued: vec![e.issued],
         keyring,
@@ -2459,6 +2526,9 @@ pub(crate) fn apply(
     if e.issued < s.last_issued() {
         return Err(malformed("issued earlier than the preceding entry's").into());
     }
+    if s.combined_frozen() {
+        return Err(Failure::Refused(crate::v05::Reason::NotGranted).into());
+    }
     let result: Step<State> = match e.kind.as_str() {
         "law" if e.is_law() => {
             crate::v05::require(
@@ -2508,6 +2578,12 @@ pub(crate) fn apply(
         keep[i - 1]
     });
     n.update_law_after(s, e.issued)?;
+    if n.combined_frozen() {
+        n.combined_history_readers = s.members.iter()
+            .map(|m| m.request.member_id())
+            .filter(|id| s.current_principal(id, Claim::Member, e.issued).is_ok())
+            .collect();
+    }
     n.digests.push(e.env.digest.clone());
     n.issued.push(e.issued);
     n.keyring_at
@@ -3246,11 +3322,26 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
             return Err(bad_signature("a signer is provisional or suspended").into());
         }
     }
-    if e.kind != "keyring" || s.adopted() {
+    if e.kind == CombinedLibrary::KIND {
+        s.check_combined_signers(&signers, e.issued)?;
+    } else if e.kind != "keyring" || s.adopted() {
         s.check_immediate_votes(&e.kind, &signers, e.issued)?;
     }
     let mut n = s.clone();
     match e.kind.as_str() {
+        CombinedLibrary::KIND => {
+            crate::v05::require(s.combined_into.is_none(), "the library already has a successor")?;
+            let (_, mut fields) = AuthorityHeader::split(v.clone())?;
+            let into = AccountId::parse(&fields.string("into")?)?;
+            let address = fields.string("address")?;
+            let (at, at_ms) = fields.date("at")?;
+            fields.finish_closed()?;
+            CombinedLibrary::check_address(&address)?;
+            crate::v05::require(&into != s.account(), "the successor must be another library")?;
+            crate::v05::require(at_ms == e.issued, "the successor time must match issued")?;
+            charge_rate(&mut n, e, true)?;
+            n.combined_into = Some(CombinedLibrary { into, address, at });
+        }
         "grant" => {
             let mut unknown = super::prescan("grant", v);
             unknown.check()?;

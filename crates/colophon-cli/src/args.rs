@@ -14,7 +14,7 @@ a library's owner (in its own --dir):
                       make a library with its owner key and this machine's device, and give it
                       that home (COLOPHON_PROVISION_TOKEN is the provisioning bearer, if any);
                       --history public lets anyone read its history, which a person's library
-                      needs for its member links to be checked elsewhere
+                      needs for its member links to be checked elsewhere.
   approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w]
        [--yes]        let in the app, agent or device that printed <request>: no wider than it
                       asked; the namespace options narrow it, --expires gives it an end
@@ -38,7 +38,7 @@ a library's owner (in its own --dir):
   accept|decline --namespace <namespace> <proposal>...
   namespace add <name> --kinds <file>
                       declare a namespace with your own record kinds (a JSON array of kind
-                      documents); this machine's device gets a fresh key that writes it
+                      documents); this machine's device gets write access to it
   namespaces          the library's namespaces and their kinds
   kinds update <namespace> <file>
                       replace one kind document of a namespace (a JSON object with its name)
@@ -57,10 +57,16 @@ a library's owner (in its own --dir):
   sign --audience <url> --purpose <p> [--args <json>]
                       a signed call for a service the grant names (request and approve take
                       --service <url> --purposes a,b for it)
-  import books <file.csv|file.json> [--dry-run]
+  copy --from <member> [--expires 7d] [--dry-run] | --delete <copy> | --gc
+                      copy readable records to COLOPHON_STAGING_PREFIX or a local home;
+                      --gc removes expired copies and --delete removes one by its full ID
+  combine --from <library-or-member> --into <member> [--keep-key <label>]... [--dry-run]
+                      combine two local libraries, then close the source under its amend rule;
+                      if a new import grant is pending, rerun after it takes effect
+  import books <file|folder> [--dry-run]
   import saved <reader-export.json> [--dry-run]
-                      bring a reading history in as this directory's device: a Booklist CSV or
-                      the JSON export; a dry run reports what would change and writes nothing
+                      bring an export in as this directory's device; a dry run reports
+                      what would change and writes nothing
 
 an app or agent asking to be let in:
   request --account <id> --home <url> --label <label> [--role agent|device|server]
@@ -442,7 +448,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         },
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
-        "create" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
+        "create" | "copy" | "combine" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
         | "proposals" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
         | "home" | "homes" | "write" | "read" | "law" | "rename" | "say" | "inbox" | "sign"
         | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"

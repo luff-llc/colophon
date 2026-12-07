@@ -1,0 +1,381 @@
+//! Combine two local member replicas through the shared account API.
+use crate::commands::Reply;
+use crate::dir::{list_members, select_member, Dir, MemberDir, MEMBER_FILE};
+use crate::error::{CliError, CliResult};
+use crate::host::{Env, Session};
+use crate::owner::{approve_request, prepare_device, share_import_epochs, OWNER};
+use crate::state::MemberFile;
+use colophon_core::imports::ImportBatch;
+use colophon_core::v05::account::{
+    Account, CombineHost, LawEvidence, PendingAction, PendingTransition, Standing,
+};
+use colophon_core::v05::encoding::{date, decode_base64, digest, strict_parse};
+use colophon_core::v05::write::format_date;
+use serde::Deserialize;
+use serde_json::json;
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Options {
+    from: String,
+    into: String,
+    #[serde(default, rename = "keep-key")]
+    keep_key: Vec<String>,
+    #[serde(default, rename = "dry-run")]
+    dry_run: bool,
+}
+
+pub(crate) fn cli(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
+    let mut opts = Options::default();
+    let mut args = rest.iter();
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--dry-run" => opts.dry_run = true,
+            "--from" | "--into" | "--keep-key" => {
+                let value = args
+                    .next()
+                    .filter(|v| !v.starts_with("--") && !v.is_empty())
+                    .ok_or_else(|| CliError::Usage(format!("{flag} needs a value")))?;
+                match flag.as_str() {
+                    "--from" if opts.from.is_empty() => opts.from = value.clone(),
+                    "--into" if opts.into.is_empty() => opts.into = value.clone(),
+                    "--keep-key" => opts.keep_key.push(value.clone()),
+                    _ => return Err(CliError::Usage(format!("{flag} given twice"))),
+                }
+            }
+            _ => return Err(CliError::Usage(format!("unknown combine option {flag}"))),
+        }
+    }
+    run(env, None, opts)
+}
+
+pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -> CliResult<Reply> {
+    if opts.from.is_empty() || opts.into.is_empty() {
+        return Err(CliError::Usage("combine needs --from and --into".into()));
+    }
+    let mut dirs = list_members(&env.root)?;
+    let (left, preferred) = if dirs.iter().any(|dir| dir.account == opts.from) {
+        (opts.from.clone(), None)
+    } else {
+        let member = select_member(&env.root, Some(&opts.from))?;
+        (member.account, Some(member.name))
+    };
+    let kept = select_member(&env.root, Some(&opts.into))?;
+    if left == kept.account {
+        return Err(CliError::Usage("choose two different libraries".into()));
+    }
+    let mut opened;
+    let into = match serving {
+        Some(session) if session.dir.path == kept.path => session,
+        Some(_) => {
+            return Err(CliError::Usage(
+                "into must name the member serving this tool".into(),
+            ))
+        }
+        None => {
+            opened = if opts.dry_run {
+                Session::open_snapshot(env, kept)?
+            } else {
+                Session::open(env, kept)?
+            };
+            &mut opened
+        }
+    };
+    dirs.retain(|dir| dir.account == left);
+    dirs.sort_by_key(|dir| (preferred.as_ref() != Some(&dir.name), dir.name != OWNER));
+    let mut source = Vec::new();
+    for dir in dirs {
+        let opened = if opts.dry_run {
+            Session::open_snapshot(env, dir)
+        } else {
+            Session::open(env, dir)
+        };
+        match opened {
+            Ok(session) => source.push(session),
+            Err(error) => env.say(&format!("Skipping a source member: {}", error.detail())),
+        }
+    }
+    if !opts.dry_run
+        && !source
+            .iter()
+            .any(|s| s.engine.account().is_combined_frozen())
+    {
+        // Publish a previously recorded successor before syncing its readers on a retry.
+        source.sort_by_key(|s| s.engine.account().combined_into().is_none());
+        source.retain_mut(|session| match session.sync_required(env) {
+            Ok(()) => true,
+            Err(error) => {
+                env.say(&format!("Skipping a source member: {}", error.detail()));
+                false
+            }
+        });
+        if source.iter().filter(|s| !s.member.controller).count() > 1 {
+            source.retain_mut(|session| {
+                session.member.controller
+                    || session
+                        .sync_required(env)
+                        .map_err(|error| {
+                            env.say(&format!("Skipping a source reader: {}", error.detail()));
+                        })
+                        .is_ok()
+            });
+        }
+    }
+    source.sort_by_key(|session| {
+        let account = session.engine.account();
+        (
+            std::cmp::Reverse(account.head().0),
+            !session.member.controller,
+        )
+    });
+    let newest = source.first().map(|s| s.engine.account().head().0);
+    let signer = source
+        .iter()
+        .position(|session| {
+            let account = session.engine.account();
+            Some(account.head().0) == newest
+                && (account.is_combined_frozen() || account.check_combine_close().is_ok())
+        })
+        .ok_or_else(|| {
+            CliError::refused(
+        "unavailable",
+        "No available source key satisfies the library's amend rule for an immediate close.",
+    )
+        })?;
+    let from = source.remove(signer);
+    if opts.dry_run {
+        let readers = source
+            .iter()
+            .chain(std::iter::once(&from))
+            .filter(|session| !session.member.controller)
+            .map(|session| session.engine.account())
+            .collect::<Vec<_>>();
+        let plan = Account::combine_plan(
+            from.engine.account(),
+            &readers,
+            into.engine.account(),
+            &opts.keep_key,
+        )?;
+        Ok(Reply {
+            value: json!(plan),
+            text: None,
+            exit: 0,
+        })
+    } else {
+        let mut owner = None;
+        if !from.engine.account().is_combined_frozen() {
+            into.sync_required(env)?;
+            if !into.member.controller {
+                let dir = MemberDir::new(&env.root, &into.member.account, OWNER)?;
+                if dir.exists() {
+                    let mut session = Session::open(env, dir)?;
+                    session.sync_required(env)?;
+                    owner = Some(session);
+                }
+            }
+        }
+        let mut run = LocalCombine {
+            env,
+            from,
+            readers: source,
+            into,
+            owner,
+        };
+        Account::combine_run(&mut run, &opts.keep_key)?;
+        Ok(Reply {
+            value: json!({"ok":true,"combinedInto":run.source().combined_into()}),
+            text: None,
+            exit: 0,
+        })
+    }
+}
+
+struct LocalCombine<'a> {
+    env: &'a mut Env,
+    from: Session,
+    readers: Vec<Session>,
+    into: &'a mut Session,
+    owner: Option<Session>,
+}
+
+impl CombineHost for LocalCombine<'_> {
+    type Error = CliError;
+
+    fn source(&self) -> &Account {
+        self.from.engine.account()
+    }
+    fn source_readers(&self) -> Vec<&Account> {
+        self.readers
+            .iter()
+            .chain(std::iter::once(&self.from))
+            .filter(|session| !session.member.controller)
+            .map(|session| session.engine.account())
+            .collect()
+    }
+    fn destination(&self) -> &Account {
+        self.into.engine.account()
+    }
+    fn destination_owner(&self) -> &Account {
+        self.owner.as_ref().unwrap_or(self.into).engine.account()
+    }
+
+    fn import(&mut self, batches: Vec<(String, ImportBatch)>) -> CliResult<()> {
+        let account = self.into.engine.account();
+        if matches!(account.me(), Standing::Member(m)
+            if m.member.grant.as_ref().is_some_and(|grant| grant.import == Some(true)))
+        {
+            return self.into.publish_imports(batches);
+        }
+
+        let spaces = account.combine_import_scope();
+        if batches
+            .iter()
+            .any(|(namespace, _)| !spaces.contains(namespace))
+        {
+            return Err(CliError::refused(
+                "notGranted",
+                "the selected member needs unrestricted write access or an import grant for these namespaces",
+            ));
+        }
+        let owner = self.owner.as_mut().ok_or_else(|| {
+            CliError::refused(
+                "notGranted",
+                "combine needs the kept library's key to grant import access",
+            )
+        })?;
+        let dir = prepare_importer(self.env, owner, &self.from.dir.account, self.into, &spaces)?;
+        let path = dir.path.clone();
+        let mut importer = crate::join::open(self.env, dir)?;
+        importer.sync_required(self.env)?;
+        importer.publish_imports(batches)?;
+        importer.sync_required(self.env)?;
+        drop(importer);
+        std::fs::remove_dir_all(path)?;
+        self.into.sync_required(self.env)?;
+        owner.sync_required(self.env)
+    }
+
+    fn adopt(&mut self, evidence: LawEvidence) -> CliResult<()> {
+        let session = self.owner.as_mut().unwrap_or(self.into);
+        session.adopt(evidence)?;
+        session.sync_required(self.env)
+    }
+
+    fn publish_destination(&mut self) -> CliResult<()> {
+        self.into.sync_required(self.env)
+    }
+
+    fn record_successor(&mut self, action: PendingAction) -> CliResult<()> {
+        self.from.act(action)?;
+        Ok(())
+    }
+
+    fn freeze(&mut self, evidence: LawEvidence) -> CliResult<()> {
+        self.from.adopt(evidence)
+    }
+
+    fn publish_source(&mut self) -> CliResult<()> {
+        self.from.sync_required(self.env)
+    }
+}
+
+/// Resume the same grant on retry. A hosted, single-key library has to let the grant go
+/// through its recovery window before the importer can receive any epoch shares.
+fn prepare_importer(
+    env: &mut Env,
+    owner: &mut Session,
+    source: &str,
+    into: &Session,
+    spaces: &[String],
+) -> CliResult<MemberDir> {
+    const IMPORT_ROOT: &str = ".combine";
+    Dir::root(&env.root)?.sub(IMPORT_ROOT, true)?;
+    let scope = digest(
+        &serde_json::to_vec(&(source, &into.member.member, spaces))
+            .map_err(|e| CliError::local(e.to_string()))?,
+    );
+    let dir = MemberDir::new(&env.root.join(IMPORT_ROOT), &into.dir.account, &scope)?;
+    let now = env.now();
+    let opened = dir.open(true)?;
+    if opened.has(MEMBER_FILE) {
+        let file = MemberFile::load(&dir)?;
+        let expires = file.terms["expires"]
+            .as_str()
+            .and_then(|value| date(value, "expires").ok());
+        if expires.is_some_and(|end| end <= now) {
+            std::fs::remove_dir_all(&dir.path)?;
+        }
+    }
+    if !dir.open(true)?.has(MEMBER_FILE) {
+        let delay = owner.engine.account().policy().recovery_delay as i64;
+        let expiry = (now.div_euclid(1000) + delay + 300 + 7 * 86_400) * 1000;
+        prepare_device(
+            owner,
+            &dir,
+            &into.member.home,
+            "Library combine importer",
+            spaces,
+            Some(expiry),
+            now,
+        )?;
+    }
+    let file = MemberFile::load(&dir)?;
+    if owner.act_due()? != 0 {
+        owner.sync_required(env)?;
+    }
+    let admission = |owner: &Session| {
+        owner
+            .engine
+            .members()
+            .into_iter()
+            .find(|m| m.member.id == file.member)
+    };
+    let request = file.request_bytes()?;
+    if admission(owner).is_none() && pending_import(owner, &request).is_none() {
+        approve_request(owner, &request, file.terms.clone())?;
+        owner.sync_required(env)?;
+    }
+    match admission(owner) {
+        Some(m) if m.member.revoked_at.is_some() => {
+            return Err(CliError::refused(
+                "revoked",
+                "the combine import grant was revoked",
+            ));
+        }
+        Some(m) if !m.provisional => {}
+        _ => {
+            let due = pending_import(owner, &request).and_then(|p| p.due_ms);
+            let detail = match due {
+                Some(at) => format!(
+                    "the import grant waits until {}; rerun combine after it takes effect",
+                    format_date(at)
+                ),
+                None => {
+                    "the import grant is waiting for the home; rerun combine to check it".into()
+                }
+            };
+            return Err(CliError::refused("importPending", &detail));
+        }
+    }
+    if share_import_epochs(owner, &file.member)? {
+        owner.sync_required(env)?;
+    }
+    Ok(dir)
+}
+
+fn pending_import(owner: &Session, request: &[u8]) -> Option<PendingTransition> {
+    let account = owner.engine.account();
+    let pending = account.pending();
+    account.objects().pending.iter().find_map(|envelope| {
+        let envelope = strict_parse(envelope).ok()?;
+        let body = decode_base64(envelope["body"].as_str()?, 1 << 22).ok()?;
+        let transition = strict_parse(&body).ok()?;
+        let held =
+            decode_base64(transition["change"]["grant"]["request"].as_str()?, 1 << 16).ok()?;
+        if held != request {
+            return None;
+        }
+        let id = digest(&body);
+        pending.iter().find(|p| p.digest == id).cloned()
+    })
+}
