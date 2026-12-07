@@ -12,6 +12,7 @@ import Testing
         return url
     }
 
+    #if os(macOS)
     /// The helper executable, built with the tests (`ColophonFolderHelper`).
     static var helper: URL {
         var candidates: [URL] = []
@@ -34,6 +35,7 @@ import Testing
         process.waitUntilExit()
         return (process.terminationStatus, process.terminationReason, String(decoding: output, as: UTF8.self))
     }
+    #endif
 
     /// The state before the batch: one record and the two live slots the batch replaces.
     private let before: [MediumWrite] = [
@@ -50,6 +52,7 @@ import Testing
         try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(".colophon.nosync").path).filter { $0 != "lock" }.sorted()
     }
 
+    #if os(macOS)
     /// Killed at every step of a batch, the folder reopens (in this process) to the batch entirely absent before the
     /// commit point and entirely present from it on, with nothing left in the journal.
     @Test func aProcessKilledAtEveryStepLeavesTheBatchAllOrNone() throws {
@@ -108,6 +111,7 @@ import Testing
         #expect((numbers.first ?? 0) > 0, "the watcher listed: \(report)")
         #expect(try medium.listing().filter { $0.path.hasPrefix("ops/w/") }.count == 320)
     }
+    #endif
 
     /// An I/O failure while staging publishes nothing; when removing the staged files fails too, the error says so and
     /// the next open removes them.

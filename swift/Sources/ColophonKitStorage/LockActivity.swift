@@ -6,49 +6,62 @@ import Foundation
 /// locks held at once, so frequent short locks start no new activity each.
 public enum LockActivity {
     /// Holds the activity until the returned token is released (or deinitialized).
-    public static func hold(_ reason: String) -> Token { Token(reason) }
+    public static func hold(_ reason: String) -> Token { Token(reason, state: shared) }
 
     public final class Token: @unchecked Sendable {
         private var released = false
         private let lock = NSLock()
-        init(_ reason: String) { LockActivity.begin(reason) }
+        private let state: State?
+        init(_ reason: String, state: State?) {
+            self.state = state
+            state?.begin(reason)
+        }
         public func release() {
             lock.lock(); defer { lock.unlock() }
             guard !released else { return }
             released = true
-            LockActivity.end()
+            state?.end()
         }
         deinit { release() }
     }
 
     #if os(iOS) || os(visionOS) || os(watchOS) || os(tvOS)
-    nonisolated(unsafe) private static var held = 0
-    nonisolated(unsafe) private static var finished: DispatchSemaphore?
-    private static let state = NSLock()
+    private static let shared: State? = State()
+    #else
+    private static let shared: State? = nil
+    #endif
 
-    private static func begin(_ reason: String) {
-        state.lock(); defer { state.unlock() }
-        held += 1
-        guard held == 1 else { return }
-        let done = DispatchSemaphore(value: 0)
-        finished = done
-        // The block runs on its own thread for as long as it does not return: that is the activity. On expiry it is
-        // called again with `true`; returning then lets the system suspend (nothing more can be done for the lock).
-        ProcessInfo.processInfo.performExpiringActivity(withReason: reason) { expired in
-            guard !expired else { return }
-            done.wait()
+    final class State: @unchecked Sendable {
+        private let lock = NSLock()
+        private var held = 0
+        private var finished: DispatchSemaphore?
+
+        var snapshot: (holds: Int, activity: DispatchSemaphore?) {
+            lock.withLock { (held, finished) }
+        }
+
+        fileprivate func begin(_ reason: String) {
+            lock.lock(); defer { lock.unlock() }
+            held += 1
+            guard held == 1 else { return }
+            let done = DispatchSemaphore(value: 0)
+            finished = done
+            #if os(iOS) || os(visionOS) || os(watchOS) || os(tvOS)
+            // The block runs on its own thread for as long as it does not return: that is the activity. On expiry it is
+            // called again with `true`; returning then lets the system suspend (nothing more can be done for the lock).
+            ProcessInfo.processInfo.performExpiringActivity(withReason: reason) { expired in
+                guard !expired else { return }
+                done.wait()
+            }
+            #endif
+        }
+
+        fileprivate func end() {
+            lock.lock(); defer { lock.unlock() }
+            held -= 1
+            guard held == 0 else { return }
+            finished?.signal()
+            finished = nil
         }
     }
-
-    private static func end() {
-        state.lock(); defer { state.unlock() }
-        held -= 1
-        guard held == 0 else { return }
-        finished?.signal()
-        finished = nil
-    }
-    #else
-    private static func begin(_: String) {}
-    private static func end() {}
-    #endif
 }
