@@ -764,7 +764,9 @@ fn failure_of(f: &Fault) -> Option<CliError> {
                  ended. Ask the library's owner"
             ),
         )),
-        Fault::More { .. } | Fault::CursorReset { .. } | Fault::Race { .. }
+        Fault::More { .. }
+        | Fault::CursorReset { .. }
+        | Fault::Race { .. }
         | Fault::AuthorityDeferred { .. } => None,
     }
 }

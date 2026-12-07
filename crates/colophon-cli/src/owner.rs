@@ -83,6 +83,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         },
         "kinds" => kinds_update(env, wanted, rest),
         "revoke" => revoke(env, wanted, rest),
+        "access" => access(env, wanted, rest),
         "proposals" => proposals(env, wanted, rest),
         "accept" | "decline" => resolve(env, wanted, name == "accept", rest),
         "mcp" => crate::relay::serve(env, wanted, rest),
@@ -105,7 +106,12 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "sign" => sign(env, wanted, rest),
         "inbox" => inbox(env, wanted, rest),
         "read" => read_namespace(env, wanted, rest),
-        "law" if matches!(rest.first().map(String::as_str), Some("adopt" | "propose" | "cancel" | "enact")) => {
+        "law"
+            if matches!(
+                rest.first().map(String::as_str),
+                Some("adopt" | "propose" | "cancel" | "enact")
+            ) =>
+        {
             let (owner, _) = dirs(env, wanted)?;
             let mut s = Session::open(env, owner)?;
             s.sync(env)?;
@@ -1348,32 +1354,48 @@ fn rename(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     };
     let name = names::normalize(name)?;
     let mut s = acting(env, wanted)?;
-    let record = match s.engine.query(names::NAMESPACE, "get", names::record_args())? {
+    let record = match s
+        .engine
+        .query(names::NAMESPACE, "get", names::record_args())?
+    {
         Outcome::Success { value, .. } => value,
         Outcome::Failure { reason, detail, .. } => {
             return Err(CliError::refused(&reason, &detail));
         }
     };
-    let mut labels = record["value"]["labels"].as_object().cloned().unwrap_or_default();
+    let mut labels = record["value"]["labels"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     labels.insert(id.clone(), json!(name));
     let payload = json!({"id": names::RECORD, "labels": labels});
     let level = colophon_core::v05::records::Level::Write;
-    let action = match s.engine.begin_write(names::NAMESPACE, names::RECORD, payload, level, fresh()?)? {
-        Ok(action) => action,
-        Err(denial) => return Err(CliError::refused(&denial.reason, &denial.detail)),
-    };
+    let action =
+        match s
+            .engine
+            .begin_write(names::NAMESPACE, names::RECORD, payload, level, fresh()?)?
+        {
+            Ok(action) => action,
+            Err(denial) => return Err(CliError::refused(&denial.reason, &denial.detail)),
+        };
     s.act(action)?;
     let published = match s.sync(env) {
         Ok(_) => true,
         Err(e) => {
-            env.say(&format!("renamed on this device; publication failed: {}", e.detail()));
+            env.say(&format!(
+                "renamed on this device; publication failed: {}",
+                e.detail()
+            ));
             false
         }
     };
     let short: String = id.chars().take(8).collect();
     Ok(ok(
         json!({"ok": true, "id": id, "name": name, "published": published}),
-        format!("Named {short} “{name}”{}.", if published { "" } else { " on this device" }),
+        format!(
+            "Named {short} “{name}”{}.",
+            if published { "" } else { " on this device" }
+        ),
     ))
 }
 
@@ -1912,6 +1934,108 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     Ok(ok(
         json!({"ok": true, "revoked": m.member.id, "label": m.member.label}),
         format!("Removed \"{}\": its access has ended.", m.member.label),
+    ))
+}
+
+/// `access <member> [--read a,b] [--propose a,b] [--write a,b] [--expires <duration>|never]`:
+/// give a member that is already in more than it has, in place (no new key): the namespaces it
+/// may now read, suggest to or change (a `widen`, never lower), and a later end or none (a
+/// `renew`). Each step is shown and asked before it is signed.
+fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(
+        rest,
+        &["--read", "--propose", "--write", "--expires"],
+        &["--yes", "-y"],
+    )?;
+    let [target] = o.positionals.as_slice() else {
+        return Err(usage(
+            "access takes one member (its ID, a prefix of it, or its label) and what to give it",
+        ));
+    };
+    let read = o.list("--read")?.unwrap_or_default();
+    let propose = o.list("--propose")?.unwrap_or_default();
+    let write = o.list("--write")?.unwrap_or_default();
+    let expires = o.get("--expires");
+    if read.is_empty() && propose.is_empty() && write.is_empty() && expires.is_none() {
+        return Err(usage(
+            "access needs --read, --propose, --write or --expires: what to give the member",
+        ));
+    }
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    s.sync(env)?;
+    let m = member_with_access(&s, target)?;
+    if m.member.id == s.id() {
+        return Err(usage("this is the library's own key"));
+    }
+    let now = s.engine.account().now_ms();
+    let end_ms = match expires {
+        None => None,
+        // The protocol's last date: in effect, no end.
+        Some("never") => Some(LAST_MS),
+        Some(d) => Some(expiry(d, now)?),
+    };
+    // Each namespace at the highest level named for it.
+    let mut records: Vec<Value> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (list, level) in [(&write, "write"), (&propose, "propose"), (&read, "read")] {
+        for ns in list {
+            if !valid_namespace(ns) {
+                return Err(usage(format!("`{ns}` is not a namespace")));
+            }
+            if seen.insert(ns.clone()) {
+                records.push(json!({"namespace": ns, "access": level}));
+            }
+        }
+    }
+    let mut said = Vec::new();
+    if !records.is_empty() {
+        said.push(describe(&json!({"records": records})));
+    }
+    if let Some(at) = end_ms {
+        said.push(if at == LAST_MS {
+            "no end".to_string()
+        } else {
+            format!("until {}", colophon_core::v05::write::format_date(at))
+        });
+    }
+    env.say(&format!(
+        "\"{}\" ({}) gets: {}.",
+        m.member.label,
+        m.member.id,
+        said.join("; ")
+    ));
+    if !(o.has("--yes") || o.has("-y")) {
+        if let Some(ask) = env.confirm.as_mut() {
+            if !ask("Give it this? [y/N] ") {
+                return Err(usage("nothing changed"));
+            }
+        }
+    }
+    let me = s.id().to_string();
+    if !records.is_empty() {
+        let action = s.engine.account().begin_widen(
+            &m.member.id,
+            &records,
+            std::slice::from_ref(&me),
+            fresh()?,
+        )?;
+        s.act(action)?;
+    }
+    if let Some(at) = end_ms {
+        let action = s.engine.account().begin_renew(
+            &m.member.id,
+            at,
+            std::slice::from_ref(&me),
+            fresh()?,
+        )?;
+        s.act(action)?;
+    }
+    s.sync(env)?;
+    Ok(ok(
+        json!({"ok": true, "member": m.member.id, "label": m.member.label,
+               "records": records, "expires": end_ms.map(colophon_core::v05::write::format_date)}),
+        format!("\"{}\" now has {}.", m.member.label, said.join("; ")),
     ))
 }
 

@@ -54,9 +54,14 @@ impl Transport for SimTransport {
             if authorized { " (call)" } else { "" }
         ));
         let w = &mut *self.world.borrow_mut();
-        if w.old_home && req.method == Method::Post && req.url == format!("{BASE}/authority")
+        if w.old_home
+            && req.method == Method::Post
+            && req.url == format!("{BASE}/authority")
             && serde_json::from_slice::<Value>(&req.body).unwrap()["entries"]
-                .as_array().unwrap().iter().any(|entry| {
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| {
                     let bytes = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
                     serde_json::from_slice::<Value>(&bytes).unwrap()["kind"] == "namespace.add.v2"
                 })
@@ -77,7 +82,10 @@ impl Transport for SimTransport {
         };
         let mut response = w.sim.call(&w.f.host, &r, self.clock.get());
         if req.method == Method::Get && req.url == format!("{BASE}/head") {
-            response.headers.push(("Colophon-Version".into(), if w.old_home { "0.5.2" } else { "0.6.0" }.into()));
+            response.headers.push((
+                "Colophon-Version".into(),
+                if w.old_home { "0.5.2" } else { "0.6.0" }.into(),
+            ));
         }
         Ok(response)
     }
@@ -112,7 +120,11 @@ impl Rig {
         ));
         let _ = std::fs::remove_dir_all(&root);
         Self {
-            world: Rc::new(RefCell::new(World { f, sim, old_home: false })),
+            world: Rc::new(RefCell::new(World {
+                f,
+                sim,
+                old_home: false,
+            })),
             clock: Rc::new(Cell::new(now)),
             sent: Rc::new(RefCell::new(Vec::new())),
             diag: Rc::new(RefCell::new(Vec::new())),
@@ -491,7 +503,10 @@ fn an_agent_sets_and_filters_book_holdings() {
         .find(|t| t["name"] == "reading.books__setHolding")
         .unwrap();
     assert_eq!(holding["effect"], "write");
-    assert_eq!(holding["inputSchema"]["required"], json!(["id", "ownership"]));
+    assert_eq!(
+        holding["inputSchema"]["required"],
+        json!(["id", "ownership"])
+    );
     assert_eq!(
         holding["inputSchema"]["properties"]["ownership"]["enum"],
         json!(["owned", "borrowed", "library", "service", "none"])
@@ -511,12 +526,18 @@ fn an_agent_sets_and_filters_book_holdings() {
         }
     }
     let page = rig.ok(&[
-        "call", "books", "--input", r#"{"status":"wantToRead","ownership":"owned"}"#,
+        "call",
+        "books",
+        "--input",
+        r#"{"status":"wantToRead","ownership":"owned"}"#,
     ]);
     let page = &page["result"]["value"]["value"];
     assert_eq!(page["total"], 1);
     assert_eq!(page["rows"][0]["id"], "shelf");
-    assert_eq!(page["rows"][0]["holding"], json!({"ownership":"owned","format":"print"}));
+    assert_eq!(
+        page["rows"][0]["holding"],
+        json!({"ownership":"owned","format":"print"})
+    );
     let detail = rig.ok(&["call", "book", "--input", r#"{"id":"wish"}"#]);
     let detail = &detail["result"]["value"]["value"];
     assert_eq!(detail["holding"]["ownership"], "none");
@@ -641,7 +662,9 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     };
     let dir = colophon_cli::dir::select_member(&rig.root, Some("helper")).unwrap();
     let replica = colophon_cli::dir::Replica::open(&dir).unwrap();
-    replica.store(&[(format!("authority/{seq:08}.json"), entry.clone())]).unwrap();
+    replica
+        .store(&[(format!("authority/{seq:08}.json"), entry.clone())])
+        .unwrap();
 
     for id in ["first", "second"] {
         let input = json!({"id": id, "title": id, "creator": "Test writer"}).to_string();
@@ -655,7 +678,10 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     ]));
     assert_eq!(rig.home_ops().len(), 2);
     assert!(rig.world.borrow().sim.entries.get(&seq).is_none());
-    assert!(rig.ok(&["--as", "helper", "query", "books"]).to_string().contains("second"));
+    assert!(rig
+        .ok(&["--as", "helper", "query", "books"])
+        .to_string()
+        .contains("second"));
 
     rig.world.borrow_mut().old_home = false;
     rig.later(SEC);
@@ -670,7 +696,8 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
             "protocol": "colophon/authority/5", "kind": "synthetic.futureGrant",
             "seq": seq + 1, "previous": world.f.account.head().1,
             "by": world.f.d, "issued": format_date(rig.clock.get()),
-        })).unwrap()
+        }))
+        .unwrap()
     };
     let signature = {
         let world = rig.world.borrow();
@@ -678,19 +705,38 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     };
     let envelope = colophon_core::v05::encoding::canonical(&json!({
         "body": b64(&raw), "signature": signature,
-    })).unwrap();
+    }))
+    .unwrap();
     rig.world.borrow_mut().sim.entries.insert(seq + 1, envelope);
     let stopped = rig.cli(&["--as", "helper", "sync"]).unwrap_err();
     assert_eq!(stopped.reason(), "newerFormat");
-    assert!(stopped.detail().starts_with("Update to a newer Colophon to keep writing to this library"));
+    assert!(stopped
+        .detail()
+        .starts_with("Update to a newer Colophon to keep writing to this library"));
     let contacted = rig.sent.borrow().len();
-    assert!(rig.ok(&["--as", "helper", "read", NS]).to_string().contains("second"));
-    assert!(rig.ok(&["--as", "helper", "call", "books"]).to_string().contains("second"));
+    assert!(rig
+        .ok(&["--as", "helper", "read", NS])
+        .to_string()
+        .contains("second"));
+    assert!(rig
+        .ok(&["--as", "helper", "call", "books"])
+        .to_string()
+        .contains("second"));
     assert_eq!(rig.ok(&["--as", "helper", "inbox"])["ok"], true);
-    let refused = rig.cli(&["--as", "helper", "call", "addBook", "--input",
-        r#"{"id":"third","title":"Third","creator":"Test writer"}"#]).unwrap_err();
+    let refused = rig
+        .cli(&[
+            "--as",
+            "helper",
+            "call",
+            "addBook",
+            "--input",
+            r#"{"id":"third","title":"Third","creator":"Test writer"}"#,
+        ])
+        .unwrap_err();
     assert_eq!(refused.reason(), "newerFormat");
-    assert!(refused.detail().starts_with("Update to a newer Colophon to keep writing to this library"));
+    assert!(refused
+        .detail()
+        .starts_with("Update to a newer Colophon to keep writing to this library"));
     assert_eq!(rig.sent.borrow().len(), contacted);
 }
 
@@ -1345,12 +1391,18 @@ fn an_agent_uses_its_tools_over_mcp() {
         "params": {"name": "reading.books__deleteBook", "arguments": {"id": "b1"}}}))
     .unwrap();
     assert_eq!(withheld["result"]["isError"], true, "{withheld}");
-    assert_eq!(withheld["result"]["structuredContent"]["reason"], "outOfScope");
+    assert_eq!(
+        withheld["result"]["structuredContent"]["reason"],
+        "outOfScope"
+    );
     let outside = ask(json!({"jsonrpc": "2.0", "id": 70, "method": "tools/call",
         "params": {"name": "notes__notebooks"}}))
     .unwrap();
     assert_eq!(outside["result"]["isError"], true, "{outside}");
-    assert_eq!(outside["result"]["structuredContent"]["reason"], "outOfScope");
+    assert_eq!(
+        outside["result"]["structuredContent"]["reason"],
+        "outOfScope"
+    );
     let unknown = ask(json!({"jsonrpc": "2.0", "id": 71, "method": "tools/call",
         "params": {"name": "reading.books__nothing"}}))
     .unwrap();
@@ -1439,13 +1491,27 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     let book = rig.ok(&["call", "book", "--input", r#"{"id":"booklist:1"}"#]);
     let book = &book["result"]["value"]["value"];
     assert_eq!(book["currentReading"]["status"], "finished");
-    assert_eq!(book["currentReading"]["finished"], "2019", "a year-only finish stays a year");
-    assert_eq!(book["holding"], json!({"ownership":"owned","format":"print"}));
-    assert_eq!(book["extensions"]["source"]["Added date"], "2018-01-02", "{book}");
+    assert_eq!(
+        book["currentReading"]["finished"], "2019",
+        "a year-only finish stays a year"
+    );
+    assert_eq!(
+        book["holding"],
+        json!({"ownership":"owned","format":"print"})
+    );
+    assert_eq!(
+        book["extensions"]["source"]["Added date"], "2018-01-02",
+        "{book}"
+    );
 
     // The person changes a plan; a second import adds nothing and leaves the change alone.
     rig.later(5 * SEC);
-    rig.ok(&["call", "setPlan", "--input", r#"{"id":"booklist:3","status":"reading"}"#]);
+    rig.ok(&[
+        "call",
+        "setPlan",
+        "--input",
+        r#"{"id":"booklist:3","status":"reading"}"#,
+    ]);
     rig.later(5 * SEC);
     let again = rig.ok(&["import", "books", path]);
     assert_eq!(again["books"]["added"], 0, "{again}");
@@ -1453,7 +1519,10 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     assert_eq!(again["plans"]["set"], 0);
     assert_eq!(again["holdings"]["set"], 0);
     let edited = rig.ok(&["call", "book", "--input", r#"{"id":"booklist:3"}"#]);
-    assert_eq!(edited["result"]["value"]["value"]["currentReading"]["status"], "reading");
+    assert_eq!(
+        edited["result"]["value"]["value"]["currentReading"]["status"],
+        "reading"
+    );
     let all = rig.ok(&["call", "books", "--input", "{}"]);
     assert_eq!(all["result"]["value"]["value"]["total"], 4);
 }

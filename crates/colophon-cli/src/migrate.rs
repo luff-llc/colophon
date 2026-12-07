@@ -518,7 +518,11 @@ fn migrate_owner(
         "Moved the library key of {account} from {}. Let in a fresh device for this machine, \
          {device} (written to the library: read and write on {}).",
         from.display(),
-        if spaces.is_empty() { "its namespaces".to_string() } else { spaces.join(", ") }
+        if spaces.is_empty() {
+            "its namespaces".to_string()
+        } else {
+            spaces.join(", ")
+        }
     );
     if let Some(old) = &old_device {
         text.push_str(&format!(

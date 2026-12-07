@@ -32,14 +32,28 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     let p = relay.port;
     let owner = tmp.join("owner");
     std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
-    run(&owner, p, &["create", "--home", &format!("{ORIGIN}/v1/libraries/lawlib01")]);
+    run(
+        &owner,
+        p,
+        &[
+            "create",
+            "--home",
+            &format!("{ORIGIN}/v1/libraries/lawlib01"),
+        ],
+    );
     std::env::remove_var("COLOPHON_PROVISION_TOKEN");
 
     let shown = run(&owner, p, &["law", "show"]);
     let law = shown["law"].clone();
-    assert!(law["amend"].is_object() || law["amend"].is_string(), "{law}");
+    assert!(
+        law["amend"].is_object() || law["amend"].is_string(),
+        "{law}"
+    );
     let graph = run(&owner, p, &["law", "graph"]);
-    assert!(graph["mermaid"].as_str().unwrap().contains("flowchart"), "{graph}");
+    assert!(
+        graph["mermaid"].as_str().unwrap().contains("flowchart"),
+        "{graph}"
+    );
 
     // The same law: nothing changes. (A 0.6 library's law is derived from its keyring, so
     // each member's grant is held by its bare key, which the drafting tool points out.)
@@ -47,7 +61,10 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     std::fs::write(&same, law.to_string()).unwrap();
     let plain = run(&owner, p, &["law", "check", same.to_str().unwrap()])["warnings"].to_string();
     assert!(!plain.contains("nobody could ever change"), "{plain}");
-    assert_eq!(run(&owner, p, &["law", "preview", same.to_str().unwrap()])["changes"], json!([]));
+    assert_eq!(
+        run(&owner, p, &["law", "preview", same.to_str().unwrap()])["changes"],
+        json!([])
+    );
 
     // Nobody may change it: frozen and locked out, and every key loses the amend level.
     let mut frozen = law.clone();
@@ -58,7 +75,10 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     let text = warned["warnings"].to_string();
     assert!(text.contains("nobody could ever change"), "{text}");
     let preview = run(&owner, p, &["law", "preview", file.to_str().unwrap()]);
-    assert!(!preview["adoptionNeeds"].as_str().unwrap().is_empty(), "{preview}");
+    assert!(
+        !preview["adoptionNeeds"].as_str().unwrap().is_empty(),
+        "{preview}"
+    );
 
     // Adopt the same law with a level for reading notes: signed here, recorded at the home.
     let mut adopted = law.clone();
@@ -66,8 +86,16 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     let file = tmp.join("adopted.json");
     std::fs::write(&file, adopted.to_string()).unwrap();
     let done = run(&owner, p, &["law", "adopt", file.to_str().unwrap()]);
-    assert_eq!(done["revision"], json!(done["was"].as_u64().unwrap() + 1), "{done}");
+    assert_eq!(
+        done["revision"],
+        json!(done["was"].as_u64().unwrap() + 1),
+        "{done}"
+    );
     let shown = run(&owner, p, &["law", "show"]);
-    assert_eq!(shown["law"]["levels"]["notes.read"], json!("use"), "{shown}");
+    assert_eq!(
+        shown["law"]["levels"]["notes.read"],
+        json!("use"),
+        "{shown}"
+    );
     let _ = std::fs::remove_dir_all(&tmp);
 }

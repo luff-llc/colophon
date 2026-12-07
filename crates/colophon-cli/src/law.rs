@@ -15,7 +15,11 @@ fn usage(s: impl Into<String>) -> CliError {
 }
 
 fn ok(value: Value, text: String) -> Reply {
-    Reply { value, text: Some(text), exit: 0 }
+    Reply {
+        value,
+        text: Some(text),
+        exit: 0,
+    }
 }
 
 /// `colophon law show|graph|check|preview`: the views the core draws (`Account::law_*`).
@@ -81,7 +85,10 @@ pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply>
             .to_owned(),
         _ => "Cancelled the changes that were waiting.".to_owned(),
     };
-    Ok(ok(json!({"ok": true, "revision": rev, "was": before}), text))
+    Ok(ok(
+        json!({"ok": true, "revision": rev, "was": before}),
+        text,
+    ))
 }
 
 fn read_draft(file: &str) -> CliResult<Law> {
@@ -91,9 +98,10 @@ fn read_draft(file: &str) -> CliResult<Law> {
             .map_err(|e| CliError::local(format!("reading standard input: {e}")))?;
         s
     } else {
-        std::fs::read_to_string(file).map_err(|e| CliError::local(format!("reading {file}: {e}")))?
+        std::fs::read_to_string(file)
+            .map_err(|e| CliError::local(format!("reading {file}: {e}")))?
     };
-    let v = parse_json(&text).map_err(|e| usage(format!("the draft is not a law file: {}", e.0)))?;
+    let v =
+        parse_json(&text).map_err(|e| usage(format!("the draft is not a law file: {}", e.0)))?;
     parse_law(&v).map_err(|e| usage(format!("the draft is not a law file: {}", e.0)))
 }
-

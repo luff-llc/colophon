@@ -477,10 +477,7 @@ impl Surface for PairingTools<'_> {
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
         let effect = self.inner.session.effect_of(tool);
         if !self.allowed(tool, effect) {
-            return Called::refused(
-                "outOfScope",
-                "this chat app may not call that tool",
-            );
+            return Called::refused("outOfScope", "this chat app may not call that tool");
         }
         self.inner.call(tool, input, request_id)
     }
@@ -671,10 +668,7 @@ impl Surface for HttpTools<'_> {
     }
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
         if !self.served(tool) {
-            return Called::refused(
-                "outOfScope",
-                "that namespace is not served here",
-            );
+            return Called::refused("outOfScope", "that namespace is not served here");
         }
         self.inner.call(tool, input, request_id)
     }
