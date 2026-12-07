@@ -872,7 +872,8 @@ pub fn fill(
         }
         let detail = read(host, "book", json!({"id": id}))?;
         let book = &detail["book"];
-        let has_cover = book["coverID"].as_i64().is_some_and(|c| c > 0);
+        let has_cover =
+            book["coverID"].as_i64().is_some_and(|c| c > 0) || book["cover"].is_object();
         if has_cover && !options.check_filled {
             continue;
         }
@@ -888,10 +889,19 @@ pub fn fill(
             // Is the edition behind this cover still a sure or likely match?
             let key = book["catalogKey"].as_str();
             let cover = book["coverID"].as_i64();
+            let linked = &book["cover"];
             let ok = editions.iter().any(|e| {
                 e.confidence >= Confidence::Likely
                     && (key.is_some_and(|k| e.id(Source::OpenLibrary) == Some(k))
-                        || e.open_library_cover() == cover)
+                        || (cover.is_some() && e.open_library_cover() == cover)
+                        || linked["url"]
+                            .as_str()
+                            .is_some_and(|u| e.covers().iter().any(|c| c.url == u))
+                        || linked["source"]
+                            .as_str()
+                            .and_then(Source::from_name)
+                            .zip(linked["id"].as_str())
+                            .is_some_and(|(s, i)| e.id(s) == Some(i)))
             });
             if !ok {
                 doubtful.push(json!({"id": id, "title": q.title, "creator": q.creator, "coverID": cover, "catalogKey": key, "best": editions.first().map(summary)}));
@@ -906,6 +916,13 @@ pub fn fill(
         let blank = |f: &str| book[f].is_null();
         if let Some(c) = e.open_library_cover() {
             patch.insert("coverID".into(), json!(c));
+        } else if let Some(c) = e.covers().first() {
+            // Another source's cover, referred to by address (`cover`); never a copy.
+            let mut cover = json!({"url": c.url, "source": c.source.name()});
+            if let Some(i) = e.id(c.source) {
+                cover["id"] = json!(i);
+            }
+            patch.insert("cover".into(), cover);
         }
         if blank("catalogKey") {
             if let Some(k) = e.id(Source::OpenLibrary) {
@@ -922,12 +939,6 @@ pub fn fill(
         }
         if blank("pages") && j["pages"].is_i64() {
             patch.insert("pages".into(), j["pages"].clone());
-        }
-        if !patch.contains_key("coverID") {
-            // Covers only from other sources: reading.books can't hold one yet (0.7 asks for a
-            // cover reference); listed for a person, nothing written.
-            looks.push(json!({"id": id, "title": q.title, "creator": q.creator, "reason": "coverNotStorable", "options": [summary(e)]}));
-            continue;
         }
         let mut input = Value::Object(patch.clone());
         input["id"] = json!(id);
@@ -1108,6 +1119,41 @@ mod tests {
         );
         let e = rank(&q("活着", "余华 著", Some("9787506365437")), c, &s);
         assert_eq!(e[0].confidence, Confidence::Likely);
+    }
+
+    struct WeReadOnly;
+    impl Fetch for WeReadOnly {
+        fn get(&mut self, url: &str) -> Result<(u16, Vec<u8>), String> {
+            let body = if url.starts_with("https://skill.example/") {
+                json!({"books": [{"bookId": "w1", "title": "我与地坛", "author": "史铁生", "cover": "https://cdn.example/s_w1.jpg"}]})
+            } else {
+                json!({"docs": []})
+            };
+            Ok((200, body.to_string().into_bytes()))
+        }
+    }
+
+    #[test]
+    fn a_weread_cover_is_written_as_a_link() {
+        let mut shelf = Shelf {
+            books: vec![json!({"id": "a", "title": "我与地坛", "creator": "史铁生 著"})],
+            written: vec![],
+        };
+        let sources = Sources {
+            weread_search: Some("https://skill.example/s?k={q}".into()),
+            ..Sources::default()
+        };
+        fill(
+            &mut shelf,
+            &mut WeReadOnly,
+            &FillOptions {
+                sources,
+                ..FillOptions::default()
+            },
+        )
+        .unwrap();
+        let want = json!({"id": "a", "cover": {"url": "https://cdn.example/t9_w1.jpg", "source": "weread", "id": "w1"}, "expect": "h1"});
+        assert_eq!(shelf.written, vec![want]);
     }
 
     #[test]

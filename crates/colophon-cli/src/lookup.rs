@@ -51,6 +51,9 @@ fn sources() -> Sources {
         google_key: std::env::var(GOOGLE_KEY)
             .ok()
             .filter(|k| !k.trim().is_empty()),
+        weread_search: std::env::var(WEREAD_SEARCH)
+            .ok()
+            .filter(|k| !k.trim().is_empty()),
         ..Sources::default()
     }
 }
