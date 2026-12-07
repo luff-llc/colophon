@@ -9,9 +9,15 @@
 //! joined member is opened: the history is read from the home and checked, and the member is
 //! taken as joined only when that history admits exactly this key and request. Nothing in the
 //! old directory is changed, and the library is not asked for anything new.
+//!
+//! A JavaScript owner directory (`"role": "owner"`) holds the library's key in `owner/` and the
+//! history it verified under `records/`. That key becomes this CLI's `owner` (the controller),
+//! over a copy of that history, and is taken only when a slot of the account opens with it.
+//! The old directory's device key is not moved: the library's key lets in a fresh `device`, as
+//! `colophon create` does, and the old one is named so it can be revoked.
 use crate::dir::{list_members, MemberDir};
 use crate::error::{CliError, CliResult};
-use crate::host::{identity_of, Env};
+use crate::host::{identity_of, Env, Session};
 use crate::state::{KeyFile, MemberFile, ScalarPair};
 use colophon_core::v05::encoding::is_lower_hex;
 use colophon_core::v05::members::Request;
@@ -158,6 +164,9 @@ pub fn migrate(env: &mut Env, from: &Path, name: Option<&str>) -> CliResult<(Val
         .ok_or_else(|| CliError::local("the old cli.json names no home"))?
         .trim_end_matches('/')
         .to_string();
+    if config["role"].as_str() == Some("owner") {
+        return migrate_owner(env, from, &config, &home);
+    }
     let label = config["label"]
         .as_str()
         .unwrap_or("Migrated key")
@@ -254,7 +263,18 @@ pub fn migrate(env: &mut Env, from: &Path, name: Option<&str>) -> CliResult<(Val
     }
     // A key whose request the library has not let in yet stays here as that request, waiting
     // for approval like `colophon request` (exit 3); later commands pick the approval up.
-    let mut session = crate::join::open(env, dir)?;
+    // Anything but waiting for approval leaves nothing behind, so the move can be tried again.
+    let dir_path = dir.path.clone();
+    let opened = crate::join::open(env, dir);
+    let mut session = match opened {
+        Ok(s) => s,
+        Err(e) => {
+            if e.exit_code() != 3 {
+                let _ = std::fs::remove_dir_all(&dir_path);
+            }
+            return Err(e);
+        }
+    };
     let synced = session.sync(env).map(|_| ());
     let value = json!({
         "ok": synced.is_ok(),
@@ -270,6 +290,240 @@ pub fn migrate(env: &mut Env, from: &Path, name: Option<&str>) -> CliResult<(Val
         from.display()
     );
     synced?;
+    Ok((value, text))
+}
+
+/// The largest history copied from an old owner directory.
+const MAX_OWNER_HISTORY: u64 = 1 << 30;
+
+/// Every file of the old `records/` folder at its store path, without following a symbolic
+/// link. Hidden files (the old store's journal) are skipped, and so are blobs, which the
+/// library's key does not need to administer the library.
+fn old_records(from: &Path) -> CliResult<Vec<(String, Vec<u8>)>> {
+    fn walk(
+        dir: &Path,
+        prefix: &str,
+        out: &mut Vec<(String, Vec<u8>)>,
+        total: &mut u64,
+    ) -> CliResult<()> {
+        let entries = std::fs::read_dir(dir)
+            .map_err(|e| CliError::local(format!("cannot read {}: {e}", dir.display())))?;
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| !n.starts_with('.'))
+            .collect();
+        names.sort();
+        for name in names {
+            let path = dir.join(&name);
+            let rel = format!("{prefix}{name}");
+            let meta = std::fs::symlink_metadata(&path)
+                .map_err(|e| CliError::local(format!("cannot read {}: {e}", path.display())))?;
+            if meta.file_type().is_symlink() {
+                return Err(CliError::local(format!(
+                    "{} is a symbolic link; not followed",
+                    path.display()
+                )));
+            }
+            if meta.is_dir() {
+                if rel != "blobs" {
+                    walk(&path, &format!("{rel}/"), out, total)?;
+                }
+            } else if meta.is_file() {
+                let max = colophon_core::v05::engine::MAX_RECORD as u64;
+                if meta.len() > max {
+                    return Err(CliError::local(format!(
+                        "{} is larger than a record",
+                        path.display()
+                    )));
+                }
+                *total += meta.len();
+                if *total > MAX_OWNER_HISTORY {
+                    return Err(CliError::local(
+                        "the old history is larger than this CLI copies",
+                    ));
+                }
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| CliError::local(format!("cannot read {}: {e}", path.display())))?;
+                out.push((rel, bytes));
+            }
+        }
+        Ok(())
+    }
+    let records = from.join("records");
+    match std::fs::symlink_metadata(&records) {
+        Ok(m) if m.is_dir() => {}
+        _ => {
+            return Err(CliError::local(
+                "the old owner directory holds no records folder",
+            ))
+        }
+    }
+    let mut out = Vec::new();
+    walk(&records, "", &mut out, &mut 0)?;
+    if !out.iter().any(|(p, _)| p.starts_with("authority/")) {
+        return Err(CliError::local("the old owner directory holds no history"));
+    }
+    Ok(out)
+}
+
+/// `migrate` of a JavaScript owner directory: its library key becomes `owner`, and a fresh
+/// `device` is let in by it.
+fn migrate_owner(
+    env: &mut Env,
+    from: &Path,
+    config: &Value,
+    home: &str,
+) -> CliResult<(Value, String)> {
+    use crate::owner::{make_device, DEVICE, OWNER};
+    // The old CLI kept the library's ID in cli.json only when it joined one; an owner's is in
+    // its session file.
+    let session_account = read_old(from, "private/session.json", 1 << 20)?
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["account"].as_str().map(str::to_string));
+    let account = config["account"]
+        .as_str()
+        .map(str::to_string)
+        .or(session_account)
+        .filter(|a| is_lower_hex(a, 64))
+        .ok_or_else(|| {
+            CliError::local("the old directory names no library (cli.json or private/session.json)")
+        })?;
+    if list_members(&env.root)?
+        .iter()
+        .any(|m| m.account == account && (m.name == OWNER || m.name == DEVICE))
+    {
+        return Err(CliError::Usage(
+            "this directory already holds this library's key or device: use another --dir".into(),
+        ));
+    }
+    let key_rel = "owner/member-keys.bin";
+    let mut raw = read_old(from, key_rel, 1024)?.ok_or_else(|| {
+        CliError::local("the old owner directory holds no library key (owner/member-keys.bin)")
+    })?;
+    private_key_file(&from.join(key_rel))?;
+    let pair = read_key_pair(&raw);
+    raw.zeroize();
+    let (signing, agreement) = pair?;
+    let key = KeyFile::from_scalars(&signing, &agreement)?;
+    drop((signing, agreement));
+    let me = identity_of(&key)?.id();
+    let history = old_records(from)?;
+    let (head_account, seq, head, _) = crate::join::fetch_head(env, home)?;
+    if head_account != account {
+        return Err(CliError::refused(
+            "fork",
+            "the home now serves another library than the old key belongs to",
+        ));
+    }
+    let label = config["label"].as_str().unwrap_or("Owner").to_string();
+    let mut spaces: Vec<String> = config["records"]
+        .as_array()
+        .map(|r| {
+            r.iter()
+                .filter_map(|x| x["namespace"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    spaces.sort();
+    spaces.dedup();
+    let owner_dir = MemberDir::new(&env.root, &account, OWNER)?;
+    owner_dir.open(true)?;
+    let made = (|| -> CliResult<Session> {
+        {
+            let _held = crate::dir::lock(&owner_dir)?;
+            if owner_dir.exists() {
+                return Err(CliError::local("the library's key appeared here meanwhile"));
+            }
+            crate::dir::Replica::open(&owner_dir)?.store(&history)?;
+            key.create(&owner_dir)?;
+            let file = MemberFile::new(
+                OWNER,
+                &account,
+                home,
+                (seq, &head),
+                &label,
+                &me,
+                json!({}),
+                &[],
+                env.now(),
+            );
+            MemberFile {
+                joined: true,
+                pinned: true,
+                controller: true,
+                namespaces: spaces.clone(),
+                ..file
+            }
+            .store(&owner_dir)?;
+        }
+        // Opening unlocks the slot this key controls: a key that controls none is refused here.
+        let mut owner = Session::open(env, owner_dir.clone())?;
+        owner.sync(env)?;
+        Ok(owner)
+    })();
+    let mut owner = match made {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&owner_dir.path);
+            return Err(e);
+        }
+    };
+    let now = env.now();
+    let (device_dir, device) = make_device(
+        &env.root,
+        &mut owner,
+        &account,
+        home,
+        &format!("{label}'s device"),
+        &spaces,
+        DEVICE,
+        now,
+    )?;
+    owner.sync(env)?;
+    drop(owner);
+    let mut d = Session::open(env, device_dir)?;
+    d.sync(env)?;
+    // The old device key, to revoke once this works.
+    let old_device = read_old(
+        from,
+        &match config["memberKeys"].as_str() {
+            Some(sub) if !sub.contains('/') && !sub.starts_with('.') => {
+                format!("{sub}/member-keys.bin")
+            }
+            _ => "member-keys.bin".to_string(),
+        },
+        1024,
+    )?
+    .and_then(|mut b| {
+        let id = read_key_pair(&b)
+            .ok()
+            .and_then(|(s, a)| KeyFile::from_scalars(&s, &a).ok())
+            .and_then(|k| identity_of(&k).ok())
+            .map(|i| i.id());
+        b.zeroize();
+        id
+    });
+    let value = json!({
+        "ok": true,
+        "migrated": true,
+        "owner": me,
+        "device": device,
+        "oldDevice": old_device,
+        "account": account,
+        "home": home,
+        "from": from.display().to_string(),
+    });
+    let mut text = format!(
+        "Moved the library key of {account} from {}, with a fresh device {device}.",
+        from.display()
+    );
+    if let Some(old) = &old_device {
+        text.push_str(&format!(
+            " Revoke the old device once this works: colophon revoke {old}."
+        ));
+    }
+    text.push_str(" The old directory is unchanged; delete it once this works.");
     Ok((value, text))
 }
 

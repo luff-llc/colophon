@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0 (unreleased)
+
+- **`colophon migrate` takes over a JavaScript owner directory**: its library key becomes `owner` over the history the old store kept, and a fresh `device` is let in, so the owner commands work from the Rust CLI. A key that opens no slot is refused. A member move that fails for any reason but waiting for approval no longer leaves a partial member directory.
+
 ## 0.6.0 (6 December 2026)
 
 - **`colophon migrate <dir>`** keeps a key the JavaScript CLI made working in the Rust CLI: the key (`member-keys.bin`) and its request are copied into a member directory (key file format `colophon-cli/key/2`, two scalars) and checked against the library's history. `SoftwareIdentity::from_scalars` in the core.
