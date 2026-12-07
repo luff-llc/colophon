@@ -362,6 +362,12 @@ fn validation_boundaries_and_generated_specs() {
         "editBook",
         &json!({"id":"legacy:b","pages":null,"publicationYear":-1})
     ));
+    // Where a copy is kept: a short word or name, or null to clear it; never blank or long.
+    let place = |p: Value| validate("setHolding", &json!({"id":"b","ownership":"owned","place":p}));
+    assert!(place(json!("atHand")));
+    assert!(place(Value::Null));
+    assert!(!place(json!(" ")));
+    assert!(!place(json!("x".repeat(257))));
     assert_eq!(ReadingBooks.operations().len(), 11);
     assert_eq!(ReadingBooks.queries().len(), 12);
     let mut s = BooksState::default();
@@ -378,7 +384,7 @@ fn compact_book_rows_keep_only_shelf_fields() {
         &mut s,
         2,
         "setHolding",
-        json!({"id":"b","ownership":"owned","format":"print"}),
+        json!({"id":"b","ownership":"owned","format":"print","place":"away"}),
     );
     apply(
         &mut s,
@@ -388,16 +394,21 @@ fn compact_book_rows_keep_only_shelf_fields() {
     );
     apply(&mut s, 4, "addNote", json!({"id":"n","book":"b","text":"Note"}));
     let compact = q(&s, "books", json!({"fields":"compact","ownership":"owned"}));
+    let mut rows = compact["value"]["rows"].clone();
+    // The book's component heads, as its detail gives them: a sync compares these.
+    let heads = rows[0].as_object_mut().unwrap().remove("heads").unwrap();
+    assert_eq!(heads, q(&s, "book", json!({"id":"b"}))["value"]["heads"]);
+    assert_eq!(heads["holding"], "op-00002");
     assert_eq!(
-        compact["value"]["rows"],
+        rows,
         json!([{"id":"b","title":"Book","creator":"Writer","status":"finished",
-            "ownership":"owned","finished":"2026-11-06","finishedYear":2026,"noteCount":1}])
+            "ownership":"owned","place":"away","finished":"2026-11-06","finishedYear":2026,"noteCount":1}])
     );
     let full = q(&s, "books", json!({}));
     let row = &full["value"]["rows"][0];
     assert_eq!(row["fraction"], 0);
     assert_eq!(row["revision"], "op-00004");
-    assert_eq!(row["holding"], json!({"ownership":"owned","format":"print"}));
+    assert_eq!(row["holding"], json!({"ownership":"owned","format":"print","place":"away"}));
     assert!(row.get("finishedYear").is_none());
 }
 

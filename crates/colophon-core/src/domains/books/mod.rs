@@ -412,7 +412,7 @@ impl ReadingBooks {
                 }
                 "setHolding" => {
                     let holding = book.holding.get_or_insert_with(|| json!({}));
-                    patch(holding, &op.payload, &["ownership", "format", "via"]);
+                    patch(holding, &op.payload, &["ownership", "format", "via", "place"]);
                 }
                 "setCopyLoan" => {
                     let mut loan = json!({});

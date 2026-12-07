@@ -1,0 +1,142 @@
+[
+  {
+    "id": "books.place",
+    "title": "Where a copy of a book is kept",
+    "summary": "A book's holding has an optional place, apart from the reading plan: `atHand` (with the person), `away` (stored elsewhere) or a place's name, at most 256 bytes. Booklist's At Hand and On the Shelf import as places, not plans. Compact book rows carry the place. Mike, 7 Dec 2026.",
+    "surfaces": [
+      "books"
+    ],
+    "interactions": [
+      {
+        "trigger": "Mark a book as kept at hand or away, or import a Booklist export",
+        "result": "The holding names the place; reading status is unchanged"
+      }
+    ],
+    "states": [
+      "at hand",
+      "away",
+      "named place",
+      "not said"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "reading.books holding"
+      ],
+      "writes": [
+        "reading.books setHolding.place"
+      ]
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "medium",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/domains/books/specs.rs",
+          "crates/colophon-core/src/domains/books/exports.rs#place"
+        ],
+        "tests": [
+          "crates/colophon-core/tests/domain_books.rs#compact_book_rows_keep_only_shelf_fields"
+        ]
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonBooksKit/Commands.swift#SetHolding",
+          "swift/Sources/ColophonBooksKit/Values.swift#BookHolding"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/mcp.rs"
+        ],
+        "tests": []
+      }
+    }
+  },
+  {
+    "id": "books.changed-heads",
+    "title": "Tell which books changed from one paged query",
+    "summary": "Compact book rows carry each book's component heads (metadata, plan, progress, loan, holding, activity), so a sync compares them with what it saw last time instead of reading every book.",
+    "surfaces": [
+      "books",
+      "agent"
+    ],
+    "interactions": [
+      {
+        "trigger": "A sync asks `books` with fields compact",
+        "result": "Each row has its heads; changed books are those whose heads differ"
+      }
+    ],
+    "states": [],
+    "settings": [],
+    "data": {
+      "reads": [
+        "reading.books"
+      ],
+      "writes": []
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "medium",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/domains/books/query.rs#book_row"
+        ],
+        "tests": [
+          "crates/colophon-core/tests/domain_books.rs#compact_book_rows_keep_only_shelf_fields"
+        ]
+      },
+      "swift": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/mcp.rs"
+        ],
+        "tests": []
+      }
+    }
+  }
+]

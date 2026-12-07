@@ -61,6 +61,8 @@ pub struct Holding {
     pub ownership: &'static str,
     /// `print`, `ebook` or `audiobook`.
     pub format: Option<&'static str>,
+    /// Where the copy is kept: `atHand` (with the person) or `away` (stored elsewhere).
+    pub place: Option<&'static str>,
 }
 
 /// A note on a book (a review, a highlight) as the source has it.
@@ -476,8 +478,19 @@ fn map_book(f: Fields, out: &mut Parsed) {
             None
         }
     };
+    let place = place(&f.status);
     let holding = match ownership(&f.ownership) {
-        Ok(Some(ownership)) => Some(Holding { ownership, format }),
+        Ok(Some(ownership)) => Some(Holding {
+            ownership,
+            format,
+            place,
+        }),
+        // A copy kept somewhere is a copy the person has.
+        Ok(None) if place.is_some() => Some(Holding {
+            ownership: "owned",
+            format,
+            place,
+        }),
         Ok(None) => {
             if format.is_some() {
                 out.issues
@@ -524,9 +537,10 @@ fn status(raw: &str) -> Status {
     }
     Status::Is(
         match s.as_str() {
-            "" | "uncategorized" | "unplanned" | "on the shelf" => "unplanned",
-            "at hand" | "wish list" | "wishlist" | "inbox" | "to read" | "want to read"
-            | "wanttoread" => "wantToRead",
+            "" | "uncategorized" | "unplanned" | "on the shelf" | "at hand" => "unplanned",
+            "wish list" | "wishlist" | "inbox" | "to read" | "want to read" | "wanttoread" => {
+                "wantToRead"
+            }
             "reading" | "currently reading" | "reading now" => "reading",
             "parking lot" | "paused" | "set aside" | "on hold" => "paused",
             "finished" | "read" | "done" | "completed" => "finished",
@@ -537,6 +551,16 @@ fn status(raw: &str) -> Status {
         },
         None,
     )
+}
+
+/// Booklist's At Hand and On the Shelf say where a copy is, not what to read (Mike, 7 December
+/// 2026: at hand is his home library, on the shelf his parents' house).
+fn place(raw: &str) -> Option<&'static str> {
+    match fold(raw).as_str() {
+        "at hand" => Some("atHand"),
+        "on the shelf" => Some("away"),
+        _ => None,
+    }
 }
 
 fn ownership(raw: &str) -> Result<Option<&'static str>, ()> {
@@ -674,7 +698,7 @@ pub fn preview(parsed: &Parsed, library_rows: &[Value]) -> Value {
                 "status": b.plan.as_ref().map_or("unplanned", |p| p.status),
                 "started": b.plan.as_ref().and_then(|p| p.started.clone()),
                 "finished": b.plan.as_ref().and_then(|p| p.finished.clone()),
-                "holding": b.holding.as_ref().map(|h| json!({"ownership": h.ownership, "format": h.format})),
+                "holding": b.holding.as_ref().map(|h| json!({"ownership": h.ownership, "format": h.format, "place": h.place})),
                 "rating": b.source.get("My Rating").filter(|r| r.as_str().is_some_and(|r| r != "0")),
                 "notes": parsed.notes.iter().filter(|n| n.book == b.id).count(),
                 "alreadyInLibrary": held.get("inLibrary").is_some(),
@@ -736,6 +760,9 @@ pub fn writes(
             let mut cmd = json!({"id": b.id, "ownership": h.ownership});
             if let Some(f) = h.format {
                 cmd["format"] = json!(f);
+            }
+            if let Some(p) = h.place {
+                cmd["place"] = json!(p);
             }
             out.push(w("setHolding", cmd, format!("import:{}:holding", b.id)));
         }
@@ -836,17 +863,26 @@ mod tests {
             first.holding,
             Some(Holding {
                 ownership: "owned",
-                format: Some("print")
+                format: Some("print"),
+                place: None
             })
         );
         assert_eq!(first.source["Added date"], "2018-01-02");
         assert_eq!(first.source["Status"], "Read in 2019");
         assert_eq!(p.books[1].title, "論語");
         assert_eq!(p.books[1].plan.as_ref().unwrap().status, "reading");
-        assert_eq!(p.books[2].plan.as_ref().unwrap().status, "wantToRead");
         assert_eq!(
-            p.books[2].holding, None,
-            "At Hand is a plan; ownership comes only from Ownership"
+            p.books[2].plan, None,
+            "At Hand is where the copy is, not a plan"
+        );
+        assert_eq!(
+            p.books[2].holding,
+            Some(Holding {
+                ownership: "owned",
+                format: None,
+                place: Some("atHand")
+            }),
+            "a copy kept at hand is one the person has"
         );
         let odd = &p.books[3];
         assert_eq!(odd.title, "Title, with comma");

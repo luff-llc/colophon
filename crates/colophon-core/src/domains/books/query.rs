@@ -12,7 +12,7 @@ pub(super) fn specs() -> Vec<Spec> {
                 props["finishedYear"]=json!({"type":["integer","null"],"minimum":1,"maximum":9999});
                 props["search"]=json!({"type":"string","maxLength":4096,"description":"Case-insensitive substring in title, creator, or ISBN"});
                 props["ownership"]=json!({"type":"string","enum":specs::OWNERSHIPS,"description":"Filter by declared copy ownership"});
-                props["fields"]=json!({"type":"string","enum":["compact"],"description":"Return only identity, reading status, ownership, finish date and year, and note count"});
+                props["fields"]=json!({"type":"string","enum":["compact"],"description":"Return only identity, reading status, ownership, where the copy is kept, component heads, finish date and year, and note count"});
             },
             "book"|"note"=>{props["id"]=json!({"type":"string","minLength":1,"maxLength":1024});required.push("id");},
             "bookNotes"|"readings"=>{props["book"]=json!({"type":"string","minLength":1,"maxLength":1024});required.push("book");if name=="bookNotes"{props["order"]=json!({"type":"string","enum":["oldest","newest"],"default":"newest"});}},
@@ -162,11 +162,18 @@ fn book_row(state: &BooksState, b: &Book, compact: bool) -> Value {
     patch(&mut row, b.current(), &["finished"]);
     if compact {
         row["ownership"] = json!(b.holding.as_ref().and_then(|h| h["ownership"].as_str()));
+        row["place"] = json!(b.holding.as_ref().and_then(|h| h["place"].as_str()));
+        // Component heads, so a sync can tell which books changed from one paged query.
+        row["heads"] = json!(b.heads);
         row["finishedYear"] = json!(year(b.current()));
         return row;
     }
     row["fraction"] = b.value.get("fraction").cloned().unwrap_or(json!(0));
-    row["conflictCount"] = json!(state.book_conflicts.get(s(&b.value, "id")).copied().unwrap_or(0));
+    row["conflictCount"] = json!(state
+        .book_conflicts
+        .get(s(&b.value, "id"))
+        .copied()
+        .unwrap_or(0));
     row["revision"] = b.value["revision"].clone();
     patch(&mut row, &b.value, &["isbn", "coverID", "page", "pages"]);
     patch(&mut row, b.current(), &["started"]);
@@ -299,7 +306,10 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> crate::Resu
                 .values()
                 .filter(|n| {
                     !n.deleted
-                        && state.books.get(s(&n.value, "book")).is_some_and(|b| !b.deleted)
+                        && state
+                            .books
+                            .get(s(&n.value, "book"))
+                            .is_some_and(|b| !b.deleted)
                         && s(&n.value, "text").to_lowercase().contains(&search)
                 })
                 .map(|n| n.added.clone())

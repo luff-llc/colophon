@@ -47,7 +47,7 @@ pub(super) fn fields(kind: &str) -> Option<(&'static [&'static str], &'static [&
         ),
         "setHolding" => (
             &["id", "ownership"],
-            &["id", "ownership", "format", "via", "expect"],
+            &["id", "ownership", "format", "via", "place", "expect"],
         ),
         "position" => (&["id", "fraction"], &["id", "fraction", "page"]),
         "addNote" => (
@@ -161,7 +161,7 @@ pub(crate) fn validate_with_optional_id(kind: &str, payload: &Value, optional_id
                 "expect" => kind != "resolveNote",
                 "isbn" | "pages" | "coverID" | "publicationYear" | "catalogKey" | "started"
                 | "finished" | "page" | "quote" | "location" | "reflection" | "proposal"
-                | "format" | "via" => true,
+                | "format" | "via" | "place" => true,
                 _ => false,
             };
         }
@@ -171,6 +171,11 @@ pub(crate) fn validate_with_optional_id(kind: &str, payload: &Value, optional_id
                 .as_str()
                 .is_some_and(|s| !s.trim().is_empty() && s.len() <= 16384),
             "creator" | "location" | "via" => v.as_str().is_some_and(|s| s.len() <= 4096),
+            // Where a copy is kept (Mike, 7 December 2026: books at hand at home, others away at
+            // his parents'): a short word or a place's name, apart from the reading plan.
+            "place" => v
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 256),
             "ownership" => v.as_str().is_some_and(|s| OWNERSHIPS.contains(&s)),
             "format" => v.as_str().is_some_and(|s| FORMATS.contains(&s)),
             "text" | "quote" | "reflection" => v.as_str().is_some_and(|s| s.len() <= 262144),
@@ -214,12 +219,12 @@ pub(super) fn operations() -> Vec<Spec> {
                 "reread"=>json!({"type":"boolean","default":false}),
                 "resolves"=>json!({"type":"array","items":{"type":"string","minLength":1,"maxLength":1024},"uniqueItems":true,"description":"Exact sorted set of observed alternative revisions"}),
                 "proposal"=>json!({}),
-                _=> {let max=match *k {"title"=>16384,"text"|"quote"|"reflection"=>262144,_=>4096}; json!({"type":"string","maxLength":max,"x-maxUtf8Bytes":max})},
+                _=> {let max=match *k {"title"=>16384,"text"|"quote"|"reflection"=>262144,"place"=>256,_=>4096}; json!({"type":"string","maxLength":max,"x-maxUtf8Bytes":max})},
             };
             if *k=="pages" {schema["minimum"]=json!(1);}
             if *k=="page" {schema["minimum"]=json!(0);}
-            if *k=="title" {schema["minLength"]=json!(1);schema["pattern"]=json!("\\S");}
-            if ["expect","isbn","pages","coverID","publicationYear","catalogKey","started","finished","page","quote","location","reflection","format","via"].contains(k) && !(*k=="expect" && kind=="resolveNote") {schema=json!({"anyOf":[schema,{"type":"null"}]});}
+            if *k=="title" || *k=="place" {schema["minLength"]=json!(1);schema["pattern"]=json!("\\S");}
+            if ["expect","isbn","pages","coverID","publicationYear","catalogKey","started","finished","page","quote","location","reflection","format","via","place"].contains(k) && !(*k=="expect" && kind=="resolveNote") {schema=json!({"anyOf":[schema,{"type":"null"}]});}
             properties.insert((*k).into(),schema);
         }
         Spec{name:kind.into(),description:match kind {
@@ -227,7 +232,7 @@ pub(super) fn operations() -> Vec<Spec> {
             "editBook"=>"Patch metadata against the metadata head; null clears nullable fields",
             "deleteBook"=>"Permanently tombstone a book and hide its notes; compare activity head",
             "setPlan"=>"Update the current reading or append a reread; compare plan head",
-            "setHolding"=>"Set copy ownership, optionally patch format and source, and compare the holding head",
+            "setHolding"=>"Set copy ownership, optionally patch format, source and where the copy is kept, and compare the holding head",
             "position"=>"Report a reading position, including backwards movement",
             "addNote"=>"Add a note to a live book",
             "editNote"=>"Replace note text; stale text remains an attributed alternative",
