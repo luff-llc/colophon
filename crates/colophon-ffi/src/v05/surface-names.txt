@@ -536,6 +536,8 @@ fn:account_verify_member_link
 fn:account_verify_with_passkey
 fn:account_webauthn_check
 fn:account_webauthn_prf_input
+fn:books_import_preview
+fn:books_import_writes
 fn:library_tools_begin
 fn:library_tools_failed
 fn:library_tools_proposed
