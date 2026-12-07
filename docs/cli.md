@@ -71,7 +71,7 @@ colophon --dir .owner create --home "$home" --namespaces notes
 account='<account from create>'
 request=$(colophon --dir .agent request --account "$account" --home "$home" \
   --role agent --label 'Project agent' --read notes)
-colophon --dir .owner approve "$request" --read notes --expires 7d
+colophon --dir .owner approve "$request" --read notes --expires 7d --yes
 colophon --dir .owner write notes note.put '{"id":"first","text":"Hello"}'
 colophon --dir .owner read notes
 colophon --dir .agent read notes
@@ -84,6 +84,10 @@ runs `request` and pastes the single output line back to the owner over a channe
 where the owner can identify the sender. The line contains a signed request and
 public keys. The owner runs `approve` with the intended limits. The agent then
 runs `read` in its original directory. It fetches verified admission from the home.
+
+`approve`, `access` and `keys add` print what they would do and ask before they sign. With no
+terminal to ask on (a script, an agent) they change nothing unless given `--yes`; `--dry-run`
+prints the preview and stops.
 For a token-gated relay, set `COLOPHON_PROVISION_TOKEN` for the owner’s `create`.
 
 `say` and `inbox` use `notes`. `--to` filters inbox display. Anyone with read

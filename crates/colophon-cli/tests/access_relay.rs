@@ -81,6 +81,25 @@ fn a_member_is_given_more_in_place() {
     )
     .unwrap();
     let line = asked["request"].as_str().unwrap().to_string();
+    // A script (no terminal) is never let through by the preview alone: without --yes nothing
+    // is signed, and --dry-run only shows it.
+    let unasked = colophon_cli::commands::run(
+        &mut env(&owner, p),
+        &args::parse(&strs(&["approve", &line, "--read", "reading.books"])).unwrap(),
+    );
+    assert!(
+        matches!(&unasked, Err(CliError::Usage(m)) if m.contains("--yes")),
+        "{unasked:?}"
+    );
+    let dry = run(
+        &owner,
+        p,
+        &["approve", &line, "--read", "reading.books", "--dry-run"],
+    )
+    .unwrap();
+    assert_eq!(dry["dryRun"], true, "{dry}");
+    let none = run(&owner, p, &["members"]).unwrap();
+    assert!(!none.to_string().contains("Phone"), "{none}");
     let approved = run(
         &owner,
         p,
@@ -148,11 +167,7 @@ fn a_member_is_given_more_in_place() {
     let members = run(&owner, p, &["members"]).unwrap();
     assert!(members.to_string().contains("\"notes\""), "{members}");
     // The same again changes nothing, and says so.
-    let same = run(
-        &owner,
-        p,
-        &["access", &member, "--write", "notes", "--yes"],
-    );
+    let same = run(&owner, p, &["access", &member, "--write", "notes", "--yes"]);
     assert!(same.is_err(), "{same:?}");
 
     drop(relay);
