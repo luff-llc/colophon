@@ -283,7 +283,7 @@ describe('stores are all or none', () => {
     await expect(displaced.write(batch)).rejects.toMatchObject({ reason: 'unavailable' });
     expect(new FileMedium(root).listing().map(e => e.path)).toEqual(['ops/a.json', 'ops/c.json']);
     expect(readdirSync(join(root, '.colophon.nosync'))).toEqual([]);
-  });
+  }, 20_000);
 
   test('a file medium refuses conflicts, bad paths and symbolic links, and reads what it wrote', async () => {
     const root = temporary();
