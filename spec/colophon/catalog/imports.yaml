@@ -80,7 +80,19 @@
           "crates/colophon-cli/tests/journey.rs#a_reading_history_imports_once_and_never_overwrites"
         ]
       }
-    }
+    },
+    "acceptance": [
+      {
+        "given": "The library already has a book the export lists",
+        "when": "The export is previewed",
+        "then": "That candidate is marked already in the library, with the matching book's ID, and the others are not"
+      },
+      {
+        "given": "An export has a reading-list row that is not a book and a date that cannot be read",
+        "when": "A dry run of colophon import books reads it",
+        "then": "The report gives each reason, and the library still has no books"
+      }
+    ]
   },
   {
     "id": "imports.books-add",
@@ -162,6 +174,23 @@
           "crates/colophon-cli/tests/journey.rs#a_reading_history_imports_once_and_never_overwrites"
         ]
       }
-    }
+    },
+    "acceptance": [
+      {
+        "given": "A Booklist export with four books, one of them At Hand",
+        "when": "colophon import books runs",
+        "then": "Four books are added, three plans are set, At Hand becomes a place on the holding rather than a plan, and the change is published"
+      },
+      {
+        "given": "The person changed a plan after the first import",
+        "when": "The same export is imported again",
+        "then": "Nothing is added and the person's change is left alone"
+      },
+      {
+        "given": "Only some candidates are chosen",
+        "when": "The writes are made for that selection",
+        "then": "Only the chosen books are written"
+      }
+    ]
   }
 ]

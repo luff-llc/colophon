@@ -72,7 +72,19 @@
         ],
         "tests": []
       }
-    }
+    },
+    "acceptance": [
+      {
+        "given": "A book is held as an owned print copy",
+        "when": "The holding is set with the place away",
+        "then": "Its compact row and its full row both carry place away, and its reading plan is unchanged"
+      },
+      {
+        "given": "A place is a name longer than 256 bytes, or only spaces",
+        "when": "The holding is set with that place",
+        "then": "The write is refused by the kind's schema"
+      }
+    ]
   },
   {
     "id": "books.changed-heads",
@@ -88,7 +100,10 @@
         "result": "Each row has its heads; changed books are those whose heads differ"
       }
     ],
-    "states": [],
+    "states": [
+      "unchanged",
+      "changed"
+    ],
     "settings": [],
     "data": {
       "reads": [
@@ -137,7 +152,19 @@
         ],
         "tests": []
       }
-    }
+    },
+    "acceptance": [
+      {
+        "given": "A book has a holding, a plan and a note",
+        "when": "A sync asks books with fields compact",
+        "then": "Its row carries heads equal to the heads its book detail gives, and the holding head names the operation that set the holding"
+      },
+      {
+        "given": "A sync kept each book's heads from its last pass",
+        "when": "Only one book's holding changes",
+        "then": "Only that book's holding head differs, so only that book is read again"
+      }
+    ]
   },
   {
     "id": "books.lookup",
@@ -222,6 +249,28 @@
           "crates/colophon-cli/tests/lookup.rs"
         ]
       }
-    }
+    },
+    "acceptance": [
+      {
+        "given": "Open Library and Google Books both return an edition with the same ISBN",
+        "when": "A lookup ranks the results",
+        "then": "They merge into one sure edition carrying both sources and both covers, ahead of the unsure ones"
+      },
+      {
+        "given": "A result has the same main title and shares an author once role marks such as 著 are folded",
+        "when": "A lookup ranks it",
+        "then": "It is likely, and an automatic fill may take its cover"
+      },
+      {
+        "given": "A result has a different title and a different author",
+        "when": "A lookup ranks it",
+        "then": "It is never taken automatically"
+      },
+      {
+        "given": "One book has no cover and a likely match, one has no match, one already has a cover",
+        "when": "lookup covers runs with --check",
+        "then": "Only the blank cover and catalogue key of the first book are written; the second is listed as needing a look and the third as doubtful"
+      }
+    ]
   }
 ]

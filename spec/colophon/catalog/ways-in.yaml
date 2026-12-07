@@ -71,7 +71,29 @@
           "crates/colophon-cli/src/join.rs#invites"
         ]
       }
-    }
+    },
+    "acceptance": [
+      {
+        "given": "A library with a home",
+        "when": "Its address is copied",
+        "then": "The line is the library ID and the home's origin, with no name in it"
+      },
+      {
+        "given": "An address line of an ID and an origin",
+        "when": "It is parsed",
+        "then": "The library's place is the origin's /v1/libraries/<ID>"
+      },
+      {
+        "given": "A full URL of a place someone named",
+        "when": "It is kept with the ID",
+        "then": "It is taken as given"
+      },
+      {
+        "given": "An origin with a query or other extra parts",
+        "when": "It is parsed",
+        "then": "It is refused"
+      }
+    ]
   },
   {
     "id": "ways-in.locate",
@@ -138,7 +160,24 @@
         "source": [],
         "tests": []
       }
-    }
+    },
+    "acceptance": [
+      {
+        "given": "A locate answer lists a plain http home and an https home for the library",
+        "when": "The app reads it",
+        "then": "Only the https home is used"
+      },
+      {
+        "given": "A locate answer found by a setup code names the library",
+        "when": "The app reads it",
+        "then": "It gives that library's ID"
+      },
+      {
+        "given": "A locate answer names another library, or says not found",
+        "when": "The app reads it",
+        "then": "No home is taken from it"
+      }
+    ]
   },
   {
     "id": "ways-in.ordered",
@@ -214,7 +253,14 @@
         "source": [],
         "tests": []
       }
-    }
+    },
+    "acceptance": [
+      {
+        "given": "A person opens Use a Library You Already Have",
+        "when": "The ways in are shown",
+        "then": "Sign in with a passkey is first, then Find My Library, then Use Another Device, then the address field last"
+      }
+    ]
   },
   {
     "id": "ways-in.key-changes",
@@ -281,6 +327,18 @@
         "source": [],
         "tests": []
       }
-    }
+    },
+    "acceptance": [
+      {
+        "given": "A device was let in to use a library, not to change its keys",
+        "when": "It opens the library",
+        "then": "It gets no passkey nudge, and canChangeKeys is false while the owner's device can"
+      },
+      {
+        "given": "That device asks to add a passkey",
+        "when": "The request is made",
+        "then": "Nothing is added and a notice says a device that can change the library's keys adds them"
+      }
+    ]
   }
 ]
