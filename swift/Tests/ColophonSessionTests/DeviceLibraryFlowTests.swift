@@ -803,15 +803,19 @@ import ColophonKeys
 
     @Test func aNewDeviceJoinsALibraryItHasElsewhereByItsAddressAndAnApproval() async throws {
         let fixture = try Fixture()
-        let ownerApp = fixture.app("Owner", transport: fixture.home)
-        try await fixture.createHostedLibrary(in: ownerApp, withItem: true)
+        // A home keeps a library at a place under its origin, never at its root: an origin alone names /v1/libraries/<ID>.
+        let home = SimHome(base: "https://home.example/v1/accounts/joined")
+        let ownerApp = fixture.app("Owner", transport: home)
+        try await fixture.createHostedLibrary(in: ownerApp, withItem: true, home: home)
         let owner = fixture.flow(ownerApp, named: "Owner")
         await owner.start()
         let ownerSession = try #require(owner.session)
         let account = try #require(ownerSession.libraryID)
         let address = try #require(owner.libraryAddress)
+        let place = DeviceLibraryFlow.parseAddress(address)?.home.absoluteString
+        #expect(place == home.base + "/")
 
-        let joinerApp = fixture.app("Joiner", folder: true, items: MemoryKeychainItems(), transport: fixture.home)
+        let joinerApp = fixture.app("Joiner", folder: true, items: MemoryKeychainItems(), transport: home)
         let joiner = fixture.flow(joinerApp, named: "Joiner")
         await joiner.start()
         #expect(joiner.state == .open(.created))
@@ -848,8 +852,6 @@ import ColophonKeys
         #expect(!joiner.passkeyNudgeDue)
         await joiner.addPasskey()
         #expect(joiner.notice?.kind == .ownerChangesKeys)
-        // The address it took is the ID and the home's origin: no name.
-        #expect(!address.contains("/v1/libraries/"))
         await joiner.session?.lock()
         await ownerSession.lock()
     }
@@ -1124,8 +1126,8 @@ import ColophonKeys
             return (account, home)
         }
 
-        @MainActor func createHostedLibrary(in app: DeviceApp, withItem: Bool = false) async throws {
-            let home = self.home
+        @MainActor func createHostedLibrary(in app: DeviceApp, withItem: Bool = false, home: SimHome? = nil) async throws {
+            let home = home ?? self.home
             let endpoint = try #require(URL(string: home.base + "/"))
             let configuration = HomeConfiguration(endpoint: endpoint, request: { account in
                 home.setAccount(account)

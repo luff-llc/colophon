@@ -1213,7 +1213,8 @@ public struct ExistingLibrary: Sendable {
         if place.hasSuffix(suffix), home.path(percentEncoded: false).trimmingCharacters(in: ["/"]) == "v1/libraries/" + account {
             return "\(account) \(place.dropLast(suffix.count))"
         }
-        return "\(account) \(place)"
+        // Any other place is given exactly as the home names it, so the joining device asks the same place.
+        return "\(account) \(home.absoluteString)"
     }
 
     /// The waiting screen for a request: its envelope as one base64url line, which `colophon approve` and another
