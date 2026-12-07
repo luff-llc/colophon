@@ -29,6 +29,7 @@ impl Transport for Catalogue {
 #[test]
 fn lookup_books_ranks_the_chinese_edition_first() {
     std::env::remove_var("COLOPHON_GOOGLE_BOOKS_KEY");
+    std::env::remove_var("COLOPHON_WEREAD_SEARCH");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let dir = std::env::temp_dir().join(format!("colophon-lookup-{}", std::process::id()));
     let mut env = Env {

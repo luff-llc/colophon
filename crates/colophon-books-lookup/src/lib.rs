@@ -55,6 +55,10 @@ pub enum Source {
     OpenLibrary,
     /// Google Books API v1: an API key; covers by image link.
     GoogleBooks,
+    /// WeRead's store search, through the person's own access (a skill or proxy that holds
+    /// their key, named by `Sources::weread_search`). Title keyword only, no ISBN, so a WeRead
+    /// result is at best `likely`.
+    WeRead,
 }
 
 impl Source {
@@ -63,6 +67,7 @@ impl Source {
         match self {
             Source::OpenLibrary => "openlibrary",
             Source::GoogleBooks => "google",
+            Source::WeRead => "weread",
         }
     }
     /// The source by name.
@@ -70,6 +75,7 @@ impl Source {
         match name {
             "openlibrary" => Some(Source::OpenLibrary),
             "google" => Some(Source::GoogleBooks),
+            "weread" => Some(Source::WeRead),
             _ => None,
         }
     }
@@ -91,26 +97,35 @@ pub struct Sources {
     pub order: Vec<Source>,
     /// The Google Books API key; without one Google Books is skipped.
     pub google_key: Option<String>,
+    /// The person's WeRead search, an https URL with `{q}` where the keyword goes (their own
+    /// skill or proxy, which holds their key); without one WeRead is skipped.
+    pub weread_search: Option<String>,
 }
 
 impl Default for Sources {
     fn default() -> Self {
         Self {
-            order: vec![Source::OpenLibrary, Source::GoogleBooks],
+            order: vec![Source::OpenLibrary, Source::WeRead, Source::GoogleBooks],
             google_key: None,
+            weread_search: None,
         }
     }
 }
 
 impl Sources {
-    /// The sources that will actually be asked (Google Books only with a key).
+    /// The sources that will actually be asked (Google Books only with a key, WeRead only with
+    /// the person's search).
     pub fn active(&self) -> Vec<Source> {
         self.order
             .iter()
             .copied()
-            .filter(|s| {
-                *s != Source::GoogleBooks
-                    || self.google_key.as_deref().is_some_and(|k| !k.is_empty())
+            .filter(|s| match s {
+                Source::OpenLibrary => true,
+                Source::GoogleBooks => self.google_key.as_deref().is_some_and(|k| !k.is_empty()),
+                Source::WeRead => self
+                    .weread_search
+                    .as_deref()
+                    .is_some_and(|u| u.starts_with("https://") && u.contains("{q}")),
             })
             .collect()
     }
@@ -151,6 +166,15 @@ pub fn requests(q: &Query, sources: &Sources) -> Vec<Request> {
                     }
                     url.push_str(&format!("&fields={FIELDS}&limit={LIMIT}"));
                     out.push(Request { source, url });
+                }
+            }
+            Source::WeRead => {
+                if !title.is_empty() {
+                    let template = sources.weread_search.as_deref().unwrap_or("");
+                    out.push(Request {
+                        source,
+                        url: template.replace("{q}", &enc(&title)),
+                    });
                 }
             }
             Source::GoogleBooks => {
@@ -319,8 +343,60 @@ pub fn parse(source: Source, body: &[u8]) -> Result<Vec<Candidate>, String> {
                 });
             }
         }
+        Source::WeRead => {
+            let mut books = Vec::new();
+            weread_books(&v, &mut books, 0);
+            for (rank, b) in books.into_iter().enumerate() {
+                let id = text(&b["bookId"]).or_else(|| b["bookId"].as_i64().map(|n| n.to_string()));
+                let (Some(id), Some(title)) = (id, text(&b["title"])) else {
+                    continue;
+                };
+                out.push(Candidate {
+                    source,
+                    id,
+                    title,
+                    creator: text(&b["author"]).unwrap_or_default(),
+                    isbns: b["isbn"].as_str().and_then(isbn13).into_iter().collect(),
+                    publisher: text(&b["publisher"]),
+                    year: b["publishTime"]
+                        .as_str()
+                        .and_then(|d| d.get(..4))
+                        .and_then(|y| y.parse().ok()),
+                    pages: None,
+                    language: Some("zh".into()),
+                    cover: text(&b["cover"]).map(|u| Cover {
+                        source,
+                        url: weread_cover(&u),
+                        cover_id: None,
+                    }),
+                    rank,
+                });
+            }
+        }
     }
     Ok(out)
+}
+
+/// Every object in a WeRead answer that names a book (`bookId` and `title`), in order, however
+/// deep the answer nests them (`books[].bookInfo`, `results[].books[]`, a skill's flat list).
+fn weread_books<'a>(v: &'a Value, out: &mut Vec<&'a Value>, depth: usize) {
+    if depth > 6 || out.len() >= LIMIT {
+        return;
+    }
+    match v {
+        Value::Object(o) if o.contains_key("bookId") && o.contains_key("title") => out.push(v),
+        Value::Object(o) => o.values().for_each(|x| weread_books(x, out, depth + 1)),
+        Value::Array(a) => a.iter().for_each(|x| weread_books(x, out, depth + 1)),
+        _ => {}
+    }
+}
+
+/// WeRead's cover over https, at its larger size (`t9_` rather than the list's `s_`).
+fn weread_cover(url: &str) -> String {
+    let url = url
+        .strip_prefix("http://")
+        .map_or(url.to_string(), |r| format!("https://{r}"));
+    url.replace("/s_", "/t9_")
 }
 
 fn with_subtitle(title: &str, subtitle: Option<String>) -> String {
@@ -447,6 +523,7 @@ fn attribution(c: &Candidate) -> Value {
         Source::GoogleBooks => {
             json!({"source": "google", "label": "Powered by Google", "link": format!("https://books.google.com/books?id={}", enc(&c.id))})
         }
+        Source::WeRead => json!({"source": "weread", "label": "WeRead", "link": Value::Null}),
     }
 }
 
@@ -1011,6 +1088,26 @@ mod tests {
             &Sources::default(),
         );
         assert!(automatic(&e).is_none());
+    }
+
+    #[test]
+    fn weread_is_likely_at_best_and_only_with_the_persons_search() {
+        let mut s = Sources::default();
+        assert!(!s.active().contains(&Source::WeRead));
+        s.weread_search = Some("https://skill.example/search?keyword={q}".into());
+        let r = requests(&q("活着", "余华", Some("9787506365437")), &s);
+        let want = format!("https://skill.example/search?keyword={}", enc("活着"));
+        assert!(r
+            .iter()
+            .any(|r| r.source == Source::WeRead && r.url == want));
+        let body = json!({"books": [{"bookInfo": {"bookId": "123", "title": "活着", "author": "余华", "cover": "http://cdn.example/cover/s_x.jpg"}}]}).to_string();
+        let c = parse(Source::WeRead, body.as_bytes()).unwrap();
+        assert_eq!(
+            c[0].cover.as_ref().map(|c| c.url.as_str()),
+            Some("https://cdn.example/cover/t9_x.jpg")
+        );
+        let e = rank(&q("活着", "余华 著", Some("9787506365437")), c, &s);
+        assert_eq!(e[0].confidence, Confidence::Likely);
     }
 
     #[test]

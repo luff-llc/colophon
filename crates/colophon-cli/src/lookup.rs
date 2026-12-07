@@ -10,7 +10,8 @@
 //!   lists every write, so each can be undone with `editBook`.
 //!
 //! Only a book's title, author and ISBN are sent. Google Books is asked only when
-//! `COLOPHON_GOOGLE_BOOKS_KEY` is set; the key is read from the environment, never stored.
+//! `COLOPHON_GOOGLE_BOOKS_KEY` is set, and WeRead only when `COLOPHON_WEREAD_SEARCH` names the
+//! person's own search; both are read from the environment, never stored.
 use crate::commands::Reply;
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
@@ -22,6 +23,9 @@ use serde_json::{json, Value};
 
 /// The environment variable holding a Google Books API key.
 pub const GOOGLE_KEY: &str = "COLOPHON_GOOGLE_BOOKS_KEY";
+/// The environment variable naming the person's own WeRead search: an https URL with `{q}`
+/// for the keyword (their skill or proxy, which holds their key).
+pub const WEREAD_SEARCH: &str = "COLOPHON_WEREAD_SEARCH";
 
 struct EnvFetch<'a>(&'a mut Env);
 
