@@ -611,8 +611,25 @@ fn grants_never_widen_and_only_test_homes_go_unnamed() {
 }
 
 #[test]
-fn combine_creates_the_kept_library_and_closes_in_one_run() {
+fn create_and_combine_refuse_expiry_on_an_ordinary_home() {
     let rig = Rig::new();
+    let mut env = rig.env(&rig.owner_root);
+    let cli = |env: &mut Env, argv: &[&str]| {
+        colophon_cli::commands::run(env, &args::parse(&strs(argv)).unwrap())
+    };
+    let refused = cli(&mut env, &["create", "--home", ORIGIN, "--expires", "1m"]).err().unwrap();
+    assert!(refused.detail().contains("library expiry requires a loopback home"));
+    assert!(rig.world.borrow().provisioned.is_empty());
+    let made = cli(&mut env, &["create", "--home", ORIGIN, "--namespaces", "notes"]).unwrap().value;
+    let left = made["account"].as_str().unwrap();
+    let refused = cli(&mut env, &["combine", "--from", left, "--into-new", "--expires", "1m"]).err().unwrap();
+    assert!(refused.detail().contains("library expiry requires a loopback home"));
+    assert_eq!(rig.world.borrow().provisioned.len(), 1);
+}
+
+#[test]
+fn combine_creates_the_kept_library_and_closes_in_one_run() {
+    let rig = Rig::at(LOOPBACK_ORIGIN);
     let cli = |argv: &[&str]| {
         rig.clock.set(rig.clock.get() + 5 * SEC);
         let mut env = rig.env(&rig.owner_root);
@@ -628,7 +645,9 @@ fn combine_creates_the_kept_library_and_closes_in_one_run() {
             })
             .value
     };
-    let made = cli(&["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    let made = cli(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes", "--expires", "1m"]);
+    let left_expiry = rig.clock.get() + 60 * SEC;
+    assert_eq!(made["expiresAt"], format_date(left_expiry));
     let left = made["account"].as_str().unwrap();
     let device = format!("{left}/device");
     assert_eq!(cli(&["--as", &device, "write", "notes", "createNotebook",
@@ -638,7 +657,19 @@ fn combine_creates_the_kept_library_and_closes_in_one_run() {
     assert_eq!(rig.world.borrow().provisioned.len(), 1);
     let source_home = made["home"].as_str().unwrap();
     let before_close = rig.world.borrow().sims[source_home].head_seq();
-    let combined = cli(&["combine", "--from", left, "--into-new", "--label", "Kept"]);
+    let combined = cli(&["combine", "--from", left, "--into-new", "--label", "Kept", "--expires", "1d"]);
+    let world = rig.world.borrow();
+    let state = |base: &str| {
+        let objects = Objects { entries: world.sims[base].entries.values().cloned().collect(), ..Objects::default() };
+        colophon_core::v05::history::verify_history(&objects, &Default::default(), rig.clock.get()).state.unwrap()
+    };
+    let source = state(source_home);
+    assert!(source.is_closed_test_copy());
+    assert!(!source.test_copy_expired(left_expiry - 1));
+    assert!(source.test_copy_expired(left_expiry));
+    let destination = state(combined["combinedInto"]["address"].as_str().unwrap().trim_end_matches('/'));
+    assert!(destination.test_copy_expiry().is_some());
+    drop(world);
     assert_eq!(rig.world.borrow().sims[source_home].head_seq(), before_close + 2);
     let kept = combined["combinedInto"]["into"].as_str().unwrap();
     assert_ne!(kept, left);

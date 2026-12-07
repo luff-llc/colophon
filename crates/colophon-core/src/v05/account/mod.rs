@@ -156,7 +156,7 @@ pub use action::{LawChange, LawEvidence,
     ActionInfo, AddController, AddMode, CallTarget, Change, Finished, HomeCall, KeyringEdit, PendingAction,
     RevokeKeep, SignerChoice,
 };
-pub use create::{default_policy, CreateParams, CreateProgress, Creation};
+pub use create::{check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry};
 pub use read::Standing;
 pub use read::{
     ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,

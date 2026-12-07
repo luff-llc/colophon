@@ -1118,7 +1118,7 @@ actor SessionWorker {
 
     // MARK: Owner operations
 
-    func previewCombine(into destination: AccountEngine?, keepKeys: [String]) async throws -> CombinePlan {
+    func previewCombine(into destination: AccountEngine?, keepKeys: [String], expires: LibraryExpirySpec? = nil) async throws -> CombinePlan {
         try await withCombineReader { snapshot in
             let reader = try await snapshot.engine.run { $0 }
             return try await withOwnerForMove { owner, _, _ in
@@ -1126,7 +1126,7 @@ actor SessionWorker {
                     if let destination {
                         return try $0.combinePlanJson(readers: [reader], into: destination, keepKeys: keepKeys)
                     }
-                    return try $0.combineNewPlanJson(readers: [reader])
+                    return try $0.combineNewPlanJson(readers: [reader], expires: expires)
                 }
                 return try JSONDecoder().decode(CombinePlan.self, from: Data(json.utf8))
             }
@@ -1811,7 +1811,7 @@ actor SessionWorker {
 
     // MARK: Create
 
-    func create(combine: CombineCreation? = nil) async throws -> SessionSnapshot {
+    func create(combine: CombineCreation? = nil, expires: LibraryExpirySpec? = nil) async throws -> SessionSnapshot {
         try await gated {
             #if DEBUG
             guard !configuration.rehearsal else { throw SessionError.notReady }
@@ -1853,7 +1853,7 @@ actor SessionWorker {
             let catalog = Set(combine == nil ? LibraryCatalog.namespaces.map(\.namespace) : documents.map(\.namespace))
             let params = CreateParams(label: combine?.label ?? configuration.memberLabel, namespaces: configuration.libraryNamespaces.filter { !catalog.contains($0) }.sorted(), controllers: controllers,
                 slots: slots, threshold: nil, recoverThreshold: nil, addThreshold: nil, countByHolders: false, policyJson: policyJSON,
-                signers: [ownerID], rekeySigners: [ownerID])
+                signers: [ownerID], rekeySigners: [ownerID], expires: expires)
             let (creation, created) = try await AccountCreator.create(params: params, identity: AccountIdentity(kind: .controller, id: ownerID),
                                                                        custody: custody, nowMs: nowMs)
             try storage().write(created.stores.map { MediumWrite(path: $0.path, bytes: $0.bytes) })
@@ -1884,7 +1884,7 @@ actor SessionWorker {
                 }
             }
             try await setUpFirstDevice(owner, account: created.account, ownerID: ownerID, custody: custody,
-                                       includingCatalog: combine != nil)
+                                       includingCatalog: combine != nil, expires: expires)
             return try await reconcile()
         }
     }
@@ -1893,12 +1893,15 @@ actor SessionWorker {
     /// engine (unlocked: the owner is not asked again). Every home is appointed in one transition, recorded at once
     /// (the state before it has no home to witness time, spec §13.1 "First upload").
     private func setUpFirstDevice(_ owner: ColophonEngine, account: String, ownerID: String, custody: KeyCustody,
-                                  includingCatalog: Bool = false) async throws {
+                                  includingCatalog: Bool = false, expires: LibraryExpirySpec? = nil) async throws {
         do {
             var appoint: [[String: Any]] = []
             for home in configuration.homes {
                 guard let makeRequest = home.request else { continue }
                 let raw = try await makeRequest(account)
+                if let expires, !expires.matchesRequest(raw, library: account) {
+                    throw LibraryExpiryFailure.home
+                }
                 let info = try accountRequestInfo(raw: raw)
                 appoint.append(["request": raw.base64EncodedString(), "terms": try Self.homeTerms(info.termsJson)])
             }

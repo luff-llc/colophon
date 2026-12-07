@@ -1769,6 +1769,9 @@ fn verify_parsed(
     let combined = view.state.as_deref().filter(|state| {
         mode.combined_history && state.combined_frozen()
     });
+    let closed_release = view.state.as_deref().filter(|state| {
+        mode.release_copy && state.is_closed_test_copy()
+    });
     let (s, policy, behind) = if combined.is_some() {
         // A terminal branch has no current home to sign a fresh head. This exception is
         // restricted to direct member reads of its authority history.
@@ -1779,9 +1782,11 @@ fn verify_parsed(
             Reason::OutOfScope,
         )?;
         (held, view.policy_at(held).cloned().ok_or_else(|| malformed("missing policy"))?, false)
-    } else if mode.release_copy && mode.signer {
-        // A copy may have been idle until expiry. Its signer can use its verified history;
-        // the receiving home still settles and judges the current law before releasing it.
+    } else if mode.release_copy
+        && (mode.signer || closed_release.is_some())
+    {
+        // The signer can use its verified history. A frozen library has no fresh head,
+        // so its home judges release against the verified terminal history.
         (held, view.policy_at(held).cloned().ok_or_else(|| malformed("missing policy"))?, false)
     } else {
         evaluate(view, cfg.now_ms, mode.signer)?
@@ -1816,26 +1821,25 @@ fn verify_parsed(
     }
     match &call.signer {
         CallSigner::Controller(id) => {
-            let vc = v
-                .controllers
-                .iter()
-                .find(|c| &c.id == id)
-                .ok_or_else(revoked)?;
-            let (at_s, latest) = match (vc.at(s), vc.latest()) {
-                (Some(a), Some(l)) if !vc.removed_after(s) => (a, l),
-                _ => return Err(revoked()),
+            let (at_s, latest) = if let Some(state) = closed_release {
+                // The freeze ends current standing. The directory still verifies the key,
+                // and the release check below requires its authority immediately before the freeze.
+                let key = state.signer_directory().get(id).ok_or_else(revoked)?;
+                (key, key)
+            } else {
+                let vc = v.controllers.iter().find(|c| &c.id == id).ok_or_else(revoked)?;
+                match (vc.at(s), vc.latest()) {
+                    (Some(at_s), Some(latest)) if !vc.removed_after(s) => (at_s, latest),
+                    _ => return Err(revoked()),
+                }
             };
             if mode.release_copy {
                 require_refused(
                     view.state.as_deref().is_some_and(|state| {
-                        state.test_copy_expiry().is_some()
-                            && matches!(state.current_homes().as_slice(), [home]
-                                if matches!(home.request.endpoints.as_deref(), Some([endpoint])
-                                    if endpoint.trim_end_matches('/') == call.audience.trim_end_matches('/')))
-                            && state.law_in_force().amend_delay == 0
-                            && state.check_combined_signers(
-                                std::slice::from_ref(id), cfg.now_ms.max(state.last_issued_ms()),
-                            ).is_ok()
+                        state.can_release_test_copy(id, cfg.now_ms.max(state.last_issued_ms()))
+                            && state.test_copy_release_home().is_some_and(|endpoint| {
+                                endpoint.trim_end_matches('/') == call.audience.trim_end_matches('/')
+                            })
                     }),
                     Reason::OutOfScope,
                 )?;

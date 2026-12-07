@@ -86,15 +86,24 @@ public struct DeviceRequest: Sendable {
     }
 
     public static func create(_ app: DeviceApp, home: HomeConfiguration?, owner: any AsyncKeyProvider,
-                              recoveryKeys: (any AsyncKeyProvider)? = nil, additionalControllers: [AdditionalController] = []) async throws -> ColophonSession {
+                              recoveryKeys: (any AsyncKeyProvider)? = nil, additionalControllers: [AdditionalController] = [],
+                              expires: Duration? = nil) async throws -> ColophonSession {
         guard try app.keychain.account() == nil else { throw SessionError.destinationChanged }
         guard home?.isAllowed != false else { throw SessionError.insecureHome }
+        let expiry = try LibraryExpirySpec.checked(expires, home: home, now: app.now())
         let session = ColophonSession(configuration: app.configuration(home: home, owner: owner, recoveryKeys: recoveryKeys,
                                                                        additionalControllers: additionalControllers), expectedAccount: nil, deviceKeychain: app.keychain)
-        await session.create()
+        await session.create(expires: expiry)
         do {
             guard session.phase == .ready, let account = session.libraryID else { throw SessionError.notReady }
-            var note = DeviceAccount(account: account, home: home?.endpoint, homeLabel: home?.label ?? "")
+            var address = home?.endpoint
+            if expiry != nil {
+                guard let endpoint = session.homes.first?.endpoints.first, let appointed = URL(string: endpoint) else {
+                    throw LibraryExpiryFailure.home
+                }
+                address = appointed
+            }
+            var note = DeviceAccount(account: account, home: address, homeLabel: home?.label ?? "")
             note.memberID = session.memberID
             if home == nil {
                 note.history = try await session.worker.saveDeviceAuthority(to: app.keychain)

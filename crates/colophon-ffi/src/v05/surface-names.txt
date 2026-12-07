@@ -139,6 +139,7 @@ AccountEngine.status
 AccountEngine.stream_begin_call
 AccountEngine.stream_client
 AccountEngine.suggest_signers
+AccountEngine.test_copy_expiry_ms
 AccountEngine.test_copy_law_json
 AccountEngine.tools_json
 AccountEngine.transfer_seed
@@ -283,6 +284,11 @@ WebSocketClient.send_text
 WebSocketClient.tick
 WebSocketClient.write_failed
 WebSocketClient.written
+callback:CombineSessionHost.import_batches
+callback:CombineSessionHost.publish
+callback:CombineSessionHost.sign
+callback:CombineSessionHost.sign_law
+callback:CombineSessionHost.store
 callback:HostSource.read
 callback:HostSource.read_blob
 enum:AccessKind.Read
@@ -351,6 +357,7 @@ enum:ControllerRole.Recover
 enum:ControllerRole.Sign
 enum:ControllerRole.Unknown
 enum:CreateStage.Done
+enum:CreateStage.Expiry
 enum:CreateStage.Genesis
 enum:CreateStage.Prf
 enum:CreateStage.Rekey
@@ -528,6 +535,7 @@ error:AccountError.Reentered
 error:AccountError.Refused
 error:AccountError.Unavailable
 error:AccountError.WrongObject
+fn:account_check_library_expiry
 fn:account_controller_json
 fn:account_current_webauthn_controller
 fn:account_default_policy
@@ -695,6 +703,7 @@ record:CreateParams
 record:CreateParams.add_threshold
 record:CreateParams.controllers
 record:CreateParams.count_by_holders
+record:CreateParams.expires
 record:CreateParams.label
 record:CreateParams.namespaces
 record:CreateParams.policy_json
@@ -815,6 +824,10 @@ record:KeyDescriptorView.form
 record:KeyDescriptorView.origins
 record:KeyDescriptorView.rp
 record:KeyDescriptorView.signing
+record:LibraryExpirySpec
+record:LibraryExpirySpec.expires_ms
+record:LibraryExpirySpec.home
+record:LibraryExpirySpec.staging_prefix
 record:ListedPath
 record:LiveHead
 record:LiveHead.author

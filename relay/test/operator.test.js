@@ -1,7 +1,7 @@
 // The operator API (operator behaviour of the reference relay, not protocol): suspending and
 // resuming a home slot at /v1/operator/slots/<slot>, its authentication by the provisioning
-// token, its own rate limit, and what a suspended (read-only) slot answers. No test here waits
-// on real time: every relay runs on a clock the test sets.
+// token, its own rate limit, and what a suspended (read-only) slot answers. Every relay runs
+// on a clock the test sets.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
@@ -312,11 +312,11 @@ describe('the operator API', { skip: ready ? false : `build the module first (${
     assert.deepEqual(await state(port, SLOT), { result: 'refused:notProvisioned' });
   });
 
-  test('the sweep removes an appointed test copy at its verified expiry', async () => {
-    const port = await fresh({ unclaimedHours: 24 });
+  test('the timed sweep removes only the library with a verified expiry', async () => {
+    const port = await fresh({ unclaimedHours: 24 }, { expirySweepMs: 20 });
     assert.equal((await ask(port, SLOT)).status, 200);
     assert.equal((await ask(port, 'tslot00000b')).status, 200);
-    const expiry = T0 + HOUR;
+    const expiry = T0 + 60_000;
     // The signed-law boundary is tested in core. Supply the module's status at the relay boundary.
     const copy = (await running.relay.slot(SLOT)).home;
     copy.appointed = true;
@@ -329,7 +329,9 @@ describe('the operator API', { skip: ready ? false : `build the module first (${
     assert.equal((await ask(port, 'tslot00000c')).status, 200);
     assert.equal(existsSync(path.join(dir, SLOT)), true);
     now = expiry;
-    assert.equal((await ask(port, 'tslot00000d')).status, 200);
+    for (let i = 0; i < 100 && existsSync(path.join(dir, SLOT)); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     assert.equal((await read(port, SLOT, ['GET', ''])).status, 404);
     assert.equal(existsSync(path.join(dir, SLOT)), false);
     assert.equal(existsSync(path.join(dir, 'tslot00000b')), true);

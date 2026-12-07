@@ -100,6 +100,7 @@ fn the_status_reports_the_stop_reads_go_on_and_nothing_is_built() {
         policy_json: String::new(),
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],
+        expires: None,
     };
     let creation =
         AccountCreation::begin(params, ident(&format!("controller:{d}")), T0, host.fresh(96))

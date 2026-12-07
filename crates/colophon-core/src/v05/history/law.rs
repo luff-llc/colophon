@@ -318,6 +318,9 @@ impl State {
 
     /// Expiry of the signed test-copy marker, in milliseconds since the Unix epoch.
     pub fn test_copy_expiry(&self) -> Option<u64> {
+        if let Some(copy) = &self.combined_test_copy {
+            return Some(copy.expiry);
+        }
         self.law_in_force()
             .grants
             .iter()
@@ -326,6 +329,11 @@ impl State {
             })
             .and_then(|g| g.expires)?
             .checked_mul(1000)
+    }
+
+    /// Whether a temporary library has closed into its signed successor.
+    pub fn is_closed_test_copy(&self) -> bool {
+        self.combined_frozen() && self.combined_test_copy.is_some()
     }
 
     /// Whether the signed test-copy expiry has passed on this clock.

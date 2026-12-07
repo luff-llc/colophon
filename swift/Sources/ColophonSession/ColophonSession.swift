@@ -78,6 +78,7 @@ import Observation
     /// A test seam: awaited by every refresh after the worker answered and before its outcome is published. Nil outside tests.
     @ObservationIgnored var refreshWillFinish: (@MainActor () async throws -> Void)?
     @ObservationIgnored private var retryCreate = false
+    @ObservationIgnored private var retryExpiry: LibraryExpirySpec?
 
     public convenience init(configuration: SessionConfiguration) { self.init(configuration: configuration, expectedAccount: nil) }
 
@@ -166,15 +167,20 @@ import Observation
     /// `docs/session.md`); the second unlock is one function and goes away with the engine constructor
     /// over a created account.
     public func create() async {
+        await create(expires: nil)
+    }
+
+    func create(expires: LibraryExpirySpec?) async {
         await restore()
         guard phase == .noLibrary else { return }
         retryCreate = true
+        retryExpiry = expires
         phase = .creating
         let lease = context
         do {
-            let snapshot = try await worker.create()
+            let snapshot = try await worker.create(expires: expires)
             guard lease == context else { return }
-            apply(snapshot); retryCreate = false; await startWatching(); startSyncLoop(); startDueLoop()
+            apply(snapshot); retryCreate = false; retryExpiry = nil; await startWatching(); startSyncLoop(); startDueLoop()
             if homesConfigured, let registered = try? await worker.registerRoutes() { apply(registered) }
         } catch {
             if lease == context {
@@ -186,7 +192,7 @@ import Observation
     /// Retries the lifecycle action that failed, including an interrupted create.
     public func retry() async {
         await refresh()
-        if retryCreate, phase == .noLibrary { await create() }
+        if retryCreate, phase == .noLibrary { await create(expires: retryExpiry) }
     }
     public var observedRevision: ObservedRevision { .init(context: context, revision: revision, namespaces: namespaceRevisions) }
 

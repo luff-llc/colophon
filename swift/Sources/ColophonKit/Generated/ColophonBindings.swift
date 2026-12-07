@@ -999,8 +999,7 @@ public protocol AccountCreationProtocol: AnyObject, Sendable {
     func providePrf(results: [PrfAnswer]) throws 
     
     /**
-     * Give the signatures for `steps`, in order. Returns the next stage: `Rekey` (read `steps`
-     * again) or `Done` (take the result).
+     * Give the signatures for `steps`, in order. Read `steps` again until `Done`.
      */
     func provideSignatures(signatures: [Signature]) throws  -> CreateStage
     
@@ -1143,8 +1142,7 @@ open func providePrf(results: [PrfAnswer])throws   {try rustCallWithError(FfiCon
 }
     
     /**
-     * Give the signatures for `steps`, in order. Returns the next stage: `Rekey` (read `steps`
-     * again) or `Done` (take the result).
+     * Give the signatures for `steps`, in order. Read `steps` again until `Done`.
      */
 open func provideSignatures(signatures: [Signature])throws  -> CreateStage  {
     return try  FfiConverterTypeCreateStage_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -1497,7 +1495,7 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     /**
      * Preview a combine into a new library.
      */
-    func combineNewPlanJson(readers: [AccountEngine]) throws  -> String
+    func combineNewPlanJson(readers: [AccountEngine], expires: LibraryExpirySpec?) throws  -> String
     
     /**
      * Preview a combine with this engine as source signer and other engines as source readers.
@@ -1824,6 +1822,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func suggestSigners(available: [String], need: SignerNeed) throws  -> [String]
     
     /**
+     * The signed deadline of a temporary library, if it has one.
+     */
+    func testCopyExpiryMs() throws  -> UInt64?
+    
+    /**
      * Draft for the fresh library's ordinary law-adoption flow.
      */
     func testCopyLawJson(expiresMs: UInt64) throws  -> String
@@ -1857,7 +1860,7 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     /**
      * Run the shared combine using the host's signing, import and publication sessions.
      */
-    func combineRun(readers: [AccountEngine], into: AccountEngine, intoOwner: AccountEngine, keepKeys: [String], host: CombineSessionHost) throws  -> String
+    func combineRun(readers: [AccountEngine], into: AccountEngine, intoOwner: AccountEngine, keepKeys: [String], host: CombineSessionHost, expires: LibraryExpirySpec?) throws  -> String
     
     /**
      * Open a sealed seed on the new device with its transfer key and the confirmed pairing; the
@@ -2728,12 +2731,13 @@ open func combineImportScope()throws  -> [String]  {
     /**
      * Preview a combine into a new library.
      */
-open func combineNewPlanJson(readers: [AccountEngine])throws  -> String  {
+open func combineNewPlanJson(readers: [AccountEngine], expires: LibraryExpirySpec?)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_combine_new_plan_json(
             self.uniffiCloneHandle(),
-        FfiConverterSequenceTypeAccountEngine.lower(readers),uniffiCallStatus
+        FfiConverterSequenceTypeAccountEngine.lower(readers),
+        FfiConverterOptionTypeLibraryExpirySpec.lower(expires),uniffiCallStatus
     )
 })
 }
@@ -3553,6 +3557,18 @@ open func suggestSigners(available: [String], need: SignerNeed)throws  -> [Strin
 }
     
     /**
+     * The signed deadline of a temporary library, if it has one.
+     */
+open func testCopyExpiryMs()throws  -> UInt64?  {
+    return try  FfiConverterOptionUInt64.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_test_copy_expiry_ms(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Draft for the fresh library's ordinary law-adoption flow.
      */
 open func testCopyLawJson(expiresMs: UInt64)throws  -> String  {
@@ -3634,7 +3650,7 @@ open func writeDenial(namespace: String)throws  -> AccountDenial?  {
     /**
      * Run the shared combine using the host's signing, import and publication sessions.
      */
-open func combineRun(readers: [AccountEngine], into: AccountEngine, intoOwner: AccountEngine, keepKeys: [String], host: CombineSessionHost)throws  -> String  {
+open func combineRun(readers: [AccountEngine], into: AccountEngine, intoOwner: AccountEngine, keepKeys: [String], host: CombineSessionHost, expires: LibraryExpirySpec?)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_combine_run(
@@ -3643,7 +3659,8 @@ open func combineRun(readers: [AccountEngine], into: AccountEngine, intoOwner: A
         FfiConverterTypeAccountEngine_lower(into),
         FfiConverterTypeAccountEngine_lower(intoOwner),
         FfiConverterSequenceString.lower(keepKeys),
-        FfiConverterCallbackInterfaceCombineSessionHost_lower(host),uniffiCallStatus
+        FfiConverterCallbackInterfaceCombineSessionHost_lower(host),
+        FfiConverterOptionTypeLibraryExpirySpec.lower(expires),uniffiCallStatus
     )
 })
 }
@@ -9187,10 +9204,11 @@ public struct CreateParams: Equatable, Hashable {
     public let policyJson: String
     public let signers: [String]
     public let rekeySigners: [String]
+    public let expires: LibraryExpirySpec?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(label: String, namespaces: [String], controllers: [ControllerSpec], slots: [SlotPlan], threshold: UInt64?, recoverThreshold: UInt64?, addThreshold: UInt64?, countByHolders: Bool, policyJson: String, signers: [String], rekeySigners: [String]) {
+    public init(label: String, namespaces: [String], controllers: [ControllerSpec], slots: [SlotPlan], threshold: UInt64?, recoverThreshold: UInt64?, addThreshold: UInt64?, countByHolders: Bool, policyJson: String, signers: [String], rekeySigners: [String], expires: LibraryExpirySpec?) {
         self.label = label
         self.namespaces = namespaces
         self.controllers = controllers
@@ -9202,6 +9220,7 @@ public struct CreateParams: Equatable, Hashable {
         self.policyJson = policyJson
         self.signers = signers
         self.rekeySigners = rekeySigners
+        self.expires = expires
     }
 
     
@@ -9230,7 +9249,8 @@ public struct FfiConverterTypeCreateParams: FfiConverterRustBuffer {
                 countByHolders: FfiConverterBool.read(from: &buf), 
                 policyJson: FfiConverterString.read(from: &buf), 
                 signers: FfiConverterSequenceString.read(from: &buf), 
-                rekeySigners: FfiConverterSequenceString.read(from: &buf)
+                rekeySigners: FfiConverterSequenceString.read(from: &buf), 
+                expires: FfiConverterOptionTypeLibraryExpirySpec.read(from: &buf)
         )
     }
 
@@ -9246,6 +9266,7 @@ public struct FfiConverterTypeCreateParams: FfiConverterRustBuffer {
         FfiConverterString.write(value.policyJson, into: &buf)
         FfiConverterSequenceString.write(value.signers, into: &buf)
         FfiConverterSequenceString.write(value.rekeySigners, into: &buf)
+        FfiConverterOptionTypeLibraryExpirySpec.write(value.expires, into: &buf)
     }
 }
 
@@ -10871,6 +10892,67 @@ public func FfiConverterTypeKeyDescriptorView_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypeKeyDescriptorView_lower(_ value: KeyDescriptorView) -> RustBuffer {
     return FfiConverterTypeKeyDescriptorView.lower(value)
+}
+
+
+/**
+ * A deadline in milliseconds since the Unix epoch for a library on a test home.
+ */
+public struct LibraryExpirySpec: Equatable, Hashable {
+    public let home: String
+    public let stagingPrefix: String?
+    public let expiresMs: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(home: String, stagingPrefix: String?, expiresMs: UInt64) {
+        self.home = home
+        self.stagingPrefix = stagingPrefix
+        self.expiresMs = expiresMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LibraryExpirySpec: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLibraryExpirySpec: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LibraryExpirySpec {
+        return
+            try LibraryExpirySpec(
+                home: FfiConverterString.read(from: &buf), 
+                stagingPrefix: FfiConverterOptionString.read(from: &buf), 
+                expiresMs: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LibraryExpirySpec, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.home, into: &buf)
+        FfiConverterOptionString.write(value.stagingPrefix, into: &buf)
+        FfiConverterUInt64.write(value.expiresMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLibraryExpirySpec_lift(_ buf: RustBuffer) throws -> LibraryExpirySpec {
+    return try FfiConverterTypeLibraryExpirySpec.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLibraryExpirySpec_lower(_ value: LibraryExpirySpec) -> RustBuffer {
+    return FfiConverterTypeLibraryExpirySpec.lower(value)
 }
 
 
@@ -16648,6 +16730,7 @@ public enum CreateStage: Equatable, Hashable {
     case rekey
     case done
     case spent
+    case expiry
 
 
 
@@ -16679,6 +16762,8 @@ public struct FfiConverterTypeCreateStage: FfiConverterRustBuffer {
         
         case 5: return .spent
         
+        case 6: return .expiry
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -16705,6 +16790,10 @@ public struct FfiConverterTypeCreateStage: FfiConverterRustBuffer {
         
         case .spent:
             writeInt(&buf, Int32(5))
+        
+        
+        case .expiry:
+            writeInt(&buf, Int32(6))
         
         }
     }
@@ -20198,6 +20287,30 @@ fileprivate struct FfiConverterOptionTypeKeyDescriptorView: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeLibraryExpirySpec: FfiConverterRustBuffer {
+    typealias SwiftType = LibraryExpirySpec?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLibraryExpirySpec.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLibraryExpirySpec.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypePairingReveal: FfiConverterRustBuffer {
     typealias SwiftType = PairingReveal?
 
@@ -21689,6 +21802,17 @@ fileprivate struct FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffe
     }
 }
 /**
+ * Check whether this deadline and home can be used for a temporary library.
+ */
+public func accountCheckLibraryExpiry(expires: LibraryExpirySpec, nowMs: Int64)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_check_library_expiry(
+        FfiConverterTypeLibraryExpirySpec_lower(expires),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+}
+}
+/**
  * A typed controller as its protocol JSON (§6.1), for a host that puts it in the `keyring.add` of
  * a `change` it builds itself (§8.7), for example beside `homes.appoint` in one transition. The
  * same JSON `begin_add_controller` and creation use; the core validates it again when it signs.
@@ -22239,6 +22363,9 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
+    if (uniffi_colophon_ffi_checksum_func_account_check_library_expiry() != 39096) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_func_account_controller_json() != 6465) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22380,7 +22507,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountcreation_provide_prf() != 7113) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountcreation_provide_signatures() != 56609) {
+    if (uniffi_colophon_ffi_checksum_method_accountcreation_provide_signatures() != 39297) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountcreation_stage() != 23484) {
@@ -22530,7 +22657,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_combine_import_scope() != 50090) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_combine_new_plan_json() != 43575) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_combine_new_plan_json() != 50794) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json() != 55587) {
@@ -22719,6 +22846,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_suggest_signers() != 58391) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_test_copy_expiry_ms() != 8245) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_test_copy_law_json() != 8309) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22737,7 +22867,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_write_denial() != 3368) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_combine_run() != 12636) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_combine_run() != 51454) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_accept_seed_transfer() != 36683) {

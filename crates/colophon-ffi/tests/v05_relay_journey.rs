@@ -294,6 +294,7 @@ fn journey(history: &str, homes: u8) {
         policy_json: policy.to_string(),
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],
+        expires: None,
     };
     let creation = AccountCreation::begin(params, ident(&format!("controller:{d}")), NOW, host.fresh(96)).unwrap();
     let reqs = creation.prf_requests().unwrap();

@@ -917,6 +917,9 @@ pub trait CombineHost {
 /// A verified snapshot restricted to this reader's scope.
 #[derive(Serialize)]
 pub struct CopyPlan {
+    /// The requested deadline, when planning a temporary kept library.
+    #[serde(rename = "expiresAt", skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
     /// Readable namespaces and the operation counts in each.
     pub counts: BTreeMap<String, BTreeMap<String, usize>>,
     /// Record-level import decisions.
@@ -1520,6 +1523,7 @@ impl Account {
             true
         });
         CopyPlan {
+            expires_at: None,
             counts,
             imports,
             operations,
@@ -1528,7 +1532,7 @@ impl Account {
     }
 
     /// Preview a fresh kept library with the source's current namespace documents.
-    pub fn combine_new_plan(&self, readers: &[&Account]) -> TransferResult<CopyPlan> {
+    pub fn combine_new_plan(&self, readers: &[&Account], expires: Option<&crate::v05::account::LibraryExpiry>) -> TransferResult<CopyPlan> {
         self.check_combine_close()?;
         require(
             self.combined_into().is_none(),
@@ -1542,12 +1546,17 @@ impl Account {
             .iter()
             .map(|ns| (ns.clone(), BTreeMap::new()))
             .collect();
-        Ok(self.preview_empty_destination(imports, operations, counts))
+        let mut plan = self.preview_empty_destination(imports, operations, counts);
+        if let Some(expiry) = expires {
+            expiry.check_time(self.now_ms)?;
+            plan.expires_at = Some(crate::v05::write::format_date(expiry.expires_ms() as i64));
+        }
+        Ok(plan)
     }
 
     /// The CLI and SDK preview of a combine into a new library.
-    pub fn combine_new_preview(&self, readers: &[&Account]) -> TransferResult<Value> {
-        let mut value = json!(self.combine_new_plan(readers)?);
+    pub fn combine_new_preview(&self, readers: &[&Account], expires: Option<&crate::v05::account::LibraryExpiry>) -> TransferResult<Value> {
+        let mut value = json!(self.combine_new_plan(readers, expires)?);
         value["operations"] = value["counts"].take();
         value["intoNew"] = json!(true);
         value["closingLibraryName"] = json!(self.combine_source_label(readers));
@@ -1909,6 +1918,7 @@ impl Account {
     pub fn combine_new_run<H: CombineHost>(
         host: &mut H,
         labels: &[String],
+        expires: Option<&crate::v05::account::LibraryExpiry>,
     ) -> std::result::Result<ImportReport, H::Error> {
         host.inspect(|_, _, into, _| {
             require(
@@ -1922,7 +1932,7 @@ impl Account {
                 "the new kept library must be empty and have an initial import grant",
             )
         })?;
-        Self::combine_run(host, labels)
+        Self::combine_run_at_home(host, labels, expires)
     }
 
     /// Copy, adopt, record the successor and freeze, committing each phase in that order.
@@ -1930,7 +1940,19 @@ impl Account {
         host: &mut H,
         labels: &[String],
     ) -> std::result::Result<ImportReport, H::Error> {
+        Self::combine_run_at_home(host, labels, None)
+    }
+
+    /// Run a combine, checking that the kept library carries any requested signed expiry.
+    pub fn combine_run_at_home<H: CombineHost>(
+        host: &mut H,
+        labels: &[String],
+        expires: Option<&crate::v05::account::LibraryExpiry>,
+    ) -> std::result::Result<ImportReport, H::Error> {
         let prepared = host.inspect(|from, readers, into, owner| {
+            if let Some(expiry) = expires {
+                expiry.check_destination(into)?;
+            }
             require(from.id() != into.id(), "choose two different libraries")?;
             if let Some(successor) = from.combined_into() {
                 require(

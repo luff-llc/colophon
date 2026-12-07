@@ -26,7 +26,7 @@ use base64::Engine as _;
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
     finish_request, prepare_request, request_info, Account, Change, CreateParams, CreateProgress,
-    Creation, Identity, RevokeKeep,
+    Creation, Identity, LibraryExpiry, RevokeKeep,
 };
 use colophon_core::v05::encoding::{decode_base64, digest, strict_parse};
 use colophon_core::v05::engine::exchange::Method;
@@ -320,6 +320,7 @@ fn create_account(
     namespaces: Vec<String>,
     history: Option<&str>,
     now: i64,
+    expires: Option<LibraryExpiry>,
 ) -> CliResult<Account> {
     let me = owner.id();
     let p = owner.public();
@@ -353,7 +354,7 @@ fn create_account(
         epoch_seed: fresh()?,
     };
     let creation =
-        Creation::begin_with_modules(params, Identity::Controller(me), now, crate::modules())?;
+        Creation::begin_at_home(params, Identity::Controller(me), now, crate::modules(), expires)?;
     if !creation.prf_requests().is_empty() {
         return Err(CliError::local("this library would need a passkey"));
     }
@@ -469,7 +470,8 @@ pub(crate) const COMBINE_IMPORTER: &str = "importer";
 
 struct InitialImport<'a> {
     declarations: &'a [Value],
-    copy_expiry: Option<u64>,
+    copy: bool,
+    expires: Option<LibraryExpiry>,
 }
 
 pub(crate) fn create_import_destination(
@@ -478,13 +480,14 @@ pub(crate) fn create_import_destination(
     label: &str,
     spaces: &[String],
     declarations: &Value,
-    copy_expiry: Option<u64>,
+    copy: bool,
+    expires: Option<LibraryExpiry>,
 ) -> CliResult<Reply> {
     let rows = declarations.as_array().ok_or_else(|| CliError::local("invalid namespaces"))?;
     create(env, &[
         "--home".into(), origin.into(), "--label".into(), label.into(),
         "--namespaces".into(), spaces.join(","),
-    ], Some(InitialImport { declarations: rows, copy_expiry }))
+    ], Some(InitialImport { declarations: rows, copy, expires }))
 }
 
 fn create(
@@ -494,7 +497,7 @@ fn create(
 ) -> CliResult<Reply> {
     let o = Opts::parse(
         rest,
-        &["--home", "--namespaces", "--label", "--history"],
+        &["--home", "--namespaces", "--label", "--history", "--expires"],
         &[],
     )?;
     no_more(&o.positionals)?;
@@ -506,6 +509,15 @@ fn create(
         o.get("--home")
             .ok_or_else(|| usage("create needs --home https://host"))?,
     )?;
+    let now = env.now();
+    let expires = match &import {
+        Some(setup) => setup.expires.clone(),
+        None => o.get("--expires").map(|duration| library_expiry(&origin, duration, now)).transpose()?,
+    };
+    let copy = import.as_ref().is_some_and(|setup| setup.copy);
+    if expires.is_some() && slot.is_some() {
+        return Err(usage("an expiring library needs the home origin so its slot uses its library ID"));
+    }
     let label = o.get("--label").unwrap_or("Owner").to_string();
     if label.is_empty() || label.len() > 200 || label.chars().any(char::is_control) {
         return Err(usage(
@@ -533,7 +545,6 @@ fn create(
             "this directory already holds a library's key: use another --dir for a new library",
         ));
     }
-    let now = env.now();
 
     // 1. The account, made here: its one controller, its namespaces, its first epochs.
     let owner_key = KeyFile::generate()?;
@@ -557,7 +568,8 @@ fn create(
         .filter(|ns| !declarations.iter().any(|d| &d.namespace == *ns))
         .cloned()
         .collect();
-    let account = create_account(&owner_id, &label, initial, history, now)?;
+    let deadline = expires.as_ref().map(LibraryExpiry::expires_ms);
+    let account = create_account(&owner_id, &label, initial, history, now, expires)?;
     let account_id = account.id().as_str().to_string();
     let home = library_url(&origin, slot.as_deref(), &account_id);
     let slot = slot.unwrap_or_else(|| account_id.clone());
@@ -595,16 +607,8 @@ fn create(
     }
     let mut owner = Session::open(env, owner_dir)?;
 
-    let copy_expiry = import.as_ref().and_then(|setup| setup.copy_expiry);
-    if let Some(expires) = copy_expiry {
-        if let Some(generation) = generation {
-            owner.dir.open(false)?.create_new("copy-generation", generation.as_bytes())?;
-        }
-        let law = owner.engine.account().test_copy_law(expires)?;
-        let evidence = owner.engine.account().begin_law_evidence(
-            colophon_core::v05::account::LawChange::Amend(law), vec![], std::slice::from_ref(&me),
-        )?;
-        owner.adopt(evidence)?;
+    if let (Some(_), Some(generation)) = (deadline, generation) {
+        owner.dir.open(false)?.create_new("copy-generation", generation.as_bytes())?;
     }
     if !declarations.is_empty() {
         let action = owner.engine.account().begin_add_namespaces(
@@ -614,11 +618,11 @@ fn create(
     }
 
     if import.is_none() {
-        appoint_first_home(&mut owner, &home_request, &home, false)?;
+        appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
     }
     let (device_dir, device_member) = make_device(
         &env.root, &mut owner, &account_id, &home, &format!("{label}'s device"),
-        &spaces, DEVICE, copy_expiry.map(|end| end as i64), now,
+        &spaces, DEVICE, if copy { deadline.map(|end| end as i64) } else { None }, now,
     )?;
 
     if import.is_some() {
@@ -627,8 +631,8 @@ fn create(
         if delay != 0 {
             return Err(CliError::local("initial import access requires a zero recovery wait"));
         }
-        let importer = if copy_expiry.is_none() {
-            let expiry = (now.div_euclid(1000) + 7 * 86_400) * 1000;
+        let importer = if !copy {
+            let expiry = deadline.map_or((now.div_euclid(1000) + 7 * 86_400) * 1000, |end| end as i64);
             Some(make_device(
                 &env.root, &mut owner, &account_id, &home, "Library combine importer",
                 &spaces, COMBINE_IMPORTER, Some(expiry), now,
@@ -636,7 +640,7 @@ fn create(
         } else {
             None
         };
-        appoint_first_home(&mut owner, &home_request, &home, copy_expiry.is_some())?;
+        appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
         if spaces.iter().any(|ns| ns == names::NAMESPACE) {
             let member = importer.as_ref().map_or(&device_member, |(_, id)| id);
             link_importer(&mut owner, member)?;
@@ -649,19 +653,23 @@ fn create(
     }
 
     // 7. The first upload, then the device catches up.
-    if copy_expiry.is_none() {
+    if !copy {
         owner.sync(env)?;
     }
     let (seq, head) = owner.engine.account().head();
     drop(owner);
-    if copy_expiry.is_none() {
+    if !copy {
         let mut device = Session::open(env, device_dir)?;
         device.sync(env)?;
     }
-    Ok(ok(
-        json!({"ok": true, "account": account_id, "home": home, "device": device_member,
+    let mut value = json!({"ok": true, "account": account_id, "home": home, "device": device_member,
                "namespaces": spaces, "seq": seq, "head": head,
-               "address": crate::join::address(&account_id, &home)}),
+               "address": crate::join::address(&account_id, &home)});
+    if let Some(end) = deadline {
+        value["expiresAt"] = json!(format_date(end as i64));
+    }
+    Ok(ok(
+        value,
         format!(
             "Made library {account_id} at {home}.\nIts address, for another device: {}",
             crate::join::address(&account_id, &home)
@@ -674,7 +682,7 @@ fn appoint_first_home(
     owner: &mut Session,
     home_request: &[u8],
     home: &str,
-    copy: bool,
+    expiring: bool,
 ) -> CliResult<()> {
     let change = Change::homes(json!({"appoint": [{
         "request": STANDARD.encode(home_request), "terms": {"serves": ["home"]}}]}));
@@ -684,11 +692,11 @@ fn appoint_first_home(
         TransitionRule::Control,
     )?;
     owner.act(action)?;
-    if copy
+    if expiring
         && !matches!(owner.engine.account().homes().as_slice(),
             [only] if matches!(only.endpoints.as_slice(), [e] if e.trim_end_matches('/') == home.trim_end_matches('/')))
     {
-        return Err(usage("the copy requires exactly its own home address"));
+        return Err(usage("an expiring library needs exactly its own home address"));
     }
     if owner.engine.account().homes().is_empty() {
         return Err(CliError::local("the home's appointment was not recorded"));
@@ -1155,7 +1163,7 @@ fn rank(level: &str) -> Option<u8> {
 /// `30m`, `12h`, `7d` or `2w` from `now`.
 fn expiry(duration: &str, now: i64) -> CliResult<i64> {
     let bad = || usage("--expires is a duration such as 30m, 12h, 7d or 2w");
-    let (n, unit) = duration.split_at(duration.len().saturating_sub(1));
+    let (n, unit) = duration.split_at_checked(duration.len().saturating_sub(1)).ok_or_else(bad)?;
     let n: i64 = n.parse().ok().filter(|n| *n >= 1).ok_or_else(bad)?;
     let ms = match unit {
         "s" => 1_000,
@@ -1169,6 +1177,21 @@ fn expiry(duration: &str, now: i64) -> CliResult<i64> {
         .and_then(|d| d.checked_add(now))
         .filter(|at| *at <= LAST_MS)
         .ok_or_else(|| usage("that end is too far away"))
+}
+
+pub(crate) fn library_expiry_ms(duration: &str, now: i64) -> CliResult<u64> {
+    let end = expiry(duration, now)?;
+    if end.saturating_sub(now) < 60_000 || end < 0 {
+        return Err(usage("the shortest library expiry is 1m"));
+    }
+    Ok((end.div_euclid(1000) * 1000) as u64)
+}
+
+pub(crate) fn library_expiry(home: &str, duration: &str, now: i64) -> CliResult<LibraryExpiry> {
+    let end = library_expiry_ms(duration, now)?;
+    let staging = std::env::var("COLOPHON_STAGING_PREFIX").ok();
+    LibraryExpiry::new(home, staging.as_deref(), end, now)
+        .map_err(|error| usage(error.detail()))
 }
 
 /// What to let in, from what was asked: never wider. With no namespace option, everything as

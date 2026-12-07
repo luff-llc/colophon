@@ -44,7 +44,7 @@ mod verify;
 mod websocket;
 
 pub use action::AccountAction;
-pub use create::{account_default_policy, AccountCreation};
+pub use create::{account_check_library_expiry, account_default_policy, AccountCreation};
 pub use engine::{AccountBlobWriter, AccountEngine, AccountLiveWrite};
 pub use fault::{AccountError, REFUSAL_REASONS};
 pub use gateway::*;

@@ -50,33 +50,9 @@ pub(crate) fn cli(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
 
 fn allowed(address: &str) -> CliResult<(String, Option<String>)> {
     let (origin, slot) = split_home(address)?;
-    let uri: ureq::http::Uri = address
-        .parse()
-        .map_err(|_| CliError::Usage("invalid home address".into()))?;
-    let host = uri.host().unwrap_or("").trim_matches(['[', ']']);
-    let local = host == "localhost"
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-    let staging = std::env::var("COLOPHON_STAGING_PREFIX")
-        .ok()
-        .is_some_and(|s| {
-            uri.scheme_str() == Some("https")
-                && s.trim_end_matches('/')
-                    .strip_suffix("/v1/libraries")
-                    .unwrap_or_else(|| s.trim_end_matches('/'))
-                    == origin
-        });
-    if !local && !staging {
-        return Err(CliError::Usage(
-            concat!(
-                "set COLOPHON_STAGING_PREFIX to the staging home's HTTPS origin ",
-                "(https://staging.example or https://staging.example/v1/libraries), ",
-                "or use a loopback home",
-            )
-            .into(),
-        ));
-    }
+    let staging = std::env::var("COLOPHON_STAGING_PREFIX").ok();
+    colophon_core::v05::account::check_expiring_home(address, staging.as_deref())
+        .map_err(|error| CliError::Usage(error.detail().into()))?;
     Ok((origin, slot))
 }
 
@@ -98,7 +74,7 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
             || serving.is_some()
         {
             return Err(CliError::Usage(
-                "use copy --gc or copy --delete <copy> from the local CLI".into(),
+                "use copy --gc or copy --delete <library> from the local CLI".into(),
             ));
         }
         let mut removed = Vec::new();
@@ -114,14 +90,14 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
         };
         for dir in owners {
             if !dir.exists() {
-                return Err(CliError::Usage("unknown copy".into()));
+                return Err(CliError::Usage("unknown library".into()));
             }
             let owner = Session::open(env, dir)?;
             let expiry = owner
                 .engine
                 .account()
                 .test_copy_expiry()
-                .ok_or_else(|| CliError::Usage("this library is not a test copy".into()))?;
+                .ok_or_else(|| CliError::Usage("this library has no signed expiry".into()))?;
             if !opts.gc || env.now().max(0) as u64 >= expiry {
                 removed.push(owner.dir.account.clone());
                 remove_copy(env, owner)?;
@@ -172,26 +148,13 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
             &mut opened
         }
     };
-    let days = opts
-        .expires
-        .as_deref()
-        .unwrap_or("7d")
-        .strip_suffix('d')
-        .filter(|d| d.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|d| d.parse::<i64>().ok())
-        .filter(|d| *d > 0);
-    let end = days
-        .and_then(|d| d.checked_mul(86_400_000))
-        .and_then(|ms| env.now().checked_add(ms))
-        .map(|ms| ms.div_euclid(1000) * 1000)
-        .filter(|ms| (0..=253402300799000).contains(ms))
-        .ok_or_else(|| {
-            CliError::Usage("expires needs a positive number of days, such as 7d".into())
-        })?;
+    let duration = opts.expires.as_deref().unwrap_or("7d");
+    let now = env.now();
+    let end = crate::owner::library_expiry_ms(duration, now)?;
     if opts.dry_run {
         let plan = source.engine.account().copy_plan()?;
         let mut value = json!(plan);
-        value["expiresAt"] = json!(format_date(end));
+        value["expiresAt"] = json!(format_date(end as i64));
         return Ok(reply(value));
     }
     let (source_origin, _) = split_home(&source.member.home)?;
@@ -220,7 +183,8 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
         "Test copy",
         &spaces,
         &source.engine.account().declared_namespaces(),
-        Some(end as u64),
+        true,
+        Some(crate::owner::library_expiry(&origin, duration, now)?),
     )?;
     let id = created.value["account"]
         .as_str()
@@ -344,9 +308,11 @@ fn copy_expiry(session: &Session, now: i64) -> CliResult<u64> {
 fn copy_home(session: &Session) -> CliResult<()> {
     let (_, slot) = allowed(&session.member.home)?;
     if slot.as_deref() != Some(session.dir.account.as_str())
-        || !matches!(session.engine.account().homes().as_slice(), [only] if matches!(only.endpoints.as_slice(), [e] if e.trim_end_matches('/') == session.member.home.trim_end_matches('/')))
+        || session.engine.account().test_copy_release_home().is_none_or(|endpoint| {
+            endpoint.trim_end_matches('/') != session.member.home.trim_end_matches('/')
+        })
     {
-        return Err(CliError::Usage("copy has no unique home".into()));
+        return Err(CliError::Usage("the library needs exactly its own home address".into()));
     }
     Ok(())
 }
@@ -384,7 +350,7 @@ fn remove_copy(env: &mut Env, mut owner: Session) -> CliResult<()> {
         res.status == 404 && home_result(&res).as_deref() == Some("refused:notProvisioned");
     if res.status != 204 && !already_released {
         return Err(CliError::local(format!(
-            "home refused signed copy release (HTTP {}{})",
+            "home refused the signed library release (HTTP {}{})",
             res.status,
             home_result(&res).map_or(String::new(), |reason| format!(", {reason}"))
         )));

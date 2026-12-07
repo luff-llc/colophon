@@ -1003,7 +1003,9 @@ export class HomeSlot {
   async authorizeCopyRelease(req) {
     const { HttpError } = this.deps;
     await this.rateGate(req, 'release');
-    if (await this.settleForRead() === 'due') throw new HttpError(503, 'The home is unavailable');
+    if (!this.status().testCopyClosed && await this.settleForRead() === 'due') {
+      throw new HttpError(503, 'The home is unavailable');
+    }
     await this.access(req, 'release', undefined, null, Buffer.alloc(0));
   }
 

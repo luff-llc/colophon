@@ -9,7 +9,7 @@ pub const USAGE: &str = "\
 usage: colophon [--json] [--dir <directory>] [--as <member>] <command> [options]
 
 a library's owner (in its own --dir):
-  create --home <https://host> [--namespaces a,b] [--label <label>]
+  create --home <https://host> [--namespaces a,b] [--label <label>] [--expires 1d]
        [--history public|members]
                       make a library with its owner key and this machine's device, and give it
                       that home (COLOPHON_PROVISION_TOKEN is the provisioning bearer, if any);
@@ -58,14 +58,16 @@ a library's owner (in its own --dir):
   sign --audience <url> --purpose <p> [--args <json>]
                       a signed call for a service the grant names (request and approve take
                       --service <url> --purposes a,b for it)
-  copy --from <member> [--expires 7d] [--dry-run] | --resume <copy> | --delete <copy> | --gc
+  copy --from <key> [--expires 7d] [--dry-run] | --resume <copy> | --delete <library> | --gc
                       copy readable records to COLOPHON_STAGING_PREFIX or a local home;
-                      --resume continues a copy using its saved source member and keys;
-                      --gc removes expired copies and --delete removes one by its full ID
-  combine --from <library-or-member> (--into <member> | --into-new [--label L])
+                      --resume continues a copy using its saved source and keys;
+                      --gc removes expired test libraries and --delete removes one by its full ID
+  combine --from <library-or-key> (--into <key> | --into-new [--label L] [--expires 1d])
           [--keep-key <label>]... [--dry-run]
                       close the source under its amend rule after importing its records
                       --into-new creates an empty kept library with immediate import access
+                      --expires takes 1m, 1h, 1d, 7d and similar durations
+                      use expiry only on the staging home or a loopback home
                       an existing kept library's new grant waits out its recovery window
   import books <file|folder> [--dry-run]
   import saved <reader-export.json> [--dry-run]

@@ -206,8 +206,13 @@ public struct ExistingLibrary: Sendable {
     }
 
     public func start() async {
+        await start(expires: nil)
+    }
+
+    /// Opens this device's library. Tests may give a new library a lifetime on their test home.
+    public func start(expires: Duration?) async {
         guard allowsDeviceLibraryActions, !isWorking, session == nil, pendingAdoption == nil else { return }
-        await performLaunch()
+        await performLaunch(expires: expires)
     }
 
     /// Preview combining the open library into another open library.
@@ -242,28 +247,39 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
-    /// Create a new library and close the open library into it.
-    public func combineIntoNew(label: String) async {
+    /// Create a new library and close the open library into it. Tests may give the new library a lifetime.
+    public func combineIntoNew(label: String, expires: Duration? = nil) async {
         await performCombine { source in
-            guard let homeRequest = settings.homeRequest else { throw CombineFailure.homeRequired }
-            let base = settings.defaultHomeBase
-            let home = HomeConfiguration(endpoint: base, label: settings.defaultHomeLabel, request: { id in
-                let address = base.appendingPathComponent(id)
-                let bytes = try await homeRequest(id, address)
-                let body = SessionWorker.requestBody(bytes)
-                guard body.account == id,
-                      body.endpoints.contains(where: { SessionWorker.base($0) == SessionWorker.base(address.absoluteString) })
-                else { throw CombineFailure.homeRequired }
-                return bytes
-            }, transport: app.homeTransport)
+            guard let home = provisionedHome() else {
+                if expires != nil { throw LibraryExpiryFailure.home }
+                throw CombineFailure.homeRequired
+            }
+            let expiry = try LibraryExpirySpec.checked(expires, home: home, now: settings.now())
             guard let id = source.libraryID else { throw CombineFailure.libraryRequired }
             let importerKey = app.keychain.combineKey(for: id)
-            let kept = try await LibraryCombine.newLibrary(label: label, from: source, app: app, home: home, importerKey: importerKey)
+            let (kept, effectiveExpiry) = try await LibraryCombine.newLibrary(
+                label: label, from: source, app: app, home: home, importerKey: importerKey, expires: expiry
+            )
             defer { kept.stopSync() }
-            let successor = try await LibraryCombine.run(from: source, into: kept, keepKeys: [], importerKey: importerKey)
+            let successor = try await LibraryCombine.run(from: source, into: kept, keepKeys: [],
+                                                        importerKey: importerKey, expires: effectiveExpiry)
             try? app.keychain.removeCombineKey(for: id)
             return successor
         }
+    }
+
+    private func provisionedHome() -> HomeConfiguration? {
+        guard let homeRequest = settings.homeRequest else { return nil }
+        let base = settings.defaultHomeBase
+        return HomeConfiguration(endpoint: base, label: settings.defaultHomeLabel, request: { id in
+            let address = base.appendingPathComponent(id)
+            let bytes = try await homeRequest(id, address)
+            let body = SessionWorker.requestBody(bytes)
+            guard body.account == id,
+                  body.endpoints.contains(where: { SessionWorker.base($0) == SessionWorker.base(address.absoluteString) })
+            else { throw CombineFailure.homeRequired }
+            return bytes
+        }, transport: app.homeTransport)
     }
 
     private func performCombine(_ operation: (ColophonSession) async throws -> LibrarySuccessor) async {
@@ -444,7 +460,7 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
-    private func performLaunch(settingAside: Bool = false, quietPasskey: Bool = true) async {
+    private func performLaunch(settingAside: Bool = false, quietPasskey: Bool = true, expires: Duration? = nil) async {
         let previous = state
         isWorking = true
         notice = nil
@@ -454,7 +470,7 @@ public struct ExistingLibrary: Sendable {
                 try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now())
             }
             state = .starting
-            try await launch(tryQuietPasskey: quietPasskey && !settingAside)
+            try await launch(tryQuietPasskey: quietPasskey && !settingAside && expires == nil, expires: expires)
         } catch {
             Self.log.error("launch failed: \(Self.kind(of: error), privacy: .public)")
             Self.trace(error)
@@ -464,7 +480,7 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
-    private func launch(tryQuietPasskey: Bool) async throws {
+    private func launch(tryQuietPasskey: Bool, expires: Duration?) async throws {
         let records = try await LibraryRecords.inspect(app.records, now: settings.now())
         let hasKey = try app.keychain.hasMemberKey()
         let note = try hasKey ? app.keychain.account() : nil
@@ -496,7 +512,8 @@ public struct ExistingLibrary: Sendable {
                     refused = Self.notice(for: refusal)
                 }
             }
-            let created = try await ColophonDevice.create(app, home: nil, owner: app.keychain.ownerKeys)
+            let home = expires == nil ? nil : provisionedHome()
+            let created = try await ColophonDevice.create(app, home: home, owner: app.keychain.ownerKeys, expires: expires)
             try await openCreated(created)
             if let refused { notice = LibraryNotice(kind: refused) }
             return
@@ -628,6 +645,10 @@ public struct ExistingLibrary: Sendable {
 
     private static func notice(for error: any Error) -> LibraryNotice.Kind {
         switch error {
+        case LibraryExpiryFailure.home:
+            return .expiryHomeRequired
+        case LibraryExpiryFailure.duration:
+            return .expiryDurationInvalid
         case KeyProviderError.cancelled, is CancellationError:
             return .passkeyCancelled
         case KeyProviderError.credentialMissing, KeyProviderError.unsupportedHere:

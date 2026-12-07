@@ -946,7 +946,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         configuration.history?.let { policy["history"] = it.wire }
         configuration.headQuorum?.let { policy["headQuorum"] = it }
         val params = CreateParams(configuration.memberLabel, configuration.libraryNamespaces.sorted(), controllers, slots, null, null, null, false,
-            Json.write(policy), listOf(ownerId), listOf(ownerId))
+            Json.write(policy), listOf(ownerId), listOf(ownerId), null)
         val (creation, created) = AccountCreator.create(params, AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId), custody, nowMs)
         creation.use {
             storage().write(created.stores.map { MediumWrite(it.path, it.bytes) })

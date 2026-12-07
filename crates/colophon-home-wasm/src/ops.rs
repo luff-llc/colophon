@@ -364,6 +364,7 @@ fn status(req: &Value) -> R<Value> {
         "headQuorum": policy.head_quorum(),
         "lawWarnings": st.law_warning_codes(),
         "testCopyExpiry": copy_expiry,
+        "testCopyClosed": copy_expiry.is_some() && st.is_closed_test_copy(),
         "testCopyExpired": copy_expiry.is_some_and(|expiry| u64::try_from(now_ms).is_ok_and(|now| now >= expiry)),
         "peers": peers,
         "standing": standing,

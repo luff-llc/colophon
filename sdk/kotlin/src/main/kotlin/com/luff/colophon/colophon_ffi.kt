@@ -749,6 +749,8 @@ internal object IntegrityCheckingUniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
+    external fun uniffi_colophon_ffi_checksum_func_account_check_library_expiry(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_controller_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_default_policy(
@@ -1068,6 +1070,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_status(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_suggest_signers(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_test_copy_expiry_ms(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_test_copy_law_json(
     ): Int
@@ -1563,7 +1567,7 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_colophon_ffi_fn_method_accountengine_combine_import_scope(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_colophon_ffi_fn_method_accountengine_combine_new_plan_json(`ptr`: Long,`readers`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_colophon_ffi_fn_method_accountengine_combine_new_plan_json(`ptr`: Long,`readers`: RustBuffer.ByValue,`expires`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_combine_plan_json(`ptr`: Long,`readers`: RustBuffer.ByValue,`into`: Long,`keepKeys`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1689,6 +1693,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_suggest_signers(`ptr`: Long,`available`: RustBuffer.ByValue,`need`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_test_copy_expiry_ms(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_test_copy_law_json(`ptr`: Long,`expiresMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_tools_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1701,7 +1707,7 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_write_denial(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_colophon_ffi_fn_method_accountengine_combine_run(`ptr`: Long,`readers`: RustBuffer.ByValue,`into`: Long,`intoOwner`: Long,`keepKeys`: RustBuffer.ByValue,`host`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_colophon_ffi_fn_method_accountengine_combine_run(`ptr`: Long,`readers`: RustBuffer.ByValue,`into`: Long,`intoOwner`: Long,`keepKeys`: RustBuffer.ByValue,`host`: Long,`expires`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_accept_seed_transfer(`ptr`: Long,`key`: Long,`pairing`: Long,`sealed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2057,6 +2063,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_colophon_ffi_fn_init_callback_vtable_combinesessionhost(`vtable`: UniffiVTableCallbackInterfaceCombineSessionHost,
     ): Unit
+    external fun uniffi_colophon_ffi_fn_func_account_check_library_expiry(`expires`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_func_account_controller_json(`controller`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_default_policy(uniffi_out_err: UniffiRustCallStatus, 
@@ -2252,6 +2260,9 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_check_library_expiry() and 0xFFFF) != 39096) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_controller_json() and 0xFFFF) != 6465) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2393,7 +2404,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountcreation_provide_prf() and 0xFFFF) != 7113) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountcreation_provide_signatures() and 0xFFFF) != 56609) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountcreation_provide_signatures() and 0xFFFF) != 39297) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountcreation_stage() and 0xFFFF) != 23484) {
@@ -2543,7 +2554,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_import_scope() and 0xFFFF) != 50090) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_new_plan_json() and 0xFFFF) != 43575) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_new_plan_json() and 0xFFFF) != 50794) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json() and 0xFFFF) != 55587) {
@@ -2732,6 +2743,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_suggest_signers() and 0xFFFF) != 58391) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_test_copy_expiry_ms() and 0xFFFF) != 8245) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_test_copy_law_json() and 0xFFFF) != 8309) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2750,7 +2764,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_write_denial() and 0xFFFF) != 3368) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_run() and 0xFFFF) != 12636) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_run() and 0xFFFF) != 51454) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_accept_seed_transfer() and 0xFFFF) != 36683) {
@@ -4385,8 +4399,7 @@ public interface AccountCreationInterface {
     fun `providePrf`(`results`: List<PrfAnswer>)
     
     /**
-     * Give the signatures for `steps`, in order. Returns the next stage: `Rekey` (read `steps`
-     * again) or `Done` (take the result).
+     * Give the signatures for `steps`, in order. Read `steps` again until `Done`.
      */
     fun `provideSignatures`(`signatures`: List<Signature>): CreateStage
     
@@ -4578,8 +4591,7 @@ open class AccountCreation: Disposable, AutoCloseable, AccountCreationInterface
 
     
     /**
-     * Give the signatures for `steps`, in order. Returns the next stage: `Rekey` (read `steps`
-     * again) or `Done` (take the result).
+     * Give the signatures for `steps`, in order. Read `steps` again until `Done`.
      */
     @Throws(AccountException::class)override fun `provideSignatures`(`signatures`: List<Signature>): CreateStage {
             return FfiConverterTypeCreateStage.lift(
@@ -5054,7 +5066,7 @@ public interface AccountEngineInterface {
     /**
      * Preview a combine into a new library.
      */
-    fun `combineNewPlanJson`(`readers`: List<AccountEngine>): kotlin.String
+    fun `combineNewPlanJson`(`readers`: List<AccountEngine>, `expires`: LibraryExpirySpec?): kotlin.String
     
     /**
      * Preview a combine with this engine as source signer and other engines as source readers.
@@ -5381,6 +5393,11 @@ public interface AccountEngineInterface {
     fun `suggestSigners`(`available`: List<kotlin.String>, `need`: SignerNeed): List<kotlin.String>
     
     /**
+     * The signed deadline of a temporary library, if it has one.
+     */
+    fun `testCopyExpiryMs`(): kotlin.ULong?
+    
+    /**
      * Draft for the fresh library's ordinary law-adoption flow.
      */
     fun `testCopyLawJson`(`expiresMs`: kotlin.ULong): kotlin.String
@@ -5414,7 +5431,7 @@ public interface AccountEngineInterface {
     /**
      * Run the shared combine using the host's signing, import and publication sessions.
      */
-    fun `combineRun`(`readers`: List<AccountEngine>, `into`: AccountEngine, `intoOwner`: AccountEngine, `keepKeys`: List<kotlin.String>, `host`: CombineSessionHost): kotlin.String
+    fun `combineRun`(`readers`: List<AccountEngine>, `into`: AccountEngine, `intoOwner`: AccountEngine, `keepKeys`: List<kotlin.String>, `host`: CombineSessionHost, `expires`: LibraryExpirySpec?): kotlin.String
     
     /**
      * Open a sealed seed on the new device with its transfer key and the confirmed pairing; the
@@ -6531,14 +6548,15 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     /**
      * Preview a combine into a new library.
      */
-    @Throws(AccountException::class)override fun `combineNewPlanJson`(`readers`: List<AccountEngine>): kotlin.String {
+    @Throws(AccountException::class)override fun `combineNewPlanJson`(`readers`: List<AccountEngine>, `expires`: LibraryExpirySpec?): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_combine_new_plan_json(
         it,
         
-        FfiConverterSequenceTypeAccountEngine.lower(`readers`),_status)
+        FfiConverterSequenceTypeAccountEngine.lower(`readers`),
+        FfiConverterOptionalTypeLibraryExpirySpec.lower(`expires`),_status)
 }
     }
     )
@@ -7671,6 +7689,23 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * The signed deadline of a temporary library, if it has one.
+     */
+    @Throws(AccountException::class)override fun `testCopyExpiryMs`(): kotlin.ULong? {
+            return FfiConverterOptionalULong.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_test_copy_expiry_ms(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Draft for the fresh library's ordinary law-adoption flow.
      */
     @Throws(AccountException::class)override fun `testCopyLawJson`(`expiresMs`: kotlin.ULong): kotlin.String {
@@ -7782,7 +7817,7 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     /**
      * Run the shared combine using the host's signing, import and publication sessions.
      */
-    @Throws(AccountException::class)override fun `combineRun`(`readers`: List<AccountEngine>, `into`: AccountEngine, `intoOwner`: AccountEngine, `keepKeys`: List<kotlin.String>, `host`: CombineSessionHost): kotlin.String {
+    @Throws(AccountException::class)override fun `combineRun`(`readers`: List<AccountEngine>, `into`: AccountEngine, `intoOwner`: AccountEngine, `keepKeys`: List<kotlin.String>, `host`: CombineSessionHost, `expires`: LibraryExpirySpec?): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
@@ -7793,7 +7828,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterTypeAccountEngine.lower(`into`),
         FfiConverterTypeAccountEngine.lower(`intoOwner`),
         FfiConverterSequenceString.lower(`keepKeys`),
-        FfiConverterTypeCombineSessionHost.lower(`host`),_status)
+        FfiConverterTypeCombineSessionHost.lower(`host`),
+        FfiConverterOptionalTypeLibraryExpirySpec.lower(`expires`),_status)
 }
     }
     )
@@ -15450,6 +15486,8 @@ data class CreateParams (
     val `signers`: List<kotlin.String>
     , 
     val `rekeySigners`: List<kotlin.String>
+    , 
+    val `expires`: LibraryExpirySpec?
     
 ){
     
@@ -15477,6 +15515,7 @@ public object FfiConverterTypeCreateParams: FfiConverterRustBuffer<CreateParams>
             FfiConverterString.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalTypeLibraryExpirySpec.read(buf),
         )
     }
 
@@ -15491,7 +15530,8 @@ public object FfiConverterTypeCreateParams: FfiConverterRustBuffer<CreateParams>
             FfiConverterBoolean.allocationSize(value.`countByHolders`) +
             FfiConverterString.allocationSize(value.`policyJson`) +
             FfiConverterSequenceString.allocationSize(value.`signers`) +
-            FfiConverterSequenceString.allocationSize(value.`rekeySigners`)
+            FfiConverterSequenceString.allocationSize(value.`rekeySigners`) +
+            FfiConverterOptionalTypeLibraryExpirySpec.allocationSize(value.`expires`)
     )
 
     override fun write(value: CreateParams, buf: ByteBuffer) {
@@ -15506,6 +15546,7 @@ public object FfiConverterTypeCreateParams: FfiConverterRustBuffer<CreateParams>
             FfiConverterString.write(value.`policyJson`, buf)
             FfiConverterSequenceString.write(value.`signers`, buf)
             FfiConverterSequenceString.write(value.`rekeySigners`, buf)
+            FfiConverterOptionalTypeLibraryExpirySpec.write(value.`expires`, buf)
     }
 }
 
@@ -16788,6 +16829,52 @@ public object FfiConverterTypeKeyDescriptorView: FfiConverterRustBuffer<KeyDescr
             FfiConverterOptionalByteArray.write(value.`credential`, buf)
             FfiConverterSequenceString.write(value.`origins`, buf)
             FfiConverterSequenceString.write(value.`authorityOrigins`, buf)
+    }
+}
+
+
+
+/**
+ * A deadline in milliseconds since the Unix epoch for a library on a test home.
+ */
+data class LibraryExpirySpec (
+    val `home`: kotlin.String
+    , 
+    val `stagingPrefix`: kotlin.String?
+    , 
+    val `expiresMs`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLibraryExpirySpec: FfiConverterRustBuffer<LibraryExpirySpec> {
+    override fun read(buf: ByteBuffer): LibraryExpirySpec {
+        return LibraryExpirySpec(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LibraryExpirySpec) = (
+            FfiConverterString.allocationSize(value.`home`) +
+            FfiConverterOptionalString.allocationSize(value.`stagingPrefix`) +
+            FfiConverterULong.allocationSize(value.`expiresMs`)
+    )
+
+    override fun write(value: LibraryExpirySpec, buf: ByteBuffer) {
+            FfiConverterString.write(value.`home`, buf)
+            FfiConverterOptionalString.write(value.`stagingPrefix`, buf)
+            FfiConverterULong.write(value.`expiresMs`, buf)
     }
 }
 
@@ -21290,7 +21377,8 @@ enum class CreateStage {
     GENESIS,
     REKEY,
     DONE,
-    SPENT;
+    SPENT,
+    EXPIRY;
 
     
 
@@ -23227,6 +23315,38 @@ public object FfiConverterOptionalTypeKeyDescriptorView: FfiConverterRustBuffer<
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeLibraryExpirySpec: FfiConverterRustBuffer<LibraryExpirySpec?> {
+    override fun read(buf: ByteBuffer): LibraryExpirySpec? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeLibraryExpirySpec.read(buf)
+    }
+
+    override fun allocationSize(value: LibraryExpirySpec?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeLibraryExpirySpec.allocationSize(value)
+        }
+    }
+
+    override fun write(value: LibraryExpirySpec?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeLibraryExpirySpec.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypePairingReveal: FfiConverterRustBuffer<PairingReveal?> {
     override fun read(buf: ByteBuffer): PairingReveal? {
         if (buf.get().toInt() == 0) {
@@ -24924,6 +25044,21 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
         }
     }
 }
+        /**
+         * Check whether this deadline and home can be used for a temporary library.
+         */
+    @Throws(AccountException::class) fun `accountCheckLibraryExpiry`(`expires`: LibraryExpirySpec, `nowMs`: kotlin.Long)
+        = 
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_check_library_expiry(
+    
+        
+        FfiConverterTypeLibraryExpirySpec.lower(`expires`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    
+    
+
         /**
          * A typed controller as its protocol JSON (§6.1), for a host that puts it in the `keyring.add` of
          * a `change` it builds itself (§8.7), for example beside `homes.appoint` in one transition. The

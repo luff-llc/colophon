@@ -18,6 +18,7 @@ enum CombineFailure: Error, Equatable {
     }
 
     static func message(for error: any Error) -> String {
+        if let failure = error as? LibraryExpiryFailure { return failure.message }
         if let failure = error as? CombineFailure { return failure.message }
         if let error = error as? AccountError, case .Host(let code, _) = error, code == "combineAccessPending" {
             return Self.pendingAccess.message
@@ -43,7 +44,7 @@ struct CombineCreation: Sendable {
 
 @MainActor enum LibraryCombine {
     static func run(from source: ColophonSession, into kept: ColophonSession, keepKeys: [String],
-                    importerKey: any AsyncKeyProvider) async throws -> LibrarySuccessor {
+                    importerKey: any AsyncKeyProvider, expires: LibraryExpirySpec? = nil) async throws -> LibrarySuccessor {
         guard let sourceID = source.libraryID, let keptID = kept.libraryID else { throw CombineFailure.libraryRequired }
         guard sourceID != keptID else { throw CombineFailure.differentLibraries }
         let sourceWorker = source.worker
@@ -55,7 +56,7 @@ struct CombineCreation: Sendable {
                 return try await keptWorker.withCombineReader { keptReader in
                     try await keptWorker.publishCombine(as: keptReader)
                     return try await execute(source: source, kept: kept, sourceReader: sourceReader, keptReader: keptReader,
-                                             keepKeys: keepKeys, importerKey: importerKey)
+                                             keepKeys: keepKeys, importerKey: importerKey, expires: expires)
                 }
             }
         }
@@ -65,7 +66,8 @@ struct CombineCreation: Sendable {
 
     private nonisolated static func execute(source: ColophonSession, kept: ColophonSession,
                                             sourceReader: CombineSigningSession, keptReader: CombineSigningSession,
-                                            keepKeys: [String], importerKey: any AsyncKeyProvider) async throws -> LibrarySuccessor {
+                                            keepKeys: [String], importerKey: any AsyncKeyProvider,
+                                            expires: LibraryExpirySpec?) async throws -> LibrarySuccessor {
         let sourceWorker = source.worker
         let keptWorker = kept.worker
         let from = try await sourceReader.engine.run { $0 }
@@ -85,7 +87,7 @@ struct CombineCreation: Sendable {
                     DispatchQueue.global(qos: .userInitiated).async {
                         continuation.resume(with: Result {
                             let json = try close.combineRun(readers: [from], into: into, intoOwner: keep,
-                                                            keepKeys: keepKeys, host: host)
+                                                            keepKeys: keepKeys, host: host, expires: expires)
                             return try JSONDecoder().decode(LibrarySuccessor.self, from: Data(json.utf8))
                         })
                     }
@@ -95,7 +97,7 @@ struct CombineCreation: Sendable {
     }
 
     static func newLibrary(label: String, from source: ColophonSession, app: DeviceApp, home: HomeConfiguration,
-                           importerKey: any AsyncKeyProvider) async throws -> ColophonSession {
+                           importerKey: any AsyncKeyProvider, expires: LibraryExpirySpec?) async throws -> (ColophonSession, LibraryExpirySpec?) {
         let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...200).contains(label.utf8.count), !label.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
         else { throw CombineFailure.invalidLabel }
@@ -109,19 +111,28 @@ struct CombineCreation: Sendable {
             keys: app.keychain.keys, ownerController: app.keychain.ownerKeys,
             homes: [home], deviceSecrets: app.keychain.secrets, now: app.now)
         let kept = ColophonSession(configuration: config)
+        var ready = false
+        defer { if !ready { kept.stopSync() } }
         await kept.restore()
         if kept.phase == .noLibrary {
-            let plan = try await source.worker.previewCombine(into: nil, keepKeys: [])
+            let plan = try await source.worker.previewCombine(into: nil, keepKeys: [], expires: expires)
             guard plan.conflictsExpected != nil else { throw CombineFailure.itemsUnavailable }
-            _ = try await kept.worker.create(combine: CombineCreation(label: label, declarations: declarations, importerKey: importerKey))
+            _ = try await kept.worker.create(combine: CombineCreation(label: label, declarations: declarations, importerKey: importerKey), expires: expires)
             await kept.refresh()
         }
         guard kept.hasUsableContent else { throw CombineFailure.libraryRequired }
         let worker = kept.worker
-        try await worker.withOwnerForMove { engine, custody, id in
+        let deadline = try await worker.withOwnerForMove { engine, custody, id in
+            let deadline = try await engine.run { try $0.testCopyExpiryMs() }
+            guard (deadline == nil) == (expires == nil) else { throw CombineFailure.homeRequired }
             try await worker.publishCombine(as: CombineSigningSession(engine: engine, custody: custody, keyID: id))
+            return deadline
         }
-        return kept
+        let effectiveExpiry = expires.flatMap { spec in
+            deadline.map { LibraryExpirySpec(home: spec.home, stagingPrefix: spec.stagingPrefix, expiresMs: $0) }
+        }
+        ready = true
+        return (kept, effectiveExpiry)
     }
 }
 

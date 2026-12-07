@@ -1,5 +1,5 @@
 #!/bin/sh
-# Manual staging journey. Use a fresh private work directory and keep it for cleanup.
+# Manual staging journey. The home sweeps all three libraries at their signed deadlines.
 # Requires the CLI, jq and Python 3.
 set -eu
 umask 077
@@ -13,36 +13,7 @@ work=${2:?pass a fresh work directory}
 mkdir -m 700 "$work"
 c() { "$cli" --json --dir "$work" "$@"; }
 
-cleanup() {
-    failed=0
-    for owner in "$work"/*/owner; do
-        [ -d "$owner" ] || continue
-        library=${owner%/owner}
-        id=${library##*/}
-        if [ -f "$owner/copy-generation" ]; then
-            if ! c copy --delete "$id" | jq -e --arg id "$id" '.deleted | index($id) != null'; then
-                echo "Copy $id still needs cleanup. Its keys are in $work." >&2
-                failed=1
-            fi
-        else
-            echo "Library $id needs a generation-bound home operator deletion. Signed self-release requires a test-copy law, and the closed source has no amend signer. Its keys are in $work." >&2
-            failed=1
-        fi
-    done
-    return "$failed"
-}
-finish() {
-    result=$?
-    trap - EXIT HUP INT TERM
-    cleanup || { [ "$result" -ne 0 ] || result=1; }
-    exit "$result"
-}
-trap finish EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-c create --home "$home" --namespaces reading.books,reading.saved,notes,listening.podcasts     --label left >"$work/left.json"
+c create --home "$home" --expires 1d --namespaces reading.books,reading.saved,notes,listening.podcasts     --label left >"$work/left.json"
 left=$(jq -er '.account | select(test("^[0-9a-f]{64}$"))' "$work/left.json")
 member="$left/device"
 write() { c --as "$member" write "$@" | jq -e '.ok and .published' >/dev/null; }
@@ -59,7 +30,7 @@ for source in "$left" "$left/owner" "$left/device"; do
         .operations["listening.podcasts"].position == 1' >/dev/null
 done
 
-c combine --from "$left" --into-new --label kept >"$work/combined.json"
+c combine --from "$left" --into-new --expires 1d --label kept >"$work/combined.json"
 kept=$(jq -er 'select(.ok).combinedInto.into | select(test("^[0-9a-f]{64}$"))' "$work/combined.json")
 c combine --from "$left" --into "$kept/device" | jq -e --arg kept "$kept" '.ok and .combinedInto.into == $kept'
 read_kept() { c --as "$kept/device" read "$@"; }
@@ -96,4 +67,4 @@ write reading.books addBook '{"id":"copy-only","title":"Copy only","creator":"Jo
 [ "$before" = "$(fingerprint)" ]
 read_kept reading.books read | jq -e '.value.books | keys == ["book-left"]'
 c --as "$copy/device" read reading.books read | jq -e '.value.books | has("copy-only")'
-echo "Combine, close and copy checks passed. Cleaning up the journey libraries."
+echo "Combine, close and copy checks passed. The home will sweep the libraries at expiry."

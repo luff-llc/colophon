@@ -233,6 +233,13 @@ impl CombinedLibrary {
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct ClosedTestCopy {
+    pub(super) expiry: u64,
+    home: Option<String>,
+    release_keys: BTreeSet<String>,
+}
+
 /// The folded state of §17.2 at one entry.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct State {
@@ -245,6 +252,9 @@ pub struct State {
     pub(crate) combined_into: Option<CombinedLibrary>,
     #[serde(default)]
     combined_history_readers: BTreeSet<String>,
+    /// The signed deadline and keys that could release the slot just before the freeze.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) combined_test_copy: Option<ClosedTestCopy>,
     pub(crate) digests: Vec<String>,
     pub(crate) issued: Vec<i64>,
     pub(crate) keyring: Keyring,
@@ -350,6 +360,28 @@ impl State {
             return Err(bad_signature("the left library's amend rule must sign the successor"));
         }
         Ok(())
+    }
+
+    pub(crate) fn test_copy_release_home(&self) -> Option<&str> {
+        if let Some(copy) = &self.combined_test_copy {
+            return copy.home.as_deref();
+        }
+        self.test_copy_expiry()?;
+        let homes = self.current_homes();
+        let [home] = homes.as_slice() else { return None };
+        let [endpoint] = home.request.endpoints.as_deref()? else { return None };
+        Some(endpoint)
+    }
+
+    pub(crate) fn can_release_test_copy(&self, id: &str, now_ms: i64) -> bool {
+        if let Some(copy) = &self.combined_test_copy {
+            return self.combined_frozen()
+                && copy.release_keys.contains(id)
+                && !self.suspended(id, now_ms);
+        }
+        self.test_copy_expiry().is_some()
+            && self.law_in_force().amend_delay == 0
+            && self.check_combined_signers(&[id.to_owned()], now_ms).is_ok()
     }
 
     pub(super) fn check_checkpoint_shape(&self) -> Result<()> {
@@ -1134,6 +1166,7 @@ pub(crate) fn genesis(
         account: AccountId::of_genesis(&e.env.body),
         combined_into: None,
         combined_history_readers: BTreeSet::new(),
+        combined_test_copy: None,
         digests: vec![e.env.digest.clone()],
         issued: vec![e.issued],
         keyring,
@@ -2584,6 +2617,17 @@ pub(crate) fn apply(
     });
     n.update_law_after(s, e.issued)?;
     if n.combined_frozen() {
+        n.combined_test_copy = s.test_copy_expiry().map(|expiry| {
+            let release_keys = s.signer_directory().keys()
+                .filter(|id| s.can_release_test_copy(id, e.issued))
+                .cloned()
+                .collect();
+            ClosedTestCopy {
+                expiry,
+                home: s.test_copy_release_home().map(str::to_owned),
+                release_keys,
+            }
+        });
         n.combined_history_readers = s.members.iter()
             .map(|m| m.request.member_id())
             .filter(|id| s.current_principal(id, Claim::Member, e.issued).is_ok())

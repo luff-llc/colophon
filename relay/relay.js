@@ -565,7 +565,7 @@ async function serveBatch(res, slot, decisions) {
 /** Slot passes a timed scheduler pass keeps in flight at once. */
 const TICK_CONCURRENCY = 16;
 
-export async function createRelay({ dataDir, libraries, limits = {}, home, clock = Date.now, resolve, tickMs = 0, tracing = false, cors, provision, clientAddress: addressConfig, crashAt, hook, stream: streamOptionsIn = {}, drainMs = DRAIN_MS, metrics, privateApi = false }) {
+export async function createRelay({ dataDir, libraries, limits = {}, home, clock = Date.now, resolve, tickMs = 0, expirySweepMs = tickMs > 0 ? 60_000 : 0, tracing = false, cors, provision, clientAddress: addressConfig, crashAt, hook, stream: streamOptionsIn = {}, drainMs = DRAIN_MS, metrics, privateApi = false }) {
   if (!dataDir) throw new Error('dataDir is required');
   const metricsToken = metricsConfig(metrics);
   if (cors !== undefined && cors !== null && (typeof cors !== 'object' || Array.isArray(cors))) throw new Error('cors must be an object with origins, an array of origins');
@@ -1614,6 +1614,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     await Promise.all(running);
   };
   let timedPass = null;
+  let expirySweep = null;
   const timedTick = () => {
     if (timedPass) return; // the last timed pass is still running: this tick is skipped
     timedPass = tickAll({ budgetMs: tickMs / 2 }).finally(() => { timedPass = null; });
@@ -1625,6 +1626,13 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     catch (error) { if (!(error instanceof HttpError && error.status === 503)) throw error; }
   }
   if (table.size > 0) await sweepProvisioned();
+  const sweepTimer = (table.size > 0 || provisioning.enabled) && expirySweepMs > 0 ? setInterval(() => {
+    if (expirySweep || !table.size) return;
+    expirySweep = sweepProvisioned()
+      .catch((error) => { console.error(`library expiry sweep failed: ${error.message}`); })
+      .finally(() => { expirySweep = null; });
+  }, expirySweepMs) : null;
+  sweepTimer?.unref?.();
   // The timer runs whenever a home slot may exist: provisioning adds slots at run time, and
   // `tickAll` reads the slot table on every pass.
   if ((homeSlots.size > 0 || provisioning.enabled) && tickMs > 0) { timer = setInterval(timedTick, tickMs); timer.unref?.(); }
@@ -1634,6 +1642,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (closePromise) return closePromise;
     closing = true;
     if (timer) clearInterval(timer);
+    if (sweepTimer) clearInterval(sweepTimer);
     if (lagTimer) clearInterval(lagTimer);
     for (const s of slots.values()) {
       s.closing = true;
@@ -1642,7 +1651,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       for (const waiter of [...s.waiters]) waiter.wake();
     }
     const drain = async () => {
-      await Promise.allSettled([...requests, ...opening.values(), ...releases.values(), provisionTail]);
+      await Promise.allSettled([...requests, ...opening.values(), ...releases.values(), provisionTail, expirySweep]);
       // Then each home's own work no request carries (forwarding, its saves, queued lock work).
       await Promise.all([...slots.values()].map(async (s) => { await drained(s); await s.home?.quiesce(); await s.chain; }));
       await provisionReplay?.close();

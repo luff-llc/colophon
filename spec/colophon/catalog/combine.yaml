@@ -36,3 +36,45 @@
     - given: The current law cannot name a successor library.
       when: A device requests a combine.
       then: The request fails before either library changes.
+- id: library.test-expiry
+  title: Expire temporary libraries
+  summary: Give a library a signed expiry when creating it or combining into a new library.
+  surfaces: [library]
+  interactions:
+    - trigger: Create a library or combine into a new library with an expiry of at least one minute.
+      result: The staging home or a loopback home accepts the temporary library.
+    - trigger: The library key signs a release for the current slot generation.
+      result: The home removes that library's slot.
+  states: [temporary, closed, expired]
+  settings: []
+  data:
+    reads: [verified law, slot generation]
+    writes: [signed expiry, signed release]
+  copy: []
+  accessibility: {label: Library expiry, identifier: library.test-expiry, notes: []}
+  design: []
+  depends_on: [library.combine]
+  impact: high
+  platforms:
+    core:
+      status: implemented
+      source: [crates/colophon-core/src/v05/account/create.rs, crates/colophon-core/src/imports.rs, crates/colophon-core/src/v05/history/law.rs]
+      tests: [crates/colophon-core/tests/v05_account.rs#releasing_a_test_copy_requires_its_amend_key_and_the_exact_generation]
+    cli:
+      status: implemented
+      source: [crates/colophon-cli/src/owner.rs, crates/colophon-cli/src/combine.rs, crates/colophon-cli/src/copy.rs]
+      tests: [crates/colophon-cli/tests/rehearsal.rs#create_and_combine_refuse_expiry_on_an_ordinary_home, crates/colophon-cli/tests/rehearsal.rs#combine_creates_the_kept_library_and_closes_in_one_run]
+    swift:
+      status: implemented
+      source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#start, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#combineIntoNew]
+      tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift]
+  acceptance:
+    - given: A temporary library has reached its signed expiry.
+      when: The home sweeps its provisioned slots.
+      then: The home removes the expired library, including a library closed by combining.
+    - given: A library has no signed expiry.
+      when: The home sweeps its provisioned slots.
+      then: The home keeps the library.
+    - given: The home is neither the configured staging home nor loopback.
+      when: A device requests expiry while creating a library or combining into a new library.
+      then: The request is refused before the home provisions the library.

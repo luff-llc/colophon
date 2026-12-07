@@ -80,6 +80,11 @@ impl Account {
         self.d.auth.state().test_copy_expiry()
     }
 
+    /// The unique home whose slot this temporary library can release.
+    pub fn test_copy_release_home(&self) -> Option<&str> {
+        self.d.auth.state().test_copy_release_home()
+    }
+
     pub(super) fn combine_draft(&self, into: &Account, labels: &[String]) -> Result<Law> {
         let left = self.d.auth.state().law_in_force();
         let mut draft = into.d.auth.state().law_in_force().clone();

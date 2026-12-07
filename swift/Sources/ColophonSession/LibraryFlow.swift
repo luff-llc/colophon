@@ -118,6 +118,7 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case passkeyNotForLibrary
         /// The chosen passkey opens a different library than the one on this device.
         case passkeyForAnotherLibrary
+        case expiryHomeRequired, expiryDurationInvalid
         case needsHomeFirst, notAvailableYet, keyPending
         /// This device was let in to use the library, not to change its keys: a key of the library adds passkeys.
         case ownerChangesKeys

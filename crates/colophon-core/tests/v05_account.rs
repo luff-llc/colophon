@@ -5170,6 +5170,32 @@ fn releasing_a_test_copy_requires_its_amend_key_and_the_exact_generation() {
     assert!(calls::verify_home_request(&call, &view, &config, &mut replay, &other).is_err());
     assert!(calls::verify_home_request(&call, &view, &config, &mut replay, &checked).is_ok());
     assert!(calls::verify_home_request(&call, &view, &config, &mut replay, &checked).is_err());
+
+    let successor = create_v(&["notes"], 1);
+    let action = copy.account.begin_library_combined(
+        successor.account.id().clone(), "https://other.example/library".into(), None,
+        std::slice::from_ref(&copy.d),
+    ).unwrap();
+    run(&mut copy.account, &copy.host, action);
+    let evidence = copy.account.begin_law_evidence(
+        LawChange::Amend(colophon_law::Law::single(colophon_law::Validator::Nobody)),
+        vec![], std::slice::from_ref(&copy.d),
+    ).unwrap();
+    let action = copy.account.begin_law(evidence.clone(), law_signatures(&copy.host, &evidence)).unwrap();
+    run(&mut copy.account, &copy.host, action);
+    let now = T0 + HOUR;
+    copy.account.advance(now).unwrap();
+    let action = copy.account.begin_home_call(&key, &release, [4; 32]).unwrap();
+    let call = run(&mut copy.account, &copy.host, action).artifact.unwrap();
+    let objects = copy.account.objects();
+    let verdict = colophon_core::v05::history::verify_history(objects, &Persisted::default(), now);
+    let state = verdict.state.as_ref().unwrap();
+    assert!(state.is_closed_test_copy());
+    assert!(state.test_copy_expired(now));
+    let view = calls::AccountView::from_history_verifier(&verdict, objects, now).unwrap();
+    let config = calls::CallConfig { now_ms: now, ..config };
+    assert!(calls::verify_home_request(&call, &view, &config, &mut replay, &checked).is_ok());
+
 }
 
 #[test]

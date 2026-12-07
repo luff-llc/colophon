@@ -1030,6 +1030,11 @@ impl AccountEngine {
         })
     }
 
+    /// The signed deadline of a temporary library, if it has one.
+    pub fn test_copy_expiry_ms(&self) -> Result<Option<u64>, AccountError> {
+        self.acct(|library| Ok(library.test_copy_expiry()))
+    }
+
     /// Draft for the fresh library's ordinary law-adoption flow.
     pub fn test_copy_law_json(&self, expires_ms: u64) -> Result<String, AccountError> {
         self.acct(|copy| {
@@ -1054,9 +1059,10 @@ impl AccountEngine {
     }
 
     /// Preview a combine into a new library.
-    pub fn combine_new_plan_json(&self, readers: Vec<CombineReader>) -> Result<String, AccountError> {
+    pub fn combine_new_plan_json(&self, readers: Vec<CombineReader>, expires: Option<LibraryExpirySpec>) -> Result<String, AccountError> {
         self.with_combine(self, &readers, self, |from, readers, _, _| {
-            Ok(from.combine_new_preview(readers)?.to_string())
+            let expires = expires.map(|expiry| expiry.checked(from.now_ms())).transpose()?;
+            Ok(from.combine_new_preview(readers, expires.as_ref())?.to_string())
         })
     }
 

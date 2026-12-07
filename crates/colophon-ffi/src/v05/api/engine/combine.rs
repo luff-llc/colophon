@@ -103,6 +103,7 @@ impl AccountEngine {
         into_owner: &AccountEngine,
         keep_keys: Vec<String>,
         host: Box<dyn CombineSessionHost>,
+        expires: Option<LibraryExpirySpec>,
     ) -> Result<String, AccountError> {
         guard(|| {
             let mut run = NativeCombine {
@@ -112,7 +113,8 @@ impl AccountEngine {
                 into_owner,
                 host,
             };
-            Account::combine_run(&mut run, &keep_keys)?;
+            let expires = self.acct(|from| Ok(expires.map(|expiry| expiry.checked(from.now_ms())).transpose()?))?;
+            Account::combine_run_at_home(&mut run, &keep_keys, expires.as_ref())?;
             self.acct(|from| {
                 let successor = from
                     .combined_into()

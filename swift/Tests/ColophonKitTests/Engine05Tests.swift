@@ -17,7 +17,7 @@ private final class Account: @unchecked Sendable {
     }
     init() throws {
         let params = CreateParams(label: "T", namespaces: ["notes"], controllers: [spec], slots: [SlotPlan(controllers: [id], label: "Mac")],
-            threshold: nil, recoverThreshold: nil, addThreshold: nil, countByHolders: false, policyJson: "", signers: [id], rekeySigners: [id])
+            threshold: nil, recoverThreshold: nil, addThreshold: nil, countByHolders: false, policyJson: "", signers: [id], rekeySigners: [id], expires: nil)
         let creation = try AccountCreation.begin(params: params, identity: AccountIdentity(kind: .controller, id: id), nowMs: now, entropy: Data((0..<96).map { UInt8($0) }))
         while try creation.provideSignatures(signatures: try creation.steps().map { try sign($0) }) != .done {}
         let created = try creation.takeResult()
@@ -89,7 +89,7 @@ struct Engine05Tests {
         // Bound: entropy of the wrong length.
         #expect(throws: AccountError.self) {
             _ = try AccountCreation.begin(params: CreateParams(label: "x", namespaces: [], controllers: [], slots: [], threshold: nil, recoverThreshold: nil,
-                addThreshold: nil, countByHolders: false, policyJson: "", signers: [], rekeySigners: []), identity: AccountIdentity(kind: .controller, id: account.id), nowMs: 0, entropy: Data([1]))
+                addThreshold: nil, countByHolders: false, policyJson: "", signers: [], rekeySigners: [], expires: nil), identity: AccountIdentity(kind: .controller, id: account.id), nowMs: 0, entropy: Data([1]))
         }
         let engine = try await ColophonEngine.open(source: account.files, listing: account.files.listing(), identity: AccountIdentity(kind: .controller, id: account.id),
             account: account.accountID, deviceKey: SecretBytes(copying: [UInt8](repeating: 9, count: 32)), nowMs: account.now)

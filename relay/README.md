@@ -178,6 +178,11 @@ have a slot that matches `slotPattern`, `base === prefix + slot`, and a member r
 module finds well formed, signed by this home's key, and naming the row's account and endpoint.
 A bad table refuses start-up with a message naming the row.
 
+**Signed library expiry.** The relay sweeps provisioned libraries with a verified expiry at
+startup, on accepted provisioning requests and every 60 seconds while background ticks are
+enabled. Only the library's signed deadline qualifies it for expiry. A suspended library is
+left in place. The original library key can also sign a release for its slot's generation.
+
 **Release, and a lapsed entitlement.** Only a slot that was never appointed, holds no genesis and
 is not suspended is ever released (`unclaimedHours`); a slot counts as suspended when its marker is
 on disk or its suspension's state is uncertain, whatever the state in memory says. A provision

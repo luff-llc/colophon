@@ -4,7 +4,7 @@ use crate::dir::{list_members, select_member, Dir, MemberDir, MEMBER_FILE};
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
 use crate::owner::{
-    approve_request, create_import_destination, link_importer, prepare_device, share_import_epochs,
+    approve_request, create_import_destination, library_expiry, link_importer, prepare_device, share_import_epochs,
     split_home, COMBINE_IMPORTER, OWNER,
 };
 use crate::state::MemberFile;
@@ -28,6 +28,7 @@ pub(crate) struct Options {
     #[serde(default, rename = "into-new")]
     into_new: bool,
     label: Option<String>,
+    expires: Option<String>,
     #[serde(default, rename = "keep-key")]
     keep_key: Vec<String>,
     #[serde(default, rename = "dry-run")]
@@ -41,7 +42,7 @@ pub(crate) fn cli(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
         match flag.as_str() {
             "--dry-run" => opts.dry_run = true,
             "--into-new" if !opts.into_new => opts.into_new = true,
-            "--from" | "--into" | "--keep-key" | "--label" => {
+            "--from" | "--into" | "--keep-key" | "--label" | "--expires" => {
                 let value = args
                     .next()
                     .filter(|v| !v.starts_with("--") && !v.is_empty())
@@ -51,6 +52,7 @@ pub(crate) fn cli(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
                     "--into" if opts.into.is_empty() => opts.into = value.clone(),
                     "--keep-key" => opts.keep_key.push(value.clone()),
                     "--label" if opts.label.is_none() => opts.label = Some(value.clone()),
+                    "--expires" if opts.expires.is_none() => opts.expires = Some(value.clone()),
                     _ => return Err(CliError::Usage(format!("{flag} given twice"))),
                 }
             }
@@ -61,6 +63,9 @@ pub(crate) fn cli(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
 }
 
 pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -> CliResult<Reply> {
+    if opts.expires.is_some() && !opts.into_new {
+        return Err(CliError::Usage("--expires requires --into-new".into()));
+    }
     if opts.from.is_empty()
         || (opts.into.is_empty() != opts.into_new)
         || (opts.label.is_some() && !opts.into_new)
@@ -81,6 +86,13 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
     };
     dirs.retain(|dir| dir.account == left);
     dirs.sort_by_key(|dir| (preferred.as_ref() != Some(&dir.name), dir.name != OWNER));
+    let now = env.now();
+    if let Some(duration) = opts.expires.as_deref() {
+        for dir in &dirs {
+            let member = MemberFile::load(dir)?;
+            library_expiry(&member.home, duration, now)?;
+        }
+    }
     let mut source = Vec::new();
     for dir in dirs {
         let opened = if opts.dry_run {
@@ -147,6 +159,8 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
         .filter(|session| !session.member.controller)
         .map(|session| session.engine.account())
         .collect::<Vec<_>>();
+    let expires = opts.expires.as_deref()
+        .map(|duration| library_expiry(&from.member.home, duration, now)).transpose()?;
     let kept = if opts.into_new {
         let (origin, _) = split_home(&from.member.home)?;
         if !origin.starts_with("https://") {
@@ -157,12 +171,12 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
         let account = from.engine.account();
         if opts.dry_run {
             return Ok(Reply {
-                value: account.combine_new_preview(&readers)?,
+                value: account.combine_new_preview(&readers, expires.as_ref())?,
                 text: None,
                 exit: 0,
             });
         }
-        let plan = account.combine_new_plan(&readers)?;
+        let plan = account.combine_new_plan(&readers, expires.as_ref())?;
         plan.imports.require_clear()?;
         let spaces = plan.counts.keys().cloned().collect::<Vec<_>>();
         let created = create_import_destination(
@@ -171,7 +185,8 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
             opts.label.as_deref().unwrap_or("Combined library"),
             &spaces,
             &account.declared_namespaces(),
-            None,
+            false,
+            expires.clone(),
         )?;
         let id = created.value["account"]
             .as_str()
@@ -236,12 +251,15 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
             owner,
         };
         let report = if opts.into_new {
-            Account::combine_new_run(&mut run, &opts.keep_key)?
+            Account::combine_new_run(&mut run, &opts.keep_key, expires.as_ref())?
         } else {
             Account::combine_run(&mut run, &opts.keep_key)?
         };
         let mut value = json!(report);
         value["ok"] = json!(true);
+        if let Some(expiry) = &expires {
+            value["expiresAt"] = json!(format_date(expiry.expires_ms() as i64));
+        }
         value["combinedInto"] = json!(run.from.engine.account().combined_into());
         Ok(Reply {
             value,

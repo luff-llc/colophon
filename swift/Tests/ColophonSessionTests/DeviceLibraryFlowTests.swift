@@ -34,14 +34,16 @@ import ColophonKeys
         #expect(successor.label == nil)
     }
 
-    @Test func combinesSavedItemsIntoANewNamedLibrary() async throws {
-        let fixture = try Fixture()
+    @Test(arguments: [false, true])
+    func combinesSavedItemsIntoANewNamedLibrary(expiring: Bool) async throws {
+        let fixture = try Fixture(expiring: expiring)
+        let expires: Duration? = expiring ? .seconds(60) : nil
         let home = FlowHome()
         let app = fixture.app("Reader", folder: true, transport: home)
         let flow = fixture.flow(app, named: "Reader", homeRequest: { id, address in
             try await home.request(account: id, address: address)
         })
-        await flow.start()
+        await flow.start(expires: expires)
         let source = try #require(flow.session)
         defer { source.stopSync() }
         try await source.ensureCatalog()
@@ -52,7 +54,7 @@ import ColophonKeys
         #expect(plan.countsByKind == [.init(label: "saved items", count: 1)])
         #expect(flow.combineState == .idle)
 
-        await flow.combineIntoNew(label: "Reading at home")
+        await flow.combineIntoNew(label: "Reading at home", expires: expires)
         guard case .done(let kept) = flow.combineState else {
             Issue.record("Expected a completed combine, got \(flow.combineState)")
             return
@@ -60,7 +62,7 @@ import ColophonKeys
         #expect(kept.label == "Reading at home")
         #expect(flow.combinedInto == kept)
         #expect(!source.hasUsableContent)
-        #expect(await home.containsRecords())
+        #expect(await home.containsRecords(at: kept.address))
         let reopened = fixture.flow(app, named: "Reader")
         await reopened.start()
         defer { reopened.session?.stopSync() }
@@ -1163,21 +1165,24 @@ import ColophonKeys
     }
 
     private actor FlowHome: HomeTransport {
-        private var home: SimHome?
-        var isReady: Bool { home != nil }
+        private var homes: [String: SimHome] = [:]
+        var isReady: Bool { !homes.isEmpty }
 
-        func containsRecords() -> Bool { home?.holds(prefix: "ops/").isEmpty == false }
+        func containsRecords(at address: String) -> Bool {
+            homes[SessionWorker.base(address)]?.holds(prefix: "ops/").isEmpty == false
+        }
 
         func request(account: String, address: URL) throws -> Data {
             let home = SimHome(base: address.absoluteString)
             home.setAccount(account)
             let request = try home.memberRequest(account: account, createdMs: home.now())
-            self.home = home
+            homes[home.base] = home
             return request
         }
 
         func send(_ request: HttpRequest) async throws -> HttpAnswer {
-            guard let home else { throw HomeTransportError.offline("") }
+            guard let home = homes.first(where: { request.url == $0.key || request.url.hasPrefix($0.key + "/") })?.value
+            else { throw HomeTransportError.offline("") }
             return try await home.send(request)
         }
     }
@@ -1208,8 +1213,9 @@ import ColophonKeys
         let home = SimHome()
         let homeBase: URL
 
-        init() throws {
-            homeBase = try #require(URL(string: "https://home.example/libraries/"))
+        init(expiring: Bool = false) throws {
+            let base = expiring ? "https://localhost/v1/libraries/" : "https://home.example/libraries/"
+            homeBase = try #require(URL(string: base))
         }
 
         deinit { try? FileManager.default.removeItem(at: root) }
