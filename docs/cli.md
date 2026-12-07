@@ -187,8 +187,20 @@ colophon migrate ~/path/to/old-dir --as galley-agent
 The key and its own signed request are copied into a member directory here, then the library's
 history is read from the home and checked: the member is taken as joined only when that history
 admits exactly this key. One the library has not let in yet waits for approval, as `request`
-does. The old directory is left unchanged; delete it once the new member works. An owner
-directory's owner key is not moved: only its member key is.
+does. If the move fails for any other reason it leaves nothing here, so it can be run again.
+The old directory is left unchanged; delete it once the new member works.
+
+An owner directory (`"role": "owner"` in `cli.json`) moves as the library's key:
+
+```sh
+colophon --dir ~/.config/colophon/projects/studio/owner-rust migrate ~/.config/colophon/projects/studio/owner
+```
+
+Its `owner/member-keys.bin` becomes this directory's `owner`, over a copy of the history the old
+store verified (`records/`, without blobs), and is taken only when a slot of the library opens
+with it; a key that opens none is refused and leaves nothing. The library's key then lets in a
+fresh `device`, as `create` does, so `namespace add`, `approve` and the other owner commands
+work at once. The old device is named in the output (`oldDevice`): revoke it once this works.
 
 ## Import saved articles from Reader
 
