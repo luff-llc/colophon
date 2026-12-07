@@ -9,7 +9,7 @@ pub const USAGE: &str = "\
 usage: colophon [--json] [--dir <directory>] [--as <member>] <command> [options]
 
 a library's owner (in its own --dir):
-  create --home <https://host/v1/libraries/<slot>> [--namespaces a,b] [--label <label>]
+  create --home <https://host> [--namespaces a,b] [--label <label>]
        [--history public|members]
                       make a library with its owner key and this machine's device, and give it
                       that home (COLOPHON_PROVISION_TOKEN is the provisioning bearer, if any);
@@ -36,7 +36,7 @@ a library's owner (in its own --dir):
   kinds update <namespace> <file>
                       replace one kind document of a namespace (a JSON object with its name)
   homes               the library's homes
-  home add <https://host/v1/libraries/<slot>>
+  home add <https://host>
                       ask another home for a place and appoint it (COLOPHON_PROVISION_TOKEN is
                       its setup code); with this key alone it waits the recovery delay
   write <namespace> <kind> <json> [--propose]

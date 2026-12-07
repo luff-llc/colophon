@@ -325,14 +325,17 @@ fn create_account(
     }
 }
 
-/// `https://host[:port]/v1/libraries/<slot>` as `(origin, slot)`.
-fn split_home(home: &str) -> CliResult<(String, String)> {
-    let bad = || usage("--home is https://host[:port]/v1/libraries/<slot>");
+/// A home given as its origin, `https://host` (the library's place there is then named by the
+/// library's ID, so an address carries no name), or as a full `https://host/v1/libraries/<slot>`:
+/// `(origin, slot if given)`.
+fn split_home(home: &str) -> CliResult<(String, Option<String>)> {
+    let bad = || usage("a home is https://host (or https://host/v1/libraries/<slot>)");
+    let home = home.trim_end_matches('/');
     let (scheme, rest) = home.split_once("://").ok_or_else(bad)?;
     if scheme != "https" && scheme != "http" {
         return Err(bad());
     }
-    let (authority, path) = rest.split_once('/').ok_or_else(bad)?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
     if authority.is_empty() || authority.contains('@') {
         return Err(bad());
     }
@@ -344,6 +347,10 @@ fn split_home(home: &str) -> CliResult<(String, String)> {
             "a home's https address takes no port: give it a host name of its own on 443",
         ));
     }
+    let origin = format!("{scheme}://{authority}");
+    if path.is_empty() {
+        return Ok((origin, None));
+    }
     let slot = path.strip_prefix("v1/libraries/").ok_or_else(bad)?;
     let first = slot.chars().next().ok_or_else(bad)?;
     let fits = slot.len() <= 64
@@ -354,7 +361,13 @@ fn split_home(home: &str) -> CliResult<(String, String)> {
     if !fits {
         return Err(bad());
     }
-    Ok((format!("{scheme}://{authority}"), slot.to_string()))
+    Ok((origin, Some(slot.to_string())))
+}
+
+/// The library's URL on a home: `<origin>/v1/libraries/<slot>`, the slot being its ID unless one
+/// was given.
+fn library_url(origin: &str, slot: Option<&str>, account: &str) -> String {
+    format!("{origin}/v1/libraries/{}", slot.unwrap_or(account))
 }
 
 /// The home's signed member request for `account` at `base`, from its provisioning door.
@@ -413,12 +426,10 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
     if history.is_some_and(|h| h != "public" && h != "members") {
         return Err(usage("--history is public or members"));
     }
-    let home = o
-        .get("--home")
-        .ok_or_else(|| usage("create needs --home https://host/v1/libraries/<slot>"))?
-        .trim_end_matches('/')
-        .to_string();
-    let (origin, slot) = split_home(&home)?;
+    let (origin, slot) = split_home(
+        o.get("--home")
+            .ok_or_else(|| usage("create needs --home https://host"))?,
+    )?;
     let label = o.get("--label").unwrap_or("Owner").to_string();
     if label.is_empty() || label.len() > 200 || label.chars().any(char::is_control) {
         return Err(usage(
@@ -450,6 +461,8 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
     let me = owner_id.id();
     let account = create_account(&owner_id, &label, spaces.clone(), history, now)?;
     let account_id = account.id().as_str().to_string();
+    let home = library_url(&origin, slot.as_deref(), &account_id);
+    let slot = slot.unwrap_or_else(|| account_id.clone());
 
     // 2. The home's place for it, and the home's member request.
     let home_request = provision(env, &origin, &slot, &home, &account_id)?;
@@ -518,8 +531,12 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
     device.sync(env)?;
     Ok(ok(
         json!({"ok": true, "account": account_id, "home": home, "device": device_member,
-               "namespaces": spaces, "seq": seq, "head": head}),
-        format!("Made library {account_id} at {home}."),
+               "namespaces": spaces, "seq": seq, "head": head,
+               "address": crate::join::address(&account_id, &home)}),
+        format!(
+            "Made library {account_id} at {home}.\nIts address, for another device: {}",
+            crate::join::address(&account_id, &home)
+        ),
     ))
 }
 
@@ -561,23 +578,25 @@ fn homes_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     ))
 }
 
-/// `home add <https://host/v1/libraries/<slot>>`: asks that home for a place for this library
+/// `home add <https://host>`: asks that home for a place for this library
 /// (its provisioning door; `COLOPHON_PROVISION_TOKEN` is its setup code when it has one), then
 /// appoints it with the library's key. Every member then syncs with every home the history
 /// names (docs/self-hosting/second-home.md).
 fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &[], &[])?;
     let [verb, address] = o.positionals.as_slice() else {
-        return Err(usage("home add https://host/v1/libraries/<slot>"));
+        return Err(usage("home add https://host"));
     };
     if verb != "add" {
         return Err(usage(format!("unknown home command `{verb}` (home add)")));
     }
-    let home = address.trim_end_matches('/').to_string();
-    let (origin, slot) = split_home(&home)?;
+    let (origin, slot) = split_home(address)?;
     let (owner, _) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
     s.sync(env)?;
+    let account = s.engine.account().id().as_str().to_string();
+    let home = library_url(&origin, slot.as_deref(), &account);
+    let slot = slot.unwrap_or_else(|| account.clone());
     let before = s.engine.account().homes();
     if before
         .iter()
@@ -593,7 +612,6 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             "a library has at most eight homes",
         ));
     }
-    let account = s.engine.account().id().as_str().to_string();
     // An appointment of this home already waiting: report it rather than sign a second one.
     if let Some(p) = waiting_appointment(&s, &home) {
         return Ok(waiting_reply(&home, &account, p.due_ms));
@@ -2034,7 +2052,16 @@ mod tests {
     fn homes_and_ends() {
         assert_eq!(
             split_home("https://h.test/v1/libraries/a-1").unwrap(),
-            ("https://h.test".into(), "a-1".into())
+            ("https://h.test".into(), Some("a-1".into()))
+        );
+        assert_eq!(
+            split_home("https://h.test/").unwrap(),
+            ("https://h.test".into(), None)
+        );
+        let id = "a".repeat(64);
+        assert_eq!(
+            library_url("https://h.test", None, &id),
+            format!("https://h.test/v1/libraries/{id}")
         );
         assert!(split_home("https://h.test/v1/libraries/").is_err());
         assert!(split_home("https://h.test/x/a").is_err());
