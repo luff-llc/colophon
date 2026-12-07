@@ -194,7 +194,10 @@ if (process.argv[2] === 'provisioned') {
     console.error('No library slots configured. Set COLOPHON_RELAY_TOKENS=slot=token or pass --config.');
     process.exit(2);
   }
-  const running = await startRelay(config);
+  const running = await startRelay(config).catch((error) => {
+    console.error(error.message);
+    process.exit(1);
+  });
   // The first stdout line is machine-readable, so tests and supervisors can use port 0.
   process.stdout.write(JSON.stringify({ listening: { host: running.host, port: running.port, tls: Boolean(config.tls),
     ...(running.privatePort !== undefined ? { private: { host: running.privateHost, port: running.privatePort } } : {}),

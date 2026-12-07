@@ -840,15 +840,202 @@ impl KindState {
                 }
                 Ok(json!({"items": page, "nextCursor": next}))
             }
+            "search" => {
+                let known = args.as_object().is_some_and(|m| {
+                    m.keys()
+                        .all(|k| matches!(k.as_str(), "text" | "kind" | "limit"))
+                });
+                if !known {
+                    return Err(bad("unknown argument"));
+                }
+                let text = arg("text")
+                    .filter(|t| !t.trim().is_empty() && t.len() <= MAX_SEARCH_TEXT)
+                    .ok_or_else(|| bad("text is 1 to 256 bytes"))?;
+                let limit = match args.get("limit") {
+                    None => 20,
+                    Some(v) => uint(v, "limit")
+                        .ok()
+                        .filter(|n| (1..=100).contains(n))
+                        .ok_or_else(|| bad("limit is 1 to 100"))? as usize,
+                };
+                let only = match args.get("kind") {
+                    None => None,
+                    Some(Value::String(k)) => Some(
+                        self.kinds
+                            .get(k)
+                            .ok_or_else(|| bad("the namespace declares no such kind"))?,
+                    ),
+                    Some(_) => return Err(bad("kind is a string")),
+                };
+                let needle = text.trim().to_lowercase();
+                let mut found = Vec::new();
+                let mut more = false;
+                'kinds: for kind in self.kinds.iter().filter(|k| only.is_none_or(|o| o.name == k.name)) {
+                    for record in self.all(kind) {
+                        if contains_text(&record["value"], &needle) {
+                            if found.len() == limit {
+                                more = true;
+                                break 'kinds;
+                            }
+                            found.push(record);
+                        }
+                    }
+                }
+                Ok(json!({"items": found, "more": more}))
+            }
             _ => Err(bad("unknown query")),
         }
     }
+}
+
+/// Longest `text` a `search` takes, in bytes.
+pub const MAX_SEARCH_TEXT: usize = 256;
+
+/// Does any string in `value` (at any depth, in lists and `json` fields too) contain `needle`,
+/// compared in lower case? `needle` is already lower case.
+fn contains_text(value: &Value, needle: &str) -> bool {
+    match value {
+        Value::String(s) => s.to_lowercase().contains(needle),
+        Value::Array(a) => a.iter().any(|v| contains_text(v, needle)),
+        Value::Object(m) => m.values().any(|v| contains_text(v, needle)),
+        _ => false,
+    }
+}
+
+impl Scalar {
+    /// The JSON Schema a tool offers for this type. The core checks the exact bounds with
+    /// [`Kind::check`]; this only tells a caller the shape.
+    fn schema(self) -> Value {
+        match self {
+            Self::String => json!({"type": "string"}),
+            Self::Integer => json!({"type": "integer"}),
+            Self::Boolean => json!({"type": "boolean"}),
+            Self::Bytes => json!({"type": "string", "description": "Standard padded base64."}),
+            Self::Timestamp => {
+                json!({"type": "string", "description": "A date: YYYY-MM-DDTHH:mm:ssZ."})
+            }
+            Self::Id => json!({"type": "string", "description": "The id of another record."}),
+            Self::Ref => json!({
+                "type": "object",
+                "description": "A record anywhere in the library: {namespace, kind, id, anchor?}."
+            }),
+        }
+    }
+}
+
+impl Kind {
+    /// Whether records of this kind are keyed by `id` (every merge rule but `append`).
+    pub fn keyed(&self) -> bool {
+        self.merge.keyed()
+    }
+
+    /// The input schema of the tool that writes one operation of this kind. `id` is optional:
+    /// the tool makes one when it is left out of a keyed kind. Under `fields` an operation may
+    /// carry any of the fields, so none is required.
+    pub fn tool_schema(&self) -> Value {
+        let mut properties = Map::new();
+        if self.merge.keyed() {
+            properties.insert(
+                "id".into(),
+                json!({"type": "string", "description": "The record's id. Leave it out to make a new record."}),
+            );
+        }
+        for (name, field) in &self.fields {
+            let schema = match field.ty {
+                FieldType::Scalar(s) => s.schema(),
+                FieldType::List(s) => json!({"type": "array", "items": s.schema()}),
+                FieldType::Json => json!({"type": "object"}),
+            };
+            properties.insert(name.clone(), schema);
+        }
+        let required: Vec<&String> = if self.merge == Merge::Fields {
+            Vec::new()
+        } else {
+            self.required.iter().collect()
+        };
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        })
+    }
+}
+
+/// The queries every namespace declared with kind documents answers, as tools. The four the
+/// tool surface offers (`read` returns everything and is left to the CLI).
+pub fn query_specs() -> Vec<crate::domain::Spec> {
+    let spec = |name: &str, description: &str, schema: Value| crate::domain::Spec {
+        name: name.into(),
+        description: description.into(),
+        input_schema: schema,
+        effect: None,
+    };
+    vec![
+        spec(
+            "kinds",
+            "The kinds of record this namespace holds, with their fields.",
+            json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        ),
+        spec(
+            "list",
+            "A page of records of one kind (records by id, items in order), and the cursor for the next page.",
+            json!({"type": "object", "properties": {
+                "kind": {"type": "string"}, "limit": {"type": "integer"}, "cursor": {"type": "string"}
+            }, "required": ["kind"], "additionalProperties": false}),
+        ),
+        spec(
+            "get",
+            "One record or item of a kind by its id, or null.",
+            json!({"type": "object", "properties": {
+                "kind": {"type": "string"}, "id": {"type": "string"}
+            }, "required": ["kind", "id"], "additionalProperties": false}),
+        ),
+        spec(
+            "search",
+            "Records whose text contains these words (case does not matter), in every kind or one.",
+            json!({"type": "object", "properties": {
+                "text": {"type": "string"}, "kind": {"type": "string"}, "limit": {"type": "integer"}
+            }, "required": ["text"], "additionalProperties": false}),
+        ),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn search_finds_text_at_any_depth_and_stops_at_the_limit() {
+        let mut state = KindState::new(Arc::new(Kinds::parse(vec![doc("card", "fields")]).unwrap()));
+        for (i, title) in ["Buy milk", "Read Dune", "milk again"].iter().enumerate() {
+            let id = format!("c{i}");
+            state.apply(&op("card", i as u64 + 1, "a", &format!("o{i}"),
+                json!({"id": id, "title": title, "tags": ["Kitchen"]})));
+        }
+        let hits = state.query("search", &json!({"text": "MILK"})).unwrap();
+        assert_eq!(hits["items"].as_array().unwrap().len(), 2);
+        assert_eq!(hits["more"], json!(false));
+        let tag = state.query("search", &json!({"text": "kitchen", "limit": 1})).unwrap();
+        assert_eq!(tag["items"].as_array().unwrap().len(), 1);
+        assert_eq!(tag["more"], json!(true));
+        assert!(state.query("search", &json!({"text": " "})).is_err());
+        assert!(state.query("search", &json!({"text": "x", "other": 1})).is_err());
+    }
+
+    #[test]
+    fn a_kinds_tool_schema_names_its_fields_and_needs_no_id() {
+        let kind = Kind::parse(doc("card", "replace")).unwrap();
+        let s = kind.tool_schema();
+        assert_eq!(s["required"], json!(["title"]));
+        assert_eq!(s["properties"]["tags"]["type"], json!("array"));
+        assert!(s["properties"]["id"].is_object());
+        let fields = Kind::parse(doc("card", "fields")).unwrap();
+        assert_eq!(fields.tool_schema()["required"], json!([]));
+        let append = Kind::parse(doc("entry", "append")).unwrap();
+        assert!(append.tool_schema()["properties"].get("id").is_none());
+    }
 
     fn doc(name: &str, merge: &str) -> Value {
         json!({

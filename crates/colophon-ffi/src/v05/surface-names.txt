@@ -34,6 +34,8 @@ AccountEngine.begin_end_sessions
 AccountEngine.begin_grant_transition
 AccountEngine.begin_import
 AccountEngine.begin_keyring
+AccountEngine.begin_law
+AccountEngine.begin_law_enact
 AccountEngine.begin_link
 AccountEngine.begin_link_member
 AccountEngine.begin_live_write
@@ -82,6 +84,11 @@ AccountEngine.identity
 AccountEngine.is_locked
 AccountEngine.is_unlocked
 AccountEngine.latest_epoch
+AccountEngine.law_check_json
+AccountEngine.law_graph_json
+AccountEngine.law_preview_json
+AccountEngine.law_show_json
+AccountEngine.law_statement
 AccountEngine.ledger_json
 AccountEngine.live_heads
 AccountEngine.live_verdicts
@@ -294,6 +301,7 @@ enum:ActionKind.EndMySessions
 enum:ActionKind.EndSessions
 enum:ActionKind.Import
 enum:ActionKind.Keyring
+enum:ActionKind.Law
 enum:ActionKind.Link
 enum:ActionKind.LinkMember
 enum:ActionKind.MemberLinkProof

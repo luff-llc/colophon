@@ -19,16 +19,23 @@ use std::collections::BTreeMap;
 use zeroize::{Zeroize, Zeroizing};
 
 const KEY_FORMAT: &str = "colophon-cli/key/1";
+/// A key file holding two P-256 scalars instead of a seed: a key moved from the JavaScript CLI.
+const KEY_FORMAT_SCALARS: &str = "colophon-cli/key/2";
 const MEMBER_FORMAT: &str = "colophon-cli/member/1";
 const STATE_FORMAT: &str = "colophon-cli/state/1";
+
+/// Two private scalars, the signing key's then the agreement key's.
+pub type ScalarPair = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
 
 /// The member's secrets: the seed of its software identity (§7.5) and the key that seals its
 /// saved state. Never printed: `Debug` shows nothing of either.
 pub struct KeyFile {
-    /// The identity seed.
+    /// The identity seed. Unused when `scalars` is set.
     pub seed: Zeroizing<[u8; 32]>,
     /// The sealing key for saved state.
     pub seal: Zeroizing<[u8; 32]>,
+    /// The signing and agreement scalars of a key not made from a seed (`colophon migrate`).
+    pub scalars: Option<ScalarPair>,
 }
 impl std::fmt::Debug for KeyFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -39,8 +46,13 @@ impl std::fmt::Debug for KeyFile {
 #[derive(Serialize, Deserialize)]
 struct KeyJson {
     format: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     seed: String,
     seal: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    signing: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    agreement: String,
 }
 
 fn secret32(text: &str) -> CliResult<Zeroizing<[u8; 32]>> {
@@ -65,7 +77,21 @@ impl KeyFile {
         let mut seal = Zeroizing::new([0u8; 32]);
         crate::host::fill_random(&mut seed[..])?;
         crate::host::fill_random(&mut seal[..])?;
-        Ok(Self { seed, seal })
+        Ok(Self {
+            seed,
+            seal,
+            scalars: None,
+        })
+    }
+    /// A key moved from elsewhere: its two scalars and a fresh sealing key.
+    pub fn from_scalars(signing: &[u8; 32], agreement: &[u8; 32]) -> CliResult<Self> {
+        let mut seal = Zeroizing::new([0u8; 32]);
+        crate::host::fill_random(&mut seal[..])?;
+        Ok(Self {
+            seed: Zeroizing::new([0u8; 32]),
+            seal,
+            scalars: Some((Zeroizing::new(*signing), Zeroizing::new(*agreement))),
+        })
     }
     /// Read the key file; refused unless only this user can read it.
     pub fn load(dir: &MemberDir) -> CliResult<Self> {
@@ -77,24 +103,43 @@ impl KeyFile {
         let mut parsed: KeyJson =
             serde_json::from_slice(&raw).map_err(|_| CliError::local("the key file is damaged"))?;
         raw.zeroize();
-        if parsed.format != KEY_FORMAT {
-            return Err(CliError::local("the key file is of an unknown format"));
-        }
-        let out = Self {
-            seed: secret32(&parsed.seed)?,
-            seal: secret32(&parsed.seal)?,
+        let out = match parsed.format.as_str() {
+            KEY_FORMAT => Self {
+                seed: secret32(&parsed.seed)?,
+                seal: secret32(&parsed.seal)?,
+                scalars: None,
+            },
+            KEY_FORMAT_SCALARS => Self {
+                seed: Zeroizing::new([0u8; 32]),
+                seal: secret32(&parsed.seal)?,
+                scalars: Some((secret32(&parsed.signing)?, secret32(&parsed.agreement)?)),
+            },
+            _ => return Err(CliError::local("the key file is of an unknown format")),
         };
         parsed.seed.zeroize();
         parsed.seal.zeroize();
+        parsed.signing.zeroize();
+        parsed.agreement.zeroize();
         Ok(out)
     }
     /// Write the key file, mode 0600. It is written once; an existing one is never replaced.
     pub fn create(&self, dir: &MemberDir) -> CliResult<()> {
         let mut text = Zeroizing::new(
-            serde_json::to_vec(&KeyJson {
-                format: KEY_FORMAT.into(),
-                seed: STANDARD.encode(&self.seed[..]),
-                seal: STANDARD.encode(&self.seal[..]),
+            serde_json::to_vec(&match &self.scalars {
+                None => KeyJson {
+                    format: KEY_FORMAT.into(),
+                    seed: STANDARD.encode(&self.seed[..]),
+                    seal: STANDARD.encode(&self.seal[..]),
+                    signing: String::new(),
+                    agreement: String::new(),
+                },
+                Some((signing, agreement)) => KeyJson {
+                    format: KEY_FORMAT_SCALARS.into(),
+                    seed: String::new(),
+                    seal: STANDARD.encode(&self.seal[..]),
+                    signing: STANDARD.encode(&signing[..]),
+                    agreement: STANDARD.encode(&agreement[..]),
+                },
             })
             .map_err(|e| CliError::local(e.to_string()))?,
         );

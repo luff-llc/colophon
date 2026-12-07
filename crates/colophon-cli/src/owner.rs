@@ -24,6 +24,7 @@ use crate::transport::{home_result, HttpRequest};
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use colophon_core::domain::NAMESPACES;
+use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
     finish_request, prepare_request, request_info, Account, Change, CreateParams, CreateProgress,
     Creation, Identity, RevokeKeep,
@@ -32,6 +33,9 @@ use colophon_core::v05::encoding::{decode_base64, digest, strict_parse};
 use colophon_core::v05::engine::exchange::Method;
 use colophon_core::v05::engine::paths::pending_path;
 use colophon_core::v05::ids::AccountId;
+use colophon_core::v05::join::{check_history_size, history_page_path, parse_history_page};
+use colophon_core::v05::member_link::{verify_at_home, MemberLink};
+use colophon_core::v05::names;
 use colophon_core::v05::pairing::{scanned_request, FailureLimiter};
 use colophon_core::v05::slots::SlotPlan;
 use colophon_core::v05::terms::valid_namespace;
@@ -66,11 +70,21 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "create" => create(env, rest),
         "request" => request(env, wanted, rest),
         "approve" => approve(env, wanted, rest),
-        "members" => {
-            no_more(rest)?;
-            members(env, wanted)
-        }
+        "members" => match rest.first().map(String::as_str) {
+            None => members(env, wanted),
+            Some("list") => {
+                no_more(&rest[1..])?;
+                members(env, wanted)
+            }
+            Some("link") => member_link(env, wanted, &rest[1..]),
+            Some(_) => Err(usage(
+                "members, or members link <member> --project <account> | --proof <proof>",
+            )),
+        },
+        "kinds" => kinds_update(env, wanted, rest),
         "revoke" => revoke(env, wanted, rest),
+        "access" => access(env, wanted, rest),
+        "keys" => keys_command(env, wanted, rest),
         "proposals" => proposals(env, wanted, rest),
         "accept" | "decline" => resolve(env, wanted, name == "accept", rest),
         "mcp" => crate::relay::serve(env, wanted, rest),
@@ -88,10 +102,26 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         }
         "home" => home_command(env, wanted, rest),
         "write" => write_record(env, wanted, rest),
+        "rename" => rename(env, wanted, rest),
         "say" => say(env, wanted, rest),
         "sign" => sign(env, wanted, rest),
         "inbox" => inbox(env, wanted, rest),
         "read" => read_namespace(env, wanted, rest),
+        "law"
+            if matches!(
+                rest.first().map(String::as_str),
+                Some("adopt" | "propose" | "cancel" | "enact")
+            ) =>
+        {
+            let (owner, _) = dirs(env, wanted)?;
+            let mut s = Session::open(env, owner)?;
+            s.sync(env)?;
+            crate::law::write(env, s, rest)
+        }
+        "law" => {
+            let s = acting(env, wanted)?;
+            crate::law::run(env, s, rest)
+        }
         "import" => {
             // The owner's device when this directory holds a library's key; otherwise the one
             // member here, within its own access.
@@ -251,6 +281,7 @@ fn create_account(
     owner: &colophon_core::v05::vault::SoftwareIdentity,
     label: &str,
     namespaces: Vec<String>,
+    history: Option<&str>,
     now: i64,
 ) -> CliResult<Account> {
     let me = owner.id();
@@ -271,7 +302,13 @@ fn create_account(
         recover_threshold: None,
         add_threshold: None,
         count_by_holders: false,
-        policy: None,
+        // Who the home serves the history to: the §18 default (members), or anyone, which a
+        // person's library needs for its member links to be checked from another library.
+        policy: history.map(|h| {
+            let mut p = colophon_core::v05::account::default_policy();
+            p["history"] = json!(h);
+            p
+        }),
         signers: vec![me.clone()],
         rekey_signers: vec![me.clone()],
         vault_seed: fresh()?,
@@ -295,14 +332,17 @@ fn create_account(
     }
 }
 
-/// `https://host[:port]/v1/libraries/<slot>` as `(origin, slot)`.
-fn split_home(home: &str) -> CliResult<(String, String)> {
-    let bad = || usage("--home is https://host[:port]/v1/libraries/<slot>");
+/// A home given as its origin, `https://host` (the library's place there is then named by the
+/// library's ID, so an address carries no name), or as a full `https://host/v1/libraries/<slot>`:
+/// `(origin, slot if given)`.
+fn split_home(home: &str) -> CliResult<(String, Option<String>)> {
+    let bad = || usage("a home is https://host (or https://host/v1/libraries/<slot>)");
+    let home = home.trim_end_matches('/');
     let (scheme, rest) = home.split_once("://").ok_or_else(bad)?;
     if scheme != "https" && scheme != "http" {
         return Err(bad());
     }
-    let (authority, path) = rest.split_once('/').ok_or_else(bad)?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
     if authority.is_empty() || authority.contains('@') {
         return Err(bad());
     }
@@ -310,7 +350,13 @@ fn split_home(home: &str) -> CliResult<(String, String)> {
     // (spec §12.3, `valid_audience`): refuse a port here instead of failing later as "invalid
     // audience". Put a home on a port of its own behind a TLS front with its own host name.
     if scheme == "https" && authority.contains(':') {
-        return Err(usage("a home's https address takes no port: give it a host name of its own on 443"));
+        return Err(usage(
+            "a home's https address takes no port: give it a host name of its own on 443",
+        ));
+    }
+    let origin = format!("{scheme}://{authority}");
+    if path.is_empty() {
+        return Ok((origin, None));
     }
     let slot = path.strip_prefix("v1/libraries/").ok_or_else(bad)?;
     let first = slot.chars().next().ok_or_else(bad)?;
@@ -322,7 +368,13 @@ fn split_home(home: &str) -> CliResult<(String, String)> {
     if !fits {
         return Err(bad());
     }
-    Ok((format!("{scheme}://{authority}"), slot.to_string()))
+    Ok((origin, Some(slot.to_string())))
+}
+
+/// The library's URL on a home: `<origin>/v1/libraries/<slot>`, the slot being its ID unless one
+/// was given.
+fn library_url(origin: &str, slot: Option<&str>, account: &str) -> String {
+    format!("{origin}/v1/libraries/{}", slot.unwrap_or(account))
 }
 
 /// The home's signed member request for `account` at `base`, from its provisioning door.
@@ -371,14 +423,20 @@ fn provision(
 }
 
 fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
-    let o = Opts::parse(rest, &["--home", "--namespaces", "--label"], &[])?;
+    let o = Opts::parse(
+        rest,
+        &["--home", "--namespaces", "--label", "--history"],
+        &[],
+    )?;
     no_more(&o.positionals)?;
-    let home = o
-        .get("--home")
-        .ok_or_else(|| usage("create needs --home https://host/v1/libraries/<slot>"))?
-        .trim_end_matches('/')
-        .to_string();
-    let (origin, slot) = split_home(&home)?;
+    let history = o.get("--history");
+    if history.is_some_and(|h| h != "public" && h != "members") {
+        return Err(usage("--history is public or members"));
+    }
+    let (origin, slot) = split_home(
+        o.get("--home")
+            .ok_or_else(|| usage("create needs --home https://host"))?,
+    )?;
     let label = o.get("--label").unwrap_or("Owner").to_string();
     if label.is_empty() || label.len() > 200 || label.chars().any(char::is_control) {
         return Err(usage(
@@ -408,8 +466,10 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
     let owner_key = KeyFile::generate()?;
     let owner_id = identity_of(&owner_key)?;
     let me = owner_id.id();
-    let account = create_account(&owner_id, &label, spaces.clone(), now)?;
+    let account = create_account(&owner_id, &label, spaces.clone(), history, now)?;
     let account_id = account.id().as_str().to_string();
+    let home = library_url(&origin, slot.as_deref(), &account_id);
+    let slot = slot.unwrap_or_else(|| account_id.clone());
 
     // 2. The home's place for it, and the home's member request.
     let home_request = provision(env, &origin, &slot, &home, &account_id)?;
@@ -478,8 +538,12 @@ fn create(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
     device.sync(env)?;
     Ok(ok(
         json!({"ok": true, "account": account_id, "home": home, "device": device_member,
-               "namespaces": spaces, "seq": seq, "head": head}),
-        format!("Made library {account_id} at {home}."),
+               "namespaces": spaces, "seq": seq, "head": head,
+               "address": crate::join::address(&account_id, &home)}),
+        format!(
+            "Made library {account_id} at {home}.\nIts address, for another device: {}",
+            crate::join::address(&account_id, &home)
+        ),
     ))
 }
 
@@ -504,41 +568,57 @@ fn homes_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
         .iter()
         .map(|h| {
             let main = if main(h) { " (main)" } else { "" };
-            let state = if h.status == "home" { "" } else { " (being removed)" };
+            let state = if h.status == "home" {
+                ""
+            } else {
+                " (being removed)"
+            };
             format!("{}{main}{state}  {}", h.endpoints.join(" "), h.id)
         })
         .collect();
     if let Some(f) = &fault {
         text.push(format!("Not every home answered just now: {f}"));
     }
-    Ok(ok(json!({"ok": true, "homes": list, "syncFault": fault}), text.join("\n")))
+    Ok(ok(
+        json!({"ok": true, "homes": list, "syncFault": fault}),
+        text.join("\n"),
+    ))
 }
 
-/// `home add <https://host/v1/libraries/<slot>>`: asks that home for a place for this library
+/// `home add <https://host>`: asks that home for a place for this library
 /// (its provisioning door; `COLOPHON_PROVISION_TOKEN` is its setup code when it has one), then
 /// appoints it with the library's key. Every member then syncs with every home the history
 /// names (docs/self-hosting/second-home.md).
 fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &[], &[])?;
     let [verb, address] = o.positionals.as_slice() else {
-        return Err(usage("home add https://host/v1/libraries/<slot>"));
+        return Err(usage("home add https://host"));
     };
     if verb != "add" {
         return Err(usage(format!("unknown home command `{verb}` (home add)")));
     }
-    let home = address.trim_end_matches('/').to_string();
-    let (origin, slot) = split_home(&home)?;
+    let (origin, slot) = split_home(address)?;
     let (owner, _) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
     s.sync(env)?;
+    let account = s.engine.account().id().as_str().to_string();
+    let home = library_url(&origin, slot.as_deref(), &account);
+    let slot = slot.unwrap_or_else(|| account.clone());
     let before = s.engine.account().homes();
-    if before.iter().any(|h| h.endpoints.iter().any(|e| e.trim_end_matches('/') == home)) {
-        return Err(usage(format!("{home} is already one of this library's homes")));
+    if before
+        .iter()
+        .any(|h| h.endpoints.iter().any(|e| e.trim_end_matches('/') == home))
+    {
+        return Err(usage(format!(
+            "{home} is already one of this library's homes"
+        )));
     }
     if before.len() >= 8 {
-        return Err(CliError::refused("tooManyHomes", "a library has at most eight homes"));
+        return Err(CliError::refused(
+            "tooManyHomes",
+            "a library has at most eight homes",
+        ));
     }
-    let account = s.engine.account().id().as_str().to_string();
     // An appointment of this home already waiting: report it rather than sign a second one.
     if let Some(p) = waiting_appointment(&s, &home) {
         return Ok(waiting_reply(&home, &account, p.due_ms));
@@ -547,10 +627,11 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     let me = s.id().to_string();
     let change = Change::homes(json!({"appoint": [{
         "request": STANDARD.encode(&request), "terms": {"serves": ["home"]}}]}));
-    let action = s
-        .engine
-        .account()
-        .begin_transition(&change, std::slice::from_ref(&me), TransitionRule::Control)?;
+    let action = s.engine.account().begin_transition(
+        &change,
+        std::slice::from_ref(&me),
+        TransitionRule::Control,
+    )?;
     s.act(action)?;
     // The current homes receipt the appointment, then it is recorded and the new home catches up.
     let mut added = false;
@@ -575,7 +656,10 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
 
 /// A change to this library's homes that is waiting to take effect, if any. (One at a time is
 /// enough: a second would only wait as long.)
-fn waiting_appointment(s: &Session, _home: &str) -> Option<colophon_core::v05::account::PendingTransition> {
+fn waiting_appointment(
+    s: &Session,
+    _home: &str,
+) -> Option<colophon_core::v05::account::PendingTransition> {
     s.engine
         .account()
         .pending()
@@ -594,7 +678,9 @@ fn waiting_reply(home: &str, account: &str, due_ms: Option<i64>) -> Reply {
              library's recovery delay; adding it from an app with the device and a passkey takes \
              effect at once."
         ),
-        None => format!("{home} is waiting to become a home of library {account}: run `colophon homes` later."),
+        None => format!(
+            "{home} is waiting to become a home of library {account}: run `colophon homes` later."
+        ),
     };
     Reply {
         value: json!({"ok": true, "home": home, "waiting": true, "dueAt": when}),
@@ -606,7 +692,7 @@ fn waiting_reply(home: &str, account: &str, due_ms: Option<i64>) -> Reply {
 /// A device member for this machine with write on `spaces`, let in by the library's key and
 /// kept in `<root>/<account>/<dir_name>` with what the key's replica holds.
 #[allow(clippy::too_many_arguments)]
-fn make_device(
+pub(crate) fn make_device(
     root: &std::path::Path,
     owner: &mut Session,
     account_id: &str,
@@ -1257,6 +1343,63 @@ fn acting(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
     Ok(s)
 }
 
+fn rename(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    const HELP: &str = "colophon rename <id> <name>\n\
+        A write-level change to library.names by a controller-linked member. \
+        Undo it by renaming again.";
+    if matches!(rest, [help] if help == "help") {
+        return Ok(ok(json!({"ok": true, "usage": HELP}), HELP.into()));
+    }
+    let [id, name] = rest else {
+        return Err(usage(HELP));
+    };
+    let name = names::normalize(name)?;
+    let mut s = acting(env, wanted)?;
+    let record = match s
+        .engine
+        .query(names::NAMESPACE, "get", names::record_args())?
+    {
+        Outcome::Success { value, .. } => value,
+        Outcome::Failure { reason, detail, .. } => {
+            return Err(CliError::refused(&reason, &detail));
+        }
+    };
+    let mut labels = record["value"]["labels"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    labels.insert(id.clone(), json!(name));
+    let payload = json!({"id": names::RECORD, "labels": labels});
+    let level = colophon_core::v05::records::Level::Write;
+    let action =
+        match s
+            .engine
+            .begin_write(names::NAMESPACE, names::RECORD, payload, level, fresh()?)?
+        {
+            Ok(action) => action,
+            Err(denial) => return Err(CliError::refused(&denial.reason, &denial.detail)),
+        };
+    s.act(action)?;
+    let published = match s.sync(env) {
+        Ok(_) => true,
+        Err(e) => {
+            env.say(&format!(
+                "renamed on this device; publication failed: {}",
+                e.detail()
+            ));
+            false
+        }
+    };
+    let short: String = id.chars().take(8).collect();
+    Ok(ok(
+        json!({"ok": true, "id": id, "name": name, "published": published}),
+        format!(
+            "Named {short} “{name}”{}.",
+            if published { "" } else { " on this device" }
+        ),
+    ))
+}
+
 fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &[], &["--propose"])?;
     let [ns, kind, payload] = o.positionals.as_slice() else {
@@ -1529,8 +1672,243 @@ fn members(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
             )
         })
         .collect();
-    let value = serde_json::to_value(&list).map_err(|e| CliError::local(e.to_string()))?;
+    let mut value = serde_json::to_value(&list).map_err(|e| CliError::local(e.to_string()))?;
+    let mut lines = lines;
+    // A member linked to a person: their proof, checked again against the person's history.
+    for (i, m) in list.iter().enumerate() {
+        let (field, shown) = match linked_person(env, &s, &m.member.id) {
+            Ok(None) => continue,
+            Ok(Some(person)) => {
+                let shown = format!(
+                    "  linked to {}",
+                    &person["account"].as_str().unwrap_or("?")[..12]
+                );
+                (("linkedPerson", person), shown)
+            }
+            Err(e) => {
+                let shown = format!("  link not checked: {}", e.detail());
+                (("linkedPersonError", json!(e.reason())), shown)
+            }
+        };
+        value[i][field.0] = field.1;
+        lines[i].push_str(&shown);
+    }
     Ok(ok(json!({"ok": true, "members": value}), lines.join("\n")))
+}
+
+// ---------------------------------------------------------------------------------------------
+// kinds update, and member links
+
+/// `kinds update <namespace> <document.json>`: replace one kind document of a declared namespace,
+/// signed by the library's key under its control rule.
+fn kinds_update(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(rest, &[], &[])?;
+    let [verb, namespace, path] = o.positionals.as_slice() else {
+        return Err(usage("kinds update <namespace> <document.json>"));
+    };
+    if verb != "update" {
+        return Err(usage("kinds update <namespace> <document.json>"));
+    }
+    if !valid_namespace(namespace) {
+        return Err(usage(format!("`{namespace}` is not a namespace")));
+    }
+    let text = crate::args::read_limited(
+        std::fs::File::open(path)
+            .map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?,
+        1 << 20,
+    )?;
+    let document: Value = match serde_json::from_str::<Value>(&text) {
+        Ok(d @ Value::Object(_)) if d["name"].is_string() => d,
+        _ => return Err(usage("the file holds one kind document, with a name")),
+    };
+    let kind = document["name"].as_str().unwrap_or_default().to_string();
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    s.sync(env)?;
+    let me = s.id().to_string();
+    let action = s
+        .engine
+        .account()
+        .begin_update_kind(namespace, document, &[me])?;
+    s.act(action)?;
+    s.sync(env)?;
+    Ok(ok(
+        json!({"ok": true, "namespace": namespace, "kind": kind}),
+        format!("Updated the kind {kind} in {namespace}."),
+    ))
+}
+
+/// `members link <member> --project <account>`: in a person's own library, sign a proof that
+/// `<member>` (a member key of the project library) is this person. `members link <member>
+/// --proof <proof>`: in the project library, check that proof against the person's history at
+/// their home and record it.
+fn member_link(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    const USE: &str = "members link <member> --project <account> | --proof <proof>";
+    let o = Opts::parse(rest, &["--project", "--proof"], &[])?;
+    let [member] = o.positionals.as_slice() else {
+        return Err(usage(USE));
+    };
+    let (owner, _) = dirs(env, wanted)?;
+    match (o.get("--project"), o.get("--proof")) {
+        (Some(project), None) => {
+            AccountId::parse(project)
+                .map_err(|_| usage(format!("`{project}` is not a library ID")))?;
+            let mut s = Session::open(env, owner)?;
+            s.sync(env)?;
+            let home = s.member.home.trim_end_matches('/').to_string();
+            let action = s
+                .engine
+                .account()
+                .begin_member_link_proof(project, member, &home)?;
+            let proof = URL_SAFE_NO_PAD.encode(s.sign_artifact(action)?);
+            Ok(ok(
+                json!({"ok": true, "proof": proof}),
+                format!(
+                    "{proof}\nGive this line to the project library's owner: \
+                     colophon members link {member} --proof <line>"
+                ),
+            ))
+        }
+        (None, Some(text)) => {
+            let raw = read_request_line(text)?;
+            let proof = strict_parse(&raw)
+                .map_err(|e| CliError::refused("malformed", &format!("that proof: {e}")))?;
+            let link = MemberLink::parse(&proof)
+                .map_err(|e| CliError::refused("malformed", &format!("that proof: {e}")))?;
+            let mut s = Session::open(env, owner)?;
+            s.sync(env)?;
+            let named = member_with_access(&s, member)?;
+            if link.project.as_str() != s.member.account {
+                return Err(CliError::refused(
+                    "malformed",
+                    "the proof names another library",
+                ));
+            }
+            if link.member != named.member.id {
+                return Err(CliError::refused(
+                    "malformed",
+                    "the proof names another member of this library",
+                ));
+            }
+            if link.person != link.project {
+                verify_link_at_home(env, &proof)?;
+            }
+            let me = s.id().to_string();
+            let action = s.engine.account().begin_link_member(proof, &[me])?;
+            s.act(action)?;
+            s.sync(env)?;
+            Ok(ok(
+                json!({"ok": true, "member": named.member.id, "linkedPerson": link_json(&link)}),
+                format!(
+                    "Linked \"{}\" to the library {} at {}.",
+                    named.member.label,
+                    &link.person.as_str()[..12],
+                    link.home
+                ),
+            ))
+        }
+        _ => Err(usage(USE)),
+    }
+}
+
+fn link_json(link: &MemberLink) -> Value {
+    json!({"account": link.person.as_str(), "home": link.home, "controller": link.controller})
+}
+
+/// Check a member-link proof against the person's signed head and history, read from the home
+/// the proof names. The person's home must serve its history publicly: this library holds no key
+/// of theirs to read it with.
+fn verify_link_at_home(env: &mut Env, proof: &Value) -> CliResult<MemberLink> {
+    let link = MemberLink::parse(proof)
+        .map_err(|e| CliError::refused("malformed", &format!("that proof: {e}")))?;
+    let get = |env: &mut Env, path: &str| -> CliResult<Vec<u8>> {
+        let r = env.send(&HttpRequest {
+            method: Method::Get,
+            url: format!("{}{path}", link.home),
+            headers: vec![],
+            body: vec![],
+        })?;
+        match r.status {
+            200 => Ok(r.body),
+            401 | 403 => Err(CliError::refused(
+                "outOfScope",
+                "the person's home serves its history only to that library's members, so the \
+                 proof cannot be checked from here",
+            )),
+            s => Err(CliError::refused(
+                "unavailable",
+                &format!("the person's home answered {s}"),
+            )),
+        }
+    };
+    let mut entries: Vec<Vec<u8>> = Vec::new();
+    let mut bytes = 0usize;
+    loop {
+        let page = parse_history_page(&get(env, &history_page_path(entries.len() as u64))?)?;
+        if page.more && page.entries.is_empty() {
+            return Err(CliError::refused(
+                "unavailable",
+                "the person's history page moved nothing",
+            ));
+        }
+        for e in page.entries {
+            bytes = bytes.saturating_add(e.len());
+            entries.push(e);
+        }
+        check_history_size(entries.len(), bytes)?;
+        if !page.more {
+            break;
+        }
+    }
+    let head = get(env, "/head")?;
+    Ok(verify_at_home(proof, &head, entries, env.now())?)
+}
+
+/// The person a member is linked to, checked again against their history now: `None` when the
+/// member has no link.
+fn linked_person(env: &mut Env, s: &Session, member: &str) -> CliResult<Option<Value>> {
+    let Some(proof) = s.engine.account().member_link_proof(member).cloned() else {
+        return Ok(None);
+    };
+    let link = verify_link_at_home(env, &proof)?;
+    if link.project.as_str() != s.member.account || link.member != member {
+        return Err(CliError::refused(
+            "malformed",
+            "the proof names another library member",
+        ));
+    }
+    Ok(Some(link_json(&link)))
+}
+
+/// The one member with access that `target` names: its ID, a prefix of it, or its label.
+fn member_with_access(
+    s: &Session,
+    target: &str,
+) -> CliResult<colophon_core::v05::account::MemberInfo> {
+    let live: Vec<_> = s
+        .engine
+        .members()
+        .into_iter()
+        .filter(|m| m.member.revoked_at.is_none() && !m.home)
+        .collect();
+    let exact: Vec<_> = live.iter().filter(|m| m.member.id == target).collect();
+    let found: Vec<_> = if exact.is_empty() {
+        live.iter()
+            .filter(|m| m.member.id.starts_with(target) || m.member.label == target)
+            .collect()
+    } else {
+        exact
+    };
+    match found.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(CliError::refused(
+            "unknownMember",
+            &format!("no member with access matches `{target}` (`colophon members` lists them)"),
+        )),
+        _ => Err(usage(format!(
+            "`{target}` matches several members: give more of the ID"
+        ))),
+    }
 }
 
 fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
@@ -1543,36 +1921,7 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     let (owner, _) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
     s.sync(env)?;
-    let live: Vec<_> = s
-        .engine
-        .members()
-        .into_iter()
-        .filter(|m| m.member.revoked_at.is_none() && !m.home)
-        .collect();
-    let exact: Vec<_> = live.iter().filter(|m| &m.member.id == target).collect();
-    let found: Vec<_> = if exact.is_empty() {
-        live.iter()
-            .filter(|m| m.member.id.starts_with(target.as_str()) || &m.member.label == target)
-            .collect()
-    } else {
-        exact
-    };
-    let m = match found.as_slice() {
-        [one] => (*one).clone(),
-        [] => {
-            return Err(CliError::refused(
-                "unknownMember",
-                &format!(
-                    "no member with access matches `{target}` (`colophon members` lists them)"
-                ),
-            ))
-        }
-        _ => {
-            return Err(usage(format!(
-                "`{target}` matches several members: give more of the ID"
-            )))
-        }
-    };
+    let m = member_with_access(&s, target)?;
     if m.member.id == s.id() {
         return Err(usage("this is the library's own key"));
     }
@@ -1587,6 +1936,354 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         json!({"ok": true, "revoked": m.member.id, "label": m.member.label}),
         format!("Removed \"{}\": its access has ended.", m.member.label),
     ))
+}
+
+/// `access <member> [--read a,b] [--propose a,b] [--write a,b] [--expires <duration>|never]`:
+/// give a member that is already in more than it has, in place (no new key): the namespaces it
+/// may now read, suggest to or change (a `widen`, never lower), and a later end or none (a
+/// `renew`). Each step is shown and asked before it is signed.
+fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(
+        rest,
+        &["--read", "--propose", "--write", "--expires"],
+        &["--yes", "-y"],
+    )?;
+    let [target] = o.positionals.as_slice() else {
+        return Err(usage(
+            "access takes one member (its ID, a prefix of it, or its label) and what to give it",
+        ));
+    };
+    let read = o.list("--read")?.unwrap_or_default();
+    let propose = o.list("--propose")?.unwrap_or_default();
+    let write = o.list("--write")?.unwrap_or_default();
+    let expires = o.get("--expires");
+    if read.is_empty() && propose.is_empty() && write.is_empty() && expires.is_none() {
+        return Err(usage(
+            "access needs --read, --propose, --write or --expires: what to give the member",
+        ));
+    }
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    s.sync(env)?;
+    let m = member_with_access(&s, target)?;
+    if m.member.id == s.id() {
+        return Err(usage("this is the library's own key"));
+    }
+    let now = s.engine.account().now_ms();
+    let end_ms = match expires {
+        None => None,
+        // The protocol's last date: in effect, no end.
+        Some("never") => Some(LAST_MS),
+        Some(d) => Some(expiry(d, now)?),
+    };
+    // Each namespace at the highest level named for it.
+    let mut records: Vec<Value> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (list, level) in [(&write, "write"), (&propose, "propose"), (&read, "read")] {
+        for ns in list {
+            if !valid_namespace(ns) {
+                return Err(usage(format!("`{ns}` is not a namespace")));
+            }
+            if seen.insert(ns.clone()) {
+                records.push(json!({"namespace": ns, "access": level}));
+            }
+        }
+    }
+    let mut said = Vec::new();
+    if !records.is_empty() {
+        said.push(describe(&json!({"records": records})));
+    }
+    if let Some(at) = end_ms {
+        said.push(if at == LAST_MS {
+            "no end".to_string()
+        } else {
+            format!("until {}", colophon_core::v05::write::format_date(at))
+        });
+    }
+    env.say(&format!(
+        "\"{}\" ({}) gets: {}.",
+        m.member.label,
+        m.member.id,
+        said.join("; ")
+    ));
+    if !(o.has("--yes") || o.has("-y")) {
+        if let Some(ask) = env.confirm.as_mut() {
+            if !ask("Give it this? [y/N] ") {
+                return Err(usage("nothing changed"));
+            }
+        }
+    }
+    let me = s.id().to_string();
+    if !records.is_empty() {
+        let action = s.engine.account().begin_widen(
+            &m.member.id,
+            &records,
+            std::slice::from_ref(&me),
+            fresh()?,
+        )?;
+        s.act(action)?;
+    }
+    if let Some(at) = end_ms {
+        let action = s.engine.account().begin_renew(
+            &m.member.id,
+            at,
+            std::slice::from_ref(&me),
+            fresh()?,
+        )?;
+        s.act(action)?;
+    }
+    s.sync(env)?;
+    Ok(ok(
+        json!({"ok": true, "member": m.member.id, "label": m.member.label,
+               "records": records, "expires": end_ms.map(colophon_core::v05::write::format_date)}),
+        format!("\"{}\" now has {}.", m.member.label, said.join("; ")),
+    ))
+}
+
+// ---------------------------------------------------------------------------------------------
+// keys: another device's key becomes a key of the library
+
+/// A device's key request, as its Library page shows it: base64url of
+/// `{"keyRequest": 1, "account", "controller"}`, the controller object (§6.1) it asks to be.
+pub fn parse_key_request(line: &str) -> CliResult<(String, Value)> {
+    let bad = || usage("that is not a key request: copy it from the device's Library page");
+    let bytes = URL_SAFE_NO_PAD
+        .decode(line.trim().trim_end_matches('='))
+        .map_err(|_| bad())?;
+    if bytes.len() > 16 * 1024 {
+        return Err(bad());
+    }
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    if v["keyRequest"] != json!(1) {
+        return Err(bad());
+    }
+    let account = v["account"]
+        .as_str()
+        .filter(|a| colophon_core::v05::encoding::is_lower_hex(a, 64))
+        .ok_or_else(bad)?
+        .to_string();
+    Ok((account, v["controller"].clone()))
+}
+
+/// The change for the new key to check and sign, as one line: base64url of
+/// `{"keyChange": 1, "account", "signer", "body"}`, the transition body it signs (raw).
+pub fn key_change_line(account: &str, signer: &str, body: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(
+        json!({"keyChange": 1, "account": account, "signer": signer,
+               "body": STANDARD.encode(body)})
+        .to_string(),
+    )
+}
+
+/// The new key's answer: base64url of `{"keySignature": 1, "signer", "signature"}`, its raw
+/// `r ‖ s` over the body.
+pub fn parse_key_signature(line: &str, signer: &str) -> CliResult<Vec<u8>> {
+    let bad = || usage("that is not the device's answer: copy it from the device after it signs");
+    let bytes = URL_SAFE_NO_PAD
+        .decode(line.trim().trim_end_matches('='))
+        .map_err(|_| bad())?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    if v["keySignature"] != json!(1) || v["signer"].as_str() != Some(signer) {
+        return Err(bad());
+    }
+    let sig = v["signature"]
+        .as_str()
+        .and_then(|s| STANDARD.decode(s).ok())
+        .filter(|s| s.len() == 64)
+        .ok_or_else(bad)?;
+    Ok(sig)
+}
+
+/// `keys add <request> [--yes]`: another device's key becomes a key of the library, with the
+/// roles it asked for. The library's key signs the change; the device checks it and signs it
+/// too (pasted back here), which proves it holds the key. With the library's one key the change
+/// waits the library's recovery delay (spec §8.7: one key alone never adds a key at once); run
+/// the same command again after that to give the new key its own way into the library (its
+/// slot). Every step looks at what the library already holds, so it can be run again.
+fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    use colophon_core::v05::descriptor::Controller;
+    let o = Opts::parse(rest, &[], &["--yes", "-y"])?;
+    let [verb, line] = o.positionals.as_slice() else {
+        return Err(usage("keys add <the key request the device shows>"));
+    };
+    if verb != "add" {
+        return Err(usage(format!("unknown keys command `{verb}` (keys add)")));
+    }
+    let (asked_account, controller) = parse_key_request(line)?;
+    let parsed = Controller::parse(controller.clone(), "controller")
+        .map_err(|e| CliError::refused("malformed", &format!("that key request: {e}")))?;
+    if !matches!(
+        parsed.key().form(),
+        colophon_core::v05::descriptor::KeyForm::Raw { .. }
+    ) {
+        return Err(usage(
+            "a key request names a device's own key, not a passkey",
+        ));
+    }
+    let id = parsed.id();
+    let label = controller["label"].as_str().unwrap_or("Device").to_string();
+    let roles: Vec<String> = controller["roles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.as_str().map(str::to_string))
+        .collect();
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    s.sync(env)?;
+    let account = s.engine.account().id().as_str().to_string();
+    if asked_account != account {
+        return Err(usage("that key request is for another library"));
+    }
+    let me = s.id().to_string();
+
+    // Already a key: give it its slot if it has none, else nothing to do.
+    if let Some(c) = s
+        .engine
+        .account()
+        .controllers()
+        .into_iter()
+        .find(|c| c.id == id)
+    {
+        if c.provisional || c.suspended {
+            return Ok(key_waiting(&label, &id, None));
+        }
+        if c.has_slot {
+            return Ok(ok(
+                json!({"ok": true, "key": id, "label": label, "done": true}),
+                format!("\"{label}\" is already a key of this library."),
+            ));
+        }
+        let action = s.engine.account().begin_add_slot_with_signers(
+            std::slice::from_ref(&me),
+            SlotPlan {
+                controllers: vec![id.clone()],
+                label: label.clone(),
+            },
+            None,
+            fresh()?,
+        )?;
+        s.act(action)?;
+        s.sync(env)?;
+        return Ok(ok(
+            json!({"ok": true, "key": id, "label": label, "done": true}),
+            format!(
+                "\"{label}\" is a key of this library now, and opens it on its own. It can add a \
+                 passkey from its Library page."
+            ),
+        ));
+    }
+    if let Some(p) = s
+        .engine
+        .account()
+        .pending()
+        .into_iter()
+        .find(|p| p.adds.iter().any(|a| a == &id))
+    {
+        return Ok(key_waiting(&label, &id, p.due_ms));
+    }
+
+    env.say(&format!(
+        "\"{label}\" asks to become a key of library {account}, able to {}.\n  Its key: {id}",
+        describe_roles(&roles)
+    ));
+    if !(o.has("--yes") || o.has("-y")) {
+        if let Some(ask) = env.confirm.as_mut() {
+            if !ask("Make it a key of this library? [y/N] ") {
+                return Err(usage("nothing changed"));
+            }
+        }
+    }
+    let change = Change::add_controllers(vec![controller]);
+    let action = s.engine.account().begin_transition(
+        &change,
+        std::slice::from_ref(&me),
+        TransitionRule::Control,
+    )?;
+    let body = action
+        .steps()
+        .iter()
+        .find(|st| st.signer() == id)
+        .map(|st| st.body().to_vec())
+        .ok_or_else(|| CliError::local("the change asks the new key for no signature"))?;
+    let change_line = key_change_line(&account, &id, &body);
+    env.say(&format!(
+        "On \"{label}\", paste this in Library > Make This Device a Key, check it and sign:\n\n{change_line}\n"
+    ));
+    let answer = env
+        .answer
+        .as_mut()
+        .and_then(|a| a("Then paste the device's answer here: "))
+        .ok_or_else(|| {
+            usage("no answer from the device: nothing changed; run the command again")
+        })?;
+    let signature = parse_key_signature(&answer, &id)?;
+    s.act_with(action, &[(id.clone(), signature)])?;
+    // The homes receipt the change; with every control key signing it would be recorded now.
+    for _ in 0..3 {
+        s.sync(env)?;
+        let _ = s.act_due()?;
+    }
+    let current = s
+        .engine
+        .account()
+        .controllers()
+        .into_iter()
+        .any(|c| c.id == id && !c.provisional && !c.suspended);
+    if current {
+        return Ok(ok(
+            json!({"ok": true, "key": id, "label": label, "waiting": false}),
+            format!(
+                "\"{label}\" is a key of this library. Run this command again to let it open the \
+                 library on its own."
+            ),
+        ));
+    }
+    let due = s
+        .engine
+        .account()
+        .pending()
+        .into_iter()
+        .find(|p| p.adds.iter().any(|a| a == &id))
+        .and_then(|p| p.due_ms);
+    Ok(key_waiting(&label, &id, due))
+}
+
+fn describe_roles(roles: &[String]) -> String {
+    let mut out = Vec::new();
+    if roles.iter().any(|r| r == "control") {
+        out.push("change the library's keys and homes");
+    }
+    if roles.iter().any(|r| r == "approve") {
+        out.push("let devices, apps and agents in");
+    }
+    if roles.iter().any(|r| r == "recover") {
+        out.push("recover the library");
+    }
+    if out.is_empty() {
+        "sign for it".to_string()
+    } else {
+        out.join(", ")
+    }
+}
+
+fn key_waiting(label: &str, id: &str, due_ms: Option<i64>) -> Reply {
+    let when = due_ms.map(format_date);
+    let text = match &when {
+        Some(w) => format!(
+            "\"{label}\" becomes a key of this library at {w}. With one key, adding another waits \
+             the library's recovery delay, so a lost or stolen key can't add keys unseen. Run \
+             this command again after that to let it open the library on its own."
+        ),
+        None => format!(
+            "\"{label}\" is waiting to become a key of this library: run this command again later."
+        ),
+    };
+    Reply {
+        value: json!({"ok": true, "key": id, "label": label, "waiting": true, "dueAt": when}),
+        text: Some(text),
+        exit: 0,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1726,7 +2423,16 @@ mod tests {
     fn homes_and_ends() {
         assert_eq!(
             split_home("https://h.test/v1/libraries/a-1").unwrap(),
-            ("https://h.test".into(), "a-1".into())
+            ("https://h.test".into(), Some("a-1".into()))
+        );
+        assert_eq!(
+            split_home("https://h.test/").unwrap(),
+            ("https://h.test".into(), None)
+        );
+        let id = "a".repeat(64);
+        assert_eq!(
+            library_url("https://h.test", None, &id),
+            format!("https://h.test/v1/libraries/{id}")
         );
         assert!(split_home("https://h.test/v1/libraries/").is_err());
         assert!(split_home("https://h.test/x/a").is_err());

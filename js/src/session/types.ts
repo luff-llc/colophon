@@ -221,6 +221,21 @@ export const noDuties: HostDuties = { soleDevice: false, routes: [], submissions
 /** A fault a home raised that the engine did not follow, for the person (or the log) to see. */
 export interface HomeFault { home: string; fault: ExchangeFault }
 
+/** Options for an explicit, bounded `ColophonSession.syncNow` exchange. */
+export interface SyncNowOptions {
+  /** Maximum passes per home, a positive integer. The session's four-pass ceiling still applies. */
+  maxPasses: number;
+  /** Cancels the exchange, including a pass in flight. */
+  signal?: AbortSignal;
+}
+
+export interface SyncNowResult {
+  /** The same success status surfaced by `syncNow(signal?)`. See also the session's home issues and faults. */
+  ok: boolean;
+  /** At least one home reached the pass limit with a follow-up still possible. Survives a later failure or stop. */
+  more: boolean;
+}
+
 /** Everything the session publishes, as one immutable value. */
 export interface SessionState {
   phase: SessionPhase;
@@ -236,6 +251,7 @@ export interface SessionState {
   homes: Home[];
   duties: HostDuties;
   syncState: HomeSyncState;
+  /** Time of the last sync with the homes. A bounded sync can update it while a follow-up is still possible. */
   lastSyncedMs?: number;
   homeFaults: HomeFault[];
   homeIssues: HomeIssue[];

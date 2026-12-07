@@ -57,7 +57,7 @@ sealed class SessionFailure {
 }
 
 sealed class SessionError(message: String) : Exception(message) {
-    class NotReady : SessionError("The library is not ready. Restore access and retry.")
+    class NotReady(message: String = "The library is not ready. Restore access and retry.") : SessionError(message)
     class StaleRevision : SessionError("The library changed while this action was open. Review the current values and try again.")
     class DestinationChanged : SessionError("The selected library or member changed. Start this action again.")
     class InvalidCommand(message: String = "This command is invalid.") : SessionError(message)

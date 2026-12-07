@@ -19,6 +19,18 @@
   `bash scripts/package-release.sh --only cli,cli-native` (each machine builds its own platform).
 - **Cargo.** `cargo install --locked --path crates/colophon-cli` from a checkout.
 
+## Kinds and member links
+
+`colophon kinds update <namespace> <file>` replaces one kind document of a declared namespace
+(the file holds one JSON object with its `name`), signed by the library's key.
+
+A member of a project library can be linked to the person it acts for. In the person's own
+library, `colophon members link <member> --project <project library ID>` prints a proof. In the
+project library, `colophon members link <member> --proof <proof>` checks it against the person's
+history at the home the proof names, then keeps it; `colophon members` shows the person beside
+the member, checked again each time. The person's home must serve their history to anyone, so
+make the person's library with `colophon create --history public`.
+
 ## Fifteen minutes on a local home
 
 `colophon` is one Rust binary (`crates/colophon-cli`). Use Rust with its wasm target and
@@ -139,6 +151,19 @@ colophon --dir .owner read board list '{"kind":"message","limit":20}'
 - Under `fields`, two members can write different fields of one `id` and both read one
   record. Under `append`, every write is its own item with the operation ID as its `id`.
 
+### Display names
+
+Install [the names kind](../kinds/library.names.kinds.json) with
+`colophon namespace add library.names --kinds kinds/library.names.kinds.json`. Open this
+namespace to the devices that should see the names. The writing device needs a write grant
+and a same-account controller proof recorded using `members link`. Use the current device
+member ID after the namespace command applies.
+
+`colophon rename <id> <name>` makes a write-level change. Give it the full account,
+controller or member ID. Use the same command with the previous name to undo a rename.
+Devices with read access can look up the name with
+`colophon read library.names displayName '{"id":"<id>"}'`.
+
 ## State directory
 
 `--dir` defaults to `$COLOPHON_HOME`, else `~/.colophon`. Reuse it across runs. It holds one
@@ -149,6 +174,33 @@ add` replaces it with a fresh key). Folders are 0700 and a member is locked whil
 runs. Keep the directory out of Git. `status` attempts a sync
 and reports its result. `--json` emits JSON on stdout and errors on stderr. In
 watch mode each update is a separate JSON line.
+
+## Keys the JavaScript colophon kept
+
+The JavaScript `colophon` is gone in 0.6.0. A directory it kept (`cli.json`, `member-keys.bin`
+and `records/`) keeps working through this one:
+
+```sh
+colophon migrate ~/path/to/old-dir --as galley-agent
+```
+
+The key and its own signed request are copied into a member directory here, then the library's
+history is read from the home and checked: the member is taken as joined only when that history
+admits exactly this key. One the library has not let in yet waits for approval, as `request`
+does. If the move fails for any other reason it leaves nothing here, so it can be run again.
+The old directory is left unchanged; delete it once the new member works.
+
+An owner directory (`"role": "owner"` in `cli.json`) moves as the library's key:
+
+```sh
+colophon --dir ~/.config/colophon/projects/studio/owner-rust migrate ~/.config/colophon/projects/studio/owner
+```
+
+Its `owner/member-keys.bin` becomes this directory's `owner`, over a copy of the history the old
+store verified (`records/`, without blobs), and is taken only when a slot of the library opens
+with it; a key that opens none is refused and leaves nothing. The library's key then lets in a
+fresh `device`, as `create` does, so `namespace add`, `approve` and the other owner commands
+work at once. The old device is named in the output (`oldDevice`): revoke it once this works.
 
 ## Import saved articles from Reader
 
@@ -199,6 +251,24 @@ already in the library is never overwritten: its plan is set only if unchanged s
 added it, its holding only if it has none. The report lists reading-list rows (not books),
 unreadable dates, unknown values, rows without an index and titles on several rows.
 
+It also reads exports from other services, chosen by their shape:
+
+- A **Goodreads** library export (CSV from Goodreads' "Import and export" page). IDs are
+  `goodreads:<Book Id>`; the exclusive shelf becomes the plan (`read` finished, `to-read`
+  `wantToRead`, `currently-reading` reading, other shelves by name), Date Read the finish, Owned
+  Copies the holding, ISBN13 or ISBN the book's `isbn`, My Review a note on the book.
+- An **Amazon wish list** saved from a signed-in browser after scrolling to the end of the list
+  (Save Page As, an HTML file or Safari's `.webarchive`). The cart page works the same way and
+  reads both Saved for Later and the cart. IDs are `amazon:<ASIN>`, the plan is `wantToRead`, and the format and
+  date added stay in `source`. Items without a "by …" line are not books and are reported.
+  Amazon has no wish-list API outside the EU, and fetching a list by script breaks its terms, so
+  the saved page is the route.
+
+A book the library already has under another ID (same ISBN, or the same title without subtitle
+and a shared author name) is not added again: the report lists it under `matched`, and its plan
+is filled only if it is still unplanned. A book with the same title but different authors is
+added and listed under `sameTitleAdded` for a look.
+
 ```sh
 colophon --dir .owner import books books.json
 request=$(colophon --dir .library-agent request --account "$account" --home "$home" \
@@ -215,18 +285,13 @@ approval that includes `reading.saved`.
 
 `colophon mcp` serves the granted namespaces' own tools, the ones `colophon tools` lists (for
 example `reading.books__books`, `reading.saved__item`, and suggestions such as
-`reading.books__addBook` for a member that may propose). The curated chat tools below
-(`search_library`, `get_item`, `library_overview`) are still only in the JavaScript CLI in
-`js/`, which stays until the Rust server has them.
-
-`search_library` uses `kind: "all"` by default and accepts `"book"` or
-`"saved"`. It returns books and saved items in their respective `books` and
-`saved` arrays on the same page, with one `nextCursor`. Search matches titles
-and authors, plus URLs for saved items. `status` and `finished_year` filter
-books. Pass the result ID to `get_item`, with `kind` to disambiguate an ID
-shared by both namespaces. Saved details include item metadata and a page of
-note previews. Retained article bodies remain in Colophon source blobs.
-`library_overview` in stdio and HTTP mode includes saved counts under `saved`.
+`reading.books__addBook` for a member that may propose). These are the only tools: one
+vocabulary for the CLI, the apps' gateways and the relay. To find a book, call
+`reading.books__books` with `search` (title, creator or ISBN) and `status` or `year`; read it
+with `reading.books__book` and its notes with `reading.books__bookNotes`, or search notes with
+`reading.books__searchNotes`; shelf counts are `reading.books__bookCounts`. Saved items are
+`reading.saved__items` (its `query` filters and pages) and `reading.saved__item`, with counts in
+`reading.saved__readingCounts`. Messages are in `notes__notes`.
 
 Run the request and MCP commands on the Mac that holds the agent directory.
 For a plain HTTP MCP deployment, put an HTTPS endpoint in front of the Mac's
@@ -298,7 +363,7 @@ seconds for one to arrive. Pass `--code` with the verification code from the
 browser to skip the terminal prompt. Use `mcp-deny` in place of approval to
 reject a pending request. Pending requests expire after ten minutes. Revoke an
 approved pairing by the ID shown by `mcp-pairings`. Approved pairings can call
-`search_library` and `get_item` within the server member's grant. The relay can
+the server member's read tools within its grant. The relay can
 read the calls and replies.
 
 The Ligature Worker seals its OAuth pairing and MCP requests to the device's

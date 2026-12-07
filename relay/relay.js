@@ -14,6 +14,7 @@ import {
   checkPrivateListen, grantLimits, operatorGate, parseProvisionBody, provisionConfig, provisionGate, provisionRoute, validKinds,
 } from './provision.js';
 import path from 'node:path';
+import packageInfo from './package.json' with { type: 'json' };
 
 export const PROTOCOL = 'colophon/relay/3';
 export const DEFAULT_LIMITS = Object.freeze({
@@ -54,7 +55,7 @@ export function sha256(bytes) { return createHash('sha256').update(bytes).digest
 
 // Cross-origin answers (operator behaviour, not protocol). CORS is not access control: no
 // decision about a request reads `Origin`; it only chooses which headers decorate the answer.
-const CORS_EXPOSE = 'ETag, Retry-After, WWW-Authenticate';
+const CORS_EXPOSE = 'ETag, Retry-After, WWW-Authenticate, Colophon-Version, Colophon-Required-Version, Colophon-Refused-Seq, Colophon-Diagnostic';
 const CORS_METHODS = 'GET, POST, PUT, OPTIONS';
 const CORS_HEADERS = 'Authorization, Content-Type, If-Match, If-None-Match';
 const CORS_MAX_AGE = '600';
@@ -92,6 +93,7 @@ function enforceAnswerHeaders(req, res, origins) {
   const listed = typeof origin === 'string' && origins.has(origin);
   const apply = () => {
     res.setHeader('cache-control', CACHE_CONTROL);
+    res.setHeader('Colophon-Version', packageInfo.version);
     res.removeHeader('content-encoding');
     res.removeHeader('access-control-allow-credentials');
     if (origins.size > 0) {

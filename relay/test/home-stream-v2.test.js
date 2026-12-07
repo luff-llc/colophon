@@ -502,11 +502,12 @@ testHome('ending the member\'s sessions closes its link-key stream and refuses t
   assert.deepEqual(await again.json(), { result: 'refused:ended' });
 });
 
-testHome('a home that stops closes every stream', async ({ request, open, advance, now }) => {
+testHome('an entry the home cannot read is set aside: it stops nothing and closes no stream', async ({ request, open, advance, now }) => {
   const [a, b] = [await open('a'), await open('b')];
   advance();
   // The fixture's Mac controller (the software identity from seed [10; 32]) meets the
-  // control rule on its own. An unknown authority kind signed by it stops the home.
+  // control rule on its own. An unknown authority kind signed by it is refused and set aside;
+  // the home keeps serving (galley issue 178, gap 1).
   const genesis = JSON.parse(Buffer.from(fixture.entries[0].body, 'base64'));
   const controllerKey = {
     kty: 'EC', crv: 'P-256',
@@ -521,5 +522,32 @@ testHome('a home that stops closes every stream', async ({ request, open, advanc
   const response = await request('/authority', 'POST', JSON.stringify({ from: fixture.asOf.seq + 1, entries: [entry], receipts: [] }));
   assert.equal(response.status, 422, await response.clone().text());
   assert.deepEqual(await response.json(), { result: 'newerFormat' });
-  assert.deepEqual([(await a.closed).code, (await b.closed).code], [1008, 1008]);
+  const diagnostic = response.headers.get('colophon-diagnostic');
+  assert.match(diagnostic, /^Home https:\/\/[^/ ]+ runs an older Colophon and cannot read this futureControl\. Upgrade the home to a newer Colophon\. Nothing was stored\. Upload the entry again after upgrading\.$/);
+  assert.equal(response.headers.get('colophon-required-version'), null);
+  const batch = await request('/authority', 'POST', JSON.stringify({
+    from: fixture.asOf.seq + 1,
+    entries: [entry, entry],
+    receipts: [],
+  }));
+  assert.equal(batch.status, 422);
+  assert.match(batch.headers.get('colophon-diagnostic'), /Nothing was stored\./);
+  assert.equal(batch.headers.get('colophon-refused-seq'), String(fixture.asOf.seq + 1));
+  const head = await request('/head', 'GET');
+  assert.equal(head.status, 200, await head.clone().text());
+  const settled = await Promise.race([a.closed.then(() => 'closed'), b.closed.then(() => 'closed'), Promise.resolve('open')]);
+  assert.equal(settled, 'open');
+
+  advance();
+  const accepted = await endSessions('e', fixture.asOf.seq + 1, fixture.asOf.digest, stamp(now()));
+  const later = await signBody({
+    protocol: 'colophon/authority/5', kind: 'futureControl', seq: fixture.asOf.seq + 2,
+    previous: sha(Buffer.from(accepted.body, 'base64')), issued: stamp(now()), by: genesis.by,
+  }, controllerKey);
+  const partial = await request('/authority', 'POST', JSON.stringify({
+    from: fixture.asOf.seq + 1, entries: [accepted, later], receipts: [],
+  }));
+  assert.equal(partial.status, 422);
+  assert.match(partial.headers.get('colophon-diagnostic'), /The refused entry was not stored\./);
+  assert.equal(partial.headers.get('colophon-refused-seq'), String(fixture.asOf.seq + 2));
 });

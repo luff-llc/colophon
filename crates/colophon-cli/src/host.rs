@@ -41,6 +41,10 @@ pub fn fresh() -> CliResult<[u8; 32]> {
 /// Asks the person a yes-or-no question and returns the answer.
 pub type Confirm = Box<dyn FnMut(&str) -> bool>;
 
+/// Asks the person for one line (pasted from another device) and returns it; none when there
+/// is no terminal or nothing was given.
+pub type Answer = Box<dyn FnMut(&str) -> Option<String>>;
+
 /// What a command runs with: where members are kept, the network, the clock, a way to wait and
 /// a place for diagnostics. Tests replace each.
 pub struct Env {
@@ -56,6 +60,8 @@ pub struct Env {
     pub diag: Box<dyn FnMut(&str)>,
     /// Ask the person a yes-or-no question on the terminal; none when there is no terminal.
     pub confirm: Option<Confirm>,
+    /// Ask the person for a line pasted from another device; none when there is no terminal.
+    pub answer: Option<Answer>,
 }
 
 impl Env {
@@ -85,6 +91,15 @@ impl Env {
                         && matches!(line.trim(), "y" | "Y" | "yes" | "Yes")
                 })
             }),
+            answer: terminal.then(|| -> Answer {
+                Box::new(|prompt| {
+                    eprint!("{prompt}");
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line).ok()?;
+                    let line = line.trim().to_string();
+                    (!line.is_empty()).then_some(line)
+                })
+            }),
         }
     }
     /// Now, in milliseconds.
@@ -106,8 +121,11 @@ impl Env {
 
 /// The software identity expanded from the member's seed (§7.5).
 pub fn identity_of(key: &KeyFile) -> CliResult<SoftwareIdentity> {
-    SoftwareIdentity::from_seed(&key.seed)
-        .map_err(|e| CliError::local(format!("the member key is unusable: {e:?}")))
+    match &key.scalars {
+        Some((signing, agreement)) => SoftwareIdentity::from_scalars(signing, agreement),
+        None => SoftwareIdentity::from_seed(&key.seed),
+    }
+    .map_err(|e| CliError::local(format!("the member key is unusable: {e:?}")))
 }
 
 /// Sign steps that the member key must sign, raw. A step for any other signer, or one that
@@ -139,6 +157,10 @@ pub struct Synced {
     pub changed: Vec<String>,
     /// What the homes did that was not followed, in words.
     pub faults: Vec<String>,
+    /// Deferred authority uploads, which leave the rest of the pass available.
+    pub warnings: Vec<String>,
+    /// The local stop's update message, when this account cannot run an exchange.
+    pub stopped: Option<String>,
     /// The first of those that means the sync did not do its work: a sync with one fails.
     pub failure: Option<CliError>,
 }
@@ -359,6 +381,67 @@ impl Session {
         Ok(stores)
     }
 
+    /// Like [`Session::act`], with signatures another device gave for the steps this key does
+    /// not sign (a new key's possession proof): `(signer, r ‖ s over the step's body)`.
+    pub fn act_with(
+        &mut self,
+        action: PendingAction,
+        others: &[(String, Vec<u8>)],
+    ) -> CliResult<Vec<(String, Vec<u8>)>> {
+        let me = self.identity.id();
+        let signatures = action
+            .steps()
+            .iter()
+            .map(|s| {
+                if s.challenge().is_some() {
+                    return Err(CliError::local(
+                        "the core asked for a passkey's signature, which this program cannot give",
+                    ));
+                }
+                if s.signer() == me {
+                    return Ok(SignatureResult {
+                        signature: self.identity.sign(s.body()).to_vec(),
+                        assertion: None,
+                    });
+                }
+                others
+                    .iter()
+                    .find(|(id, _)| id == s.signer())
+                    .map(|(_, sig)| SignatureResult {
+                        signature: sig.clone(),
+                        assertion: None,
+                    })
+                    .ok_or_else(|| CliError::local("a signature from another key is missing"))
+            })
+            .collect::<CliResult<Vec<_>>>()?;
+        let written = self.engine.finish_write(action, signatures)?;
+        self.replica.store(&written.stores)?;
+        let mut stores = written.stores;
+        for w in self.engine.record_due()? {
+            self.replica.store(&w.stores)?;
+            stores.extend(w.stores);
+        }
+        self.persist()?;
+        Ok(stores)
+    }
+
+    /// This device key's raw signature (`r ‖ s`) over exact bytes: a law statement's evidence.
+    pub fn sign_raw(&self, bytes: &[u8]) -> Vec<u8> {
+        self.identity.sign(bytes).to_vec()
+    }
+
+    /// Sign an action whose result is an envelope for someone else (a member-link proof), not a
+    /// write to this account: the envelope's bytes.
+    pub fn sign_artifact(&mut self, action: PendingAction) -> CliResult<Vec<u8>> {
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        let written = self.engine.finish_write(action, signatures)?;
+        self.replica.store(&written.stores)?;
+        self.persist()?;
+        written
+            .artifact
+            .ok_or_else(|| CliError::local("the action returned no envelope"))
+    }
+
     /// Record the transitions that are due now (after a sync brought their receipts).
     pub fn act_due(&mut self) -> CliResult<usize> {
         let mut n = 0;
@@ -435,14 +518,20 @@ impl Session {
     /// that the home does not. Honours a home's `Retry-After`.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
         let now = env.now();
+        self.engine.advance(now)?;
+        self.engine.refresh(self.replica.listing()?)?;
+        let mut out = Synced::default();
+        if self.engine.stopped().is_some() {
+            out.stopped = self.engine.status().detail;
+            self.persist()?;
+            return Ok(out);
+        }
         if let Some(until) = self.state.backoff_until_ms.filter(|u| *u > now) {
             return Err(CliError::Transport {
                 detail: "the home asked us to wait before calling again".into(),
                 retry_after: Some(((until - now) as u64).div_ceil(1000)),
             });
         }
-        self.engine.advance(now)?;
-        self.engine.refresh(self.replica.listing()?)?;
         let homes: Vec<String> = self
             .engine
             .exchange_homes()
@@ -456,11 +545,14 @@ impl Session {
                 "the account names no home",
             ));
         }
-        let mut out = Synced::default();
         let mut outcome = Ok(());
         'homes: for home in &homes {
             for _ in 0..MAX_PASSES {
-                match self.pass(env, home, &mut out) {
+                let pass = self.pass(env, home, &mut out);
+                if self.engine.stopped().is_some() {
+                    break 'homes;
+                }
+                match pass {
                     Ok(true) => continue,
                     Ok(false) => break,
                     Err(e) => {
@@ -470,7 +562,10 @@ impl Session {
                 }
             }
         }
-        if outcome.is_ok() {
+        if self.engine.stopped().is_some() {
+            out.stopped = self.engine.status().detail;
+        }
+        if outcome.is_ok() && out.stopped.is_none() {
             // A feed left for the next sync may hold one of our records: release nothing then.
             let complete = !out.faults.iter().any(|f| f.starts_with("more of"));
             self.settle_after_sync(complete);
@@ -479,7 +574,13 @@ impl Session {
         }
         // What was verified and stored is committed even when a pass failed.
         self.persist()?;
+        for warning in &out.warnings {
+            env.say(&format!("Warning: {warning}"));
+        }
         outcome?;
+        if out.stopped.is_some() {
+            return Ok(out);
+        }
         if let Some(e) = out.failure.take() {
             return Err(e);
         }
@@ -547,6 +648,12 @@ impl Session {
                         }
                     }
                     for f in &report.faults {
+                        if let Fault::AuthorityDeferred { detail, .. } = f {
+                            if !out.warnings.contains(detail) {
+                                out.warnings.push(detail.clone());
+                            }
+                            continue;
+                        }
                         out.faults.push(describe(f));
                         if out.failure.is_none() {
                             out.failure = failure_of(f);
@@ -716,6 +823,9 @@ fn failure_of(f: &Fault) -> Option<CliError> {
                  ended. Ask the library's owner"
             ),
         )),
-        Fault::More { .. } | Fault::CursorReset { .. } | Fault::Race { .. } => None,
+        Fault::More { .. }
+        | Fault::CursorReset { .. }
+        | Fault::Race { .. }
+        | Fault::AuthorityDeferred { .. } => None,
     }
 }

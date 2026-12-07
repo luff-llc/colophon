@@ -179,7 +179,9 @@ pub struct NamespaceDeclaration {
     pub namespace: String,
     /// Its kind documents, sorted by name. Empty for a namespace the reader knows by name.
     pub kinds: Vec<Value>,
-    /// Existing, current members who receive epoch 1 and a grant on the new namespace.
+    /// Existing, current members who receive epoch 1 and a grant on the new namespace. Apps
+    /// leave it empty: `Account::begin_add_namespaces` refuses it, and a new namespace opens to
+    /// a member with `widen` afterwards. Readers still accept entries that carry it.
     #[serde(default)]
     pub members: Vec<NamespaceGrant>,
 }
@@ -740,6 +742,9 @@ pub fn prepare_operation(
     let member = auth
         .member(spec.author)
         .ok_or(Failure::Refused(Reason::NotGranted))?;
+    if member.revoked_seq.is_none() && !auth.state().member_granted_at(spec.author, false, now_ms) {
+        return Err(Failure::Refused(Reason::NotGranted));
+    }
     let signing = member.request.signing.clone();
     require(
         crate::v05::terms::valid_namespace(spec.namespace),
@@ -943,6 +948,9 @@ pub(crate) fn prepare_operation_fast_claimed(
             ms
         }
     };
+    if member.revoked_seq.is_none() && !auth.state().member_granted_at(spec.author, false, now_ms) {
+        return Err(Failure::Refused(Reason::NotGranted));
+    }
     let signing = member.request.signing.clone();
     let member_signing = signing.clone();
     require(

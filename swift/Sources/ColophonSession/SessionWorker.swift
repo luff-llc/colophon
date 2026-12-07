@@ -496,14 +496,23 @@ actor SessionWorker {
         let files = try DeviceAuthorityCopy.files(in: medium, entries: entries)
         let old = try previous.load(from: deviceKeychain)
         // A sibling may have advanced the history. Never replace its history with a stale or competing copy.
-        guard old.allSatisfy({ files[$0.key] == $0.value }) else { throw SessionError.destinationChanged }
+        guard old.allSatisfy({ files[$0.key] == $0.value }) else {
+            // The sibling is only ahead (its copy holds everything this store does): nothing here to publish, and the
+            // next reconcile imports its copy. An app that opens while a sibling declares the catalog meets this.
+            if files.allSatisfy({ old[$0.key] == $0.value }) { return }
+            throw SessionError.destinationChanged
+        }
         if files != old {
             let copy = try DeviceAuthorityCopy.save(files, to: deviceKeychain)
+            var replaced = false
             try deviceKeychain.updateAccount(account) { note in
-                guard note.home == nil else { return }
-                guard note.history == previous else { throw SessionError.destinationChanged }
+                replaced = false
+                // A sibling published while this copy was saved: keep its copy; the next reconcile compares again.
+                guard note.home == nil, note.history == previous else { return }
                 note.history = copy
+                replaced = true
             }
+            if !replaced { return }
         }
         publishedDeviceAuthority = entries
     }
@@ -1805,9 +1814,15 @@ actor SessionWorker {
     /// moving does not make it stale. Without them the whole library's `observed` revision must be current. Only a
     /// refusal builds the full snapshot it carries.
     private func writable(observed: UInt64, namespaces: [String: UInt64]? = nil, touched: Set<String> = []) async throws -> (ColophonEngine, KeyCustody) {
-        if let settled = try await reconcileEngine() { throw SessionRefusal(snapshot: settled, error: .notReady) }
+        // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
+        if let settled = try await reconcileEngine() {
+            if settled.phase.isStopped { throw await stoppedWriteError() }
+            throw SessionRefusal(snapshot: settled, error: .notReady)
+        }
         guard try await readyForWrite(), let engine, let custody = memberCustody else {
-            throw SessionRefusal(snapshot: try await build(), error: .notReady)
+            let built = try await build()
+            if built.phase.isStopped { throw await stoppedWriteError() }
+            throw SessionRefusal(snapshot: built, error: .notReady)
         }
         let current: Bool
         if let namespaces, !namespaces.isEmpty {
@@ -1817,6 +1832,11 @@ actor SessionWorker {
         }
         guard current else { throw SessionRefusal(snapshot: try await build(), error: .staleRevision) }
         return (engine, custody)
+    }
+
+    private func stoppedWriteError() async -> ColophonError {
+        let detail = try? await engine?.run { try $0.status().detail }
+        return .newerFormat(code: "newerFormat", detail: detail ?? "Update to a newer Colophon to keep writing to this library. What this device holds stays readable.")
     }
 
     /// A command this session may write: a configured namespace, write access, and a payload within its ceiling.
@@ -2207,7 +2227,6 @@ actor SessionWorker {
                     } else {
                         stopped = .callNotBound("a request for another host than the configured home"); break homeLoop
                     }
-                    if request.method != .get { progress = true }
                     let answer: HttpAnswer
                     do { answer = try await target.transport.send(request) }
                     catch HomeTransportError.responseTooLarge(let limit) { stopped = .responseTooLarge(limit: limit); break homeLoop }
@@ -2215,11 +2234,14 @@ actor SessionWorker {
                     // A transport the host supplied is held to the same bound.
                     let limit = HomeLimits.responseBytes(for: request.url)
                     guard answer.body.count <= limit else { stopped = .responseTooLarge(limit: limit); break homeLoop }
+                    if request.method != .get, answer.status < 400 { progress = true }
                     // A home's answer that carries a §1 result (spec §14, §19): read only the `result`, validated against
                     // the result grammar and bounded (`HomeRefusal`), never any other byte of the body. It is the home's
                     // word about one request, not a verified state of the account.
                     var refusedCall: HomeProblem?
-                    if request.home == home.id, let refusal = HomeRefusal(status: answer.status, headers: answer.headers, body: answer.body) {
+                    let authorityUpload = request.method == .post && request.url == homePrefix + "authority"
+                    if request.home == home.id, let refusal = HomeRefusal(status: answer.status, headers: answer.headers, body: answer.body),
+                       !(authorityUpload && (refusal.status == 422 || refusal.status == 403)) {
                         if let wait = refusal.retryAfterSeconds { notBefore[home.id] = now.addingTimeInterval(Double(wait)) }
                         if refusal.isHomeUnavailable {
                             // `503 {"result":"unavailable"}` (a stopped or overloaded home, §13.6): the home is not available.
@@ -2266,6 +2288,11 @@ actor SessionWorker {
                     }
                     prefetched = next
                     for fault in report.faults {
+                        if fault.code == "newerFormat", fault.what == "authority", let warning = fault.why {
+                            let issue = HomeIssue(home: home.id, problem: .authorityDeferred(warning: warning))
+                            if !result.issues.contains(issue) { result.issues.append(issue) }
+                            continue
+                        }
                         result.faults.append(HomeFault(home: home.id, fault: fault))
                         if fault.kind == .unauthorized { result.unauthorized = true }
                     }

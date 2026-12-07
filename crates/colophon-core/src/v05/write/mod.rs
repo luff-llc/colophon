@@ -109,7 +109,8 @@ pub enum Kind {
         /// Epoch 1 of each namespace, in the same order, sealed to the vault.
         epochs: Vec<Value>,
     },
-    /// Declares namespaces with v2 kinds or with grants sealed to existing members.
+    /// Declares namespaces with v2 kinds. Its format can also carry member grants,
+    /// which readers accept and apps no longer write (they use widen).
     AddNamespacesV2 {
         /// Namespace declarations, sorted by namespace.
         namespaces: Vec<Value>,

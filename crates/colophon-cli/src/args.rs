@@ -9,14 +9,30 @@ pub const USAGE: &str = "\
 usage: colophon [--json] [--dir <directory>] [--as <member>] <command> [options]
 
 a library's owner (in its own --dir):
-  create --home <https://host/v1/libraries/<slot>> [--namespaces a,b] [--label <label>]
+  create --home <https://host> [--namespaces a,b] [--label <label>]
+       [--history public|members]
                       make a library with its owner key and this machine's device, and give it
-                      that home (COLOPHON_PROVISION_TOKEN is the provisioning bearer, if any)
+                      that home (COLOPHON_PROVISION_TOKEN is the provisioning bearer, if any);
+                      --history public lets anyone read its history, which a person's library
+                      needs for its member links to be checked elsewhere
   approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w]
        [--yes]        let in the app, agent or device that printed <request>: no wider than it
                       asked; the namespace options narrow it, --expires gives it an end
-  members             everyone with access, with what they can do and when it ends
+  members [list]      everyone with access, with what they can do and when it ends, and the
+                      person a member is linked to (checked against that person's history)
+  members link <member> --project <library>
+                      in a person's own library: a proof that <member> of that project library
+                      is this person, for the project's owner
+  members link <member> --proof <proof>
+                      in the project library: check the person's proof at their home and keep it
   revoke <member>     end a member's access (its ID, a prefix of it, or its label)
+  keys add <request> [--yes]
+                      make another device's key a key of the library (it can then change
+                      keys, let devices in and add its own passkey): the device checks the
+                      change and signs it, pasted back here; run again once it is in effect
+  access <member> [--read a,b] [--propose a,b] [--write a,b] [--expires 30d|never] [--yes]
+                      give a member already in more, in place: namespaces it may read,
+                      suggest to or change (never less), and a later end or none
   proposals [--namespace <namespace>]
                       what agents suggested, and how each was answered
   accept|decline --namespace <namespace> <proposal>...
@@ -24,12 +40,15 @@ a library's owner (in its own --dir):
                       declare a namespace with your own record kinds (a JSON array of kind
                       documents); this machine's device gets a fresh key that writes it
   namespaces          the library's namespaces and their kinds
+  kinds update <namespace> <file>
+                      replace one kind document of a namespace (a JSON object with its name)
   homes               the library's homes
-  home add <https://host/v1/libraries/<slot>>
+  home add <https://host>
                       ask another home for a place and appoint it (COLOPHON_PROVISION_TOKEN is
                       its setup code); with this key alone it waits the recovery delay
   write <namespace> <kind> <json> [--propose]
                       write one record as the acting member (a suggestion with --propose)
+  rename <id> <name>  a write-level display name change; undo it by renaming again
   say <text> [--to <member>]   a short message in notes (anyone reading notes reads it)
   inbox [--since <cursor>] [--watch]
                       messages to this member or to everyone; --watch prints each as it comes
@@ -69,6 +88,23 @@ commands:
   log [--mine] [--namespace <namespace>] [--limit <n>]
                       what this member wrote
   leave [--yes]       delete this member's key and replica (a device must still revoke it)
+  migrate <directory> [--as <name>]
+                      keep using a key the JavaScript colophon kept in <directory> (its
+                      --dir): copied here and checked against the library's history; the old
+                      directory is left unchanged. A member's key writes nothing to the
+                      library. A library's own key also lets in a fresh device for this
+                      machine (one entry in the library: read and write on its namespaces),
+                      as `create` does; revoke the old device afterwards
+  law show | law graph
+                      this library's rules in force, in words, or as a graph (Mermaid)
+  law check <file> | law preview <file>
+                      a draft law file (\"-\" reads standard input): its warnings, or what
+                      it would newly allow and refuse for every key this library knows.
+                      Nothing is signed or changed
+  law adopt <file> | law propose <file> | law cancel | law enact <proposal>
+                      change the rules, at once or after the delay; cancel changes that
+                      are waiting; enact one whose delay has passed. Signed by this
+                      device's key
   mcp                 serve this member's tools over MCP on standard input and output
                       (tools/list, tools/call); standard output carries only the protocol
   mcp --relay <origin> [--namespaces a,b]
@@ -276,6 +312,11 @@ pub enum Command {
         /// At most this many entries.
         limit: usize,
     },
+    /// `migrate <directory>`: move a key the JavaScript CLI kept.
+    Migrate {
+        /// The JavaScript CLI's state directory.
+        from: String,
+    },
     /// `leave`.
     Leave {
         /// Confirmed on the command line.
@@ -401,10 +442,11 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         },
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
-        "create" | "request" | "approve" | "members" | "revoke" | "proposals" | "accept"
-        | "decline" | "import" | "namespace" | "namespaces" | "home" | "homes" | "write" | "read" | "say"
-        | "inbox" | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke"
-        | "mcp-code" | "mcp-status" => Command::Ext {
+        "create" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
+        | "proposals" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
+        | "home" | "homes" | "write" | "read" | "law" | "rename" | "say" | "inbox" | "sign"
+        | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
+        | "mcp-status" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),
         },
@@ -438,6 +480,13 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
                 namespace,
                 limit,
             }
+        }
+        "migrate" => {
+            let from = c
+                .next()
+                .ok_or_else(|| usage("migrate: name the old colophon directory".to_string()))?;
+            no_more(&mut c)?;
+            Command::Migrate { from }
         }
         "leave" => {
             let mut yes = false;

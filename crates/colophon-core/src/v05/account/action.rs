@@ -9,6 +9,9 @@
 //! objects before anything changes, so an action prepared against a history that has since
 //! moved is refused by the verifier and leaves the account as it was.
 use super::{Account, Changes, Incoming};
+
+mod law;
+pub use law::{LawChange, LawEvidence};
 use crate::crypto::Entropy;
 use crate::v05::calls::CallConfig;
 use crate::v05::descriptor::{Controller, MemberRule, Role};
@@ -489,6 +492,42 @@ impl Account {
     pub fn suggest_signers(&self, available: &[String], need: SignerChoice) -> Result<Vec<String>> {
         let k = self.d.auth.state().keyring();
         let st = self.d.auth.state();
+        if st.adopted() {
+            let act = match need {
+                SignerChoice::Member => "grant",
+                SignerChoice::Rekey => "rekey",
+                SignerChoice::Control | SignerChoice::Recovery => "transition",
+                SignerChoice::KeyringAdd => "keyring",
+                SignerChoice::Veto => "veto",
+            };
+            let mut keys: Vec<_> = available
+                .iter()
+                .filter(|id| {
+                    st.signer_directory().contains_key(*id)
+                        && st.controller_provisional(id).is_none()
+                        && !st.suspended(id, self.now_ms)
+                })
+                .cloned()
+                .collect();
+            keys.sort();
+            keys.dedup();
+            if keys.is_empty() || !st.permits_at(&keys, act, self.now_ms) {
+                return Err(Failure::BadSignature(
+                    "no available signers meet the law".into(),
+                ));
+            }
+            // Validators are monotone. Drop redundant votes without enumerating subsets.
+            for i in (0..keys.len()).rev() {
+                if keys.len() == 1 {
+                    break;
+                }
+                let key = keys.remove(i);
+                if !st.permits_at(&keys, act, self.now_ms) {
+                    keys.insert(i, key);
+                }
+            }
+            return Ok(keys);
+        }
         let usable: Vec<&Controller> = available
             .iter()
             .filter_map(|id| k.controllers.get(id))
@@ -749,8 +788,28 @@ impl Account {
     }
 
     /// Declare namespaces after the genesis (`namespace.add`): each with its kind documents and
-    /// its epoch 1, sealed to the vault and any existing members granted the namespace.
+    /// its epoch 1, sealed to the vault. Open one to an existing member afterwards with widen.
     pub fn begin_add_namespaces(
+        &self,
+        declarations: &[NamespaceDeclaration],
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<PendingAction> {
+        // Working choice (6 December 2026): one way to open a new namespace to an existing
+        // member, `widen` after the declaration. Readers still accept `namespace.add.v2`
+        // entries with members, so a library that holds one keeps working.
+        if declarations.iter().any(|d| !d.members.is_empty()) {
+            return Err(crate::v05::malformed(
+                "namespace.add: declare the namespace, then open it to a member with widen",
+            ));
+        }
+        self.begin_add_namespaces_with_members(declarations, signers, seed)
+    }
+
+    /// `namespace.add.v2` with member grants on the declaration, which apps no longer write.
+    /// Kept for reader vectors and tests of entries already in libraries.
+    #[doc(hidden)]
+    pub fn begin_add_namespaces_with_members(
         &self,
         declarations: &[NamespaceDeclaration],
         signers: &[String],
@@ -1767,7 +1826,7 @@ impl Account {
         &self,
         namespace: &str,
         kind: &str,
-        payload: Value,
+        mut payload: Value,
         level: Level,
         claimed_ms: Option<i64>,
         seed: [u8; 32],
@@ -1816,6 +1875,9 @@ impl Account {
             }));
         }
         if declared {
+            if namespace == crate::v05::names::NAMESPACE && kind == crate::v05::names::RECORD {
+                crate::v05::names::normalize_payload(&mut payload)?;
+            }
             if kind == "colophon.accept" {
                 let targets = crate::v05::records::resolution_targets(
                     &json!({"kind": kind, "payload": payload}),

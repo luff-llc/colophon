@@ -333,6 +333,35 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { if (context == lease) handleCommandError(e); throw e }
     }
+
+    /** Writes a display label using this member's existing grant and local controller link. */
+    suspend fun rename(id: String, name: String): WriteReceipt = facade {
+        restore()
+        val observed = observedRevision
+        val record = Json.obj(query("library.names", "get", """{"kind":"names","id":"names"}"""))
+        if (record?.get("ok") == false) throw SessionError.InvalidCommand("This device cannot read library.names.")
+        val value = record?.get("value") as? Map<*, *>
+        val labels = (value?.get("labels") as? Map<*, *>)?.entries?.associate {
+            (it.key as String) to it.value
+        }.orEmpty() + (id to name)
+        val command = DomainCommand("library.names", "names", Json.write(mapOf("id" to "names", "labels" to labels)))
+        perform(command, observed)
+    }
+
+    /** A display label or the short ID. Keep the ID visible when confirming an identity. */
+    suspend fun displayName(id: String): String = facade {
+        restore()
+        val fallback = id.take(8)
+        if (!hasUsableContent) return@facade fallback
+        try {
+            val result = query("library.names", "displayName", Json.write(mapOf("id" to id)))
+            Json.obj(result)?.get("name") as? String ?: fallback
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            fallback
+        }
+    }
     /** The namespace's fold as the engine reports it (`view_json`, `{"ok":...,"value":...}`), for screens and tests. */
     suspend fun view(namespace: String): String = facade {
         restore()
@@ -598,7 +627,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         if (phase.isStopped && (e is AccountException.NewerFormat || e is AccountException.Unavailable)) return
         set { copy(lastError = e.message ?: e.javaClass.simpleName) }
         when (e) {
-            is AccountException.NewerFormat -> { set { copy(phase = SessionPhase.UpdateRequired) }; usable = false; return }
+            // An entry this version can't read stops the account for writes only: the refresh finds the stop and shows the
+            // stopped phase, whose content stays readable. It never hides what the device holds (galley issue 178, gap 1).
+            is AccountException.NewerFormat -> { refusalRefresh = scope.launch { refresh(false) }; return }
             is AccountException.Denied -> set { copy(phase = if (e.reason == AccountDenialReason.NOT_READABLE || e.reason == AccountDenialReason.UNAVAILABLE) SessionPhase.Unavailable(e.detail) else SessionPhase.Denied) }
             is AccountException.Host, is AccountException.Unavailable, is AccountException.Reentered, is AccountException.Integrity -> { set { copy(phase = SessionPhase.Retry) }; return }
             is AccountException.Locked -> set { copy(phase = SessionPhase.Locked) }

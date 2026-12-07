@@ -3,6 +3,7 @@
 //! `apply_with_member_kind` is the deliberately small engine integration seam for loan
 //! authorization: the current `OperationView` erases member kind. Ordinary `apply`
 //! fails closed for loans rather than trusting a payload or treating servers as devices.
+pub mod exports;
 pub mod import;
 mod query;
 mod specs;

@@ -144,6 +144,9 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
         Command::Sync => {
             let mut s = crate::join::open(env, select_member(&env.root, wanted)?)?;
             let synced = s.sync(env)?;
+            if let Some(detail) = synced.stopped {
+                return Err(CliError::refused("newerFormat", &detail));
+            }
             for f in &synced.faults {
                 env.say(f);
             }
@@ -158,7 +161,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             );
             Ok(Reply::ok(json!({
                 "ok": true, "stored": synced.stored, "changed": synced.changed,
-                "faults": synced.faults, "standing": s.state.standing,
+                "faults": synced.faults, "warnings": synced.warnings, "standing": s.state.standing,
             }))
             .with_text(text))
         }
@@ -198,6 +201,10 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             Ok(Reply::ok(json!({"ok": true, "log": items})))
         }
         Command::Leave { yes } => leave(env, wanted, *yes),
+        Command::Migrate { from } => {
+            let (value, text) = crate::migrate::migrate(env, std::path::Path::new(from), wanted)?;
+            Ok(Reply::ok(value).with_text(text))
+        }
         Command::Ext { name, rest } => crate::owner::run(env, wanted, name, rest),
     }
 }

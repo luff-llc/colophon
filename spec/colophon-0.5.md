@@ -1584,6 +1584,20 @@ Substitutions:
   home, a bearer token authorizes nothing: every request §13.4 and §14 do not open needs a
   call (§14).
 
+### 11.9 Reserved display names (0.6 catalog)
+
+`library.names` may be declared with the catalog's ordinary kinds-v2 `names` kind. It has one
+record with ID `names`. Its `labels` object maps the full lowercase hexadecimal account ID or
+a controller or member key ID to a display name. The writer rule for `labels` is `controllers`
+by default. A writer needs both namespace write access and a verified same-account controller
+link. Namespace read access determines who sees the record.
+
+A label is NFC text of 1 to 96 UTF-8 bytes. Clients reject blank labels, control and invisible
+characters, and compatibility spellings. A reader ignores any invalid label. The record uses the
+ordinary `replace` fold, so concurrent label edits publish competing versions of the entire map.
+Readers that display the label at an identity decision also show the short ID. The labels are
+never inputs to signature checks, identity, permissions or trust.
+
 ## 12. Links and calls
 
 ### 12.1 Link

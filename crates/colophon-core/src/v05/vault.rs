@@ -514,6 +514,19 @@ impl SoftwareIdentity {
             agreement: AgreementKey(agreement),
         })
     }
+    /// An identity from two P-256 private scalars held elsewhere (32 bytes each, big-endian):
+    /// the signing key and the agreement key. For keys not made from a seed, such as those the
+    /// JavaScript CLI kept; a seed is the normal way.
+    pub fn from_scalars(signing: &[u8; 32], agreement: &[u8; 32]) -> VResult<Self> {
+        let s = SecretKey::from_slice(signing)
+            .map_err(|_| malformed("software identity: invalid signing scalar"))?;
+        let a = SecretKey::from_slice(agreement)
+            .map_err(|_| malformed("software identity: invalid agreement scalar"))?;
+        Ok(Self {
+            signing: SigningKey::from(&s),
+            agreement: AgreementKey(a),
+        })
+    }
     /// The public points.
     pub fn public(&self) -> VaultPublic {
         VaultPublic {

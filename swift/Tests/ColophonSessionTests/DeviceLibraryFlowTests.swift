@@ -274,6 +274,61 @@ import ColophonKeys
         await second.lock()
     }
 
+    /// The race behind the flaky test above, made deterministic: a sibling imports the shared device history, then another
+    /// app publishes a newer one before the sibling's own publish. A newer history is not a conflict: the sibling opens and
+    /// takes it at its next reconcile. A competing history (one that lacks something the sibling holds) still fails.
+    @Test(arguments: [false, true])
+    func aSiblingOpensWhileTheSharedHistoryMovesAhead(competing: Bool) async throws {
+        let fixture = try Fixture()
+        let items = MemoryKeychainItems()
+        let first = fixture.app("First", items: items)
+        let creator = try await ColophonDevice.create(first, home: nil, owner: first.keychain.ownerKeys)
+        let account = try #require(creator.libraryID)
+        let noteItem = KeychainItem(service: "works.luff.colophon.device", account: "account", accessGroup: "test.library-flow")
+        let olderNote = try #require(try items.read(noteItem)).withUnsafeBytes { Data($0) }
+        let older = try #require(try first.keychain.account()?.history)
+
+        // The other app moves the shared history ahead (declaring the catalog adds authority entries).
+        try await creator.ensureCatalog()
+        let newer = try #require(try first.keychain.account()?.history)
+        #expect(newer != older)
+        if competing {
+            // A history that lacks one of the entries the sibling will hold: not merely ahead of it.
+            var files = try newer.load(from: first.keychain)
+            let held = try older.load(from: first.keychain)
+            files[try #require(held.keys.sorted().first)] = nil
+            let copy = try DeviceAuthorityCopy.save(files, to: first.keychain)
+            try first.keychain.updateAccount(account) { $0.history = copy }
+        }
+        creator.stopSync()
+
+        // The sibling sees the older note until it has read that history, then the current one.
+        let moving = NoteMovesAfterHistoryRead(items, note: noteItem, olderNote: olderNote, olderDigest: older.digest)
+        var sibling = fixture.app("Sibling")
+        sibling.keychain = DeviceKeychain(accessGroup: "test.library-flow", backend: .software, items: moving)
+        let opening: DeviceOpening
+        do { opening = try await ColophonDevice.open(sibling, owner: sibling.keychain.ownerKeys) } catch {
+            #expect(competing, "a newer shared history must not stop the sibling: \(error)")
+            #expect(moving.moved)
+            return
+        }
+        #expect(!competing, "a competing shared history must not be taken")
+        #expect(moving.moved)
+        guard case .opened(let session) = opening else {
+            Issue.record("expected the library open, got \(opening)")
+            return
+        }
+        #expect(session.phase == .ready)
+        // The sibling kept the newer copy, and its next reconcile takes it.
+        #expect(try sibling.keychain.account()?.history == newer)
+        await session.refresh()
+        #expect(session.phase == .ready)
+        let shared = try newer.load(from: sibling.keychain)
+        let held = try sibling.records.resolve().listing().filter { DeviceAuthorityCopy.contains($0.path) }
+        #expect(held.count == shared.count)
+        session.stopSync()
+    }
+
     @Test func verifiedRevocationSettlesAsRemoved() async throws {
         let fixture = try Fixture()
         let app = fixture.app("First")
@@ -678,17 +733,89 @@ import ColophonKeys
         #expect(DeviceLibraryFlow.parseAddress("\(id) https://home.example/x extra") == nil)
     }
 
+    /// Mike, 7 December 2026: an address shouldn't carry a name. It is the library's ID and its home's origin.
+    @Test func aLibraryAddressIsItsIDAndItsHomesOrigin() {
+        let id = String(repeating: "cd", count: 32)
+        let place = "https://home.example/v1/libraries/\(id)"
+        let parsed = DeviceLibraryFlow.parseAddress("\(id) https://home.example/")
+        #expect(parsed?.home.absoluteString == place)
+        let address = DeviceLibraryFlow.address(account: id, home: URL(string: place)!)
+        #expect(address == "\(id) https://home.example")
+        let named = URL(string: "https://home.example/v1/libraries/someones-library")!
+        let kept = DeviceLibraryFlow.address(account: id, home: named)
+        #expect(kept == "\(id) \(named.absoluteString)")
+        #expect(DeviceLibraryFlow.parseAddress("\(id) https://home.example/?x=1") == nil)
+    }
+
+    /// A device signs a key change only when its whole change adds that device's own key to its own library.
+    @Test func aKeyChangeIsSignedOnlyWhenItAddsThisDeviceAlone() throws {
+        let account = String(repeating: "ab", count: 32)
+        let mine = Data(repeating: 4, count: 65)
+        func body(account: String = account, signing: Data = mine, extra: [String: Any] = [:]) throws -> Data {
+            var change: [String: Any] = ["keyring": ["add": [["key": ["form": "raw", "signing": signing.base64EncodedString()],
+                                                          "label": "Phone", "roles": ["approve", "control", "recover"]]]]]
+            change.merge(extra) { $1 }
+            return try JSONSerialization.data(withJSONObject: ["protocol": "colophon/transition/5", "account": account,
+                                                               "change": change])
+        }
+        let good = try body()
+        #expect(DeviceLibraryFlow.addsOnly(signing: mine, to: account, body: good))
+        let otherKey = try body(signing: Data(repeating: 5, count: 65))
+        #expect(!DeviceLibraryFlow.addsOnly(signing: mine, to: account, body: otherKey))
+        let otherLibrary = try body(account: String(repeating: "cd", count: 32))
+        #expect(!DeviceLibraryFlow.addsOnly(signing: mine, to: account, body: otherLibrary))
+        let more = try body(extra: ["homes": ["revoke": ["x"]]])
+        #expect(!DeviceLibraryFlow.addsOnly(signing: mine, to: account, body: more))
+    }
+
+    @Test func aLocateAnswerGivesOnlyThisLibrarysHTTPSHome() throws {
+        let id = String(repeating: "ef", count: 32)
+        let answer = try JSONSerialization.data(withJSONObject: [
+            "found": true, "library": id, "homes": ["http://plain.example/v1/libraries/\(id)", "https://home.example/v1/libraries/\(id)"],
+        ])
+        let home = HomeProvisioning.located(answer, account: id)?.home
+        #expect(home?.absoluteString == "https://home.example/v1/libraries/\(id)")
+        let byPurchase = HomeProvisioning.located(answer, account: nil)?.account
+        #expect(byPurchase == id)
+        let other = HomeProvisioning.located(answer, account: String(repeating: "00", count: 32))
+        #expect(other == nil)
+        let none = try JSONSerialization.data(withJSONObject: ["found": false])
+        #expect(HomeProvisioning.located(none, account: id) == nil)
+    }
+
+    /// Sepia's gate 9: a new, empty library with a home still offers "Use a Library You Already Have". The home is a member
+    /// of the library, but not another device or app using it.
+    @Test func aNewLibraryWithAHomeStillOffersAnotherLibrary() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("Owner", transport: fixture.home)
+        try await fixture.createHostedLibrary(in: app)
+        let flow = fixture.flow(app, named: "Owner")
+        await flow.start()
+        let session = try #require(flow.session)
+        #expect(session.members.contains { $0.home && $0.revokedAt == nil })
+        #expect(flow.canUseAnotherLibrary)
+        // Screens hold `any LibraryFlow`: the answer must come from the flow, not the protocol's default.
+        let screenFlow: any LibraryFlow = flow
+        let offered = screenFlow.canUseAnotherLibrary
+        #expect(offered)
+        await session.lock()
+    }
+
     @Test func aNewDeviceJoinsALibraryItHasElsewhereByItsAddressAndAnApproval() async throws {
         let fixture = try Fixture()
-        let ownerApp = fixture.app("Owner", transport: fixture.home)
-        try await fixture.createHostedLibrary(in: ownerApp, withItem: true)
+        // A home keeps a library at a place under its origin, never at its root: an origin alone names /v1/libraries/<ID>.
+        let home = SimHome(base: "https://home.example/v1/accounts/joined")
+        let ownerApp = fixture.app("Owner", transport: home)
+        try await fixture.createHostedLibrary(in: ownerApp, withItem: true, home: home)
         let owner = fixture.flow(ownerApp, named: "Owner")
         await owner.start()
         let ownerSession = try #require(owner.session)
         let account = try #require(ownerSession.libraryID)
         let address = try #require(owner.libraryAddress)
+        let place = DeviceLibraryFlow.parseAddress(address)?.home.absoluteString
+        #expect(place == home.base + "/")
 
-        let joinerApp = fixture.app("Joiner", items: MemoryKeychainItems(), transport: fixture.home)
+        let joinerApp = fixture.app("Joiner", folder: true, items: MemoryKeychainItems(), transport: home)
         let joiner = fixture.flow(joinerApp, named: "Joiner")
         await joiner.start()
         #expect(joiner.state == .open(.created))
@@ -718,6 +845,13 @@ import ColophonKeys
         await joiner.checkAgain()
         #expect(joiner.session?.libraryID == account)
         if case .open = joiner.state {} else { Issue.record("expected the joined library open, got \(joiner.state)") }
+        // Let in to use the library, not to change its keys (Sepia, Mike's phone, 7 December): no passkey nudge, and Add
+        // Passkey says who can.
+        #expect(owner.canChangeKeys)
+        #expect(!joiner.canChangeKeys)
+        #expect(!joiner.passkeyNudgeDue)
+        await joiner.addPasskey()
+        #expect(joiner.notice?.kind == .ownerChangesKeys)
         await joiner.session?.lock()
         await ownerSession.lock()
     }
@@ -992,8 +1126,8 @@ import ColophonKeys
             return (account, home)
         }
 
-        @MainActor func createHostedLibrary(in app: DeviceApp, withItem: Bool = false) async throws {
-            let home = self.home
+        @MainActor func createHostedLibrary(in app: DeviceApp, withItem: Bool = false, home: SimHome? = nil) async throws {
+            let home = home ?? self.home
             let endpoint = try #require(URL(string: home.base + "/"))
             let configuration = HomeConfiguration(endpoint: endpoint, request: { account in
                 home.setAccount(account)
@@ -1067,5 +1201,34 @@ import ColophonKeys
             throw HomeTransportError.offline("test home is offline")
         }
     }
+}
+
+/// A shared keychain whose library note still names an older history until that history has been read: then the current
+/// note shows. It puts another app's publish exactly between a sibling's import and its own publish, with no timing.
+private final class NoteMovesAfterHistoryRead: KeychainItemStore, @unchecked Sendable {
+    private let inner: MemoryKeychainItems
+    private let note: KeychainItem
+    private let olderNote: Data
+    private let olderDigest: String
+    private let lock = NSLock()
+    private var olderRead = false
+    var moved: Bool { lock.withLock { olderRead } }
+
+    init(_ inner: MemoryKeychainItems, note: KeychainItem, olderNote: Data, olderDigest: String) {
+        self.inner = inner; self.note = note; self.olderNote = olderNote; self.olderDigest = olderDigest
+    }
+
+    func read(_ item: KeychainItem) throws -> SecretBytes? {
+        if item == note, !moved { return SecretBytes(copying: olderNote) }
+        let value = try inner.read(item)
+        if item.service.hasSuffix(".authority"), item.account?.hasPrefix(olderDigest + ".") == true { lock.withLock { olderRead = true } }
+        return value
+    }
+    func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus { inner.add(item, secret: secret, tag: tag) }
+    func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus {
+        inner.update(item, data: data, matchingTag: matchingTag, newTag: newTag)
+    }
+    func remove(_ item: KeychainItem) throws { try inner.remove(item) }
+    func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus { inner.remove(item, matchingTag: matchingTag) }
 }
 #endif
