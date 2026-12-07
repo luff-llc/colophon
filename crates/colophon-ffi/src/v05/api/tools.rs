@@ -222,3 +222,44 @@ mod tests {
         assert!(note.answered && note.answer.is_empty());
     }
 }
+
+free_fn! {
+    /// Read a book export (Goodreads, Booklist, a saved Amazon list or cart page, HTML or
+    /// `.webarchive`) into the candidates an import screen shows, each marked if the library
+    /// already has it. `library_rows_json` is the array of every `reading.books__books` row.
+    /// Pure: nothing is written (`colophon_core::domains::books::exports::preview`).
+    pub fn books_import_preview(data: Vec<u8>, library_rows_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let parsed = colophon_core::domains::books::exports::parse(&data).map_err(|why| AccountError::Malformed {
+                code: "import:unreadable".into(),
+                detail: why.chars().take(512).collect(),
+            })?;
+            let rows = rows(&library_rows_json)?;
+            Ok(colophon_core::domains::books::exports::preview(&parsed, &rows).to_string())
+        })
+    }
+
+    /// The writes for the candidates the person kept (`chosen_ids_json`: an array of candidate
+    /// IDs, or `null` for all), in order: a JSON array of `{"tool", "input", "request"}`. Send
+    /// each through the session with its request ID, in batches; if one is refused because the
+    /// request ledger is full, prune finished receipts and send it once more.
+    pub fn books_import_writes(data: Vec<u8>, library_rows_json: String, chosen_ids_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let parsed = colophon_core::domains::books::exports::parse(&data).map_err(|why| AccountError::Malformed {
+                code: "import:unreadable".into(),
+                detail: why.chars().take(512).collect(),
+            })?;
+            let rows = rows(&library_rows_json)?;
+            let chosen: Option<std::collections::HashSet<String>> = serde_json::from_str(&chosen_ids_json)
+                .map_err(|_| AccountError::Malformed { code: "import:chosen".into(), detail: "expected an array of IDs or null".into() })?;
+            Ok(Value::Array(colophon_core::domains::books::exports::writes(&parsed, &rows, chosen.as_ref())).to_string())
+        })
+    }
+}
+
+fn rows(json: &str) -> Result<Vec<Value>, AccountError> {
+    serde_json::from_str(json).map_err(|_| AccountError::Malformed {
+        code: "import:rows".into(),
+        detail: "expected the array of reading.books rows".into(),
+    })
+}

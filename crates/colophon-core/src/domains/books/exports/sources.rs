@@ -13,18 +13,17 @@
 //! Safari saves a page as a `.webarchive` (a binary property list). Its page bytes are stored
 //! as they are, so the readers look for their markers in the file read as lossy UTF-8.
 use super::{fold, map_book, Fields, Issue, Parsed, SourceNote};
-use crate::error::{CliError, CliResult};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
 /// True when the CSV header is a Goodreads library export.
-pub(super) fn is_goodreads(header: &[String]) -> bool {
+pub fn is_goodreads(header: &[String]) -> bool {
     let names: Vec<String> = header.iter().map(|h| fold(h)).collect();
     names.iter().any(|n| n == "book id") && names.iter().any(|n| n == "exclusive shelf")
 }
 
 /// `="0143127748"` (how Goodreads quotes ISBNs) to `0143127748`; anything not an ISBN is None.
-pub(super) fn isbn(raw: &str) -> Option<String> {
+pub fn isbn(raw: &str) -> Option<String> {
     let s: String = raw
         .chars()
         .filter(|c| c.is_ascii_digit() || *c == 'X' || *c == 'x')
@@ -46,7 +45,7 @@ fn valid_isbn(s: &str) -> bool {
                 };
                 sum += v * (10 - i as u32);
             }
-            sum.is_multiple_of(11)
+            sum % 11 == 0
         }
         13 => {
             if !b.iter().all(u8::is_ascii_digit) {
@@ -57,13 +56,14 @@ fn valid_isbn(s: &str) -> bool {
                 .enumerate()
                 .map(|(i, c)| u32::from(c - b'0') * if i % 2 == 0 { 1 } else { 3 })
                 .sum();
-            sum.is_multiple_of(10)
+            sum % 10 == 0
         }
         _ => false,
     }
 }
 
-pub(super) fn parse_goodreads(header: &[String], rows: &[Vec<String>]) -> CliResult<Parsed> {
+/// Read a Goodreads library export, its header already split off.
+pub fn parse_goodreads(header: &[String], rows: &[Vec<String>]) -> Result<Parsed, String> {
     let names: Vec<String> = header.iter().map(|h| fold(h)).collect();
     let col = |name: &str| names.iter().position(|n| n == name);
     let mut out = Parsed {
@@ -161,13 +161,13 @@ pub(super) fn parse_goodreads(header: &[String], rows: &[Vec<String>]) -> CliRes
 }
 
 /// True when the text is a saved Amazon list page.
-pub(super) fn is_amazon_list(text: &str) -> bool {
+pub fn is_amazon_list(text: &str) -> bool {
     text.contains("id=\"itemName_") || text.contains("id='itemName_")
 }
 
 /// The saved page, item by item: `itemName_<id>` carries the title and the `/dp/<ASIN>` link,
 /// `item-byline-<id>` the "by Author (Format)" line, `itemAddedDate_<id>` the date added.
-pub(super) fn parse_amazon_list(text: &str) -> CliResult<Parsed> {
+pub fn parse_amazon_list(text: &str) -> Result<Parsed, String> {
     let mut out = Parsed {
         format: "amazon-wishlist-html",
         ..Parsed::default()
@@ -245,7 +245,7 @@ pub(super) fn parse_amazon_list(text: &str) -> CliResult<Parsed> {
                 id,
                 title,
                 creator,
-                status: "want to read".into(),
+                status: "want to read".to_string(),
                 ownership: String::new(),
                 format: String::new(),
                 started: String::new(),
@@ -257,21 +257,21 @@ pub(super) fn parse_amazon_list(text: &str) -> CliResult<Parsed> {
         );
     }
     if out.rows == 0 {
-        return Err(CliError::Usage(
-            "no list items found: scroll to the end of the list before saving the page".into(),
-        ));
+        return Err(
+            "no list items found: scroll to the end of the list before saving the page".to_string(),
+        );
     }
     Ok(out)
 }
 
 /// True when the text is a saved Amazon cart page.
-pub(super) fn is_amazon_cart(text: &str) -> bool {
+pub fn is_amazon_cart(text: &str) -> bool {
     text.contains("data-itemtype=\"saved\"") || text.contains("data-itemtype=\"active\"")
 }
 
 /// Each cart item is a `div` whose attributes carry the ASIN, title and list; the author is the
 /// item's `sc-product-creator` line and the format its `sc-product-binding`.
-pub(super) fn parse_amazon_cart(text: &str) -> CliResult<Parsed> {
+pub fn parse_amazon_cart(text: &str) -> Result<Parsed, String> {
     let mut out = Parsed {
         format: "amazon-cart-html",
         ..Parsed::default()
@@ -345,7 +345,7 @@ pub(super) fn parse_amazon_cart(text: &str) -> CliResult<Parsed> {
                 id,
                 title,
                 creator,
-                status: "want to read".into(),
+                status: "want to read".to_string(),
                 ownership: String::new(),
                 format: String::new(),
                 started: String::new(),
@@ -357,9 +357,7 @@ pub(super) fn parse_amazon_cart(text: &str) -> CliResult<Parsed> {
         );
     }
     if out.rows == 0 {
-        return Err(CliError::Usage(
-            "no cart items found in the saved page".into(),
-        ));
+        return Err("no cart items found in the saved page".to_string());
     }
     Ok(out)
 }
@@ -465,7 +463,7 @@ fn collapse(s: &str) -> String {
 
 /// The part of a title two editions share: lower case, letters and digits only, no subtitle or
 /// series note. Used to find a book the library already has under another source's ID.
-pub(super) fn title_key(title: &str) -> String {
+pub fn title_key(title: &str) -> String {
     let short = title.split([':', '(', '[', '|']).next().unwrap_or(title);
     let cleaned: String = short
         .chars()
@@ -481,7 +479,7 @@ pub(super) fn title_key(title: &str) -> String {
 }
 
 /// Name words of three letters or more, for "same author" between sources.
-pub(super) fn name_words(creator: &str) -> HashSet<String> {
+pub fn name_words(creator: &str) -> HashSet<String> {
     creator
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.chars().count() >= 3 || !w.is_ascii())
@@ -587,6 +585,43 @@ mod tests {
         assert_eq!(p.books[1].isbn.as_deref(), Some("0593135202"));
         assert_eq!(p.issues.len(), 1);
         assert_eq!(p.issues[0].value, "Laptop Stand & Riser");
+    }
+
+    #[test]
+    fn preview_marks_what_the_library_has_and_writes_add_only_the_rest() {
+        let html = r#"<li><a id="itemName_I1" title="Synthetic Classic: A Novel" href="/dp/B000000001/">x</a>
+<span id="item-byline-I1">by Writer A (Kindle Edition)</span></li>
+<li><a id="itemName_I2" title="Another Synthetic Book" href="/dp/B000000002/">x</a>
+<span id="item-byline-I2">by Writer E (Paperback)</span></li>"#;
+        let parsed = super::super::parse(html.as_bytes()).unwrap();
+        let rows = vec![
+            json!({"id": "booklist:1", "title": "Synthetic Classic", "creator": "Writer A", "status": "unplanned"}),
+        ];
+        let p = super::super::preview(&parsed, &rows);
+        assert_eq!(p["candidates"][0]["alreadyInLibrary"], true);
+        assert_eq!(p["candidates"][0]["match"]["inLibrary"], "booklist:1");
+        assert_eq!(p["candidates"][1]["alreadyInLibrary"], false);
+        let w = super::super::writes(&parsed, &rows, None);
+        let tools: Vec<(&str, &str)> = w
+            .iter()
+            .map(|w| {
+                (
+                    w["tool"].as_str().unwrap(),
+                    w["input"]["id"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            tools,
+            [
+                ("reading.books__setPlan", "booklist:1"),
+                ("reading.books__addBook", "amazon:B000000002"),
+                ("reading.books__setPlan", "amazon:B000000002"),
+            ]
+        );
+        assert_eq!(w[0]["input"]["status"], "wantToRead");
+        let only: HashSet<String> = ["amazon:B000000002".to_string()].into();
+        assert_eq!(super::super::writes(&parsed, &rows, Some(&only)).len(), 2);
     }
 
     #[test]
