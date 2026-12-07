@@ -747,6 +747,20 @@ import ColophonKeys
         #expect(DeviceLibraryFlow.parseAddress("\(id) https://home.example/?x=1") == nil)
     }
 
+    /// Passkey sign-in for a library whose only home is one the person runs: they type the home's address (or the whole
+    /// library address), and the library's place there is named by the passkey's library ID.
+    @Test func aTypedHomeForPasskeySignInIsAnOriginOrAWholeAddress() {
+        let id = String(repeating: "ef", count: 32)
+        let fromOrigin = DeviceLibraryFlow.parseHome(" https://mini.example ", account: id)
+        #expect(fromOrigin?.account == id)
+        #expect(fromOrigin?.home.absoluteString == "https://mini.example/v1/libraries/\(id)")
+        let other = String(repeating: "12", count: 32)
+        let whole = DeviceLibraryFlow.parseHome("\(other) https://mini.example", account: id)
+        #expect(whole?.account == other, "a whole address names its own library; sign-in then refuses it as another library")
+        #expect(DeviceLibraryFlow.parseHome("http://mini.example", account: id) == nil)
+        #expect(DeviceLibraryFlow.parseHome("mini.example", account: id) == nil)
+    }
+
     /// A device signs a key change only when its whole change adds that device's own key to its own library.
     @Test func aKeyChangeIsSignedOnlyWhenItAddsThisDeviceAlone() throws {
         let account = String(repeating: "ab", count: 32)
