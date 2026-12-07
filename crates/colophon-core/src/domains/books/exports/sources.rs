@@ -160,6 +160,141 @@ pub fn parse_goodreads(header: &[String], rows: &[Vec<String>]) -> Result<Parsed
     Ok(out)
 }
 
+/// True when the CSV header is a StoryGraph export.
+pub fn is_storygraph(header: &[String]) -> bool {
+    let names: Vec<String> = header.iter().map(|h| fold(h)).collect();
+    names.iter().any(|n| n == "read status") && names.iter().any(|n| n == "isbn/uid")
+}
+
+/// Read a StoryGraph export (Title, Authors, ISBN/UID, Format, Read Status, Last Date Read,
+/// Dates Read, Star Rating, Review, Owned?, ...). StoryGraph gives no book ID, so the ID is
+/// `storygraph:<ISBN/UID>`, or the title and author when that is empty. "Dates Read" holds
+/// `start-end` ranges: the last range gives the start and finish of the latest read.
+pub fn parse_storygraph(header: &[String], rows: &[Vec<String>]) -> Result<Parsed, String> {
+    let names: Vec<String> = header.iter().map(|h| fold(h)).collect();
+    let col = |name: &str| names.iter().position(|n| n == name);
+    let mut out = Parsed {
+        format: "storygraph-csv",
+        rows: rows.len(),
+        ..Parsed::default()
+    };
+    let mut seen = HashSet::new();
+    for (i, r) in rows.iter().enumerate() {
+        let row = i + 1;
+        let get = |name: &str| {
+            col(name)
+                .and_then(|c| r.get(c))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default()
+        };
+        let title = get("title");
+        let creator = get("authors");
+        let uid = get("isbn/uid");
+        let key = if uid.is_empty() {
+            format!("{}|{}", title_key(&title), fold(&creator))
+        } else {
+            uid.clone()
+        };
+        let id = format!("storygraph:{key}");
+        if title.is_empty() || !seen.insert(id.clone()) {
+            out.issues.push(Issue {
+                row,
+                id: Some(id),
+                field: "title",
+                value: title,
+                reason: if get("title").is_empty() {
+                    "noTitle"
+                } else {
+                    "repeatedSourceKey"
+                },
+            });
+            continue;
+        }
+        let status = match get("read status").as_str() {
+            "read" => "finished".to_string(),
+            "currently-reading" => "reading".to_string(),
+            "to-read" => "want to read".to_string(),
+            "did-not-finish" => "abandoned".to_string(),
+            other => other.replace('-', " "),
+        };
+        let last_range = get("dates read");
+        let last_range = last_range
+            .rsplit(',')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let (started, ended) = match last_range.split_once('-') {
+            Some((a, b)) if a.trim().len() >= 4 && b.trim().len() >= 4 => {
+                (a.trim().to_string(), b.trim().to_string())
+            }
+            _ => (String::new(), String::new()),
+        };
+        let finished = if status == "finished" {
+            Some(get("last date read"))
+                .filter(|d| !d.is_empty())
+                .unwrap_or(ended)
+        } else {
+            String::new()
+        };
+        let owned = matches!(fold(&get("owned?")).as_str(), "yes" | "true");
+        let mut source = Map::new();
+        for (c, name) in header.iter().enumerate() {
+            let n = fold(name);
+            if n != "title" && n != "authors" && n != "review" {
+                let v = r.get(c).map(String::as_str).unwrap_or("");
+                if !v.trim().is_empty() {
+                    source.insert(name.trim().to_string(), json!(v));
+                }
+            }
+        }
+        source.insert("importSource".into(), json!("storygraph-csv"));
+        let review = get("review");
+        let added = out.books.len();
+        map_book(
+            Fields {
+                row,
+                id: id.clone(),
+                title,
+                creator,
+                status: status.clone(),
+                ownership: if owned { "owned".into() } else { String::new() },
+                format: if owned {
+                    match get("format").as_str() {
+                        "digital" => "ebook".to_string(),
+                        "audio" => "audiobook".to_string(),
+                        "paperback" | "hardcover" => "print".to_string(),
+                        other => other.to_string(),
+                    }
+                } else {
+                    String::new()
+                },
+                started: if status == "finished" || status == "reading" {
+                    started
+                } else {
+                    String::new()
+                },
+                finished,
+                isbn: isbn(&uid),
+                source: Value::Object(source),
+            },
+            &mut out,
+        );
+        if out.books.len() > added && !review.is_empty() {
+            out.notes.push(SourceNote {
+                row,
+                id: format!("{id}:review"),
+                book: id,
+                text: review,
+                quote: None,
+                location: None,
+                source: json!({"importSource": "storygraph-csv", "field": "Review"}),
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// True when the text is a saved Amazon list page.
 pub fn is_amazon_list(text: &str) -> bool {
     text.contains("id=\"itemName_") || text.contains("id='itemName_")
@@ -407,7 +542,7 @@ fn asin_in(href: &str) -> Option<String> {
     None
 }
 
-fn attr(tag: &str, name: &str) -> Option<String> {
+pub(super) fn attr(tag: &str, name: &str) -> Option<String> {
     for q in ['"', '\''] {
         let pat = format!(" {name}={q}");
         if let Some(i) = tag.find(&pat) {
@@ -436,7 +571,7 @@ fn element_text(text: &str, id: &str) -> Option<String> {
     Some(collapse(&strip_tags(&text[open..end])))
 }
 
-fn strip_tags(s: &str) -> String {
+pub(super) fn strip_tags(s: &str) -> String {
     let mut out = String::new();
     let mut inside = false;
     for c in s.chars() {
@@ -450,7 +585,7 @@ fn strip_tags(s: &str) -> String {
     decode(&out)
 }
 
-fn decode(s: &str) -> String {
+pub(super) fn decode(s: &str) -> String {
     let mut out = s
         .replace("&amp;", "\u{0}")
         .replace("&quot;", "\"")
@@ -464,7 +599,7 @@ fn decode(s: &str) -> String {
     out
 }
 
-fn collapse(s: &str) -> String {
+pub(super) fn collapse(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -593,7 +728,10 @@ mod tests {
         assert_eq!(p.books[1].isbn.as_deref(), Some("0593135202"));
         assert_eq!(p.issues.len(), 2);
         assert_eq!(p.issues[0].value, "Laptop Stand & Riser");
-        assert_eq!(p.issues[1].value, "Arnott's Double Coat Chocolate Tim Tam 200g");
+        assert_eq!(
+            p.issues[1].value,
+            "Arnott's Double Coat Chocolate Tim Tam 200g"
+        );
     }
 
     #[test]
@@ -631,6 +769,35 @@ mod tests {
         assert_eq!(w[0]["input"]["status"], "wantToRead");
         let only: HashSet<String> = ["amazon:B000000002".to_string()].into();
         assert_eq!(super::super::writes(&parsed, &rows, Some(&only)).len(), 2);
+    }
+
+    #[test]
+    fn storygraph_rows_map_status_ranges_and_ownership() {
+        let csv = "Title,Authors,Contributors,ISBN/UID,Format,Read Status,Date Added,Last Date Read,Dates Read,Read Count,Moods,Pace,Star Rating,Review,Tags,Owned?\n\
+Piranesi,Susanna Clarke,,9781635575996,hardcover,read,2021/01/02,2021/02/10,\"2020/05/01-2020/05/20, 2021/01/05-2021/02/10\",2,,,4.5,Strange and lovely.,,Yes\n\
+Dune,Frank Herbert,,,digital,currently-reading,2026/11/01,,2026/11/03-,0,,,,,,No\n\
+Odd Book,Some One,,abc-uid-1,paperback,did-not-finish,2020/01/01,,,0,,,,,,No\n";
+        let p = super::super::parse(csv.as_bytes()).unwrap();
+        assert_eq!(p.format, "storygraph-csv");
+        assert_eq!(p.books.len(), 3);
+        let b = &p.books[0];
+        assert_eq!(b.id, "storygraph:9781635575996");
+        assert_eq!(b.isbn.as_deref(), Some("9781635575996"));
+        let plan = b.plan.as_ref().unwrap();
+        assert_eq!(
+            (
+                plan.status,
+                plan.started.as_deref(),
+                plan.finished.as_deref()
+            ),
+            ("finished", Some("2021-01-05"), Some("2021-02-10"))
+        );
+        let h = b.holding.as_ref().unwrap();
+        assert_eq!((h.ownership, h.format), ("owned", Some("print")));
+        assert_eq!(p.books[1].id, "storygraph:dune|frank herbert");
+        assert_eq!(p.books[1].plan.as_ref().unwrap().status, "reading");
+        assert_eq!(p.books[2].plan.as_ref().unwrap().status, "abandoned");
+        assert_eq!(p.notes[0].text, "Strange and lovely.");
     }
 
     #[test]
