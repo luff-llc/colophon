@@ -5,10 +5,12 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.test.fail
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * LUFF apps on one Android device (Colophon 0.6, `ColophonDevice`): each app its own member with its own key, the
@@ -21,14 +23,15 @@ class DeviceAppsTest {
     private val base = "https://home-device.test/v1/accounts/kotlin"
 
     /** One app on the test device: its own medium, key, directory and note; its siblings are the other apps' answers. */
-    private inner class App(val name: String, namespace: String, private val apps: MutableList<App>, home: RelayHome? = null) {
+    private inner class App(val name: String, namespace: String, private val apps: MutableList<App>, home: RelayHome? = null,
+                            transport: HomeTransport? = home?.transport()) {
         val medium = MemoryMedium()
         val dir: File = Files.createTempDirectory("colophon-device-app-").toFile()
         val notes = FileDeviceNote(File(dir, "note.json"))
         val answers = DeviceSiblingAnswers(notes, medium)
         val device: DeviceApp = DeviceApp(appName = name, deviceLabel = "Test phone", namespaces = listOf(namespace), medium = medium,
             privateDirectory = File(dir, "session"), memberKeys = SoftwareKeys(), deviceSecrets = MemoryDeviceSecrets(), notes = notes,
-            siblings = { apps.filter { it !== this }.map { it.sibling() } }, homeTransport = home?.transport())
+            siblings = { apps.filter { it !== this }.map { it.sibling() } }, homeTransport = transport)
         val sessions = ArrayList<ColophonSession>()
         fun sibling() = object : DeviceSibling {
             override val name: String = this@App.name
@@ -208,6 +211,44 @@ class DeviceAppsTest {
 
     private suspend fun refused(block: suspend () -> Unit) {
         try { block(); fail("expected a refusal") } catch (_: SessionError.DestinationChanged) {}
+    }
+
+    @Test(timeout = 60_000)
+    fun aTestLibrarySyncsAtItsProvisionedAddress() = runBlocking<Unit> {
+        val homeBase = "https://localhost/v1/libraries/"
+        var relay: RelayHome? = null
+        lateinit var slotTransport: HomeTransport
+        val homeCalls = AtomicInteger()
+        val app = App("Reader", "notes", mutableListOf(), transport = HomeTransport { request ->
+            slotTransport.send(request).also { homeCalls.incrementAndGet() }
+        })
+        val settings = LibraryFlowSettings(appName = app.name, relyingParty = "example.org",
+            homeFor = { homeBase + it }, homeLabel = "Test home", homeRequest = { account, address ->
+                RelayHome(address).also {
+                    relay = it
+                    it.start(account)
+                    slotTransport = it.transport()
+                }.memberRequest(account)
+            })
+        settings.enableTestLibraryExpiry(1.minutes, homeBase)
+        val passkeys = object : LibraryPasskeys {
+            override suspend fun register(account: String, name: String): RegisteredPasskey = error("Unexpected passkey registration")
+            override fun authenticator(): PasskeyAuthenticator = error("Unexpected passkey assertion")
+            override fun restore(descriptor: ByteArray): AsyncKeyProvider = error("Unexpected passkey restore")
+            override fun isCancellation(error: Throwable): Boolean = false
+        }
+        val flow = DeviceLibraryFlow(app.device, settings, passkeys, SoftwareKeys())
+        try {
+            flow.start()
+            val session = app.keep(assertIs<LibraryFlowState.Open>(flow.state.value).session)
+            assertEquals(homeBase + session.libraryId, app.notes.read()?.home?.trimEnd('/'))
+            write(session, "notes", "expiry")
+            settle(session)
+            assertTrue(homeCalls.get() > 0, "The first session must sync at the appointed library endpoint")
+        } finally {
+            app.close()
+            relay?.stop()
+        }
     }
 
     private suspend fun settle(session: ColophonSession) {

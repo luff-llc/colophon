@@ -26,6 +26,11 @@ public struct LibraryFlowSettings: Sendable {
     /// The library the person's purchase pays for (no setup code), or a rented home's setup code sets up, and its place.
     public let findHosted: (@Sendable (_ setupCode: String?) async -> (account: String, home: URL)?)?
 
+    #if DEBUG
+    /// Lifetime for libraries created by UI tests on a staging or loopback home.
+    public var testLibraryExpiry: Duration? = nil
+    #endif
+
     public init(appName: String, defaultHomeBase: URL, defaultHomeLabel: String, relyingParty: String,
                 otherApps: [String] = [], nudgeItemCount: Int = 20, nudgeAge: TimeInterval = 7 * 86_400,
                 now: @escaping @Sendable () -> Date = { Date() },
@@ -205,14 +210,18 @@ public struct ExistingLibrary: Sendable {
         self.ceremonies = ceremonies
     }
 
+    /// Opens this device's library.
     public func start() async {
-        await start(expires: nil)
+        guard allowsDeviceLibraryActions, !isWorking, session == nil, pendingAdoption == nil else { return }
+        await performLaunch(expires: testLibraryExpiry)
     }
 
-    /// Opens this device's library. Tests may give a new library a lifetime on their test home.
-    public func start(expires: Duration?) async {
-        guard allowsDeviceLibraryActions, !isWorking, session == nil, pendingAdoption == nil else { return }
-        await performLaunch(expires: expires)
+    private var testLibraryExpiry: Duration? {
+        #if DEBUG
+        settings.testLibraryExpiry
+        #else
+        nil
+        #endif
     }
 
     /// Preview combining the open library into another open library.
@@ -247,8 +256,9 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
-    /// Create a new library and close the open library into it. Tests may give the new library a lifetime.
-    public func combineIntoNew(label: String, expires: Duration? = nil) async {
+    /// Create a new library and close the open library into it.
+    public func combineIntoNew(label: String) async {
+        let expires = testLibraryExpiry
         await performCombine { source in
             guard let home = provisionedHome() else {
                 if expires != nil { throw LibraryExpiryFailure.home }

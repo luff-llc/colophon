@@ -86,8 +86,15 @@ public struct DeviceRequest: Sendable {
     }
 
     public static func create(_ app: DeviceApp, home: HomeConfiguration?, owner: any AsyncKeyProvider,
-                              recoveryKeys: (any AsyncKeyProvider)? = nil, additionalControllers: [AdditionalController] = [],
-                              expires: Duration? = nil) async throws -> ColophonSession {
+                              recoveryKeys: (any AsyncKeyProvider)? = nil,
+                              additionalControllers: [AdditionalController] = []) async throws -> ColophonSession {
+        try await create(app, home: home, owner: owner, recoveryKeys: recoveryKeys,
+                         additionalControllers: additionalControllers, expires: nil)
+    }
+
+    static func create(_ app: DeviceApp, home: HomeConfiguration?, owner: any AsyncKeyProvider,
+                       recoveryKeys: (any AsyncKeyProvider)? = nil, additionalControllers: [AdditionalController] = [],
+                       expires: Duration?) async throws -> ColophonSession {
         guard try app.keychain.account() == nil else { throw SessionError.destinationChanged }
         guard home?.isAllowed != false else { throw SessionError.insecureHome }
         let expiry = try LibraryExpirySpec.checked(expires, home: home, now: app.now())

@@ -34,18 +34,26 @@ import ColophonKeys
         #expect(successor.label == nil)
     }
 
+    #if DEBUG
     @Test(arguments: [false, true])
+    #else
+    @Test(arguments: [false])
+    #endif
     func combinesSavedItemsIntoANewNamedLibrary(expiring: Bool) async throws {
         let fixture = try Fixture(expiring: expiring)
         let expires: Duration? = expiring ? .seconds(60) : nil
         let home = FlowHome()
         let app = fixture.app("Reader", folder: true, transport: home)
-        let flow = fixture.flow(app, named: "Reader", homeRequest: { id, address in
+        let flow = fixture.flow(app, named: "Reader", testLibraryExpiry: expires, homeRequest: { id, address in
             try await home.request(account: id, address: address)
         })
-        await flow.start(expires: expires)
+        await flow.start()
         let source = try #require(flow.session)
         defer { source.stopSync() }
+        let deadline = try await source.worker.withCombineReader { reader in
+            try await reader.engine.run { try $0.testCopyExpiryMs() }
+        }
+        #expect((deadline != nil) == expiring)
         try await source.ensureCatalog()
         let link = try #require(URL(string: "https://example.org/reading"))
         _ = try await source.perform(.saveLink(url: link, title: "Reading"), observed: source.observedRevision)
@@ -54,7 +62,7 @@ import ColophonKeys
         #expect(plan.countsByKind == [.init(label: "saved items", count: 1)])
         #expect(flow.combineState == .idle)
 
-        await flow.combineIntoNew(label: "Reading at home", expires: expires)
+        await flow.combineIntoNew(label: "Reading at home")
         guard case .done(let kept) = flow.combineState else {
             Issue.record("Expected a completed combine, got \(flow.combineState)")
             return
@@ -1236,11 +1244,17 @@ import ColophonKeys
 
         @MainActor func flow(_ app: DeviceApp, named name: String,
                              ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies(),
+                             testLibraryExpiry: Duration? = nil,
                              homeRequest: (@Sendable (String, URL) async throws -> Data)? = nil) -> DeviceLibraryFlow {
-            DeviceLibraryFlow(app: app, settings: LibraryFlowSettings(appName: name, defaultHomeBase: homeBase,
-                                                                     defaultHomeLabel: "Home", relyingParty: "example.org",
-                                                                     now: app.now, homeRequest: homeRequest),
-                              ceremonies: ceremonies)
+            #if DEBUG
+            var settings = LibraryFlowSettings(appName: name, defaultHomeBase: homeBase, defaultHomeLabel: "Home",
+                                               relyingParty: "example.org", now: app.now, homeRequest: homeRequest)
+            settings.testLibraryExpiry = testLibraryExpiry
+            #else
+            let settings = LibraryFlowSettings(appName: name, defaultHomeBase: homeBase, defaultHomeLabel: "Home",
+                                               relyingParty: "example.org", now: app.now, homeRequest: homeRequest)
+            #endif
+            return DeviceLibraryFlow(app: app, settings: settings, ceremonies: ceremonies)
         }
 
         @MainActor func libraryWithPasskey(_ passkey: TestPasskey) async throws -> (String, SimHome) {
