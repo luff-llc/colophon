@@ -15,6 +15,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
     /// "this iPhone", "This iPhone".
     var thisDevice: String { "this \(device)" }
     var capitalThisDevice: String { "This \(device)" }
+    /// The name this device's key goes by in the library, such as "iPhone".
+    public var deviceName: String { device }
 
     /// "3 books", "1 book" (a plain English plural: the app gives the plural, the singular drops a final "s").
     func count(_ n: Int) -> String {
@@ -147,6 +149,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     public enum Controls {
         public static let usePasskey = "Use Passkey"
+        public static let done = "Done"
         static let showCode = "Show Code"
         static let showCodeInstead = "Ask Another Device Instead"
         public static let setAside = "Set Aside and Start Fresh"
