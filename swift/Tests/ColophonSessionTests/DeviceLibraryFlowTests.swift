@@ -1044,8 +1044,8 @@ import ColophonKeys
                 .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
             let assertion = try selected.assert(from: "https://\(rpID)", challenge: text, prfSalt: prfSalt)
             return AssertionResult(credentialID: credential, signature: assertion.signature,
-                                   authenticatorData: try #require(assertion.authenticatorData),
-                                   clientData: try #require(assertion.clientData), prfOutput: assertion.prf, userHandle: handle)
+                                   authenticatorData: assertion.authenticatorData,
+                                   clientData: assertion.clientData, prfOutput: assertion.prf, userHandle: handle)
         }
     }
 

@@ -2,4 +2,7 @@
 
 pub mod v05;
 
+#[cfg(all(feature = "native05", target_vendor = "apple"))]
+mod apple_seed;
+
 uniffi::setup_scaffolding!();

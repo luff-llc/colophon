@@ -273,6 +273,10 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// silently and ends in `.open(.created)`. If a passkey for a library is immediately
     /// available, the system sheet appears by itself.
     func start() async
+    #if DEBUG
+    /// Opens a copied library using an already admitted CLI member. Call before `start()`.
+    func openRehearsal(address: String, keyFile: URL, scratch: URL) async throws
+    #endif
     func acknowledgeArrival()
     func dismissNotice()
     func passkeyNudgeShown()
@@ -334,6 +338,9 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
 }
 
 public extension LibraryFlow {
+    #if DEBUG
+    func openRehearsal(address: String, keyFile: URL, scratch: URL) async throws { throw SessionError.notReady }
+    #endif
     /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent
     /// (`colophon request --account <ID> --home <address>`) to name this library. Nil without an open library and a home.
     var libraryAddress: String? { nil }

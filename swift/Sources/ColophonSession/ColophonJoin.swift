@@ -151,6 +151,15 @@ public struct ColophonJoin: Sendable {
         try await fetchHistory(using: nil)
     }
 
+    #if DEBUG
+    func fetchExistingMemberHistory(request: Data) async throws -> [String: Data] {
+        guard case .admitted(let history) = try await fetchHistory(using: request) else {
+            throw SessionError.notReady
+        }
+        return history.files
+    }
+    #endif
+
     private func fetchHistory(using original: Data?) async throws -> JoinHistory {
         let member = try await memberID()
         var attempt = 0

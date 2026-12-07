@@ -920,10 +920,16 @@ actor SessionWorker {
 
     private func requestPath(_ id: String) -> String { OwnRequest.path(id) }
     private func ownRequestBytes() async throws -> Data {
+        #if DEBUG
+        guard !configuration.rehearsal else { throw SessionError.notReady }
+        #endif
         guard let account = accountID, memberID != nil else { throw SessionError.notReady }
         return try await OwnRequest.make(configuration, keys: memberKeys, account: account, nowMs: nowMs)
     }
     private func ensureOwnRequest() async throws {
+        #if DEBUG
+        guard !configuration.rehearsal else { throw SessionError.notReady }
+        #endif
         guard let id = memberID else { return }
         guard let account = accountID else { throw SessionError.notReady }
         _ = try await OwnRequest.ensure(configuration, medium: try storage(), keys: memberKeys, account: account, memberID: id, nowMs: nowMs)
@@ -1548,6 +1554,9 @@ actor SessionWorker {
 
     func create() async throws -> SessionSnapshot {
         try await gated {
+            #if DEBUG
+            guard !configuration.rehearsal else { throw SessionError.notReady }
+            #endif
             try loadJournal()
             guard engine == nil, journal.account == nil, try storage().listing().allSatisfy({ !$0.path.hasPrefix("authority/") }) else {
                 throw SessionError.destinationChanged
@@ -1976,6 +1985,9 @@ actor SessionWorker {
         if let configured = homeConfigurations.first(where: { configured in home.endpoints.contains { base($0) == base(configured.endpoint.absoluteString) } }) {
             return configured
         }
+        #if DEBUG
+        guard !configuration.rehearsal else { return nil }
+        #endif
         guard home.status != .unknown, let first = home.endpoints.first, let url = URL(string: base(first)) else { return nil }
         let template = homeConfigurations.first
         return HomeConfiguration(endpoint: url, label: home.label.isEmpty ? (url.host() ?? "Home") : home.label,
