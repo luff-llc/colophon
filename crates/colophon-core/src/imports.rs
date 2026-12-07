@@ -844,6 +844,14 @@ pub fn translate_revision_fields(
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CombinePlan {
+    /// The closing library's verified label.
+    pub closing_library_name: Option<String>,
+    /// The kept library's verified label.
+    pub kept_library_name: Option<String>,
+    /// Keys newly named by the kept library's proposed law.
+    pub key_access: Vec<String>,
+    /// Devices newly named by the kept library's proposed law.
+    pub device_access: Vec<String>,
     /// Successor already attested by the source history, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub combined_into: Option<CombinedLibrary>,
@@ -855,6 +863,8 @@ pub struct CombinePlan {
     pub open_kept_library: Option<String>,
     /// Number of source operations by namespace and kind.
     pub operations: BTreeMap<String, BTreeMap<String, usize>>,
+    /// The built-in operation kinds in the source, for clients grouping counts by domain.
+    pub known_kinds: BTreeMap<String, Vec<String>>,
     /// Operations already published with the same source identity.
     pub already_imported: usize,
     /// Distinct shared objects recognized by the domain reducers.
@@ -881,14 +891,12 @@ pub trait CombineHost {
     /// A host error can carry a core refusal.
     type Error: From<Failure>;
 
-    /// The source replica which will sign and publish the close.
-    fn source(&self) -> &Account;
-    /// Replicas selected for reading the source namespaces.
-    fn source_readers(&self) -> Vec<&Account>;
-    /// The current destination replica used to import records.
-    fn destination(&self) -> &Account;
-    /// The kept library's amend session. It is needed only when its law changes.
-    fn destination_owner(&self) -> &Account;
+    /// Borrow the source signer, source readers, destination reader and destination signer
+    /// together. The borrow ends before the next effect so hosts can use the engines to write.
+    fn inspect<T>(
+        &self,
+        f: impl FnOnce(&Account, &[&Account], &Account, &Account) -> TransferResult<T>,
+    ) -> std::result::Result<T, Self::Error>;
     /// Store the imports in the kept replica.
     fn import(
         &mut self,
@@ -1200,6 +1208,23 @@ impl Account {
             .collect();
         spaces.sort();
         spaces
+    }
+
+    /// An import access change still being considered for this exact signed request.
+    pub fn pending_combine_import(&self, request: &[u8]) -> Option<crate::v05::account::PendingTransition> {
+        use crate::v05::encoding::{decode_base64, digest, strict_parse};
+        let pending = self.pending();
+        self.objects().pending.iter().find_map(|envelope| {
+            let envelope = strict_parse(envelope).ok()?;
+            let body = decode_base64(envelope["body"].as_str()?, 1 << 22).ok()?;
+            let transition = strict_parse(&body).ok()?;
+            let held = decode_base64(transition["change"]["grant"]["request"].as_str()?, 1 << 16).ok()?;
+            if held != request || transition["change"]["grant"]["terms"]["import"] != true {
+                return None;
+            }
+            let id = digest(&body);
+            pending.iter().find(|p| p.digest == id).cloned()
+        })
     }
 
     /// Prepare one admitted operation for Engine::begin_import. A retry that finds the
@@ -1520,6 +1545,50 @@ impl Account {
         Ok(self.preview_empty_destination(imports, operations, counts))
     }
 
+    /// The CLI and SDK preview of a combine into a new library.
+    pub fn combine_new_preview(&self, readers: &[&Account]) -> TransferResult<Value> {
+        let mut value = json!(self.combine_new_plan(readers)?);
+        value["operations"] = value["counts"].take();
+        value["intoNew"] = json!(true);
+        value["closingLibraryName"] = json!(self.combine_source_label(readers));
+        value["appAccess"] = json!(self.combine_app_access(None));
+        value["knownKinds"] = json!(self.combine_known_kinds());
+        Ok(value)
+    }
+
+    fn combine_known_kinds(&self) -> BTreeMap<String, Vec<String>> {
+        self.d.auth.namespaces().iter().filter_map(|space| {
+            let module = self.modules().module(space)?;
+            let kinds = module.operations().into_iter().map(|operation| operation.name).collect();
+            Some((space.clone(), kinds))
+        }).collect()
+    }
+
+    fn combine_source_label(&self, readers: &[&Account]) -> Option<String> {
+        readers.iter().filter(|reader| reader.id() == self.id() && reader.head() == self.head())
+            .find_map(|reader| reader.library_display_label())
+            .or_else(|| self.library_label())
+    }
+
+    fn combine_app_access(&self, kept: Option<&Account>) -> Vec<Value> {
+        self.d.auth.state().members().iter()
+            .filter(|m| {
+                let id = m.request.member_id();
+                m.request.kind == crate::v05::members::MemberKind::App
+                    && m.revoked_seq.is_none()
+                    && m.expires_ms.is_none_or(|end| end >= self.now_ms)
+                    && self.d.auth.state().member_granted_at(&id, false, self.now_ms)
+                    && kept.is_none_or(|into| {
+                        !into.d.auth.state().member_granted_at(&id, false, into.now_ms)
+                    })
+            })
+            .map(|m| {
+                json!({"label":m.request.label, "member":m.request.member_id(),
+                    "records":m.terms.records(), "expiresMs":m.expires_ms})
+            })
+            .collect()
+    }
+
     /// Select the import grant wait from the destination's creation state.
     pub fn import_grant_delay(&self, destination: ImportDestination) -> u64 {
         match destination {
@@ -1610,30 +1679,10 @@ impl Account {
                 blockers.insert(error.detail().to_owned());
             }
         }
-        let app_access = from
-            .d
-            .auth
-            .state()
-            .members()
-            .iter()
-            .filter(|m| {
-                m.request.kind == crate::v05::members::MemberKind::App
-                    && m.revoked_seq.is_none()
-                    && m.expires_ms.is_none_or(|end| end >= from.now_ms)
-                    && from.d.auth.state().member_granted_at(
-                        &m.request.member_id(),
-                        false,
-                        from.now_ms,
-                    )
-            })
-            .map(|m| {
-                json!({"label":m.request.label, "member":m.request.member_id(),
-                "records":m.terms.records(), "expiresMs":m.expires_ms})
-            })
-            .collect::<Vec<_>>();
+        let app_access = from.combine_app_access(Some(into));
         if !app_access.is_empty() {
             blockers.insert(
-                "Apps need a membership request signed for the kept library and new shares.".into(),
+                "Apps need to ask for access in the kept library.".into(),
             );
         }
         let (mut imports, source_operations) = if from.is_combined_frozen() {
@@ -1652,16 +1701,34 @@ impl Account {
         let prepared = into.plan_writes(&source_operations, false, &mut imports);
         let preview = into.law_preview(&draft)?;
         let check = into.law_check(&draft)?;
+        let before = colophon_law::law_keys(into.d.auth.state().law_in_force());
+        let after = colophon_law::law_keys(&draft);
+        let newly_named = |id: &String| after.contains(id) && !before.contains(id);
+        let key_access = from.controllers().into_iter()
+            .filter(|key| newly_named(&key.id))
+            .map(|key| key.label)
+            .collect::<BTreeSet<_>>()
+            .into_iter().collect();
+        let device_access = from.members().into_iter()
+            .filter(|item| item.member.kind == crate::model::MemberKind::Device && newly_named(&item.member.id))
+            .map(|item| item.member.label)
+            .collect::<BTreeSet<_>>()
+            .into_iter().collect();
         Ok(CombinePlan {
+            closing_library_name: from.combine_source_label(readers),
+            kept_library_name: into.library_label(),
+            key_access,
+            device_access,
             status: successor
                 .as_ref()
-                .map(|s| format!("Combined into {}", s.name())),
+                .map(|s| format!("Combined into {}", s.label.as_deref().unwrap_or("another library"))),
             open_kept_library: successor
                 .as_ref()
                 .map(|s| format!("{} {}", s.into, s.address)),
             combined_into: successor,
             app_access,
             operations,
+            known_kinds: from.combine_known_kinds(),
             already_imported: prepared.already_imported,
             items_present_in_both: prepared.shared.len(),
             conflicts_expected: imports
@@ -1843,17 +1910,18 @@ impl Account {
         host: &mut H,
         labels: &[String],
     ) -> std::result::Result<ImportReport, H::Error> {
-        let into = host.destination();
-        require(
-            into.import_grant_delay(ImportDestination::New) == 0
-                && into.records().is_empty()
-                && into
-                    .d
-                    .auth
-                    .member(into.identity().id())
-                    .is_some_and(|member| member.terms.import()),
-            "the new kept library must be empty and have an initial import grant",
-        )?;
+        host.inspect(|_, _, into, _| {
+            require(
+                into.import_grant_delay(ImportDestination::New) == 0
+                    && into.records().is_empty()
+                    && into
+                        .d
+                        .auth
+                        .member(into.identity().id())
+                        .is_some_and(|member| member.terms.import()),
+                "the new kept library must be empty and have an initial import grant",
+            )
+        })?;
         Self::combine_run(host, labels)
     }
 
@@ -1862,52 +1930,52 @@ impl Account {
         host: &mut H,
         labels: &[String],
     ) -> std::result::Result<ImportReport, H::Error> {
-        let from = host.source();
-        let into = host.destination();
-        require(from.id() != into.id(), "choose two different libraries")?;
-        if let Some(successor) = from.combined_into() {
-            require(
-                &successor.into == into.id(),
-                "the source names a different kept library",
-            )?;
-            if from.is_combined_frozen() {
-                host.publish_source()?;
-                return Ok(ImportReport::default());
+        let prepared = host.inspect(|from, readers, into, owner| {
+            require(from.id() != into.id(), "choose two different libraries")?;
+            if let Some(successor) = from.combined_into() {
+                require(
+                    &successor.into == into.id(),
+                    "the source names a different kept library",
+                )?;
+                if from.is_combined_frozen() {
+                    return Ok(None);
+                }
             }
-        }
-        into.require_writable()?;
-        let to = into.id().clone();
-        let address = match from.combined_into() {
-            Some(successor) => successor.address.clone(),
-            None => into.combine_address()?,
+            into.require_writable()?;
+            let address = match from.combined_into() {
+                Some(successor) => successor.address.clone(),
+                None => into.combine_address()?,
+            };
+            let source_signer = from.identity().id().to_owned();
+            from.check_combine_amend(&source_signer)?;
+            require(
+                owner.id() == into.id(),
+                "the destination key must be from the kept library",
+            )?;
+            let kept_signer = owner.identity().id().to_owned();
+            let adoption = Self::begin_combine_law_evidence(from, owner, labels, &kept_signer)?;
+            if adoption.is_some() {
+                owner.check_combine_amend(&kept_signer)?;
+            }
+            let (mut report, operations) = from.combine_operations(readers)?;
+            let imports = into.plan_writes(&operations, false, &mut report);
+            report.require_clear()?;
+            Ok(Some((into.id().clone(), address, source_signer, kept_signer, adoption, report, imports.writes)))
+        })?;
+        let Some((to, address, source_signer, kept_signer, adoption, report, writes)) = prepared else {
+            host.publish_source()?;
+            return Ok(ImportReport::default());
         };
-        let source_signer = from.identity().id().to_owned();
-        from.check_combine_amend(&source_signer)?;
-        let owner = host.destination_owner();
-        require(
-            owner.id() == into.id(),
-            "the destination owner must be from the kept library",
-        )?;
-        let kept_signer = owner.identity().id().to_owned();
-        let adoption = Self::begin_combine_law_evidence(from, owner, labels, &kept_signer)?;
-        if adoption.is_some() {
-            owner.check_combine_amend(&kept_signer)?;
-        }
-        let (mut report, operations) = from.combine_operations(&host.source_readers())?;
-        let imports = into.plan_writes(&operations, false, &mut report);
-        report.require_clear()?;
-        if !imports.writes.is_empty() {
-            host.import(imports.writes)?;
+        if !writes.is_empty() {
+            host.import(writes)?;
         }
         if let Some(prior) = adoption {
             // Obtaining an import grant can advance the kept library's authority head.
             // Prepare the same law again against the head that will record it.
-            if let Some(adoption) = Self::begin_combine_law_evidence(
-                host.source(),
-                host.destination_owner(),
-                labels,
-                &kept_signer,
-            )? {
+            let adoption = host.inspect(|from, _, _, owner| {
+                Self::begin_combine_law_evidence(from, owner, labels, &kept_signer)
+            })?;
+            if let Some(adoption) = adoption {
                 require(
                     prior.change() == adoption.change(),
                     "the kept library's law changed during import",
@@ -1916,24 +1984,25 @@ impl Account {
             }
         }
         host.publish_destination()?;
-        if host.source().combined_into().is_none() {
-            let action = host.source().begin_library_combined(
-                to.clone(),
-                address,
-                std::slice::from_ref(&source_signer),
-            )?;
+        let action = host.inspect(|from, _, into, _| {
+            if from.combined_into().is_some() {
+                return Ok(None);
+            }
+            from.begin_library_combined(
+                to.clone(), address, into.library_label(), std::slice::from_ref(&source_signer),
+            ).map(Some)
+        })?;
+        if let Some(action) = action {
             host.record_successor(action)?;
         }
-        require(
-            host.source()
-                .combined_into()
-                .is_some_and(|successor| successor.into == to),
-            "the source must attest this kept library before freezing",
-        )?;
-        let freeze = LawChange::Amend(Law::single(Validator::Nobody));
-        let freeze = host
-            .source()
-            .begin_law_evidence(freeze, vec![], &[source_signer])?;
+        let freeze = host.inspect(|from, _, _, _| {
+            require(
+                from.combined_into().is_some_and(|successor| successor.into == to),
+                "the source must attest this kept library before freezing",
+            )?;
+            let freeze = LawChange::Amend(Law::single(Validator::Nobody));
+            from.begin_law_evidence(freeze, vec![], &[source_signer])
+        })?;
         host.freeze(freeze)?;
         host.publish_source()?;
         Ok(report)

@@ -15,6 +15,43 @@ struct StagedBlob: Sendable {
 }
 
 extension SessionWorker {
+    func sealCombineBlobs(in json: String, space: String, from source: ColophonSession) async throws -> String {
+        guard var batch = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              var children = batch["children"] as? [[String: Any]] else { throw CombineFailure.itemsUnavailable }
+        let engine = try await requireOpenEngine()
+        for index in children.indices where children[index]["kind"] as? String == "colophon.blobPublish" {
+            guard var payload = children[index]["payload"] as? [String: Any],
+                  let manifest = payload["manifest"] as? [String: Any],
+                  let descriptor = manifest["descriptor"] as? [String: Any],
+                  let digest = descriptor["digest"] as? String, let size = descriptor["size"] as? Int,
+                  let mediaType = descriptor["mediaType"] as? String else { throw CombineFailure.itemsUnavailable }
+            let availability = try await engine.run { try $0.blobAvailability(namespace: space, digest: digest) }
+            if availability.state == .complete {
+                let held = try await engine.run { try $0.blobManifestJson(namespace: space, digest: digest) }
+                if let envelope = try JSONSerialization.jsonObject(with: Data(held.utf8)) as? [String: Any],
+                   let value = envelope["value"] as? [String: Any],
+                   let current = (value["manifest"] as? [String: Any]) ?? (value["descriptor"] == nil ? nil : value),
+                   Self.canonicalJSON(current["descriptor"] ?? [:]) == Self.canonicalJSON(descriptor) {
+                    payload["manifest"] = current
+                    children[index]["payload"] = payload
+                    continue
+                }
+            }
+            let file = try await source.blobFile(namespace: space, digest: digest)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let writer = try await engine.run { engine in
+                try withEntropy(32) { try engine.beginBlob(namespace: space, mediaType: mediaType, entropy: $0) }
+            }
+            let sealed = try await BlobIO.store(.file(file), writer: writer, medium: storage(),
+                                                expected: .init(digest: digest, size: size), progress: nil)
+            payload["manifest"] = try JSONSerialization.jsonObject(with: sealed)
+            children[index]["payload"] = payload
+        }
+        batch["children"] = children
+        guard let sealed = Self.canonicalJSON(batch) else { throw CombineFailure.itemsUnavailable }
+        return sealed
+    }
+
     /// The engine half of an upload, inside the gate and quick: the published manifest when identical content is
     /// already published, else a blob writer and the medium to store its chunks in. The chunks themselves are
     /// encrypted and stored outside the gate (`BlobIO.store`), so a large upload holds no other session operation.

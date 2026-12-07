@@ -36,9 +36,7 @@ public struct LibrarySuccessor: Decodable, Equatable, Sendable {
     public let into: String
     public let address: String
     public let at: String
-
-    public var name: String { address.split(separator: "/").last.map(String.init) ?? address }
-    public var status: String { "Combined into \(name)" }
+    public let label: String?
 }
 
 /// How the person arrived at an open library. Each value is reported once.

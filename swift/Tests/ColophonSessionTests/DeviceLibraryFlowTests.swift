@@ -6,6 +6,119 @@ import ColophonKeys
 
 #if DEBUG || targetEnvironment(simulator)
 @MainActor struct DeviceLibraryFlowTests {
+    @Test func combinePreviewDecodesLabelsAndKeepsUnknownKinds() throws {
+        let json = """
+            {
+              "closingLibraryName": "Reading", "keptLibraryName": "At home",
+              "operations": {"notes":{"putCell":1},"reading.books":{"addBook":2,"cards":5},"reading.saved":{"capture":3},
+                "listening.podcasts":{"position":4}},
+              "knownKinds": {"notes":["putCell"],"reading.books":["addBook"],"reading.saved":["capture"],
+                "listening.podcasts":["position"]},
+              "itemsPresentInBoth": 2, "conflictsExpected": 1,
+              "keyAccess": ["Mac"], "deviceAccess": ["iPad"], "appAccess": [{"label":"Sepia"}],
+              "operationBlockers": [{"namespace":"reading.books","kind":"cards","count":3}]
+            }
+            """
+        let plan = try JSONDecoder().decode(CombinePlan.self, from: Data(json.utf8))
+        #expect(plan.closingLibraryName == "Reading")
+        #expect(plan.keptLibraryName == "At home")
+        #expect(plan.countsByKind.map(\.label) == ["books", "saved items", "notes", "listening positions", "cards"])
+        #expect(plan.countsByKind.map(\.count) == [2, 3, 1, 4, 5])
+        #expect(plan.itemsPresentInBoth == 2)
+        #expect(plan.conflictsExpected == 1)
+        #expect(plan.newAccess == ["Mac", "Sepia", "iPad"])
+        #expect(plan.itemsThatCannotBeCarried == [.init(label: "cards", count: 3)])
+
+        let earlier = Data(#"{"into":"kept","address":"https://home.example/kept","at":"2026-12-07T00:00:00Z"}"#.utf8)
+        let successor = try JSONDecoder().decode(LibrarySuccessor.self, from: earlier)
+        #expect(successor.label == nil)
+    }
+
+    @Test func combinesSavedItemsIntoANewNamedLibrary() async throws {
+        let fixture = try Fixture()
+        let home = FlowHome()
+        let app = fixture.app("Reader", folder: true, transport: home)
+        let flow = fixture.flow(app, named: "Reader", homeRequest: { id, address in
+            try await home.request(account: id, address: address)
+        })
+        await flow.start()
+        let source = try #require(flow.session)
+        defer { source.stopSync() }
+        try await source.ensureCatalog()
+        let link = try #require(URL(string: "https://example.org/reading"))
+        _ = try await source.perform(.saveLink(url: link, title: "Reading"), observed: source.observedRevision)
+        let plan = try await flow.previewCombineIntoNew()
+        #expect(plan.keptLibraryName == nil)
+        #expect(plan.countsByKind == [.init(label: "saved items", count: 1)])
+        #expect(flow.combineState == .idle)
+
+        await flow.combineIntoNew(label: "Reading at home")
+        guard case .done(let kept) = flow.combineState else {
+            Issue.record("Expected a completed combine, got \(flow.combineState)")
+            return
+        }
+        #expect(kept.label == "Reading at home")
+        #expect(flow.combinedInto == kept)
+        #expect(!source.hasUsableContent)
+        #expect(await home.containsRecords())
+        let reopened = fixture.flow(app, named: "Reader")
+        await reopened.start()
+        defer { reopened.session?.stopSync() }
+        #expect(reopened.combinedInto == kept)
+    }
+
+    @Test func combinesIntoAnExistingLibraryAfterAccessTakesEffect() async throws {
+        let fixture = try Fixture()
+        let clock = TestClock(Int64(Date().timeIntervalSince1970 * 1_000))
+        let home = fixture.home
+        home.now = { clock.now }
+        var keptApp = fixture.app("Kept", items: MemoryKeychainItems(), transport: home)
+        keptApp.deviceLabel = "Kept library"
+        keptApp.now = { clock.date }
+        let endpoint = try #require(URL(string: home.base + "/"))
+        let configuration = HomeConfiguration(endpoint: endpoint, request: { id in
+            home.setAccount(id)
+            return try home.memberRequest(account: id, createdMs: clock.now)
+        }, transport: home)
+        let kept = try await ColophonDevice.create(keptApp, home: configuration, owner: keptApp.keychain.ownerKeys)
+        defer { kept.stopSync() }
+        try #require(await kept.syncNow())
+
+        var closingApp = fixture.app("Closing")
+        closingApp.now = { clock.date }
+        let flow = fixture.flow(closingApp, named: "Reader")
+        await flow.start()
+        let source = try #require(flow.session)
+        defer { source.stopSync() }
+        try await source.ensureCatalog()
+        try await kept.ensureCatalog()
+        let link = try #require(URL(string: "https://example.org/reading"))
+        _ = try await source.perform(.saveLink(url: link, title: "Reading"), observed: source.observedRevision)
+        let preview = try await flow.previewCombine(into: kept)
+        #expect(preview.keptLibraryName == "Kept library")
+        #expect(preview.countsByKind == [.init(label: "saved items", count: 1)])
+
+        await flow.combine(into: kept)
+        guard case .failed(let message) = flow.combineState else {
+            Issue.record("Expected the kept library to wait for access, got \(flow.combineState)")
+            return
+        }
+        #expect(message == CombineFailure.pendingAccess.message)
+        #expect(source.hasUsableContent)
+        await kept.refresh()
+        let pending = try #require(kept.notices.pending.first { $0.components.contains("grant") })
+        clock.set(try #require(pending.dueMs) + 1_000)
+        await flow.combine(into: kept)
+        guard case .done(let successor) = flow.combineState else {
+            Issue.record("Expected a completed combine after the wait, got \(flow.combineState)")
+            return
+        }
+        #expect(successor.label == "Kept library")
+        #expect(!source.hasUsableContent)
+        let view = try await kept.view(namespace: "reading.saved")
+        #expect(String(decoding: view, as: UTF8.self).contains("Reading"))
+    }
+
     @Test(arguments: [false, true])
     func existingLibraryIsAdoptedAndSiblingOpensWithoutApproval(hosted: Bool) async throws {
         let fixture = try Fixture()
@@ -1052,6 +1165,8 @@ import ColophonKeys
     private actor FlowHome: HomeTransport {
         private var home: SimHome?
         var isReady: Bool { home != nil }
+
+        func containsRecords() -> Bool { home?.holds(prefix: "ops/").isEmpty == false }
 
         func request(account: String, address: URL) throws -> Data {
             let home = SimHome(base: address.absoluteString)
