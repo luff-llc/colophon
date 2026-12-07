@@ -1442,27 +1442,33 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         Err(d) => return Err(CliError::refused(&d.reason, &d.detail)),
     };
     s.act(action)?;
-    let published = match s.sync(env) {
-        Ok(_) => true,
+    // Written on this machine either way; a refused or failed publication exits as `call` does.
+    let (published, sync, exit) = match s.sync(env) {
+        Ok(_) => (true, Value::Null, 0),
         Err(e) => {
             env.say(&format!(
                 "written on this machine, not yet published: {}",
                 e.detail()
             ));
-            false
+            (false, e.to_json(), e.exit_code())
         }
     };
-    Ok(ok(
-        json!({"ok": true, "namespace": ns, "kind": kind, "published": published}),
-        format!(
+    let mut value = json!({"ok": true, "namespace": ns, "kind": kind, "published": published});
+    if !published {
+        value["sync"] = sync;
+    }
+    Ok(Reply {
+        value,
+        text: Some(format!(
             "Wrote {kind} in {ns}{}.",
             if published {
                 ""
             } else {
                 " (not yet published)"
             }
-        ),
-    ))
+        )),
+        exit,
+    })
 }
 
 fn read_namespace(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
