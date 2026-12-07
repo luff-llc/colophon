@@ -170,7 +170,27 @@ fn a_javascript_owner_directory_moves_and_administers_the_library() {
     std::env::remove_var("COLOPHON_PROVISION_TOKEN");
     let created = created.unwrap();
     let account = created["account"].as_str().unwrap().to_string();
-    let old_device = created["device"].as_str().unwrap().to_string();
+    let kinds = tmp.join("kinds.json");
+    std::fs::write(
+        &kinds,
+        json!([{"name": "task", "version": 1, "merge": "fields", "maxBytes": 200, "required": ["status"],
+                "fields": {"status": {"type": "string"}}}])
+        .to_string(),
+    )
+    .unwrap();
+    let added = run(
+        &made,
+        p,
+        &[
+            "namespace",
+            "add",
+            "later",
+            "--kinds",
+            kinds.to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+    let old_device = added["device"].as_str().unwrap().to_string();
 
     // A key that controls no slot: refused, and nothing is left behind.
     let stranger = tmp.join("stranger");
@@ -200,15 +220,23 @@ fn a_javascript_owner_directory_moves_and_administers_the_library() {
     // A second run refuses: this directory already holds the library's key.
     assert!(run(&new, p, &["migrate", old.to_str().unwrap()]).is_err());
 
-    // The moved owner administers the library: a namespace is added.
-    let kinds = tmp.join("kinds.json");
-    std::fs::write(
-        &kinds,
-        json!([{"name": "task", "version": 1, "merge": "fields", "maxBytes": 200, "required": ["status"],
-                "fields": {"status": {"type": "string"}}}])
-        .to_string(),
+    // The fresh device writes every namespace the account declares, the later one included.
+    let device: Value = serde_json::from_slice(
+        &std::fs::read(new.join(&account).join("device/member.json")).unwrap(),
     )
     .unwrap();
+    assert!(
+        device["namespaces"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("later")),
+        "{device}"
+    );
+    // Without --kinds, a declared namespace is only given to the device; an unknown one is refused.
+    run(&new, p, &["namespace", "add", "later"]).unwrap();
+    assert!(run(&new, p, &["namespace", "add", "nothere"]).is_err());
+
+    // The moved owner administers the library: a namespace is added, then a second kind in it.
     run(
         &new,
         p,
@@ -221,7 +249,29 @@ fn a_javascript_owner_directory_moves_and_administers_the_library() {
         ],
     )
     .unwrap();
+    let result = tmp.join("result.json");
+    std::fs::write(
+        &result,
+        json!({"name": "result", "version": 1, "merge": "fields", "maxBytes": 200,
+               "required": ["outcome"], "fields": {"outcome": {"type": "string"}}})
+        .to_string(),
+    )
+    .unwrap();
+    run(
+        &new,
+        p,
+        &["kinds", "update", "checks", result.to_str().unwrap()],
+    )
+    .unwrap();
     let listed = run(&new, p, &["namespaces"]).unwrap();
+    let checks = listed["namespaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["namespace"] == "checks")
+        .cloned()
+        .unwrap();
+    assert_eq!(checks["kinds"].as_array().unwrap().len(), 2, "{checks}");
     assert!(
         listed["namespaces"]
             .as_array()

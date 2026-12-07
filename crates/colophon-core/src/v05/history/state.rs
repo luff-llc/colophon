@@ -214,9 +214,10 @@ pub struct State {
     /// The kind documents of each namespace a `namespace.add` declared with them.
     #[serde(default, with = "kinds_by_namespace")]
     kinds: BTreeMap<String, Arc<Kinds>>,
-    /// The outgoing document and the sequence that replaced it, in authority order.
+    /// The outgoing document and the sequence that replaced it, in authority order; `None`
+    /// for a kind that `kind.update` added, before which no document applies.
     #[serde(default)]
-    kind_history: BTreeMap<String, BTreeMap<String, Vec<(u64, Kinds)>>>,
+    kind_history: BTreeMap<String, BTreeMap<String, Vec<(u64, Option<Kinds>)>>>,
     #[serde(default)]
     member_links: BTreeMap<String, Value>,
     #[serde(default)]
@@ -359,7 +360,7 @@ impl State {
         if let Some(previous) = previous {
             let i = previous.partition_point(|(replaced, _)| *replaced <= seq);
             if let Some((_, document)) = previous.get(i) {
-                return document.get(name);
+                return document.as_ref().and_then(|d| d.get(name));
             }
         }
         self.kinds(namespace)?.get(name)
@@ -3492,17 +3493,19 @@ fn immediate(s: &State, e: &Entry) -> Step<State> {
         "kind.update" => {
             let (_, fields) = AuthorityHeader::split(v.clone())?;
             let (namespace, kind, next) = s.check_kind_update(fields)?;
-            let previous = s
-                .kinds(&namespace)
-                .and_then(|k| k.get(&kind.name))
-                .ok_or_else(|| malformed("kind.update: previous document is missing"))?;
+            // An added kind had no document before this entry: records citing earlier
+            // authority find none.
+            let previous = match s.kinds(&namespace).and_then(|k| k.get(&kind.name)) {
+                Some(p) => Some(Kinds::parse(vec![p.document.clone()])?),
+                None => None,
+            };
             charge_rate(&mut n, e, false)?;
             n.kind_history
                 .entry(namespace.clone())
                 .or_default()
                 .entry(kind.name)
                 .or_default()
-                .push((e.seq, Kinds::parse(vec![previous.document.clone()])?));
+                .push((e.seq, previous));
             n.kinds.insert(namespace, Arc::new(next));
         }
         "namespace.add" | "namespace.add.v2" => {

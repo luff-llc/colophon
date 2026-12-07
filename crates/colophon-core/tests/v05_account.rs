@@ -5631,6 +5631,67 @@ fn kinds_v2_update_uses_the_cited_document() {
 }
 
 #[test]
+fn kind_update_adds_a_kind_the_namespace_does_not_declare_yet() {
+    let mut f = create(&["notes"]);
+    kinds_v2_declare(&mut f, vec![]);
+    let member = f.host.identity(31);
+    admit(
+        &mut f,
+        &member,
+        "Writer",
+        "device",
+        ns_terms("work", "write"),
+        ns_terms("work", "write"),
+    );
+    let result = json!({"name": "result", "version": 1, "merge": "fields", "maxBytes": 200,
+                        "required": ["outcome"], "fields": {"outcome": {"type": "string"}}});
+    let payload = json!({"id": "r1", "outcome": "pass"});
+    // Before it is added, the kind is unknown to a writer.
+    let mut session = member_session(&f, &member);
+    assert!(session
+        .begin_write("work", "result", payload.clone(), Level::Write, f.host.fresh())
+        .is_err());
+    let home_id = appoint_home(&mut f);
+    let home =
+        colophon_core::v05::history::home::HomeState::new(home_id, f.account.objects(), vec![], T0)
+            .unwrap();
+    let update = f
+        .account
+        .begin_update_kind("work", result.clone(), &[f.d.clone()])
+        .unwrap();
+    let signed = run(&mut f.account, &f.host, update);
+    // A home takes it too.
+    let admitted = colophon_core::v05::history::home::admit(
+        &home,
+        &signed.entries[0].1,
+        &colophon_core::v05::write::format_date(T0),
+    );
+    assert!(admitted.result.is_ok(), "{:?}", admitted.result);
+    let kinds = f.account.declared_namespaces()[1]["kinds"].clone();
+    assert_eq!(kinds.as_array().unwrap().len(), 2, "{kinds}");
+    assert_eq!(kinds[0], result, "sorted by name");
+    // Adding it again at the same version is not a widening.
+    assert!(matches!(
+        f.account.begin_update_kind("work", result.clone(), &[f.d.clone()]),
+        Err(Failure::Malformed(_))
+    ));
+    let mut session = member_session(&f, &member);
+    let write = session
+        .begin_write("work", "result", payload, Level::Write, f.host.fresh())
+        .unwrap()
+        .unwrap();
+    let record = run(&mut session, &f.host, write).records.remove(0);
+    kinds_v2_merge(&mut f, record);
+    let read = kinds_v2_read(&f.account);
+    assert_eq!(read["invalid"], 0, "{read}");
+    assert_eq!(
+        read["records"]["result"][0]["value"],
+        json!({"outcome": "pass"}),
+        "{read}"
+    );
+}
+
+#[test]
 fn kinds_v2_namespace_seals_are_atomic_grants() {
     use colophon_core::v05::write::records::NamespaceGrant;
     let vector = kinds_v2_vector("namespace-add");

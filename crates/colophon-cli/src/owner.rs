@@ -1169,31 +1169,38 @@ fn namespaces_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
 fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &["--kinds"], &[])?;
     let [verb, name] = o.positionals.as_slice() else {
-        return Err(usage("namespace add <name> --kinds <file>"));
+        return Err(usage("namespace add <name> [--kinds <file>]"));
     };
     if verb != "add" {
-        return Err(usage("namespace add <name> --kinds <file>"));
+        return Err(usage("namespace add <name> [--kinds <file>]"));
     }
     if !valid_namespace(name) {
         return Err(usage(format!("`{name}` is not a namespace")));
     }
-    let path = o
-        .get("--kinds")
-        .ok_or_else(|| usage("namespace add needs --kinds <file>"))?;
-    let text = crate::args::read_limited(
-        std::fs::File::open(path)
-            .map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?,
-        1 << 20,
-    )?;
-    let mut kinds: Vec<Value> = match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Array(k)) if !k.is_empty() && k.iter().all(|d| d["name"].is_string()) => k,
-        _ => {
-            return Err(usage(
-                "the kinds file holds a JSON array of kind documents, each with a name",
-            ))
+    // Without --kinds, a namespace the library already declares is only given to this
+    // machine's device (as after `migrate`, or for a namespace another tool added).
+    let kinds: Option<Vec<Value>> = match o.get("--kinds") {
+        None => None,
+        Some(path) => {
+            let text = crate::args::read_limited(
+                std::fs::File::open(path)
+                    .map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?,
+                1 << 20,
+            )?;
+            let mut kinds: Vec<Value> = match serde_json::from_str::<Value>(&text) {
+                Ok(Value::Array(k)) if !k.is_empty() && k.iter().all(|d| d["name"].is_string()) => {
+                    k
+                }
+                _ => {
+                    return Err(usage(
+                        "the kinds file holds a JSON array of kind documents, each with a name",
+                    ))
+                }
+            };
+            kinds.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+            Some(kinds)
         }
     };
-    kinds.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     let (owner_dir, device_dir) = dirs(env, wanted)?;
 
     // 1. Declare it, unless the library already does.
@@ -1206,15 +1213,20 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
         .flatten()
         .find(|d| d["namespace"] == name.as_str())
         .cloned();
-    match found {
-        Some(d) if d["kinds"] != Value::Array(kinds.clone()) => {
+    let kinds = match (found, kinds) {
+        (Some(d), Some(k)) if d["kinds"] != Value::Array(k.clone()) => {
             return Err(CliError::refused(
                 "conflict",
-                "the namespace is already declared with other kinds",
+                "the namespace is already declared with other kinds: change one with `kinds update`",
             ))
         }
-        Some(_) => {}
-        None => {
+        (Some(d), _) => d["kinds"].as_array().cloned().unwrap_or_default(),
+        (None, None) => {
+            return Err(usage(format!(
+                "the library does not declare `{name}` yet: pass --kinds <file>"
+            )))
+        }
+        (None, Some(kinds)) => {
             let me = owner.id().to_string();
             let decl = colophon_core::v05::write::records::NamespaceDeclaration {
                 namespace: name.clone(),
@@ -1227,8 +1239,9 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
                 .begin_add_namespaces(&[decl], &[me], fresh()?)?;
             owner.act(action)?;
             owner.sync(env)?;
+            kinds
         }
-    }
+    };
     drop(owner);
 
     // 2. The library's key opens the new namespace too.

@@ -22,7 +22,9 @@
 ## Kinds and member links
 
 `colophon kinds update <namespace> <file>` replaces one kind document of a declared namespace
-(the file holds one JSON object with its `name`), signed by the library's key.
+(the file holds one JSON object with its `name`), signed by the library's key. From 0.7 a
+document whose name the namespace does not declare yet adds that kind (at most 64 per
+namespace); records written before it still find no such kind.
 
 A member of a project library can be linked to the person it acts for. In the person's own
 library, `colophon members link <member> --project <project library ID>` prints a proof. In the
@@ -137,8 +139,9 @@ colophon --dir .owner read board list '{"kind":"message","limit":20}'
 ```
 
 - `namespace add` needs the owner directory. Running it again with the same file changes
-  nothing; a name already declared with other kinds is `refused:conflict`. Kinds cannot be
-  changed after the namespace is declared.
+  nothing; a name already declared with other kinds is `refused:conflict` (change or add a
+  kind with `kinds update`). Without `--kinds`, a namespace the library already declares is
+  only given to this machine's device, for example one another tool added.
 - No existing member gains the namespace: a grant is never widened. A member that should
   reach it runs `request` in a new directory and is approved again. For the owner directory
   the command does this itself: it makes a fresh member key (in `member-<n>/`), approves it
