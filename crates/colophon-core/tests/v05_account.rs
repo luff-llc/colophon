@@ -5690,7 +5690,7 @@ fn kind_update_adds_a_kind_the_namespace_does_not_declare_yet() {
                         "required": ["outcome"], "fields": {"outcome": {"type": "string"}}});
     let payload = json!({"id": "r1", "outcome": "pass"});
     // Before it is added, the kind is unknown to a writer.
-    let mut session = member_session(&f, &member);
+    let session = member_session(&f, &member);
     assert!(session
         .begin_write("work", "result", payload.clone(), Level::Write, f.host.fresh())
         .is_err());
