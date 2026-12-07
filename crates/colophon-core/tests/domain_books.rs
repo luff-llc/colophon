@@ -1192,3 +1192,32 @@ fn marks_lists_live_notes_with_their_book_and_location() {
     let names: Vec<String> = ReadingBooks.queries().into_iter().map(|s| s.name).collect();
     assert!(names.contains(&"marks".to_string()));
 }
+/// A cover image by address (WeRead, Open Library, a page): set at add or edit, shown in rows and
+/// the book, cleared with null; only https, a known shape and short fields.
+#[test]
+fn a_cover_by_address_is_kept_shown_and_cleared() {
+    let cover = json!({"url":"https://img.example/cover.jpg","source":"weread","id":"123"});
+    assert!(validate("addBook", &json!({"id":"b","title":"T","creator":"C","cover":cover})));
+    assert!(validate("editBook", &json!({"id":"b","cover":null})));
+    let bad = [
+        json!({"url":"http://img.example/c.jpg","source":"weread"}),
+        json!({"url":"https://img.example/c.jpg"}),
+        json!({"url":"https://img.example/c.jpg","source":"WeRead"}),
+        json!({"url":"https://img.example/c.jpg","source":"page","extra":1}),
+        json!({"url":format!("https://img.example/{}", "x".repeat(2048)),"source":"page"}),
+    ];
+    for c in bad {
+        let ok = validate("editBook", &json!({"id":"b","cover":c}));
+        assert!(!ok, "{c}");
+    }
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(&mut s, 2, "editBook", json!({"id":"b","cover":cover}));
+    let rows = q(&s, "books", json!({}));
+    assert_eq!(rows["value"]["rows"][0]["cover"], cover);
+    let book = q(&s, "book", json!({"id":"b"}));
+    assert_eq!(book["value"]["book"]["cover"], cover);
+    apply(&mut s, 3, "editBook", json!({"id":"b","cover":null}));
+    let rows = q(&s, "books", json!({}));
+    assert!(rows["value"]["rows"][0]["cover"].is_null());
+}

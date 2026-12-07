@@ -22,6 +22,7 @@ pub(super) fn fields(kind: &str) -> Option<(&'static [&'static str], &'static [&
                 "isbn",
                 "pages",
                 "coverID",
+                "cover",
                 "publicationYear",
                 "catalogKey",
             ],
@@ -35,6 +36,7 @@ pub(super) fn fields(kind: &str) -> Option<(&'static [&'static str], &'static [&
                 "isbn",
                 "pages",
                 "coverID",
+                "cover",
                 "publicationYear",
                 "catalogKey",
                 "expect",
@@ -159,7 +161,7 @@ pub(crate) fn validate_with_optional_id(kind: &str, payload: &Value, optional_id
         if v.is_null() {
             return match k.as_str() {
                 "expect" => kind != "resolveNote",
-                "isbn" | "pages" | "coverID" | "publicationYear" | "catalogKey" | "started"
+                "isbn" | "pages" | "coverID" | "cover" | "publicationYear" | "catalogKey" | "started"
                 | "finished" | "page" | "quote" | "location" | "reflection" | "proposal"
                 | "format" | "via" | "place" => true,
                 _ => false,
@@ -183,6 +185,7 @@ pub(crate) fn validate_with_optional_id(kind: &str, payload: &Value, optional_id
             "pages" => integer(v) && v.as_i64().is_some_and(|n| n > 0),
             "page" => integer(v) && v.as_i64().is_some_and(|n| n >= 0),
             "coverID" | "publicationYear" => integer(v),
+            "cover" => cover(v),
             "fraction" => v
                 .as_f64()
                 .is_some_and(|n| n.is_finite() && (0.0..=1.0).contains(&n)),
@@ -203,6 +206,18 @@ pub(crate) fn validate_with_optional_id(kind: &str, payload: &Value, optional_id
         }
     })
 }
+/// A cover image by address (Mike, 7 December 2026: covers for his Chinese books from WeRead, where
+/// Open Library has none): `{url, source, id?}`, https only. An image kept in the library comes later.
+fn cover(v: &Value) -> bool {
+    let Some(o) = v.as_object() else { return false };
+    let url = o.get("url").and_then(Value::as_str);
+    let source = o.get("source").and_then(Value::as_str);
+    o.keys().all(|k| matches!(k.as_str(), "url" | "source" | "id"))
+        && url.is_some_and(|u| u.starts_with("https://") && u.len() > 8 && u.len() <= 2048 && !u.chars().any(char::is_whitespace))
+        && source.is_some_and(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-'))
+        && o.get("id").is_none_or(|id| id.as_str().is_some_and(|id| !id.is_empty() && id.len() <= 1024))
+}
+
 pub(super) fn operations() -> Vec<Spec> {
     ["addBook","editBook","deleteBook","setPlan","setHolding","position","addNote","editNote","resolveNote","deleteNote","setCopyLoan"].into_iter().map(|kind| {
         let (required,defined)=fields(kind).unwrap_or((&[],&[]));
@@ -210,6 +225,11 @@ pub(super) fn operations() -> Vec<Spec> {
         for k in defined {
             let mut schema=match *k {
                 "id"|"book"|"requestID"|"expect"=>json!({"type":"string","minLength":1,"maxLength":1024,"x-maxUtf8Bytes":1024,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"}),
+                "cover"=>json!({"type":"object","required":["url","source"],"additionalProperties":false,"properties":{
+                    "url":{"type":"string","maxLength":2048,"pattern":"^https://"},
+                    "source":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-z0-9.-]+$"},
+                    "id":{"type":"string","minLength":1,"maxLength":1024}},
+                    "description":"A catalogue cover image by address: url (https), source (openlibrary, weread, google, page, ...), the source's book id"}),
                 "pages"|"page"|"coverID"|"publicationYear"=>json!({"type":"integer","minimum":-9007199254740991i64,"maximum":9007199254740991i64}),
                 "fraction"=>json!({"type":"number","minimum":0,"maximum":1}),
                 "status"=>if kind=="setCopyLoan" {json!({"type":"string","enum":["needsReturn","returned"]})} else {json!({"type":"string","enum":STATUSES})},
@@ -224,7 +244,7 @@ pub(super) fn operations() -> Vec<Spec> {
             if *k=="pages" {schema["minimum"]=json!(1);}
             if *k=="page" {schema["minimum"]=json!(0);}
             if *k=="title" || *k=="place" {schema["minLength"]=json!(1);schema["pattern"]=json!("\\S");}
-            if ["expect","isbn","pages","coverID","publicationYear","catalogKey","started","finished","page","quote","location","reflection","format","via","place"].contains(k) && !(*k=="expect" && kind=="resolveNote") {schema=json!({"anyOf":[schema,{"type":"null"}]});}
+            if ["expect","isbn","pages","coverID","cover","publicationYear","catalogKey","started","finished","page","quote","location","reflection","format","via","place"].contains(k) && !(*k=="expect" && kind=="resolveNote") {schema=json!({"anyOf":[schema,{"type":"null"}]});}
             properties.insert((*k).into(),schema);
         }
         Spec{name:kind.into(),description:match kind {

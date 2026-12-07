@@ -175,7 +175,7 @@ fn book_row(state: &BooksState, b: &Book, compact: bool) -> Value {
         .copied()
         .unwrap_or(0));
     row["revision"] = b.value["revision"].clone();
-    patch(&mut row, &b.value, &["isbn", "coverID", "page", "pages"]);
+    patch(&mut row, &b.value, &["isbn", "coverID", "cover", "page", "pages"]);
     patch(&mut row, b.current(), &["started"]);
     if let Some(holding) = &b.holding {
         row["holding"] = holding.clone();
