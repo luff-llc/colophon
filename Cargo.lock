@@ -241,11 +241,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
+name = "colophon-books-lookup"
+version = "0.7.0-dev"
+dependencies = [
+ "colophon-core",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "colophon-cli"
 version = "0.7.0-dev"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
+ "colophon-books-lookup",
  "colophon-cli",
  "colophon-core",
  "colophon-law",
@@ -309,6 +319,7 @@ name = "colophon-ffi"
 version = "0.7.0-dev"
 dependencies = [
  "base64 0.22.1",
+ "colophon-books-lookup",
  "colophon-core",
  "colophon-law",
  "serde_json",

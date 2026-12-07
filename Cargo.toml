@@ -8,6 +8,7 @@ members = [
     "crates/colophon-conformance-wasm",
     "crates/colophon-cli",
     "crates/colophon-law",
+    "crates/colophon-books-lookup",
 ]
 resolver = "2"
 

@@ -255,6 +255,67 @@ free_fn! {
             Ok(Value::Array(colophon_core::domains::books::exports::writes(&parsed, &rows, chosen.as_ref())).to_string())
         })
     }
+
+    /// The catalogue requests for one book (`query_json`: `{"title","creator","isbn"?}`): a JSON
+    /// array of `{"source","url"}` for the app to GET. Only the title, author and ISBN go out;
+    /// Google Books is included only with `google_key`, which the app holds, never the library.
+    /// Pure (`colophon_books_lookup::requests`).
+    pub fn books_lookup_requests(query_json: String, google_key: Option<String>) -> Result<String, AccountError> {
+        guard(|| {
+            use colophon_books_lookup as lookup;
+            let q = lookup::Query::from_book(&parse_json(&query_json, "lookup:query")?);
+            let sources = lookup::Sources { google_key, ..lookup::Sources::default() };
+            let out: Vec<Value> = lookup::requests(&q, &sources)
+                .into_iter()
+                .map(|r| serde_json::json!({"source": r.source.name(), "url": r.url}))
+                .collect();
+            Ok(Value::Array(out).to_string())
+        })
+    }
+
+    /// The ranked editions for one book from the answers the app fetched (`answers_json`: an
+    /// array of `{"source","status","body"}`, body as text): `{"editions":[...],"failures":[...]}`,
+    /// each edition with its covers, the sources' IDs, `confidence` (`sure`, `likely`,
+    /// `unsure`), `automatic` on the one an automatic fill may take, and the attribution to show.
+    pub fn books_lookup_rank(query_json: String, answers_json: String, google_key: Option<String>) -> Result<String, AccountError> {
+        guard(|| {
+            use colophon_books_lookup as lookup;
+            let q = lookup::Query::from_book(&parse_json(&query_json, "lookup:query")?);
+            let answers = parse_json(&answers_json, "lookup:answers")?;
+            let sources = lookup::Sources { google_key, ..lookup::Sources::default() };
+            let mut found = Vec::new();
+            let mut failures = Vec::new();
+            for a in answers.as_array().into_iter().flatten() {
+                let Some(source) = a["source"].as_str().and_then(lookup::Source::from_name) else { continue };
+                if a["status"].as_u64() != Some(200) {
+                    failures.push(format!("{} answered {}", source.name(), a["status"]));
+                    continue;
+                }
+                match lookup::parse(source, a["body"].as_str().unwrap_or("").as_bytes()) {
+                    Ok(c) => found.extend(c),
+                    Err(e) => failures.push(e),
+                }
+            }
+            let editions = lookup::rank(&q, found, &sources);
+            let auto = lookup::automatic(&editions).map(|e| e as *const _);
+            let out: Vec<Value> = editions
+                .iter()
+                .map(|e| {
+                    let mut j = e.to_json();
+                    j["automatic"] = Value::Bool(auto == Some(e as *const _));
+                    j
+                })
+                .collect();
+            Ok(serde_json::json!({"editions": out, "failures": failures}).to_string())
+        })
+    }
+}
+
+fn parse_json(json: &str, code: &str) -> Result<Value, AccountError> {
+    serde_json::from_str(json).map_err(|_| AccountError::Malformed {
+        code: code.into(),
+        detail: "expected JSON".into(),
+    })
 }
 
 fn rows(json: &str) -> Result<Vec<Value>, AccountError> {

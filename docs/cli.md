@@ -269,6 +269,18 @@ and a shared author name) is not added again: the report lists it under `matched
 is filled only if it is still unplanned. A book with the same title but different authors is
 added and listed under `sameTitleAdded` for a look.
 
+`lookup books --title T [--author A] [--isbn I]` finds a book's editions and covers in outside
+catalogues and ranks them: `sure` (shares the ISBN), `likely` (same title once a subtitle and
+book-title marks are removed, and an author in common once nationality marks and roles such as
+著 or 译 are removed) or `unsure`. Sources are Open Library (no key) and Google Books (only with
+`COLOPHON_GOOGLE_BOOKS_KEY` in the environment; show its attribution and link with its results).
+Only the title, author and ISBN are sent. `lookup covers [--dry-run]` fills, for books with no
+cover, the blank cover, catalogue key, ISBN, year and pages from a sure or likely match, never
+replacing a value, and lists every write; books without one are listed under `needsALook`.
+`--check` also lists filled covers whose edition no longer matches (`doubtful`); it rewrites
+none. The logic is the crate `colophon-books-lookup`; the apps call it through
+`books_lookup_requests` and `books_lookup_rank`.
+
 ```sh
 colophon --dir .owner import books books.json
 request=$(colophon --dir .library-agent request --account "$account" --home "$home" \

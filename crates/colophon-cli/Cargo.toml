@@ -22,6 +22,7 @@ test-hooks = []
 
 [dependencies]
 colophon-core = { path = "../colophon-core", version = "=0.7.0-dev" }
+colophon-books-lookup = { path = "../colophon-books-lookup", version = "=0.7.0-dev" }
 colophon-law = { path = "../colophon-law" }
 serde.workspace = true
 serde_json.workspace = true

@@ -61,6 +61,14 @@ a library's owner (in its own --dir):
   import saved <reader-export.json> [--dry-run]
                       bring a reading history in as this directory's device: a Booklist CSV or
                       the JSON export; a dry run reports what would change and writes nothing
+  lookup books --title <t> [--author <a>] [--isbn <i>]
+                      a book's editions and covers in outside catalogues (Open Library; Google
+                      Books with COLOPHON_GOOGLE_BOOKS_KEY), ranked sure/likely/unsure; only the
+                      title, author and ISBN are sent; needs no library
+  lookup covers [--dry-run] [--check] [--limit N]
+                      fill blank covers (and blank ISBN, year, pages) from sure or likely
+                      matches, never replacing a value; --check lists filled covers that look
+                      wrong; the report lists every write
 
 an app or agent asking to be let in:
   request --account <id> --home <url> --label <label> [--role agent|device|server]
@@ -444,8 +452,8 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
         | "proposals" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
-        | "home" | "homes" | "write" | "read" | "law" | "rename" | "say" | "inbox" | "sign"
-        | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
+        | "home" | "homes" | "write" | "read" | "law" | "lookup" | "rename" | "say" | "inbox"
+        | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "mcp-status" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),

@@ -122,7 +122,8 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             let s = acting(env, wanted)?;
             crate::law::run(env, s, rest)
         }
-        "import" => {
+        "lookup" if !crate::lookup::needs_library(rest) => crate::lookup::books(env, rest),
+        "lookup" | "import" => {
             // The owner's device when this directory holds a library's key; otherwise the one
             // member here, within its own access.
             let s = if list_members(&env.root)?.iter().any(|m| m.name == OWNER) {
@@ -132,6 +133,12 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
                 s.sync(env)?;
                 s
             };
+            if name == "lookup" {
+                return match rest.first().map(String::as_str) {
+                    Some("covers") => crate::lookup::covers(env, s, rest),
+                    _ => Err(usage("lookup books --title <title> [--author <a>] [--isbn <i>], or lookup covers [--dry-run] [--check] [--limit N]")),
+                };
+            }
             crate::import::run(env, s, rest)
         }
         other => Err(usage(format!("unknown command `{other}`"))),
