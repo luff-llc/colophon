@@ -146,6 +146,7 @@ impl Rig {
             sleep: Box::new(move |ms| tick.set(tick.get() + ms as i64)),
             diag: Box::new(move |l| diag.borrow_mut().push(l.to_string())),
             confirm: None,
+            answer: None,
         }
     }
     fn cli(&self, argv: &[&str]) -> CliResult<Reply> {
@@ -878,6 +879,7 @@ fn child_signs_then_dies() {
         sleep: Box::new(|_| {}),
         diag: Box::new(|_| {}),
         confirm: None,
+        answer: None,
     };
     let d = colophon_cli::dir::select_member(std::path::Path::new(&root), Some("killed")).unwrap();
     let mut s = colophon_cli::host::Session::open(&env, d).unwrap();

@@ -26,6 +26,10 @@ a library's owner (in its own --dir):
   members link <member> --proof <proof>
                       in the project library: check the person's proof at their home and keep it
   revoke <member>     end a member's access (its ID, a prefix of it, or its label)
+  keys add <request> [--yes]
+                      make another device's key a key of the library (it can then change
+                      keys, let devices in and add its own passkey): the device checks the
+                      change and signs it, pasted back here; run again once it is in effect
   access <member> [--read a,b] [--propose a,b] [--write a,b] [--expires 30d|never] [--yes]
                       give a member already in more, in place: namespaces it may read,
                       suggest to or change (never less), and a later end or none
@@ -438,9 +442,9 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         },
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
-        "create" | "request" | "approve" | "members" | "revoke" | "access" | "proposals"
-        | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds" | "home"
-        | "homes" | "write" | "read" | "law" | "rename" | "say" | "inbox" | "sign"
+        "create" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
+        | "proposals" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
+        | "home" | "homes" | "write" | "read" | "law" | "rename" | "say" | "inbox" | "sign"
         | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "mcp-status" => Command::Ext {
             name: name.clone(),

@@ -14,10 +14,14 @@
 mod relay_support;
 use relay_support::{env, start, strs, ORIGIN, TOKEN};
 
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
 use colophon_cli::args;
 use colophon_cli::error::{CliError, CliResult};
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 
 fn run(root: &Path, port: u16, argv: &[&str]) -> CliResult<Value> {
     for _ in 0..10 {
@@ -121,6 +125,83 @@ fn a_member_is_given_more_in_place() {
     assert!(text.contains("reading.saved"), "{text}");
     assert!(text.contains("write"), "{text}");
     assert!(text.contains("9999"), "{text}");
+
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Another device's key becomes a key of the library: its request, the change it checks and
+/// signs (pasted back), and, with the library's one key, the recovery delay before it counts.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn another_device_asks_to_become_a_key() {
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-keys-{tag}"));
+    let relay = start(&tmp.join("relay"));
+    let p = relay.port;
+    let owner = tmp.join("owner");
+    std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
+    let made = run(&owner, p, &["create", "--home", ORIGIN]);
+    std::env::remove_var("COLOPHON_PROVISION_TOKEN");
+    let account = made.unwrap()["account"].as_str().unwrap().to_string();
+
+    // The phone's own key, and the request its Library page shows.
+    let key = colophon_cli::state::KeyFile::generate().unwrap();
+    let phone = colophon_cli::host::identity_of(&key).unwrap();
+    let pk = phone.public();
+    let controller = json!({
+        "key": {"form": "raw", "signing": STANDARD.encode(&pk.signing),
+                "agreement": STANDARD.encode(&pk.agreement)},
+        "label": "Phone", "roles": ["approve", "control", "recover"],
+    });
+    let request = URL_SAFE_NO_PAD
+        .encode(json!({"keyRequest": 1, "account": account, "controller": controller}).to_string());
+
+    // The phone reads the change, checks it adds itself to this library, and signs it.
+    let said = Rc::new(RefCell::new(Vec::<String>::new()));
+    let mut e = env(&owner, p);
+    let heard = said.clone();
+    e.diag = Box::new(move |l| heard.borrow_mut().push(l.to_string()));
+    let lines = said.clone();
+    let me = phone.id();
+    e.answer = Some(Box::new(move |_| {
+        let text = lines.borrow().join("\n");
+        let line = text
+            .split_whitespace()
+            .find_map(|w| {
+                let b = URL_SAFE_NO_PAD.decode(w).ok()?;
+                let v: Value = serde_json::from_slice(&b).ok()?;
+                (v["keyChange"] == json!(1)).then_some(v)
+            })
+            .expect("the change was shown");
+        assert_eq!(line["account"], account.as_str());
+        assert_eq!(line["signer"], me.as_str());
+        let body = STANDARD.decode(line["body"].as_str().unwrap()).unwrap();
+        let change: Value = serde_json::from_slice(&body).unwrap();
+        assert!(
+            change.to_string().contains(&STANDARD.encode(&pk.signing)),
+            "{change}"
+        );
+        Some(
+            URL_SAFE_NO_PAD.encode(
+                json!({"keySignature": 1, "signer": me,
+                   "signature": STANDARD.encode(phone.sign(&body))})
+                .to_string(),
+            ),
+        )
+    }));
+    let added = colophon_cli::commands::run(
+        &mut e,
+        &args::parse(&strs(&["keys", "add", &request, "--yes"])).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(added.exit, 0, "{}", added.value);
+    // One key alone: the change waits the recovery delay.
+    assert_eq!(added.value["waiting"], true, "{}", added.value);
+    assert!(added.value["dueAt"].is_string(), "{}", added.value);
+    // Run again: it says it is waiting, and signs nothing more.
+    let again = run(&owner, p, &["keys", "add", &request, "--yes"]).unwrap();
+    assert_eq!(again["waiting"], true, "{again}");
 
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);

@@ -84,6 +84,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "kinds" => kinds_update(env, wanted, rest),
         "revoke" => revoke(env, wanted, rest),
         "access" => access(env, wanted, rest),
+        "keys" => keys_command(env, wanted, rest),
         "proposals" => proposals(env, wanted, rest),
         "accept" | "decline" => resolve(env, wanted, name == "accept", rest),
         "mcp" => crate::relay::serve(env, wanted, rest),
@@ -2037,6 +2038,252 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
                "records": records, "expires": end_ms.map(colophon_core::v05::write::format_date)}),
         format!("\"{}\" now has {}.", m.member.label, said.join("; ")),
     ))
+}
+
+// ---------------------------------------------------------------------------------------------
+// keys: another device's key becomes a key of the library
+
+/// A device's key request, as its Library page shows it: base64url of
+/// `{"keyRequest": 1, "account", "controller"}`, the controller object (§6.1) it asks to be.
+pub fn parse_key_request(line: &str) -> CliResult<(String, Value)> {
+    let bad = || usage("that is not a key request: copy it from the device's Library page");
+    let bytes = URL_SAFE_NO_PAD
+        .decode(line.trim().trim_end_matches('='))
+        .map_err(|_| bad())?;
+    if bytes.len() > 16 * 1024 {
+        return Err(bad());
+    }
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    if v["keyRequest"] != json!(1) {
+        return Err(bad());
+    }
+    let account = v["account"]
+        .as_str()
+        .filter(|a| colophon_core::v05::encoding::is_lower_hex(a, 64))
+        .ok_or_else(bad)?
+        .to_string();
+    Ok((account, v["controller"].clone()))
+}
+
+/// The change for the new key to check and sign, as one line: base64url of
+/// `{"keyChange": 1, "account", "signer", "body"}`, the transition body it signs (raw).
+pub fn key_change_line(account: &str, signer: &str, body: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(
+        json!({"keyChange": 1, "account": account, "signer": signer,
+               "body": STANDARD.encode(body)})
+        .to_string(),
+    )
+}
+
+/// The new key's answer: base64url of `{"keySignature": 1, "signer", "signature"}`, its raw
+/// `r ‖ s` over the body.
+pub fn parse_key_signature(line: &str, signer: &str) -> CliResult<Vec<u8>> {
+    let bad = || usage("that is not the device's answer: copy it from the device after it signs");
+    let bytes = URL_SAFE_NO_PAD
+        .decode(line.trim().trim_end_matches('='))
+        .map_err(|_| bad())?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    if v["keySignature"] != json!(1) || v["signer"].as_str() != Some(signer) {
+        return Err(bad());
+    }
+    let sig = v["signature"]
+        .as_str()
+        .and_then(|s| STANDARD.decode(s).ok())
+        .filter(|s| s.len() == 64)
+        .ok_or_else(bad)?;
+    Ok(sig)
+}
+
+/// `keys add <request> [--yes]`: another device's key becomes a key of the library, with the
+/// roles it asked for. The library's key signs the change; the device checks it and signs it
+/// too (pasted back here), which proves it holds the key. With the library's one key the change
+/// waits the library's recovery delay (spec §8.7: one key alone never adds a key at once); run
+/// the same command again after that to give the new key its own way into the library (its
+/// slot). Every step looks at what the library already holds, so it can be run again.
+fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    use colophon_core::v05::descriptor::Controller;
+    let o = Opts::parse(rest, &[], &["--yes", "-y"])?;
+    let [verb, line] = o.positionals.as_slice() else {
+        return Err(usage("keys add <the key request the device shows>"));
+    };
+    if verb != "add" {
+        return Err(usage(format!("unknown keys command `{verb}` (keys add)")));
+    }
+    let (asked_account, controller) = parse_key_request(line)?;
+    let parsed = Controller::parse(controller.clone(), "controller")
+        .map_err(|e| CliError::refused("malformed", &format!("that key request: {e}")))?;
+    if !matches!(
+        parsed.key().form(),
+        colophon_core::v05::descriptor::KeyForm::Raw { .. }
+    ) {
+        return Err(usage(
+            "a key request names a device's own key, not a passkey",
+        ));
+    }
+    let id = parsed.id();
+    let label = controller["label"].as_str().unwrap_or("Device").to_string();
+    let roles: Vec<String> = controller["roles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.as_str().map(str::to_string))
+        .collect();
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    s.sync(env)?;
+    let account = s.engine.account().id().as_str().to_string();
+    if asked_account != account {
+        return Err(usage("that key request is for another library"));
+    }
+    let me = s.id().to_string();
+
+    // Already a key: give it its slot if it has none, else nothing to do.
+    if let Some(c) = s
+        .engine
+        .account()
+        .controllers()
+        .into_iter()
+        .find(|c| c.id == id)
+    {
+        if c.provisional || c.suspended {
+            return Ok(key_waiting(&label, &id, None));
+        }
+        if c.has_slot {
+            return Ok(ok(
+                json!({"ok": true, "key": id, "label": label, "done": true}),
+                format!("\"{label}\" is already a key of this library."),
+            ));
+        }
+        let action = s.engine.account().begin_add_slot_with_signers(
+            std::slice::from_ref(&me),
+            SlotPlan {
+                controllers: vec![id.clone()],
+                label: label.clone(),
+            },
+            None,
+            fresh()?,
+        )?;
+        s.act(action)?;
+        s.sync(env)?;
+        return Ok(ok(
+            json!({"ok": true, "key": id, "label": label, "done": true}),
+            format!(
+                "\"{label}\" is a key of this library now, and opens it on its own. It can add a \
+                 passkey from its Library page."
+            ),
+        ));
+    }
+    if let Some(p) = s
+        .engine
+        .account()
+        .pending()
+        .into_iter()
+        .find(|p| p.adds.iter().any(|a| a == &id))
+    {
+        return Ok(key_waiting(&label, &id, p.due_ms));
+    }
+
+    env.say(&format!(
+        "\"{label}\" asks to become a key of library {account}, able to {}.\n  Its key: {id}",
+        describe_roles(&roles)
+    ));
+    if !(o.has("--yes") || o.has("-y")) {
+        if let Some(ask) = env.confirm.as_mut() {
+            if !ask("Make it a key of this library? [y/N] ") {
+                return Err(usage("nothing changed"));
+            }
+        }
+    }
+    let change = Change::add_controllers(vec![controller]);
+    let action = s.engine.account().begin_transition(
+        &change,
+        std::slice::from_ref(&me),
+        TransitionRule::Control,
+    )?;
+    let body = action
+        .steps()
+        .iter()
+        .find(|st| st.signer() == id)
+        .map(|st| st.body().to_vec())
+        .ok_or_else(|| CliError::local("the change asks the new key for no signature"))?;
+    let change_line = key_change_line(&account, &id, &body);
+    env.say(&format!(
+        "On \"{label}\", paste this in Library > Make This Device a Key, check it and sign:\n\n{change_line}\n"
+    ));
+    let answer = env
+        .answer
+        .as_mut()
+        .and_then(|a| a("Then paste the device's answer here: "))
+        .ok_or_else(|| {
+            usage("no answer from the device: nothing changed; run the command again")
+        })?;
+    let signature = parse_key_signature(&answer, &id)?;
+    s.act_with(action, &[(id.clone(), signature)])?;
+    // The homes receipt the change; with every control key signing it would be recorded now.
+    for _ in 0..3 {
+        s.sync(env)?;
+        let _ = s.act_due()?;
+    }
+    let current = s
+        .engine
+        .account()
+        .controllers()
+        .into_iter()
+        .any(|c| c.id == id && !c.provisional && !c.suspended);
+    if current {
+        return Ok(ok(
+            json!({"ok": true, "key": id, "label": label, "waiting": false}),
+            format!(
+                "\"{label}\" is a key of this library. Run this command again to let it open the \
+                 library on its own."
+            ),
+        ));
+    }
+    let due = s
+        .engine
+        .account()
+        .pending()
+        .into_iter()
+        .find(|p| p.adds.iter().any(|a| a == &id))
+        .and_then(|p| p.due_ms);
+    Ok(key_waiting(&label, &id, due))
+}
+
+fn describe_roles(roles: &[String]) -> String {
+    let mut out = Vec::new();
+    if roles.iter().any(|r| r == "control") {
+        out.push("change the library's keys and homes");
+    }
+    if roles.iter().any(|r| r == "approve") {
+        out.push("let devices, apps and agents in");
+    }
+    if roles.iter().any(|r| r == "recover") {
+        out.push("recover the library");
+    }
+    if out.is_empty() {
+        "sign for it".to_string()
+    } else {
+        out.join(", ")
+    }
+}
+
+fn key_waiting(label: &str, id: &str, due_ms: Option<i64>) -> Reply {
+    let when = due_ms.map(format_date);
+    let text = match &when {
+        Some(w) => format!(
+            "\"{label}\" becomes a key of this library at {w}. With one key, adding another waits \
+             the library's recovery delay, so a lost or stolen key can't add keys unseen. Run \
+             this command again after that to let it open the library on its own."
+        ),
+        None => format!(
+            "\"{label}\" is waiting to become a key of this library: run this command again later."
+        ),
+    };
+    Reply {
+        value: json!({"ok": true, "key": id, "label": label, "waiting": true, "dueAt": when}),
+        text: Some(text),
+        exit: 0,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

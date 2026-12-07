@@ -41,6 +41,10 @@ pub fn fresh() -> CliResult<[u8; 32]> {
 /// Asks the person a yes-or-no question and returns the answer.
 pub type Confirm = Box<dyn FnMut(&str) -> bool>;
 
+/// Asks the person for one line (pasted from another device) and returns it; none when there
+/// is no terminal or nothing was given.
+pub type Answer = Box<dyn FnMut(&str) -> Option<String>>;
+
 /// What a command runs with: where members are kept, the network, the clock, a way to wait and
 /// a place for diagnostics. Tests replace each.
 pub struct Env {
@@ -56,6 +60,8 @@ pub struct Env {
     pub diag: Box<dyn FnMut(&str)>,
     /// Ask the person a yes-or-no question on the terminal; none when there is no terminal.
     pub confirm: Option<Confirm>,
+    /// Ask the person for a line pasted from another device; none when there is no terminal.
+    pub answer: Option<Answer>,
 }
 
 impl Env {
@@ -83,6 +89,15 @@ impl Env {
                     let mut line = String::new();
                     std::io::stdin().read_line(&mut line).is_ok()
                         && matches!(line.trim(), "y" | "Y" | "yes" | "Yes")
+                })
+            }),
+            answer: terminal.then(|| -> Answer {
+                Box::new(|prompt| {
+                    eprint!("{prompt}");
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line).ok()?;
+                    let line = line.trim().to_string();
+                    (!line.is_empty()).then_some(line)
                 })
             }),
         }
@@ -355,6 +370,50 @@ impl Session {
     /// stores written.
     pub fn act(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
         let signatures = sign_steps(&self.identity, action.steps())?;
+        let written = self.engine.finish_write(action, signatures)?;
+        self.replica.store(&written.stores)?;
+        let mut stores = written.stores;
+        for w in self.engine.record_due()? {
+            self.replica.store(&w.stores)?;
+            stores.extend(w.stores);
+        }
+        self.persist()?;
+        Ok(stores)
+    }
+
+    /// Like [`Session::act`], with signatures another device gave for the steps this key does
+    /// not sign (a new key's possession proof): `(signer, r ‖ s over the step's body)`.
+    pub fn act_with(
+        &mut self,
+        action: PendingAction,
+        others: &[(String, Vec<u8>)],
+    ) -> CliResult<Vec<(String, Vec<u8>)>> {
+        let me = self.identity.id();
+        let signatures = action
+            .steps()
+            .iter()
+            .map(|s| {
+                if s.challenge().is_some() {
+                    return Err(CliError::local(
+                        "the core asked for a passkey's signature, which this program cannot give",
+                    ));
+                }
+                if s.signer() == me {
+                    return Ok(SignatureResult {
+                        signature: self.identity.sign(s.body()).to_vec(),
+                        assertion: None,
+                    });
+                }
+                others
+                    .iter()
+                    .find(|(id, _)| id == s.signer())
+                    .map(|(_, sig)| SignatureResult {
+                        signature: sig.clone(),
+                        assertion: None,
+                    })
+                    .ok_or_else(|| CliError::local("a signature from another key is missing"))
+            })
+            .collect::<CliResult<Vec<_>>>()?;
         let written = self.engine.finish_write(action, signatures)?;
         self.replica.store(&written.stores)?;
         let mut stores = written.stores;

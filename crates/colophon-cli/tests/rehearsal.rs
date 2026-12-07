@@ -197,6 +197,7 @@ impl Rig {
             sleep: Box::new(move |ms| tick.set(tick.get() + ms as i64)),
             diag: Box::new(move |l| diag.borrow_mut().push(l.to_string())),
             confirm: None,
+            answer: None,
         }
     }
     fn owner(&self, argv: &[&str]) -> CliResult<Value> {
