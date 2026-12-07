@@ -1145,15 +1145,27 @@ export class HomeSlot {
     throw new HttpError(404, 'Not found');
   }
 
+  /**
+   * The operator's read of this library's authority, for a checker that verifies calls of the
+   * library's members (a membership proof) without the history being public: `head` (this home's
+   * signed head), `authority` and `pending` pages, as `GET {base}/head|authority|pending` serve
+   * them. Only what any member could read; admitted by the operator token in relay.js.
+   */
+  async operatorRead(req, res, url, section) {
+    if (section === 'head') { await this.serveOwnHead(res); return; }
+    await this.lockedRead(req, res, url, section, undefined, true);
+  }
+
   /** `GET {base}/changes`, `GET {base}/authority`, `GET {base}/pending[/<digest>]`. The call is
    * judged and what it reads is selected under the slot's lock, over one state: a revocation
    * commits wholly before both or wholly after. A long poll then waits outside the lock, and
    * ends when the state changes (relay.js, serveChanges). */
-  async lockedRead(req, res, url, section, rest) {
+  async lockedRead(req, res, url, section, rest, operator = false) {
     const { HttpError, send, clampInt } = this.deps;
     let judged = null;
     await this.lock(async () => {
-      await this.access(req, section, rest ?? null, null, null);
+      // The operator's own read (relay.js, `operatorLibrary`) was admitted by its token already.
+      if (!operator) await this.access(req, section, rest ?? null, null, null);
       await this.deps.reach?.(`access ${section}`); // a test hook (traced builds only)
       if (section === 'changes') {
         judged = { commits: this.commits, page: this.deps.firstChanges(req, url, rest, this.slot) };

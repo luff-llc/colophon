@@ -1069,6 +1069,8 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
 
   async function operator(req, res, url) {
     if (admitOperator && url.pathname === '/v1/operator/slots') return operatorList(req, res, url);
+    const library = /^\/v1\/operator\/slots\/([^/]+)\/library\/(head|authority|pending)$/.exec(url.pathname);
+    if (admitOperator && library) return operatorLibrary(req, res, url, library[1], library[2]);
     const m = /^\/v1\/operator\/slots\/([^/]+)(?:\/(suspend|resume|kinds))?$/.exec(url.pathname);
     if (!admitOperator || !m) throw new HttpError(404, 'Not found');
     const [, name, sub] = m;
@@ -1123,6 +1125,29 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       await s.home.setSuspended(action === 'suspend');
     });
     return endResponse(res, 204, {}, undefined, ignoredUpload(req));
+  }
+
+  /**
+   * `GET /v1/operator/slots/<slot>/library/head|authority|pending[?after=<n>&limit=<n>]`: the slot's
+   * library authority as `GET /v1/libraries/<slot>/head|authority|pending` serve it to a member,
+   * for the operator's checker (a membership proof is verified over it) when the library's history
+   * is not public. The operator token admits it; a slot this home does not hold is 404.
+   */
+  async function operatorLibrary(req, res, url, name, section) {
+    if (req.method !== 'GET') throw new HttpError(405, 'Method not allowed', { allow: 'GET' });
+    if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) throw new HttpError(403, 'Requests from this origin are refused');
+    const refused = admitOperator({ address: clientAddress(req), authorization: req.headers.authorization });
+    if (refused) {
+      throw new HttpError(refused.status, 'Refused', refused.retryAfter ? { 'retry-after': String(refused.retryAfter) } : {}, { result: refused.result });
+    }
+    for (const k of url.searchParams.keys()) {
+      if (section === 'head' || (k !== 'after' && k !== 'limit')) throw new HttpError(400, `${section} takes ${section === 'head' ? 'no query' : 'after and limit only'}`);
+    }
+    if (!SLOT.test(name) || !homeSlots.has(name)) throw notProvisioned();
+    const s = await slot(name);
+    if (!s.home || s.releasing || s.released) throw notProvisioned();
+    if (closing || s.closing) throw relayClosing();
+    return s.home.operatorRead(req, res, url, section);
   }
 
   /**

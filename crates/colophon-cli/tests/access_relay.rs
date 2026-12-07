@@ -61,6 +61,31 @@ fn a_member_is_given_more_in_place() {
     );
     assert_eq!(made["address"], format!("{account} {ORIGIN}"), "{made}");
 
+    // Its history is not public, but the home's operator (a checker verifying a membership
+    // proof) reads its authority with the operator token.
+    let get = |path: &str, token: bool| -> (String, String) {
+        let mut c = std::process::Command::new("curl");
+        c.args(["-s", "-w", "\n%{http_code}"]);
+        if token {
+            c.args(["-H", &format!("Authorization: Bearer {TOKEN}")]);
+        }
+        let out = c.arg(format!("http://127.0.0.1:{p}{path}")).output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let (body, status) = text.rsplit_once('\n').unwrap();
+        (status.to_string(), body.to_string())
+    };
+    let (status, _) = get(&format!("/v1/libraries/{account}/authority"), false);
+    assert_eq!(status, "401", "the library's history is private");
+    let op = format!("/v1/operator/slots/{account}/library");
+    let (status, body) = get(&format!("{op}/authority?after=0&limit=64"), true);
+    assert_eq!(status, "200", "{body}");
+    let page: Value = serde_json::from_str(&body).unwrap();
+    assert!(!page["entries"].as_array().unwrap().is_empty(), "{body}");
+    let (status, body) = get(&format!("{op}/head"), true);
+    assert_eq!(status, "200", "{body}");
+    assert_eq!(get(&format!("{op}/pending"), true).0, "200");
+    assert_eq!(get(&format!("{op}/authority"), false).0, "403");
+
     // A device asks for write on books and saved items, and is let in to read books for a week.
     let asked = run(
         &phone,
