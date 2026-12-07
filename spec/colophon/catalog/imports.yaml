@@ -1,6 +1,6 @@
 [
   {
-    "id": "imports.books.preview",
+    "id": "imports.books-preview",
     "title": "Bring your books: see what an export holds before anything is written",
     "summary": "One reader for every book export (Booklist, Goodreads, StoryGraph, Amazon wish list or cart, Douban page, Kindle data download). Each candidate shows where it would go and whether the library already has it (same ID, same ISBN, or same short title and a shared author name). Nothing is fetched and nothing is written. Mike, 7 Dec 2026.",
     "surfaces": [
@@ -83,7 +83,7 @@
     }
   },
   {
-    "id": "imports.books.add",
+    "id": "imports.books-add",
     "title": "Bring your books: add the ones kept, never overwriting",
     "summary": "Adds the chosen candidates with request IDs import:<id>:add|plan|holding. A book the library has is not added again; a matched book that is still unplanned gets the plan; removed books stay removed; a full request ledger is pruned and the write retried once; state is saved every 256 books. Apps whose session is async send the ordered list from books_import_writes.",
     "surfaces": [
@@ -123,7 +123,7 @@
     },
     "design": [],
     "depends_on": [
-      "imports.books.preview"
+      "imports.books-preview"
     ],
     "impact": "high",
     "platforms": {

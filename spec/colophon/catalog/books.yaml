@@ -142,7 +142,7 @@
   {
     "id": "books.lookup",
     "title": "Find a book's edition and cover",
-    "summary": "One lookup asks every catalogue source (Open Library; Google Books with a key; WeRead planned as a plug-in) with only the title, author and ISBN, merges results that share an ISBN and ranks them sure (ISBN), likely (same main title and a shared author, Chinese marks and roles folded) or unsure, after calibre's metadata sources. A person picks in Edit Book; an automatic fill takes only sure or likely matches, fills blanks only and lists every write. Mike, 7 Dec 2026.",
+    "summary": "One lookup asks every catalogue source (Open Library; Google Books with a key; WeRead planned as a plug-in) with only the title, author and ISBN, merges results that share an ISBN and ranks them sure (ISBN), likely (same main title and a shared author, Chinese marks and roles folded) or unsure, after calibre's metadata sources. A person picks in Edit Book; an automatic fill takes only sure or likely matches, fills blanks only and lists every write. Keeping a chosen cover waits on a cover reference (a URL or blob) on editBook, proposed for 0.7. Mike, 7 Dec 2026.",
     "surfaces": [
       "books",
       "edit book"
@@ -185,9 +185,7 @@
       "notes": []
     },
     "design": [],
-    "depends_on": [
-      "books.cover-reference (proposed: cover url or blob on editBook, 0.7)"
-    ],
+    "depends_on": [],
     "impact": "medium",
     "platforms": {
       "core": {
