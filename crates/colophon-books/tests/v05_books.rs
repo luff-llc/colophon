@@ -19,7 +19,10 @@ fn create(namespaces: &[&str]) -> Fixture {
     create_with_modules(
         namespaces,
         0,
-        ModuleRegistry::builtins().with(&ReadingBooks),
+        ModuleRegistry::default()
+            .with(&colophon_saved::ReadingSaved)
+            .with(&colophon_notes::Notes)
+            .with(&ReadingBooks),
     )
 }
 

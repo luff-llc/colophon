@@ -34,7 +34,7 @@ pub struct ImportChild {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IdentityReservation {
-    /// Domain object category (book, notebook, cell, entry, episode, etc.).
+    /// Object category within the destination namespace.
     pub category: String,
     /// Destination object identity.
     pub id: String,

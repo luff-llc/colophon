@@ -12,10 +12,10 @@ js = "."
 cli = "."
 
 [source_globs.core]
-all = ["crates/colophon-core/src/**/*.rs", "crates/colophon-books/src/**/*.rs", "kinds/*.json"]
+all = ["crates/colophon-core/src/**/*.rs", "crates/colophon-books/src/**/*.rs", "crates/colophon-listening/src/**/*.rs", "crates/colophon-notes/src/**/*.rs", "crates/colophon-saved/src/**/*.rs", "kinds/*.json"]
 user_visible = []
 strings = []
-tests = ["crates/colophon-core/tests/**/*.rs", "crates/colophon-books/tests/**/*.rs"]
+tests = ["crates/colophon-core/tests/**/*.rs", "crates/colophon-books/tests/**/*.rs", "crates/colophon-listening/tests/**/*.rs", "crates/colophon-notes/tests/**/*.rs", "crates/colophon-saved/tests/**/*.rs"]
 [source_globs.swift]
 all = ["swift/Sources/**/*.swift"]
 user_visible = ["swift/Sources/ColophonSessionUI/**/*.swift"]

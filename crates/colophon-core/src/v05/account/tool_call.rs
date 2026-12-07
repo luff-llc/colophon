@@ -814,8 +814,7 @@ fn valid_entry(e: &ToolLedgerEntry, me: &str, known: &dyn Fn(&str) -> bool) -> b
     if !valid_request_id(&e.request_id) || !is_lower_hex(&e.digest, 64) {
         return false;
     }
-    // A record ID in any namespace (it was books only, so a write with a request ID to any
-    // other namespace left an entry that refused the whole ledger: every later call failed).
+    // The stored receipt can name a record ID in any namespace.
     let valid_object = |_ns: &str, id: &Option<String>| {
         id.as_deref()
             .is_none_or(|value| !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control))
@@ -870,37 +869,24 @@ mod tests {
 
     #[test]
     fn a_name_used_by_a_query_and_an_operation_is_the_query() {
-        let queries = [spec("book"), spec("books")];
-        let operations = [spec("book"), spec("addBook")];
+        let queries = [spec("item"), spec("items")];
+        let operations = [spec("item"), spec("addItem")];
         assert!(matches!(
-            resolve(&queries, &operations, "book"),
+            resolve(&queries, &operations, "item"),
             Some(Resolved::Query(s)) if std::ptr::eq(s, &queries[0])
         ));
         assert!(
             matches!(
-                resolve(&operations, &queries, "book"),
+                resolve(&operations, &queries, "item"),
                 Some(Resolved::Query(s)) if std::ptr::eq(s, &operations[0])
             ),
             "whichever list is the queries wins"
         );
         assert!(matches!(
-            resolve(&queries, &operations, "addBook"),
+            resolve(&queries, &operations, "addItem"),
             Some(Resolved::Operation(s)) if std::ptr::eq(s, &operations[1])
         ));
         assert!(resolve(&queries, &operations, "nothing").is_none());
-    }
-
-    #[test]
-    fn no_built_in_domain_uses_one_name_for_a_query_and_an_operation() {
-        let modules = domain::ModuleRegistry::builtins();
-        for ns in modules.namespaces() {
-            let module = modules.module(ns).unwrap();
-            let queries: std::collections::BTreeSet<String> =
-                query_specs(module).into_iter().map(|s| s.name).collect();
-            for op in module.operations() {
-                assert!(!queries.contains(&op.name), "{ns}: {}", op.name);
-            }
-        }
     }
 
     #[test]
@@ -916,16 +902,6 @@ mod tests {
     #[test]
     fn the_overheads_cover_the_widest_plaintext_and_header() {
         use crate::v05::encoding::canonical;
-        let mut kind_max = 0;
-        let mut ns_max = 0;
-        let modules = domain::ModuleRegistry::builtins();
-        for ns in modules.namespaces() {
-            ns_max = ns_max.max(ns.len());
-            for op in modules.module(ns).unwrap().operations() {
-                kind_max = kind_max.max(op.name.len());
-            }
-        }
-        assert!(kind_max < 256 && ns_max <= 128, "{kind_max} {ns_max}");
         let int = bounds::MAX_INTEGER;
         let date = "9999-12-31T23:59:59.999Z";
         let plain = canonical(&json!({

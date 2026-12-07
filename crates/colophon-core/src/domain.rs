@@ -99,6 +99,16 @@ pub trait DomainModule: Send + Sync {
         Ok(())
     }
 
+    /// The slot for an operation whose payload qualifies for replaceable live state.
+    fn live_slot(&self, _kind: &str, _payload: &Value) -> Option<String> {
+        None
+    }
+
+    /// The slot whose live head a durable write must retain.
+    fn retained_live_slot(&self, _payload: &Value) -> Option<String> {
+        None
+    }
+
     /// Whether the import sidecar enforces this module's role fence on replay.
     fn fences_replay(&self) -> bool {
         false
@@ -138,13 +148,6 @@ pub trait Reducer: DomainModule {
     /// Read a named projection. Collection queries use offset/limit (default 50, maximum 200).
     fn query(&self, state: &Self::State, name: &str, args: &Value) -> crate::Result<Value>;
 }
-
-/// Followed podcasts, episodes, positions and queue.
-pub use crate::domains::listening::{ListeningPodcasts, PodcastsState};
-/// Notebook, cell and entry domain types.
-pub use crate::domains::notes::{Notes, NotesState};
-/// Saved reading shelf and its attributed state.
-pub use crate::domains::saved::{ReadingSaved, SavedState};
 
 /// Validate the JSON Schema subset used by the built-in tool specs, including nested arrays.
 pub fn validate_input(schema: &Value, input: &Value) -> bool {
@@ -239,14 +242,13 @@ pub struct ModuleRegistry {
     modules: Vec<&'static dyn DomainModule>,
 }
 
-impl ModuleRegistry {
-    /// The modules still shipped by core.
-    pub fn builtins() -> Self {
-        Self {
-            modules: vec![&ReadingSaved, &ListeningPodcasts, &Notes],
-        }
+impl std::fmt::Debug for ModuleRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.namespaces()).finish()
     }
+}
 
+impl ModuleRegistry {
     /// Add a module. Duplicate namespaces are a host configuration error.
     pub fn with(mut self, module: &'static dyn DomainModule) -> Self {
         let namespace = module.namespace();
@@ -586,16 +588,66 @@ impl State {
 mod checkpoint_tests {
     use super::*;
 
+    struct Example(&'static str);
+    impl DomainModule for Example {
+        fn namespace(&self) -> &'static str {
+            self.0
+        }
+        fn display_name(&self) -> &'static str {
+            self.0
+        }
+        fn write_phrase(&self, _: &str) -> Option<&'static str> {
+            None
+        }
+        fn contribution_names(&self, _: &str) -> (&'static str, &'static str) {
+            ("item", "items")
+        }
+        fn operations(&self) -> Vec<Spec> {
+            Vec::new()
+        }
+        fn queries(&self) -> Vec<Spec> {
+            Vec::new()
+        }
+        fn fold(&self, _: &[OperationView]) -> Value {
+            Value::Null
+        }
+        fn new_state(&self) -> Box<dyn ModuleState> {
+            Box::new(ExampleState)
+        }
+        fn restore_state(&self, _: Value) -> crate::Result<Box<dyn ModuleState>> {
+            Ok(self.new_state())
+        }
+    }
+
+    #[derive(Clone)]
+    struct ExampleState;
+    impl ModuleState for ExampleState {
+        fn clone_box(&self) -> Box<dyn ModuleState> {
+            Box::new(self.clone())
+        }
+        fn apply(&mut self, _: &OperationView, _: &AuthorContext, _: bool) {}
+        fn query(&self, _: &str, _: &Value) -> crate::Result<Value> {
+            Ok(Value::Null)
+        }
+        fn identity_exists(&self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn checkpoint(&self) -> crate::Result<Value> {
+            Ok(Value::Null)
+        }
+    }
+
     #[test]
     fn a_fold_checkpoint_requires_the_same_namespace_and_module() -> crate::Result<()> {
-        let modules = ModuleRegistry::builtins();
+        let ns = "example.first";
+        let other = "example.second";
+        let modules = ModuleRegistry::default()
+            .with(&Example("example.first"))
+            .with(&Example("example.second"));
         let empty = ModuleRegistry::default();
-        let ns = Notes.namespace();
         let checkpoint = State::new(ns, None, &modules).checkpoint()?;
         assert!(State::restore(ns, None, &modules, checkpoint.clone()).is_ok());
-        assert!(
-            State::restore(ReadingSaved.namespace(), None, &modules, checkpoint.clone()).is_err()
-        );
+        assert!(State::restore(other, None, &modules, checkpoint.clone()).is_err());
         assert!(State::restore(ns, None, &empty, checkpoint).is_err());
         let unknown = State::new(ns, None, &empty).checkpoint()?;
         assert!(State::restore(ns, None, &modules, unknown).is_err());
@@ -681,106 +733,36 @@ mod agent_policy_tests {
     use super::*;
     use crate::model::MemberKind;
 
-    const KINDS: [MemberKind; 4] = [
-        MemberKind::Device,
-        MemberKind::App,
-        MemberKind::Agent,
-        MemberKind::Server,
-    ];
-
-    /// The fence as it stood before the modules declared it, kept to pin its behaviour.
-    fn previous_role_allows(namespace: &str, kind: &str, member: MemberKind) -> bool {
-        if matches!(member, MemberKind::App | MemberKind::Device) {
-            return true;
-        }
-        if matches!(kind, "colophon.blobPublish" | "colophon.blobReference") {
-            return true;
-        }
-        if kind == "colophon.resolveHistorical" {
-            return false;
-        }
-        let protected = match namespace {
-            "notes" => kind == "reviewProposal",
-            "reading.saved" => {
-                crate::domains::saved::protected_kind(kind)
-                    && ModuleRegistry::builtins()
-                        .module(namespace)
-                        .is_some_and(|m| m.operations().iter().any(|s| s.name == kind))
-            }
-            _ => false,
-        };
-        !protected
-    }
-
     #[test]
-    fn every_operation_kind_has_an_explicit_agent_policy() {
-        let registry = ModuleRegistry::builtins();
-        for ns in registry.namespaces() {
-            let m = registry.module(ns).expect("built-in module");
-            let ops: Vec<String> = m.operations().into_iter().map(|s| s.name).collect();
-            for op in &ops {
-                let named = m.agent_policies().iter().filter(|(k, _)| *k == op.as_str()).count();
-                assert_eq!(named, 1, "{ns}: {op} needs exactly one agent policy entry");
+    fn core_commands_and_unregistered_tools_follow_the_role_rules() {
+        let registry = ModuleRegistry::default();
+        for member in [
+            MemberKind::App,
+            MemberKind::Device,
+            MemberKind::Agent,
+            MemberKind::Server,
+        ] {
+            let trusted = matches!(member, MemberKind::App | MemberKind::Device);
+            for kind in [
+                "colophon.blobPublish",
+                "colophon.blobReference",
+                "colophon.accept",
+                "otherKind",
+            ] {
+                assert!(registry.role_allows("example.items", kind, member));
             }
-            for (k, _) in m.agent_policies() {
-                assert!(ops.iter().any(|o| o.as_str() == *k), "{ns}: {k} is not an operation");
-            }
-        }
-    }
-
-    #[test]
-    fn role_fence_is_unchanged_and_fenced_kinds_are_withheld() {
-        let mut kinds: Vec<(String, String)> = Vec::new();
-        let registry = ModuleRegistry::builtins();
-        for ns in registry.namespaces().chain(["other.namespace"]) {
-            let ops = registry
-                .module(ns)
-                .map(|m| m.operations())
-                .unwrap_or_default();
-            for op in ops.iter().map(|s| s.name.clone()).chain(
-                [
-                    "colophon.blobPublish",
-                    "colophon.blobReference",
-                    "colophon.resolveHistorical",
-                    "colophon.accept",
-                    "unknownKind",
-                ]
-                .map(String::from),
-            ) {
-                kinds.push((ns.to_string(), op));
-            }
-        }
-        for (ns, op) in &kinds {
-            for member in KINDS {
-                assert_eq!(
-                    registry.role_allows(ns, op, member),
-                    previous_role_allows(ns, op, member),
-                    "{ns} {op} {member:?}"
-                );
-                if !registry.role_allows(ns, op, member) && !op.starts_with("colophon.") {
-                    assert_eq!(registry.agent_policy(ns, op, member), AgentPolicy::Withheld);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn agent_visible_kinds_match_the_fence() {
-        let registry = ModuleRegistry::builtins();
-        for ns in registry.namespaces() {
-            for spec in registry.module(ns).expect("built-in module").operations() {
-                let policy = registry.agent_policy(ns, &spec.name, MemberKind::Agent);
-                let before = registry.role_allows(ns, &spec.name, MemberKind::Agent);
-                assert_eq!(policy == AgentPolicy::Allowed, before, "{ns} {}", spec.name);
-                assert_eq!(
-                    registry.agent_policy(ns, &spec.name, MemberKind::Device),
+            assert_eq!(
+                registry.role_allows("example.items", "colophon.resolveHistorical", member),
+                trusted
+            );
+            assert_eq!(
+                registry.agent_policy("example.items", "otherKind", member),
+                if trusted {
                     AgentPolicy::Allowed
-                );
-            }
+                } else {
+                    AgentPolicy::Withheld
+                }
+            );
         }
-        assert_eq!(
-            registry.agent_policy("other.namespace", "anything", MemberKind::Agent),
-            AgentPolicy::Withheld
-        );
     }
 }

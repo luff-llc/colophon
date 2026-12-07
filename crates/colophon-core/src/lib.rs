@@ -5,7 +5,6 @@
 pub mod blobs;
 pub mod crypto;
 pub mod domain;
-pub mod domains;
 pub mod engine;
 pub mod gateway;
 pub mod hpke;
@@ -82,7 +81,8 @@ impl From<serde_json::Error> for Error {
 }
 /// Fallible protocol result.
 pub type Result<T> = std::result::Result<T, Error>;
-pub(crate) fn ensure(ok: bool, reason: &str) -> Result<()> {
+/// Return a validation error when a protocol or module invariant fails.
+pub fn ensure(ok: bool, reason: &str) -> Result<()> {
     if ok {
         Ok(())
     } else {

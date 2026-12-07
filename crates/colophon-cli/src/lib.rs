@@ -25,5 +25,9 @@ pub mod transport;
 
 /// Data modules shipped with the Colophon CLI.
 pub fn modules() -> colophon_core::domain::ModuleRegistry {
-    colophon_core::domain::ModuleRegistry::builtins().with(&colophon_books::ReadingBooks)
+    colophon_core::domain::ModuleRegistry::default()
+        .with(&colophon_saved::ReadingSaved)
+        .with(&colophon_listening::ListeningPodcasts)
+        .with(&colophon_notes::Notes)
+        .with(&colophon_books::ReadingBooks)
 }

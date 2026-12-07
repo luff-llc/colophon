@@ -283,7 +283,8 @@ fn a_rolled_back_slot_is_recognised_after_a_restart_by_its_witness() {
         s.src.clone(),
         s.src.listing(),
         Identity::Member(id.clone()),
-        EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY),
+        EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
         Some(&saved),
         NOW,
     )
@@ -682,7 +683,8 @@ fn a_write_budget_that_spans_unread_namespaces_refuses_local_writes_on_a_partial
         31,
         json!({"records": [{"namespace": LISTEN, "access": "write"}, {"namespace": NOTES, "access": "write"}], "writes": 50}),
     );
-    let mut partial_opts = EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY);
+    let mut partial_opts = EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY)
+        .with_modules(support::data_modules::registry());
     partial_opts.namespaces = vec![LISTEN.to_string()];
     let mut e = Engine::open(
         s.src.clone(),
@@ -942,7 +944,8 @@ fn a_tool_call_through_the_engine_is_held_to_the_budget_scope_before_it_reserves
         32,
         json!({"records": [{"namespace": LISTEN, "access": "write"}, {"namespace": NOTES, "access": "write"}], "writes": 50}),
     );
-    let mut partial_opts = EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY);
+    let mut partial_opts = EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY)
+        .with_modules(support::data_modules::registry());
     partial_opts.namespaces = vec![LISTEN.to_string()];
     let mut e = Engine::open(
         s.src.clone(),

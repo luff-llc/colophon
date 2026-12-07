@@ -147,14 +147,9 @@ impl std::fmt::Debug for Creation {
 
 impl Creation {
     /// Start a creation at the clock `now_ms`, to be opened as `me` (a controller of the new
-    /// keyring, or a member the account will have).
+    /// keyring, or a member the account will have). The new account has no data modules.
     pub fn begin(params: CreateParams, me: Identity, now_ms: i64) -> Result<Self> {
-        Self::begin_with_modules(
-            params,
-            me,
-            now_ms,
-            crate::domain::ModuleRegistry::builtins(),
-        )
+        Self::begin_with_modules(params, me, now_ms, crate::domain::ModuleRegistry::default())
     }
 
     /// Start a creation with the registry the new account will use.

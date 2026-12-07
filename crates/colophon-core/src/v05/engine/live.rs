@@ -163,11 +163,9 @@ impl<S: RecordSource> Engine<S> {
         Ok(ch)
     }
 
-    /// Prepare a live write: a passive `listening.podcasts` `position` sample from an
-    /// uncaveated writer (0.3 §5.1). Anything else is refused here, before a host is asked to
-    /// sign: a deliberate seek, completion, queue edit or recovery stays on the immutable path
-    /// (`begin_write`), a caveated writer may not publish live state, and a sample that would
-    /// pass the 1,024 bound must be an immutable anchor.
+    /// Prepare a replaceable live write for a slot selected by the registered module.
+    /// A caveated writer cannot publish live state, and a write past the 1,024-operation
+    /// bound must use an immutable anchor.
     pub fn begin_live_write(
         &self,
         namespace: &str,
@@ -183,8 +181,12 @@ impl<S: RecordSource> Engine<S> {
         if let Some(d) = self.account.write_denial(namespace) {
             return Ok(Err(d));
         }
-        let slot = crate::protocol::live_slot(namespace, kind, &payload).ok_or_else(|| {
-            malformed(
+        let slot = self
+            .account
+            .record_authority()
+            .live_slot(namespace, kind, &payload)
+            .ok_or_else(|| {
+                malformed(
                 "not live state: only a passive position sample without a seek may be replaceable",
             )
         })?;

@@ -688,7 +688,7 @@ fn path_in_scope(scope: &Option<BTreeSet<String>>, path: &str) -> bool {
 impl Account {
     /// Open an account from its objects and records as `me` at the clock `now_ms`, and
     /// optionally the verifier's stored state (§17.2): the bytes [`Account::export_persisted`]
-    /// made and the same 32-byte device-held key.
+    /// made and the same 32-byte device-held key. This opens with an empty module registry.
     ///
     /// **Stored state is a cache authenticated by a device-held key; without it the account
     /// replays.** With no key, a wrong key, a failed tag, an unknown format, a blob for another
@@ -735,7 +735,7 @@ impl Account {
 
     /// The registry selected when this session was opened.
     pub fn modules(&self) -> &crate::domain::ModuleRegistry {
-        &self.d.modules
+        self.d.auth.modules()
     }
 
     /// Open with device-local bounds on objects waiting for their verification dependencies.
@@ -754,7 +754,7 @@ impl Account {
             me,
             now_ms,
             limits,
-            &crate::domain::ModuleRegistry::builtins(),
+            &crate::domain::ModuleRegistry::default(),
         )
     }
 

@@ -148,7 +148,8 @@ fn unknown_records_and_orphan_receipts_do_not_survive_intake_or_reload() {
         src.clone(),
         src.listing(),
         Identity::Member(members[0].clone()),
-        EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY),
+        EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
         Some(&saved),
         now,
     )
@@ -241,7 +242,8 @@ fn a_waiting_record_keeps_feed_progress_until_its_grant_arrives() {
             src.clone(),
             src.listing(),
             Identity::Member(members[0].clone()),
-            EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY),
+            EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY)
+                .with_modules(support::data_modules::registry()),
             Some(saved),
             now,
         )
@@ -293,12 +295,13 @@ fn incoming_record_count_is_bounded_before_screening() {
         bytes: Vec::new(),
     };
     let opens = |records| {
-        Account::open(
+        Account::open_with_modules(
             f.account.objects().clone(),
             records,
             None,
             Identity::Controller(f.d.clone()),
             T0,
+            &support::data_modules::registry(),
         )
     };
     let records = vec![discarded.clone(); MAX_OBJECTS + 1];
@@ -328,7 +331,8 @@ fn evicted_records_converge_after_a_relist() {
     let now = T0 + 3 * HOUR;
     let (mut s, members) = setup(ns, &[("Reader", 31, "write")]);
     let src = device_source(&s);
-    let mut options = EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY);
+    let mut options = EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY)
+        .with_modules(support::data_modules::registry());
     options.waiting = WaitingLimits {
         objects: 1,
         bytes: 4 * 1024 * 1024,

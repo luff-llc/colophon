@@ -74,7 +74,7 @@ pub struct EngineOptions {
     pub modules: crate::domain::ModuleRegistry,
 }
 impl EngineOptions {
-    /// Options for `account` with the device-held `checkpoint_key`.
+    /// Options for `account` with the device-held `checkpoint_key` and an empty module registry.
     pub fn new(account: &str, checkpoint_key: [u8; 32]) -> Self {
         Self {
             account: account.to_string(),
@@ -82,8 +82,14 @@ impl EngineOptions {
             namespaces: Vec::new(),
             batch: 16_384,
             waiting: Default::default(),
-            modules: crate::domain::ModuleRegistry::builtins(),
+            modules: crate::domain::ModuleRegistry::default(),
         }
+    }
+
+    /// Select the local data modules for an existing account.
+    pub fn with_modules(mut self, modules: crate::domain::ModuleRegistry) -> Self {
+        self.modules = modules;
+        self
     }
 }
 /// A copy of the device key held on the stack for the length of one call, wiped when it goes
@@ -1352,7 +1358,7 @@ impl<S: RecordSource> Engine<S> {
         if let Some(d) = self.partial_budget_denial() {
             return Ok(Err(d));
         }
-        // An immutable action on an episode that has a live head retains the exact signed head
+        // An immutable action that depends on a live head retains the exact signed head
         // under `ops/` before it relies on it (0.3 §5.1; also the 1,024-bound anchor).
         let retain = self.heads_to_retain(namespace, &payload)?;
         let r = self
@@ -1367,16 +1373,16 @@ impl<S: RecordSource> Engine<S> {
         Ok(r)
     }
 
-    /// The live heads of the target episode that are not retained yet: `(ops path, exact bytes)`,
-    /// each fetched from the store and matched to the verified bytes first.
+    /// Live heads the target write must retain, as storage paths and exact verified bytes.
     fn heads_to_retain(&self, namespace: &str, payload: &Value) -> Result<Vec<(String, Vec<u8>)>> {
-        let Some(id) = payload.get("id").and_then(Value::as_str) else {
+        let Some(slot) = self
+            .account
+            .modules()
+            .module(namespace)
+            .and_then(|module| module.retained_live_slot(payload))
+        else {
             return Ok(Vec::new());
         };
-        if namespace != "listening.podcasts" {
-            return Ok(Vec::new());
-        }
-        let slot = crate::protocol::live_slot_name(id);
         let mut out = Vec::new();
         for h in self.account.live_heads() {
             if h.namespace != namespace || h.slot != slot {

@@ -13,6 +13,8 @@ serde_json.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+colophon-notes = { path = "../colophon-notes" }
+colophon-saved = { path = "../colophon-saved" }
 base64.workspace = true
 p256.workspace = true
 

@@ -6,6 +6,9 @@
 //! carry, answers the slot routes the account asks for, and does the ECDH a member's shares need.
 //! Nothing in this file shares encoding code with the vector generator.
 #![allow(clippy::unwrap_used, clippy::cloned_ref_to_slice_refs)]
+#[path = "data_modules/mod.rs"]
+mod data_modules;
+
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
@@ -37,11 +40,7 @@ fn create(namespaces: &[&str]) -> Fixture {
 }
 
 fn create_v(namespaces: &[&str], v: u8) -> Fixture {
-    create_with_modules(
-        namespaces,
-        v,
-        colophon_core::domain::ModuleRegistry::builtins(),
-    )
+    create_with_modules(namespaces, v, data_modules::registry())
 }
 
 fn terms(access: &str) -> Value {
@@ -93,12 +92,13 @@ fn a_fresh_open_is_locked_and_each_slot_kind_unlocks_it() {
         ["sealed", "sealed", "prf", "combined"].map(String::from)
     );
     for index in 0..4 {
-        let mut a = Account::open(
+        let mut a = Account::open_with_modules(
             objects.clone(),
             vec![],
             None,
             Identity::Controller(f.d.clone()),
             T0,
+            &data_modules::registry(),
         )
         .unwrap();
         assert!(!a.is_unlocked());
@@ -121,12 +121,13 @@ fn a_fresh_open_is_locked_and_each_slot_kind_unlocks_it() {
 #[test]
 fn a_wrong_secret_is_vault_locked_and_changes_nothing() {
     let f = create(&["notes"]);
-    let mut a = Account::open(
+    let mut a = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.d.clone()),
         T0,
+        &data_modules::registry(),
     )
     .unwrap();
     // The prf slot with the wrong PRF output.
@@ -373,12 +374,13 @@ fn pair_and_transfer(
 /// the ceremony of §17.3: pair, move the seed, add it at once, the new core builds its slot.
 fn add_second_device(f: &mut Fixture, roles: &[&str]) -> String {
     let d2 = f.host.identity(50);
-    let mut s2 = Account::open(
+    let mut s2 = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(d2.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     assert!(!s2.is_unlocked());
@@ -467,12 +469,13 @@ fn a_second_device_joins_by_pairing_and_seed_transfer_and_unlocks_by_its_own_slo
             .has_slot
     );
     // A fresh session on the second device unlocks through its slot alone.
-    let mut s = Account::open(
+    let mut s = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(d2.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     assert!(!s.is_unlocked());
@@ -512,12 +515,13 @@ fn a_seed_cannot_be_moved_by_a_pairing_for_another_account_or_a_wrong_key() {
     assert_eq!(e.code(), "malformed");
     // The other way: a seal made by account 2 cannot be installed in account 1.
     let sealed = f2.account.transfer_seed(&hp, f1.host.fresh()).unwrap();
-    let mut a1 = Account::open(
+    let mut a1 = Account::open_with_modules(
         f1.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f1.d.clone()),
         T0,
+        &data_modules::registry(),
     )
     .unwrap();
     assert_eq!(
@@ -635,12 +639,13 @@ fn removing_a_slotted_controller_rotates_the_vault_at_once_and_a_rekey_follows()
         agent_terms("write"),
     );
     // The removed device's session still holds the old seed and epoch 1.
-    let mut s2 = Account::open(
+    let mut s2 = Account::open_with_modules(
         f.account.objects().clone(),
         f.account.records().to_vec(),
         None,
         Identity::Controller(d2.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     let idx = s2
@@ -700,12 +705,13 @@ fn removing_a_slotted_controller_rotates_the_vault_at_once_and_a_rekey_follows()
     run(&mut f.account, &f.host, action);
     assert_eq!(f.account.latest_epoch("notes"), 2);
     // A fresh session through the new slot reads epoch 1 through `previousVault` and epoch 2.
-    let mut fresh = Account::open(
+    let mut fresh = Account::open_with_modules(
         f.account.objects().clone(),
         f.account.records().to_vec(),
         None,
         Identity::Controller(f.d.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     let didx = fresh
@@ -946,12 +952,13 @@ fn a_pending_removal_is_shown_and_vetoed_by_another_control_key() {
     // Not due yet: nothing is recorded.
     assert!(f.account.record_due().unwrap().is_empty());
     // The passkey's own session is shown it, may veto it, and does.
-    let mut p_session = Account::open(
+    let mut p_session = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.p.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     assert!(p_session.pending()[0].vetoable);
@@ -1051,12 +1058,13 @@ fn a_fork_is_reported_reads_continue_and_a_resolve_chooses_a_branch() {
     let e2 = host.identity(61);
     let objects = f.account.objects().clone();
     let open = || {
-        let mut a = Account::open(
+        let mut a = Account::open_with_modules(
             objects.clone(),
             vec![],
             None,
             Identity::Controller(d.clone()),
             now,
+            &data_modules::registry(),
         )
         .unwrap();
         unlock_controller(&host, &mut a, &d);
@@ -1300,12 +1308,13 @@ fn a_member_links_a_service_key_and_calls_and_ended_sessions_end_the_link() {
     let relink = run(&mut a, &f.host, action).artifact.unwrap();
     assert_ne!(relink, link);
     // A controller may call too, through its own key.
-    let mut c = Account::open(
+    let mut c = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.d.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     hold_head_at(&mut c, &f.host, &h, now + 3 * SEC);
@@ -1569,12 +1578,13 @@ fn open_unlocked(
     records: Vec<HeldRecord>,
     p: Option<&[u8]>,
 ) -> Account {
-    let mut a = Account::open(
+    let mut a = Account::open_with_modules(
         objects,
         records,
         p.map(|b| (b, &KEY)),
         Identity::Controller(s.d.clone()),
         s.now,
+        &data_modules::registry(),
     )
     .unwrap();
     unlock_controller(&s.host, &mut a, &s.d);
@@ -1610,7 +1620,7 @@ fn the_same_objects_in_any_order_give_the_same_account() {
         .unwrap()
         .clone();
     for seed in [7u64, 11, 13, 17] {
-        let mut a = Account::open(
+        let mut a = Account::open_with_modules(
             Objects {
                 entries: vec![genesis.clone()],
                 ..Default::default()
@@ -1619,6 +1629,7 @@ fn the_same_objects_in_any_order_give_the_same_account() {
             None,
             Identity::Controller(s.d.clone()),
             s.now,
+            &data_modules::registry(),
         )
         .unwrap();
         let mut pieces: Vec<Incoming> = Vec::new();
@@ -1695,7 +1706,15 @@ fn stored_state_that_does_not_authenticate_means_a_silent_replay() {
         &s.d,
     );
     let open = |bytes: Option<(&[u8], &[u8; 32])>, me: Identity| {
-        let mut a = Account::open(s.objects.clone(), s.records.clone(), bytes, me, s.now).unwrap();
+        let mut a = Account::open_with_modules(
+            s.objects.clone(),
+            s.records.clone(),
+            bytes,
+            me,
+            s.now,
+            &data_modules::registry(),
+        )
+        .unwrap();
         unlock_controller(&s.host, &mut a, &s.d);
         a
     };
@@ -1745,22 +1764,24 @@ fn stored_state_that_does_not_authenticate_means_a_silent_replay() {
     // With no key supplied the account always replays; it loses the head marks only.
     assert_eq!(fingerprint(&open(None, me()), &s.host, &s.d), want);
     // With the right key the state is used: with no objects the account still opens.
-    let a = Account::open(
+    let a = Account::open_with_modules(
         Objects::default(),
         vec![],
         Some((&s.mid, &KEY)),
         me(),
         s.now,
+        &data_modules::registry(),
     )
     .unwrap();
     assert_eq!(a.status().seq as usize, s.mid_entries);
     // Without a verified state and without objects there is nothing to replay: an error.
-    assert!(Account::open(
+    assert!(Account::open_with_modules(
         Objects::default(),
         vec![],
         Some((&s.mid, &wrong_key)),
         me(),
-        s.now
+        s.now,
+        &data_modules::registry(),
     )
     .is_err());
 }
@@ -1782,15 +1803,24 @@ fn two_envelopes_over_one_body_give_one_verdict_whichever_arrived_first() {
     for order in [[&good, &bad], [&bad, &good]] {
         let mut o = before.clone();
         o.entries.extend(order.iter().map(|e| (*e).clone()));
-        let a = Account::open(o, vec![], None, Identity::Controller(f.d.clone()), T0).unwrap();
+        let a = Account::open_with_modules(
+            o,
+            vec![],
+            None,
+            Identity::Controller(f.d.clone()),
+            T0,
+            &data_modules::registry(),
+        )
+        .unwrap();
         assert_eq!(a.status().code, "ok", "{:?}", a.status());
         assert_eq!(a.status().seq, 3);
-        let mut m = Account::open(
+        let mut m = Account::open_with_modules(
             before.clone(),
             vec![],
             None,
             Identity::Controller(f.d.clone()),
             T0,
+            &data_modules::registry(),
         )
         .unwrap();
         for e in order {
@@ -1847,12 +1877,13 @@ fn a_keyless_twin_of_a_pending_object_changes_nothing() {
     );
     assert_eq!(f.account.pending().len(), 1, "one transition, once");
     // The veto, and its receipt, each with a twin that sorts first.
-    let mut p_session = Account::open(
+    let mut p_session = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.p.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     let veto = p_session.begin_veto(&t_digest, &[f.p.clone()]).unwrap();
@@ -1899,12 +1930,13 @@ fn a_keyless_twin_of_a_due_transition_does_not_stop_its_activation() {
 fn another_accounts_secrets_open_nothing_here_and_a_member_ends_its_own_sessions() {
     let f1 = create(&["notes"]);
     let f2 = create_v(&["notes"], 1);
-    let mut a1 = Account::open(
+    let mut a1 = Account::open_with_modules(
         f1.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f1.d.clone()),
         T0,
+        &data_modules::registry(),
     )
     .unwrap();
     // Account 2's device answers account 1's device slot: a different key, a different vault.
@@ -1949,7 +1981,13 @@ fn another_accounts_secrets_open_nothing_here_and_a_member_ends_its_own_sessions
     let p = host.passkey();
     let mut params = params(&mut host, &d, &p, &k, &["notes"]);
     params.controllers = vec![params.controllers[0].clone(); 65];
-    assert!(Creation::begin(params, Identity::Controller(d), T0).is_err());
+    assert!(Creation::begin_with_modules(
+        params,
+        Identity::Controller(d),
+        T0,
+        data_modules::registry()
+    )
+    .is_err());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2098,12 +2136,13 @@ fn renew_carries_the_shares_of_epochs_made_while_a_member_was_expired() {
     let m = f.account.members();
     assert_eq!(m[0].expires_ms, Some(T0 + 48 * HOUR));
     // The member, once it holds the renewal, opens epoch 2 with its own key.
-    let mut a = Account::open(
+    let mut a = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Member(agent.clone()),
         T0 + 3 * HOUR,
+        &data_modules::registry(),
     )
     .unwrap();
     let steps = a.begin_unlock_epochs();
@@ -2209,23 +2248,25 @@ fn the_stored_state_of_another_account_is_not_mixed_into_this_one() {
     let mut f2 = create_v(&["notes"], 1);
     // Account 2's state, exported for account 2's identity under the same key.
     let theirs = f2.account.export_persisted(&KEY, [4; 32]).unwrap();
-    let a = Account::open(
+    let a = Account::open_with_modules(
         f1.account.objects().clone(),
         vec![],
         Some((&theirs, &KEY)),
         Identity::Controller(f1.d.clone()),
         T0,
+        &data_modules::registry(),
     )
     .unwrap();
     assert_eq!(a.id(), f1.account.id());
     assert_eq!(a.status().seq, f1.account.status().seq);
     // Even for the same identity ID it is account 1's objects that stand, not account 2's.
-    let b = Account::open(
+    let b = Account::open_with_modules(
         f1.account.objects().clone(),
         vec![],
         Some((&theirs, &KEY)),
         Identity::Controller(f2.d.clone()),
         T0,
+        &data_modules::registry(),
     )
     .unwrap();
     assert_eq!(
@@ -2370,12 +2411,13 @@ fn review_q8_forged_persisted_state_unrevokes_a_member_and_admits_its_records() 
     let bytes = f.account.export_persisted(&KEY, [6; 32]).unwrap();
     let now = f.account.now_ms();
     let open = |stored: Option<(&[u8], &[u8; 32])>| {
-        let mut a = Account::open(
+        let mut a = Account::open_with_modules(
             f.account.objects().clone(),
             late.records.clone(),
             stored,
             Identity::Controller(f.d.clone()),
             now,
+            &data_modules::registry(),
         )
         .unwrap();
         unlock_controller(&f.host, &mut a, &f.d);
@@ -2413,12 +2455,13 @@ fn review_q8_forged_persisted_state_unrevokes_a_member_and_admits_its_records() 
 fn review_q10_a_control_controller_added_by_a_transition_then_its_slot() {
     let mut f = create(&["notes"]);
     let d3 = f.host.identity(52);
-    let mut s3 = Account::open(
+    let mut s3 = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(d3.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     let now = f.account.now_ms();
@@ -2681,21 +2724,23 @@ fn review_revision_depends_on_merge_history() {
     f.host = host;
     let recs: Vec<HeldRecord> = w.iter().flat_map(|d| d.records.clone()).collect();
     let now = f.account.now_ms();
-    let mut once = Account::open(
+    let mut once = Account::open_with_modules(
         f.account.objects().clone(),
         recs.clone(),
         None,
         Identity::Controller(f.d.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     unlock_controller(&f.host, &mut once, &f.d);
-    let mut piecewise = Account::open(
+    let mut piecewise = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.d.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     unlock_controller(&f.host, &mut piecewise, &f.d);
@@ -2740,12 +2785,13 @@ fn review_hostile_persisted_state_does_not_panic() {
     }
     for (i, junk) in cases.into_iter().enumerate() {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Account::open(
+            Account::open_with_modules(
                 f.account.objects().clone(),
                 vec![],
                 Some((&junk, &KEY)),
                 Identity::Controller(f.d.clone()),
                 now,
+                &data_modules::registry(),
             )
             .map(|a| a.status().code)
         }));
@@ -2801,12 +2847,13 @@ fn review_q1_a_garbage_envelope_over_a_pending_transition_blocks_its_activation(
     let forged = canonical(&v).unwrap();
     assert!(forged > real, "sorts last");
     // A second account holding the same objects, and the forged one.
-    let mut a = Account::open(
+    let mut a = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.d.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     a.merge(
@@ -2858,12 +2905,13 @@ fn a_finished_veto_of_a_transition_that_was_recorded_meanwhile_is_not_applied() 
         .unwrap();
     let done = run(&mut f.account, &f.host, action);
     let t = pending_digest(&done.pending[0]);
-    let mut p = Account::open(
+    let mut p = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.p.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     let veto = p.begin_veto(&t, &[f.p.clone()]).unwrap();
@@ -2935,7 +2983,15 @@ fn assert_order_independent(
         v
     };
     let opened = |o: Objects, r: Vec<HeldRecord>| {
-        let mut a = Account::open(o, r, None, Identity::Controller(d.to_string()), now).unwrap();
+        let mut a = Account::open_with_modules(
+            o,
+            r,
+            None,
+            Identity::Controller(d.to_string()),
+            now,
+            &data_modules::registry(),
+        )
+        .unwrap();
         if namespace_probe {
             unlock_controller(host, &mut a, d);
         }
@@ -2965,7 +3021,7 @@ fn assert_order_independent(
             .clone()
     };
     for seed in [5u64, 9, 21] {
-        let mut a = Account::open(
+        let mut a = Account::open_with_modules(
             Objects {
                 entries: vec![genesis.clone()],
                 ..Default::default()
@@ -2974,6 +3030,7 @@ fn assert_order_independent(
             None,
             Identity::Controller(d.to_string()),
             now,
+            &data_modules::registry(),
         )
         .unwrap();
         if namespace_probe {
@@ -3041,12 +3098,13 @@ fn vetoes_merged_in_any_order_give_one_state() {
         &mut f.account,
         vec![receipt(&acct, &f.host, &h, &t, now + 10 * SEC)],
     );
-    let mut p = Account::open(
+    let mut p = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.p.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     let veto = p.begin_veto(&t, &[f.p.clone()]).unwrap();
@@ -3072,12 +3130,13 @@ fn forks_and_resolves_merged_in_any_order_give_one_state() {
     let (e1, e2) = (host.identity(60), host.identity(61));
     let objects = f.account.objects().clone();
     let open = || {
-        let mut a = Account::open(
+        let mut a = Account::open_with_modules(
             objects.clone(),
             vec![],
             None,
             Identity::Controller(d.clone()),
             now,
+            &data_modules::registry(),
         )
         .unwrap();
         unlock_controller(&host, &mut a, &d);
@@ -3187,12 +3246,13 @@ fn proposals_merged_in_any_order_give_one_state() {
     let a = w.begin_resolution("notes", false, &ids[..1], seed).unwrap();
     recs.extend(run(&mut w, &f.host, a).records);
     assert_order_independent(f.account.objects(), &recs, now, &f.host, &f.d, true);
-    let mut c = Account::open(
+    let mut c = Account::open_with_modules(
         f.account.objects().clone(),
         recs.clone(),
         None,
         Identity::Controller(f.d.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     unlock_controller(&f.host, &mut c, &f.d);
@@ -3208,12 +3268,13 @@ fn a_control_controller_added_by_a_transition_with_a_home_then_its_slot() {
     let d3 = f.host.identity(52);
     let acct = f.account.id().as_str().to_string();
     let now = f.account.now_ms();
-    let mut s3 = Account::open(
+    let mut s3 = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(d3.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     let mut host = std::mem::replace(&mut f.host, Host::new());
@@ -3348,7 +3409,13 @@ fn create_one_controller_no_home() -> Fixture {
         entropy: host.fresh(),
         epoch_seed: host.fresh(),
     };
-    let creation = Creation::begin(params, Identity::Controller(d.clone()), T0).unwrap();
+    let creation = Creation::begin_with_modules(
+        params,
+        Identity::Controller(d.clone()),
+        T0,
+        data_modules::registry(),
+    )
+    .unwrap();
     assert!(creation.prf_requests().is_empty());
     let sigs = host.sign(creation.steps());
     let mut progress = creation.provide_signatures(sigs).unwrap();
@@ -3513,12 +3580,13 @@ fn appointing_a_home_and_adding_a_controller_in_one_transition_is_final_at_once(
             .unwrap()
             .has_slot
     );
-    let mut reopened = Account::open(
+    let mut reopened = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.p.clone()),
         issued,
+        &data_modules::registry(),
     )
     .unwrap();
     assert_eq!(reopened.head(), f.account.head());
@@ -3544,12 +3612,13 @@ fn pending_lists_only_verified_transition_envelopes() {
     let mut envelope: Value = serde_json::from_slice(&done.pending[0]).unwrap();
     envelope.as_object_mut().unwrap().remove("signature");
     objects.pending = vec![canonical(&envelope).unwrap()];
-    let reopened = Account::open(
+    let reopened = Account::open_with_modules(
         objects,
         vec![],
         None,
         Identity::Controller(f.p.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     assert!(reopened.pending().is_empty());
@@ -4182,12 +4251,13 @@ fn kinds_v2_rules_refuse_and_fold_in_order() {
     assert_eq!(expected["records"]["task"][0]["value"], vector["expected"]);
     let mut reversed = f.account.records().to_vec();
     reversed.reverse();
-    let mut reader = Account::open(
+    let mut reader = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Member(member.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     let secrets = f.host.answer_epochs(&member, reader.begin_unlock_epochs());

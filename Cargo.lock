@@ -246,6 +246,8 @@ version = "0.7.0-dev"
 dependencies = [
  "base64 0.22.1",
  "colophon-core",
+ "colophon-notes",
+ "colophon-saved",
  "p256",
  "serde",
  "serde_json",
@@ -262,6 +264,9 @@ dependencies = [
  "colophon-cli",
  "colophon-core",
  "colophon-law",
+ "colophon-listening",
+ "colophon-notes",
+ "colophon-saved",
  "getrandom 0.4.3",
  "hkdf",
  "hmac",
@@ -305,6 +310,9 @@ dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "colophon-law",
+ "colophon-listening",
+ "colophon-notes",
+ "colophon-saved",
  "hkdf",
  "hmac",
  "p256",
@@ -325,6 +333,9 @@ dependencies = [
  "colophon-books",
  "colophon-core",
  "colophon-law",
+ "colophon-listening",
+ "colophon-notes",
+ "colophon-saved",
  "serde_json",
  "uniffi",
  "zeroize",
@@ -336,6 +347,9 @@ version = "0.7.0-dev"
 dependencies = [
  "base64 0.22.1",
  "colophon-core",
+ "colophon-listening",
+ "colophon-notes",
+ "colophon-saved",
  "p256",
  "serde",
  "serde_json",
@@ -354,12 +368,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "colophon-listening"
+version = "0.7.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "colophon-core",
+ "p256",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "colophon-notes"
+version = "0.7.0-dev"
+dependencies = [
+ "colophon-core",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "colophon-saved"
+version = "0.7.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "colophon-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "colophon-wasm"
 version = "0.7.0-dev"
 dependencies = [
  "colophon-books",
  "colophon-core",
  "colophon-law",
+ "colophon-listening",
+ "colophon-notes",
+ "colophon-saved",
  "serde_json",
  "wasm-bindgen",
 ]

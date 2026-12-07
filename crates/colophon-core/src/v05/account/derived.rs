@@ -139,7 +139,6 @@ pub(super) struct Overlaid {
 }
 
 pub(super) struct Derived {
-    pub modules: ModuleRegistry,
     /// The pending transitions and vetoes among `effective` that verify against the state.
     pub verified_pending: BTreeSet<Vec<u8>>,
     /// The held objects with one envelope per pending transition and veto body: several
@@ -342,7 +341,9 @@ impl Derived {
         if verdict.branch != prior.verdict.branch || state.history().len() != verdict.branch.len() {
             return None;
         }
-        let auth = RecordAuthority::from_verdict(inputs.objects, verdict.clone()).ok()?;
+        let auth = RecordAuthority::from_verdict(inputs.objects, verdict.clone())
+            .ok()?
+            .with_modules(prior.auth.modules().clone());
         if auth_print(&verdict, &auth) != prior.print {
             return None;
         }
@@ -385,7 +386,8 @@ impl Derived {
         if state.history().len() != verdict.branch.len() {
             return Err(malformed("the folded state and its branch disagree"));
         }
-        let auth = RecordAuthority::from_verdict(inputs.objects, verdict.clone())?;
+        let auth = RecordAuthority::from_verdict(inputs.objects, verdict.clone())?
+            .with_modules(modules.clone());
         let account = auth.account().clone();
         // Epoch keys: carried over, then every missing one a seed opens.
         let mut keys = EpochKeys::new();
@@ -438,7 +440,6 @@ impl Derived {
         let windex = WriteIndex::of(&judgement, &auth);
         let head_order = Self::head_order_of(&live);
         let mut derived = Self {
-            modules: modules.clone(),
             effective,
             verified_pending,
             verdict,
@@ -692,7 +693,7 @@ impl Derived {
                 let (state, from) = match f.fold.checkpoints.pop() {
                     Some(s) => (s.state, s.position),
                     None => (
-                        crate::domain::State::new(&ns, self.auth.kinds(&ns), &self.modules),
+                        crate::domain::State::new(&ns, self.auth.kinds(&ns), self.auth.modules()),
                         0,
                     ),
                 };
@@ -1068,7 +1069,7 @@ impl Derived {
 
     /// The namespace as readers see it when it holds live heads: the durable fold with each
     /// head applied at its position in fold order. A head after every durable operation (the
-    /// listening app's passive positions) is applied to a copy of the durable state; one before
+    /// an app's replaceable samples) is applied to a copy of the durable state; one before
     /// the last durable operation takes the durable fold back to its nearest snapshot at or
     /// before it and folds the merged operations from there. `None` when there is no head.
     /// Answers are remembered by the merged order they were made for.
@@ -1114,7 +1115,7 @@ impl Derived {
             Some(s) => (s.state.clone(), s.position),
             None if p == base.keys.len() => (base.fold.state.clone(), p),
             None => (
-                crate::domain::State::new(ns, self.auth.kinds(ns), &self.modules),
+                crate::domain::State::new(ns, self.auth.kinds(ns), self.auth.modules()),
                 0,
             ),
         };
@@ -1150,7 +1151,8 @@ impl Derived {
         let _ = h;
         Some(Overlaid {
             fold: {
-                let mut n = crate::engine::Namespace::new(ns, self.auth.kinds(ns), &self.modules);
+                let mut n =
+                    crate::engine::Namespace::new(ns, self.auth.kinds(ns), self.auth.modules());
                 n.state = state;
                 n
             },
@@ -1217,7 +1219,7 @@ impl Derived {
             let (mut fold, mut admitted, start) = match chosen {
                 Some(f) => (f.fold.clone(), f.admitted.clone(), f.fold.order.len()),
                 None => (
-                    Namespace::new(&ns, self.auth.kinds(&ns), &self.modules),
+                    Namespace::new(&ns, self.auth.kinds(&ns), self.auth.modules()),
                     Vec::new(),
                     0,
                 ),
@@ -1506,7 +1508,7 @@ pub(super) fn reference_merged(d: &Derived, ns: &str) -> Result<Option<(u64, Val
         every: 0,
         retain: 0,
     };
-    let mut fold = Namespace::new(ns, d.auth.kinds(ns), &d.modules);
+    let mut fold = Namespace::new(ns, d.auth.kinds(ns), d.auth.modules());
     let mut admitted = Vec::new();
     for (k, v, c) in &ops {
         fold.append(&k.3, v, c.clone(), d.kind_context(ns, v, k), &policy);
