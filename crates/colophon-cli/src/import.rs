@@ -1,7 +1,8 @@
-//! `colophon import books FILE [--dry-run]`: bring a reading history into `reading.books`.
+//! `colophon import books FILE|FOLDER [--dry-run]`: bring a reading history into `reading.books`.
 //!
-//! A thin caller: reading the file is `colophon_core::domains::books::exports::parse` (Booklist
-//! CSV or JSON, Goodreads, a saved Amazon wish list or cart, HTML or `.webarchive`), and writing
+//! A thin caller: reading is `colophon_core::domains::books::exports` (Booklist CSV or JSON,
+//! Goodreads, StoryGraph, a saved Amazon wish list or cart, a Douban page, HTML or
+//! `.webarchive`; a folder is an unzipped Amazon data download, read for its Kindle files), and writing
 //! is `exports::apply`, the same copy the apps use: never duplicate, never overwrite, removed
 //! books stay removed, request IDs make retries harmless, a full request ledger is pruned and
 //! the write retried once. It runs as this directory's device member.
@@ -89,7 +90,15 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
     if what.as_deref() == Some("saved") {
         return crate::saved::run(env, &mut session, &path, dry_run);
     }
-    let parsed = exports::parse(&std::fs::read(&path)?).map_err(CliError::Usage)?;
+    let parsed = if std::path::Path::new(&path).is_dir() {
+        // An unzipped Amazon data download: every CSV and JSON file under it.
+        let mut files = Vec::new();
+        collect(std::path::Path::new(&path), &mut files)?;
+        exports::parse_files(&files)
+    } else {
+        exports::parse(&std::fs::read(&path)?)
+    }
+    .map_err(CliError::Usage)?;
     let mut host = CliHost {
         session: &mut session,
         last: None,
@@ -146,4 +155,21 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
         text: Some(text),
         exit,
     })
+}
+
+/// Every `.csv` and `.json` file under `dir`, with its path relative to `dir`'s parent.
+fn collect(dir: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>) -> CliResult<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect(&path, out)?;
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("csv") || e.eq_ignore_ascii_case("json"))
+        {
+            out.push((path.to_string_lossy().into_owned(), std::fs::read(&path)?));
+        }
+    }
+    Ok(())
 }
