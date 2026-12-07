@@ -216,8 +216,9 @@ actor SessionWorker {
         return !granted.contains("*") && granted.allSatisfy(asked.contains)
     }
     /// Whether `services` name `purpose` at exactly `audience`.
+    /// A membership proof (`colophon.membership`) needs no service: being a member is the claim.
     nonisolated static func servicesCover(_ services: [ServiceTerms], audience: String, purpose: String) -> Bool {
-        services.contains { $0.audience == audience && purposesCover($0.purposes, [purpose]) }
+        purpose == "colophon.membership" || services.contains { $0.audience == audience && purposesCover($0.purposes, [purpose]) }
     }
     /// Refuses `options` that would widen the request's own bounds (`invalidCommand`): an expiry later than a requested
     /// one, or a write budget larger than a requested one. `narrowed(requestTerms:options:)` replaces both as given, and

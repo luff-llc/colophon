@@ -1371,9 +1371,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             if ("*" in asked) return true
             return "*" !in granted && granted.all { it in asked }
         }
-        /** Whether `services` name `purpose` at exactly `audience`. */
+        /** Whether `services` name `purpose` at exactly `audience`. A membership proof (`colophon.membership`) needs none. */
         fun servicesCover(services: List<ServiceTerms>, audience: String, purpose: String): Boolean =
-            services.any { it.audience == audience && purposesCover(it.purposes, listOf(purpose)) }
+            purpose == "colophon.membership" || services.any { it.audience == audience && purposesCover(it.purposes, listOf(purpose)) }
         /**
          * The request's terms narrowed by `grant` (`ServiceGrant`): each granted service names an audience the request asks
          * for with purposes it asks; `expires` is no later than a requested one; conditions are added to any the request

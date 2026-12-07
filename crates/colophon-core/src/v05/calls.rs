@@ -45,6 +45,11 @@ pub const HOME_WRITE: &str = "colophon.home.write";
 /// principals that may read records at the home (§14 `colophon.home.read`), through links only
 /// when every link's terms grant this purpose there.
 pub const HOME_STREAM: &str = "colophon.home.stream";
+/// The reserved purpose of a membership proof: a current member's own call (no links) that says
+/// only "this key is a member of this library now", for a paid service checking that the device
+/// on a relay tunnel belongs to the library it pays for. It needs no service grant, and only
+/// [`verify_membership_call_parsed`] accepts it; every other verifier refuses it.
+pub const MEMBERSHIP: &str = "colophon.membership";
 
 /// A controller's status from pending transitions (§8.7), supplied by the history verifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1457,6 +1462,28 @@ pub fn verify_call_parsed(
     verify_parsed(call.0, view, cfg, store, Mode::default())
 }
 
+/// A membership proof ([`MEMBERSHIP`]): the same pipeline as [`verify_call_parsed`] (possession,
+/// audience, window, replay, history, the member current at S), but the purpose must be
+/// [`MEMBERSHIP`], the signer a member acting with its own key, and no grant is asked for. The
+/// service binds the call to its request (the library and tunnel it names) as for any call.
+pub fn verify_membership_call_parsed(
+    call: ParsedCall,
+    view: &AccountView,
+    cfg: &CallConfig<'_>,
+    store: &mut dyn ReplayStore,
+) -> Result<VerifiedCall> {
+    verify_parsed(
+        call.0,
+        view,
+        cfg,
+        store,
+        Mode {
+            membership: true,
+            ..Mode::default()
+        },
+    )
+}
+
 /// [`verify_home_request`] for a call the home has already parsed ([`ParsedCall`]) from the
 /// envelope that came with the request (to look at its purpose before any history work, say): the
 /// same rule and the same refusals in the same order, without parsing the envelope again.
@@ -1577,6 +1604,7 @@ fn home_request_with(
                 && req.path.strip_prefix("/release?generation=")
                     .is_some_and(|generation| super::encoding::is_lower_hex(generation, 32)),
             combined_history: req.method == "GET" && req.path.split('?').next() == Some("/authority"),
+            membership: false,
         },
     )
 }
@@ -1656,6 +1684,8 @@ struct Mode<'a> {
     batch_paths: &'a [String],
     combined_history: bool,
     release_copy: bool,
+    /// A membership proof ([`verify_membership_call_parsed`]).
+    membership: bool,
 }
 
 fn verify(
@@ -1709,6 +1739,17 @@ fn verify_parsed(
     }
     if mode.names_writes {
         require(!writes.is_empty(), "a home write names what it writes")?;
+    }
+    // The membership purpose is reserved: only the membership verifier takes it, from a member's
+    // own key, and that verifier takes nothing else.
+    if mode.membership || call.purpose == MEMBERSHIP {
+        require_refused(
+            mode.membership
+                && call.purpose == MEMBERSHIP
+                && call.links.is_empty()
+                && matches!(call.signer, CallSigner::Member(_)),
+            Reason::OutOfScope,
+        )?;
     }
     if call.account != v.account.as_str() {
         return Err(Failure::Unavailable(
@@ -1922,6 +1963,8 @@ fn verify_parsed(
     match member {
         // A home read with the member's own key, as a current member may (checked above).
         None if standing_unknown => {}
+        // A membership proof asks for no grant: being a current member at S is the whole claim.
+        Some(_) if mode.membership => {}
         Some(m) => {
             let home_read = at_home && call.links.is_empty() && call.purpose != HOME_WRITE;
             let grant_allows = if at_home && call.purpose == HOME_WRITE {

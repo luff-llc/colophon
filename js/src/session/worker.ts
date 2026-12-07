@@ -1604,9 +1604,9 @@ function purposesCover(asked: readonly string[], granted: readonly string[]): bo
   if (asked.includes('*')) return true;
   return !granted.includes('*') && granted.every(p => asked.includes(p));
 }
-/** Whether `services` name `purpose` at exactly `audience`. */
+/** Whether `services` name `purpose` at exactly `audience`. A membership proof (`colophon.membership`) needs none. */
 export function servicesCover(services: readonly ServiceTerms[], audience: string, purpose: string): boolean {
-  return services.some(s => s.audience === audience && purposesCover(s.purposes, [purpose]));
+  return purpose === 'colophon.membership' || services.some(s => s.audience === audience && purposesCover(s.purposes, [purpose]));
 }
 /**
  * The terms an approver grants for a request (its terms `requestTermsJson`), narrowed by `grant` (`ServiceGrant`): each

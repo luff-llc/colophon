@@ -3,7 +3,7 @@ use crate::v05::api::{
     authority_objects, guard, target_of, AccountError, AuthorityObjects, CallTarget,
 };
 use colophon_core::v05::{
-    calls::{verify_call_parsed, AccountView, CallConfig, CallSigner, ParsedCall},
+    calls::{verify_call_parsed, verify_membership_call_parsed, AccountView, CallConfig, CallSigner, ParsedCall},
     history::{verify_history, Persisted, Stop},
     replay::{MemoryReplayStore, ReplayKey, ReplayStore},
     terms::Terms,
@@ -49,6 +49,32 @@ pub fn server_prepare_call(
     existing_digest: Option<String>,
     existing_at: Option<i64>,
 ) -> Result<String, AccountError> {
+    prepare(envelope, held, target, now_ms, existing_digest, existing_at, false)
+}
+
+/// [`server_prepare_call`] for a membership proof (`colophon.membership`): the signer must be a
+/// current member acting with its own key; no grant is asked for. Any other purpose is refused.
+#[wasm_bindgen]
+pub fn server_prepare_membership(
+    envelope: &[u8],
+    held: AuthorityObjects,
+    target: CallTarget,
+    now_ms: i64,
+    existing_digest: Option<String>,
+    existing_at: Option<i64>,
+) -> Result<String, AccountError> {
+    prepare(envelope, held, target, now_ms, existing_digest, existing_at, true)
+}
+
+fn prepare(
+    envelope: &[u8],
+    held: AuthorityObjects,
+    target: CallTarget,
+    now_ms: i64,
+    existing_digest: Option<String>,
+    existing_at: Option<i64>,
+    membership: bool,
+) -> Result<String, AccountError> {
     guard(|| {
         let parsed = ParsedCall::parse(envelope)?;
         let signer = parsed.call().signer.clone();
@@ -90,7 +116,11 @@ pub fn server_prepare_call(
             controller_purposes: &target.controller_purposes,
             home_endpoints: &target.home_endpoints,
         };
-        let verified = match verify_call_parsed(parsed, &view, &config, &mut replay) {
+        let verified = match if membership {
+            verify_membership_call_parsed(parsed, &view, &config, &mut replay)
+        } else {
+            verify_call_parsed(parsed, &view, &config, &mut replay)
+        } {
             Err(Failure::Refused(Reason::Revoked))
                 if matches!(&signer, CallSigner::Member(_)) && member.is_none() =>
             {

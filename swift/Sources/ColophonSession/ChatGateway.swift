@@ -1,4 +1,5 @@
 import ColophonKit
+import CryptoKit
 import Foundation
 import Security
 
@@ -51,6 +52,8 @@ public actor ChatGateway {
     public nonisolated let noticeStream: AsyncStream<Notice>
     private var socket: URLSessionWebSocketTask?
     private var running = false
+    /// Signs a fresh membership proof for a tunnel, sent after every connect (`proveMembership`).
+    private var membership: (@Sendable (_ tunnel: String) async -> String?)?
 
     /// A gateway at `relay` (its https origin). `app` names this app on the relay's paths
     /// (`taupe` → `/taupe/mcp`). The store is kept at `store` (a file only this app reads; made on
@@ -140,6 +143,57 @@ public actor ChatGateway {
         await send(frames)
     }
 
+    // MARK: Membership (a library at a rented home)
+
+    /// The reserved purpose of a membership proof (Colophon `colophon.membership`).
+    public static let membershipPurpose = "colophon.membership"
+    /// Where a checker takes a membership proof, relative to its origin.
+    public static let membershipPath = "/api/paid/v1/membership"
+
+    /// A membership proof: a call signed by this device's member key, with the reserved purpose `colophon.membership`,
+    /// for the checker's `POST /api/paid/v1/membership` with exactly `body`, `{"library","tunnel"}`. It asks for no
+    /// service grant: being a current member of the library is the whole claim. `authorization` is the header's value.
+    public struct MembershipCall: Sendable, Equatable {
+        public let authorization: String
+        public let body: String
+    }
+
+    /// Signs a fresh membership proof for `library` on `tunnel`, for `checker` (its https origin). The relay passes it
+    /// to the checker, which verifies it with `CallVerifier.verifyMembership`. Sign one for each connect: the checker
+    /// refuses a replay.
+    public static func membershipCall(session: ColophonSession, library: String, tunnel: String,
+                                      checker: URL) async throws -> MembershipCall {
+        guard checker.scheme == "https", let host = checker.host(), !host.isEmpty,
+              let body = SessionWorker.canonicalJSON(["library": library, "tunnel": tunnel]) else {
+            throw SessionError.invalidCommand
+        }
+        let origin = "https://\(host)" + (checker.port.map { ":\($0)" } ?? "")
+        let digest = SHA256.hash(data: Data(body.utf8)).map { String(format: "%02x", $0) }.joined()
+        let args = SessionWorker.canonicalJSON(["method": "POST", "path": membershipPath, "body": digest]) ?? "{}"
+        let call = try await session.signCall(audience: origin, purpose: membershipPurpose, argsJSON: args)
+        return MembershipCall(authorization: "Colophon \(call)", body: body)
+    }
+
+    /// For a library kept at a rented home (no app purchase to show): after every connect, and now if connected, sign a
+    /// fresh membership proof with `session` for this gateway's `library` and tunnel, and send it to the relay in the
+    /// `entitlement` frame as `membership: {headers, body}`. Nil `session` stops sending it.
+    public func proveMembership(session: ColophonSession?, checker: URL) async {
+        guard let session, let library, !library.isEmpty else { membership = nil; return }
+        membership = { tunnel in
+            guard let call = try? await Self.membershipCall(session: session, library: library, tunnel: tunnel,
+                                                            checker: checker) else { return nil }
+            let frame: [String: Any] = ["type": "entitlement",
+                                        "membership": ["headers": ["authorization": call.authorization], "body": call.body]]
+            return SessionWorker.canonicalJSON(frame)
+        }
+        if socket != nil { await sendMembership() }
+    }
+
+    private func sendMembership() async {
+        guard let membership, let tunnel = try? gateway.tunnel(), let frame = await membership(tunnel) else { return }
+        await send([frame])
+    }
+
     // MARK: Connection
 
     /// Connects, and reconnects with backoff (1 s doubling to 60 s), until `stop()`.
@@ -178,6 +232,7 @@ public actor ChatGateway {
         task.resume()
         guard let first = try? gateway.opened(nowMs: Self.now()) else { return false }
         await send(first)
+        await sendMembership()
         notices.yield(.connected(true))
         let ticker = Task { [weak self] in
             while !Task.isCancelled {
