@@ -1135,6 +1135,27 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         expires_ms,
         allowed.as_ref(),
     )?;
+    // A namespace the library doesn't declare is refused now, by name, before the prompt.
+    let declared = s.engine.account().declared_namespaces();
+    let missing: Vec<&str> = terms["records"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["namespace"].as_str())
+        .filter(|ns| {
+            !declared
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|d| d["namespace"] == *ns)
+        })
+        .collect();
+    if !missing.is_empty() {
+        return Err(usage(format!(
+            "this library doesn't have {}: leave it out with --read/--propose/--write, or add it first with `colophon namespace add`",
+            missing.join(", ")
+        )));
+    }
     env.say(&format!(
         "\"{}\" ({}) asks for {}.\n  Its key: {}\n  Letting it in: {}.",
         info.label,
