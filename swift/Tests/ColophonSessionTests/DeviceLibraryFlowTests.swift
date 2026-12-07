@@ -747,6 +747,27 @@ import ColophonKeys
         #expect(DeviceLibraryFlow.parseAddress("\(id) https://home.example/?x=1") == nil)
     }
 
+    /// A device signs a key change only when its whole change adds that device's own key to its own library.
+    @Test func aKeyChangeIsSignedOnlyWhenItAddsThisDeviceAlone() throws {
+        let account = String(repeating: "ab", count: 32)
+        let mine = Data(repeating: 4, count: 65)
+        func body(account: String = account, signing: Data = mine, extra: [String: Any] = [:]) throws -> Data {
+            var change: [String: Any] = ["keyring": ["add": [["key": ["form": "raw", "signing": signing.base64EncodedString()],
+                                                          "label": "Phone", "roles": ["approve", "control", "recover"]]]]]
+            change.merge(extra) { $1 }
+            return try JSONSerialization.data(withJSONObject: ["protocol": "colophon/transition/5", "account": account,
+                                                               "change": change])
+        }
+        let good = try body()
+        #expect(DeviceLibraryFlow.addsOnly(signing: mine, to: account, body: good))
+        let otherKey = try body(signing: Data(repeating: 5, count: 65))
+        #expect(!DeviceLibraryFlow.addsOnly(signing: mine, to: account, body: otherKey))
+        let otherLibrary = try body(account: String(repeating: "cd", count: 32))
+        #expect(!DeviceLibraryFlow.addsOnly(signing: mine, to: account, body: otherLibrary))
+        let more = try body(extra: ["homes": ["revoke": ["x"]]])
+        #expect(!DeviceLibraryFlow.addsOnly(signing: mine, to: account, body: more))
+    }
+
     @Test func aLocateAnswerGivesOnlyThisLibrarysHTTPSHome() throws {
         let id = String(repeating: "ef", count: 32)
         let answer = try JSONSerialization.data(withJSONObject: [

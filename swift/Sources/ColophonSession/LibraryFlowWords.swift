@@ -199,6 +199,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .couldNotFinish: return "That didn’t finish. Nothing changed."
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."
         case .notAvailableYet: return "This key isn’t available on this device yet."
+        case .keyChangeNotForThisDevice: return "That isn’t a change that only adds \(thisDevice) to your library, so nothing was signed."
         case .noHostedLibraryFound: return "No library was found for that purchase or code. Try a passkey, or ask a device that has your library."
         case .ownerChangesKeys: return "Passkeys are added from a device that can change your library’s keys, such as the one that made it."
         case .keyPending: return "Your home is still checking the key change. Try again to finish."
@@ -246,6 +247,14 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let byDevice = "From Another Device"
         public static let byDeviceLine = "A device that has your library lets this one in."
         public static let byAddress = "By Its Address"
+        // This device becomes a key of the library, from the computer that made it.
+        public static let becomeKey = "Make This Device a Key"
+        public static let becomeKeyLine = "On the computer that made your library, run colophon keys add with this request. It shows a change: paste it below, and this device checks it only adds itself before signing."
+        public static let copyKeyRequest = "Copy Request"
+        public static let keyChangeField = "Change from the computer"
+        public static let signKeyChange = "Check and Sign"
+        public static let copyAnswer = "Copy Answer"
+        public static let keyAnswerLine = "Paste this answer on the computer. With one key, the change takes effect after your library’s waiting period."
     }
     public func rowStatus(protection: LibraryProtection, home: LibraryHome?, offline: Bool) -> String {
         if offline { return Self.notSyncing }

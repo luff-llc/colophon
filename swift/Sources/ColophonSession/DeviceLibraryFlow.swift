@@ -1054,6 +1054,70 @@ public struct ExistingLibrary: Sendable {
         return others.isEmpty && (settings.itemCount?(session) ?? 0) == 0
     }
 
+    // MARK: This device becomes a key of the library
+
+    /// The line a device that can't change the library's keys shows, for a device that can to make it one
+    /// (`colophon keys add <line>` on the computer that made the library): this device's own key, asking for the
+    /// roles to change keys, let devices in and recover. Nil without an open library, or when this device already can.
+    public func keyRequest(named name: String) async -> String? {
+        guard let session, let account = session.libraryID, !canChangeKeys else { return nil }
+        do {
+            let descriptor = try await app.keychain.ownerKeys.keyDescriptor()
+            let spec = ControllerSpec(key: descriptor, label: name, roles: [.approve, .control, .recover], verification: false,
+                                      holder: nil, audiences: [])
+            let controller = try accountControllerJson(controller: spec)
+            guard let object = try JSONSerialization.jsonObject(with: Data(controller.utf8)) as? [String: Any] else { return nil }
+            let request = try JSONSerialization.data(withJSONObject: ["keyRequest": 1, "account": account, "controller": object],
+                                                     options: [.sortedKeys])
+            return SessionWorker.base64url(request)
+        } catch {
+            notice = LibraryNotice(kind: .couldNotFinish)
+            return nil
+        }
+    }
+
+    /// Signs the change the computer shows after `keyRequest`, once it is checked to do exactly one thing: add this
+    /// device's own key to this library. Anything else (another library, another key, a second change) is refused and
+    /// nothing is signed. Returns the answer line to paste back on the computer.
+    public func signKeyChange(_ line: String) async -> String? {
+        guard let session, let account = session.libraryID,
+              let envelope = Self.requestEnvelope(line),
+              let change = try? JSONSerialization.jsonObject(with: envelope) as? [String: Any],
+              change["keyChange"] as? Int == 1, change["account"] as? String == account,
+              let signer = change["signer"] as? String,
+              let encoded = change["body"] as? String, let body = Data(base64Encoded: encoded) else {
+            notice = LibraryNotice(kind: .keyChangeNotForThisDevice)
+            return nil
+        }
+        do {
+            let mine = try await app.keychain.ownerKeys.keyDescriptor()
+            guard Self.addsOnly(signing: mine.signing, to: account, body: body) else {
+                notice = LibraryNotice(kind: .keyChangeNotForThisDevice)
+                return nil
+            }
+            let signature = try await app.keychain.ownerKeys.sign(body: body)
+            let answer = try JSONSerialization.data(withJSONObject: ["keySignature": 1, "signer": signer,
+                                                                     "signature": signature.base64EncodedString()],
+                                                    options: [.sortedKeys])
+            return SessionWorker.base64url(answer)
+        } catch {
+            notice = LibraryNotice(kind: .couldNotFinish)
+            return nil
+        }
+    }
+
+    /// Whether `body` is a transition of `account` whose whole change adds one key, the one with `signing`.
+    nonisolated static func addsOnly(signing: Data, to account: String, body: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              object["protocol"] as? String == "colophon/transition/5", object["account"] as? String == account,
+              let change = object["change"] as? [String: Any], change.count == 1,
+              let keyring = change["keyring"] as? [String: Any], keyring.count == 1,
+              let added = keyring["add"] as? [[String: Any]], added.count == 1,
+              let key = added[0]["key"] as? [String: Any], let point = key["signing"] as? String,
+              Data(base64Encoded: point) == signing else { return false }
+        return true
+    }
+
     public var canFindHostedLibrary: Bool { settings.findHosted != nil && canUseAnotherLibrary }
 
     /// Finds the library the person's purchase pays for, or that a rented home's setup code sets up, and asks to join

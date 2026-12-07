@@ -115,6 +115,8 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case ownerChangesKeys
         /// No library is hosted for that purchase or setup code.
         case noHostedLibraryFound
+        /// The change pasted from the computer isn't one that only adds this device's key to this library.
+        case keyChangeNotForThisDevice
         /// A second home needs a second key first (a passkey): with one key a lost home could never be removed.
         case homeNeedsSecondKey
         /// The address typed for a home is not one this app can reach (it must be `https://`).
@@ -323,6 +325,10 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// Asks to join the library named by `address`; see the extension's documentation.
     func useLibrary(address: String) async
     func findHostedLibrary(setupCode: String?) async
+    /// This device's request to become a key of the library, as one line; see `DeviceLibraryFlow.keyRequest(named:)`.
+    func keyRequest(named name: String) async -> String?
+    /// Checks and signs the change the computer shows for that request; the answer line to paste back.
+    func signKeyChange(_ line: String) async -> String?
 }
 
 public extension LibraryFlow {
@@ -341,6 +347,8 @@ public extension LibraryFlow {
     /// Finds the library the person's purchase pays for (no setup code), or a rented home's setup code sets up, and asks
     /// to join it, as `useLibrary(address:)` does.
     func findHostedLibrary(setupCode: String?) async {}
+    func keyRequest(named name: String) async -> String? { nil }
+    func signKeyChange(_ line: String) async -> String? { nil }
     func suggestions() async -> [LibrarySuggestion] { [] }
     func accept(_ suggestion: LibrarySuggestion) async {}
     func decline(_ suggestion: LibrarySuggestion) async {}
