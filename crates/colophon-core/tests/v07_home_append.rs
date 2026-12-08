@@ -1,0 +1,105 @@
+#![allow(clippy::unwrap_used)]
+
+#[path = "v05_engine_support/mod.rs"]
+mod support;
+
+use colophon_core::v05::{
+    history::{home, law, verify_history},
+    write::{calls, envelope, format_date, Header, Kind, Signature, SignatureResult},
+};
+use colophon_law::{
+    evidence,
+    model::{Statement, What},
+};
+use std::collections::BTreeMap;
+use support::{Fixture, HOUR, T0};
+
+fn sign(f: &Fixture, body: &[u8]) -> Vec<u8> {
+    envelope(
+        body,
+        Some(&Signature {
+            signer: f.d.clone(),
+            signature: f.host.ids[&f.d].sign(body).to_vec(),
+            assertion: None,
+        }),
+        &[],
+        &[],
+    )
+    .unwrap()
+}
+
+#[test]
+fn home_append_matches_a_reopened_home_and_an_act_needs_its_receipt() {
+    const NS: &str = "reading.saved";
+    let mut f = support::create_v(&[NS], 3);
+    let home_id = support::appoint_home(&mut f);
+    let member = f.host.identity(111);
+    let terms = support::terms_for(&[(NS, "write")]);
+    support::admit(&mut f, &member, "Device", "device", terms.clone(), terms);
+    let now = T0 + 3 * HOUR;
+    let date = format_date(now);
+    let initial = home::HomeState::new(home_id.clone(), f.account.objects(), vec![], now).unwrap();
+    let reopened = home::HomeState::from_bytes(&initial.to_bytes().unwrap()).unwrap();
+    let (seq, previous) = f.account.head();
+    let body = Kind::EndSessions { member }
+        .body(&Header {
+            seq: seq + 1,
+            previous: Some(previous),
+            issued: date.clone(),
+            by: f.d.clone(),
+        })
+        .unwrap();
+    let immediate = sign(&f, &body);
+    let left = home::admit(&initial, &immediate, &date);
+    let right = home::admit(&reopened, &immediate, &date);
+    left.result.unwrap();
+    right.result.unwrap();
+    assert_eq!(
+        left.state.to_bytes().unwrap(),
+        right.state.to_bytes().unwrap()
+    );
+    let persisted = left.state.persisted().unwrap();
+    let immediate_verdict = verify_history(&Default::default(), &persisted, now);
+    assert_eq!(immediate_verdict.branch.len() as u64, seq + 1);
+    let st = immediate_verdict.state.unwrap();
+
+    let statement = Statement {
+        domain: evidence::DOMAIN.into(),
+        target: st.account().as_str().into(),
+        what: What::Act("read".into()),
+        seen: vec![(st.account().as_str().into(), st.law_revision())],
+    };
+    let proof = f.host.ids[&f.d].sign(&evidence::statement_bytes(&statement));
+    let proofs = BTreeMap::from([(f.d.clone(), support::b64(&proof))]);
+    let body =
+        law::signed_body(&st, law::Change::Act, &statement, &[], &proofs, &f.d, now).unwrap();
+    let act = sign(&f, &body);
+    let reopened = home::HomeState::from_bytes(&right.state.to_bytes().unwrap()).unwrap();
+    let left = home::admit(&left.state, &act, &date);
+    let right = home::admit(&reopened, &act, &date);
+    left.result.unwrap();
+    right.result.unwrap();
+    let waiting = left.state.to_bytes().unwrap();
+    assert_eq!(waiting, right.state.to_bytes().unwrap());
+    assert_eq!(left.receipts.len(), 1);
+    assert_eq!(right.receipts.len(), 1);
+    assert_eq!(left.receipts[0].body, right.receipts[0].body);
+    let reopened = home::HomeState::from_bytes(&waiting).unwrap();
+    let (_, held) = reopened.verified_history(now).unwrap();
+    assert_eq!(held.branch.len() as u64, seq + 1);
+    assert!(matches!(
+        held.stop,
+        Some(colophon_core::v05::history::Stop::Held { .. })
+    ));
+    let draft = calls::prepare_receipt(&left.receipts[0]).unwrap();
+    let signature = SignatureResult {
+        signature: f.host.ids[&home_id].sign(draft.step().body()).to_vec(),
+        assertion: None,
+    };
+    let (_, left) = calls::finish_receipt(&left.state, &draft, &signature, &date).unwrap();
+    let (_, right) = calls::finish_receipt(&reopened, &draft, &signature, &date).unwrap();
+    assert_eq!(left.to_bytes().unwrap(), right.to_bytes().unwrap());
+    let (_, accepted) = right.verified_history(now).unwrap();
+    assert!(accepted.stop.is_none());
+    assert_eq!(accepted.branch.len() as u64, seq + 2);
+}

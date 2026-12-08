@@ -275,6 +275,11 @@ impl Persisted {
             Some(v) => (v, true),
             None => replay_resumed(objects, previous, now_ms),
         };
+        Self::from_verdict(all, previous, now_ms, verdict, resumed)
+    }
+
+    /// Pair a verifier result with the exact objects and clock it used.
+    fn from_verdict(all: Objects, previous: &Self, now_ms: i64, verdict: Verdict, resumed: bool) -> Self {
         let high_water = previous
             .high_water
             .clone()
@@ -436,6 +441,39 @@ impl Persisted {
     /// Objects retained for rollback, conflict reconsideration and call-view construction.
     pub fn objects(&self) -> Option<&Objects> {
         self.checkpoint.as_ref().map(|cp| &cp.objects)
+    }
+
+    /// The home can append without rejudging the prefix only when the prefix was
+    /// folded here and there are no receipts or competing heads to reconsider.
+    fn can_append_home_entry(&self, now_ms: i64) -> bool {
+        resume_point(&Objects::default(), self, now_ms).is_some()
+            && self.objects().is_some_and(|o| o.heads.is_empty() && o.pending.is_empty())
+    }
+
+    /// Run the normal candidate fold over just the new entry. The caller has
+    /// established that this entry extends a complete, locally folded prefix.
+    fn judge_home_append(&self, entry: &Entry, now_ms: i64) -> Option<Verdict> {
+        work::verification();
+        let mut verdict = resume_unchanged(&Objects::default(), self, now_ms)?;
+        let st = verdict.state.take()?;
+        let prepared = st.prepared.clone();
+        let by_seq = BTreeMap::from([(entry.seq, vec![Ok(entry.clone())])]);
+        let folder = Folder {
+            libraries: &self.libraries,
+            prepared,
+            by_seq: &by_seq,
+            fork_entries: OnceCell::new(),
+            parse_failures: &BTreeMap::new(),
+            pending: &state::Pending::default(),
+            heads: &state::HeadSet::default(),
+            now_ms,
+        };
+        let next = folder.run(Some(st), &mut verdict, true);
+        finish_verdict(&mut verdict, next, self);
+        if verdict.stopped.is_none() {
+            verdict.required_version = None;
+        }
+        Some(verdict)
     }
 }
 
@@ -654,6 +692,10 @@ pub(crate) fn parse_entry(bytes: &[u8]) -> Result<Entry, Failure> {
         AUTHORITY_BODY.saturating_mul(2),
         false,
     )?;
+    entry_from_envelope(env, bytes)
+}
+
+fn entry_from_envelope(env: AuthEnvelope, bytes: &[u8]) -> Result<Entry, Failure> {
     let (h, _) = crate::v05::members::AuthorityHeader::split(env.value.clone())?;
     let expected = if h.kind == "law" {
         law::PROTOCOL

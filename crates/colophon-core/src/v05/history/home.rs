@@ -369,7 +369,13 @@ impl HomeState {
             unmatched_receipts: Vec::new(),
             signed_heads: Vec::new(),
             candidate_slots: BTreeMap::new(),
-            parsed: Some(Arc::new(Persisted::checkpoint(objects, &initial, now_ms))),
+            parsed: Some(Arc::new(Persisted::from_verdict(
+                super::merged_objects(objects, &initial),
+                &initial,
+                now_ms,
+                v,
+                false,
+            ))),
         };
         for receipt in authority_receipts(&objects.entries, &objects.pending) {
             if let Some(target) = receipt_object(receipt) {
@@ -1595,6 +1601,20 @@ fn verification_clock(p: &Persisted, now_ms: i64) -> i64 {
 }
 
 fn refresh_checkpoint(next: &mut HomeState, new_head: Option<&[u8]>, now_ms: i64) -> Result<()> {
+    if new_head.is_none()
+        && next.pending.is_empty()
+        && next.parsed.as_ref().is_some_and(|p| {
+            p.folded_here
+                && p.checkpoint_clock() == Some(now_ms)
+                && p.stopped().is_none()
+                && p.stop_floor().is_none()
+                && p.objects().is_some_and(|o| o.heads.is_empty() && o.pending.is_empty())
+        })
+    {
+        // The verifier just judged these exact objects at this clock. There are
+        // no pending objects or heads to prune, and no stop floor to install.
+        return Ok(());
+    }
     let mut p = next.persisted()?;
     let now_ms = verification_clock(&p, now_ms);
     let before = p.objects().cloned().unwrap_or_default();
@@ -1661,16 +1681,7 @@ fn admit_entry(
     later: &[Vec<u8>],
     batch: &[Vec<u8>],
 ) -> AdmitResult<Vec<Notice>> {
-    let entry = parse_entry(incoming)?;
-    let held: Vec<Vec<u8>> = persisted
-        .objects()
-        .map(|o| o.entries.clone())
-        .unwrap_or_default();
-    let held_entries: Vec<super::Entry> = held.iter().filter_map(|b| parse_entry(b).ok()).collect();
-    // Equality is by body: an entry held already, on the branch or as a candidate, is stored.
-    if held_entries.iter().any(|e| e.env.digest == env.digest) {
-        return Ok(Vec::new());
-    }
+    let entry = super::entry_from_envelope(env.clone(), incoming)?;
     let recording = matches!(
         entry.kind.as_str(),
         "activate" | "vetoed" | "final"
@@ -1681,6 +1692,25 @@ fn admit_entry(
     let extends = fork.is_none()
         && entry.seq == st.seq() + 1
         && entry.previous.as_ref() == st.history().last();
+    let fast_append = extends
+        && !recording
+        && entry.issued <= now_ms
+        && next.pending.is_empty()
+        && persisted.can_append_home_entry(now_ms)
+        && st.primary_home().is_none_or(|p| p == next.home);
+    let held_entries: Vec<super::Entry> = if fast_append {
+        Vec::new()
+    } else {
+        persisted.objects().into_iter().flat_map(|o| &o.entries)
+            .filter_map(|b| parse_entry(b).ok()).collect()
+    };
+    // Equality is by body. On the clean append path every held entry is already
+    // on the verified branch, including entries restored by an earlier full fold.
+    if (fast_append && st.history().contains(&env.digest))
+        || held_entries.iter().any(|e| e.env.digest == env.digest)
+    {
+        return Ok(Vec::new());
+    }
     // Coverage is judged in the state before the entry's seq, on its own branch (a head counts only
     // when its home is current there, §8.6): for a candidate, the state at its parent.
     let parent_state;
@@ -1761,12 +1791,23 @@ fn admit_entry(
     }
     // Preview an act at the primary's recording time. Only the signed receipt can
     // move the verified branch through the act, including after a crash or retry.
-    let verdict = if local_recording && entry.is_law_act() {
+    let preview = local_recording && entry.is_law_act();
+    let reuse = fast_append && receipt.is_none();
+    let mut folded = None;
+    let verdict = if preview {
         let pending = Pending {
             recording: Some((env.digest.clone(), now_ms)),
             ..Default::default()
         };
         state::apply(st, &entry, &pending, &HeadSet::default(), now_ms).map_err(step_failure)?;
+        if reuse {
+            // With no signed receipt or head, the actual fold stops at this act.
+            // Persist the verified prefix, never the result of the preview.
+            folded = super::resume_unchanged(&Objects::default(), persisted, now_ms);
+            if let Some(prefix) = &mut folded {
+                prefix.required_version = None;
+            }
+        }
         None
     } else {
         let clock = if entry.is_law() {
@@ -1774,11 +1815,14 @@ fn admit_entry(
         } else {
             now_ms.max(entry.issued)
         };
-        Some(verify_history(&objects, persisted, clock))
+        if reuse {
+            folded = persisted.judge_home_append(&entry, clock);
+        }
+        Some(folded.take().unwrap_or_else(|| verify_history(&objects, persisted, clock)))
     };
     let sighting = format!("{AUTHORITY_FACT}{}", env.digest);
     let first_seen = next.facts.get(&sighting).map_or(now_ms, |fact| fact.first_seen_ms);
-    if let Some(verdict) = verdict {
+    if let Some(verdict) = &verdict {
         if let Some(failure) = verdict
             .set_aside
             .get(&crate::v05::encoding::digest(incoming))
@@ -1787,7 +1831,7 @@ fn admit_entry(
             // They leave no evidence in this home's history, pending objects or receipt drafts.
             return Err(set_aside_refusal(&entry, failure));
         }
-        if let Some(stop) = verdict.stop {
+        if let Some(stop) = &verdict.stop {
             // An entry this home cannot read, at N+1 on our own head, is set aside: refused and not
             // retained, and the home is NOT stopped (galley issue 178, gap 1). One unreadable entry
             // must never stop a library for everyone; the devices that can read it keep it, and the
@@ -1829,7 +1873,7 @@ fn admit_entry(
                     .as_ref()
                     .is_some_and(|s| s.history().last() == Some(&env.digest)))
             {
-                return Err(stop_failure(stop).into());
+                return Err(stop_failure(stop.clone()).into());
             }
         }
     }
@@ -1871,7 +1915,17 @@ fn admit_entry(
         next.drafts.insert(env.digest.clone(), draft);
     }
     objects.pending = next.pending.iter().map(|p| p.envelope.clone()).collect();
-    let checkpoint = Persisted::checkpoint(&objects, persisted, now_ms);
+    let checkpoint = if reuse && objects.pending.is_empty() {
+        if let Some(verdict) = verdict.or(folded) {
+            let mut all = persisted.objects().cloned().unwrap_or_default();
+            all.entries.append(&mut objects.entries);
+            Persisted::from_verdict(all, persisted, now_ms, verdict, true)
+        } else {
+            Persisted::checkpoint(&objects, persisted, now_ms)
+        }
+    } else {
+        Persisted::checkpoint(&objects, persisted, now_ms)
+    };
     if checkpoint.checkpoint.as_ref().and_then(|c| c.state.as_ref()).is_some_and(|s| s.seq() > st.seq()) {
         // The sightings were alternatives to the next entry, which has now been verified.
         next.facts.retain(|key, _| !key.starts_with(AUTHORITY_FACT));
