@@ -15,6 +15,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
     /// "this iPhone", "This iPhone".
     var thisDevice: String { "this \(device)" }
     var capitalThisDevice: String { "This \(device)" }
+    /// The name this device's key goes by in the library, such as "iPhone".
+    public var deviceName: String { device }
 
     /// "3 books", "1 book" (a plain English plural: the app gives the plural, the singular drops a final "s").
     func count(_ n: Int) -> String {
@@ -147,6 +149,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     public enum Controls {
         public static let usePasskey = "Use Passkey"
+        public static let done = "Done"
         static let showCode = "Show Code"
         static let showCodeInstead = "Ask Another Device Instead"
         public static let setAside = "Set Aside and Start Fresh"
@@ -197,8 +200,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .passkeyNotForLibrary: return "That passkey belongs to another app’s library, so it can’t open this one. Choose another, or set this library aside."
         case .passkeyForAnotherLibrary: return "That passkey opens a different library. Choose another, or set this one aside."
         case .couldNotFinish: return "That didn’t finish. Nothing changed."
+        case .expiryHomeRequired: return LibraryExpiryFailure.home.message
+        case .expiryDurationInvalid: return LibraryExpiryFailure.duration.message
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."
         case .notAvailableYet: return "This key isn’t available on this device yet."
+        case .keyChangeNotForThisDevice: return "That isn’t a change that only adds \(thisDevice) to your library, so nothing was signed."
+        case .noHostedLibraryFound: return "No library was found for that purchase or code. Try a passkey, or ask a device that has your library."
+        case .ownerChangesKeys: return "Passkeys are added from a device that can change your library’s keys, such as the one that made it."
         case .keyPending: return "Your home is still checking the key change. Try again to finish."
         case .homeNeedsSecondKey: return "Add a passkey before a second home. With one key, a home that stops working could never be removed."
         case .homeAddressInvalid: return "That address can’t be used. Enter the home’s address, starting with https://."
@@ -234,10 +242,29 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let addressField = "Library address"
         public static let join = "Ask to Join"
         public static let copyRequest = "Copy Request"
+        // The ways back in, in this order: a passkey, what you bought or rent, another device, and the address last.
+        public static let byPasskey = "With a Passkey"
+        public static let byPasskeyLine = "Your passkey opens your library wherever it’s kept."
+        public static let byPurchase = "From Your Purchase or Rented Home"
+        public static let findLibrary = "Find My Library"
+        public static let setupCodeField = "Setup code (rented home only)"
+        public static let byPurchaseLine = "Your purchase in this app finds the library it pays for. For a rented home, enter the setup code from the page where you rent it. A device that has your library then lets this one in."
+        public static let byDevice = "From Another Device"
+        public static let byDeviceLine = "A device that has your library lets this one in."
+        public static let byAddress = "By Its Address"
+        // This device becomes a key of the library, from the computer that made it.
+        public static let becomeKey = "Make This Device a Key"
+        public static let becomeKeyLine = "On the computer that made your library, run colophon keys add with this request. It shows a change: paste it below, and this device checks it only adds itself before signing."
+        public static let copyKeyRequest = "Copy Request"
+        public static let keyChangeField = "Change from the computer"
+        public static let signKeyChange = "Check and Sign"
+        public static let copyAnswer = "Copy Answer"
+        public static let keyAnswerLine = "Paste this answer on the computer. With one key, the change takes effect after your library’s waiting period."
     }
     public func rowStatus(protection: LibraryProtection, home: LibraryHome?, offline: Bool) -> String {
         if offline { return Self.notSyncing }
-        guard let home, protection != .thisDeviceOnly else { return "On \(thisDevice) only" }
+        // A library with a home is kept there, whoever holds its keys (a device let in to it isn't "this device only").
+        guard let home else { return "On \(thisDevice) only" }
         return "Kept at \(home.name)"
     }
 

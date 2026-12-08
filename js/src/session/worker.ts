@@ -953,7 +953,7 @@ export class SessionWorker {
       if (this.configuration.headQuorum !== undefined) policy.headQuorum = this.configuration.headQuorum;
       const params = new glue.CreateParams(this.configuration.memberLabel, [...this.libraryNamespaces].sort(),
         controllers.map(c => new glue.ControllerSpec(descriptorView(c.key), c.label, [...c.roles], c.key.form === glue.SignForm.Webauthn, undefined, [])),
-        slots.map(s => new glue.SlotPlan([s.id], s.label)), undefined, undefined, undefined, false, JSON.stringify(policy), [ownerId], [ownerId]);
+        slots.map(s => new glue.SlotPlan([s.id], s.label)), undefined, undefined, undefined, false, JSON.stringify(policy), [ownerId], [ownerId], undefined);
       const identity: Identity = { kind: 'controller', id: ownerId };
       const { creation, created } = await runCreation(params, identity, custody, this.nowMs, waiting);
       try {
@@ -1604,9 +1604,9 @@ function purposesCover(asked: readonly string[], granted: readonly string[]): bo
   if (asked.includes('*')) return true;
   return !granted.includes('*') && granted.every(p => asked.includes(p));
 }
-/** Whether `services` name `purpose` at exactly `audience`. */
+/** Whether `services` name `purpose` at exactly `audience`. A membership proof (`colophon.membership`) needs none. */
 export function servicesCover(services: readonly ServiceTerms[], audience: string, purpose: string): boolean {
-  return services.some(s => s.audience === audience && purposesCover(s.purposes, [purpose]));
+  return purpose === 'colophon.membership' || services.some(s => s.audience === audience && purposesCover(s.purposes, [purpose]));
 }
 /**
  * The terms an approver grants for a request (its terms `requestTermsJson`), narrowed by `grant` (`ServiceGrant`): each

@@ -70,9 +70,11 @@ pub struct EngineOptions {
     pub batch: usize,
     /// Intake bounds for objects waiting for authority or a pending target.
     pub waiting: crate::v05::account::WaitingLimits,
+    /// Data modules for this session.
+    pub modules: crate::domain::ModuleRegistry,
 }
 impl EngineOptions {
-    /// Options for `account` with the device-held `checkpoint_key`.
+    /// Options for `account` with the device-held `checkpoint_key` and an empty module registry.
     pub fn new(account: &str, checkpoint_key: [u8; 32]) -> Self {
         Self {
             account: account.to_string(),
@@ -80,7 +82,14 @@ impl EngineOptions {
             namespaces: Vec::new(),
             batch: 16_384,
             waiting: Default::default(),
+            modules: crate::domain::ModuleRegistry::default(),
         }
+    }
+
+    /// Select the local data modules for an existing account.
+    pub fn with_modules(mut self, modules: crate::domain::ModuleRegistry) -> Self {
+        self.modules = modules;
+        self
     }
 }
 /// A copy of the device key held on the stack for the length of one call, wiped when it goes
@@ -496,13 +505,14 @@ impl<S: RecordSource> Engine<S> {
                 }
             }
         }
-        let mut account = Account::open_with_waiting_limits(
+        let mut account = Account::open_configured(
             objects,
             Vec::new(),
             saved.map(|s| (s.verifier.as_slice(), &key.0)),
             me.clone(),
             now_ms,
             options.waiting,
+            &options.modules,
         )?;
         let held_receipts: BTreeSet<_> = account
             .objects()
@@ -630,9 +640,10 @@ impl<S: RecordSource> Engine<S> {
         source: S,
         listing: Vec<String>,
         created: Account,
-        options: EngineOptions,
+        mut options: EngineOptions,
         now_ms: i64,
     ) -> Result<Self> {
+        options.modules = created.modules().clone();
         let me = created.identity().clone();
         let mut e = Self::open(source, listing, me, options, None, now_ms)?;
         let same_set = |a: &Objects, b: &Objects| {
@@ -1347,7 +1358,7 @@ impl<S: RecordSource> Engine<S> {
         if let Some(d) = self.partial_budget_denial() {
             return Ok(Err(d));
         }
-        // An immutable action on an episode that has a live head retains the exact signed head
+        // An immutable action that depends on a live head retains the exact signed head
         // under `ops/` before it relies on it (0.3 §5.1; also the 1,024-bound anchor).
         let retain = self.heads_to_retain(namespace, &payload)?;
         let r = self
@@ -1362,16 +1373,16 @@ impl<S: RecordSource> Engine<S> {
         Ok(r)
     }
 
-    /// The live heads of the target episode that are not retained yet: `(ops path, exact bytes)`,
-    /// each fetched from the store and matched to the verified bytes first.
+    /// Live heads the target write must retain, as storage paths and exact verified bytes.
     fn heads_to_retain(&self, namespace: &str, payload: &Value) -> Result<Vec<(String, Vec<u8>)>> {
-        let Some(id) = payload.get("id").and_then(Value::as_str) else {
+        let Some(slot) = self
+            .account
+            .modules()
+            .module(namespace)
+            .and_then(|module| module.retained_live_slot(payload))
+        else {
             return Ok(Vec::new());
         };
-        if namespace != "listening.podcasts" {
-            return Ok(Vec::new());
-        }
-        let slot = crate::protocol::live_slot_name(id);
         let mut out = Vec::new();
         for h in self.account.live_heads() {
             if h.namespace != namespace || h.slot != slot {
@@ -1522,7 +1533,10 @@ impl<S: RecordSource> Engine<S> {
             .split_once("__")
             .map(|(ns, k)| (ns.to_string(), k.to_string()));
         let operation = namespace.as_ref().is_some_and(|(ns, k)| {
-            crate::domain::module(ns).is_some_and(|m| m.operations().iter().any(|s| s.name == *k))
+            self.account
+                .modules()
+                .module(ns)
+                .is_some_and(|m| m.operations().iter().any(|s| s.name == *k))
         });
         if operation {
             self.account.refuse_if_stopped()?;
@@ -1791,6 +1805,17 @@ impl<S: RecordSource> Engine<S> {
             crate::v05::encoding::canonical(&payload)?.len() <= 1 << 20,
             "an import batch is at most 1 MiB",
         )?;
+        for child in &batch.children {
+            if crate::imports::is_display_name(namespace, &child.kind) {
+                require(self.account.can_import_display_names(),
+                    "display names need a controller-linked importer")?;
+            }
+            if child.kind == "colophon.blobPublish" {
+                let manifest = serde_json::from_value(child.payload["manifest"].clone())
+                    .map_err(|error| malformed(format!("invalid import blob: {error}")))?;
+                self.check_import_blob(namespace, &manifest)?;
+            }
+        }
         self.account.begin_write(
             namespace,
             crate::imports::BATCH_KIND,

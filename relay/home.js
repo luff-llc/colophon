@@ -34,7 +34,7 @@ const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
  * Reading stops at the first byte (the refusal then closes the connection), so a sender cannot
  * make the home buffer anything.
  */
-async function carriesNoBody(req) {
+export async function carriesNoBody(req) {
   const declared = req.headers['content-length'];
   if (declared !== undefined && declared !== '0') return false;
   if (!req.headers['transfer-encoding']) {
@@ -373,6 +373,7 @@ export class HomeSlot {
       if (st.home !== this.key.memberId) throw new Error('state belongs to another home key');
       if (st.account !== this.account) throw new Error(`state belongs to account ${st.account}, not ${this.account}`);
       this.appointed = st.appointed;
+      this.testCopyExpiry = st.testCopyExpiry;
       files = this.wasm.call({ op: 'objects', state: this.state, now: this.clock() }).files;
     } catch (error) {
       throw new Error(`Home slot ${this.slot.name}: cannot open ${this.file('home-state.json')}: ${error.message}; restore the state file from a backup`);
@@ -675,6 +676,7 @@ export class HomeSlot {
     // every module call of the pass was asked at.
     const st = this.status(now);
     this.lastStatus = st; // for the operator's metrics (stopped)
+    this.testCopyExpiry = st.testCopyExpiry;
     if (!st.appointed) {
       // An unappointed slot's answers change only with its state.
       this.quiet = { state: asked, now, until: Infinity, status: st };
@@ -693,6 +695,7 @@ export class HomeSlot {
       this.publishNotices(r.notify);
       await this.signReceipts(r.sign);
       this.trace('record_due end');
+      if (r.state) this.testCopyExpiry = this.status(now).testCopyExpiry;
       // When what is due now could not be determined, no head is produced now (it stays due:
       // a GET is answered 503, a peer is sent none) and the next pass asks again.
       if (r.settled === false) return 'due';
@@ -996,6 +999,16 @@ export class HomeSlot {
     });
   }
 
+  /** Judge a release while the slot is locked, before the relay takes it out of dispatch. */
+  async authorizeCopyRelease(req) {
+    const { HttpError } = this.deps;
+    await this.rateGate(req, 'release');
+    if (!this.status().testCopyClosed && await this.settleForRead() === 'due') {
+      throw new HttpError(503, 'The home is unavailable');
+    }
+    await this.access(req, 'release', undefined, null, Buffer.alloc(0));
+  }
+
   /** A principal's replay rows (`{key, at}`) as the module counts them at `now` (§12.4): how many
    * are retained, the oldest `at` among those, and the keys of the rest. Null when the rows must
    * be sent as they are: the loaded module does not say it takes counts (`limits.replayCounts`),
@@ -1134,15 +1147,27 @@ export class HomeSlot {
     throw new HttpError(404, 'Not found');
   }
 
+  /**
+   * The operator's read of this library's authority, for a checker that verifies calls of the
+   * library's members (a membership proof) without the history being public: `head` (this home's
+   * signed head), `authority` and `pending` pages, as `GET {base}/head|authority|pending` serve
+   * them. Only what any member could read; admitted by the operator token in relay.js.
+   */
+  async operatorRead(req, res, url, section) {
+    if (section === 'head') { await this.serveOwnHead(res); return; }
+    await this.lockedRead(req, res, url, section, undefined, true);
+  }
+
   /** `GET {base}/changes`, `GET {base}/authority`, `GET {base}/pending[/<digest>]`. The call is
    * judged and what it reads is selected under the slot's lock, over one state: a revocation
    * commits wholly before both or wholly after. A long poll then waits outside the lock, and
    * ends when the state changes (relay.js, serveChanges). */
-  async lockedRead(req, res, url, section, rest) {
+  async lockedRead(req, res, url, section, rest, operator = false) {
     const { HttpError, send, clampInt } = this.deps;
     let judged = null;
     await this.lock(async () => {
-      await this.access(req, section, rest ?? null, null, null);
+      // The operator's own read (relay.js, `operatorLibrary`) was admitted by its token already.
+      if (!operator) await this.access(req, section, rest ?? null, null, null);
       await this.deps.reach?.(`access ${section}`); // a test hook (traced builds only)
       if (section === 'changes') {
         judged = { commits: this.commits, page: this.deps.firstChanges(req, url, rest, this.slot) };

@@ -504,6 +504,7 @@ impl Stamp {
 }
 
 /// The version and authenticated position a reader uses for one operation.
+#[derive(Clone, Copy)]
 pub(crate) struct FoldContext<'a> {
     pub kind: Option<&'a Kind>,
     pub controller: bool,

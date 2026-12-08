@@ -3,7 +3,7 @@
 //! shown (§17.5).
 use super::derived::{grant_of, model_kind, readable};
 use super::{Account, Identity};
-use crate::domain::{self, AgentPolicy, Effect, Spec};
+use crate::domain::{AgentPolicy, Effect, Spec};
 use crate::model::{Denial, LedgerEntry, Member, NamespaceView, Outcome, Rejection};
 use crate::v05::descriptor::Role;
 use crate::v05::encoding::{bounds, decode_base64};
@@ -49,6 +49,9 @@ pub struct ControllerInfo {
     /// what a removed controller added by immediate entries).
     pub added_by: Vec<String>,
 }
+
+/// The last moment a date can name (9999-12-31T23:59:59Z): an expiry there is no end.
+pub const NO_END_MS: i64 = 253_402_300_799_000;
 
 /// A member, with the 0.4 shape and what 0.5 adds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -642,7 +645,9 @@ impl Account {
                         revoked_at: m.revoked_seq,
                         writes: self.d.durable.writes_of(&id),
                     },
-                    expires_ms: m.expires_ms,
+                    // A renew to the last date there is (9999-12-31T23:59:59Z) is how a member is
+                    // given no end after it had one: shown as none, like a member that never had one.
+                    expires_ms: m.expires_ms.filter(|at| *at < NO_END_MS),
                     provisional: m.provisional.is_some(),
                     home: m.home != HomeStatus::NotHome,
                     session: m.end_sessions.len() as u64,
@@ -670,7 +675,19 @@ impl Account {
 
     /// The homes (§13.1), current and pending removal.
     pub fn homes(&self) -> Vec<HomeInfo> {
-        let st = self.d.auth.state();
+        self.homes_at(self.d.auth.state())
+    }
+
+    pub(crate) fn authority_exchange_homes(&self) -> Vec<HomeInfo> {
+        if self.is_combined_frozen() {
+            if let Some(before) = self.authority_prefix(self.head().0.saturating_sub(1)) {
+                return self.homes_at(&before);
+            }
+        }
+        self.homes()
+    }
+
+    fn homes_at(&self, st: &crate::v05::history::State) -> Vec<HomeInfo> {
         let primary = st.keyring().policy.primary_home().map(str::to_string);
         st.members()
             .iter()
@@ -769,6 +786,19 @@ impl Account {
             .filter(|t| !shown_transitions.contains(&t.digest))
             .collect();
         let mut activations = Vec::new();
+        // A member sees only what happened after it joined: the library's setup before its
+        // grant is not news to it (a device that joins an existing library).
+        let joined = match &self.me {
+            super::Identity::Member(id) => st
+                .members()
+                .iter()
+                .filter(|m| &m.request.member_id() == id)
+                .map(|m| m.granted_seq)
+                .max()
+                .unwrap_or(0),
+            super::Identity::Controller(_) => 0,
+        };
+        let shown_seq = shown_seq.max(joined);
         let branch: BTreeMap<&String, u64> = self
             .d
             .verdict
@@ -1076,14 +1106,14 @@ impl Account {
     /// member's role, is not listed.
     pub fn tools(&self) -> Vec<Spec> {
         let mut tools = Vec::new();
-        for ns in domain::NAMESPACES {
+        for ns in self.modules().namespaces() {
             if self.d.auth.kinds(ns).is_some() {
                 continue;
             }
-            let Some(module) = domain::module(ns) else {
+            let Some(module) = self.modules().module(ns) else {
                 continue;
             };
-            let queries = super::tool_call::query_specs(module.as_ref());
+            let queries = super::tool_call::query_specs(module);
             let query_names: BTreeSet<String> = queries.iter().map(|s| s.name.clone()).collect();
             if self.authorize(ns, Access::Read).is_none() {
                 for mut spec in queries {
@@ -1092,7 +1122,7 @@ impl Account {
                     tools.push(spec);
                 }
             }
-            for mut spec in super::tool_call::operation_specs(module.as_ref()) {
+            for mut spec in super::tool_call::operation_specs(module) {
                 // A name a query also uses is the query's (the dispatcher resolves it so).
                 if query_names.contains(&spec.name) {
                     continue;
@@ -1170,10 +1200,10 @@ impl Account {
             });
         }
         let role = model_kind(&member.request.kind);
-        if !domain::role_allows(namespace, kind, role) {
+        if !self.modules().role_allows(namespace, kind, role) {
             return None;
         }
-        match domain::agent_policy(namespace, kind, role) {
+        match self.modules().agent_policy(namespace, kind, role) {
             AgentPolicy::Withheld => None,
             AgentPolicy::ProposeOnly => Some(Effect::Propose),
             AgentPolicy::Allowed if access == Access::Write => Some(Effect::Write),
@@ -1374,7 +1404,7 @@ impl Account {
                 Admission::Admitted => {
                     let phrase = kind
                         .as_deref()
-                        .and_then(|k| domain::module(ns).and_then(|m| m.write_phrase(k)))
+                        .and_then(|k| self.modules().module(ns).and_then(|m| m.write_phrase(k)))
                         .unwrap_or("wrote a record");
                     ("wrote", format!("{who} {phrase}."))
                 }

@@ -1,0 +1,277 @@
+//! `colophon access` against the reference relay: a device let in to read one namespace for a
+//! week is given write on more namespaces and no end, in place, with the same key; and a library
+//! made from a home's origin has its place named by its ID, with an address that names no one.
+//!
+//! It needs `bun` and the home module's wasm build, so it runs only when asked:
+//!
+//! ```text
+//! cargo build --target wasm32-unknown-unknown --release -p colophon-home-wasm
+//! COLOPHON_HOME_WASM=<target>/wasm32-unknown-unknown/release/colophon_home_wasm.wasm \
+//!   cargo test -p colophon-cli --test access_relay -- --ignored
+//! ```
+#![allow(clippy::unwrap_used)]
+
+mod relay_support;
+use relay_support::{env, start, strs, ORIGIN, TOKEN};
+
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use colophon_cli::args;
+use colophon_cli::error::{CliError, CliResult};
+use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
+fn run(root: &Path, port: u16, argv: &[&str]) -> CliResult<Value> {
+    for _ in 0..10 {
+        match colophon_cli::commands::run(&mut env(root, port), &args::parse(&strs(argv))?) {
+            Err(CliError::Transport {
+                retry_after: Some(s),
+                ..
+            }) => std::thread::sleep(std::time::Duration::from_secs(s)),
+            r => {
+                let r = r?;
+                assert_eq!(r.exit, 0, "{argv:?}: {}", r.value);
+                return Ok(r.value);
+            }
+        }
+    }
+    panic!("{argv:?}: the home kept asking to wait");
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_member_is_given_more_in_place() {
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-access-{tag}"));
+    let relay = start(&tmp.join("relay"));
+    let p = relay.port;
+    let (owner, phone) = (tmp.join("owner"), tmp.join("phone"));
+
+    std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
+    let made = run(&owner, p, &["create", "--home", ORIGIN]);
+    std::env::remove_var("COLOPHON_PROVISION_TOKEN");
+    let made = made.unwrap();
+    let account = made["account"].as_str().unwrap().to_string();
+    assert_eq!(
+        made["home"],
+        format!("{ORIGIN}/v1/libraries/{account}"),
+        "{made}"
+    );
+    assert_eq!(made["address"], format!("{account} {ORIGIN}"), "{made}");
+
+    // Its history is not public, but the home's operator (a checker verifying a membership
+    // proof) reads its authority with the operator token.
+    let get = |path: &str, token: bool| -> (String, String) {
+        let mut c = std::process::Command::new("curl");
+        c.args(["-s", "-w", "\n%{http_code}"]);
+        if token {
+            c.args(["-H", &format!("Authorization: Bearer {TOKEN}")]);
+        }
+        let out = c.arg(format!("http://127.0.0.1:{p}{path}")).output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let (body, status) = text.rsplit_once('\n').unwrap();
+        (status.to_string(), body.to_string())
+    };
+    let (status, _) = get(&format!("/v1/libraries/{account}/authority"), false);
+    assert_eq!(status, "401", "the library's history is private");
+    let op = format!("/v1/operator/slots/{account}/library");
+    let (status, body) = get(&format!("{op}/authority?after=0&limit=64"), true);
+    assert_eq!(status, "200", "{body}");
+    let page: Value = serde_json::from_str(&body).unwrap();
+    assert!(!page["entries"].as_array().unwrap().is_empty(), "{body}");
+    let (status, body) = get(&format!("{op}/head"), true);
+    assert_eq!(status, "200", "{body}");
+    assert_eq!(get(&format!("{op}/pending"), true).0, "200");
+    assert_eq!(get(&format!("{op}/authority"), false).0, "403");
+
+    // A device asks for write on books and saved items, and is let in to read books for a week.
+    let asked = run(
+        &phone,
+        p,
+        &[
+            "request",
+            "--account",
+            &account,
+            "--home",
+            &format!("{ORIGIN}/v1/libraries/{account}"),
+            "--role",
+            "device",
+            "--label",
+            "Phone",
+            "--write",
+            "reading.books,reading.saved",
+        ],
+    )
+    .unwrap();
+    let line = asked["request"].as_str().unwrap().to_string();
+    // A script (no terminal) is never let through by the preview alone: without --yes nothing
+    // is signed, and --dry-run only shows it.
+    let unasked = colophon_cli::commands::run(
+        &mut env(&owner, p),
+        &args::parse(&strs(&["approve", &line, "--read", "reading.books"])).unwrap(),
+    );
+    assert!(
+        matches!(&unasked, Err(CliError::Usage(m)) if m.contains("--yes")),
+        "{unasked:?}"
+    );
+    let dry = run(
+        &owner,
+        p,
+        &["approve", &line, "--read", "reading.books", "--dry-run"],
+    )
+    .unwrap();
+    assert_eq!(dry["dryRun"], true, "{dry}");
+    let none = run(&owner, p, &["members"]).unwrap();
+    assert!(!none.to_string().contains("Phone"), "{none}");
+    let approved = run(
+        &owner,
+        p,
+        &[
+            "approve",
+            &line,
+            "--read",
+            "reading.books",
+            "--expires",
+            "7d",
+            "--yes",
+        ],
+    )
+    .unwrap();
+    let member = approved["approved"].as_str().unwrap().to_string();
+
+    // Given write on both and no end, with the same key.
+    let given = run(
+        &owner,
+        p,
+        &[
+            "access",
+            &member,
+            "--write",
+            "reading.books,reading.saved",
+            "--expires",
+            "never",
+            "--yes",
+        ],
+    )
+    .unwrap();
+    assert_eq!(given["member"], member.as_str(), "{given}");
+    let members = run(&owner, p, &["members"]).unwrap();
+    let row = members["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["member"]["id"] == member.as_str() || m["id"] == member.as_str())
+        .cloned()
+        .unwrap_or_else(|| panic!("{members}"));
+    let text = row.to_string();
+    assert!(text.contains("reading.saved"), "{text}");
+    assert!(text.contains("write"), "{text}");
+    // No end reads as none, like a member that never had one.
+    assert!(!text.contains("9999"), "{text}");
+    assert!(row["expires_ms"].is_null(), "{text}");
+
+    // One more namespace, with the ones it has listed again and no end again (the phone getting
+    // collections, Sepia, 7 December): only the new one changes.
+    let more = run(
+        &owner,
+        p,
+        &[
+            "access",
+            &member,
+            "--write",
+            "reading.books,reading.saved,notes",
+            "--expires",
+            "never",
+            "--yes",
+        ],
+    )
+    .unwrap();
+    assert_eq!(more["member"], member.as_str(), "{more}");
+    let members = run(&owner, p, &["members"]).unwrap();
+    assert!(members.to_string().contains("\"notes\""), "{members}");
+    // The same again changes nothing, and says so.
+    let same = run(&owner, p, &["access", &member, "--write", "notes", "--yes"]);
+    assert!(same.is_err(), "{same:?}");
+
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Another device's key becomes a key of the library: its request, the change it checks and
+/// signs (pasted back), and, with the library's one key, the recovery delay before it counts.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn another_device_asks_to_become_a_key() {
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-keys-{tag}"));
+    let relay = start(&tmp.join("relay"));
+    let p = relay.port;
+    let owner = tmp.join("owner");
+    std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
+    let made = run(&owner, p, &["create", "--home", ORIGIN]);
+    std::env::remove_var("COLOPHON_PROVISION_TOKEN");
+    let account = made.unwrap()["account"].as_str().unwrap().to_string();
+
+    // The phone's own key, and the request its Library page shows.
+    let key = colophon_cli::state::KeyFile::generate().unwrap();
+    let phone = colophon_cli::host::identity_of(&key).unwrap();
+    let pk = phone.public();
+    let controller = json!({
+        "key": {"form": "raw", "signing": STANDARD.encode(&pk.signing),
+                "agreement": STANDARD.encode(&pk.agreement)},
+        "label": "Phone", "roles": ["approve", "control", "recover"],
+    });
+    let request = URL_SAFE_NO_PAD
+        .encode(json!({"keyRequest": 1, "account": account, "controller": controller}).to_string());
+
+    // The phone reads the change, checks it adds itself to this library, and signs it.
+    let said = Rc::new(RefCell::new(Vec::<String>::new()));
+    let mut e = env(&owner, p);
+    let heard = said.clone();
+    e.diag = Box::new(move |l| heard.borrow_mut().push(l.to_string()));
+    let lines = said.clone();
+    let me = phone.id();
+    e.answer = Some(Box::new(move |_| {
+        let text = lines.borrow().join("\n");
+        let line = text
+            .split_whitespace()
+            .find_map(|w| {
+                let b = URL_SAFE_NO_PAD.decode(w).ok()?;
+                let v: Value = serde_json::from_slice(&b).ok()?;
+                (v["keyChange"] == json!(1)).then_some(v)
+            })
+            .expect("the change was shown");
+        assert_eq!(line["account"], account.as_str());
+        assert_eq!(line["signer"], me.as_str());
+        let body = STANDARD.decode(line["body"].as_str().unwrap()).unwrap();
+        let change: Value = serde_json::from_slice(&body).unwrap();
+        assert!(
+            change.to_string().contains(&STANDARD.encode(&pk.signing)),
+            "{change}"
+        );
+        Some(
+            URL_SAFE_NO_PAD.encode(
+                json!({"keySignature": 1, "signer": me,
+                   "signature": STANDARD.encode(phone.sign(&body))})
+                .to_string(),
+            ),
+        )
+    }));
+    let added = colophon_cli::commands::run(
+        &mut e,
+        &args::parse(&strs(&["keys", "add", &request, "--yes"])).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(added.exit, 0, "{}", added.value);
+    // One key alone: the change waits the recovery delay.
+    assert_eq!(added.value["waiting"], true, "{}", added.value);
+    assert!(added.value["dueAt"].is_string(), "{}", added.value);
+    // Run again: it says it is waiting, and signs nothing more.
+    let again = run(&owner, p, &["keys", "add", &request, "--yes"]).unwrap();
+    assert_eq!(again["waiting"], true, "{again}");
+
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&tmp);
+}

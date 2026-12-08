@@ -262,12 +262,13 @@ fn snapshot_objects(w: &World) -> Objects {
 }
 
 fn obs_new(w: &World) -> Observer {
-    let mut a = Account::open(
+    let mut a = Account::open_with_modules(
         snapshot_objects(w),
         Vec::new(),
         None,
         Identity::Controller(w.f.d.clone()),
         w.now,
+        &support::data_modules::registry(),
     )
     .unwrap();
     unlock_controller(&w.f.host, &mut a, &w.f.d);
@@ -293,12 +294,13 @@ fn obs_new(w: &World) -> Observer {
 }
 
 fn cold_account(w: &World, o: &Observer) -> Account {
-    let mut c = Account::open(
+    let mut c = Account::open_with_modules(
         o.a.objects().clone(),
         o.a.records().to_vec(),
         None,
         Identity::Controller(w.f.d.clone()),
         o.a.now_ms(),
+        &support::data_modules::registry(),
     )
     .unwrap();
     unlock_controller(&w.f.host, &mut c, &w.f.d);
@@ -919,7 +921,8 @@ pub fn journey(seed: u64, cfg: &Config) -> Result<usize, String> {
             }
             if cfg.engine {
                 let mut d = Vec::new();
-                let opts = EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY);
+                let opts = EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+                    .with_modules(support::data_modules::registry());
                 let _ = &opts;
                 let cold_e = open_engine(&w, &o, None);
                 d.extend(compare_engines(
@@ -991,7 +994,8 @@ fn open_engine(w: &World, o: &Observer, saved: Option<&Saved>) -> Eng {
         o.esrc.listing(),
         Identity::Controller(w.f.d.clone()),
         {
-            let mut op = EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY);
+            let mut op = EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+                .with_modules(support::data_modules::registry());
             if let Some(s) = &o.scope {
                 op.namespaces = s.clone();
             }
@@ -1192,24 +1196,26 @@ fn e10_journeys_equal_cold_and_resumed_opens() {
 const NOW: i64 = T0 + 3 * HOUR;
 
 fn observer(f: &Fixture, host: &Host) -> Account {
-    let mut a = Account::open(
+    let mut a = Account::open_with_modules(
         f.account.objects().clone(),
         Vec::new(),
         None,
         Identity::Controller(f.d.clone()),
         NOW,
+        &support::data_modules::registry(),
     )
     .unwrap();
     unlock_controller(host, &mut a, &f.d);
     a
 }
 fn cold(f: &Fixture, host: &Host, o: &Account, live: &[HeldRecord]) -> Account {
-    let mut c = Account::open(
+    let mut c = Account::open_with_modules(
         o.objects().clone(),
         o.records().to_vec(),
         None,
         Identity::Controller(f.d.clone()),
         o.now_ms(),
+        &support::data_modules::registry(),
     )
     .unwrap();
     unlock_controller(host, &mut c, &f.d);

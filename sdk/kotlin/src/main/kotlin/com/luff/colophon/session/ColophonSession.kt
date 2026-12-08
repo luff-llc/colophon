@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.AccountException
 import com.luff.colophon.AccountDenialReason
 import com.luff.colophon.AccountPairing
@@ -84,6 +85,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /** A test seam: awaited by every refresh after the worker answered and before its outcome is published. Null outside tests. */
     internal var refreshWillFinish: (suspend () -> Unit)? = null
     private var retryCreate = false
+    private var retryExpiry: LibraryExpirySpec? = null
     private val submissions = LinkedHashMap<String, Submission>()
     private val syncSignal = Channel<Unit>(Channel.CONFLATED)
     private val syncMutex = Mutex()
@@ -164,28 +166,37 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      * Creates the account for this device: the owner controller, this device's member, and (spec §18) the configured
      * homes appointed at once, with the creation's own engine (a passkey owner is asked once).
      */
-    suspend fun create(): Unit = facade {
+    suspend fun create(): Unit = create(expires = null)
+
+    @JvmSynthetic
+    internal suspend fun create(expires: LibraryExpirySpec?): Unit = facade {
         restore()
         if (phase != SessionPhase.NoLibrary) return@facade
         retryCreate = true
+        retryExpiry = expires
         set { copy(phase = SessionPhase.Creating) }
         val lease = context
         try {
-            val snapshot = worker.create()
+            val snapshot = worker.create(expires)
             if (lease != context) return@facade
             apply(snapshot); retryCreate = false; startWatching(); startSyncLoop(); startDueLoop()
+            retryExpiry = null
             if (homesConfigured) try { apply(worker.registerRoutes()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
             if (lease == context) {
-                if (e is SessionError.NoHome) { retryCreate = false; set { copy(lastError = e.message, phase = SessionPhase.NoLibrary) } } else fail(e)
+                if (e is SessionError.NoHome) {
+                    retryCreate = false
+                    retryExpiry = null
+                    set { copy(lastError = e.message, phase = SessionPhase.NoLibrary) }
+                } else fail(e)
             }
         }
     }
     /** Retries the lifecycle action that failed, an interrupted create included. */
     suspend fun retry() = facade {
         refresh()
-        if (retryCreate && phase == SessionPhase.NoLibrary) create()
+        if (retryCreate && phase == SessionPhase.NoLibrary) create(retryExpiry)
     }
 
     /**

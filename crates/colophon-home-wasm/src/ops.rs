@@ -352,6 +352,7 @@ fn status(req: &Value) -> R<Value> {
         .filter(|m| m.request.member_id() != l.slot.home)
         .map(|m| json!({"id": m.request.member_id(), "endpoints": m.request.endpoints}))
         .collect();
+    let copy_expiry = if !v.stopped && v.fork.is_none() { st.test_copy_expiry() } else { None };
     Ok(json!({
         "appointed": true,
         "home": l.slot.home,
@@ -362,6 +363,9 @@ fn status(req: &Value) -> R<Value> {
         "headMaxAge": policy.head_max_age(),
         "headQuorum": policy.head_quorum(),
         "lawWarnings": st.law_warning_codes(),
+        "testCopyExpiry": copy_expiry,
+        "testCopyClosed": copy_expiry.is_some() && st.is_closed_test_copy(),
+        "testCopyExpired": copy_expiry.is_some_and(|expiry| u64::try_from(now_ms).is_ok_and(|now| now >= expiry)),
         "peers": peers,
         "standing": standing,
         "fork": v.fork,
@@ -455,6 +459,8 @@ enum Class {
     /// `POST {base}/routes` or `DELETE {base}/routes/<route ID>`: notice-route upkeep by the
     /// route's owner.
     RouteWrite,
+    /// Release an appointed test copy under its own amend rule.
+    ReleaseCopy,
     /// `POST {base}/stream/ticket` (0.6 draft): a `colophon.home.stream` call mints a stream
     /// ticket for the principal that signed it.
     StreamTicket,
@@ -544,6 +550,12 @@ fn access(req: &Value) -> R<Value> {
         ("stream", None) => match method {
             "GET" => Class::RecordsRead,
             _ => return not_allowed("GET"),
+        },
+        ("release", None) => match method {
+            "POST" if str_of(req, "path")?.strip_prefix("/release?generation=")
+                .is_some_and(|g| colophon_core::v05::encoding::is_lower_hex(g, 32)) => Class::ReleaseCopy,
+            "POST" => return answer(400),
+            _ => return not_allowed("POST"),
         },
         ("routes", None) => match method {
             "GET" => Class::RecordsRead,
@@ -2096,12 +2108,13 @@ fn record_due(req: &Value) -> R<Value> {
         }
     }
     let objects = held(&h)?;
-    match Account::open(
+    match Account::open_with_modules(
         objects.clone(),
         Vec::new(),
         None,
         Identity::Member(l.slot.home.clone()),
         now_ms,
+        &colophon_core::domain::ModuleRegistry::default(),
     ) {
         Err(e) => {
             note = json!(e.to_string());

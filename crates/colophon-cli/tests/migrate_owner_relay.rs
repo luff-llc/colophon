@@ -237,7 +237,7 @@ fn a_javascript_owner_directory_moves_and_administers_the_library() {
     assert!(run(&new, p, &["namespace", "add", "nothere"]).is_err());
 
     // The moved owner administers the library: a namespace is added, then a second kind in it.
-    run(
+    let added = run(
         &new,
         p,
         &[
@@ -249,6 +249,25 @@ fn a_javascript_owner_directory_moves_and_administers_the_library() {
         ],
     )
     .unwrap();
+    // The machine's device is given the namespace in place: the same device, not a new one.
+    let members = run(&new, p, &["members"]).unwrap();
+    let device = added["device"].as_str().unwrap();
+    let row = members["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["member"]["id"] == device)
+        .cloned()
+        .unwrap_or_else(|| panic!("{members}"));
+    assert!(row["member"]["revokedAt"].is_null(), "{row}");
+    assert!(row.to_string().contains("\"checks\""), "{row}");
+    let removed = members["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| !m["member"]["revokedAt"].is_null())
+        .count();
+    assert_eq!(removed, 0, "{members}");
     let result = tmp.join("result.json");
     std::fs::write(
         &result,

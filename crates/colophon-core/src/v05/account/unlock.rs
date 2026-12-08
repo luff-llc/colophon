@@ -353,6 +353,7 @@ impl Account {
             },
             None,
             None,
+            self.modules(),
         )?;
         self.fold_seed.clear();
         // The old derivation's opened plaintext is overwritten before it is freed.

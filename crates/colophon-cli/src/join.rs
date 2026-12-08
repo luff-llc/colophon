@@ -69,7 +69,21 @@ pub struct Invite {
     pub head: Option<(u64, String)>,
 }
 
-/// Parse an invite: `https://…` (a home's base), a JSON object
+/// A library's address, as another device or app takes it: `<library ID> <home>`. The home is
+/// its origin when the library's place there is named by its ID (the usual case), so the
+/// address carries no name; otherwise the full URL of its place.
+pub fn address(account: &str, home: &str) -> String {
+    let home = home.trim_end_matches('/');
+    match home.strip_suffix(&format!("/v1/libraries/{account}")) {
+        Some(origin) if !origin.contains("/v1/") && origin.matches('/').count() == 2 => {
+            format!("{account} {origin}")
+        }
+        _ => format!("{account} {home}"),
+    }
+}
+
+/// Parse an invite: a library's address `<library ID> <home>` (see [`address`]),
+/// `https://…` (a home's base), a JSON object
 /// `{"home","account","seq","head"}` (`account`, `seq` and `head` optional, `seq` and `head`
 /// together), or a file holding either.
 pub fn parse_invite(text: &str) -> CliResult<Invite> {
@@ -78,6 +92,24 @@ pub fn parse_invite(text: &str) -> CliResult<Invite> {
 
 fn parse_invite_at(text: &str, may_read_file: bool) -> CliResult<Invite> {
     let t = text.trim();
+    let parts: Vec<&str> = t.split_whitespace().collect();
+    if let [id, home] = parts.as_slice() {
+        let id = id.to_ascii_lowercase();
+        if is_lower_hex(&id, 64) && (home.starts_with("https://") || home.starts_with("http://")) {
+            let home = home.trim_end_matches('/');
+            let (_, rest) = home.split_once("://").unwrap_or(("", home));
+            let home = if rest.contains('/') {
+                home.to_string()
+            } else {
+                format!("{home}/v1/libraries/{id}")
+            };
+            return Ok(Invite {
+                home,
+                account: Some(id),
+                head: None,
+            });
+        }
+    }
     if t.starts_with("https://") || t.starts_with("http://") {
         return Ok(Invite {
             home: t.trim_end_matches('/').to_string(),
@@ -688,6 +720,34 @@ mod tests {
             }
         );
         assert!(parse_invite(&format!("{{\"home\":\"{h}\",\"seq\":7}}")).is_err());
+        let place = format!("https://home.example/v1/libraries/{a}");
+        assert_eq!(address(&a, &place), format!("{a} https://home.example"));
+        assert_eq!(address(&a, h), format!("{a} {h}"));
+        assert_eq!(
+            parse_invite(&format!("{} https://home.example/", a.to_uppercase())).unwrap(),
+            Invite {
+                home: place.clone(),
+                account: Some(a.clone()),
+                head: None
+            }
+        );
+        assert_eq!(parse_invite(&address(&a, h)).unwrap().home, h);
+        assert!(parse_invite(&format!("{a} https://home.example extra")).is_err());
+        let spaced = format!("{{\"home\": \"{h}\"}}");
+        assert_eq!(parse_invite(&spaced).unwrap().home, h);
+        let place = format!("https://home.example/v1/libraries/{a}");
+        assert_eq!(address(&a, &place), format!("{a} https://home.example"));
+        assert_eq!(address(&a, h), format!("{a} {h}"));
+        assert_eq!(
+            parse_invite(&format!("{} https://home.example/", a.to_uppercase())).unwrap(),
+            Invite {
+                home: place.clone(),
+                account: Some(a.clone()),
+                head: None
+            }
+        );
+        assert_eq!(parse_invite(&address(&a, h)).unwrap().home, h);
+        assert!(parse_invite(&format!("{a} https://home.example extra")).is_err());
         assert!(parse_invite(&format!("{{\"home\":\"{h}\",\"account\":\"x\"}}")).is_err());
         assert!(parse_invite(&format!("{{\"home\":\"{h}\",\"seq\":0,\"head\":\"{d}\"}}")).is_err());
         assert!(parse_invite("{\"home\":\"ftp://x\"}").is_err());

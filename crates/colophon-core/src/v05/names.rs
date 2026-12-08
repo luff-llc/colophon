@@ -63,19 +63,16 @@ pub(crate) fn normalize_payload(payload: &mut Value) -> Result<()> {
 /// Read a validated label from the value of the verified singleton. Unknown or invalid labels
 /// use the short ID; a label never identifies an account, controller or member.
 pub fn label(record: &Value, id: &str) -> String {
-    if valid_id(id) {
-        if let Some(text) = record["value"]["labels"][id].as_str() {
-            if let Ok(normalized) = normalize(text) {
-                if normalized == text {
-                    return normalized;
-                }
-            }
-        }
-    }
-    id.chars().take(8).collect()
+    verified_label(record, id).unwrap_or_else(|| id.chars().take(8).collect())
+}
+
+pub(crate) fn verified_label(record: &Value, id: &str) -> Option<String> {
+    let text = valid_id(id).then(|| record["value"]["labels"][id].as_str()).flatten()?;
+    normalize(text).ok().filter(|normalized| normalized == text)
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

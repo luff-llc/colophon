@@ -501,6 +501,23 @@ pub fn select_member(root: &Path, wanted: Option<&str>) -> CliResult<MemberDir> 
     }
 }
 
+/// Hold an existing member still while reading, without creating or sweeping any files.
+pub(crate) fn snapshot_lock(dir: &MemberDir) -> CliResult<MemberLock> {
+    let d = dir.open(false)?;
+    let fd = rustix::fs::openat(
+        &d.fd,
+        "lock",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| os_error("source member lock", e))?;
+    check_private(&fd, false, "source member lock")?;
+    let file = File::from(fd);
+    file.try_lock_shared()
+        .map_err(|_| CliError::local("the source member is in use"))?;
+    Ok(MemberLock { _file: file })
+}
+
 /// The exclusive lock a process holds while it acts as a member. Dropped, it is released.
 #[derive(Debug)]
 pub struct MemberLock {
@@ -521,6 +538,22 @@ pub fn lock(dir: &MemberDir) -> CliResult<MemberLock> {
             "member `{}` is in use by another colophon process",
             dir.name
         ))),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// The library's owner-command lock (`run-lock` in the owner's directory), held for a whole owner
+/// command that changes the library: such a command acts as the owner and then the device, one
+/// after the other, and a second owner command must not run between those steps. It is separate
+/// from each member's own `lock`, which the command still takes as it opens each member.
+pub fn owner_run_lock(owner: &MemberDir) -> CliResult<MemberLock> {
+    let d = owner.open(true)?;
+    let file = d.lock("run-lock")?;
+    match file.try_lock() {
+        Ok(()) => Ok(MemberLock { _file: file }),
+        Err(std::fs::TryLockError::WouldBlock) => Err(CliError::local(
+            "another owner command is changing this library: run this one when it has finished",
+        )),
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
 }
@@ -555,6 +588,12 @@ impl Replica {
             dir: Arc::new(member.open(true)?.sub("replica", true)?),
         })
     }
+    pub(crate) fn snapshot(member: &MemberDir) -> CliResult<Self> {
+        Ok(Self {
+            dir: Arc::new(member.open(false)?.sub("replica", false)?),
+        })
+    }
+
     /// Every stored path, sorted; hidden and temporary files are not listed.
     pub fn listing(&self) -> CliResult<Vec<String>> {
         let mut out = Vec::new();
@@ -701,6 +740,19 @@ mod tests {
         assert!(!valid_store_path("a/./b"));
         assert!(!valid_store_path("a/.hidden"));
         assert!(!valid_store_path(""));
+    }
+
+    #[test]
+    fn the_owner_run_lock_admits_one_owner_command_and_leaves_the_member_lock_free() {
+        let root = scratch("run-lock");
+        let d = MemberDir::new(&root, ACCT, "owner").unwrap();
+        let run = owner_run_lock(&d).unwrap();
+        let again = owner_run_lock(&d).unwrap_err();
+        assert!(again.detail().contains("another owner command"), "{again}");
+        // The command still opens the owner as a member while it holds the run lock.
+        drop(lock(&d).unwrap());
+        drop(run);
+        owner_run_lock(&d).unwrap();
     }
 
     #[test]

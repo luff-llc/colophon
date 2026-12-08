@@ -151,6 +151,15 @@ public struct ColophonJoin: Sendable {
         try await fetchHistory(using: nil)
     }
 
+    #if DEBUG
+    func fetchExistingMemberHistory(request: Data) async throws -> [String: Data] {
+        guard case .admitted(let history) = try await fetchHistory(using: request) else {
+            throw SessionError.notReady
+        }
+        return history.files
+    }
+    #endif
+
     private func fetchHistory(using original: Data?) async throws -> JoinHistory {
         let member = try await memberID()
         var attempt = 0
@@ -158,15 +167,16 @@ public struct ColophonJoin: Sendable {
             attempt += 1
             guard let entries = try await readHistory() else { return .notAdmitted }
             let signedHead = try await get("/head", authorization: nil)
-            guard signedHead.status == 200 else { throw refused(signedHead) }
+            let headBytes = signedHead.status == 200 ? signedHead.body : Data()
             let raw: Data
             if let granted = original ?? Self.grantedRequest(in: entries, member: member) { raw = granted }
             else { raw = try await request() }
             let verdict: JoinedHistory
             do {
                 verdict = try accountVerifyAtHead(account: account, seq: seq, head: head, member: member, request: raw, base: base,
-                                                  signedHead: signedHead.body, entries: entries, nowMs: nowMs)
+                                                  signedHead: headBytes, entries: entries, nowMs: nowMs)
             } catch {
+                if signedHead.status != 200 { throw refused(signedHead) }
                 let e = ColophonError.wrap(error)
                 guard let typed = e as? ColophonError else { throw e }
                 if typed.code == "unavailable" || typed.code == "refused:rollback", attempt < Self.attempts { continue }

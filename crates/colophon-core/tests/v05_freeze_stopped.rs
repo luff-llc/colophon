@@ -77,7 +77,13 @@ fn fixture() -> Fixture {
         entropy: host.fresh(),
         epoch_seed: host.fresh(),
     };
-    let creation = Creation::begin(params, Identity::Controller(d.clone()), T0).unwrap();
+    let creation = Creation::begin_with_modules(
+        params,
+        Identity::Controller(d.clone()),
+        T0,
+        support::data_modules::registry(),
+    )
+    .unwrap();
     let sigs = host.sign(creation.steps());
     let mut progress = creation.provide_signatures(sigs).unwrap();
     let mut account = loop {
@@ -156,12 +162,13 @@ fn fixture() -> Fixture {
 
 /// The member's session over the controller's objects and records, unlocked through its share.
 fn member_session(f: &Fixture, stored: Option<&[u8]>) -> Account {
-    let mut m = Account::open(
+    let mut m = Account::open_with_modules(
         f.account.objects().clone(),
         f.account.records().to_vec(),
         stored.map(|b| (b, &KEY)),
         Identity::Member(f.member.clone()),
         f.account.now_ms(),
+        &support::data_modules::registry(),
     )
     .unwrap();
     let steps = m.begin_unlock_epochs();
@@ -406,12 +413,13 @@ fn a_final_raise_stops_the_account_reads_go_on_and_nothing_is_built() {
     let again = member_session(&f, Some(&saved));
     assert_eq!(again.stopped(), Some(Stopped { seq, layout: Some(3) }));
     assert_eq!(notebook_titles(&again), vec!["Before the stop".to_string()]);
-    let bare = Account::open(
+    let bare = Account::open_with_modules(
         f.account.objects().clone(),
         Vec::new(),
         None,
         Identity::Controller(f.d.clone()),
         f.account.now_ms() + 86_400_000,
+        &support::data_modules::registry(),
     )
     .unwrap();
     assert_eq!(bare.stopped(), Some(Stopped { seq, layout: Some(3) }));
@@ -434,7 +442,8 @@ fn the_engine_runs_no_exchange_pass_when_stopped() {
         source.clone(),
         source.listing(),
         Identity::Controller(f.d.clone()),
-        EngineOptions::new(f.account.id().as_str(), support::DEVICE_KEY),
+        EngineOptions::new(f.account.id().as_str(), support::DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
         None,
         f.account.now_ms(),
     )
@@ -495,7 +504,15 @@ fn rules_case(name: &str) -> (Objects, i64) {
 
 fn open_case(name: &str) -> Account {
     let (objects, now) = rules_case(name);
-    Account::open(objects, Vec::new(), None, Identity::Member(NOBODY.into()), now).unwrap()
+    Account::open_with_modules(
+        objects,
+        Vec::new(),
+        None,
+        Identity::Member(NOBODY.into()),
+        now,
+        &support::data_modules::registry(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -689,12 +706,13 @@ fn a_verified_stop_is_persisted_as_a_floor() {
     let seq = f.account.stopped().unwrap().seq;
     // Saved state carries it, and a reopen whose store no longer holds the raise stays stopped.
     let saved = f.account.export_persisted(&KEY, [9; 32]).unwrap();
-    let again = Account::open(
+    let again = Account::open_with_modules(
         before.clone(),
         f.account.records().to_vec(),
         Some((&saved, &KEY)),
         Identity::Controller(f.d.clone()),
         f.account.now_ms(),
+        &support::data_modules::registry(),
     )
     .unwrap();
     assert_eq!(again.stopped().map(|s| s.seq), Some(seq));
@@ -980,7 +998,8 @@ fn a_reopened_stopped_engine_reads_what_it_held_and_nothing_added_later() {
             src.clone(),
             src.listing(),
             Identity::Controller(f.d.clone()),
-            EngineOptions::new(f.account.id().as_str(), support::DEVICE_KEY),
+            EngineOptions::new(f.account.id().as_str(), support::DEVICE_KEY)
+                .with_modules(support::data_modules::registry()),
             saved,
             f.account.now_ms(),
         )

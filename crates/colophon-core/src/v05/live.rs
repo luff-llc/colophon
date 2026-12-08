@@ -195,8 +195,7 @@ fn judge_one(
     let kind = pt.get("kind").and_then(Value::as_str).unwrap_or_default();
     let payload = pt.get("payload").cloned().unwrap_or(Value::Null);
     if pt.get("v").and_then(Value::as_u64) != Some(1)
-        || crate::protocol::live_slot(&hd.namespace, kind, &payload).as_deref()
-            != Some(stamp.slot.as_str())
+        || auth.live_slot(&hd.namespace, kind, &payload).as_deref() != Some(stamp.slot.as_str())
     {
         return Err(LiveVerdict::Refused("invalidPayload"));
     }

@@ -6,8 +6,8 @@
 //! A frame on the wire is one canonical JSON object (0.5 §2.1):
 //!
 //! ```json
-//! {"account":"<64 hex>","cell":"now-playing","ciphertext":"<base64>","delegation":{…},
-//!  "epoch":3,"from":"<memberID>","key":"<keyID>","n":41,"namespace":"listening.podcasts",
+//! {"account":"<64 hex>","cell":"current","ciphertext":"<base64>","delegation":{…},
+//!  "epoch":3,"from":"<memberID>","key":"<keyID>","n":41,"namespace":"example.items",
 //!  "protocol":"colophon/session/6","retain":true,"signature":"<base64>","to":"<memberID>"}
 //! ```
 //!

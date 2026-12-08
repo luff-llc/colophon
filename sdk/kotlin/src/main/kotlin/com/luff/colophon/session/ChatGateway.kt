@@ -86,10 +86,12 @@ class ChatGateway @JvmOverloads constructor(
 
     @Volatile private var job: Job? = null
     @Volatile private var socket: HostSocket? = null
+    /** Signs a fresh membership proof for a tunnel, sent after every connect ([proveMembership]). */
+    @Volatile private var membership: (suspend (tunnel: String) -> String?)? = null
 
     init {
-        val saved = decode(store)
-        gateway = LibraryGateway(relay, app, saved, random())
+        val saved = Store.decode(store)
+        gateway = LibraryGateway(relay, app, saved, Store.random())
         save()
     }
 
@@ -166,6 +168,63 @@ class ChatGateway @JvmOverloads constructor(
         send(try { g { entitlement(proof) } } catch (_: Exception) { return })
     }
 
+    // Membership (a library at a rented home)
+
+    /**
+     * A membership proof: a call signed by this device's member key, with the reserved purpose `colophon.membership`,
+     * for the checker's `POST /api/paid/v1/membership` with exactly [body], `{"library","tunnel"}`. It asks for no
+     * service grant: being a current member of the library is the whole claim. [authorization] is the header's value.
+     */
+    data class MembershipCall(val authorization: String, val body: String)
+
+    /**
+     * For a library kept at a rented home (no app purchase to show): after every connect, and now if connected, sign a
+     * fresh membership proof with [session] for this gateway's library and tunnel, and send it to the relay in the
+     * `entitlement` frame as `membership: {headers, body}`. A null [session] stops sending it.
+     */
+    suspend fun proveMembership(session: ColophonSession?, checker: String) {
+        val lib = library?.takeIf { it.isNotEmpty() }
+        if (session == null || lib == null) { membership = null; return }
+        membership = { tunnel ->
+            try {
+                val call = membershipCall(session, lib, tunnel, checker)
+                Json.write(mapOf("type" to "entitlement",
+                    "membership" to mapOf("headers" to mapOf("authorization" to call.authorization), "body" to call.body)))
+            } catch (_: Exception) { null }
+        }
+        if (socket != null) sendMembership()
+    }
+
+    private suspend fun sendMembership() {
+        val sign = membership ?: return
+        val tunnel = try { g { tunnel() } } catch (_: Exception) { return }
+        sign(tunnel)?.let { send(listOf(it)) }
+    }
+
+    companion object {
+        /** The reserved purpose of a membership proof (Colophon `colophon.membership`). */
+        const val MEMBERSHIP_PURPOSE = "colophon.membership"
+        /** Where a checker takes a membership proof, relative to its origin. */
+        const val MEMBERSHIP_PATH = "/api/paid/v1/membership"
+
+        /**
+         * Signs a fresh membership proof for [library] on [tunnel], for [checker] (its https origin). The relay passes
+         * it to the checker, which verifies it with `CallVerifier.verifyMembership`. Sign one for each connect: the
+         * checker refuses a replay.
+         */
+        suspend fun membershipCall(session: ColophonSession, library: String, tunnel: String, checker: String): MembershipCall {
+            val url = java.net.URI(checker)
+            require(url.scheme == "https" && !url.host.isNullOrEmpty()) { "the checker must be an https origin" }
+            val origin = "https://" + url.host + (if (url.port >= 0) ":" + url.port else "")
+            val body = Json.write(sortedMapOf("library" to library, "tunnel" to tunnel))
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(body.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            val args = Json.write(sortedMapOf("body" to digest, "method" to "POST", "path" to MEMBERSHIP_PATH))
+            val call = session.signCall(origin, MEMBERSHIP_PURPOSE, args)
+            return MembershipCall("Colophon $call", body)
+        }
+    }
+
     // Connection
 
     /** Connects, and reconnects with backoff (1 s doubling to 60 s), until [stop]. */
@@ -217,6 +276,7 @@ class ChatGateway @JvmOverloads constructor(
         val ticker = scope.launch { while (isActive) { delay(1_000); events.trySend(Event.Tick) } }
         try {
             send(g { opened(now()) })
+            sendMembership()
             notices.tryEmit(Notice.Connected(true))
             while (true) {
                 when (val e = events.receive()) {
@@ -237,7 +297,7 @@ class ChatGateway @JvmOverloads constructor(
     }
 
     private fun handle(text: String) {
-        val step = try { g { receive(text, now(), random()) } } catch (_: Exception) { return }
+        val step = try { g { receive(text, now(), Store.random()) } } catch (_: Exception) { return }
         if (step.storeChanged) save()
         for (n in step.notices) {
             when (n.kind) {
@@ -252,7 +312,7 @@ class ChatGateway @JvmOverloads constructor(
         for (call in step.calls) {
             scope.launch {
                 val reply = try { answer(call.body, call.pairing, call.propose) } catch (_: Exception) { null }
-                val frame = try { g { answer(call.call, reply?.toString(Charsets.UTF_8), random()) } } catch (_: Exception) { null }
+                val frame = try { g { answer(call.call, reply?.toString(Charsets.UTF_8), Store.random()) } } catch (_: Exception) { null }
                 if (frame != null) send(listOf(frame))
             }
         }
@@ -275,7 +335,7 @@ class ChatGateway @JvmOverloads constructor(
         if (!tmp.renameTo(store)) { store.delete(); check(tmp.renameTo(store)) { "the gateway store could not be saved" } }
     }
 
-    private companion object {
+    private object Store {
         val secure = SecureRandom()
         fun random(): ByteArray = ByteArray(32).also { secure.nextBytes(it) }
 

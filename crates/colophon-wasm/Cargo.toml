@@ -17,6 +17,10 @@ native05 = []
 zero-on-free = []
 
 [dependencies]
+colophon-books = { path = "../colophon-books" }
+colophon-listening = { path = "../colophon-listening" }
+colophon-notes = { path = "../colophon-notes" }
+colophon-saved = { path = "../colophon-saved" }
 colophon-core = { path = "../colophon-core", version = "=0.7.0-dev" }
 colophon-law = { path = "../colophon-law", version = "=0.7.0" }
 wasm-bindgen.workspace = true

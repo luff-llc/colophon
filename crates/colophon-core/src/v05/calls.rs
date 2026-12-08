@@ -45,6 +45,11 @@ pub const HOME_WRITE: &str = "colophon.home.write";
 /// principals that may read records at the home (§14 `colophon.home.read`), through links only
 /// when every link's terms grant this purpose there.
 pub const HOME_STREAM: &str = "colophon.home.stream";
+/// The reserved purpose of a membership proof: a current member's own call (no links) that says
+/// only "this key is a member of this library now", for a paid service checking that the device
+/// on a relay tunnel belongs to the library it pays for. It needs no service grant, and only
+/// [`verify_membership_call_parsed`] accepts it; every other verifier refuses it.
+pub const MEMBERSHIP: &str = "colophon.membership";
 
 /// A controller's status from pending transitions (§8.7), supplied by the history verifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1457,6 +1462,28 @@ pub fn verify_call_parsed(
     verify_parsed(call.0, view, cfg, store, Mode::default())
 }
 
+/// A membership proof ([`MEMBERSHIP`]): the same pipeline as [`verify_call_parsed`] (possession,
+/// audience, window, replay, history, the member current at S), but the purpose must be
+/// [`MEMBERSHIP`], the signer a member acting with its own key, and no grant is asked for. The
+/// service binds the call to its request (the library and tunnel it names) as for any call.
+pub fn verify_membership_call_parsed(
+    call: ParsedCall,
+    view: &AccountView,
+    cfg: &CallConfig<'_>,
+    store: &mut dyn ReplayStore,
+) -> Result<VerifiedCall> {
+    verify_parsed(
+        call.0,
+        view,
+        cfg,
+        store,
+        Mode {
+            membership: true,
+            ..Mode::default()
+        },
+    )
+}
+
 /// [`verify_home_request`] for a call the home has already parsed ([`ParsedCall`]) from the
 /// envelope that came with the request (to look at its purpose before any history work, say): the
 /// same rule and the same refusals in the same order, without parsing the envelope again.
@@ -1573,6 +1600,11 @@ fn home_request_with(
             // hearing of pending changes. Member links still need an explicit service grant.
             route_write: is_route_upkeep(req.method, req.path),
             batch_paths,
+            release_copy: req.method == "POST"
+                && req.path.strip_prefix("/release?generation=")
+                    .is_some_and(|generation| super::encoding::is_lower_hex(generation, 32)),
+            combined_history: req.method == "GET" && req.path.split('?').next() == Some("/authority"),
+            membership: false,
         },
     )
 }
@@ -1650,6 +1682,10 @@ struct Mode<'a> {
     /// The record paths a batch read serves ([`verify_home_batch`]): the conditions of the
     /// member's and every link's terms must also hold for the `args` a single `GET` of each.
     batch_paths: &'a [String],
+    combined_history: bool,
+    release_copy: bool,
+    /// A membership proof ([`verify_membership_call_parsed`]).
+    membership: bool,
 }
 
 fn verify(
@@ -1704,6 +1740,17 @@ fn verify_parsed(
     if mode.names_writes {
         require(!writes.is_empty(), "a home write names what it writes")?;
     }
+    // The membership purpose is reserved: only the membership verifier takes it, from a member's
+    // own key, and that verifier takes nothing else.
+    if mode.membership || call.purpose == MEMBERSHIP {
+        require_refused(
+            mode.membership
+                && call.purpose == MEMBERSHIP
+                && call.links.is_empty()
+                && matches!(call.signer, CallSigner::Member(_)),
+            Reason::OutOfScope,
+        )?;
+    }
     if call.account != v.account.as_str() {
         return Err(Failure::Unavailable(
             "no verified history for this account".into(),
@@ -1719,7 +1766,31 @@ fn verify_parsed(
     if &v.history[index(*as_of_seq)?] != as_of_digest {
         return Err(refused(Reason::Fork));
     }
-    let (s, policy, behind) = evaluate(view, cfg.now_ms, mode.signer)?;
+    let combined = view.state.as_deref().filter(|state| {
+        mode.combined_history && state.combined_frozen()
+    });
+    let closed_release = view.state.as_deref().filter(|state| {
+        mode.release_copy && state.is_closed_test_copy()
+    });
+    let (s, policy, behind) = if combined.is_some() {
+        // A terminal branch has no current home to sign a fresh head. This exception is
+        // restricted to direct member reads of its authority history.
+        require_refused(
+            call.links.is_empty()
+                && cfg.home_endpoints.iter().any(|endpoint| endpoint == &call.audience)
+                && matches!(call.signer, CallSigner::Member(_)),
+            Reason::OutOfScope,
+        )?;
+        (held, view.policy_at(held).cloned().ok_or_else(|| malformed("missing policy"))?, false)
+    } else if mode.release_copy
+        && (mode.signer || closed_release.is_some())
+    {
+        // The signer can use its verified history. A frozen library has no fresh head,
+        // so its home judges release against the verified terminal history.
+        (held, view.policy_at(held).cloned().ok_or_else(|| malformed("missing policy"))?, false)
+    } else {
+        evaluate(view, cfg.now_ms, mode.signer)?
+    };
     require_refused(
         within(call.created_ms, cfg.now_ms, secs(policy.call_window())),
         Reason::Window,
@@ -1742,38 +1813,59 @@ fn verify_parsed(
     if let CallSigner::Controller(id) = &call.signer {
         require_refused(id == &key_id(&call.key), Reason::Revoked)?;
     }
+    if mode.release_copy {
+        require_refused(
+            at_home && call.links.is_empty() && matches!(call.signer, CallSigner::Controller(_)),
+            Reason::OutOfScope,
+        )?;
+    }
     match &call.signer {
         CallSigner::Controller(id) => {
-            let vc = v
-                .controllers
-                .iter()
-                .find(|c| &c.id == id)
-                .ok_or_else(revoked)?;
-            let (at_s, latest) = match (vc.at(s), vc.latest()) {
-                (Some(a), Some(l)) if !vc.removed_after(s) => (a, l),
-                _ => return Err(revoked()),
-            };
-            // Current now (§8.5): present, final, and not suspended unless the call is the one a
-            // suspended key may make. Roles are judged below, at S and latest together.
-            view.principal(
-                id,
-                Claim::CallSigner {
-                    suspended_ok: call.purpose == HISTORY_READ || (at_home && mode.route_write),
-                },
-                cfg.now_ms,
-            )
-            .map_err(|_| revoked())?;
-            // Route upkeep is open to any controller at its own home (see `Mode::route_write`).
-            let role_ok = match view.state.as_deref().filter(|st| st.adopted()) {
-                Some(st) => {
-                    st.controller_allows_call(latest, &call.audience, &call.purpose, cfg.now_ms)
-                }
-                None => {
-                    (at_home && mode.route_write)
-                        || controller_allows_call(at_s, latest, &call.audience, &call.purpose)
+            let (at_s, latest) = if let Some(state) = closed_release {
+                // The freeze ends current standing. The directory still verifies the key,
+                // and the release check below requires its authority immediately before the freeze.
+                let key = state.signer_directory().get(id).ok_or_else(revoked)?;
+                (key, key)
+            } else {
+                let vc = v.controllers.iter().find(|c| &c.id == id).ok_or_else(revoked)?;
+                match (vc.at(s), vc.latest()) {
+                    (Some(at_s), Some(latest)) if !vc.removed_after(s) => (at_s, latest),
+                    _ => return Err(revoked()),
                 }
             };
-            require_refused(role_ok, Reason::OutOfScope)?;
+            if mode.release_copy {
+                require_refused(
+                    view.state.as_deref().is_some_and(|state| {
+                        state.can_release_test_copy(id, cfg.now_ms.max(state.last_issued_ms()))
+                            && state.test_copy_release_home().is_some_and(|endpoint| {
+                                endpoint.trim_end_matches('/') == call.audience.trim_end_matches('/')
+                            })
+                    }),
+                    Reason::OutOfScope,
+                )?;
+            } else {
+                // Current now (§8.5): present, final, and not suspended unless the call is the one a
+                // suspended key may make. Roles are judged below, at S and latest together.
+                view.principal(
+                    id,
+                    Claim::CallSigner {
+                        suspended_ok: call.purpose == HISTORY_READ || (at_home && mode.route_write),
+                    },
+                    cfg.now_ms,
+                )
+                .map_err(|_| revoked())?;
+                // Route upkeep is open to any controller at its own home (see `Mode::route_write`).
+                let role_ok = match view.state.as_deref().filter(|st| st.adopted()) {
+                    Some(st) => {
+                        st.controller_allows_call(latest, &call.audience, &call.purpose, cfg.now_ms)
+                    }
+                    None => {
+                        (at_home && mode.route_write)
+                            || controller_allows_call(at_s, latest, &call.audience, &call.purpose)
+                    }
+                };
+                require_refused(role_ok, Reason::OutOfScope)?;
+            }
             require_sig(
                 latest.key().signing() == call.key.as_slice()
                     && at_s.key().signing() == call.key.as_slice(),
@@ -1831,6 +1923,11 @@ fn verify_parsed(
                 require_refused(configured || authority, Reason::Origin)?;
             }
         }
+        CallSigner::Member(id) if combined.is_some() => {
+            let state = combined.ok_or_else(revoked)?;
+            state.combined_history_reader(id, cfg.now_ms).ok_or_else(revoked)?;
+            member = Some(v.members.iter().find(|m| &m.id == id).ok_or_else(revoked)?);
+        }
         CallSigner::Member(id) => match member_at_s(view, id, s, cfg.now_ms) {
             Ok(m) => member = Some(m),
             Err(_)
@@ -1870,6 +1967,8 @@ fn verify_parsed(
     match member {
         // A home read with the member's own key, as a current member may (checked above).
         None if standing_unknown => {}
+        // A membership proof asks for no grant: being a current member at S is the whole claim.
+        Some(_) if mode.membership => {}
         Some(m) => {
             let home_read = at_home && call.links.is_empty() && call.purpose != HOME_WRITE;
             let grant_allows = if at_home && call.purpose == HOME_WRITE {

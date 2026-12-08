@@ -183,7 +183,7 @@ cenum! {
 }
 cenum! {
     /// Where a creation stands.
-    pub enum CreateStage { Prf, Genesis, Rekey, Done, Spent }
+    pub enum CreateStage { Prf, Genesis, Rekey, Done, Spent, Expiry }
 }
 cenum! {
     /// Where a pairing session stands.
@@ -755,6 +755,14 @@ record! {
     pub struct RevokeKeep { pub mode: KeepMode, pub kept: Vec<String>, pub heads: Vec<HeadRef> }
 }
 record! {
+    /// A deadline in milliseconds since the Unix epoch for a library on a test home.
+    pub struct LibraryExpirySpec {
+        pub home: String,
+        pub staging_prefix: Option<String>,
+        pub expires_ms: u64,
+    }
+}
+record! {
     /// What to create. `controllers` are typed (§6.1);
     /// `policy_json` the §6.3 policy document (empty: the §18 person default).
     pub struct CreateParams {
@@ -769,6 +777,7 @@ record! {
         pub policy_json: String,
         pub signers: Vec<String>,
         pub rekey_signers: Vec<String>,
+        pub expires: Option<LibraryExpirySpec>,
     }
 }
 record! {
