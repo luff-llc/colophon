@@ -365,7 +365,7 @@ impl State {
         // This is corruption detection, not authentication of a peer's state.
         let parsed = Keyring::parse(self.keyring.raw.clone(), 0)?;
         crate::v05::require(
-            serde_json::to_value(parsed).ok() == serde_json::to_value(&self.keyring).ok(),
+            parsed == self.keyring,
             "checkpoint keyring differs from its validated representation",
         )?;
         crate::v05::require(

@@ -13,6 +13,7 @@ use crate::v05::{bad_signature, malformed, require, Failure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 const WINDOW: i64 = 300_000;
 const AUTHORITY_FACT: &str = "authority:";
@@ -158,13 +159,14 @@ pub struct ReceiptToSign {
     pub body: Vec<u8>,
 }
 /// Atomic, versioned, locally trusted home state; never accept this from peers.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct HomeState {
     version: u32,
     home: String,
     /// The verifier checkpoint. Its pending objects are exactly `pending` and its heads are
     /// pruned to what the guard and the verifier need ([`refresh_checkpoint`]), so it is never
-    /// stale and does not grow with every head. Written only by [`HomeState::set_checkpoint`].
+    /// stale and does not grow with every head. The original bytes are kept on restore and
+    /// cleared when a new checkpoint is installed.
     #[serde(rename = "checkpoint", with = "b64_bytes")]
     checkpoint_bytes: Vec<u8>,
     pending: Vec<PendingObject>,
@@ -180,11 +182,45 @@ pub struct HomeState {
     /// without freeing these slots. The standing entry is retained in addition to these slots.
     #[serde(default)]
     candidate_slots: BTreeMap<u64, BTreeMap<String, String>>,
-    /// `Persisted::from_bytes(checkpoint_bytes)`, decoded when the state was read
-    /// ([`HomeState::from_bytes`]) and dropped whenever the checkpoint is replaced: a memo of the
-    /// bytes, never stored.
+    /// The current decoded checkpoint. Its in-process fold provenance is never stored.
     #[serde(skip)]
-    parsed: Option<Persisted>,
+    parsed: Option<Arc<Persisted>>,
+}
+
+impl Serialize for HomeState {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::{Error, SerializeStruct};
+
+        struct CheckpointBytes<'a>(&'a [u8]);
+        impl Serialize for CheckpointBytes<'_> {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+                b64_bytes::serialize(self.0, s)
+            }
+        }
+
+        let encoded;
+        let checkpoint = match &self.parsed {
+            Some(p) if self.checkpoint_bytes.is_empty() => {
+                encoded = p.to_bytes().map_err(S::Error::custom)?;
+                encoded.as_slice()
+            }
+            _ => self.checkpoint_bytes.as_slice(),
+        };
+
+        let mut state = serializer.serialize_struct("HomeState", 11)?;
+        state.serialize_field("version", &self.version)?;
+        state.serialize_field("home", &self.home)?;
+        state.serialize_field("checkpoint", &CheckpointBytes(checkpoint))?;
+        state.serialize_field("pending", &self.pending)?;
+        state.serialize_field("next_cursor", &self.next_cursor)?;
+        state.serialize_field("facts", &self.facts)?;
+        state.serialize_field("drafts", &self.drafts)?;
+        state.serialize_field("serving", &self.serving)?;
+        state.serialize_field("unmatched_receipts", &self.unmatched_receipts)?;
+        state.serialize_field("signed_heads", &self.signed_heads)?;
+        state.serialize_field("candidate_slots", &self.candidate_slots)?;
+        state.end()
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct ObservedReceipt {
@@ -324,7 +360,7 @@ impl HomeState {
         let mut state = Self {
             version: STATE_VERSION,
             home,
-            checkpoint_bytes: Persisted::checkpoint(objects, &initial, now_ms).to_bytes()?,
+            checkpoint_bytes: Vec::new(),
             pending: Vec::new(),
             next_cursor: 1,
             facts: BTreeMap::new(),
@@ -333,7 +369,7 @@ impl HomeState {
             unmatched_receipts: Vec::new(),
             signed_heads: Vec::new(),
             candidate_slots: BTreeMap::new(),
-            parsed: None,
+            parsed: Some(Arc::new(Persisted::checkpoint(objects, &initial, now_ms))),
         };
         for receipt in authority_receipts(&objects.entries, &objects.pending) {
             if let Some(target) = receipt_object(receipt) {
@@ -400,15 +436,20 @@ impl HomeState {
     /// Read-only: nothing here admits anything.
     pub fn persisted(&self) -> Result<Persisted> {
         match &self.parsed {
-            Some(p) => Ok(p.clone()),
+            Some(p) => Ok(p.as_ref().clone()),
             None => Persisted::from_bytes(&self.checkpoint_bytes),
         }
     }
-    /// Replace the checkpoint (the only way it is written), dropping the decoded copy of the
-    /// previous one.
-    fn set_checkpoint(&mut self, bytes: Vec<u8>) {
-        self.checkpoint_bytes = bytes;
-        self.parsed = None;
+    fn set_checkpoint(&mut self, checkpoint: Persisted) {
+        self.checkpoint_bytes = Vec::new();
+        self.parsed = Some(Arc::new(checkpoint));
+    }
+    fn checkpoint_changed(&self, previous: &Self) -> bool {
+        match (&self.parsed, &previous.parsed) {
+            (Some(next), Some(old)) => !Arc::ptr_eq(next, old),
+            (None, None) => self.checkpoint_bytes != previous.checkpoint_bytes,
+            _ => true,
+        }
     }
     /// A permanent format stop, derived from the stored history and stop floor on open (§13.6).
     pub fn is_stopped(&self, now_ms: i64) -> Result<bool> {
@@ -456,7 +497,7 @@ impl HomeState {
                 p
             }
         };
-        state.parsed = Some(parsed);
+        state.parsed = Some(Arc::new(parsed));
         check_intervals(&state.serving)?;
         require(
             state.next_cursor > 0
@@ -1418,7 +1459,7 @@ fn admit_full(
     // can store a late transition too), so `persisted()` is never stale.
     let changed = admitted_head.is_some()
         || next.pending.len() != home.pending.len()
-        || next.checkpoint_bytes != home.checkpoint_bytes;
+        || next.checkpoint_changed(home);
     if changed || result.is_ok() {
         let refreshed = date(now, "home clock")
             .and_then(|now_ms| refresh_checkpoint(&mut next, admitted_head.as_deref(), now_ms));
@@ -1587,7 +1628,7 @@ fn refresh_checkpoint(next: &mut HomeState, new_head: Option<&[u8]>, now_ms: i64
     let heads = kept_heads(&heads, settled, &branch, &recordings);
     let pending: Vec<Vec<u8>> = next.pending.iter().map(|o| o.envelope.clone()).collect();
     if heads == before.heads && pending == before.pending {
-        next.set_checkpoint(p.to_bytes()?);
+        next.set_checkpoint(p);
         return Ok(());
     }
     let objects = Objects {
@@ -1604,7 +1645,7 @@ fn refresh_checkpoint(next: &mut HomeState, new_head: Option<&[u8]>, now_ms: i64
     if lower {
         rebuilt.high_water = p.high_water.clone();
     }
-    next.set_checkpoint(rebuilt.to_bytes()?);
+    next.set_checkpoint(rebuilt);
     Ok(())
 }
 
@@ -1835,7 +1876,7 @@ fn admit_entry(
         // The sightings were alternatives to the next entry, which has now been verified.
         next.facts.retain(|key, _| !key.starts_with(AUTHORITY_FACT));
     }
-    next.set_checkpoint(checkpoint.to_bytes()?);
+    next.set_checkpoint(checkpoint);
     Ok(suspend_notice(&entry, st).into_iter().collect())
 }
 
@@ -2138,7 +2179,7 @@ fn admit_candidate(
                 }
             }
         }
-        next.set_checkpoint(p.to_bytes()?);
+        next.set_checkpoint(p);
         return Ok(notices);
     }
     // Non-standing evidence consumes one durable slot of a current covering home; the
@@ -2153,7 +2194,7 @@ fn admit_candidate(
         }
     }
     if stored_as_evidence {
-        next.set_checkpoint(Persisted::checkpoint(&objects, persisted, now_ms).to_bytes()?);
+        next.set_checkpoint(Persisted::checkpoint(&objects, persisted, now_ms));
     }
     if fork.is_some() || (stored_as_evidence && forks) {
         return Err(Failure::Refused(crate::v05::Reason::Fork).into());
