@@ -111,6 +111,15 @@ impl Validator {
         }
     }
 
+    fn has_account(&self) -> bool {
+        match self {
+            Self::Account(..) => true,
+            Self::Both(a, b) | Self::Either(a, b) => a.has_account() || b.has_account(),
+            Self::AtLeast(_, validators) => validators.iter().any(Self::has_account),
+            Self::Key(_) | Self::Anyone | Self::Nobody => false,
+        }
+    }
+
     /// Lean `Tools.lean`: `Validator.open`: accepts someone holding nothing, with every other
     /// account saying no. However it is written: `anyone`, "at least 0 of ...".
     pub fn open(&self) -> bool {
@@ -342,7 +351,11 @@ impl World {
 /// "Who is speaking?" Lean: `speaks`, answered exactly (Lean `Proofs/Exact.lean`: allowed iff a
 /// finite derivation exists). There is no depth to tune, so every implementation agrees.
 pub fn speaks(w: &World, keys: &[KeyId], v: &Validator) -> bool {
-    crate::exact::Speakers::compute(w, keys).speaks(keys, v)
+    if v.has_account() {
+        crate::exact::Speakers::compute(w, keys).speaks(keys, v)
+    } else {
+        v.speaks_with(keys, &|_, _| false)
+    }
 }
 
 /// Why an act was permitted: the two rules of Lean `Authorized`, and nothing else.
@@ -654,14 +667,29 @@ pub fn keys_for(ev: &[Signed], s: &Statement) -> Vec<KeyId> {
 
 /// Lean: `permitsStatement`.
 pub fn permits_statement(w: &World, now: u64, domain: &str, ev: &[Signed], s: &Statement) -> bool {
-    s.domain == domain
-        && match &s.what {
-            What::Act(a) => {
-                (w.fresh(&s.seen) || (w.known(&s.seen) && w.everyday(&s.target, a)))
-                    && permits_at(&w.restrict(&s.seen), now, &keys_for(ev, s), &s.target, a)
-            }
-            What::Amend(_) => false,
-        }
+    let What::Act(act) = &s.what else { return false };
+    if s.domain != domain
+        || !(w.fresh(&s.seen) || (w.known(&s.seen) && w.everyday(&s.target, act)))
+        || !s.seen.iter().any(|(id, _)| id == &s.target)
+    {
+        return false;
+    }
+    let Some(law) = w.law(&s.target) else { return false };
+    let keys = keys_for(ev, s);
+    let level = law.level_of(act);
+    // These are the same validators permits_at considers after expiring grants.
+    // A reference to another account needs the full restricted world and fixed point.
+    let mut validators = std::iter::once(law.validator(level)).chain(
+        law.grants
+            .iter()
+            .filter(|g| level != Level::Amend && g.live(now) && g.covers(level, act))
+            .map(|g| &g.holder),
+    );
+    if validators.clone().any(Validator::has_account) {
+        permits_at(&w.restrict(&s.seen), now, &keys, &s.target, act)
+    } else {
+        validators.any(|v| v.speaks_with(&keys, &|_, _| false))
+    }
 }
 
 /// Lean: `amendStatement` for a change made at once (no wait): the same as

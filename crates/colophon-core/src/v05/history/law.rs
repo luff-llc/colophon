@@ -854,10 +854,11 @@ impl State {
             )?;
         }
         let mut directory = self.signer_directory().clone();
-        let mut next = self.clone();
+        let mut next = None;
         for value in fields.array("keys")? {
             let c = Controller::parse(value, "keys[]")?;
             require(c.unknown().is_empty(), "unreadable law key descriptor")?;
+            let next = next.get_or_insert_with(|| self.clone());
             for point in std::iter::once(c.key().signing()).chain(c.key().agreement()) {
                 require(
                     next.points.insert(point.to_vec())
@@ -919,9 +920,8 @@ impl State {
             }
             return Ok(self.clone());
         }
-        let installed = match law {
+        let law = match law {
             Some(value) => {
-                let text = serde_json::to_string(&value).map_err(|e| malformed(e.to_string()))?;
                 let current = self.law_in_force();
                 let visible = world.restrict(&statement.seen);
                 let recovery = operation == "proposeRecovery";
@@ -930,16 +930,21 @@ impl State {
                 } else {
                     &current.amend
                 };
-                let law = match file::open_law(&text) {
+                let law = match file::open_law_value(&value) {
                     file::Reading::Law(law) => {
-                        require(file::law_json(&law) == value, "expected the canonical law file")?;
+                        let canonical_law = file::law_json_normal(&law);
+                        require(canonical_law == value, "expected the canonical law file")?;
                         require(
-                            statement.what == model::What::Amend(evidence::law_digest(&law)),
+                            statement.what == model::What::Amend(
+                                evidence::digest(canonical_law.to_string().as_bytes()),
+                            ),
                             "the statement does not name the law",
                         )?;
                         Ok(law)
                     }
                     file::Reading::UpdateRequired(version) => {
+                        let text = serde_json::to_string(&value)
+                            .map_err(|e| malformed(e.to_string()))?;
                         require(
                             statement.what == model::What::Amend(evidence::digest(text.as_bytes())),
                             "the statement does not name the law",
@@ -995,62 +1000,57 @@ impl State {
                 } else {
                     now
                 };
-                if recovery {
-                    model::propose_recovery(&visible, made_at, &keys, target, *law)
-                        .and_then(|proposal| model::recover(&visible, now, &proposal))
+                // Domain, target, exact law digest and visible revisions were checked above.
+                // Both the proposal and installation speak under this same unchanged law.
+                // The model's delay arithmetic differs for recovery and amendment.
+                let due = if recovery {
+                    made_at.checked_add(current.recovery_delay)
                 } else {
-                    evidence::amend_statement_law(
-                        &world,
-                        now,
-                        made_at,
-                        evidence::DOMAIN,
-                        &signed,
-                        &statement,
-                        &law,
-                    )
-                }
-                .ok_or_else(|| bad_signature("the signed law or amendment timing does not match"))?
+                    Some(made_at.saturating_add(current.amend_delay))
+                };
+                due.filter(|due| *due <= now)
+                    .map(|_| current.install(&law))
+                    .ok_or_else(|| bad_signature("the signed law or amendment timing does not match"))?
             }
             None => {
                 require(
                     statement.what == model::What::Act("cancel".into()),
                     "expected a cancellation statement",
                 )?;
-                model::cancel(&world.restrict(&statement.seen), &keys, target).ok_or_else(|| {
-                    bad_signature("cancellation requires the amend or veto validator")
-                })?
+                let mut installed = model::cancel(&world.restrict(&statement.seen), &keys, target)
+                    .ok_or_else(|| bad_signature("cancellation requires the amend or veto validator"))?;
+                let law = installed.accounts.remove(target)
+                    .ok_or_else(|| malformed("missing installed law"))?;
+                // Cancellation changes only the revision. Descriptors used to verify
+                // the veto signature are not installed.
+                let mut cancelled = self.clone();
+                cancelled.constitution.law = LawFile(law);
+                cancelled.constitution.proposals.clear();
+                cancelled.constitution.proposal_homes.clear();
+                return Ok(cancelled);
             }
         };
-        let law = installed
-            .accounts
-            .get(target)
-            .ok_or_else(|| malformed("missing installed law"))?;
-        if operation == "cancel" {
-            // Cancellation changes only the revision. Even a descriptor used to verify
-            // the veto signature is not installed by a cancellation.
-            let mut cancelled = self.clone();
-            cancelled.constitution.law = LawFile(law.clone());
-            cancelled.constitution.proposals.clear();
-            cancelled.constitution.proposal_homes.clear();
-            return Ok(cancelled);
-        }
-        // A /5 link signs its session count. End links rooted in changed or removed grants
-        // in this entry, so they cannot revive if the same grant ID returns later.
+        // End links rooted in grants that were removed or restamped by this installation.
         let old = self.law_in_force();
-        let mut ended: BTreeSet<_> = old.restamped(law).into_iter().collect();
-        ended.extend(
-            old.grants
-                .iter()
-                .filter(|grant| !law.grants.iter().any(|replacement| replacement.id == grant.id))
-                .map(|grant| grant.id.clone()),
-        );
+        let ended: BTreeSet<_> = old
+            .grants
+            .iter()
+            .filter(|grant| {
+                law.grants
+                    .iter()
+                    .find(|replacement| replacement.id == grant.id)
+                    .is_none_or(|replacement| replacement.since != grant.since)
+            })
+            .map(|grant| grant.id.as_str())
+            .collect();
+        let mut next = next.unwrap_or_else(|| self.clone());
         for m in &mut next.members {
-            if ended.contains(&m.request.member_id()) {
+            if ended.contains(m.request.member_id().as_str()) {
                 m.end_sessions.push(entry.seq);
             }
         }
         next.constitution = Constitution {
-            law: LawFile(law.clone()),
+            law: LawFile(law),
             proposals: BTreeMap::new(),
             proposal_homes: BTreeMap::new(),
             directory: Some(directory),

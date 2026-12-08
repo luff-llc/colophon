@@ -328,6 +328,36 @@ pub fn open_law(text: &str) -> Reading {
         Ok(j) => j,
         Err(e) => return Reading::Malformed(e.0),
     };
+    read_law_value(&j)
+}
+
+/// Read the law represented by a JSON value, with the same rules as opening its serialized text.
+pub fn open_law_value(value: &Value) -> Reading {
+    if plainly_serializable(value, 64) {
+        read_law_value(value)
+    } else {
+        // Use the text reader for unusual numbers, keys, and deep inputs so they get its
+        // precise diagnostics. A Value cannot contain duplicate object keys.
+        open_law(&value.to_string())
+    }
+}
+
+fn plainly_serializable(value: &Value, depth: u32) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    match value {
+        Value::Number(n) => n.as_u64().is_some_and(|n| n <= 9_007_199_254_740_991),
+        Value::Array(values) => values.iter().all(|v| plainly_serializable(v, depth - 1)),
+        Value::Object(fields) => fields.iter().all(|(key, value)| {
+            key.bytes().all(|c| c >= b' ' && c != b'"' && c != b'\\')
+                && plainly_serializable(value, depth - 1)
+        }),
+        _ => true,
+    }
+}
+
+fn read_law_value(j: &Value) -> Reading {
     if let Some(v) = j.as_object().and_then(|m| m.get("version")) {
         match nat(v, "\"version\"") {
             Err(e) => return Reading::Malformed(e.0),
@@ -336,7 +366,7 @@ pub fn open_law(text: &str) -> Reading {
             Ok(_) => {}
         }
     }
-    match parse_law(&j) {
+    match parse_law(j) {
         Ok(l) => Reading::Law(Box::new(l)),
         Err(e) => Reading::Malformed(e.0),
     }
@@ -570,4 +600,38 @@ pub fn read_layer(text: &str) -> Result<crate::model::Layer, FileError> {
 pub fn resolve_texts(texts: &[&str]) -> Option<Law> {
     let layers = texts.iter().map(|t| read_layer(t)).collect::<Result<Vec<_>, _>>().ok()?;
     crate::model::resolve(&layers)
+}
+
+#[cfg(test)]
+mod value_reading_tests {
+    use super::*;
+
+    #[test]
+    fn value_reader_matches_the_text_reader() {
+        let law = law_json(&Law::single(Validator::Anyone));
+        let mut deep = law.clone();
+        for _ in 0..140 {
+            deep = json!([deep]);
+        }
+        for value in [
+            law,
+            json!({"version": 2}),
+            json!({"version": 0}),
+            json!({"version": 9007199254740991_u64}),
+            json!({"version": 9007199254740992_u64}),
+            json!({"version": 2, "other": -1}),
+            json!({"version": 2, "other": 1.0}),
+            json!({"version": 2, "other": {"escaped\nkey": true}}),
+            json!({"version": 2, "other": {"escaped\\key": true}}),
+            json!({"version": 2, "other": {"literal": "\n"}}),
+            deep,
+        ] {
+            match (open_law_value(&value), open_law(&value.to_string())) {
+                (Reading::Law(a), Reading::Law(b)) => assert_eq!(a, b),
+                (Reading::UpdateRequired(a), Reading::UpdateRequired(b)) => assert_eq!(a, b),
+                (Reading::Malformed(a), Reading::Malformed(b)) => assert_eq!(a, b),
+                (a, b) => panic!("different readings: {a:?} and {b:?}"),
+            }
+        }
+    }
 }
