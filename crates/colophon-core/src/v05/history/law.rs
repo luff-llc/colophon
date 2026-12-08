@@ -5,11 +5,12 @@
 use super::state::{self, HeadSet, Outcome, Pending, RECEIPT_WINDOW};
 use super::{keyring::Keyring, Entry, MemberRecord, Objects, Persisted, State};
 use crate::v05::descriptor::{Controller, KeyForm, MemberRule, Role};
-use crate::v05::encoding::{bounds, canonical, encode_base64, Obj};
+use crate::v05::encoding::{bounds, canonical, Obj};
 use crate::v05::heads::{verify_head, HeadContext};
 use crate::v05::members::AuthorityHeader;
 use crate::v05::signature::AuthorityRule;
 use crate::v05::{bad_signature, malformed, require, Failure, Result};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_law::{evidence, file, model, Grant, Law, Level, Link, Validator, World};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
@@ -1071,6 +1072,7 @@ impl State {
                 && proofs.keys().eq(keys.iter()),
             "law evidence and envelope signers differ",
         )?;
+        let statement_bytes = evidence::statement_bytes(statement);
         let mut signed = Vec::new();
         for item in proposal
             .env
@@ -1094,7 +1096,13 @@ impl State {
             self.prepared
                 .verify_raw(c.key().signing(), &proposal.env.body, &item.signature)
                 .map_err(|e| bad_signature(e.to_string()))?;
-            if !evidence::verify(&encode_base64(c.key().signing()), statement, &proofs[id]) {
+            // Same padded base64 and raw 64-byte signature as law evidence.
+            let valid = STANDARD.decode(&proofs[id]).is_ok_and(|signature| {
+                self.prepared
+                    .verify_raw(c.key().signing(), &statement_bytes, &signature)
+                    .is_ok()
+            });
+            if !valid {
                 return Err(bad_signature("invalid law statement signature"));
             }
             signed.push(model::Signed {

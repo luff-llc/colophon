@@ -103,3 +103,53 @@ fn home_append_matches_a_reopened_home_and_an_act_needs_its_receipt() {
     assert!(accepted.stop.is_none());
     assert_eq!(accepted.branch.len() as u64, seq + 2);
 }
+
+#[test]
+fn prepared_law_votes_accept_exactly_the_evidence_signature_encoding() {
+    let mut f = support::create_v(&["reading.saved"], 3);
+    let home_id = support::appoint_home(&mut f);
+    let now = T0 + 3 * HOUR;
+    let date = format_date(now);
+    let home = home::HomeState::new(home_id, f.account.objects(), vec![], now).unwrap();
+    let st = home.verified_history(now).unwrap().1.state.unwrap();
+    let statement = Statement {
+        domain: evidence::DOMAIN.into(),
+        target: st.account().as_str().into(),
+        what: What::Act("read".into()),
+        seen: vec![(st.account().as_str().into(), st.law_revision())],
+    };
+    let identity = &f.host.ids[&f.d];
+    let signature = identity.sign(&evidence::statement_bytes(&statement));
+    let sig = p256::ecdsa::Signature::from_slice(&signature).unwrap();
+    let opposite_s =
+        p256::ecdsa::Signature::from_scalars(sig.r().to_bytes(), (-*sig.s()).to_bytes()).unwrap();
+    let padded = support::b64(&signature);
+    for (proof, valid) in [
+        (padded.clone(), true),
+        (support::b64(&opposite_s.to_bytes()), true),
+        (padded.trim_end_matches('=').to_owned(), false),
+        (support::b64(&signature[..63]), false),
+        (support::b64(&[0; 64]), false),
+        (support::b64(&identity.sign(b"another statement")), false),
+    ] {
+        assert_eq!(
+            evidence::verify(
+                &support::b64(&identity.public().signing),
+                &statement,
+                &proof
+            ),
+            valid
+        );
+        let proofs = BTreeMap::from([(f.d.clone(), proof)]);
+        let body =
+            law::signed_body(&st, law::Change::Act, &statement, &[], &proofs, &f.d, now).unwrap();
+        let admission = home::admit(&home, &sign(&f, &body), &date);
+        assert_eq!(admission.result.is_ok(), valid);
+        if !valid {
+            assert_eq!(
+                admission.state.to_bytes().unwrap(),
+                home.to_bytes().unwrap()
+            );
+        }
+    }
+}
