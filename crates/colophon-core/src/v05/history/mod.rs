@@ -24,8 +24,10 @@ pub(crate) use state::{check_pending_veto_with, check_transition, TCheck};
 
 use crate::v05::{Failure, Unknown};
 use envelope::AuthEnvelope;
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// How a transition is timed at a state (§8.7 "Times"), for the builders of recording entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,7 +129,7 @@ pub struct Persisted {
     libraries: law::LibrarySnapshot,
     /// The highest accepted `(seq, digest)`.
     pub high_water: Option<(u64, String)>,
-    checkpoint: Option<Checkpoint>,
+    checkpoint: Option<SharedCheckpoint>,
     /// Per home member ID, the highest `(seq, digest)` of a head accepted from it (§13.3).
     head_marks: BTreeMap<String, (u64, String)>,
     /// The stop this verifier once verified for the account (§1 "A stop"): `(seq, layout)`. A floor,
@@ -174,6 +176,25 @@ struct Checkpoint {
     /// The stop this verifier once verified, kept as a floor (additive: absent means none).
     #[serde(default)]
     stop_floor: Option<(u64, Option<u64>)>,
+}
+
+/// Verifier snapshots are immutable in normal use. Clones retain the verified state and objects.
+#[derive(Clone, Debug)]
+struct SharedCheckpoint(Arc<Checkpoint>);
+
+impl std::ops::Deref for SharedCheckpoint {
+    type Target = Checkpoint;
+
+    fn deref(&self) -> &Checkpoint {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl std::ops::DerefMut for SharedCheckpoint {
+    fn deref_mut(&mut self) -> &mut Checkpoint {
+        Arc::make_mut(&mut self.0)
+    }
 }
 
 impl Persisted {
@@ -296,7 +317,7 @@ impl Persisted {
             head_marks: previous.head_marks.clone(),
             stop_floor: previous.stop_floor,
             folded_here: !resumed || previous.folded_here,
-            checkpoint: Some(Checkpoint {
+            checkpoint: Some(SharedCheckpoint(Arc::new(Checkpoint {
                 libraries: previous.libraries.clone(),
                 version: CHECKPOINT_VERSION,
                 now_ms,
@@ -311,7 +332,7 @@ impl Persisted {
                 stopped: verdict.stopped,
                 required_version: verdict.required_version,
                 stop_floor: previous.stop_floor,
-            }),
+            }))),
         }
     }
 
@@ -362,11 +383,20 @@ impl Persisted {
             .checkpoint
             .as_ref()
             .ok_or_else(|| crate::v05::malformed("no folded checkpoint"))?;
-        let mut cp = cp.clone();
-        cp.high_water = self.high_water.clone();
-        cp.head_marks = self.head_marks.clone();
-        cp.stop_floor = self.stop_floor;
-        serde_json::to_vec(&cp).map_err(|e| crate::v05::malformed(e.to_string()))
+        let cp = &**cp;
+        let cp = if cp.high_water == self.high_water
+            && cp.head_marks == self.head_marks
+            && cp.stop_floor == self.stop_floor
+        {
+            Cow::Borrowed(cp)
+        } else {
+            let mut cp = cp.clone();
+            cp.high_water = self.high_water.clone();
+            cp.head_marks = self.head_marks.clone();
+            cp.stop_floor = self.stop_floor;
+            Cow::Owned(cp)
+        };
+        serde_json::to_vec(cp.as_ref()).map_err(|e| crate::v05::malformed(e.to_string()))
     }
 
     /// Restore bytes from the caller's trusted storage, never from the network.
@@ -387,7 +417,7 @@ impl Persisted {
             head_marks: cp.head_marks.clone(),
             stop_floor: cp.stop_floor,
             folded_here: false,
-            checkpoint: Some(cp),
+            checkpoint: Some(SharedCheckpoint(Arc::new(cp))),
         })
     }
 
@@ -787,10 +817,7 @@ fn resume_unchanged(objects: &Objects, persisted: &Persisted, now_ms: i64) -> Op
         stopped: None,
         required_version: persisted.required_version(),
     };
-    let mut st = saved.clone();
-    st.prepared = crate::v05::signature::PreparedKeys::default();
-    let st = Some(st);
-    finish_verdict(&mut verdict, st, persisted);
+    finish_verdict(&mut verdict, Some(saved.clone()), persisted);
     Some(verdict)
 }
 
@@ -904,7 +931,6 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
     };
     let mut st: Option<State> = None;
     let mut resumed = false;
-    let prepared = crate::v05::signature::PreparedKeys::default();
     // Fast path: append to the verified folded state. An earlier candidate, new head,
     // prior conflict, or backwards clock requires replay of the retained objects. In
     // particular a high-water marker never freezes a provisional branch.
@@ -931,6 +957,13 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
             resumed = true;
         }
     }
+    // Only a locally folded prefix retains prepared public points. Each signature is
+    // verified on its own bytes, and a restored checkpoint starts with an empty cache.
+    let prepared = st
+        .as_ref()
+        .filter(|_| persisted.folded_here)
+        .map(|s| s.prepared.clone())
+        .unwrap_or_default();
     if let Some(s) = &mut st {
         s.prepared = prepared.clone();
     }
@@ -1292,6 +1325,26 @@ mod tests {
         assert_eq!(
             serde_json::to_vec(&before).unwrap(),
             serde_json::to_vec(&copied).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_locally_folded_checkpoint_keeps_public_tables_until_reopen() {
+        let mut objects = vector("f2-unknown-kind-single-approve");
+        objects.entries.truncate(2);
+        let saved = Persisted::checkpoint(&objects, &Persisted::default(), NOW);
+        let bytes = saved.to_bytes().unwrap();
+        assert!(resumes_unchanged(&Objects::default(), &saved, NOW));
+        let warm = verify_history(&Objects::default(), &saved, NOW).state.unwrap();
+        assert!(warm.prepared.len() > 0);
+        let restored = Persisted::from_bytes(&bytes).unwrap();
+        assert!(!restored.folded_here);
+        let cold = verify_history(&Objects::default(), &restored, NOW).state.unwrap();
+        assert_eq!(cold.prepared.len(), 0);
+        assert_eq!(restored.to_bytes().unwrap(), bytes);
+        assert_eq!(
+            serde_json::to_vec(&warm).unwrap(),
+            serde_json::to_vec(&cold).unwrap()
         );
     }
 

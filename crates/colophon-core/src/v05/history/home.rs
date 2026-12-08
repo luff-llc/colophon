@@ -12,6 +12,7 @@ use crate::v05::signature::RawEnvelope;
 use crate::v05::{bad_signature, malformed, require, Failure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -636,6 +637,15 @@ impl HomeState {
         };
         Ok((p, v.state.ok_or_else(|| malformed("no home history"))?, fork))
     }
+    fn admission_context(&self, now_ms: i64) -> Result<(Persisted, Cow<'_, State>, Option<u64>)> {
+        if let Some((p, st)) = self.parsed.as_deref().and_then(|p| {
+            super::resume_point(&Objects::default(), p, now_ms).map(|st| (p, st))
+        }) {
+            return Ok((p.clone(), Cow::Borrowed(st), None));
+        }
+        let (p, st, fork) = self.context_any(now_ms)?;
+        Ok((p, Cow::Owned(st), fork))
+    }
     /// The seq of the unresolved fork the home's history stops at, if it does.
     pub fn fork_seq(&self, now_ms: i64) -> Result<Option<u64>> {
         Ok(self.context_any(now_ms)?.2)
@@ -1035,7 +1045,7 @@ fn admit_full(
     let mut notices = Vec::new();
     let result = (|| -> AdmitResult<()> {
         let now_ms = date(now, "home clock")?;
-        let (persisted, prefix, fork) = home.context_any(now_ms)?;
+        let (persisted, prefix, fork) = home.admission_context(now_ms)?;
         let stopped = persisted.stop_floor().is_some()
             || persisted.stopped().is_some()
             || prefix.stopped_at().is_some();
@@ -1118,7 +1128,7 @@ fn admit_full(
             Some(_) => match protocol {
                 "colophon/transition/5" | "colophon/veto/5" | "colophon/receipt/5" => {
                     match resolve_anchor(&next, &env, protocol) {
-                        Some(anchor) => branch_state(&persisted, &anchor, now_ms)?,
+                        Some(anchor) => Cow::Owned(branch_state(&persisted, &anchor, now_ms)?),
                         None if protocol == "colophon/receipt/5" => prefix,
                         None => return Err(Failure::Refused(crate::v05::Reason::Fork).into()),
                     }
@@ -1235,7 +1245,7 @@ fn admit_full(
                 // The once-only recording check belongs to replay, not receipt admission:
                 // a veto may displace a provisional activate (§13.6), or be evidence after
                 // finality. Authenticate its signers in the latest verified state.
-                let mut veto_state = st.clone();
+                let mut veto_state = st.as_ref().clone();
                 veto_state.recorded.remove(target);
                 state::check_pending_veto(&veto_state, &stored.envelope, &rs, incoming)?;
                 let t = state::check_transition(&st, &stored.envelope, &rs, true, false)?;
@@ -1915,16 +1925,19 @@ fn admit_entry(
         next.drafts.insert(env.digest.clone(), draft);
     }
     objects.pending = next.pending.iter().map(|p| p.envelope.clone()).collect();
-    let checkpoint = if reuse && objects.pending.is_empty() {
-        if let Some(verdict) = verdict.or(folded) {
-            let mut all = persisted.objects().cloned().unwrap_or_default();
-            all.entries.append(&mut objects.entries);
+    let checkpoint = match verdict.or(folded).filter(|_| reuse && objects.pending.is_empty()) {
+        Some(verdict) => {
+            let held = persisted.objects().map_or(&[][..], |o| o.entries.as_slice());
+            let mut entries = Vec::with_capacity(held.len() + objects.entries.len());
+            entries.extend(held.iter().cloned());
+            entries.extend(objects.entries);
+            let all = Objects {
+                entries,
+                ..Default::default()
+            };
             Persisted::from_verdict(all, persisted, now_ms, verdict, true)
-        } else {
-            Persisted::checkpoint(&objects, persisted, now_ms)
         }
-    } else {
-        Persisted::checkpoint(&objects, persisted, now_ms)
+        None => Persisted::checkpoint(&objects, persisted, now_ms),
     };
     if checkpoint.checkpoint.as_ref().and_then(|c| c.state.as_ref()).is_some_and(|s| s.seq() > st.seq()) {
         // The sightings were alternatives to the next entry, which has now been verified.
