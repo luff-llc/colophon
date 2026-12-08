@@ -3254,16 +3254,9 @@ fn charge_rate(n: &mut State, e: &Entry, account: bool) -> Result<()> {
         .sum::<usize>()
         + e.size;
     let p = &n.keyring.policy;
-    // A controller acts as the account: its own budget is the account's (0.7), so the library's
-    // key is not stopped by the per-signer cap meant for one member or device. The account cap
-    // still bounds everything it signs that counts toward the account.
-    let signer_cap = if n.keyring.raw_controllers().contains_key(&who) {
-        p.rate_account()
-    } else {
-        p.rate_signer()
-    };
     crate::v05::require(
-        signer_entries as u64 <= signer_cap.entries() && signer_bytes as u64 <= signer_cap.bytes(),
+        signer_entries as u64 <= p.rate_signer().entries()
+            && signer_bytes as u64 <= p.rate_signer().bytes(),
         "rate: the signer's limit is exceeded",
     )?;
     if account {
