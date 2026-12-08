@@ -3653,7 +3653,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                 .members
                 .iter()
                 .position(|m| m.request.member_id() == r.member)
-                .expect("a current member was found");
+                .ok_or_else(|| malformed("revoke of a member that isn't current"))?;
             (ImmediateChange::Revoke(index, r), rate)
         }
         "endSessions" => {

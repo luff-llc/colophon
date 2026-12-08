@@ -2,6 +2,9 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+#[cfg(test)]
+extern crate self as colophon_core;
+
 pub mod blobs;
 pub mod crypto;
 pub mod domain;
