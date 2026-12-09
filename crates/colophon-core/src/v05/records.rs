@@ -51,7 +51,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// `level` of a header.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Level {
     /// A write.
     Write,
@@ -405,6 +406,18 @@ pub fn admit_opened(
         return Admission::Refused(Reason::OutOfScope);
     }
     let payload = plaintext.get("payload").unwrap_or(&Value::Null);
+    if kind == crate::imports::BATCH_KIND {
+        if let Some(children) = payload["children"].as_array() {
+            for child in children {
+                if child["kind"].as_str().is_some_and(crate::imports::blob_kind) {
+                    let admission = admit_opened(child, entry, terms);
+                    if admission != Admission::Admitted {
+                        return admission;
+                    }
+                }
+            }
+        }
+    }
     match terms.conditions_on(payload) {
         super::terms::Truth::True => Admission::Admitted,
         super::terms::Truth::False => Admission::Refused(Reason::OutOfScope),
@@ -655,6 +668,7 @@ struct RevokeInfo {
 /// seals, and each revocation's `kept` and `heads`.
 #[derive(Clone, Debug)]
 pub struct RecordAuthority {
+    modules: crate::domain::ModuleRegistry,
     state: State,
     authority_seq: u64,
     fork_seq: Option<u64>,
@@ -677,6 +691,20 @@ fn entry_value(bytes: &[u8]) -> Option<(String, Value)> {
 }
 
 impl RecordAuthority {
+    /// Select the data modules for record admission, including validation of live slots.
+    pub fn with_modules(mut self, modules: crate::domain::ModuleRegistry) -> Self {
+        self.modules = modules;
+        self
+    }
+
+    pub(crate) fn modules(&self) -> &crate::domain::ModuleRegistry {
+        &self.modules
+    }
+
+    pub(crate) fn live_slot(&self, namespace: &str, kind: &str, payload: &Value) -> Option<String> {
+        self.modules.module(namespace)?.live_slot(kind, payload)
+    }
+
     /// Run the history verifier over `objects` at `now_ms` and take the record-layer view of
     /// its verdict. An unauthenticated suffix leaves its verified prefix writable. A held entry
     /// or an unresolved fork leaves the verified prefix (the fork seq is kept: §11.5 step 4).
@@ -806,6 +834,7 @@ impl RecordAuthority {
             }
         }
         Ok(Self {
+            modules: Default::default(),
             authority_seq: verdict.branch.len() as u64,
             state,
             fork_seq,
@@ -1741,7 +1770,7 @@ fn judge_candidate(
                         None => j.outcome = Outcome::Refused("invalidPayload"),
                         Some(pt)
                             if hd.live.as_ref().is_some_and(|st| {
-                                crate::protocol::live_slot(
+                                auth.live_slot(
                                     &hd.namespace,
                                     pt.get("kind").and_then(Value::as_str).unwrap_or_default(),
                                     pt.get("payload").unwrap_or(&Value::Null),

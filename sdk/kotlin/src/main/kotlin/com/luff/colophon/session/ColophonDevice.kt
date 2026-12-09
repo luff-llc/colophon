@@ -3,6 +3,7 @@ package com.luff.colophon.session
 import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AuthorityObjects
 import com.luff.colophon.ByteString
+import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.accountCurrentWebauthnController
 import com.luff.colophon.accountVerifyHistory
 import java.io.File
@@ -193,19 +194,27 @@ object ColophonDevice {
      * Refused when this app or another LUFF app on the device is already in a library.
      */
     suspend fun create(app: DeviceApp, home: HomeConfiguration?, owner: AsyncKeyProvider, recoveryKeys: AsyncKeyProvider? = null,
-                       additionalControllers: List<AdditionalController> = listOf()): ColophonSession {
+                       additionalControllers: List<AdditionalController> = listOf()): ColophonSession =
+        create(app, home, owner, recoveryKeys, additionalControllers, expires = null)
+
+    @JvmSynthetic
+    internal suspend fun create(app: DeviceApp, home: HomeConfiguration?, owner: AsyncKeyProvider, recoveryKeys: AsyncKeyProvider? = null,
+                                additionalControllers: List<AdditionalController> = listOf(), expires: LibraryExpirySpec?): ColophonSession {
         if (app.notes.read() != null || hasAuthority(app.medium) || reachable(app).any { attempt { it.note() } != null }) {
             throw SessionError.DestinationChanged()
         }
         if (home != null && !home.isAllowed) throw SessionError.InsecureHome()
         val session = ColophonSession(app.configuration(null, owner, home, recoveryKeys, additionalControllers))
         try {
-            session.create()
+            session.create(expires)
             val account = session.libraryId
             if (session.phase != SessionPhase.Ready || account == null) throw SessionError.NotReady()
             if (app.notes.read() != null) throw SessionError.DestinationChanged()
             val passkey = if (owner.form == com.luff.colophon.SignForm.WEBAUTHN) KeyCustody.keyId(owner) else null
-            app.notes.write(DeviceNote(account, home?.endpoint, home?.label ?: "", passkey))
+            val endpoint = if (expires == null) home?.endpoint else {
+                session.homes.singleOrNull()?.endpoints?.singleOrNull() ?: throw SessionError.NoHome()
+            }
+            app.notes.write(DeviceNote(account, endpoint, home?.label ?: "", passkey))
             return session
         } catch (e: Exception) {
             session.shutdown()

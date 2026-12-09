@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.AccessKind
 import com.luff.colophon.AccountException
 import com.luff.colophon.AccountIdentity
@@ -917,7 +918,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
 
     // Create
 
-    suspend fun create(): SessionSnapshot = gated {
+    suspend fun create(expires: LibraryExpirySpec? = null): SessionSnapshot = gated {
         loadJournal()
         if (engine != null || journal.account != null || storage().listing().any { it.path.startsWith("authority/") }) throw SessionError.DestinationChanged()
         if (configuration.homes.isEmpty() && !configuration.createWithoutHome) throw SessionError.NoHome()
@@ -946,7 +947,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         configuration.history?.let { policy["history"] = it.wire }
         configuration.headQuorum?.let { policy["headQuorum"] = it }
         val params = CreateParams(configuration.memberLabel, configuration.libraryNamespaces.sorted(), controllers, slots, null, null, null, false,
-            Json.write(policy), listOf(ownerId), listOf(ownerId))
+            Json.write(policy), listOf(ownerId), listOf(ownerId), expires)
         val (creation, created) = AccountCreator.create(params, AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId), custody, nowMs)
         creation.use {
             storage().write(created.stores.map { MediumWrite(it.path, it.bytes) })
@@ -958,18 +959,28 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                     account = created.account, identity = AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId),
                     namespaces = configuration.libraryNamespaces, deviceKey = key, nowMs = nowMs)
             })
-            setUpFirstDevice(owner, created.account, ownerId, custody)
+            setUpFirstDevice(owner, created.account, ownerId, custody, expires)
         }
         reconcile()
     }
 
     /** Appoints the homes in one transition recorded at once, and approves this device's member, with the creation's own engine. */
-    private suspend fun setUpFirstDevice(owner: ColophonEngine, account: String, ownerId: String, custody: KeyCustody) {
+    private suspend fun setUpFirstDevice(owner: ColophonEngine, account: String, ownerId: String, custody: KeyCustody,
+                                         expires: LibraryExpirySpec?) {
         try {
             val appoint = ArrayList<Map<String, Any?>>()
+            var expiryHome: HomeConfiguration? = null
             for (home in configuration.homes) {
                 val makeRequest = home.request ?: continue
                 val raw = makeRequest(account)
+                if (expires != null) {
+                    val (requestedAccount, endpoints) = requestBody(raw)
+                    val endpoint = endpoints.singleOrNull()
+                    require(requestedAccount == account && endpoint != null && base(endpoint) == base(expires.libraryEndpoint(account))) {
+                        "The signed home request must name the test library and its home."
+                    }
+                    expiryHome = HomeConfiguration(endpoint, home.label, transport = home.transport)
+                }
                 val info = accountRequestInfo(raw)
                 appoint.add(mapOf("request" to Base64.getEncoder().encodeToString(raw), "terms" to homeTerms(info.termsJson)))
             }
@@ -978,6 +989,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 val signers = signers(owner, ownerId, SignerNeed.CONTROL)
                 owner.execute(custody, persistOn(owner)) { it.beginTransition(change, signers, RuleKind.CONTROL, ByteArray(0)) }
                 withContext(NonCancellable) { for (due in owner.run { it.recordDue() }) persist(due, owner) }
+                expiryHome?.let(appointedHomes::add)
             }
             memberId = KeyCustody.keyId(memberKeys)
             accountId = account
@@ -1371,9 +1383,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             if ("*" in asked) return true
             return "*" !in granted && granted.all { it in asked }
         }
-        /** Whether `services` name `purpose` at exactly `audience`. */
+        /** Whether `services` name `purpose` at exactly `audience`. A membership proof (`colophon.membership`) needs none. */
         fun servicesCover(services: List<ServiceTerms>, audience: String, purpose: String): Boolean =
-            services.any { it.audience == audience && purposesCover(it.purposes, listOf(purpose)) }
+            purpose == "colophon.membership" || services.any { it.audience == audience && purposesCover(it.purposes, listOf(purpose)) }
         /**
          * The request's terms narrowed by `grant` (`ServiceGrant`): each granted service names an audience the request asks
          * for with purposes it asks; `expires` is no later than a requested one; conditions are added to any the request

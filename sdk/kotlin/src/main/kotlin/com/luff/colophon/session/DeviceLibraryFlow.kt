@@ -1,5 +1,7 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.LibraryExpirySpec
+import com.luff.colophon.accountCheckLibraryExpiry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -7,11 +9,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URI
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 
 /** What the library flow needs to know about the app and the suite. */
 class LibraryFlowSettings(
@@ -25,7 +30,26 @@ class LibraryFlowSettings(
     /** Asks the home service for its signed request to serve `account` at `home` (`POST /v1/provision`). */
     val homeRequest: suspend (account: String, home: String) -> ByteArray,
     val now: () -> Long = { System.currentTimeMillis() },
-)
+) {
+    @get:JvmSynthetic @set:JvmSynthetic
+    internal var testLibraryExpiry: TestLibraryExpiry? = null
+}
+
+internal class TestLibraryExpiry(val duration: Duration, val homeBase: String, val stagingPrefix: String?) {
+    fun checked(nowMs: Long): LibraryExpirySpec {
+        val latest = 253_402_300_799_000L
+        val lifetimeMs = duration.inWholeMilliseconds
+        require(duration >= 1.minutes && nowMs in 0..latest && lifetimeMs <= latest - nowMs) {
+            "Choose a library expiry of at least one minute within the supported date range."
+        }
+        return LibraryExpirySpec(homeBase, stagingPrefix, (nowMs + lifetimeMs).toULong()).also {
+            accountCheckLibraryExpiry(it, nowMs)
+        }
+    }
+}
+
+internal fun LibraryExpirySpec.libraryEndpoint(account: String): String =
+    URI.create(home).resolve("/v1/libraries/$account").toString()
 
 /** A passkey just made by the platform, with the descriptor the core parsed from its registration. */
 class RegisteredPasskey(val key: AsyncKeyProvider, val descriptor: ByteArray)
@@ -90,7 +114,15 @@ class DeviceLibraryFlow(
         when (val opening = ColophonDevice.open(app, owner())) {
             is DeviceOpening.Opened -> opened(opening.session)
             is DeviceOpening.NeedsPasskey -> needsPasskey(opening.note)
-            DeviceOpening.NoLibrary -> opened(ColophonDevice.create(app, null, deviceOwner))
+            DeviceOpening.NoLibrary -> {
+                val expiry = settings.testLibraryExpiry?.checked(app.now())
+                val home = expiry?.let {
+                    HomeConfiguration(it.home, settings.homeLabel,
+                        request = { account -> settings.homeRequest(account, it.libraryEndpoint(account)) },
+                        transport = app.homeTransport)
+                }
+                opened(ColophonDevice.create(app, home, deviceOwner, expires = expiry))
+            }
         }
     }
 

@@ -29,7 +29,14 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "native05")]
+mod combine;
+
 type R<T> = Result<T, AccountError>;
+#[cfg(feature = "native05")]
+type CombineReader = Arc<AccountEngine>;
+#[cfg(not(feature = "native05"))]
+type CombineReader = AccountEngine;
 
 const DEFAULT_BATCH: u64 = 16_384;
 
@@ -364,6 +371,53 @@ impl AccountEngine {
             }
         })
     }
+    // Acquire the two engines in a stable order even when two apps request opposite combines.
+    fn with_destination<T>(&self, into: &AccountEngine, f: impl FnOnce(&Account, &Account) -> R<T>) -> R<T> {
+        if self.owner == into.owner {
+            return Err(AccountError::bad("choose two different libraries"));
+        }
+        if self.owner < into.owner {
+            self.acct(|from| into.acct(|kept| f(from, kept)))
+        } else {
+            into.acct(|kept| self.acct(|from| f(from, kept)))
+        }
+    }
+    // Hold the source signer, readers and destination at one verified snapshot, taking
+    // the locks in the same order as with_destination.
+    fn with_combine<T>(
+        &self,
+        into: &AccountEngine,
+        readers: &[CombineReader],
+        into_owner: &AccountEngine,
+        f: impl FnOnce(&Account, &[&Account], &Account, &Account) -> R<T>,
+    ) -> R<T> {
+        guard(|| {
+            let mut engines = vec![self, into, into_owner];
+            engines.extend(readers.iter().map(|reader| -> &AccountEngine { reader }));
+            engines.sort_unstable_by_key(|engine| engine.owner);
+            engines.dedup_by_key(|engine| engine.owner);
+            let mut locked = Vec::with_capacity(engines.len());
+            for engine in &engines {
+                let mut held = engine.eng.lock()?;
+                held.advance(0).map_err(|failure| {
+                    AccountError::integrity(format!("{}: {}", failure.code(), failure.detail()))
+                })?;
+                if held.is_locked() {
+                    return Err(AccountError::locked());
+                }
+                locked.push(held);
+            }
+            let account = |id| {
+                let index = engines
+                    .binary_search_by_key(&id, |engine| engine.owner)
+                    .expect("the combine account was selected before locking");
+                locked[index].account()
+            };
+            let readers = readers.iter().map(|reader| account(reader.owner)).collect::<Vec<_>>();
+            f(account(self.owner), &readers, account(into.owner), account(into_owner.owner))
+        })
+    }
+
     pub(crate) fn acct<T>(&self, f: impl FnOnce(&Account) -> R<T>) -> R<T> {
         self.run(|e| f(e.account()))
     }
@@ -427,6 +481,7 @@ impl AccountEngine {
                 }
             }
             let mut options = EngineOptions::new(&account, k);
+            options.modules = super::modules();
             options.namespaces = ns;
             options.batch = usize::try_from(if batch == 0 { DEFAULT_BATCH } else { batch })
                 .map_err(|_| AccountError::bound("batch"))?;
@@ -969,6 +1024,68 @@ begin_methods! {
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 impl AccountEngine {
+    /// Counts in this source member's readable snapshot.
+    pub fn copy_plan_json(&self) -> Result<String, AccountError> {
+        self.acct(|from| {
+            serde_json::to_string(&from.copy_plan()?)
+                .map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
+
+    /// The signed deadline of a temporary library, if it has one.
+    pub fn test_copy_expiry_ms(&self) -> Result<Option<u64>, AccountError> {
+        self.acct(|library| Ok(library.test_copy_expiry()))
+    }
+
+    /// Draft for the fresh library's ordinary law-adoption flow.
+    pub fn test_copy_law_json(&self, expires_ms: u64) -> Result<String, AccountError> {
+        self.acct(|copy| {
+            Ok(colophon_law::file::law_json(&copy.test_copy_law(expires_ms)?).to_string())
+        })
+    }
+
+    /// Return the detached publications for the destination host to sign with begin_import.
+    pub fn copy_run(&self, into: &AccountEngine) -> Result<String, AccountError> {
+        self.with_destination(into, |from, copy| {
+            let writes = copy.copy_run(&from.copy_plan()?)?;
+            serde_json::to_string(&writes).map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
+
+    /// Preview a combine with this engine as source signer and other engines as source readers.
+    pub fn combine_plan_json(&self, readers: Vec<CombineReader>, into: &AccountEngine, keep_keys: Vec<String>) -> Result<String, AccountError> {
+        self.with_combine(into, &readers, into, |from, readers, kept, _| {
+            let plan = Account::combine_plan(from, readers, kept, &keep_keys)?;
+            serde_json::to_string(&plan).map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
+
+    /// Preview a combine into a new library.
+    pub fn combine_new_plan_json(&self, readers: Vec<CombineReader>, expires: Option<LibraryExpirySpec>) -> Result<String, AccountError> {
+        self.with_combine(self, &readers, self, |from, readers, _, _| {
+            let expires = expires.map(|expiry| expiry.checked(from.now_ms())).transpose()?;
+            Ok(from.combine_new_preview(readers, expires.as_ref())?.to_string())
+        })
+    }
+
+    /// The content this device is permitted to bring into the library during a combine.
+    pub fn combine_import_scope(&self) -> Result<Vec<String>, AccountError> {
+        self.acct(|account| Ok(account.combine_import_scope()))
+    }
+
+    /// Whether access for this signed request is waiting to take effect.
+    pub fn combine_import_pending(&self, request: Vec<u8>) -> Result<bool, AccountError> {
+        self.acct(|account| Ok(account.pending_combine_import(&request).is_some()))
+    }
+
+    /// Check that the destination admitted these exact imported records.
+    pub fn has_import(&self, space: String, batch_json: String) -> Result<bool, AccountError> {
+        let value = json(&batch_json, "the import batch")?;
+        let batch = serde_json::from_value(value)
+            .map_err(|_| AccountError::bad("the imported items are invalid"))?;
+        self.acct(|account| Ok(account.has_import(&space, &batch)?))
+    }
+
     /// The account ID (64 hex).
     pub fn id(&self) -> Result<String, AccountError> {
         self.acct(|a| Ok(a.id().as_str().to_string()))
@@ -1630,6 +1747,23 @@ impl AccountEngine {
     /// Homes whose verified receipt of `object` the account holds.
     pub fn receipted_by(&self, object: String) -> Result<Vec<String>, AccountError> {
         self.run(|e| Ok(e.receipted_by(&object)))
+    }
+}
+
+#[cfg(feature = "web05")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+impl AccountEngine {
+    /// Check whether this combine is already complete.
+    pub fn combine_run(&self, readers: Vec<CombineReader>, into: &AccountEngine, keep_keys: Vec<String>) -> Result<(), AccountError> {
+        self.with_combine(into, &readers, into, |from, readers, kept, _| {
+            let _ = Account::combine_plan(from, readers, kept, &keep_keys)?;
+            if from.is_combined_frozen() && from.combined_into().is_some_and(|s| &s.into == kept.id()) {
+                return Ok(());
+            }
+            Err(colophon_core::v05::Failure::Unavailable(
+                "Combining needs signing sessions for both libraries.".into(),
+            ).into())
+        })
     }
 }
 

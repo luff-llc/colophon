@@ -3,21 +3,35 @@
 #[path = "../../../tests/v05_engine_support/mod.rs"]
 mod support;
 
-use super::{parse_entry, state, verify_history, Activation, Entry, Persisted, State, Suspension};
-use crate::v05::account::RevokeKeep;
+use super::{
+    parse_entry, state, verify_history, Activation, CombinedLibrary, Entry, Objects, Persisted,
+    State, Suspension,
+};
+use crate::v05::ids::AccountId;
 use crate::v05::write::{envelope, format_date, Header, Kind, Signature};
-use colophon_law::model::Validator;
+use colophon_core::v05::account::RevokeKeep;
+use colophon_law::model::{Law, Validator};
 use serde_json::{json, Value};
 use support::{Fixture, HOUR, T0};
 
 const ISSUED: i64 = T0 + 120_000;
+
+// The fixture generates the same wire objects using the ordinary library build.
+fn fixture_objects(fixture: &Fixture) -> Objects {
+    let objects = fixture.account.objects();
+    Objects {
+        entries: objects.entries.clone(),
+        pending: objects.pending.clone(),
+        heads: objects.heads.clone(),
+    }
+}
 
 fn fixture() -> (Fixture, String, State, Entry) {
     let mut f = support::create_v(&["notes"], 3);
     let member = f.host.identity(91);
     let mut terms = support::terms_for(&[("notes", "read")]);
     terms["expires"] = json!(format_date(T0 + HOUR));
-    let before = verify_history(f.account.objects(), &Persisted::default(), T0)
+    let before = verify_history(&fixture_objects(&f), &Persisted::default(), T0)
         .state
         .unwrap();
     support::admit(&mut f, &member, "Member", "agent", terms.clone(), terms);
@@ -242,7 +256,7 @@ fn an_invalid_envelope_does_not_replace_the_candidate_state() {
         Err(state::Outcome::Fail(crate::v05::Failure::BadSignature(_)))
     ));
     let expected = parity(&before, &entry, ISSUED).unwrap();
-    let mut objects = f.account.objects().clone();
+    let mut objects = fixture_objects(&f);
     objects.entries.extend([bad, good]);
     let verdict = verify_history(&objects, &Persisted::default(), ISSUED);
     assert!(verdict.stop.is_none());
@@ -251,4 +265,53 @@ fn an_invalid_envelope_does_not_replace_the_candidate_state() {
         serde_json::to_vec(&verdict.state.unwrap()).unwrap(),
         serde_json::to_vec(&expected).unwrap()
     );
+}
+
+#[test]
+fn revoking_the_last_grant_in_a_combining_library_snapshots_its_readers() {
+    let (mut f, member, before) = admit_fixture();
+    f.account.advance(ISSUED).unwrap();
+    let action = f
+        .account
+        .begin_revoke(
+            &member,
+            &RevokeKeep::Nothing,
+            &[f.d.clone()],
+            f.host.fresh(),
+        )
+        .unwrap();
+    let finished = support::run(&mut f.account, &f.host, action);
+    let entry = parse_entry(&finished.entries[0].1).unwrap();
+
+    let mut law = Law::single(Validator::Nobody);
+    law.revision = before.law_revision();
+    let mut grant = before
+        .law_in_force()
+        .grants
+        .iter()
+        .find(|grant| grant.id == member)
+        .unwrap()
+        .clone();
+    grant.holder = Validator::either(Validator::Key(member.clone()), Validator::Key(f.d.clone()));
+    grant.acts.push("revoke".into());
+    law.grants.push(grant);
+    let mut before = adopted(&before, &law);
+    let successor = support::create_v(&["notes"], 4);
+    before.combined_into = Some(CombinedLibrary {
+        into: AccountId::parse(successor.account.id().as_str()).unwrap(),
+        address: "https://home.example/".into(),
+        at: format_date(T0),
+        label: None,
+    });
+
+    let closed = parity(&before, &entry, ISSUED).unwrap();
+    assert!(closed.combined_frozen());
+    assert!(closed.combined_history_reader(&member, ISSUED).is_some());
+    let after = sign(&f, &closed, &f.d, &Kind::EndSessions { member });
+    assert!(matches!(
+        parity(&closed, &after, ISSUED),
+        Err(state::Outcome::Fail(crate::v05::Failure::Refused(
+            crate::v05::Reason::NotGranted
+        )))
+    ));
 }

@@ -7,7 +7,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { appendLines, writeAll } from './files.js';
 import { failingChecks, healthChecks } from './health.js';
-import { HomeKey, HomeModule, HomeSlot, ModuleError, SUSPENSION_FILE, isCanonicalHomePath, moduleMemoryBytes } from './home.js';
+import { carriesNoBody, HomeKey, HomeModule, HomeSlot, ModuleError, SUSPENSION_FILE, isCanonicalHomePath, moduleMemoryBytes } from './home.js';
 import { streamOptions } from './stream.js';
 import {
   ProvisionReplay, ProvisionTable, REPLAY_DIR, TABLE_FILE, clientAddressConfig, tableKind, clientAddressResolver, isJsonType, memberRequest,
@@ -565,7 +565,7 @@ async function serveBatch(res, slot, decisions) {
 /** Slot passes a timed scheduler pass keeps in flight at once. */
 const TICK_CONCURRENCY = 16;
 
-export async function createRelay({ dataDir, libraries, limits = {}, home, clock = Date.now, resolve, tickMs = 0, tracing = false, cors, provision, clientAddress: addressConfig, crashAt, hook, stream: streamOptionsIn = {}, drainMs = DRAIN_MS, metrics, privateApi = false }) {
+export async function createRelay({ dataDir, libraries, limits = {}, home, clock = Date.now, resolve, tickMs = 0, expirySweepMs = tickMs > 0 ? 60_000 : 0, tracing = false, cors, provision, clientAddress: addressConfig, crashAt, hook, stream: streamOptionsIn = {}, drainMs = DRAIN_MS, metrics, privateApi = false }) {
   if (!dataDir) throw new Error('dataDir is required');
   const metricsToken = metricsConfig(metrics);
   if (cors !== undefined && cors !== null && (typeof cors !== 'object' || Array.isArray(cors))) throw new Error('cors must be an object with origins, an array of origins');
@@ -768,8 +768,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
   };
 
   /**
-   * Release one provisioned slot that holds no genesis (never appointed) and is not suspended,
-   * in three steps, so the door's lock is never held while work on the slot drains:
+   * Release a provisioned slot eligible for sweeping or explicitly released, in three steps, so the door's lock is never held while work on the slot drains:
    *
    * 1. Under the provisioning lock (`startRelease`), never waiting on the slot's own lock: if the
    *    slot looks unclaimed, it is marked for release and taken out of dispatch (new requests answer refused:notProvisioned, long polls
@@ -790,8 +789,15 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
    * claimed it is, appointed or suspended, by the same three steps. `done` resolves to whether
    * the slot was removed.
    */
+  async function sweepEligible(s, unclaimedDue) {
+    if (!s.home.appointed) return unclaimedDue && !await claimed(s);
+    if (s.home.testCopyExpiry == null || clock() < s.home.testCopyExpiry) return false;
+    if (s.home.suspended || s.home.suspensionUncertain || await s.home.suspensionOnDisk()) return false;
+    return s.home.status().testCopyExpired === true;
+  }
+
   const releases = new Map(); // slot name -> the promise of its release's end
-  async function startRelease(name, e, { force = false } = {}) {
+  async function startRelease(name, e, { force = false, unclaimedDue = true } = {}) {
     if (releases.has(name)) return null;
     let s;
     // A slot that cannot be opened now (503), or whose release was interrupted after it left
@@ -799,7 +805,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     try { s = await slot(name); } catch (error) { if (error instanceof HttpError && (error.status === 503 || error.status === 404)) return null; throw error; }
     // A first look at the state as it stands, without waiting for the slot's lock (a slow request
     // may hold it): the decision is made again under that lock in step 3, before anything goes.
-    if (!force && await claimed(s)) return null;
+    if (!force && !await sweepEligible(s, unclaimedDue)) return null;
     s.releasing = true;
     homeSlots.delete(name);
     for (const waiter of [...s.waiters]) waiter.wake();
@@ -811,7 +817,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       s.closing = true;
       await s.chain;
       await reach(`release drained ${name}`);
-      const trash = await provisionLock(() => finishRelease(name, e, s, force));
+      const trash = await provisionLock(() => finishRelease(name, e, s, force, unclaimedDue));
       // The released directory was renamed aside under the lock; it is removed outside it.
       if (trash) await fsp.rm(trash, { recursive: true, force: true });
       return trash !== null;
@@ -819,11 +825,11 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     releases.set(name, done);
     return { done }; // wrapped: an async function returning the promise itself would wait for it
   }
-  async function finishRelease(name, e, s, force = false) {
+  async function finishRelease(name, e, s, force, unclaimedDue) {
     const same = table.get(name) === e && slots.get(name) === s && !s.released;
     const trash = path.join(path.resolve(dataDir), `${RELEASED_PREFIX}${name}.${randomBytes(8).toString('hex')}`);
     const removed = same && await s.home.lock(async () => {
-      if (!force && await claimed(s)) return false;
+      if (!force && !await sweepEligible(s, unclaimedDue)) return false;
       const refuse = () => Promise.reject(new Error(`slot ${name} was released`));
       s.released = true;
       await s.home.replayLock(() => s.home.closeReplay());
@@ -847,21 +853,21 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     return trash;
   }
 
-  /** A provisioned slot holding no genesis `unclaimedHours` after it was provisioned is
-   * released (on the relay's clock), and the sweep waits for those releases to end, outside the
-   * provisioning lock. Configured slots never are released. An appointed home is never released:
-   * it witnesses and receipts until the account's revocation of it is final. A suspended slot is
-   * never released either. */
-  async function sweepUnclaimed() {
+  /** Release expired signed test copies and old slots holding no genesis. The sweep waits
+   * outside the provisioning lock, and configured slots remain under operator control. */
+  async function sweepProvisioned() {
     const started = await provisionLock(async () => {
       const now = clock();
       const out = [];
       for (const name of [...table.keys()]) {
         const e = table.get(name);
-        if (configured.has(name) || now - e.at < provisioning.unclaimedHours * 3_600_000) continue;
-        // Appointed is for good (HomeSlot.appointed): no lock, no module call to find it claimed.
-        if (slots.get(name)?.home?.appointed === true) continue;
-        const started = await startRelease(name, e);
+        if (configured.has(name)) continue;
+        const unclaimedDue = now - e.at >= provisioning.unclaimedHours * 3_600_000;
+        const mounted = slots.get(name)?.home;
+        if (mounted?.appointed) {
+          if (mounted.testCopyExpiry == null || now < mounted.testCopyExpiry) continue;
+        } else if (!unclaimedDue) continue;
+        const started = await startRelease(name, e, { unclaimedDue });
         if (started) out.push(started.done);
       }
       return out;
@@ -998,7 +1004,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     // for before the request is decided. A grant request sweeps only once its call passes the
     // module's stateless judgement (possession, account, audience, purpose, args): anything else
     // is refused under the lock as before, having started nothing.
-    if (route !== 'grant' || grantPassesEarly(call, body)) await sweepUnclaimed();
+    if (route !== 'grant' || grantPassesEarly(call, body)) await sweepProvisioned();
     const answer = await afterRelease(asked.slot, async (waitFor) => {
       const valid = typeof asked.slot === 'string' && SLOT.test(asked.slot);
       const occupied = valid && (configured.has(asked.slot)
@@ -1063,6 +1069,8 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
 
   async function operator(req, res, url) {
     if (admitOperator && url.pathname === '/v1/operator/slots') return operatorList(req, res, url);
+    const library = /^\/v1\/operator\/slots\/([^/]+)\/library\/(head|authority|pending)$/.exec(url.pathname);
+    if (admitOperator && library) return operatorLibrary(req, res, url, library[1], library[2]);
     const m = /^\/v1\/operator\/slots\/([^/]+)(?:\/(suspend|resume|kinds))?$/.exec(url.pathname);
     if (!admitOperator || !m) throw new HttpError(404, 'Not found');
     const [, name, sub] = m;
@@ -1117,6 +1125,29 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       await s.home.setSuspended(action === 'suspend');
     });
     return endResponse(res, 204, {}, undefined, ignoredUpload(req));
+  }
+
+  /**
+   * `GET /v1/operator/slots/<slot>/library/head|authority|pending[?after=<n>&limit=<n>]`: the slot's
+   * library authority as `GET /v1/libraries/<slot>/head|authority|pending` serve it to a member,
+   * for the operator's checker (a membership proof is verified over it) when the library's history
+   * is not public. The operator token admits it; a slot this home does not hold is 404.
+   */
+  async function operatorLibrary(req, res, url, name, section) {
+    if (req.method !== 'GET') throw new HttpError(405, 'Method not allowed', { allow: 'GET' });
+    if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) throw new HttpError(403, 'Requests from this origin are refused');
+    const refused = admitOperator({ address: clientAddress(req), authorization: req.headers.authorization });
+    if (refused) {
+      throw new HttpError(refused.status, 'Refused', refused.retryAfter ? { 'retry-after': String(refused.retryAfter) } : {}, { result: refused.result });
+    }
+    for (const k of url.searchParams.keys()) {
+      if (section === 'head' || (k !== 'after' && k !== 'limit')) throw new HttpError(400, `${section} takes ${section === 'head' ? 'no query' : 'after and limit only'}`);
+    }
+    if (!SLOT.test(name) || !homeSlots.has(name)) throw notProvisioned();
+    const s = await slot(name);
+    if (!s.home || s.releasing || s.released) throw notProvisioned();
+    if (closing || s.closing) throw relayClosing();
+    return s.home.operatorRead(req, res, url, section);
   }
 
   /**
@@ -1196,6 +1227,34 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     const removed = started ? await started.done : false;
     if (!removed) throw new HttpError(503, 'The slot could not be deleted now; try again', { 'retry-after': '60' }, { result: 'unavailable' });
     await reach(`deleted ${name}`);
+    return endResponse(res, 204, {}, undefined, ignoredUpload(req));
+  }
+
+  /** Release a provisioned test copy on the same listener that serves its library. */
+  async function releaseCopy(req, res, name) {
+    if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed', { allow: 'POST' });
+    const path = `/v1/libraries/${name}/release?generation=`;
+    const generation = req.url.slice(path.length);
+    if (!req.url.startsWith(path) || !/^[0-9a-f]{32}$/.test(generation)) {
+      throw new HttpError(400, 'Release needs the slot generation');
+    }
+    if (!await carriesNoBody(req)) throw new HttpError(400, 'A release request takes no body', { connection: 'close' });
+    const started = await afterRelease(name, async () => {
+      const entry = table.get(name);
+      if (configured.has(name) || entry?.account !== name) throw notProvisioned();
+      if (generationOf(name) !== generation) {
+        throw new HttpError(409, 'The slot has another generation', {}, { result: 'refused:staleGeneration' });
+      }
+      if (!homeSlots.has(name)) throw new HttpError(503, 'Slot release unavailable');
+      const s = await slot(name);
+      return s.home.lock(async () => {
+        await s.home.authorizeCopyRelease(req);
+        return startRelease(name, entry, { force: true });
+      });
+    });
+    if (!started || !await started.done) {
+      throw new HttpError(503, 'The slot could not be released now; try again', { 'retry-after': '60' }, { result: 'unavailable' });
+    }
     return endResponse(res, 204, {}, undefined, ignoredUpload(req));
   }
 
@@ -1295,9 +1354,14 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (scope !== 'all' && (scope === 'private') !== privatePath(url.pathname)) throw new HttpError(404, 'Not found');
     if (provisioning.enabled && url.pathname === '/v1/provision') return door(req, res);
     if (url.pathname.startsWith('/v1/operator/')) return operator(req, res, url);
-    const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|routes|stream)(?:\/(.*))?)?$/.exec(url.pathname);
+    const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|routes|stream|release)(?:\/(.*))?)?$/.exec(url.pathname);
     if (!route) throw new HttpError(404, 'Not found');
     const [, name, section, recordPath] = route;
+    // The release drains the slot's requests, so it must run outside the slot's work count.
+    if (section === 'release') {
+      if (recordPath !== undefined || !SLOT.test(name)) throw new HttpError(404, 'Not found');
+      return releaseCopy(req, res, name);
+    }
     // With provisioning on, a slot this home does not hold is named as such (an app asks for its
     // slot at the door); off, it is the 0.3 answer, unchanged.
     if (provisioning.enabled && !homeSlots.has(name) && !auth.has(name)) {
@@ -1550,6 +1614,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     await Promise.all(running);
   };
   let timedPass = null;
+  let expirySweep = null;
   const timedTick = () => {
     if (timedPass) return; // the last timed pass is still running: this tick is skipped
     timedPass = tickAll({ budgetMs: tickMs / 2 }).finally(() => { timedPass = null; });
@@ -1560,7 +1625,14 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     try { await slot(name); }
     catch (error) { if (!(error instanceof HttpError && error.status === 503)) throw error; }
   }
-  if (table.size > 0) await sweepUnclaimed();
+  if (table.size > 0) await sweepProvisioned();
+  const sweepTimer = (table.size > 0 || provisioning.enabled) && expirySweepMs > 0 ? setInterval(() => {
+    if (expirySweep || !table.size) return;
+    expirySweep = sweepProvisioned()
+      .catch((error) => { console.error(`library expiry sweep failed: ${error.message}`); })
+      .finally(() => { expirySweep = null; });
+  }, expirySweepMs) : null;
+  sweepTimer?.unref?.();
   // The timer runs whenever a home slot may exist: provisioning adds slots at run time, and
   // `tickAll` reads the slot table on every pass.
   if ((homeSlots.size > 0 || provisioning.enabled) && tickMs > 0) { timer = setInterval(timedTick, tickMs); timer.unref?.(); }
@@ -1570,6 +1642,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (closePromise) return closePromise;
     closing = true;
     if (timer) clearInterval(timer);
+    if (sweepTimer) clearInterval(sweepTimer);
     if (lagTimer) clearInterval(lagTimer);
     for (const s of slots.values()) {
       s.closing = true;
@@ -1578,7 +1651,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       for (const waiter of [...s.waiters]) waiter.wake();
     }
     const drain = async () => {
-      await Promise.allSettled([...requests, ...opening.values(), ...releases.values(), provisionTail]);
+      await Promise.allSettled([...requests, ...opening.values(), ...releases.values(), provisionTail, expirySweep]);
       // Then each home's own work no request carries (forwarding, its saves, queued lock work).
       await Promise.all([...slots.values()].map(async (s) => { await drained(s); await s.home?.quiesce(); await s.chain; }));
       await provisionReplay?.close();

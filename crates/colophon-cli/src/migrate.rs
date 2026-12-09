@@ -506,6 +506,7 @@ fn migrate_owner(
         &format!("{label}'s device"),
         &spaces,
         DEVICE,
+        None,
         now,
     )?;
     owner.sync(env)?;
@@ -543,8 +544,14 @@ fn migrate_owner(
         "from": from.display().to_string(),
     });
     let mut text = format!(
-        "Moved the library key of {account} from {}, with a fresh device {device}.",
-        from.display()
+        "Moved the library key of {account} from {}. Let in a fresh device for this machine, \
+         {device} (written to the library: read and write on {}).",
+        from.display(),
+        if spaces.is_empty() {
+            "its namespaces".to_string()
+        } else {
+            spaces.join(", ")
+        }
     );
     if let Some(old) = &old_device {
         text.push_str(&format!(

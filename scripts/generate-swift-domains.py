@@ -113,7 +113,7 @@ def models(domain, definitions, queries):
 models('Books', '''
 BookRow id:String title:String creator:String isbn:String? coverID:Int? status:String page:Int? pages:Int? fraction:Double started:String? finished:String? noteCount:Int conflictCount:Int revision:String holding:BookHolding?
 BookDetail book:BookValue heads:BookHeads currentReading:ReadingRow loan:LoanValue? holding:BookHolding? extensions:[String:DomainJSON]
-BookHolding ownership:String format:String? via:String?
+BookHolding ownership:String format:String? via:String? place:String?
 BookValue id:String title:String creator:String isbn:String? catalogKey:String? pages:Int? coverID:Int? publicationYear:Int? fraction:Double? page:Int? revision:String author:String authorLabel:String origin:String clock:Int
 BookHeads metadata:String? plan:String? progress:String? loan:String? holding:String? activity:String?
 LoanValue status:String requestID:String reflection:String? proposal:DomainJSON? revision:String? author:String? authorLabel:String? origin:String? clock:Int?

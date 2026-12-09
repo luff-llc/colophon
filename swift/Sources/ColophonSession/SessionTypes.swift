@@ -135,6 +135,48 @@ public struct HomeConfiguration: Sendable {
     public var isAllowed: Bool { HomeLimits.isAllowed(endpoint, allowingLoopbackHTTP: allowsLoopbackHTTP) }
 }
 
+enum LibraryExpiryFailure: LocalizedError {
+    case home, duration
+
+    var errorDescription: String? { message }
+
+    var message: String {
+        switch self {
+        case .home: "Library expiry requires the configured staging home or a loopback home."
+        case .duration: "Choose a library expiry of at least one minute within the supported date range."
+        }
+    }
+}
+
+extension LibraryExpirySpec {
+    static func checked(_ duration: Duration?, home: HomeConfiguration?, now: Date) throws -> Self? {
+        guard let duration else { return nil }
+        guard let home, home.request != nil else { throw LibraryExpiryFailure.home }
+        let parts = duration.components
+        let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+        let end = (now.timeIntervalSince1970 + seconds).rounded(.down) * 1_000
+        guard duration >= .seconds(60), (0...253_402_300_799_000).contains(end) else {
+            throw LibraryExpiryFailure.duration
+        }
+        let staging = ProcessInfo.processInfo.environment["COLOPHON_STAGING_PREFIX"]
+            ?? Bundle.main.object(forInfoDictionaryKey: "ColophonStagingPrefix") as? String
+        let spec = Self(home: home.endpoint.absoluteString, stagingPrefix: staging, expiresMs: UInt64(end))
+        do { try accountCheckLibraryExpiry(expires: spec, nowMs: Int64(now.timeIntervalSince1970 * 1_000)) }
+        catch { throw LibraryExpiryFailure.home }
+        return spec
+    }
+
+    // The existing signed slot release addresses the library's own slot.
+    func matchesRequest(_ raw: Data, library: String) -> Bool {
+        guard var address = URLComponents(string: home) else { return false }
+        address.path = "/v1/libraries/\(library)"
+        guard let expected = address.url else { return false }
+        let body = SessionWorker.requestBody(raw)
+        return body.account == library
+            && body.endpoints.map(SessionWorker.base) == [SessionWorker.base(expected.absoluteString)]
+    }
+}
+
 /// Who may read an account's history at its homes (`policy.history`, spec §13.4).
 public enum HistoryAccess: String, Sendable {
     /// Anyone.
@@ -144,6 +186,9 @@ public enum HistoryAccess: String, Sendable {
 }
 
 public struct SessionConfiguration: Sendable {
+    #if DEBUG
+    var rehearsal = false
+    #endif
     public let memberLabel: String
     public let memberKind: AccountMemberKind
     public let namespaces: [String]

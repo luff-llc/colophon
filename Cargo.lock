@@ -241,14 +241,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
+name = "colophon-books"
+version = "0.7.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "colophon-core",
+ "colophon-notes",
+ "colophon-saved",
+ "p256",
+ "serde",
+ "serde_json",
+ "sha2",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "colophon-cli"
 version = "0.7.0-dev"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
+ "colophon-books",
  "colophon-cli",
  "colophon-core",
  "colophon-law",
+ "colophon-listening",
+ "colophon-notes",
+ "colophon-saved",
  "getrandom 0.4.3",
  "hkdf",
  "hmac",
@@ -291,7 +310,11 @@ version = "0.7.0-dev"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
+ "colophon-core",
  "colophon-law",
+ "colophon-listening",
+ "colophon-notes",
+ "colophon-saved",
  "hkdf",
  "hmac",
  "p256",
@@ -309,8 +332,12 @@ name = "colophon-ffi"
 version = "0.7.0-dev"
 dependencies = [
  "base64 0.22.1",
+ "colophon-books",
  "colophon-core",
  "colophon-law",
+ "colophon-listening",
+ "colophon-notes",
+ "colophon-saved",
  "serde_json",
  "uniffi",
  "zeroize",
@@ -322,6 +349,9 @@ version = "0.7.0-dev"
 dependencies = [
  "base64 0.22.1",
  "colophon-core",
+ "colophon-listening",
+ "colophon-notes",
+ "colophon-saved",
  "p256",
  "serde",
  "serde_json",
@@ -340,11 +370,47 @@ dependencies = [
 ]
 
 [[package]]
-name = "colophon-wasm"
+name = "colophon-listening"
+version = "0.7.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "colophon-core",
+ "p256",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "colophon-notes"
 version = "0.7.0-dev"
 dependencies = [
  "colophon-core",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "colophon-saved"
+version = "0.7.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "colophon-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "colophon-wasm"
+version = "0.7.0-dev"
+dependencies = [
+ "colophon-books",
+ "colophon-core",
  "colophon-law",
+ "colophon-listening",
+ "colophon-notes",
+ "colophon-saved",
  "serde_json",
  "wasm-bindgen",
 ]

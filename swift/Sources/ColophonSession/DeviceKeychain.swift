@@ -28,6 +28,7 @@ public struct DeviceKeychain: Sendable {
     private static let service = "works.luff.colophon.device"
     private let accessGroup: String
     private let items: any KeychainItemStore
+    private let backend: KeychainKeys.Backend
     public let keys: KeychainKeys
     let ownerKeys: KeychainKeys
     public let secrets: KeychainDeviceSecrets
@@ -43,10 +44,18 @@ public struct DeviceKeychain: Sendable {
     #endif
 
     init(accessGroup: String, backend: KeychainKeys.Backend, items: any KeychainItemStore) {
-        self.accessGroup = accessGroup; self.items = items
+        self.accessGroup = accessGroup; self.items = items; self.backend = backend
         keys = KeychainKeys(service: Self.service, account: "member", accessGroup: accessGroup, backend: backend, items: items)
         ownerKeys = KeychainKeys(service: Self.service, account: "owner", accessGroup: accessGroup, backend: backend, items: items)
         secrets = KeychainDeviceSecrets(service: Self.service + ".state", accessGroup: accessGroup, items: items)
+    }
+
+    func combineKey(for scope: String) -> KeychainKeys {
+        KeychainKeys(service: Self.service + ".combine", account: scope, accessGroup: accessGroup, backend: backend, items: items)
+    }
+
+    func removeCombineKey(for scope: String) throws {
+        try items.remove(KeychainItem(service: Self.service + ".combine", account: scope, accessGroup: accessGroup))
     }
 
     private var note: KeychainItem { KeychainItem(service: Self.service, account: "account", accessGroup: accessGroup) }
@@ -164,6 +173,7 @@ public struct DeviceKeychain: Sendable {
     public func forget() throws {
         try items.remove(KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service, account: "owner", accessGroup: accessGroup))
+        try items.remove(KeychainItem(service: Self.service + ".combine", account: nil, accessGroup: accessGroup))
         try secrets.removeAll()
         try clearAccount()
         try items.remove(KeychainItem(service: Self.service + ".authority", account: nil, accessGroup: accessGroup))

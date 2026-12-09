@@ -197,6 +197,51 @@ struct Retiring {
 
 type KindHistory = BTreeMap<String, BTreeMap<String, Vec<(u64, Option<Kinds>)>>>;
 
+/// A destination attested by the source library's amend rule.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CombinedLibrary {
+    /// The kept library's ID.
+    pub into: AccountId,
+    /// Its HTTPS home endpoint.
+    pub address: String,
+    /// When the source recorded the successor.
+    pub at: String,
+    /// The kept library's label at the time of the combine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+impl CombinedLibrary {
+    pub(crate) const KIND: &str = "library.combined";
+
+    pub(crate) fn check_address(address: &str) -> Result<()> {
+        let authority = address.strip_prefix("https://").unwrap_or_default()
+            .split('/').next().unwrap_or_default();
+        crate::v05::require(
+            !authority.is_empty()
+                && !authority.contains('@')
+                && address.len() <= 512
+                && !address.contains(['?', '#', '\\'])
+                && !address.chars().any(|c| c.is_control() || c.is_whitespace()),
+            "the kept library needs an HTTPS home address",
+        )
+    }
+
+    pub(crate) fn check_label(label: Option<&str>) -> Result<()> {
+        crate::v05::require(
+            label.is_none_or(|label| (1..=200).contains(&label.len())),
+            "the kept library's label must be 1–200 bytes",
+        )
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct ClosedTestCopy {
+    pub(super) expiry: u64,
+    home: Option<String>,
+    release_keys: BTreeSet<String>,
+}
+
 /// The folded state of §17.2 at one entry.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct State {
@@ -205,6 +250,13 @@ pub struct State {
     pub(super) constitution: super::law::Constitution,
     pub(super) libraries: super::law::LibrarySnapshot,
     pub(crate) account: AccountId,
+    #[serde(default)]
+    pub(crate) combined_into: Option<CombinedLibrary>,
+    #[serde(default)]
+    combined_history_readers: BTreeSet<String>,
+    /// The signed deadline and keys that could release the slot just before the freeze.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) combined_test_copy: Option<ClosedTestCopy>,
     pub(crate) digests: Vec<String>,
     pub(crate) issued: Vec<i64>,
     pub(crate) keyring: Keyring,
@@ -339,6 +391,59 @@ pub(crate) struct AddedNamespace {
 pub(crate) const LAYOUT_5: u64 = 2;
 
 impl State {
+    pub(crate) fn combined_frozen(&self) -> bool {
+        if self.combined_into.is_none() {
+            return false;
+        }
+        let mut frozen = colophon_law::Law::single(colophon_law::Validator::Nobody);
+        frozen.revision = self.law_revision();
+        self.law_in_force() == &frozen
+    }
+
+    pub(crate) fn combined_history_reader(&self, id: &str, now_ms: i64) -> Option<&MemberRecord> {
+        if !self.combined_frozen() || !self.combined_history_readers.contains(id) {
+            return None;
+        }
+        self.members.iter().rev().find(|m| m.request.member_id() == id)
+            .filter(|m| m.expires_ms.is_none_or(|end| now_ms <= end))
+    }
+
+    pub(crate) fn check_combined_signers(&self, signers: &[String], issued: i64) -> Result<()> {
+        if signers.is_empty()
+            || signers.iter().any(|id| {
+                !self.signer_directory().contains_key(id)
+                    || self.controller_provisional(id).is_some()
+                    || self.suspended(id, issued)
+            })
+            || !colophon_law::model::speaks(&self.world(), signers, &self.law_in_force().amend)
+        {
+            return Err(bad_signature("the left library's amend rule must sign the successor"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn test_copy_release_home(&self) -> Option<&str> {
+        if let Some(copy) = &self.combined_test_copy {
+            return copy.home.as_deref();
+        }
+        self.test_copy_expiry()?;
+        let homes = self.current_homes();
+        let [home] = homes.as_slice() else { return None };
+        let [endpoint] = home.request.endpoints.as_deref()? else { return None };
+        Some(endpoint)
+    }
+
+    pub(crate) fn can_release_test_copy(&self, id: &str, now_ms: i64) -> bool {
+        if let Some(copy) = &self.combined_test_copy {
+            return self.combined_frozen()
+                && copy.release_keys.contains(id)
+                && !self.suspended(id, now_ms);
+        }
+        self.test_copy_expiry().is_some()
+            && self.law_in_force().amend_delay == 0
+            && self.check_combined_signers(&[id.to_owned()], now_ms).is_ok()
+    }
+
     pub(super) fn check_checkpoint_shape(&self) -> Result<()> {
         let len = self.digests.len();
         crate::v05::require(
@@ -1119,6 +1224,9 @@ pub(crate) fn genesis(
         libraries: Default::default(),
         prepared: prepared.clone(),
         account: AccountId::of_genesis(&e.env.body),
+        combined_into: None,
+        combined_history_readers: BTreeSet::new(),
+        combined_test_copy: None,
         digests: vec![e.env.digest.clone()],
         issued: vec![e.issued],
         keyring,
@@ -2507,6 +2615,9 @@ fn check_entry_header(s: &State, e: &Entry) -> Step<()> {
     if e.issued < s.last_issued() {
         return Err(malformed("issued earlier than the preceding entry's").into());
     }
+    if s.combined_frozen() {
+        return Err(Failure::Refused(crate::v05::Reason::NotGranted).into());
+    }
     Ok(())
 }
 
@@ -2569,7 +2680,9 @@ pub(super) fn apply_in_place(
 ) -> Step<()> {
     // Keep the copy path when the post-entry checks need a view of the candidate's
     // state, including possible revocations when an activation becomes final.
+    // A library with a successor can freeze when its law changes, requiring a snapshot.
     if !linear_immediate(&e.kind)
+        || s.combined_into.is_some()
         || !s.suspensions.is_empty()
         || s.activations.iter().any(|a| !a.final_)
     {
@@ -2609,6 +2722,27 @@ fn finish_entry(previous: &State, n: &mut State, e: &Entry) -> Step<()> {
         keep[i - 1]
     });
     n.update_law_after(previous, e.issued)?;
+    if n.combined_frozen() {
+        n.combined_test_copy = previous.test_copy_expiry().map(|expiry| {
+            let release_keys = previous
+                .signer_directory()
+                .keys()
+                .filter(|id| previous.can_release_test_copy(id, e.issued))
+                .cloned()
+                .collect();
+            ClosedTestCopy {
+                expiry,
+                home: previous.test_copy_release_home().map(str::to_owned),
+                release_keys,
+            }
+        });
+        n.combined_history_readers = previous
+            .members
+            .iter()
+            .map(|m| m.request.member_id())
+            .filter(|id| previous.current_principal(id, Claim::Member, e.issued).is_ok())
+            .collect();
+    }
     record_entry(n, e);
     Ok(())
 }
@@ -2809,7 +2943,7 @@ fn check_veto(
         let c = s
             .current(id)
             .ok_or_else(|| malformed("a vetoer is not current"))?;
-        if !s.adopted() && !(c.has(&Role::Control) || c.has(&Role::Recover)) {
+        if !(s.adopted() || c.has(&Role::Control) || c.has(&Role::Recover)) {
             return Err(malformed("a vetoer holds neither control nor recover").into());
         }
     }
@@ -3241,16 +3375,9 @@ fn check_rate(s: &State, e: &Entry, account: bool) -> Result<RateItem> {
         .sum::<usize>()
         + e.size;
     let p = &s.keyring.policy;
-    // A controller acts as the account: its own budget is the account's (0.7), so the library's
-    // key is not stopped by the per-signer cap meant for one member or device. The account cap
-    // still bounds everything it signs that counts toward the account.
-    let signer_cap = if s.keyring.raw_controllers().contains_key(&who) {
-        p.rate_account()
-    } else {
-        p.rate_signer()
-    };
     crate::v05::require(
-        signer_entries as u64 <= signer_cap.entries() && signer_bytes as u64 <= signer_cap.bytes(),
+        signer_entries as u64 <= p.rate_signer().entries()
+            && signer_bytes as u64 <= p.rate_signer().bytes(),
         "rate: the signer's limit is exceeded",
     )?;
     if account {
@@ -3499,7 +3626,9 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             return Err(bad_signature("a signer is provisional or suspended").into());
         }
     }
-    if e.kind != "keyring" || s.adopted() {
+    if e.kind == CombinedLibrary::KIND {
+        s.check_combined_signers(&signers, e.issued)?;
+    } else if e.kind != "keyring" || s.adopted() {
         s.check_immediate_votes(&e.kind, &signers, e.issued)?;
     }
     let (change, rate) = match e.kind.as_str() {
@@ -3729,6 +3858,26 @@ fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bo
     let v = &e.env.value;
     let mut n = s.clone();
     match e.kind.as_str() {
+        CombinedLibrary::KIND => {
+            crate::v05::require(s.combined_into.is_none(), "the library already has a successor")?;
+            let (_, mut fields) = AuthorityHeader::split(v.clone())?;
+            let into = AccountId::parse(&fields.string("into")?)?;
+            let address = fields.string("address")?;
+            let (at, at_ms) = fields.date("at")?;
+            let label = fields.opt_string("label")?;
+            fields.finish_closed()?;
+            CombinedLibrary::check_address(&address)?;
+            CombinedLibrary::check_label(label.as_deref())?;
+            crate::v05::require(&into != s.account(), "the successor must be another library")?;
+            crate::v05::require(at_ms == e.issued, "the successor time must match issued")?;
+            charge_rate(&mut n, e, true)?;
+            n.combined_into = Some(CombinedLibrary {
+                into,
+                address,
+                at,
+                label,
+            });
+        }
         "member.link" => {
             let (_, fields) = AuthorityHeader::split(v.clone())?;
             let (link, proof) = s.check_member_link(fields, e.issued)?;

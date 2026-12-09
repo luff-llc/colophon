@@ -31,6 +31,14 @@ public enum LibraryState: Sendable, Equatable {
     case unreachable
 }
 
+/// The kept library named by the open library's verified authority history.
+public struct LibrarySuccessor: Decodable, Equatable, Sendable {
+    public let into: String
+    public let address: String
+    public let at: String
+    public let label: String?
+}
+
 /// How the person arrived at an open library. Each value is reported once.
 public enum LibraryArrival: Sendable, Equatable {
     /// Nothing to say: an ordinary launch.
@@ -110,7 +118,14 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case passkeyNotForLibrary
         /// The chosen passkey opens a different library than the one on this device.
         case passkeyForAnotherLibrary
+        case expiryHomeRequired, expiryDurationInvalid
         case needsHomeFirst, notAvailableYet, keyPending
+        /// This device was let in to use the library, not to change its keys: a key of the library adds passkeys.
+        case ownerChangesKeys
+        /// No library is hosted for that purchase or setup code.
+        case noHostedLibraryFound
+        /// The change pasted from the computer isn't one that only adds this device's key to this library.
+        case keyChangeNotForThisDevice
         /// A second home needs a second key first (a passkey): with one key a lost home could never be removed.
         case homeNeedsSecondKey
         /// The address typed for a home is not one this app can reach (it must be `https://`).
@@ -252,15 +267,29 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent to
     /// name this library. Nil without an open library and a home.
     var libraryAddress: String? { get }
+    /// The kept library named by the verified history.
+    var combinedInto: LibrarySuccessor? { get }
+    /// Open the kept library through the ordinary device join.
+    func openKeptLibrary() async
     /// Whether this device may switch to a library it already has elsewhere (`useLibrary(address:)`).
     /// A requirement, not only an extension member: screens hold `any LibraryFlow`, and an extension-only member
     /// would always answer the default there.
     var canUseAnotherLibrary: Bool { get }
+    /// Whether this device holds a key that can change the library's keys (add a passkey, a security key or a home).
+    /// A device let in to read or write only can't; the screens hide those rows there and say who can.
+    var canChangeKeys: Bool { get }
+    /// Whether the app can find a library it hosts from the person's purchase or a rented home's setup code
+    /// (`findHostedLibrary(setupCode:)`). Only where `canUseAnotherLibrary`.
+    var canFindHostedLibrary: Bool { get }
 
     /// Reads the device and settles `state`. On a device with nothing, makes the library
     /// silently and ends in `.open(.created)`. If a passkey for a library is immediately
     /// available, the system sheet appears by itself.
     func start() async
+    #if DEBUG
+    /// Opens a copied library using an already admitted CLI member. Call before `start()`.
+    func openRehearsal(address: String, keyFile: URL, scratch: URL) async throws
+    #endif
     func acknowledgeArrival()
     func dismissNotice()
     func passkeyNudgeShown()
@@ -271,6 +300,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func addPasskey() async
     /// Asks for a passkey of an existing library and lets this device in with it.
     func signInWithPasskey() async
+    /// `signInWithPasskey()` at a home the app's service does not know (see the default below).
+    func signInWithPasskey(home: String) async
     /// Adds a hardware security key as a key of the library.
     func addSecurityKey(named name: String) async
     /// Adds and proves a key of the same kind before removing the old key.
@@ -312,19 +343,42 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func leave() async
     /// Asks to join the library named by `address`; see the extension's documentation.
     func useLibrary(address: String) async
+    func findHostedLibrary(setupCode: String?) async
+    /// This device's request to become a key of the library, as one line; see `DeviceLibraryFlow.keyRequest(named:)`.
+    func keyRequest(named name: String) async -> String?
+    /// Checks and signs the change the computer shows for that request; the answer line to paste back.
+    func signKeyChange(_ line: String) async -> String?
 }
 
 public extension LibraryFlow {
+    var combinedInto: LibrarySuccessor? { nil }
+    func openKeptLibrary() async {}
+
+
+    #if DEBUG
+    func openRehearsal(address: String, keyFile: URL, scratch: URL) async throws { throw SessionError.notReady }
+    #endif
     /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent
     /// (`colophon request --account <ID> --home <address>`) to name this library. Nil without an open library and a home.
     var libraryAddress: String? { nil }
     /// Whether this device may switch to a library it already has elsewhere (`useLibrary(address:)`): only while the
     /// library open here is this device's own new one, with nothing written in it yet.
     var canUseAnotherLibrary: Bool { false }
+    var canChangeKeys: Bool { true }
+    var canFindHostedLibrary: Bool { false }
     /// Asks to join the library named by `address` (`<library ID> <home address>`, as Copy Library Address and the
     /// `colophon` CLI give it). The library open here is set aside, and the flow ends in `.waiting`: its `code` is the
     /// request, one line that a device or the CLI that has the library approves (`colophon approve <code>`).
     func useLibrary(address: String) async {}
+    /// `signInWithPasskey()` for a library whose home the app's service does not know (a home the person runs): `home`
+    /// is that home's address (`https://host`) or the library's whole address (`<library ID> <home address>`). The
+    /// passkey still names the library; the home only says where to read its history.
+    func signInWithPasskey(home: String) async { await signInWithPasskey() }
+    /// Finds the library the person's purchase pays for (no setup code), or a rented home's setup code sets up, and asks
+    /// to join it, as `useLibrary(address:)` does.
+    func findHostedLibrary(setupCode: String?) async {}
+    func keyRequest(named name: String) async -> String? { nil }
+    func signKeyChange(_ line: String) async -> String? { nil }
     func suggestions() async -> [LibrarySuggestion] { [] }
     func accept(_ suggestion: LibrarySuggestion) async {}
     func decline(_ suggestion: LibrarySuggestion) async {}

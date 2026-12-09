@@ -185,12 +185,13 @@ fn setup_with_competing_entry(competing: bool) -> Stopped {
     let mut home = a.state;
     if competing {
         use colophon_core::v05::account::{Account, Identity};
-        let mut account = Account::open(
+        let mut account = Account::open_with_modules(
             objects.clone(),
             vec![],
             None,
             Identity::Controller(f.d.clone()),
             DUE,
+            &support::data_modules::registry(),
         )
         .unwrap();
         let action = account

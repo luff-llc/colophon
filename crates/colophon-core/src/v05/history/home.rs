@@ -1113,6 +1113,17 @@ fn admit_full(
             .get("protocol")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if prefix.combined_frozen() {
+            // A retry may re-send the page that closed this home. Only previously accepted
+            // authority bodies are acknowledged after freeze.
+            return if matches!(protocol, "colophon/authority/5" | super::law::PROTOCOL)
+                && prefix.history().contains(&env.digest)
+            {
+                Ok(())
+            } else {
+                Err(Failure::Refused(crate::v05::Reason::NotGranted).into())
+            };
+        }
         require(
             prefix.current_homes().iter().any(|m| {
                 m.request.member_id() == home.home && m.expires_ms.is_none_or(|end| now_ms <= end)
@@ -1832,6 +1843,7 @@ fn admit_entry(
     };
     let sighting = format!("{AUTHORITY_FACT}{}", env.digest);
     let first_seen = next.facts.get(&sighting).map_or(now_ms, |fact| fact.first_seen_ms);
+    let mut completing_combine = false;
     if let Some(verdict) = &verdict {
         if let Some(failure) = verdict
             .set_aside
@@ -1886,6 +1898,8 @@ fn admit_entry(
                 return Err(stop_failure(stop.clone()).into());
             }
         }
+        completing_combine = entry.kind == super::CombinedLibrary::KIND
+            || verdict.state.as_ref().is_some_and(State::combined_frozen);
     }
     if entry.issued > now_ms.saturating_add(60_000)
         || ((entry.is_enactment() || local_recording) && entry.issued > now_ms)
@@ -1901,7 +1915,10 @@ fn admit_entry(
     // covers: the primary admitted it in time (its clock is the one the rule is about), and a
     // home that was offline must be able to take what the primary admitted meanwhile.
     let admission_time = if recording { now_ms } else { first_seen };
-    if (!recording || full) && !covered && entry.issued < admission_time.saturating_sub(WINDOW) {
+    // A locally committed successor or freeze must survive a publishing interruption. Both
+    // still have to verify over the home's exact current prefix and follow primary ordering.
+    if (!recording || full) && !covered && !completing_combine
+        && entry.issued < admission_time.saturating_sub(WINDOW) {
         return Err(Refusal::Late);
     }
     if !recording && !covered {
