@@ -10,6 +10,7 @@
   - Judging a law act takes 124 µs instead of 3.1 ms (25×).
   - The fold no longer rebuilds the entry list per step, and no longer copies the state for the six common entry kinds. The home keeps checkpoints in memory and judges a clean append in one pass. Law statements are checked with prepared keys.
   - Verdicts, refusal order and checkpoint bytes are unchanged; all 289 conformance vectors give the same outputs.
+  - A refused law entry with new signing keys leaves the home's prepared-key cache untouched; only an accepted entry carries its new tables forward, so a peer cannot fill a home's key cache with throwaway keys.
 - **The law model.** A library's law decides who may do what (`colophon law show | graph | check | preview`, law acts written through the account, the CLI and the bindings). The act list is in `docs/`.
 - **Combine and copy.** `colophon combine` closes a library into another under its amend rule after importing its records. `colophon copy` copies readable records to a staging or local home. Test libraries expire (`--expires`).
 - **Books.**
