@@ -2,6 +2,26 @@
 
 ## 0.7.0 (unreleased)
 
+- **Much faster.** These are Register medians on one Mac mini against 0.7.0-dev at 67f9af08; the records are in `register/records/` and the method is in the perf doc.
+  - Folding an account history takes 5.4 s at 100,000 entries, down from 76 minutes (846×). At 10,000 entries it takes 0.52 s instead of 18.3 s, and 53 ms instead of 149 ms at 1,000.
+  - A home accepts about 14,300 entries a second instead of 421 (34×).
+  - Judging a law act takes 124 µs instead of 3.1 ms (25×).
+  - The fold no longer rebuilds the entry list per step, and no longer copies the state for the six common entry kinds. The home keeps checkpoints in memory and judges a clean append in one pass. Law statements are checked with prepared keys.
+  - Verdicts, refusal order and checkpoint bytes are unchanged; all 289 conformance vectors give the same outputs.
+- **The law model.** A library's law decides who may do what (`colophon law show | graph | check | preview`, law acts written through the account, the CLI and the bindings). The act list is in `docs/`.
+- **Combine and copy.** `colophon combine` closes a library into another under its amend rule after importing its records. `colophon copy` copies readable records to a staging or local home. Test libraries expire (`--expires`).
+- **Books.**
+  - Imports: Goodreads, StoryGraph, Douban, Amazon carts and wish lists, and Kindle files.
+  - Lookups of editions and covers in outside catalogues (`colophon lookup`).
+  - A book's holding place.
+  - The books, saved, listening and notes modules moved out of `colophon-core` into their own crates.
+- **CLI:**
+  - `colophon version`
+  - one owner command at a time per library
+  - `approve`, `access` and `keys add` never apply unasked and take `--dry-run`
+  - `access` and `namespace add` widen a member in place
+  - a refused write exits non-zero
+- **A controller's per-signer rate limit is the spec's (§13.1).** A change made during 0.7.0-dev held controllers to the account limit instead. It contradicted the conformance vectors `rules/i-rate-limit` and `rules/i-rate-planted-keys` and was reverted. A library that needs more raises `policy.rate.signer`.
 - **`colophon migrate` takes over a JavaScript owner directory**: its library key becomes `owner` over the history the old store kept, and a fresh `device` is let in, so the owner commands work from the Rust CLI. A key that opens no slot is refused. A member move that fails for any reason but waiting for approval no longer leaves a partial member directory.
 - **`kind.update` can add a kind** to a namespace that is already declared (at most 64); records citing earlier authority find no such kind, and homes take the entry. `colophon kinds update` adds one when the document names a new kind.
 - **`namespace add <name>` without `--kinds`** gives a namespace the library already declares to this machine's device. `migrate` of an owner directory lets its fresh device into every namespace the account declares, not only those the old `cli.json` listed.
