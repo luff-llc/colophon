@@ -6,6 +6,11 @@ remote = "origin"
 main = "main"
 ledger = "releases/ledger.toml"
 
+[release]
+# `edition check` runs this on the line's tip; `edition rc` and `edition tag` refuse a commit
+# without a passing record of it.
+check = ["bash", "scripts/release-check.sh"]
+
 [tags]
 final = "v{version}"
 prerelease = "v{version}-rc.{n}"
