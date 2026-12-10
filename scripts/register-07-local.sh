@@ -21,9 +21,11 @@ root=$PWD
 commit=$(git rev-parse HEAD)
 records=${COLOPHON_RECORDS_DIR:-$root/register/records}
 case "$records" in /*) ;; *) records="$root/$records" ;; esac
-handoff=/Users/mikelxc/projects/luff-project-handoff/build
-register=/Users/mikelxc/projects/register
-mini=lxc@100.81.170.3
+# Where this machine keeps its build scratch and its Register checkout, and the ssh
+# destination of the measuring host: set them, nothing private is written here.
+handoff=${COLOPHON_REGISTER_SCRATCH:?set COLOPHON_REGISTER_SCRATCH to a scratch directory}
+register=${COLOPHON_REGISTER_CHECKOUT:?set COLOPHON_REGISTER_CHECKOUT to a Register checkout}
+mini=${COLOPHON_REGISTER_HOST:?set COLOPHON_REGISTER_HOST to the measuring host (user@host)}
 
 # A v0.6.0 checkout has the harness overlaid. Refuse other tracked changes because the
 # commit we send to the mini identifies the product source being measured.

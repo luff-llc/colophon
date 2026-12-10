@@ -10,7 +10,7 @@ rust-version.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-colophon-core = { path = "../colophon-core", version = "=0.7.0-dev" }
+colophon-core = { path = "../colophon-core", version = "=0.8.0-dev" }
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
@@ -20,7 +20,7 @@ colophon-listening = { path = "../colophon-listening" }
 colophon-notes = { path = "../colophon-notes" }
 colophon-saved = { path = "../colophon-saved" }
 # The same core, with its work counters on for the tests that bound work by counting.
-colophon-core = { path = "../colophon-core", version = "=0.7.0-dev", features = ["work-counters"] }
+colophon-core = { path = "../colophon-core", version = "=0.8.0-dev", features = ["work-counters"] }
 p256.workspace = true
 sha2.workspace = true
 [lints]
