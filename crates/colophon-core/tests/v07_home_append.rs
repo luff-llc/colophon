@@ -3,8 +3,9 @@
 #[path = "v05_engine_support/mod.rs"]
 mod support;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::{
-    history::{home, law, verify_history},
+    history::{home, law, resumes_unchanged, verify_history, Objects, Persisted},
     write::{calls, envelope, format_date, Header, Kind, Signature, SignatureResult},
 };
 use colophon_law::{
@@ -26,6 +27,87 @@ fn sign(f: &Fixture, body: &[u8]) -> Vec<u8> {
         &[],
     )
     .unwrap()
+}
+
+#[test]
+fn the_home_serializes_the_same_checkpoint_as_a_full_fold() {
+    let mut f = support::create_v(&["reading.saved"], 3);
+    let home_id = support::appoint_home(&mut f);
+    let member = f.host.identity(111);
+    let terms = support::terms_for(&[("reading.saved", "write")]);
+    support::admit(&mut f, &member, "Device", "device", terms.clone(), terms);
+    let mut now = T0 + 3 * HOUR;
+    let mut objects = Objects {
+        entries: f.account.objects().entries.clone(),
+        ..Objects::default()
+    };
+    let mut home = home::HomeState::new(home_id, &objects, vec![], now).unwrap();
+    let assert_checkpoint = |home: &home::HomeState, objects: &Objects, now| {
+        let saved = home.to_bytes().unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        let checkpoint = STANDARD
+            .decode(value["checkpoint"].as_str().unwrap())
+            .unwrap();
+        let slow = Persisted::checkpoint(objects, &Persisted::default(), now);
+        assert!(
+            checkpoint == slow.to_bytes().unwrap(),
+            "checkpoint bytes differ at clock {now} after {} entries",
+            objects.entries.len()
+        );
+        saved
+    };
+    let next_body = |home: &home::HomeState, now| {
+        let (_, verdict) = home.verified_history(now).unwrap();
+        Kind::EndSessions {
+            member: member.clone(),
+        }
+        .body(&Header {
+            seq: verdict.branch.len() as u64 + 1,
+            previous: verdict.branch.last().cloned(),
+            issued: format_date(now),
+            by: f.d.clone(),
+        })
+        .unwrap()
+    };
+    assert_checkpoint(&home, &objects, now);
+    for _ in 0..3 {
+        now += 1_000;
+        assert!(resumes_unchanged(
+            &Objects::default(),
+            &home.persisted().unwrap(),
+            now
+        ));
+        let entry = sign(&f, &next_body(&home, now));
+        let admission = home::admit(&home, &entry, &format_date(now));
+        admission.result.unwrap();
+        home = admission.state;
+        objects.entries.push(entry);
+        assert_checkpoint(&home, &objects, now);
+    }
+
+    let body = next_body(&home, now);
+    let bad = envelope(
+        &body,
+        Some(&Signature {
+            signer: f.d.clone(),
+            signature: f.host.ids[&f.d].sign(b"another body").to_vec(),
+            assertion: None,
+        }),
+        &[],
+        &[],
+    )
+    .unwrap();
+    let admission = home::admit(&home, &bad, &format_date(now));
+    assert_eq!(admission.result.unwrap_err().code(), "badSignature");
+    let saved = assert_checkpoint(&admission.state, &objects, now);
+
+    let reopened = home::HomeState::from_bytes(&saved).unwrap();
+    assert_checkpoint(&reopened, &objects, now);
+    let entry = sign(&f, &body);
+    let admission = home::admit(&reopened, &entry, &format_date(now));
+    admission.result.unwrap();
+    objects.entries.push(entry);
+    assert_checkpoint(&admission.state, &objects, now);
 }
 
 #[test]

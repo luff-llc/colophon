@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1
+
+- Refused law entries with new signing keys leave the home's prepared-key cache untouched. Accepted entries carry their new tables forward alongside the tables already cached.
+
 ## 0.7.0 (10 December 2026)
 
 - **Much faster.** These are Register medians on one Mac mini against 0.7.0-dev at 67f9af08; the records are in `register/records/` and the method is in the perf doc.
