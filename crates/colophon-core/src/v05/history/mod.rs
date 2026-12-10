@@ -1354,6 +1354,140 @@ mod tests {
     }
 
     #[test]
+    fn the_home_caches_new_law_keys_only_after_accepting_them() {
+        use crate::v05::{vault::SoftwareIdentity, write};
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+        use serde_json::{json, Value};
+
+        let mut objects = vector("t-remove-after-delay");
+        objects.entries.truncate(2);
+        let appointment = parse_entry(&objects.entries[1]).unwrap();
+        let now = appointment.issued;
+        let date = write::format_date(now);
+        let state = verify_history(&objects, &Persisted::default(), now)
+            .state
+            .unwrap();
+        let home = home::HomeState::new(state.primary_home().unwrap(), &objects, vec![], now).unwrap();
+        let retained = home.persisted().unwrap();
+        assert!(retained.can_append_home_entry(now));
+        let prefix = resume_point(&Objects::default(), &retained, now).unwrap();
+        let before = prefix.prepared.points();
+
+        let owner = appointment.by;
+        let fixture_keys: Value = serde_json::from_slice(include_bytes!(
+            "../../../tests/v5_candidate/key-material.json"
+        ))
+        .unwrap();
+        let fixture_key = fixture_keys["software"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|key| key["id"] == owner)
+            .unwrap();
+        let scalar = STANDARD
+            .decode(fixture_key["signingScalar"].as_str().unwrap())
+            .unwrap();
+        let owner_key = SigningKey::from_slice(&scalar).unwrap();
+        let owner_point = owner_key.verifying_key().to_encoded_point(false);
+        assert!(before.contains(owner_point.as_bytes()));
+
+        let replacement = prefix.law_in_force();
+        let statement = law::statement(prefix, replacement);
+        let statement_bytes = colophon_law::evidence::statement_bytes(&statement);
+        let owner_proof: Signature = owner_key.sign(&statement_bytes);
+        let admit = |key: &SoftwareIdentity, valid_envelope: bool, valid_proof: bool| {
+            let id = key.id();
+            let public = key.public();
+            let descriptor = json!({
+                "key": {
+                    "form": "raw",
+                    "signing": STANDARD.encode(&public.signing),
+                    "agreement": STANDARD.encode(&public.agreement),
+                },
+                "label": "New controller",
+                "roles": ["control"],
+            });
+            let proof = if valid_proof {
+                &statement_bytes
+            } else {
+                b"other statement".as_slice()
+            };
+            let proofs = BTreeMap::from([
+                (owner.clone(), STANDARD.encode(owner_proof.to_bytes())),
+                (id.clone(), STANDARD.encode(key.sign(proof))),
+            ]);
+            let body = law::signed_body(
+                prefix,
+                law::Change::Amend(replacement),
+                &statement,
+                &[descriptor],
+                &proofs,
+                &owner,
+                now,
+            )
+            .unwrap();
+            let owner_signature: Signature = owner_key.sign(&body);
+            let primary = write::Signature {
+                signer: owner.clone(),
+                signature: owner_signature.to_bytes().to_vec(),
+                assertion: None,
+            };
+            let signed = if valid_envelope {
+                &body
+            } else {
+                b"other body".as_slice()
+            };
+            let cosigner = write::Signature {
+                signer: id,
+                signature: key.sign(signed).to_vec(),
+                assertion: None,
+            };
+            let entry = write::envelope(&body, Some(&primary), &[cosigner], &[]).unwrap();
+            home::admit(&home, &entry, &date)
+        };
+
+        for (seed, valid_envelope, refusal) in [
+            (71, false, "signature check failed: Verify"),
+            (72, true, "invalid law statement signature"),
+        ] {
+            let key = SoftwareIdentity::from_seed(&[seed; 32]).unwrap();
+            let admission = admit(&key, valid_envelope, false);
+            assert_eq!(
+                admission.result,
+                Err(home::Refusal::Verification(Failure::BadSignature(
+                    refusal.into()
+                )))
+            );
+            let refused = admission
+                .state
+                .verified_history(now)
+                .unwrap()
+                .1
+                .state
+                .unwrap();
+            let after = refused.prepared.points();
+            assert_eq!(after, before);
+            assert!(!after.contains(&key.public().signing));
+            assert_eq!(prefix.prepared.points(), before);
+        }
+
+        let honest = SoftwareIdentity::from_seed(&[73; 32]).unwrap();
+        let admission = admit(&honest, true, true);
+        admission.result.unwrap();
+        let accepted = admission
+            .state
+            .verified_history(now)
+            .unwrap()
+            .1
+            .state
+            .unwrap();
+        let mut expected = before;
+        assert!(expected.insert(honest.public().signing));
+        assert_eq!(accepted.prepared.points(), expected);
+    }
+
+    #[test]
     fn checkpoint_resumes_with_a_missing_retained_legacy_entry() {
         let objects = vector("f2-unknown-kind-single-approve");
         let mut saved = Persisted::checkpoint(&objects, &Persisted::default(), NOW);

@@ -8,7 +8,7 @@ use crate::v05::descriptor::{Controller, KeyForm, MemberRule, Role};
 use crate::v05::encoding::{bounds, canonical, Obj};
 use crate::v05::heads::{verify_head, HeadContext};
 use crate::v05::members::AuthorityHeader;
-use crate::v05::signature::AuthorityRule;
+use crate::v05::signature::{AuthorityRule, PreparedKeys};
 use crate::v05::{bad_signature, malformed, require, Failure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_law::{evidence, file, model, Grant, Law, Level, Link, Validator, World};
@@ -902,12 +902,20 @@ impl State {
         }
         let proofs: BTreeMap<String, String> = serde_json::from_value(fields.value("evidence")?)
             .map_err(|_| malformed("expected law evidence by signer ID"))?;
+        // Keys supplied by a candidate must never populate the retained prefix's cache.
+        // Carry the fork forward only in the candidate state, which the home keeps on success.
+        let prepared = if next.is_some() {
+            self.prepared.fork()
+        } else {
+            self.prepared.clone()
+        };
         let signed = self.verify_votes(
             proposal,
             (!act).then_some(entry.issued),
             &statement,
             &directory,
             &proofs,
+            &prepared,
         )?;
         let keys = model::keys_for(&signed, &statement);
         fields.finish_closed()?;
@@ -996,6 +1004,7 @@ impl State {
                 if proposal.needs_law_recording() && !enact {
                     // Neither the proposal nor its descriptors confer rights until enactment.
                     let mut next = self.clone();
+                    next.prepared = prepared;
                     let id = &proposal.env.digest;
                     next.constitution
                         .proposals
@@ -1051,6 +1060,7 @@ impl State {
                 // Cancellation changes only the revision. Descriptors used to verify
                 // the veto signature are not installed.
                 let mut cancelled = self.clone();
+                cancelled.prepared = prepared;
                 cancelled.constitution.law = LawFile(law);
                 cancelled.constitution.proposals.clear();
                 cancelled.constitution.proposal_homes.clear();
@@ -1071,6 +1081,7 @@ impl State {
             .map(|grant| grant.id.as_str())
             .collect();
         let mut next = next.unwrap_or_else(|| self.clone());
+        next.prepared = prepared;
         for m in &mut next.members {
             if ended.contains(m.request.member_id().as_str()) {
                 m.end_sessions.push(entry.seq);
@@ -1091,6 +1102,7 @@ impl State {
         statement: &model::Statement,
         directory: &BTreeMap<String, Controller>,
         proofs: &BTreeMap<String, String>,
+        prepared: &PreparedKeys,
     ) -> Result<Vec<model::Signed>> {
         let keys = proposal.env.signer_ids();
         require(
@@ -1120,12 +1132,12 @@ impl State {
                 item.assertion.is_none() && matches!(c.key().form(), KeyForm::Raw { .. }),
                 "law evidence requires a raw P-256 signer",
             )?;
-            self.prepared
+            prepared
                 .verify_raw(c.key().signing(), &proposal.env.body, &item.signature)
                 .map_err(|e| bad_signature(e.to_string()))?;
             // Same padded base64 and raw 64-byte signature as law evidence.
             let valid = STANDARD.decode(&proofs[id]).is_ok_and(|signature| {
-                self.prepared
+                prepared
                     .verify_raw(c.key().signing(), &statement_bytes, &signature)
                     .is_ok()
             });
