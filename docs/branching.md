@@ -10,7 +10,7 @@ and only while the refs and configuration are unchanged).
 ## The model
 
 - **`main`** carries the next version. It always builds as `X.Y.0-dev`, where `X.Y` is the
-  line that has not been cut yet (today `0.7.0-dev`).
+  line that has not been cut yet (today `0.8.0-dev`).
 - **`release/X.Y`** carries a shipped line. It takes fixes only, and its version files say
   the release it will tag next (`0.5.2`, then `0.5.3`).
 - **Tags** are made on a release line only:
@@ -56,9 +56,9 @@ edition deploy staging-home main --apply --confirm <receipt>
 **Cut a line at feature freeze**
 
 ```sh
-edition cut 0.6                           # creates and pushes release/0.6 from main
+edition cut 0.7                           # creates and pushes release/0.6 from main
 # on release/0.6: edition bump 0.6.0 --apply, commit, merge
-# on main:        edition bump 0.7.0-dev --apply, commit, merge
+# on main:        edition bump 0.8.0-dev --apply, commit, merge
 ```
 
 **Release candidates and the release**
