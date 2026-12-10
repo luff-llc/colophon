@@ -9,15 +9,16 @@ pub const USAGE: &str = "\
 usage: colophon [--json] [--dir <directory>] [--as <member>] <command> [options]
 
 a library's owner (in its own --dir):
-  create --home <https://host/v1/libraries/<slot>> [--namespaces a,b] [--label <label>]
+  create --home <https://host> [--namespaces a,b] [--label <label>] [--expires 1d]
        [--history public|members]
                       make a library with its owner key and this machine's device, and give it
                       that home (COLOPHON_PROVISION_TOKEN is the provisioning bearer, if any);
                       --history public lets anyone read its history, which a person's library
-                      needs for its member links to be checked elsewhere
+                      needs for its member links to be checked elsewhere.
   approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w]
-       [--yes]        let in the app, agent or device that printed <request>: no wider than it
-                      asked; the namespace options narrow it, --expires gives it an end
+       [--yes] [--dry-run]
+                      let in the app, agent or device that printed <request>: no wider than it
+                      asked; with no terminal it needs --yes; the namespace options narrow it, --expires gives it an end
   members [list]      everyone with access, with what they can do and when it ends, and the
                       person a member is linked to (checked against that person's history)
   members link <member> --project <library>
@@ -26,33 +27,60 @@ a library's owner (in its own --dir):
   members link <member> --proof <proof>
                       in the project library: check the person's proof at their home and keep it
   revoke <member>     end a member's access (its ID, a prefix of it, or its label)
+  keys add <request> [--yes] [--dry-run]
+                      make another device's key a key of the library (it can then change
+                      keys, let devices in and add its own passkey): the device checks the
+                      change and signs it, pasted back here; run again once it is in effect
+  access <member> [--read a,b] [--propose a,b] [--write a,b] [--expires 30d|never] [--yes] [--dry-run]
+                      give a member already in more, in place: namespaces it may read,
+                      suggest to or change (never less), and a later end or none
   proposals [--namespace <namespace>]
                       what agents suggested, and how each was answered
   accept|decline --namespace <namespace> <proposal>...
   namespace add <name> --kinds <file>
                       declare a namespace with your own record kinds (a JSON array of kind
-                      documents); this machine's device gets a fresh key that writes it
+                      documents); this machine's device gets write access to it
   namespaces          the library's namespaces and their kinds
   kinds update <namespace> <file>
                       replace one kind document of a namespace (a JSON object with its name)
   homes               the library's homes
-  home add <https://host/v1/libraries/<slot>>
+  home add <https://host>
                       ask another home for a place and appoint it (COLOPHON_PROVISION_TOKEN is
                       its setup code); with this key alone it waits the recovery delay
   write <namespace> <kind> <json> [--propose]
                       write one record as the acting member (a suggestion with --propose)
+  rename <id> <name>  a write-level display name change; undo it by renaming again
   say <text> [--to <member>]   a short message in notes (anyone reading notes reads it)
   inbox [--since <cursor>] [--watch]
                       messages to this member or to everyone; --watch prints each as it comes
   read <namespace> [<query> [<json>]]
                       the namespace as this member reads it, or one of its queries
-  sign --audience <url> --purpose <p> [--args <json>]
+  sign --audience <https URL or urn:> --purpose <p> [--args <json>]
                       a signed call for a service the grant names (request and approve take
-                      --service <url> --purposes a,b for it)
-  import books <file.csv|file.json> [--dry-run]
+                      --service <https URL or urn:> --purposes a,b for it)
+  copy --from <key> [--expires 7d] [--dry-run] | --resume <copy> | --delete <library> | --gc
+                      copy readable records to COLOPHON_STAGING_PREFIX or a local home;
+                      --resume continues a copy using its saved source and keys;
+                      --gc removes expired test libraries and --delete removes one by its full ID
+  combine --from <library-or-key> (--into <key> | --into-new [--label L] [--expires 1d])
+          [--keep-key <label>]... [--dry-run]
+                      close the source under its amend rule after importing its records
+                      --into-new creates an empty kept library with immediate import access
+                      --expires takes 1m, 1h, 1d, 7d and similar durations
+                      use expiry only on the staging home or a loopback home
+                      an existing kept library's new grant waits out its recovery window
+  import books <file|folder> [--dry-run]
   import saved <reader-export.json> [--dry-run]
-                      bring a reading history in as this directory's device: a Booklist CSV or
-                      the JSON export; a dry run reports what would change and writes nothing
+                      bring an export in as this directory's device; a dry run reports
+                      what would change and writes nothing
+  lookup books --title <t> [--author <a>] [--isbn <i>]
+                      a book's editions and covers in outside catalogues (Open Library; Google
+                      Books with COLOPHON_GOOGLE_BOOKS_KEY), ranked sure/likely/unsure; only the
+                      title, author and ISBN are sent; needs no library
+  lookup covers [--dry-run] [--check] [--limit N]
+                      fill blank covers (and blank ISBN, year, pages) from sure or likely
+                      matches, never replacing a value; --check lists filled covers that look
+                      wrong; the report lists every write
 
 an app or agent asking to be let in:
   request --account <id> --home <url> --label <label> [--role agent|device|server]
@@ -83,7 +111,20 @@ commands:
   migrate <directory> [--as <name>]
                       keep using a key the JavaScript colophon kept in <directory> (its
                       --dir): copied here and checked against the library's history; the old
-                      directory is left unchanged
+                      directory is left unchanged. A member's key writes nothing to the
+                      library. A library's own key also lets in a fresh device for this
+                      machine (one entry in the library: read and write on its namespaces),
+                      as `create` does; revoke the old device afterwards
+  law show | law graph
+                      this library's rules in force, in words, or as a graph (Mermaid)
+  law check <file> | law preview <file>
+                      a draft law file (\"-\" reads standard input): its warnings, or what
+                      it would newly allow and refuse for every key this library knows.
+                      Nothing is signed or changed
+  law adopt <file> | law propose <file> | law cancel | law enact <proposal>
+                      change the rules, at once or after the delay; cancel changes that
+                      are waiting; enact one whose delay has passed. Signed by this
+                      device's key
   mcp                 serve this member's tools over MCP on standard input and output
                       (tools/list, tools/call); standard output carries only the protocol
   mcp --relay <origin> [--namespaces a,b]
@@ -133,22 +174,26 @@ pub struct Ask {
 /// domain's `Allowed` kinds; `propose`, its `Allowed` and `ProposeOnly` kinds; `read`, none (no
 /// `kinds` entry). A namespace whose domain this program does not know offers none.
 pub fn default_kinds(namespace: &str, access: &str) -> Option<Vec<String>> {
-    use colophon_core::domain::{agent_policy, module, AgentPolicy};
+    use colophon_core::domain::AgentPolicy;
     use colophon_core::model::MemberKind;
     if access == "read" {
         return None;
     }
-    let ops = module(namespace)
+    let modules = crate::modules();
+    let ops = modules
+        .module(namespace)
         .map(|m| m.operations())
         .unwrap_or_default();
     Some(
         ops.into_iter()
             .map(|s| s.name)
-            .filter(|k| match agent_policy(namespace, k, MemberKind::Agent) {
-                AgentPolicy::Allowed => true,
-                AgentPolicy::ProposeOnly => access == "propose",
-                AgentPolicy::Withheld => false,
-            })
+            .filter(
+                |k| match modules.agent_policy(namespace, k, MemberKind::Agent) {
+                    AgentPolicy::Allowed => true,
+                    AgentPolicy::ProposeOnly => access == "propose",
+                    AgentPolicy::Withheld => false,
+                },
+            )
             .collect(),
     )
 }
@@ -313,6 +358,8 @@ pub enum Command {
     },
     /// `help`.
     Help,
+    /// `version` / `--version`: the version and the commit this CLI was built from.
+    Version,
 }
 
 /// The parsed command line.
@@ -387,6 +434,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
                 );
             }
             "-h" | "--help" => rest.push("help".to_string()),
+            "-V" | "--version" => rest.push("version".to_string()),
             _ => rest.push(a.clone()),
         }
         i += 1;
@@ -402,6 +450,10 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
     };
     let command = match name.as_str() {
         "help" => Command::Help,
+        "version" => {
+            no_more(&mut c)?;
+            Command::Version
+        }
         "join" => parse_join(&mut c)?,
         "status" => {
             no_more(&mut c)?;
@@ -421,10 +473,11 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         },
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
-        "create" | "request" | "approve" | "members" | "revoke" | "proposals" | "accept"
-        | "decline" | "import" | "namespace" | "namespaces" | "kinds" | "home" | "homes"
-        | "write" | "read" | "say" | "inbox" | "sign" | "mcp-pairings" | "mcp-approve"
-        | "mcp-deny" | "mcp-revoke" | "mcp-code" | "mcp-status" => Command::Ext {
+        "create" | "copy" | "combine" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
+        | "proposals" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
+        | "home" | "homes" | "write" | "read" | "law" | "lookup" | "rename" | "say" | "inbox"
+        | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
+        | "mcp-status" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),
         },
@@ -843,6 +896,8 @@ mod tests {
     fn the_rest() {
         assert_eq!(p(&[]).unwrap().command, Command::Help);
         assert_eq!(p(&["--help"]).unwrap().command, Command::Help);
+        assert_eq!(p(&["--version"]).unwrap().command, Command::Version);
+        assert_eq!(p(&["version"]).unwrap().command, Command::Version);
         assert_eq!(p(&["status"]).unwrap().command, Command::Status);
         assert!(p(&["status", "x"]).is_err());
         assert_eq!(p(&["tools", "--json"]).unwrap().command, Command::Tools);

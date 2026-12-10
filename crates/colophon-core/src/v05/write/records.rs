@@ -424,7 +424,21 @@ pub fn prepare_widen(
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
     let m = auth.member(member).ok_or_else(|| malformed("the member does not exist"))?;
-    let parsed = crate::v05::members::Widen::parse_records(json!(records))?;
+    let all = crate::v05::members::Widen::parse_records(json!(records))?;
+    // Entries the member already holds as asked are left out, so giving a member one more
+    // namespace with its current ones listed changes only the new one. Nothing left is no change.
+    let (parsed, records): (Vec<_>, Vec<Value>) = all
+        .into_iter()
+        .zip(records.iter().cloned())
+        .filter(|(entry, _)| {
+            m.record_entry_at(&entry.namespace, u64::MAX).is_none_or(|prior| {
+                entry.access != prior.access || entry.kinds != prior.kinds
+            })
+        })
+        .unzip();
+    if parsed.is_empty() {
+        return Err(malformed("widen: no change"));
+    }
     let added = m.check_widen(now_ms, auth.namespaces(), &parsed)?;
     let wanted = added.into_iter().flat_map(|ns| {
         (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch))
@@ -433,7 +447,7 @@ pub fn prepare_widen(
     prepare_signed(
         objects,
         now_ms,
-        Kind::Widen { member: member.to_string(), records: records.to_vec(), shares },
+        Kind::Widen { member: member.to_string(), records, shares },
         now_ms,
         signers,
     )
@@ -742,6 +756,9 @@ pub fn prepare_operation(
     let member = auth
         .member(spec.author)
         .ok_or(Failure::Refused(Reason::NotGranted))?;
+    if member.revoked_seq.is_none() && !auth.state().member_granted_at(spec.author, false, now_ms) {
+        return Err(Failure::Refused(Reason::NotGranted));
+    }
     let signing = member.request.signing.clone();
     require(
         crate::v05::terms::valid_namespace(spec.namespace),
@@ -945,6 +962,9 @@ pub(crate) fn prepare_operation_fast_claimed(
             ms
         }
     };
+    if member.revoked_seq.is_none() && !auth.state().member_granted_at(spec.author, false, now_ms) {
+        return Err(Failure::Refused(Reason::NotGranted));
+    }
     let signing = member.request.signing.clone();
     let member_signing = signing.clone();
     require(

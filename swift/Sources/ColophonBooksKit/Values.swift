@@ -130,11 +130,13 @@ public struct BookHolding: Codable, Equatable, Sendable {
     public var ownership: String
     public var format: String?
     public var via: String?
+    public var place: String?
     public var additionalFields: [String: DomainJSON]
-    public init(ownership: String, format: String? = nil, via: String? = nil, additionalFields: [String: DomainJSON] = [:]) {
+    public init(ownership: String, format: String? = nil, via: String? = nil, place: String? = nil, additionalFields: [String: DomainJSON] = [:]) {
         self.ownership = ownership
         self.format = format
         self.via = via
+        self.place = place
         self.additionalFields = additionalFields
     }
     public init(from decoder: any Decoder) throws {
@@ -142,19 +144,21 @@ public struct BookHolding: Codable, Equatable, Sendable {
         ownership = try c.decode(String.self, forKey: .init("ownership"))
         format = try c.decodeIfPresent(String.self, forKey: .init("format"))
         via = try c.decodeIfPresent(String.self, forKey: .init("via"))
+        place = try c.decodeIfPresent(String.self, forKey: .init("place"))
         additionalFields = [:]
-        let known: Set<String> = ["ownership", "format", "via"]
+        let known: Set<String> = ["ownership", "format", "via", "place"]
         for key in c.allKeys where !known.contains(key.stringValue) {
             additionalFields[key.stringValue] = try c.decode(DomainJSON.self, forKey: key)
         }
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
-        let known: Set<String> = ["ownership", "format", "via"]
+        let known: Set<String> = ["ownership", "format", "via", "place"]
         for (key, value) in additionalFields where !known.contains(key) { try c.encode(value, forKey: .init(key)) }
         try c.encode(ownership, forKey: .init("ownership"))
         try c.encodeIfPresent(format, forKey: .init("format"))
         try c.encodeIfPresent(via, forKey: .init("via"))
+        try c.encodeIfPresent(place, forKey: .init("place"))
     }
 }
 

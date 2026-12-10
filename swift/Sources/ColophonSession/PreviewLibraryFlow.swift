@@ -128,6 +128,11 @@ import Observation
         }
     }
 
+    public func signInWithPasskey(home: String) async {
+        calls.append("signInWithPasskey(home:)")
+        await signInWithPasskey()
+    }
+
     public func signInWithPasskey() async {
         calls.append("signInWithPasskey")
         let before = state

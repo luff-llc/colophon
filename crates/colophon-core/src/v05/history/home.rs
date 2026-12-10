@@ -4,7 +4,7 @@
 //! permanent late decisions matter). Receipt bodies are signing requests; `finish_receipt`
 //! verifies the host's signature before publishing it. No private keys or IO live here.
 use super::envelope::{embedded_bytes, AuthEnvelope};
-use super::state::{self, HeadSet};
+use super::state::{self, HeadSet, Pending};
 use super::{parse_entry, verify_history, Objects, Persisted, State, Stop, Verdict};
 use crate::v05::descriptor::Role;
 use crate::v05::encoding::{bounds, canonical, date, Obj};
@@ -12,9 +12,13 @@ use crate::v05::signature::RawEnvelope;
 use crate::v05::{bad_signature, malformed, require, Failure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 const WINDOW: i64 = 300_000;
+const AUTHORITY_FACT: &str = "authority:";
+const MAX_AUTHORITY_FACTS: usize = 64;
 /// The persisted format of [`HomeState`]: 2 stores bytes as base64 and keeps the checkpoint's
 /// pending objects and heads replaced, not merged.
 const STATE_VERSION: u32 = 2;
@@ -25,6 +29,13 @@ const WEEK: i64 = 7 * 86_400_000;
 pub enum Refusal {
     /// A parse, authentication or authority failure.
     Verification(Failure),
+    /// A verified candidate at the head whose format this home cannot read, left with its uploader.
+    UnreadableEntry {
+        /// The kind of the refused authority entry.
+        kind: String,
+        /// The first release that reads its declared format, when known.
+        version: Option<&'static str>,
+    },
     /// `refused:early`.
     Early,
     /// `refused:late` (including a persisted permanent late-activation decision).
@@ -45,6 +56,7 @@ impl Refusal {
     pub fn code(&self) -> String {
         match self {
             Self::Verification(f) => f.code(),
+            Self::UnreadableEntry { .. } => "newerFormat".into(),
             Self::Early => "refused:early".into(),
             Self::Late => "refused:late".into(),
             Self::ProposerFull => "refused:proposerFull".into(),
@@ -60,6 +72,21 @@ impl From<Failure> for Refusal {
         Self::Verification(f)
     }
 }
+
+fn unreadable_entry(entry: &super::Entry) -> Refusal {
+    Refusal::UnreadableEntry {
+        kind: entry.kind.clone(),
+        version: super::entry_format_version(&entry.kind).filter(|v| super::newer_release(v)),
+    }
+}
+
+fn set_aside_refusal(entry: &super::Entry, failure: &Failure) -> Refusal {
+    match failure {
+        Failure::NewerFormat(_) => unreadable_entry(entry),
+        failure => failure.clone().into(),
+    }
+}
+
 type AdmitResult<T> = std::result::Result<T, Refusal>;
 
 /// A closed interval in milliseconds during which the home served this account.
@@ -133,13 +160,14 @@ pub struct ReceiptToSign {
     pub body: Vec<u8>,
 }
 /// Atomic, versioned, locally trusted home state; never accept this from peers.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct HomeState {
     version: u32,
     home: String,
     /// The verifier checkpoint. Its pending objects are exactly `pending` and its heads are
     /// pruned to what the guard and the verifier need ([`refresh_checkpoint`]), so it is never
-    /// stale and does not grow with every head. Written only by [`HomeState::set_checkpoint`].
+    /// stale and does not grow with every head. The original bytes are kept on restore and
+    /// cleared when a new checkpoint is installed.
     #[serde(rename = "checkpoint", with = "b64_bytes")]
     checkpoint_bytes: Vec<u8>,
     pending: Vec<PendingObject>,
@@ -155,11 +183,45 @@ pub struct HomeState {
     /// without freeing these slots. The standing entry is retained in addition to these slots.
     #[serde(default)]
     candidate_slots: BTreeMap<u64, BTreeMap<String, String>>,
-    /// `Persisted::from_bytes(checkpoint_bytes)`, decoded when the state was read
-    /// ([`HomeState::from_bytes`]) and dropped whenever the checkpoint is replaced: a memo of the
-    /// bytes, never stored.
+    /// The current decoded checkpoint. Its in-process fold provenance is never stored.
     #[serde(skip)]
-    parsed: Option<Persisted>,
+    parsed: Option<Arc<Persisted>>,
+}
+
+impl Serialize for HomeState {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::{Error, SerializeStruct};
+
+        struct CheckpointBytes<'a>(&'a [u8]);
+        impl Serialize for CheckpointBytes<'_> {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+                b64_bytes::serialize(self.0, s)
+            }
+        }
+
+        let encoded;
+        let checkpoint = match &self.parsed {
+            Some(p) if self.checkpoint_bytes.is_empty() => {
+                encoded = p.to_bytes().map_err(S::Error::custom)?;
+                encoded.as_slice()
+            }
+            _ => self.checkpoint_bytes.as_slice(),
+        };
+
+        let mut state = serializer.serialize_struct("HomeState", 11)?;
+        state.serialize_field("version", &self.version)?;
+        state.serialize_field("home", &self.home)?;
+        state.serialize_field("checkpoint", &CheckpointBytes(checkpoint))?;
+        state.serialize_field("pending", &self.pending)?;
+        state.serialize_field("next_cursor", &self.next_cursor)?;
+        state.serialize_field("facts", &self.facts)?;
+        state.serialize_field("drafts", &self.drafts)?;
+        state.serialize_field("serving", &self.serving)?;
+        state.serialize_field("unmatched_receipts", &self.unmatched_receipts)?;
+        state.serialize_field("signed_heads", &self.signed_heads)?;
+        state.serialize_field("candidate_slots", &self.candidate_slots)?;
+        state.end()
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct ObservedReceipt {
@@ -233,6 +295,33 @@ pub struct Admission {
     /// Newly admitted objects that warrant a notice.
     pub notices: Vec<Notice>,
 }
+/// Existing receipt envelopes whose objects occur in this authority page.
+pub fn authority_receipts<'a>(
+    entries: impl IntoIterator<Item = &'a Vec<u8>>,
+    pending: &'a [Vec<u8>],
+) -> Vec<&'a Vec<u8>> {
+    let targets: BTreeSet<_> = entries
+        .into_iter()
+        .filter_map(|entry| super::law::recording_target(entry).map(|(id, _)| id))
+        .collect();
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    pending
+        .iter()
+        .filter(|bytes| receipt_object(bytes).is_some_and(|object| targets.contains(&object)))
+        .collect()
+}
+
+fn receipt_object(bytes: &[u8]) -> Option<String> {
+    let env =
+        RawEnvelope::parse_bounded(bytes, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true)
+            .ok()?;
+    (env.value["protocol"] == "colophon/receipt/5")
+        .then(|| env.value["object"].as_str().map(str::to_owned))
+        .flatten()
+}
+
 impl HomeState {
     /// Start from verified account objects, with the home's historical serving intervals.
     pub fn new(
@@ -241,8 +330,20 @@ impl HomeState {
         serving: Vec<ServingInterval>,
         now_ms: i64,
     ) -> Result<Self> {
+        Self::new_with_libraries(home, objects, serving, now_ms, &Default::default())
+    }
+
+    /// Start a home with a snapshot of its other verified libraries.
+    pub fn new_with_libraries(
+        home: String,
+        objects: &Objects,
+        serving: Vec<ServingInterval>,
+        now_ms: i64,
+        libraries: &super::law::VerifiedLibraries,
+    ) -> Result<Self> {
+        let initial = Persisted::from_libraries(libraries);
         check_intervals(&serving)?;
-        let v = verify_history(objects, &Persisted::default(), now_ms);
+        let v = verify_history(objects, &initial, now_ms);
         require(
             v.stop.is_none() && v.state.is_some(),
             "home needs a complete verified history",
@@ -260,7 +361,7 @@ impl HomeState {
         let mut state = Self {
             version: STATE_VERSION,
             home,
-            checkpoint_bytes: Persisted::checkpoint(objects, &Persisted::default(), now_ms).to_bytes()?,
+            checkpoint_bytes: Vec::new(),
             pending: Vec::new(),
             next_cursor: 1,
             facts: BTreeMap::new(),
@@ -269,8 +370,32 @@ impl HomeState {
             unmatched_receipts: Vec::new(),
             signed_heads: Vec::new(),
             candidate_slots: BTreeMap::new(),
-            parsed: None,
+            parsed: Some(Arc::new(Persisted::from_verdict(
+                super::merged_objects(objects, &initial),
+                &initial,
+                now_ms,
+                v,
+                false,
+            ))),
         };
+        for receipt in authority_receipts(&objects.entries, &objects.pending) {
+            if let Some(target) = receipt_object(receipt) {
+                let persisted = state.persisted()?;
+                let Some(entry) = law_receipt_entry(&persisted, &target) else {
+                    continue;
+                };
+                let Some(parent) = entry.previous.as_deref() else {
+                    continue;
+                };
+                let before = branch_state(&persisted, parent, now_ms)?;
+                if before
+                    .law_recording_home()
+                    .is_some_and(|home| before.law_receipt_time(&entry, &home, receipt).is_ok())
+                {
+                    state.store_law_receipt(&target, receipt)?;
+                }
+            }
+        }
         refresh_checkpoint(&mut state, None, now_ms)?;
         Ok(state)
     }
@@ -318,15 +443,20 @@ impl HomeState {
     /// Read-only: nothing here admits anything.
     pub fn persisted(&self) -> Result<Persisted> {
         match &self.parsed {
-            Some(p) => Ok(p.clone()),
+            Some(p) => Ok(p.as_ref().clone()),
             None => Persisted::from_bytes(&self.checkpoint_bytes),
         }
     }
-    /// Replace the checkpoint (the only way it is written), dropping the decoded copy of the
-    /// previous one.
-    fn set_checkpoint(&mut self, bytes: Vec<u8>) {
-        self.checkpoint_bytes = bytes;
-        self.parsed = None;
+    fn set_checkpoint(&mut self, checkpoint: Persisted) {
+        self.checkpoint_bytes = Vec::new();
+        self.parsed = Some(Arc::new(checkpoint));
+    }
+    fn checkpoint_changed(&self, previous: &Self) -> bool {
+        match (&self.parsed, &previous.parsed) {
+            (Some(next), Some(old)) => !Arc::ptr_eq(next, old),
+            (None, None) => self.checkpoint_bytes != previous.checkpoint_bytes,
+            _ => true,
+        }
     }
     /// A permanent format stop, derived from the stored history and stop floor on open (§13.6).
     pub fn is_stopped(&self, now_ms: i64) -> Result<bool> {
@@ -374,7 +504,7 @@ impl HomeState {
                 p
             }
         };
-        state.parsed = Some(parsed);
+        state.parsed = Some(Arc::new(parsed));
         check_intervals(&state.serving)?;
         require(
             state.next_cursor > 0
@@ -494,10 +624,27 @@ impl HomeState {
         let fork = match v.stop {
             None => None,
             Some(Stop::Fork { seq }) => Some(seq),
+            Some(Stop::Held { seq, .. })
+                if self.drafts.keys().any(|id| {
+                    law_receipt_entry(&p, id)
+                        .is_some_and(|entry| entry.is_law_act() && entry.seq == seq)
+                }) =>
+            {
+                None
+            }
             Some(_) if stopped => None,
             Some(stop) => return Err(stop_failure(stop)),
         };
         Ok((p, v.state.ok_or_else(|| malformed("no home history"))?, fork))
+    }
+    fn admission_context(&self, now_ms: i64) -> Result<(Persisted, Cow<'_, State>, Option<u64>)> {
+        if let Some((p, st)) = self.parsed.as_deref().and_then(|p| {
+            super::resume_point(&Objects::default(), p, now_ms).map(|st| (p, st))
+        }) {
+            return Ok((p.clone(), Cow::Borrowed(st), None));
+        }
+        let (p, st, fork) = self.context_any(now_ms)?;
+        Ok((p, Cow::Owned(st), fork))
     }
     /// The seq of the unresolved fork the home's history stops at, if it does.
     pub fn fork_seq(&self, now_ms: i64) -> Result<Option<u64>> {
@@ -528,6 +675,25 @@ impl HomeState {
         });
         Ok(())
     }
+    fn store_law_receipt(&mut self, target: &str, bytes: &[u8]) -> Result<()> {
+        if self
+            .pending
+            .iter()
+            .any(|p| p.kind == "receipt" && p.target == target)
+        {
+            return Ok(());
+        }
+        let env = AuthEnvelope::parse(bytes, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true)?;
+        self.add(
+            &env,
+            bytes,
+            "receipt",
+            target.to_owned(),
+            BTreeSet::new(),
+            None,
+        )
+    }
+
     /// The target of the first stored object that is not a receipt, by digest: what a receipt of
     /// that object is listed by. Built once for a pass over every stored object, so the pass is
     /// not quadratic in what the home stores.
@@ -796,7 +962,18 @@ pub fn admit(home: &HomeState, incoming: &[u8], now: &str) -> Admission {
 /// (§13.1 "Other homes store them once a primary head covers them"), since the primary's head may
 /// name a later entry of the same upload. Nothing in `later` is admitted here.
 pub fn admit_with(home: &HomeState, incoming: &[u8], later: &[Vec<u8>], now: &str) -> Admission {
-    admit_full(home, incoming, later, &[], now)
+    admit_with_receipts(home, incoming, later, &[], now)
+}
+
+/// Admit an entry with the signed receipts sent alongside it in an authority upload.
+pub fn admit_with_receipts(
+    home: &HomeState,
+    incoming: &[u8],
+    later: &[Vec<u8>],
+    receipts: &[Vec<u8>],
+    now: &str,
+) -> Admission {
+    admit_full(home, incoming, later, receipts, now)
 }
 
 /// The only new objects a stopped home can judge. Receipts of these objects are needed to
@@ -868,7 +1045,7 @@ fn admit_full(
     let mut notices = Vec::new();
     let result = (|| -> AdmitResult<()> {
         let now_ms = date(now, "home clock")?;
-        let (persisted, prefix, fork) = home.context_any(now_ms)?;
+        let (persisted, prefix, fork) = home.admission_context(now_ms)?;
         let stopped = persisted.stop_floor().is_some()
             || persisted.stopped().is_some()
             || prefix.stopped_at().is_some();
@@ -885,8 +1062,10 @@ fn admit_full(
                 }
                 return Ok(());
             }
-            if env.value.get("protocol").and_then(Value::as_str) == Some("colophon/authority/5")
-                && prefix.history().contains(&env.digest)
+            if matches!(
+                env.value.get("protocol").and_then(Value::as_str),
+                Some("colophon/authority/5" | super::law::PROTOCOL)
+            ) && prefix.history().contains(&env.digest)
             {
                 return Ok(());
             }
@@ -901,8 +1080,10 @@ fn admit_full(
             .retain(|p| stopped || p.expires_ms.is_none_or(|e| now_ms <= e));
         if next.pending.len() != before {
             let kept: BTreeSet<String> = next.pending.iter().map(|p| p.digest.clone()).collect();
-            next.facts.retain(|d, _| kept.contains(d));
-            next.drafts.retain(|d, _| kept.contains(d));
+            next.facts
+                .retain(|d, _| d.starts_with(AUTHORITY_FACT) || kept.contains(d));
+            next.drafts
+                .retain(|d, _| kept.contains(d) || law_receipt_entry(&persisted, d).is_some());
         }
         // Receipts of objects that never came expire (`unmatched_expiry`).
         next.unmatched_receipts
@@ -932,6 +1113,17 @@ fn admit_full(
             .get("protocol")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if prefix.combined_frozen() {
+            // A retry may re-send the page that closed this home. Only previously accepted
+            // authority bodies are acknowledged after freeze.
+            return if matches!(protocol, "colophon/authority/5" | super::law::PROTOCOL)
+                && prefix.history().contains(&env.digest)
+            {
+                Ok(())
+            } else {
+                Err(Failure::Refused(crate::v05::Reason::NotGranted).into())
+            };
+        }
         require(
             prefix.current_homes().iter().any(|m| {
                 m.request.member_id() == home.home && m.expires_ms.is_none_or(|end| now_ms <= end)
@@ -947,7 +1139,7 @@ fn admit_full(
             Some(_) => match protocol {
                 "colophon/transition/5" | "colophon/veto/5" | "colophon/receipt/5" => {
                     match resolve_anchor(&next, &env, protocol) {
-                        Some(anchor) => branch_state(&persisted, &anchor, now_ms)?,
+                        Some(anchor) => Cow::Owned(branch_state(&persisted, &anchor, now_ms)?),
                         None if protocol == "colophon/receipt/5" => prefix,
                         None => return Err(Failure::Refused(crate::v05::Reason::Fork).into()),
                     }
@@ -1064,15 +1256,14 @@ fn admit_full(
                 // The once-only recording check belongs to replay, not receipt admission:
                 // a veto may displace a provisional activate (§13.6), or be evidence after
                 // finality. Authenticate its signers in the latest verified state.
-                let mut veto_state = st.clone();
+                let mut veto_state = st.as_ref().clone();
                 veto_state.recorded.remove(target);
                 state::check_pending_veto(&veto_state, &stored.envelope, &rs, incoming)?;
                 let t = state::check_transition(&st, &stored.envelope, &rs, true, false)?;
                 let units: BTreeSet<_> = env
                     .signer_ids()
                     .iter()
-                    .filter_map(|id| st.keyring.controllers.get(id))
-                    .map(|c| st.keyring.unit_of(c))
+                    .filter_map(|id| st.unit(id))
                     .collect();
                 let vetoes: Vec<_> = next
                     .pending
@@ -1158,6 +1349,25 @@ fn admit_full(
                 let (_, received) = o.date("received")?;
                 let by = o.key_id("by")?;
                 o.finish_closed()?;
+                if let Some(entry) = next
+                    .pending
+                    .iter()
+                    .all(|p| p.digest != target)
+                    .then(|| law_receipt_entry(&persisted, &target))
+                    .flatten()
+                {
+                    let parent = entry
+                        .previous
+                        .as_deref()
+                        .ok_or_else(|| malformed("law entry has no parent"))?;
+                    let before = branch_state(&persisted, parent, now_ms)?;
+                    let recorder = before
+                        .law_recording_home()
+                        .ok_or_else(|| malformed("law entry has no ordering home"))?;
+                    before.law_receipt_time(&entry, &recorder, incoming)?;
+                    next.store_law_receipt(&target, incoming)?;
+                    return Ok(());
+                }
                 let key = st.home_key(&by)
                     .ok_or_else(|| bad_signature("receipt home is not current"))?;
                 raw.verify(&key).map_err(|e| bad_signature(e.to_string()))?;
@@ -1250,8 +1460,23 @@ fn admit_full(
                 // Kept or pruned with the other heads below ([`refresh_checkpoint`]).
                 admitted_head = Some(incoming.to_vec());
             }
-            "colophon/authority/5" => {
-                notices.extend(admit_entry(&mut next, &persisted, &st, &env, incoming, now_ms, fork, later)?);
+            "colophon/authority/5" | super::law::PROTOCOL => {
+                if let Some(draft) = next.drafts.values().find(|draft| {
+                    draft.object != env.digest
+                        && law_receipt_entry(&persisted, &draft.object)
+                            .is_some_and(|entry| entry.is_law_act() && entry.seq > st.seq())
+                }) {
+                    // A crash can leave one already recorded act waiting for its signature.
+                    // Finish that receipt before admitting a competing entry at the same seq.
+                    receipts.push(draft.clone());
+                    return Err(Refusal::Early);
+                }
+                notices.extend(admit_entry(
+                    &mut next, &persisted, &st, &env, incoming, now_ms, fork, later, batch,
+                )?);
+                if let Some(draft) = next.drafts.get(&env.digest) {
+                    receipts.push(draft.clone());
+                }
             }
             _ => return Err(malformed("unknown home object protocol").into()),
         }
@@ -1261,7 +1486,7 @@ fn admit_full(
     // can store a late transition too), so `persisted()` is never stale.
     let changed = admitted_head.is_some()
         || next.pending.len() != home.pending.len()
-        || next.checkpoint_bytes != home.checkpoint_bytes;
+        || next.checkpoint_changed(home);
     if changed || result.is_ok() {
         let refreshed = date(now, "home clock")
             .and_then(|now_ms| refresh_checkpoint(&mut next, admitted_head.as_deref(), now_ms));
@@ -1287,7 +1512,12 @@ fn admit_full(
 /// home's latest plus every head at a seq after the highest final activation (`settled`), where
 /// §8.6 can still ask which homes covered an entry or `final` can still need a witness. A head
 /// over an unchanged history therefore replaces the previous one instead of adding to it.
-fn kept_heads(heads: &[Vec<u8>], settled: u64, branch: &[String]) -> Vec<Vec<u8>> {
+fn kept_heads(
+    heads: &[Vec<u8>],
+    settled: u64,
+    branch: &[String],
+    recordings: &[(u64, i64)],
+) -> Vec<Vec<u8>> {
     struct Held<'a> {
         by: String,
         seq: u64,
@@ -1323,10 +1553,32 @@ fn kept_heads(heads: &[Vec<u8>], settled: u64, branch: &[String]) -> Vec<Vec<u8>
             *l = h;
         }
     }
-    let kept: Vec<&Held> = best
+    let mut kept: Vec<&Held> = best
         .into_values()
         .filter(|h| h.seq > settled || latest.get(h.by.as_str()).is_some_and(|l| std::ptr::eq(*l, *h)))
         .collect();
+    // Until a receipt is held, the first covering head can be the law's only
+    // signed recording. Preserve it across refreshes of the same claim.
+    for &(seq, issued) in recordings {
+        let mut first = BTreeMap::<&str, &Held>::new();
+        for h in &parsed {
+            if h.seq >= seq
+                && h.issued >= issued
+                && h.issued <= issued.saturating_add(WINDOW)
+                && branch.get(h.seq.saturating_sub(1) as usize) == Some(&h.digest)
+            {
+                let prior = first.entry(&h.by).or_insert(h);
+                if (h.issued, h.bytes) < (prior.issued, prior.bytes) {
+                    *prior = h;
+                }
+            }
+        }
+        for h in first.into_values() {
+            if !kept.iter().any(|other| other.bytes == h.bytes) {
+                kept.push(h);
+            }
+        }
+    }
     // Fork evidence (a head over another digest than the home's history holds at that seq) is
     // kept too, but at most `OFF_BRANCH` per home, the newest: a hostile home cannot grow the
     // state by signing heads over digests nobody holds.
@@ -1370,6 +1622,20 @@ fn verification_clock(p: &Persisted, now_ms: i64) -> i64 {
 }
 
 fn refresh_checkpoint(next: &mut HomeState, new_head: Option<&[u8]>, now_ms: i64) -> Result<()> {
+    if new_head.is_none()
+        && next.pending.is_empty()
+        && next.parsed.as_ref().is_some_and(|p| {
+            p.folded_here
+                && p.checkpoint_clock() == Some(now_ms)
+                && p.stopped().is_none()
+                && p.stop_floor().is_none()
+                && p.objects().is_some_and(|o| o.heads.is_empty() && o.pending.is_empty())
+        })
+    {
+        // The verifier just judged these exact objects at this clock. There are
+        // no pending objects or heads to prune, and no stop floor to install.
+        return Ok(());
+    }
     let mut p = next.persisted()?;
     let now_ms = verification_clock(&p, now_ms);
     let before = p.objects().cloned().unwrap_or_default();
@@ -1391,10 +1657,19 @@ fn refresh_checkpoint(next: &mut HomeState, new_head: Option<&[u8]>, now_ms: i64
         .and_then(|st| st.activations().iter().filter(|a| a.final_).map(|a| a.seq).max())
         .unwrap_or(0);
     let branch = st.as_ref().map(|s| s.history().to_vec()).unwrap_or_default();
-    let heads = kept_heads(&heads, settled, &branch);
+    let receipts: BTreeSet<_> = next.pending.iter()
+        .filter(|p| p.kind == "receipt").map(|p| p.target.as_str()).collect();
+    let recordings: Vec<_> = before.entries.iter().filter(|_| !heads.is_empty()).filter_map(|raw| {
+        let entry = parse_entry(raw).ok()?;
+        (entry.needs_law_recording() && !receipts.contains(entry.env.digest.as_str())
+            && branch.get((entry.seq - 1) as usize) == Some(&entry.env.digest))
+            .then_some((entry.seq, entry.issued))
+        })
+        .collect();
+    let heads = kept_heads(&heads, settled, &branch, &recordings);
     let pending: Vec<Vec<u8>> = next.pending.iter().map(|o| o.envelope.clone()).collect();
     if heads == before.heads && pending == before.pending {
-        next.set_checkpoint(p.to_bytes()?);
+        next.set_checkpoint(p);
         return Ok(());
     }
     let objects = Objects {
@@ -1411,7 +1686,7 @@ fn refresh_checkpoint(next: &mut HomeState, new_head: Option<&[u8]>, now_ms: i64
     if lower {
         rebuilt.high_water = p.high_water.clone();
     }
-    next.set_checkpoint(rebuilt.to_bytes()?);
+    next.set_checkpoint(rebuilt);
     Ok(())
 }
 
@@ -1425,17 +1700,9 @@ fn admit_entry(
     now_ms: i64,
     fork: Option<u64>,
     later: &[Vec<u8>],
+    batch: &[Vec<u8>],
 ) -> AdmitResult<Vec<Notice>> {
-    let entry = parse_entry(incoming)?;
-    let held: Vec<Vec<u8>> = persisted
-        .objects()
-        .map(|o| o.entries.clone())
-        .unwrap_or_default();
-    let held_entries: Vec<super::Entry> = held.iter().filter_map(|b| parse_entry(b).ok()).collect();
-    // Equality is by body: an entry held already, on the branch or as a candidate, is stored.
-    if held_entries.iter().any(|e| e.env.digest == env.digest) {
-        return Ok(Vec::new());
-    }
+    let entry = super::entry_from_envelope(env.clone(), incoming)?;
     let recording = matches!(
         entry.kind.as_str(),
         "activate" | "vetoed" | "final"
@@ -1446,6 +1713,25 @@ fn admit_entry(
     let extends = fork.is_none()
         && entry.seq == st.seq() + 1
         && entry.previous.as_ref() == st.history().last();
+    let fast_append = extends
+        && !recording
+        && entry.issued <= now_ms
+        && next.pending.is_empty()
+        && persisted.can_append_home_entry(now_ms)
+        && st.primary_home().is_none_or(|p| p == next.home);
+    let held_entries: Vec<super::Entry> = if fast_append {
+        Vec::new()
+    } else {
+        persisted.objects().into_iter().flat_map(|o| &o.entries)
+            .filter_map(|b| parse_entry(b).ok()).collect()
+    };
+    // Equality is by body. On the clean append path every held entry is already
+    // on the verified branch, including entries restored by an earlier full fold.
+    if (fast_append && st.history().contains(&env.digest))
+        || held_entries.iter().any(|e| e.env.digest == env.digest)
+    {
+        return Ok(Vec::new());
+    }
     // Coverage is judged in the state before the entry's seq, on its own branch (a head counts only
     // when its home is current there, §8.6): for a candidate, the state at its parent.
     let parent_state;
@@ -1470,7 +1756,17 @@ fn admit_entry(
                     .map(|o| o.heads.clone())
                     .unwrap_or_default(),
             );
-            state::covered_by_home_head(cover_st, &heads, &refs, &entry, p)
+            let pending = if refs.iter().any(|entry| entry.is_law()) {
+                let mut bytes = persisted
+                    .objects()
+                    .map(|o| o.pending.clone())
+                    .unwrap_or_default();
+                bytes.extend(batch.iter().cloned());
+                Pending::parse(&bytes)
+            } else {
+                Pending::default()
+            };
+            state::covered_by_home_head(cover_st, &heads, &refs, &entry, p, &pending)
         });
     if !extends {
         if fork.is_none() && entry.seq > st.seq() + 1 {
@@ -1493,32 +1789,121 @@ fn admit_entry(
         entries: vec![incoming.to_vec()],
         ..Default::default()
     };
-    // Verify authority and schema before home-side refusals; no invalid bytes enter storage.
-    let verdict = verify_history(&objects, persisted, now_ms.max(entry.issued));
-    if let Some(stop) = verdict.stop {
-        // An entry this home cannot read, at N+1 on our own head, is set aside: refused and not
-        // retained, and the home is NOT stopped (galley issue 178, gap 1). One unreadable entry
-        // must never stop a library for everyone; the devices that can read it keep it, and the
-        // home takes it once it is updated. Only a final layout raise (below) stops a home.
-        if verdict.stopped == Some(entry.seq)
-            && verdict.state.as_ref().is_some_and(|s| s.history() == st.history())
-        {
-            return Err(Failure::NewerFormat(format!(
-                "this home cannot read entry {} yet: update the home to take it; the library \
-                 keeps working meanwhile",
-                entry.seq
-            ))
-            .into());
-        }
-        // The entry making a layout raise final is verified and retained. The next entry
-        // will be refused by the stopped-home gate, including in the same upload.
-        if !(verdict.stopped.is_some()
-            && verdict.state.as_ref().is_some_and(|s| s.history().last() == Some(&env.digest)))
-        {
-            return Err(stop_failure(stop).into());
-        }
+    let recorder = entry
+        .needs_law_recording()
+        .then(|| st.law_recording_home())
+        .flatten();
+    let receipt = recorder.as_ref().and_then(|home| {
+        batch
+            .iter()
+            .chain(next.unmatched_receipts.iter().map(|r| &r.envelope))
+            .filter_map(|bytes| {
+                st.law_receipt_time(&entry, home, bytes)
+                    .ok()
+                    .map(|at| (at, bytes))
+            })
+            .min()
+            .map(|(_, bytes)| bytes.clone())
+    });
+    let covered = covered || receipt.is_some();
+    let local_recording = receipt.is_none() && recorder.is_some_and(|home| home.id == next.home);
+    if let Some(bytes) = &receipt {
+        objects.pending.push(bytes.clone());
     }
-    if entry.issued > now_ms.saturating_add(60_000) {
+    // Preview an act at the primary's recording time. Only the signed receipt can
+    // move the verified branch through the act, including after a crash or retry.
+    let preview = local_recording && entry.is_law_act();
+    let reuse = fast_append && receipt.is_none();
+    let mut folded = None;
+    let verdict = if preview {
+        let pending = Pending {
+            recording: Some((env.digest.clone(), now_ms)),
+            ..Default::default()
+        };
+        state::apply(st, &entry, &pending, &HeadSet::default(), now_ms).map_err(step_failure)?;
+        if reuse {
+            // With no signed receipt or head, the actual fold stops at this act.
+            // Persist the verified prefix, never the result of the preview.
+            folded = super::resume_unchanged(&Objects::default(), persisted, now_ms);
+            if let Some(prefix) = &mut folded {
+                prefix.required_version = None;
+            }
+        }
+        None
+    } else {
+        let clock = if entry.is_law() {
+            now_ms
+        } else {
+            now_ms.max(entry.issued)
+        };
+        if reuse {
+            folded = persisted.judge_home_append(&entry, clock);
+        }
+        Some(folded.take().unwrap_or_else(|| verify_history(&objects, persisted, clock)))
+    };
+    let sighting = format!("{AUTHORITY_FACT}{}", env.digest);
+    let first_seen = next.facts.get(&sighting).map_or(now_ms, |fact| fact.first_seen_ms);
+    let mut completing_combine = false;
+    if let Some(verdict) = &verdict {
+        if let Some(failure) = verdict
+            .set_aside
+            .get(&crate::v05::encoding::digest(incoming))
+        {
+            // Law verification authenticates update-required candidates before reporting them.
+            // They leave no evidence in this home's history, pending objects or receipt drafts.
+            return Err(set_aside_refusal(&entry, failure));
+        }
+        if let Some(stop) = &verdict.stop {
+            // An entry this home cannot read, at N+1 on our own head, is set aside: refused and not
+            // retained, and the home is NOT stopped (galley issue 178, gap 1). One unreadable entry
+            // must never stop a library for everyone; the devices that can read it keep it, and the
+            // home takes it once it is updated. Only a final layout raise (below) stops a home.
+            if verdict.stopped == Some(entry.seq)
+                && verdict
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.history() == st.history())
+            {
+                if !recording {
+                    if entry.issued > now_ms.saturating_add(60_000) {
+                        return Err(Refusal::Early);
+                    }
+                    if !covered && entry.issued < first_seen.saturating_sub(WINDOW) {
+                        return Err(Refusal::Late);
+                    }
+                    if !next.facts.contains_key(&sighting) {
+                        if next.facts.range(AUTHORITY_FACT.to_owned()..)
+                            .take_while(|(key, _)| key.starts_with(AUTHORITY_FACT))
+                            .count() >= MAX_AUTHORITY_FACTS
+                        {
+                            return Err(Failure::Unavailable("unreadable authority sighting capacity".into()).into());
+                        }
+                        next.facts.insert(sighting, Fact {
+                            first_seen_ms: now_ms,
+                            serving: Vec::new(),
+                            refuse_activation: false,
+                        });
+                    }
+                }
+                return Err(unreadable_entry(&entry));
+            }
+            // The entry making a layout raise final is verified and retained. The next entry
+            // will be refused by the stopped-home gate, including in the same upload.
+            if !(verdict.stopped.is_some()
+                && verdict
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.history().last() == Some(&env.digest)))
+            {
+                return Err(stop_failure(stop.clone()).into());
+            }
+        }
+        completing_combine = entry.kind == super::CombinedLibrary::KIND
+            || verdict.state.as_ref().is_some_and(State::combined_frozen);
+    }
+    if entry.issued > now_ms.saturating_add(60_000)
+        || ((entry.is_enactment() || local_recording) && entry.issued > now_ms)
+    {
         return Err(Refusal::Early);
     }
     let mut full = false;
@@ -1529,7 +1914,11 @@ fn admit_entry(
     // `refused:late`, except at a non-primary home for an immediate entry a primary head
     // covers: the primary admitted it in time (its clock is the one the rule is about), and a
     // home that was offline must be able to take what the primary admitted meanwhile.
-    if (!recording || full) && !covered && entry.issued < now_ms.saturating_sub(WINDOW) {
+    let admission_time = if recording { now_ms } else { first_seen };
+    // A locally committed successor or freeze must survive a publishing interruption. Both
+    // still have to verify over the home's exact current prefix and follow primary ordering.
+    if (!recording || full) && !covered && !completing_combine
+        && entry.issued < admission_time.saturating_sub(WINDOW) {
         return Err(Refusal::Late);
     }
     if !recording && !covered {
@@ -1537,8 +1926,41 @@ fn admit_entry(
             return Err(Refusal::PrimaryRequired(endpoints_of(st, p)));
         }
     }
+    if let Some(bytes) = receipt {
+        next.store_law_receipt(&env.digest, &bytes)?;
+    } else if local_recording {
+        let draft = ReceiptToSign {
+            object: env.digest.clone(),
+            body: canonical(&json!({
+                "protocol": "colophon/receipt/5",
+                "account": st.account.as_str(),
+                "object": env.digest,
+                "received": crate::v05::write::format_date(now_ms),
+                "by": next.home,
+            }))?,
+        };
+        next.drafts.insert(env.digest.clone(), draft);
+    }
     objects.pending = next.pending.iter().map(|p| p.envelope.clone()).collect();
-    next.set_checkpoint(Persisted::checkpoint(&objects, persisted, now_ms).to_bytes()?);
+    let checkpoint = match verdict.or(folded).filter(|_| reuse && objects.pending.is_empty()) {
+        Some(verdict) => {
+            let held = persisted.objects().map_or(&[][..], |o| o.entries.as_slice());
+            let mut entries = Vec::with_capacity(held.len() + objects.entries.len());
+            entries.extend(held.iter().cloned());
+            entries.extend(objects.entries);
+            let all = Objects {
+                entries,
+                ..Default::default()
+            };
+            Persisted::from_verdict(all, persisted, now_ms, verdict, true)
+        }
+        None => Persisted::checkpoint(&objects, persisted, now_ms),
+    };
+    if checkpoint.checkpoint.as_ref().and_then(|c| c.state.as_ref()).is_some_and(|s| s.seq() > st.seq()) {
+        // The sightings were alternatives to the next entry, which has now been verified.
+        next.facts.retain(|key, _| !key.starts_with(AUTHORITY_FACT));
+    }
+    next.set_checkpoint(checkpoint);
     Ok(suspend_notice(&entry, st).into_iter().collect())
 }
 
@@ -1701,7 +2123,9 @@ fn admit_candidate(
     let Some(parent) = entry.previous.as_ref().filter(|p| held.iter().any(|e| &e.env.digest == *p)) else {
         return Err(Refusal::Conflict);
     };
-    if entry.issued > now_ms.saturating_add(60_000) {
+    if entry.issued > now_ms.saturating_add(60_000)
+        || (entry.is_enactment() && entry.issued > now_ms)
+    {
         return Err(Refusal::Early);
     }
     let pending: Vec<Vec<u8>> = next.pending.iter().map(|p| p.envelope.clone()).collect();
@@ -1715,9 +2139,15 @@ fn admit_candidate(
             pending: pending.clone(),
             heads: heads.clone(),
         },
-        &Persisted::default(),
+        &Persisted {
+            libraries: persisted.libraries.clone(),
+            ..Default::default()
+        },
         now_ms.max(entry.issued),
     );
+    if let Some(failure) = own.set_aside.get(&crate::v05::encoding::digest(incoming)) {
+        return Err(set_aside_refusal(entry, failure));
+    }
     let stops_here = own.stopped.is_some()
         && own.state.as_ref().is_some_and(|s| s.history().last() == Some(&entry.env.digest));
     if let Some(stop) = own.stop {
@@ -1754,6 +2184,11 @@ fn admit_candidate(
         .collect();
     let refs: Vec<&super::Entry> = held.iter().chain(extra.iter()).collect();
     let head_set = HeadSet::parse(&heads);
+    let pending_for_heads = if refs.iter().any(|entry| entry.is_law()) {
+        Pending::parse(&objects.pending)
+    } else {
+        Pending::default()
+    };
     let homes: Vec<String> = before
         .current_homes()
         .iter()
@@ -1769,7 +2204,7 @@ fn admit_candidate(
         .filter(|e| e.seq == entry.seq && (stands || !old_branch.contains(&e.env.digest)))
     {
         for h in &homes {
-            if state::covered_by_home_head(&before, &head_set, &refs, e, h) {
+            if state::covered_by_home_head(&before, &head_set, &refs, e, h, &pending_for_heads) {
                 slots.entry(h.clone()).or_insert_with(|| e.env.digest.clone());
             }
         }
@@ -1778,7 +2213,14 @@ fn admit_candidate(
         .iter()
         .find(|h| {
             !slots.contains_key(*h)
-                && state::covered_by_home_head(&before, &head_set, &refs, entry, h)
+                && state::covered_by_home_head(
+                    &before,
+                    &head_set,
+                    &refs,
+                    entry,
+                    h,
+                    &pending_for_heads,
+                )
         })
         .cloned();
     if stands || (forks && covered && owner.is_some()) {
@@ -1821,7 +2263,7 @@ fn admit_candidate(
                 }
             }
         }
-        next.set_checkpoint(p.to_bytes()?);
+        next.set_checkpoint(p);
         return Ok(notices);
     }
     // Non-standing evidence consumes one durable slot of a current covering home; the
@@ -1836,7 +2278,7 @@ fn admit_candidate(
         }
     }
     if stored_as_evidence {
-        next.set_checkpoint(Persisted::checkpoint(&objects, persisted, now_ms).to_bytes()?);
+        next.set_checkpoint(Persisted::checkpoint(&objects, persisted, now_ms));
     }
     if fork.is_some() || (stored_as_evidence && forks) {
         return Err(Failure::Refused(crate::v05::Reason::Fork).into());
@@ -1895,7 +2337,17 @@ fn resolve_anchor(home: &HomeState, env: &AuthEnvelope, protocol: &str) -> Optio
 /// the home's history stops at the fork it settles (as `write::authority` builds its
 /// `activate`).
 fn branch_state(persisted: &Persisted, anchor: &str, now_ms: i64) -> Result<State> {
-    let o = persisted.objects().cloned().unwrap_or_default();
+    let empty = Objects::default();
+    let o = persisted.objects().unwrap_or(&empty);
+    verify_branch(o, persisted, anchor, now_ms)
+}
+
+pub(crate) fn verify_branch(
+    o: &Objects,
+    persisted: &Persisted,
+    anchor: &str,
+    now_ms: i64,
+) -> Result<State> {
     let held: Vec<super::Entry> = o.entries.iter().filter_map(|b| parse_entry(b).ok()).collect();
     let chain = ancestry(&held, anchor);
     require(
@@ -1905,16 +2357,33 @@ fn branch_state(persisted: &Persisted, anchor: &str, now_ms: i64) -> Result<Stat
     let v = verify_history(
         &Objects {
             entries: chain,
-            pending: o.pending,
-            heads: o.heads,
+            pending: o.pending.clone(),
+            heads: o.heads.clone(),
         },
-        &Persisted::default(),
+        &Persisted {
+            libraries: persisted.libraries.clone(),
+            ..Default::default()
+        },
         now_ms,
     );
     if let Some(stop) = v.stop {
         return Err(stop_failure(stop));
     }
     v.state.ok_or_else(|| malformed("no branch state"))
+}
+
+fn law_receipt_entry(persisted: &Persisted, target: &str) -> Option<super::Entry> {
+    persisted.objects()?.entries.iter().find_map(|bytes| {
+        let entry = parse_entry(bytes).ok()?;
+        (entry.needs_law_recording() && entry.env.digest == target).then_some(entry)
+    })
+}
+
+fn step_failure(result: state::Outcome) -> Refusal {
+    match result {
+        state::Outcome::Fail(f) => f.into(),
+        state::Outcome::Held(_) => Refusal::Early,
+    }
 }
 
 /// Verify and store the host's raw signature over a previously returned receipt body.
@@ -1944,6 +2413,13 @@ pub fn finish_receipt(
         .home_key(&home.home)
         .ok_or_else(|| bad_signature("not a current home"))?;
     raw.verify(&key).map_err(|e| bad_signature(e.to_string()))?;
+    if law_receipt_entry(&home.persisted()?, object).is_some() {
+        let mut next = home.clone();
+        next.store_law_receipt(object, envelope)?;
+        next.drafts.remove(object);
+        refresh_checkpoint(&mut next, None, now_ms)?;
+        return Ok(next);
+    }
     let stored = home
         .pending
         .iter()
@@ -2008,6 +2484,31 @@ pub fn admit_first(
     incoming: &[u8],
     now: &str,
 ) -> AdmitResult<FirstUpload> {
+    admit_first_with_libraries(home, account, held, incoming, now, &Default::default())
+}
+
+/// Verify a first upload against the other libraries already verified by this home.
+pub fn admit_first_with_libraries(
+    home: &str,
+    account: &str,
+    held: &[Vec<u8>],
+    incoming: &[u8],
+    now: &str,
+    libraries: &super::law::VerifiedLibraries,
+) -> AdmitResult<FirstUpload> {
+    admit_first_recorded(home, account, held, &[], incoming, now, libraries)
+}
+
+/// Verify a first upload carrying authority receipts in the existing receipt list.
+pub fn admit_first_recorded(
+    home: &str,
+    account: &str,
+    held: &[Vec<u8>],
+    receipts: &[Vec<u8>],
+    incoming: &[u8],
+    now: &str,
+    libraries: &super::law::VerifiedLibraries,
+) -> AdmitResult<FirstUpload> {
     let now_ms = date(now, "home clock")?;
     let entry = parse_entry(incoming)?;
     let have = held.len() as u64;
@@ -2018,7 +2519,7 @@ pub fn admit_first(
         }
         // The same entry again: what is held may have become this home's appointment since
         // (an entry held for its time is decided once the clock reaches it, §8.1).
-        return first_upload(home, held.to_vec(), now_ms);
+        return first_upload(home, held.to_vec(), receipts, now_ms, libraries);
     }
     if entry.seq != have + 1 {
         return Err(Refusal::Conflict);
@@ -2032,19 +2533,34 @@ pub fn admit_first(
     }
     let mut entries = held.to_vec();
     entries.push(incoming.to_vec());
-    first_upload(home, entries, now_ms)
+    first_upload(home, entries, receipts, now_ms, libraries)
 }
 
 /// The entries of a first upload judged at the home's clock (§8.1: an entry more than 60 s
 /// ahead of it, or one waiting for a due time, is held until it is not), the same clock
 /// [`HomeState::new`] judges them at: this home is a home from the first time the history it
 /// holds names it as current at that clock, and until then holds the entries.
-fn first_upload(home: &str, entries: Vec<Vec<u8>>, now_ms: i64) -> AdmitResult<FirstUpload> {
+fn first_upload(
+    home: &str,
+    entries: Vec<Vec<u8>>,
+    receipts: &[Vec<u8>],
+    now_ms: i64,
+    libraries: &super::law::VerifiedLibraries,
+) -> AdmitResult<FirstUpload> {
     let objects = Objects {
+        pending: authority_receipts(&entries, receipts)
+            .into_iter()
+            .cloned()
+            .collect(),
         entries,
         ..Default::default()
     };
-    let verdict = verify_history(&objects, &Persisted::default(), now_ms);
+    let verdict = verify_history(&objects, &Persisted::from_libraries(libraries), now_ms);
+    if let Some(bytes) = objects.entries.last() {
+        if let Some(failure) = verdict.set_aside.get(&crate::v05::encoding::digest(bytes)) {
+            return Err(set_aside_refusal(&parse_entry(bytes)?, failure));
+        }
+    }
     if let Some(stop) = verdict.stop {
         return Err(stop_failure(stop).into());
     }
@@ -2060,11 +2576,12 @@ fn first_upload(home: &str, entries: Vec<Vec<u8>>, now_ms: i64) -> AdmitResult<F
         from_ms: now_ms,
         through_ms: None,
     }];
-    Ok(FirstUpload::Home(Box::new(HomeState::new(
+    Ok(FirstUpload::Home(Box::new(HomeState::new_with_libraries(
         home.to_string(),
         &objects,
         serving,
         now_ms,
+        libraries,
     )?)))
 }
 

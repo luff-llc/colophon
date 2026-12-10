@@ -147,6 +147,7 @@ pub fn verify_at_home(
         signed_head,
         entries,
         now_ms,
+        false,
     )?;
     verify(proof, accepted.state()?, now_ms)
 }

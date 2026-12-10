@@ -953,7 +953,7 @@ export class SessionWorker {
       if (this.configuration.headQuorum !== undefined) policy.headQuorum = this.configuration.headQuorum;
       const params = new glue.CreateParams(this.configuration.memberLabel, [...this.libraryNamespaces].sort(),
         controllers.map(c => new glue.ControllerSpec(descriptorView(c.key), c.label, [...c.roles], c.key.form === glue.SignForm.Webauthn, undefined, [])),
-        slots.map(s => new glue.SlotPlan([s.id], s.label)), undefined, undefined, undefined, false, JSON.stringify(policy), [ownerId], [ownerId]);
+        slots.map(s => new glue.SlotPlan([s.id], s.label)), undefined, undefined, undefined, false, JSON.stringify(policy), [ownerId], [ownerId], undefined);
       const identity: Identity = { kind: 'controller', id: ownerId };
       const { creation, created } = await runCreation(params, identity, custody, this.nowMs, waiting);
       try {
@@ -1067,7 +1067,8 @@ export class SessionWorker {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
       const claim = this.memberLinkClaim(text);
       if (claim.project !== this.accountId) throw makeFault('Malformed', 'malformed', 'The proof names another project.');
-      await this.verifyMemberLink(text, claim, transport, waiting);
+      // The core verifies same-account links against the history it already holds.
+      if (claim.account !== claim.project) await this.verifyMemberLink(text, claim, transport, waiting);
       const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
       await owner.execute(custody, e => e.begin_link_member(text, signers, NOTHING), this.persistOn(owner), waiting);
     });
@@ -1159,7 +1160,10 @@ export class SessionWorker {
       const fresh = await this.reconcile(signal);
       const engine = this.engine; const custody = this.memberCustody;
       // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
-      if (fresh.phase.kind === 'stopped') throw new SessionRefusal(fresh, new SessionError('notReady', { message: UPDATE_TO_WRITE }));
+      if (fresh.phase.kind === 'stopped') {
+        const detail = engine && plain<Status>(engine.run(e => e.status())).detail;
+        throw new SessionRefusal(fresh, new SessionError('notReady', { message: detail ?? UPDATE_TO_WRITE }));
+      }
       if (fresh.phase.kind !== 'ready' || !engine || !custody) throw new SessionRefusal(fresh, new SessionError('notReady'));
       if (observed !== this.revision) throw new SessionRefusal(fresh, new SessionError('staleRevision'));
       if (!this.configuration.namespaces.includes(command.namespace) || !this.access.includes('write')) throw new SessionError('invalidCommand');
@@ -1210,13 +1214,14 @@ export class SessionWorker {
     try { return plain<Status>(engine.run(e => e.status())).stopped !== undefined; } catch { return false; }
   }
 
-  async exchange(caller?: AbortSignal): Promise<ExchangeResult> {
+  async exchange(caller?: AbortSignal, maxPasses?: number, reportMore?: () => void): Promise<ExchangeResult> {
     // Locking the session ends the pass in flight, as a cancelled caller does.
     const signal = this.waiting(caller);
     await this.gated(async () => { if (!this.engine) await this.reconcile(signal); });
     const result: ExchangeResult = { passes: 0, faults: [], issues: [], changed: false, unauthorized: false, failed: false };
     const engine = this.engine;
     if (!engine) return result;
+    const passLimit = Math.min(maxPasses ?? HomeLimits.passes, HomeLimits.passes);
     const homes = plain<Home[]>(engine.run(e => e.exchange_homes()));
     // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
     let awaitingApproval = false;
@@ -1252,10 +1257,11 @@ export class SessionWorker {
       let abandon = false;
       try {
         let progress = true; let passIndex = 0; let recovered = false;
+        let followUp = false;
         // A pass can end before everything moved (the engine plans the next stage from what the home just said): run
-        // passes until one moves nothing, at most HomeLimits.passes.
-        homeLoop: while (progress && passIndex < HomeLimits.passes) {
-          progress = false; passIndex++;
+        // passes until one moves nothing or the pass limit is reached.
+        homeLoop: while (progress && passIndex < passLimit) {
+          progress = false; followUp = false; passIndex++;
           for (let steps = 1; ; steps++) {
             throwIfAborted(signal);
             if (steps > HomeLimits.stepsPerPass) { stopped = { kind: 'tooManySteps', steps: HomeLimits.stepsPerPass }; break homeLoop; }
@@ -1268,7 +1274,7 @@ export class SessionWorker {
               // cannot finish: a failed exchange, never "done".
               await this.abortPass(engine, home.id);
               if (recovered) { stopped = { kind: 'stillWaiting' }; break homeLoop; }
-              recovered = true; progress = true;
+              recovered = true; progress = true; followUp = true;
               break;
             }
             if (step.kind === glue.ExchangeStepKind.NeedCall) {
@@ -1290,7 +1296,6 @@ export class SessionWorker {
               if (!other || !other.isAllowed || !publicHead) { stopped = { kind: 'callNotBound', why: 'a request for another host than the configured home' }; break homeLoop; }
               target = other;
             }
-            if (request.method !== glue.HttpMethod.Get) progress = true;
             // The exchange deadline covers the transport, whatever the transport does with its signal.
             const deadline = new AbortController();
             const timer = setTimeout(() => deadline.abort(), Math.max(1, this.exchangeTimeMs - elapsed()));
@@ -1311,12 +1316,14 @@ export class SessionWorker {
             } finally { clearTimeout(timer); }
             const limit = HomeLimits.responseBytes(request.url);
             if (answer.body.length > limit) { stopped = { kind: 'responseTooLarge', limit }; break homeLoop; }
+            if (request.method !== glue.HttpMethod.Get && answer.status < 400) progress = true;
             // A home's answer that carries a §1 result (spec §14, §19): read only the `result`, validated against the result
             // grammar and bounded (`homeRefusal`), never any other byte of the body. It is the home's word about one
             // request, not a verified state of the account.
             let refusedCall: HomeProblem | undefined;
             const refusal = request.home === home.id ? homeRefusal(answer) : undefined;
-            if (refusal) {
+            const authorityUpload = outgoing.method === 'POST' && request.url === base(configured.endpoint) + '/authority';
+            if (refusal && !(authorityUpload && (refusal.status === 422 || refusal.status === 403))) {
               if (refusal.retryAfterSeconds !== undefined) this.notBefore.set(home.id, this.nowMs + refusal.retryAfterSeconds * 1000);
               const retry = refusal.retryAfterSeconds !== undefined ? { retryAfterSeconds: refusal.retryAfterSeconds } : {};
               if (refusal.status === 503 && refusal.code === 'unavailable') {
@@ -1356,18 +1363,37 @@ export class SessionWorker {
               await this.persist(r.store);
               return r;
             });
+            if (request.method === glue.HttpMethod.Put) {
+              // The changes pull comes before record PUTs. A new record or a live replacement may leave unread
+              // changes in the feed. A 200 for an immutable path only confirms the bytes were already present.
+              const path = request.url.slice(base(target.endpoint).length);
+              if (path.startsWith('/records/') && (answer.status === 201 || (answer.status === 200 && path.startsWith('/records/state/')))) {
+                followUp = true;
+              }
+            }
             for (const fault of report.faults) {
+              if (fault.code === 'newerFormat' && fault.what === 'authority' && fault.why) {
+                const warning = fault.why;
+                if (!result.issues.some(i => i.home === home.id && i.problem.kind === 'authorityDeferred' && i.problem.warning === warning)) {
+                  result.issues.push({ home: home.id, problem: { kind: 'authorityDeferred', warning } });
+                }
+                continue;
+              }
               result.faults.push({ home: home.id, fault });
               if (fault.kind === glue.ExchangeFaultKind.Unauthorized) result.unauthorized = true;
+              if (fault.kind === glue.ExchangeFaultKind.More) followUp = true;
             }
             if (report.store.length > 0 || report.changes.authorityToSeq !== report.changes.authorityFromSeq || report.changes.namespaces.length > 0) {
-              result.changed = true; progress = true;
+              result.changed = true; progress = true; followUp = true;
             }
             if (refusedCall) { stopped = refusedCall; result.unauthorized = true; break homeLoop; }
           }
           result.passes++;
+          if (maxPasses !== undefined && followUp) progress = true;
         }
         finished = stopped === undefined && !abandon;
+        // Publish each capped home's result before a later home can throw or stop the exchange.
+        if (maxPasses !== undefined && finished && followUp && passIndex === passLimit) reportMore?.();
       } catch (error) {
         // The pass brought in the final raise that stops this account: the engine then refuses the next step
         // (`unavailable`). That is the stop, not a fault of the exchange.
@@ -1578,9 +1604,9 @@ function purposesCover(asked: readonly string[], granted: readonly string[]): bo
   if (asked.includes('*')) return true;
   return !granted.includes('*') && granted.every(p => asked.includes(p));
 }
-/** Whether `services` name `purpose` at exactly `audience`. */
+/** Whether `services` name `purpose` at exactly `audience`. A membership proof (`colophon.membership`) needs none. */
 export function servicesCover(services: readonly ServiceTerms[], audience: string, purpose: string): boolean {
-  return services.some(s => s.audience === audience && purposesCover(s.purposes, [purpose]));
+  return purpose === 'colophon.membership' || services.some(s => s.audience === audience && purposesCover(s.purposes, [purpose]));
 }
 /**
  * The terms an approver grants for a request (its terms `requestTermsJson`), narrowed by `grant` (`ServiceGrant`): each

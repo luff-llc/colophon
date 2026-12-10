@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.AccessKind
 import com.luff.colophon.AccountException
 import com.luff.colophon.AccountIdentity
@@ -917,7 +918,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
 
     // Create
 
-    suspend fun create(): SessionSnapshot = gated {
+    suspend fun create(expires: LibraryExpirySpec? = null): SessionSnapshot = gated {
         loadJournal()
         if (engine != null || journal.account != null || storage().listing().any { it.path.startsWith("authority/") }) throw SessionError.DestinationChanged()
         if (configuration.homes.isEmpty() && !configuration.createWithoutHome) throw SessionError.NoHome()
@@ -946,7 +947,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         configuration.history?.let { policy["history"] = it.wire }
         configuration.headQuorum?.let { policy["headQuorum"] = it }
         val params = CreateParams(configuration.memberLabel, configuration.libraryNamespaces.sorted(), controllers, slots, null, null, null, false,
-            Json.write(policy), listOf(ownerId), listOf(ownerId))
+            Json.write(policy), listOf(ownerId), listOf(ownerId), expires)
         val (creation, created) = AccountCreator.create(params, AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId), custody, nowMs)
         creation.use {
             storage().write(created.stores.map { MediumWrite(it.path, it.bytes) })
@@ -958,18 +959,28 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                     account = created.account, identity = AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId),
                     namespaces = configuration.libraryNamespaces, deviceKey = key, nowMs = nowMs)
             })
-            setUpFirstDevice(owner, created.account, ownerId, custody)
+            setUpFirstDevice(owner, created.account, ownerId, custody, expires)
         }
         reconcile()
     }
 
     /** Appoints the homes in one transition recorded at once, and approves this device's member, with the creation's own engine. */
-    private suspend fun setUpFirstDevice(owner: ColophonEngine, account: String, ownerId: String, custody: KeyCustody) {
+    private suspend fun setUpFirstDevice(owner: ColophonEngine, account: String, ownerId: String, custody: KeyCustody,
+                                         expires: LibraryExpirySpec?) {
         try {
             val appoint = ArrayList<Map<String, Any?>>()
+            var expiryHome: HomeConfiguration? = null
             for (home in configuration.homes) {
                 val makeRequest = home.request ?: continue
                 val raw = makeRequest(account)
+                if (expires != null) {
+                    val (requestedAccount, endpoints) = requestBody(raw)
+                    val endpoint = endpoints.singleOrNull()
+                    require(requestedAccount == account && endpoint != null && base(endpoint) == base(expires.libraryEndpoint(account))) {
+                        "The signed home request must name the test library and its home."
+                    }
+                    expiryHome = HomeConfiguration(endpoint, home.label, transport = home.transport)
+                }
                 val info = accountRequestInfo(raw)
                 appoint.add(mapOf("request" to Base64.getEncoder().encodeToString(raw), "terms" to homeTerms(info.termsJson)))
             }
@@ -978,6 +989,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 val signers = signers(owner, ownerId, SignerNeed.CONTROL)
                 owner.execute(custody, persistOn(owner)) { it.beginTransition(change, signers, RuleKind.CONTROL, ByteArray(0)) }
                 withContext(NonCancellable) { for (due in owner.run { it.recordDue() }) persist(due, owner) }
+                expiryHome?.let(appointedHomes::add)
             }
             memberId = KeyCustody.keyId(memberKeys)
             accountId = account
@@ -1018,7 +1030,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val fresh = reconcile()
         val engine = engine; val custody = memberCustody
         // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
-        if (fresh.phase.isStopped) throw SessionRefusal(fresh, SessionError.NotReady("Update to a newer Colophon to keep writing to this library. What this device holds stays readable."))
+        if (fresh.phase.isStopped) {
+            val detail = engine?.run { it.status().detail }
+                ?: "Update to a newer Colophon to keep writing to this library. What this device holds stays readable."
+            throw SessionRefusal(fresh, SessionError.NotReady(detail))
+        }
         if (fresh.phase != SessionPhase.Ready || engine == null || custody == null) throw SessionRefusal(fresh, SessionError.NotReady())
         if (observed != revision) throw SessionRefusal(fresh, SessionError.StaleRevision())
         if (command.namespace !in configuration.namespaces || AccessKind.WRITE !in configuration.access) throw SessionError.InvalidCommand()
@@ -1133,7 +1149,6 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                     request.headers.none { it.name.equals("authorization", ignoreCase = true) } && other != null && other.isAllowed) other
                                 else { stopped = HomeProblem.CallNotBound("a request for another host than the configured home"); break@homeLoop }
                             }
-                            if (request.method != HttpMethod.GET) progress = true
                             // The exchange deadline covers the transport: a home that does not answer in the time left ends the pass.
                             val left = exchangeTimeMs - (System.nanoTime() - started) / 1_000_000
                             val sent: HttpAnswer? = try {
@@ -1143,12 +1158,14 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                             val answer: HttpAnswer = sent ?: run { stopped = HomeProblem.TooSlow((exchangeTimeMs / 1000).toInt()); break@homeLoop }
                             val limit = HomeLimits.responseBytes(request.url)
                             if (answer.body.size > limit) { stopped = HomeProblem.ResponseTooLarge(limit); break@homeLoop }
+                            if (request.method != HttpMethod.GET && answer.status < 400u) progress = true
                             // A home's answer that carries a §1 result (spec §14, §19): read only the `result`, validated
                             // against the result grammar and bounded ([HomeRefusal]), never any other byte of the body. It is
                             // the home's word about one request, not a verified state of the account.
                             var refusedCall: HomeProblem? = null
                             val refusal = if (request.home == home.id) HomeRefusal.of(answer.status.toInt(), answer.headers, answer.body) else null
-                            if (refusal != null) {
+                            val authorityUpload = request.method == HttpMethod.POST && request.url == base(configured.endpoint) + "/authority"
+                            if (refusal != null && !(authorityUpload && (refusal.status == 422 || refusal.status == 403))) {
                                 refusal.retryAfterSeconds?.let { notBefore[home.id] = nowMs + it * 1000L }
                                 if (refusal.isHomeUnavailable) {
                                     // `503 {"result":"unavailable"}` (a stopped or overloaded home, §13.6): the home is not
@@ -1189,6 +1206,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                 }
                             }
                             for (fault in report.faults) {
+                                val warning = fault.why
+                                if (fault.code == "newerFormat" && fault.what == "authority" && warning != null) {
+                                    val issue = HomeIssue(home.id, HomeProblem.AuthorityDeferred(warning))
+                                    if (issue !in result.issues) result.issues.add(issue)
+                                    continue
+                                }
                                 result.faults.add(HomeFault(home.id, fault))
                                 if (fault.kind == ExchangeFaultKind.UNAUTHORIZED) result.unauthorized = true
                             }
@@ -1360,9 +1383,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             if ("*" in asked) return true
             return "*" !in granted && granted.all { it in asked }
         }
-        /** Whether `services` name `purpose` at exactly `audience`. */
+        /** Whether `services` name `purpose` at exactly `audience`. A membership proof (`colophon.membership`) needs none. */
         fun servicesCover(services: List<ServiceTerms>, audience: String, purpose: String): Boolean =
-            services.any { it.audience == audience && purposesCover(it.purposes, listOf(purpose)) }
+            purpose == "colophon.membership" || services.any { it.audience == audience && purposesCover(it.purposes, listOf(purpose)) }
         /**
          * The request's terms narrowed by `grant` (`ServiceGrant`): each granted service names an audience the request asks
          * for with purposes it asks; `expires` is no later than a requested one; conditions are added to any the request

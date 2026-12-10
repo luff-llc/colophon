@@ -353,7 +353,12 @@ fn verified_receipts<'a>(
         .iter()
         .filter_map(|b| pending_target(b))
         .collect();
-    if targets.is_empty() {
+    let law_targets: BTreeMap<_, _> = objects
+        .entries
+        .iter()
+        .filter_map(|entry| crate::v05::history::law::recording_target(entry))
+        .collect();
+    if targets.is_empty() && law_targets.is_empty() {
         return BTreeSet::new();
     }
     let matched: Vec<_> = candidates
@@ -362,8 +367,23 @@ fn verified_receipts<'a>(
                 return None;
             };
             let r = receipt(bytes).ok()?;
-            let issued = *targets.get(&r.object)?;
-            check_receipt(state, bytes, &r.object, issued).ok()?;
+            if let Some(issued) = law_targets.get(&r.object) {
+                // The fold checks the ordering home in the state at the entry. Intake
+                // checks the signature before letting a historical receipt spend storage.
+                if r.account != state.account().as_str()
+                    || r.received < *issued
+                    || r.received > issued.saturating_add(300_000)
+                    || !state.members().iter().any(|m| {
+                        m.home != crate::v05::history::HomeStatus::NotHome
+                            && m.request.member_id() == r.by
+                            && r.raw.verify(&m.request.signing).is_ok()
+                    })
+                {
+                    return None;
+                }
+            } else {
+                check_receipt(state, bytes, &r.object, *targets.get(&r.object)?).ok()?;
+            }
             Some((r.object, bytes.as_ref()))
         })
         .collect();
@@ -388,7 +408,7 @@ fn verified_receipts<'a>(
         .collect();
     matched
         .into_iter()
-        .filter(|(object, _)| digests.contains(object))
+        .filter(|(object, _)| digests.contains(object) || law_targets.contains_key(object))
         .map(|(_, bytes)| bytes.clone())
         .collect()
 }

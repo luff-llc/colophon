@@ -12,7 +12,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use colophon_core::v05::{
     calls::{
         check_home_call_as_signer, home_call_args, home_record_writes, verify_call,
-        verify_home_request, verify_home_write, AccountView, CallConfig, HomeRequest, HomeWrite,
+        verify_call_parsed, verify_home_request, verify_membership_call_parsed, ParsedCall,
+        MEMBERSHIP, verify_home_write, AccountView, CallConfig, HomeRequest, HomeWrite,
     },
     encoding::{canonical, parse_date},
     history::{verify_history, Objects, Persisted, Verdict},
@@ -203,6 +204,36 @@ fn the_same_call_verified_before_the_stop() {
     let mut store = MemoryReplayStore::new();
     let vc = verify_call(&call, &b.view, &cfg(b.now_ms, &aud, false), &mut store).unwrap();
     assert_eq!(vc.evaluated_at, 3);
+}
+
+#[test]
+fn a_membership_proof_needs_no_grant_and_only_its_own_verifier_takes_it() {
+    // The member is granted `task.read` at AUD only. A membership proof at a checker it has no
+    // grant for is still accepted: being a current member is the claim.
+    let b = before();
+    let checker = "https://checker.example";
+    let aud = [checker.to_string()];
+    let args = json!({"method": "POST", "path": "/api/paid/v1/membership", "body": EMPTY_SHA});
+    let (env, _, _) = signed_call(&b, checker, MEMBERSHIP, args.clone(), 21);
+    let mut store = MemoryReplayStore::new();
+    let config = cfg(b.now_ms, &aud, false);
+    let vc = verify_membership_call_parsed(ParsedCall::parse(&env).unwrap(), &b.view, &config, &mut store)
+        .unwrap();
+    assert_eq!(vc.call.purpose, MEMBERSHIP);
+    // The general verifier refuses the reserved purpose.
+    let (env, _, _) = signed_call(&b, checker, MEMBERSHIP, args, 22);
+    let got = verify_call_parsed(ParsedCall::parse(&env).unwrap(), &b.view, &config, &mut store);
+    assert_eq!(got.unwrap_err().code(), "refused:outOfScope");
+    // The membership verifier refuses every other purpose, even one the member is granted.
+    let aud = [AUD.to_string()];
+    let (env, _, _) = signed_call(&b, AUD, "task.read", json!({}), 23);
+    let got = verify_membership_call_parsed(
+        ParsedCall::parse(&env).unwrap(),
+        &b.view,
+        &cfg(b.now_ms, &aud, false),
+        &mut store,
+    );
+    assert_eq!(got.unwrap_err().code(), "refused:outOfScope");
 }
 
 #[test]

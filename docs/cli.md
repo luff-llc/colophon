@@ -22,7 +22,9 @@
 ## Kinds and member links
 
 `colophon kinds update <namespace> <file>` replaces one kind document of a declared namespace
-(the file holds one JSON object with its `name`), signed by the library's key.
+(the file holds one JSON object with its `name`), signed by the library's key. From 0.7 a
+document whose name the namespace does not declare yet adds that kind (at most 64 per
+namespace); records written before it still find no such kind.
 
 A member of a project library can be linked to the person it acts for. In the person's own
 library, `colophon members link <member> --project <project library ID>` prints a proof. In the
@@ -71,7 +73,7 @@ colophon --dir .owner create --home "$home" --namespaces notes
 account='<account from create>'
 request=$(colophon --dir .agent request --account "$account" --home "$home" \
   --role agent --label 'Project agent' --read notes)
-colophon --dir .owner approve "$request" --read notes --expires 7d
+colophon --dir .owner approve "$request" --read notes --expires 7d --yes
 colophon --dir .owner write notes note.put '{"id":"first","text":"Hello"}'
 colophon --dir .owner read notes
 colophon --dir .agent read notes
@@ -84,6 +86,16 @@ runs `request` and pastes the single output line back to the owner over a channe
 where the owner can identify the sender. The line contains a signed request and
 public keys. The owner runs `approve` with the intended limits. The agent then
 runs `read` in its original directory. It fetches verified admission from the home.
+
+`approve`, `access` and `keys add` print what they would do and ask before they sign. With no
+terminal to ask on (a script, an agent) they change nothing unless given `--yes`; `--dry-run`
+prints the preview and stops.
+
+An owner command that changes the library (`approve`, `revoke`, `access`, `keys add`, `namespace
+add`, `write`, `import`, `law adopt` and the like) holds the owner's run lock from start to end, so
+a second one started meanwhile is refused with "another owner command is changing this library"
+instead of running between its steps. `colophon version` (or `--version`) prints the version and
+the commit the CLI was built from.
 For a token-gated relay, set `COLOPHON_PROVISION_TOKEN` for the owner’s `create`.
 
 `say` and `inbox` use `notes`. `--to` filters inbox display. Anyone with read
@@ -137,8 +149,9 @@ colophon --dir .owner read board list '{"kind":"message","limit":20}'
 ```
 
 - `namespace add` needs the owner directory. Running it again with the same file changes
-  nothing; a name already declared with other kinds is `refused:conflict`. Kinds cannot be
-  changed after the namespace is declared.
+  nothing; a name already declared with other kinds is `refused:conflict` (change or add a
+  kind with `kinds update`). Without `--kinds`, a namespace the library already declares is
+  only given to this machine's device, for example one another tool added.
 - No existing member gains the namespace: a grant is never widened. A member that should
   reach it runs `request` in a new directory and is approved again. For the owner directory
   the command does this itself: it makes a fresh member key (in `member-<n>/`), approves it
@@ -150,6 +163,19 @@ colophon --dir .owner read board list '{"kind":"message","limit":20}'
   record or `null`. `list` returns a page (`limit` 1 to 200, default 50) and `nextCursor`.
 - Under `fields`, two members can write different fields of one `id` and both read one
   record. Under `append`, every write is its own item with the operation ID as its `id`.
+
+### Display names
+
+Install [the names kind](../kinds/library.names.kinds.json) with
+`colophon namespace add library.names --kinds kinds/library.names.kinds.json`. Open this
+namespace to the devices that should see the names. The writing device needs a write grant
+and a same-account controller proof recorded using `members link`. Use the current device
+member ID after the namespace command applies.
+
+`colophon rename <id> <name>` makes a write-level change. Give it the full account,
+controller or member ID. Use the same command with the previous name to undo a rename.
+Devices with read access can look up the name with
+`colophon read library.names displayName '{"id":"<id>"}'`.
 
 ## State directory
 
@@ -174,8 +200,20 @@ colophon migrate ~/path/to/old-dir --as galley-agent
 The key and its own signed request are copied into a member directory here, then the library's
 history is read from the home and checked: the member is taken as joined only when that history
 admits exactly this key. One the library has not let in yet waits for approval, as `request`
-does. The old directory is left unchanged; delete it once the new member works. An owner
-directory's owner key is not moved: only its member key is.
+does. If the move fails for any other reason it leaves nothing here, so it can be run again.
+The old directory is left unchanged; delete it once the new member works.
+
+An owner directory (`"role": "owner"` in `cli.json`) moves as the library's key:
+
+```sh
+colophon --dir ~/.config/colophon/projects/studio/owner-rust migrate ~/.config/colophon/projects/studio/owner
+```
+
+Its `owner/member-keys.bin` becomes this directory's `owner`, over a copy of the history the old
+store verified (`records/`, without blobs), and is taken only when a slot of the library opens
+with it; a key that opens none is refused and leaves nothing. The library's key then lets in a
+fresh `device`, as `create` does, so `namespace add`, `approve` and the other owner commands
+work at once. The old device is named in the output (`oldDevice`): revoke it once this works.
 
 ## Import saved articles from Reader
 
@@ -225,6 +263,50 @@ Format become the holding. Every other column stays in the book's `source` exten
 already in the library is never overwritten: its plan is set only if unchanged since the import
 added it, its holding only if it has none. The report lists reading-list rows (not books),
 unreadable dates, unknown values, rows without an index and titles on several rows.
+
+It also reads exports from other services, chosen by their shape:
+
+- A **Goodreads** library export (CSV from Goodreads' "Import and export" page). IDs are
+  `goodreads:<Book Id>`; the exclusive shelf becomes the plan (`read` finished, `to-read`
+  `wantToRead`, `currently-reading` reading, other shelves by name), Date Read the finish, Owned
+  Copies the holding, ISBN13 or ISBN the book's `isbn`, My Review a note on the book.
+- An **Amazon wish list** saved from a signed-in browser after scrolling to the end of the list
+  (Save Page As, an HTML file or Safari's `.webarchive`). The cart page works the same way and
+  reads both Saved for Later and the cart. IDs are `amazon:<ASIN>`, the plan is `wantToRead`, and the format and
+  date added stay in `source`. Items without a "by …" line are not books and are reported.
+  Amazon has no wish-list API outside the EU, and fetching a list by script breaks its terms, so
+  the saved page is the route.
+
+- A **StoryGraph** export (CSV). StoryGraph has no book ID, so IDs are `storygraph:<ISBN/UID>`
+  (title and author when it is empty); Read Status becomes the plan, the last "Dates Read" range
+  the start and finish, Owned? and Format the holding, Review a note.
+- A **Douban** (豆瓣读书) page saved or shared from the person's own browser: a collection page
+  (读过 / 在读 / 想读, about 15 books a page) or one book's page. IDs are `douban:<subject id>`;
+  读过 is finished on the mark's date, 在读 reading since it, 想读 want to read; a comment is a
+  note. Douban has no API or export, and nothing is fetched: one page in, its books out.
+- A **folder**: an unzipped Amazon "Request your data" download, read for its Kindle files.
+  Books with an ASIN and title are owned ebooks; a "completed" file gives finishes with their
+  dates. IDs are `amazon:<ASIN>`, like the cart and wish list.
+
+A book the library already has under another ID (same ISBN, or the same title without subtitle
+and a shared author name) is not added again: the report lists it under `matched`, and its plan
+is filled only if it is still unplanned. A book with the same title but different authors is
+added and listed under `sameTitleAdded` for a look.
+
+`lookup books --title T [--author A] [--isbn I]` finds a book's editions and covers in outside
+catalogues and ranks them: `sure` (shares the ISBN), `likely` (same title once a subtitle and
+book-title marks are removed, and an author in common once nationality marks and roles such as
+著 or 译 are removed) or `unsure`. Sources are Open Library (no key) and Google Books (only with
+`COLOPHON_GOOGLE_BOOKS_KEY` in the environment; show its attribution and link with its results).
+WeRead is asked only when `COLOPHON_WEREAD_SEARCH` names the person's own search (an https URL
+with `{q}`, served by their own skill or proxy that holds their key); it has no ISBNs, so its
+matches are at most likely. Only the title, author and ISBN are sent. `lookup covers [--dry-run]`
+fills, for books with no cover, the blank cover (an Open Library `coverID`, or another source's
+image address as `cover`), catalogue key, ISBN, year and pages from a sure or likely match, never
+replacing a value, and lists every write; books without one are listed under `needsALook`.
+`--check` also lists filled covers whose edition no longer matches (`doubtful`); it rewrites
+none. The logic is `colophon-books` (`lookup`); the apps call it through
+`books_lookup_requests` and `books_lookup_rank`.
 
 ```sh
 colophon --dir .owner import books books.json

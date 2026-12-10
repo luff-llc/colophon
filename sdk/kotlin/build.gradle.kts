@@ -16,6 +16,7 @@ kotlin { jvmToolchain(17) }
 sourceSets {
     main { kotlin.srcDir("src/jvm/kotlin") }
     test { kotlin.srcDir("src/conformance/kotlin") }
+    test { kotlin.srcDir("src/uiTesting/kotlin") }
     test { kotlin.srcDir("src/testShared/kotlin"); kotlin.srcDir("src/surface/kotlin") }
 }
 // The native library and the relay home module follow CARGO_TARGET_DIR, as the scripts do.

@@ -8,12 +8,16 @@
 #![deny(missing_docs)]
 
 pub mod args;
+mod combine;
+mod copy;
 pub mod commands;
 pub mod dir;
 pub mod error;
 pub mod host;
 mod import;
 pub mod join;
+pub mod law;
+mod lookup;
 pub mod mcp;
 pub mod migrate;
 pub mod owner;
@@ -21,3 +25,12 @@ pub mod relay;
 pub mod saved;
 pub mod state;
 pub mod transport;
+
+/// Data modules shipped with the Colophon CLI.
+pub fn modules() -> colophon_core::domain::ModuleRegistry {
+    colophon_core::domain::ModuleRegistry::default()
+        .with(&colophon_saved::ReadingSaved)
+        .with(&colophon_listening::ListeningPodcasts)
+        .with(&colophon_notes::Notes)
+        .with(&colophon_books::ReadingBooks)
+}

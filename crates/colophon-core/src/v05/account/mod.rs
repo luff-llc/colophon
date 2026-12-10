@@ -133,6 +133,12 @@
 //! | (new) shares owed | [`Account::owed_shares`], [`Account::begin_renew`] |
 //! | (new) proposals (§11.6) | [`Account::proposals`], [`Account::begin_propose`], [`Account::begin_resolution`] |
 mod action;
+mod combine;
+#[path = "../../imports.rs"]
+pub mod imports;
+pub use imports::{CombineHost, CombinePlan, CopyPlan, ImportDestination, ImportIssue, ImportReport};
+mod law_view;
+pub use law_view::LawView;
 mod create;
 mod derived;
 #[doc(hidden)]
@@ -146,11 +152,11 @@ mod unlock;
 pub(crate) mod intake;
 pub use intake::WaitingLimits;
 
-pub use action::{
+pub use action::{LawChange, LawEvidence, 
     ActionInfo, AddController, AddMode, CallTarget, Change, Finished, HomeCall, KeyringEdit, PendingAction,
     RevokeKeep, SignerChoice,
 };
-pub use create::{default_policy, CreateParams, CreateProgress, Creation};
+pub use create::{check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry};
 pub use read::Standing;
 pub use read::{
     ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
@@ -686,7 +692,7 @@ fn path_in_scope(scope: &Option<BTreeSet<String>>, path: &str) -> bool {
 impl Account {
     /// Open an account from its objects and records as `me` at the clock `now_ms`, and
     /// optionally the verifier's stored state (§17.2): the bytes [`Account::export_persisted`]
-    /// made and the same 32-byte device-held key.
+    /// made and the same 32-byte device-held key. This opens with an empty module registry.
     ///
     /// **Stored state is a cache authenticated by a device-held key; without it the account
     /// replays.** With no key, a wrong key, a failed tag, an unknown format, a blob for another
@@ -711,6 +717,31 @@ impl Account {
         )
     }
 
+    /// Open an account with the data modules selected by the host.
+    pub fn open_with_modules(
+        objects: Objects,
+        records: Vec<HeldRecord>,
+        stored: Option<(&[u8], &[u8; 32])>,
+        me: Identity,
+        now_ms: i64,
+        modules: &crate::domain::ModuleRegistry,
+    ) -> Result<Self> {
+        Self::open_configured(
+            objects,
+            records,
+            stored,
+            me,
+            now_ms,
+            WaitingLimits::default(),
+            modules,
+        )
+    }
+
+    /// The registry selected when this session was opened.
+    pub fn modules(&self) -> &crate::domain::ModuleRegistry {
+        self.d.auth.modules()
+    }
+
     /// Open with device-local bounds on objects waiting for their verification dependencies.
     pub fn open_with_waiting_limits(
         objects: Objects,
@@ -719,6 +750,26 @@ impl Account {
         me: Identity,
         now_ms: i64,
         limits: WaitingLimits,
+    ) -> Result<Self> {
+        Self::open_configured(
+            objects,
+            records,
+            stored,
+            me,
+            now_ms,
+            limits,
+            &crate::domain::ModuleRegistry::default(),
+        )
+    }
+
+    pub(crate) fn open_configured(
+        objects: Objects,
+        records: Vec<HeldRecord>,
+        stored: Option<(&[u8], &[u8; 32])>,
+        me: Identity,
+        now_ms: i64,
+        limits: WaitingLimits,
+        modules: &crate::domain::ModuleRegistry,
     ) -> Result<Self> {
         check_identity(&me)?;
         crate::v05::write::check_issued(now_ms)?;
@@ -736,14 +787,14 @@ impl Account {
                 stored::Stored::Readable(p) => *p,
                 stored::Stored::Unreadable(old) => Persisted::rebuild(&given.objects, &old, now_ms),
             };
-            let tried = Self::open_with(given.clone(), persisted, &me, now_ms, limits)
+            let tried = Self::open_with(given.clone(), persisted, &me, now_ms, limits, modules)
                 .ok()
                 .filter(|a| a.d.auth.account().as_str() == account);
             if let Some(a) = tried {
                 return Ok(a);
             }
         }
-        Self::open_with(given, Persisted::default(), &me, now_ms, limits)
+        Self::open_with(given, Persisted::default(), &me, now_ms, limits, modules)
     }
 
     fn open_with(
@@ -752,6 +803,7 @@ impl Account {
         me: &Identity,
         now_ms: i64,
         limits: WaitingLimits,
+        modules: &crate::domain::ModuleRegistry,
     ) -> Result<Self> {
         if let Some(saved) = persisted.objects() {
             union(&mut given.objects, saved);
@@ -795,6 +847,7 @@ impl Account {
             },
             None,
             None,
+            modules,
         )?;
         let mut d = d;
         // A device that held every head it ever received heals here (0.5.7): the heads it keeps
@@ -822,6 +875,7 @@ impl Account {
                 },
                 None,
                 None,
+                modules,
             )?;
         }
         if let Some(keep) = without_junk(&held, &d) {
@@ -840,6 +894,7 @@ impl Account {
                 },
                 None,
                 None,
+                modules,
             )?;
         }
         let mut a = Self {
@@ -1032,6 +1087,7 @@ impl Account {
             },
             Some(&self.d),
             extra,
+            self.modules(),
         )
     }
 
@@ -1161,7 +1217,10 @@ impl Account {
         let ids = |s: &crate::v05::history::State, revoked: bool| -> BTreeSet<String> {
             s.members()
                 .iter()
-                .filter(|m| m.revoked_seq.is_some() == revoked)
+                .filter(|m| {
+                    (m.revoked_seq.is_some() || !s.member_granted(&m.request.member_id(), false))
+                        == revoked
+                })
                 .map(|m| m.request.member_id())
                 .collect()
         };
@@ -1171,7 +1230,11 @@ impl Account {
             .collect();
         c.authority.members_revoked = ids(ns, true).difference(&ids(os, true)).cloned().collect();
         let ctl = |s: &crate::v05::history::State| -> BTreeSet<String> {
-            s.keyring().controllers.keys().cloned().collect()
+            s.signer_directory()
+                .keys()
+                .filter(|id| s.controller_in_law(id))
+                .cloned()
+                .collect()
         };
         c.authority.controllers_added = ctl(ns).difference(&ctl(os)).cloned().collect();
         c.authority.controllers_removed = ctl(os).difference(&ctl(ns)).cloned().collect();
@@ -1219,6 +1282,9 @@ impl Account {
         if s.stopped.is_none() {
             s.stopped = self.floor();
         }
+        if s.stopped.is_some() {
+            s.detail = Some(self.stopped_write_message());
+        }
         s
     }
     /// `Some` when this reader is **stopped** for the account (§1 "A stop"): a final layout
@@ -1250,14 +1316,20 @@ impl Account {
     /// §1 "A stop": a stopped reader's host builds no entry, transition, veto, record or move
     /// step and asks to be updated: `newerFormat`.
     pub(crate) fn refuse_if_stopped(&self) -> Result<()> {
-        match self.stop_seq() {
-            Some(seq) => Err(crate::v05::Failure::NewerFormat(format!(
-                "Update to a newer Colophon to keep writing to this library: entry {seq} is in a \
-                 format Colophon {} cannot read. What this device holds stays readable.",
-                env!("CARGO_PKG_VERSION")
-            ))),
-            None => Ok(()),
+        if self.stop_seq().is_some() {
+            return Err(crate::v05::Failure::NewerFormat(self.stopped_write_message()));
         }
+        Ok(())
+    }
+
+    fn stopped_write_message(&self) -> String {
+        let release = self
+            .d
+            .verdict
+            .required_version
+            .as_deref()
+            .map_or_else(|| "a newer Colophon".into(), |v| format!("Colophon {v}"));
+        format!("Update to {release} to keep writing to this library. What this device holds stays readable.")
     }
     /// §1 "A stop", §12.3 step 4: a stopped reader builds no link or call and runs no exchange
     /// pass, whatever S would be: `unavailable`.
@@ -1310,8 +1382,9 @@ impl Account {
             },
             None,
             Some(&self.d.keys),
+            self.modules(),
         )?;
-        let (mine, theirs) = (derived::fingerprint(&self.d), derived::fingerprint(&fresh));
+        let (mine, theirs) = (derived::fingerprint(&self.d)?, derived::fingerprint(&fresh)?);
         if mine != theirs {
             let part = mine
                 .iter()
@@ -1349,16 +1422,20 @@ impl Account {
             let Some(o) = self.d.overlaid(ns) else {
                 continue;
             };
-            let Some((_, state, admitted)) = derived::reference_merged(&self.d, ns) else {
+            let Some((_, state, admitted)) = derived::reference_merged(&self.d, ns)? else {
                 continue;
             };
             let mut all: Vec<_> = self.d.folded[ns].admitted
                 [..o.split.min(self.d.folded[ns].admitted.len())]
                 .to_vec();
             all.extend(o.admitted.iter().cloned());
+            let overlay_state = o
+                .fold
+                .state
+                .checkpoint()
+                .map_err(|e| crate::v05::malformed(e.0))?;
             require(
-                state == serde_json::to_string(&o.fold.state).unwrap_or_default()
-                    && admitted == serde_json::to_string(&all).unwrap_or_default(),
+                state == overlay_state && admitted == serde_json::to_string(&all).unwrap_or_default(),
                 "the live overlay differs from a fold of the merged order",
             )?;
         }
@@ -1691,6 +1768,7 @@ impl Account {
                 },
                 Some(&this.d),
                 None,
+                this.modules(),
             )
         };
         let mut d = build(self, &live)?;
@@ -1910,7 +1988,7 @@ impl Account {
                 Some(FoldSnapshot {
                     namespace: ns.clone(),
                     print: print.clone(),
-                    state: serde_json::to_value(&f.fold.state).ok()?,
+                    state: f.fold.state.checkpoint().ok()?,
                     order: f.fold.order.clone(),
                     clock: f.fold.clock,
                     applied: f.fold.applied,
@@ -1924,7 +2002,12 @@ impl Account {
     /// are exactly those the judgement now yields, as a prefix.
     pub(crate) fn import_folds(&mut self, snaps: Vec<FoldSnapshot>) {
         for s in snaps {
-            let Ok(state) = serde_json::from_value(s.state) else {
+            let Ok(state) = crate::domain::State::restore(
+                &s.namespace,
+                self.d.auth.kinds(&s.namespace),
+                self.modules(),
+                s.state,
+            ) else {
                 continue;
             };
             let hashes = crate::engine::prefix_hashes(&s.order);
@@ -1954,6 +2037,14 @@ impl Account {
     /// no secret, but the engine must not take verified state from a caller, so it reads this).
     pub(crate) fn record_authority(&self) -> &crate::v05::records::RecordAuthority {
         &self.d.auth
+    }
+
+    /// Refusal handling compares law standing against the prefix the home acknowledged.
+    pub(crate) fn authority_prefix(&self, seq: u64) -> Option<crate::v05::history::State> {
+        let anchor = self.branch_digests().get(seq.checked_sub(1)? as usize)?;
+        crate::v05::history::home::verify_branch(&self.objects, &self.persisted, anchor, self.now_ms)
+            .ok()
+            .filter(|state| state.history().last() == Some(anchor))
     }
     /// The epoch keys this account holds, for the engine's blob and live-state work.
     /// Crate-private: nothing outside the crate can read a key through it.

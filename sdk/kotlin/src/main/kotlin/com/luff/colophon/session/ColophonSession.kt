@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.AccountException
 import com.luff.colophon.AccountDenialReason
 import com.luff.colophon.AccountPairing
@@ -84,6 +85,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /** A test seam: awaited by every refresh after the worker answered and before its outcome is published. Null outside tests. */
     internal var refreshWillFinish: (suspend () -> Unit)? = null
     private var retryCreate = false
+    private var retryExpiry: LibraryExpirySpec? = null
     private val submissions = LinkedHashMap<String, Submission>()
     private val syncSignal = Channel<Unit>(Channel.CONFLATED)
     private val syncMutex = Mutex()
@@ -164,28 +166,37 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      * Creates the account for this device: the owner controller, this device's member, and (spec §18) the configured
      * homes appointed at once, with the creation's own engine (a passkey owner is asked once).
      */
-    suspend fun create(): Unit = facade {
+    suspend fun create(): Unit = create(expires = null)
+
+    @JvmSynthetic
+    internal suspend fun create(expires: LibraryExpirySpec?): Unit = facade {
         restore()
         if (phase != SessionPhase.NoLibrary) return@facade
         retryCreate = true
+        retryExpiry = expires
         set { copy(phase = SessionPhase.Creating) }
         val lease = context
         try {
-            val snapshot = worker.create()
+            val snapshot = worker.create(expires)
             if (lease != context) return@facade
             apply(snapshot); retryCreate = false; startWatching(); startSyncLoop(); startDueLoop()
+            retryExpiry = null
             if (homesConfigured) try { apply(worker.registerRoutes()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
             if (lease == context) {
-                if (e is SessionError.NoHome) { retryCreate = false; set { copy(lastError = e.message, phase = SessionPhase.NoLibrary) } } else fail(e)
+                if (e is SessionError.NoHome) {
+                    retryCreate = false
+                    retryExpiry = null
+                    set { copy(lastError = e.message, phase = SessionPhase.NoLibrary) }
+                } else fail(e)
             }
         }
     }
     /** Retries the lifecycle action that failed, an interrupted create included. */
     suspend fun retry() = facade {
         refresh()
-        if (retryCreate && phase == SessionPhase.NoLibrary) create()
+        if (retryCreate && phase == SessionPhase.NoLibrary) create(retryExpiry)
     }
 
     /**
@@ -332,6 +343,35 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             result
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { if (context == lease) handleCommandError(e); throw e }
+    }
+
+    /** Writes a display label using this member's existing grant and local controller link. */
+    suspend fun rename(id: String, name: String): WriteReceipt = facade {
+        restore()
+        val observed = observedRevision
+        val record = Json.obj(query("library.names", "get", """{"kind":"names","id":"names"}"""))
+        if (record?.get("ok") == false) throw SessionError.InvalidCommand("This device cannot read library.names.")
+        val value = record?.get("value") as? Map<*, *>
+        val labels = (value?.get("labels") as? Map<*, *>)?.entries?.associate {
+            (it.key as String) to it.value
+        }.orEmpty() + (id to name)
+        val command = DomainCommand("library.names", "names", Json.write(mapOf("id" to "names", "labels" to labels)))
+        perform(command, observed)
+    }
+
+    /** A display label or the short ID. Keep the ID visible when confirming an identity. */
+    suspend fun displayName(id: String): String = facade {
+        restore()
+        val fallback = id.take(8)
+        if (!hasUsableContent) return@facade fallback
+        try {
+            val result = query("library.names", "displayName", Json.write(mapOf("id" to id)))
+            Json.obj(result)?.get("name") as? String ?: fallback
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            fallback
+        }
     }
     /** The namespace's fold as the engine reports it (`view_json`, `{"ok":...,"value":...}`), for screens and tests. */
     suspend fun view(namespace: String): String = facade {

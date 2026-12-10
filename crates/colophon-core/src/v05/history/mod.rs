@@ -9,18 +9,25 @@
 pub mod envelope;
 pub mod home;
 pub mod keyring;
+pub mod law;
 mod state;
 pub mod work;
 
+#[cfg(test)]
+mod stage1_tests;
+
 pub use state::{
-    check_pending_transition, check_pending_veto, Activation, Claim, HomeStatus, MemberRecord,
+    check_pending_transition, check_pending_veto, Activation, Claim, CombinedLibrary, HomeStatus, MemberRecord,
     NotCurrent, Principal, State, Suspension,
 };
 pub(crate) use state::{check_pending_veto_with, check_transition, TCheck};
 
 use crate::v05::{Failure, Unknown};
 use envelope::AuthEnvelope;
+use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// How a transition is timed at a state (§8.7 "Times"), for the builders of recording entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,9 +126,10 @@ pub struct Objects {
 /// supplied by a peer. The retained objects allow earlier conflicts to be reconsidered.
 #[derive(Clone, Debug, Default)]
 pub struct Persisted {
+    libraries: law::LibrarySnapshot,
     /// The highest accepted `(seq, digest)`.
     pub high_water: Option<(u64, String)>,
-    checkpoint: Option<Checkpoint>,
+    checkpoint: Option<SharedCheckpoint>,
     /// Per home member ID, the highest `(seq, digest)` of a head accepted from it (§13.3).
     head_marks: BTreeMap<String, (u64, String)>,
     /// The stop this verifier once verified for the account (§1 "A stop"): `(seq, layout)`. A floor,
@@ -140,15 +148,23 @@ pub struct Persisted {
 /// 10: record grants retain their history across `widen`, and pre-widen stops are rebuilt.
 /// 11: one format for both 0.6 lines: stops at the authority entries for v2 kinds, namespace
 /// grants and member links are replayed too (a build of the other line also wrote 10).
-const CHECKPOINT_VERSION: u32 = 11;
+/// 12: the state holds the account's constitution (its law, derived from the keyring until a
+/// law is adopted). A 0.6 checkpoint has none, so it is folded again from its objects.
+/// 13: module projections use namespace-tagged local engine checkpoints.
+const CHECKPOINT_VERSION: u32 = 13;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
+    #[serde(default)]
+    libraries: law::LibrarySnapshot,
     version: u32,
     now_ms: i64,
     state: Option<State>,
     objects: Objects,
     conflicts: bool,
+    /// A law entry was set aside. Revisit it on replay so its verdict is preserved.
+    #[serde(default)]
+    law_set_aside: bool,
     /// Earliest time a candidate held at a decided seq comes due (format 2).
     held_until: Option<i64>,
     high_water: Option<(u64, String)>,
@@ -156,15 +172,45 @@ struct Checkpoint {
     head_marks: BTreeMap<String, (u64, String)>,
     /// The seq at which the verdict stopped the reader (format 7, [`Verdict::stopped`]).
     stopped: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    required_version: Option<String>,
     /// The stop this verifier once verified, kept as a floor (additive: absent means none).
     #[serde(default)]
     stop_floor: Option<(u64, Option<u64>)>,
 }
 
+/// Verifier snapshots are immutable in normal use. Clones retain the verified state and objects.
+#[derive(Clone, Debug)]
+struct SharedCheckpoint(Arc<Checkpoint>);
+
+impl std::ops::Deref for SharedCheckpoint {
+    type Target = Checkpoint;
+
+    fn deref(&self) -> &Checkpoint {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl std::ops::DerefMut for SharedCheckpoint {
+    fn deref_mut(&mut self) -> &mut Checkpoint {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
 impl Persisted {
+    /// Begin a fold with a snapshot of the other libraries verified by this home.
+    pub fn from_libraries(libraries: &law::VerifiedLibraries) -> Self {
+        Self {
+            libraries: libraries.0.clone(),
+            ..Self::default()
+        }
+    }
+
     /// A rollback marker without a folded state.
     pub fn high_water(seq: u64, digest: String) -> Self {
         Self {
+            libraries: Default::default(),
             high_water: Some((seq, digest)),
             checkpoint: None,
             head_marks: BTreeMap::new(),
@@ -178,6 +224,11 @@ impl Persisted {
     /// to build and answer nothing new.
     pub fn stopped(&self) -> Option<u64> {
         self.checkpoint.as_ref().and_then(|cp| cp.stopped)
+    }
+
+    pub(crate) fn required_version(&self) -> Option<String> {
+        self.checkpoint.as_ref()?.required_version.clone()
+            .filter(|version| newer_release(version))
     }
 
     /// The stop this verifier once verified for the account, `(seq, layout)` (§1 "A stop"): a floor
@@ -246,6 +297,11 @@ impl Persisted {
             Some(v) => (v, true),
             None => replay_resumed(objects, previous, now_ms),
         };
+        Self::from_verdict(all, previous, now_ms, verdict, resumed)
+    }
+
+    /// Pair a verifier result with the exact objects and clock it used.
+    fn from_verdict(all: Objects, previous: &Self, now_ms: i64, verdict: Verdict, resumed: bool) -> Self {
         let high_water = previous
             .high_water
             .clone()
@@ -257,23 +313,27 @@ impl Persisted {
                     .map(|d| (verdict.branch.len() as u64, d.clone()))
             });
         Self {
+            libraries: previous.libraries.clone(),
             high_water: high_water.clone(),
             head_marks: previous.head_marks.clone(),
             stop_floor: previous.stop_floor,
             folded_here: !resumed || previous.folded_here,
-            checkpoint: Some(Checkpoint {
+            checkpoint: Some(SharedCheckpoint(Arc::new(Checkpoint {
+                libraries: previous.libraries.clone(),
                 version: CHECKPOINT_VERSION,
                 now_ms,
                 state: verdict.state,
                 objects: all,
                 conflicts: !verdict.conflicts.is_empty()
                     || matches!(verdict.stop, Some(Stop::Fork { .. })),
+                law_set_aside: !verdict.set_aside.is_empty(),
                 held_until: verdict.held_until,
                 high_water,
                 head_marks: previous.head_marks.clone(),
                 stopped: verdict.stopped,
+                required_version: verdict.required_version,
                 stop_floor: previous.stop_floor,
-            }),
+            }))),
         }
     }
 
@@ -304,6 +364,7 @@ impl Persisted {
     /// so nothing a replay cannot recompute is lost. A verifier given it replays the history.
     pub fn without_checkpoint(&self) -> Self {
         let mut p = Self {
+            libraries: self.libraries.clone(),
             high_water: self.high_water.clone(),
             head_marks: self.head_marks.clone(),
             stop_floor: self.stop_floor,
@@ -323,11 +384,20 @@ impl Persisted {
             .checkpoint
             .as_ref()
             .ok_or_else(|| crate::v05::malformed("no folded checkpoint"))?;
-        let mut cp = cp.clone();
-        cp.high_water = self.high_water.clone();
-        cp.head_marks = self.head_marks.clone();
-        cp.stop_floor = self.stop_floor;
-        serde_json::to_vec(&cp).map_err(|e| crate::v05::malformed(e.to_string()))
+        let cp = &**cp;
+        let cp = if cp.high_water == self.high_water
+            && cp.head_marks == self.head_marks
+            && cp.stop_floor == self.stop_floor
+        {
+            Cow::Borrowed(cp)
+        } else {
+            let mut cp = cp.clone();
+            cp.high_water = self.high_water.clone();
+            cp.head_marks = self.head_marks.clone();
+            cp.stop_floor = self.stop_floor;
+            Cow::Owned(cp)
+        };
+        serde_json::to_vec(cp.as_ref()).map_err(|e| crate::v05::malformed(e.to_string()))
     }
 
     /// Restore bytes from the caller's trusted storage, never from the network.
@@ -343,11 +413,12 @@ impl Persisted {
         }
         check_head_marks(&cp.head_marks)?;
         Ok(Self {
+            libraries: cp.libraries.clone(),
             high_water: cp.high_water.clone(),
             head_marks: cp.head_marks.clone(),
             stop_floor: cp.stop_floor,
             folded_here: false,
-            checkpoint: Some(cp),
+            checkpoint: Some(SharedCheckpoint(Arc::new(cp))),
         })
     }
 
@@ -368,6 +439,11 @@ impl Persisted {
             .and_then(|f| serde_json::from_value::<Option<(u64, Option<u64>)>>(f).ok())
             .flatten();
         let previous = Self {
+            libraries: saved
+                .get("libraries")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default(),
             head_marks: marks,
             stop_floor: floor,
             ..Self::default()
@@ -396,6 +472,39 @@ impl Persisted {
     /// Objects retained for rollback, conflict reconsideration and call-view construction.
     pub fn objects(&self) -> Option<&Objects> {
         self.checkpoint.as_ref().map(|cp| &cp.objects)
+    }
+
+    /// The home can append without rejudging the prefix only when the prefix was
+    /// folded here and there are no receipts or competing heads to reconsider.
+    fn can_append_home_entry(&self, now_ms: i64) -> bool {
+        resume_point(&Objects::default(), self, now_ms).is_some()
+            && self.objects().is_some_and(|o| o.heads.is_empty() && o.pending.is_empty())
+    }
+
+    /// Run the normal candidate fold over just the new entry. The caller has
+    /// established that this entry extends a complete, locally folded prefix.
+    fn judge_home_append(&self, entry: &Entry, now_ms: i64) -> Option<Verdict> {
+        work::verification();
+        let mut verdict = resume_unchanged(&Objects::default(), self, now_ms)?;
+        let st = verdict.state.take()?;
+        let prepared = st.prepared.clone();
+        let by_seq = BTreeMap::from([(entry.seq, vec![Ok(entry.clone())])]);
+        let folder = Folder {
+            libraries: &self.libraries,
+            prepared,
+            by_seq: &by_seq,
+            fork_entries: OnceCell::new(),
+            parse_failures: &BTreeMap::new(),
+            pending: &state::Pending::default(),
+            heads: &state::HeadSet::default(),
+            now_ms,
+        };
+        let next = folder.run(Some(st), &mut verdict, true);
+        finish_verdict(&mut verdict, next, self);
+        if verdict.stopped.is_none() {
+            verdict.required_version = None;
+        }
+        Some(verdict)
     }
 }
 
@@ -466,6 +575,8 @@ pub struct Verdict {
     pub state: Option<State>,
     /// Why verification stopped, if it did before the branch ended.
     pub stop: Option<Stop>,
+    /// Refused law, successor and post-freeze envelopes by SHA-256 of the received bytes.
+    pub set_aside: BTreeMap<String, Failure>,
     /// The persisted high-water mark is not on this branch, or beyond it (§13.3).
     pub rollback: bool,
     /// Only unauthenticated candidates failed at the next sequence.
@@ -487,6 +598,8 @@ pub struct Verdict {
     /// before may stay on screen, marked as from a stopped account. A home follows §13.6.
     /// Derived from [`Verdict::stop`]; [`Persisted`] carries it in the checkpoint.
     pub stopped: Option<u64>,
+    /// The release that introduced the authenticated entry's declared format, when known.
+    pub(crate) required_version: Option<String>,
 }
 impl Verdict {
     /// Input for a local action builder. The complete set stays held for reporting and replay.
@@ -548,7 +661,61 @@ pub(crate) struct Entry {
     pub raw: Vec<u8>,
 }
 
-fn parse_entry(bytes: &[u8]) -> Result<Entry, Failure> {
+impl Entry {
+    fn is_enactment(&self) -> bool {
+        self.is_law() && self.env.value["operation"] == "enact"
+    }
+    fn needs_law_recording(&self) -> bool {
+        self.is_law()
+            && matches!(
+                self.env.value["operation"].as_str(),
+                Some("propose" | "proposeRecovery" | "act")
+            )
+    }
+
+    fn is_law_act(&self) -> bool {
+        self.is_law() && self.env.value["operation"] == "act"
+    }
+
+    fn is_law(&self) -> bool {
+        self.env.value["protocol"] == law::PROTOCOL && self.kind == "law"
+    }
+}
+
+/// Release names for formats whose first reader is known. A kind suffix is not a release number.
+pub(crate) fn entry_format_version(kind: &str) -> Option<&'static str> {
+    match kind {
+        "namespace.add.v2" | "kind.update" | "member.link" => Some("0.6.0"),
+        _ => None,
+    }
+}
+
+/// A displayable release is a canonical numeric triplet strictly ahead of this build.
+/// A release of the same triplet is newer than a prerelease of that triplet.
+pub(crate) fn newer_release(version: &str) -> bool {
+    fn triplet(version: &str) -> Option<[u32; 3]> {
+        let mut parts = version.split('.');
+        let mut numbers = [0; 3];
+        for number in &mut numbers {
+            let part = parts.next()?;
+            if part.is_empty()
+                || (part.len() > 1 && part.starts_with('0'))
+                || !part.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            *number = part.parse().ok()?;
+        }
+        parts.next().is_none().then_some(numbers)
+    }
+    let running = env!("CARGO_PKG_VERSION").split('+').next().unwrap_or_default();
+    let (base, prerelease) = running.split_once('-').map_or((running, false), |(base, _)| (base, true));
+    triplet(version).zip(triplet(base)).is_some_and(|(required, current)| {
+        required > current || (required == current && prerelease)
+    })
+}
+
+pub(crate) fn parse_entry(bytes: &[u8]) -> Result<Entry, Failure> {
     use crate::v05::encoding::bounds::AUTHORITY_BODY;
     let env = AuthEnvelope::parse(
         bytes,
@@ -556,9 +723,20 @@ fn parse_entry(bytes: &[u8]) -> Result<Entry, Failure> {
         AUTHORITY_BODY.saturating_mul(2),
         false,
     )?;
+    entry_from_envelope(env, bytes)
+}
+
+fn entry_from_envelope(env: AuthEnvelope, bytes: &[u8]) -> Result<Entry, Failure> {
     let (h, _) = crate::v05::members::AuthorityHeader::split(env.value.clone())?;
-    if h.protocol != "colophon/authority/5" {
-        return Err(crate::v05::malformed("not a colophon/authority/5 entry"));
+    let expected = if h.kind == "law" {
+        law::PROTOCOL
+    } else {
+        "colophon/authority/5"
+    };
+    if h.protocol != expected {
+        return Err(crate::v05::malformed(
+            "unknown authority entry version or kind",
+        ));
     }
     Ok(Entry {
         raw: bytes.to_vec(),
@@ -598,15 +776,14 @@ pub fn resumes_unchanged(objects: &Objects, persisted: &Persisted, now_ms: i64) 
 /// The checkpointed state [`replay_resumed`] would resume from and fold nothing onto, when that is
 /// certain without reading a held object: this process folded the checkpoint itself
 /// (`Persisted::folded_here`), nothing comes in with the call (no entry, pending
-/// object or head), the checkpoint has no conflict, held candidate or stop, the clock
-/// has not gone back, and the checkpoint holds exactly one entry per verified seq.
+/// object or head), the checkpoint has no conflict, held candidate, stop or set-aside law entry,
+/// the clock has not gone back, and the checkpoint holds exactly one entry per verified seq.
 ///
 /// Every state a checkpoint holds was verified from the objects it holds (they are merged into
 /// it before the verdict is taken, and none is ever dropped), so each verified seq has at least
 /// one held entry, the one whose digest the history names. That holds for checkpoints this process
 /// folded; one read from bytes may come from another verifier, or be inconsistent, and is never
 /// taken here until it is rebuilt. With as many entries as seqs, every
-/// held entry is that entry: none sits beyond the history, none fails to parse, and none is a
 /// held entry is that entry: none sits beyond the history and none fails to parse.
 fn resume_point<'a>(objects: &Objects, persisted: &'a Persisted, now_ms: i64) -> Option<&'a State> {
     let cp = persisted.checkpoint.as_ref()?;
@@ -616,6 +793,7 @@ fn resume_point<'a>(objects: &Objects, persisted: &'a Persisted, now_ms: i64) ->
         && objects.pending.is_empty()
         && objects.heads.is_empty()
         && !cp.conflicts
+        && !cp.law_set_aside
         && cp.held_until.is_none()
         && cp.stopped.is_none()
         && persisted.stop_floor.is_none()
@@ -633,15 +811,14 @@ fn resume_unchanged(objects: &Objects, persisted: &Persisted, now_ms: i64) -> Op
         state: None,
         stop: None,
         rollback: false,
+        set_aside: BTreeMap::new(),
         unverified_suffix: false,
         conflicts: Vec::new(),
         held_until: None,
         stopped: None,
+        required_version: persisted.required_version(),
     };
-    let mut st = saved.clone();
-    st.prepared = crate::v05::signature::PreparedKeys::default();
-    let st = Some(st);
-    finish_verdict(&mut verdict, st, persisted);
+    finish_verdict(&mut verdict, Some(saved.clone()), persisted);
     Some(verdict)
 }
 
@@ -658,6 +835,7 @@ fn finish_verdict(verdict: &mut Verdict, st: Option<State>, persisted: &Persiste
     // whatever entry follows it (§1 "A stop", §20). The branch and the state run through the
     // entry that made the raise final; the stop names the raise.
     if let Some(r) = st.as_ref().and_then(State::stopped_at) {
+        verdict.required_version = None;
         verdict.unverified_suffix = false;
         verdict.stop = Some(Stop::Failed {
             seq: r,
@@ -676,13 +854,34 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
     let incoming = objects;
     let all_objects = merged_objects(objects, persisted);
     let objects = &all_objects;
+    let checkpoint = persisted
+        .checkpoint
+        .as_ref()
+        .and_then(|cp| cp.state.as_ref().map(|saved| (cp, saved)));
+    let mut retained_folded = true;
+    let mut retained_law = false;
     // Parse every entry; group candidates by (seq, previous). Unparseable entries are kept as
     // failures at their seq when nothing valid stands there.
     let mut by_seq: BTreeMap<u64, Vec<Result<Entry, Failure>>> = BTreeMap::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut parse_failures: BTreeMap<u64, (String, Failure)> = BTreeMap::new();
-    for bytes in &objects.entries {
-        match parse_entry(bytes) {
+    let mut set_aside = BTreeMap::new();
+    for (index, bytes) in objects.entries.iter().enumerate() {
+        let parsed = parse_entry(bytes);
+        // Merging appends new objects after the retained ones. A saved history
+        // may have fewer retained envelopes, but each must name a folded body.
+        if let Some((cp, saved)) = checkpoint {
+            if index < cp.objects.entries.len() {
+                retained_law |= parsed.as_ref().is_ok_and(Entry::is_law);
+                retained_folded &= parsed.as_ref().is_ok_and(|entry| {
+                    usize::try_from(entry.seq - 1)
+                        .ok()
+                        .and_then(|i| saved.history().get(i))
+                        == Some(&entry.env.digest)
+                });
+            }
+        }
+        match parsed {
             Ok(e) => {
                 // One body under several envelopes is one object (§2.2); every envelope is
                 // kept and judged, in byte order, so that a keyless envelope over a real
@@ -694,8 +893,13 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
             Err(f) => {
                 // Position from the raw body when the header doesn't parse. Several failures at
                 // one seq: the one with the lowest envelope digest, so input order never matters.
-                let seq = state::raw_seq(bytes).unwrap_or(0);
+                let body = state::raw_body(bytes);
+                let seq = body.as_ref().and_then(|v| v["seq"].as_u64()).unwrap_or(0);
                 let d = crate::v05::encoding::digest(bytes);
+                if body.is_some_and(|v| v["protocol"] == law::PROTOCOL || v["kind"] == "law") {
+                    set_aside.insert(d, f);
+                    continue;
+                }
                 match parse_failures.get(&seq) {
                     Some((old, _)) if old <= &d => {}
                     _ => {
@@ -719,42 +923,56 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         state: None,
         stop: None,
         rollback: false,
+        set_aside,
         unverified_suffix: false,
         conflicts: Vec::new(),
         held_until: None,
         stopped: None,
+        required_version: None,
     };
     let mut st: Option<State> = None;
     let mut resumed = false;
-    let prepared = crate::v05::signature::PreparedKeys::default();
     // Fast path: append to the verified folded state. An earlier candidate, new head,
     // prior conflict, or backwards clock requires replay of the retained objects. In
     // particular a high-water marker never freezes a provisional branch.
-    if let Some(cp) = &persisted.checkpoint {
-        if let Some(saved) = &cp.state {
-            let retained: std::collections::BTreeSet<&Vec<u8>> =
-                cp.objects.entries.iter().collect();
-            let safe = !cp.conflicts
-                && cp.held_until.is_none_or(|t| now_ms < t)
-                && now_ms >= cp.now_ms
-                && incoming.heads.iter().all(|h| cp.objects.heads.contains(h))
-                && incoming.entries.iter().all(|b| {
-                    retained.contains(b)
-                        || parse_entry(b).is_ok_and(|e| e.seq > saved.history().len() as u64)
-                });
-            if safe {
-                verdict.branch = saved.history().to_vec();
-                st = Some(saved.clone());
-                resumed = true;
-            }
+    if let Some((cp, saved)) = checkpoint {
+        let retained: std::collections::BTreeSet<&Vec<u8>> = cp.objects.entries.iter().collect();
+        // Recreate a proposal's ordering home from its place in the fold on reopen.
+        // Newly supplied receipts can also change the earliest authenticated recording.
+        let law_evidence = retained_law || saved.adopted();
+        let safe = retained_folded
+            && (!law_evidence || (persisted.folded_here && incoming.pending.is_empty()))
+            && !cp.conflicts
+            && !cp.law_set_aside
+            && cp.held_until.is_none_or(|t| now_ms < t)
+            && now_ms >= cp.now_ms
+            && incoming.heads.iter().all(|h| cp.objects.heads.contains(h))
+            && incoming.entries.iter().all(|b| {
+                retained.contains(b)
+                    || parse_entry(b).is_ok_and(|e| e.seq > saved.history().len() as u64)
+            });
+        if safe {
+            verdict.branch = saved.history().to_vec();
+            verdict.required_version = persisted.required_version();
+            st = Some(saved.clone());
+            resumed = true;
         }
     }
+    // Only a locally folded prefix retains prepared public points. Each signature is
+    // verified on its own bytes, and a restored checkpoint starts with an empty cache.
+    let prepared = st
+        .as_ref()
+        .filter(|_| persisted.folded_here)
+        .map(|s| s.prepared.clone())
+        .unwrap_or_default();
     if let Some(s) = &mut st {
         s.prepared = prepared.clone();
     }
     let folder = Folder {
+        libraries: &persisted.libraries,
         prepared,
         by_seq: &by_seq,
+        fork_entries: OnceCell::new(),
         parse_failures: &parse_failures,
         pending: &pending,
         heads: &heads,
@@ -762,6 +980,9 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
     };
     let st = folder.run(st, &mut verdict, true);
     finish_verdict(&mut verdict, st, persisted);
+    if verdict.stopped.is_none() {
+        verdict.required_version = None;
+    }
     (verdict, resumed)
 }
 
@@ -778,8 +999,10 @@ fn stopped_at(stop: &Option<Stop>) -> Option<u64> {
 
 /// What a fold over the held entries needs: the candidates by seq, the held objects and the clock.
 struct Folder<'a> {
+    libraries: &'a law::LibrarySnapshot,
     prepared: crate::v05::signature::PreparedKeys,
     by_seq: &'a BTreeMap<u64, Vec<Result<Entry, Failure>>>,
+    fork_entries: OnceCell<Vec<&'a Entry>>,
     parse_failures: &'a BTreeMap<u64, (String, Failure)>,
     pending: &'a state::Pending,
     heads: &'a state::HeadSet,
@@ -805,8 +1028,13 @@ impl Folder<'_> {
                         .collect()
                 })
                 .unwrap_or_default();
+            let frozen = st.as_ref().is_some_and(State::combined_frozen);
             if candidates.is_empty() {
+                if frozen {
+                    break;
+                }
                 if let Some((_, f)) = self.parse_failures.get(&seq) {
+                    verdict.required_version = None;
                     verdict.unverified_suffix = st.is_some();
                     verdict.stop = Some(Stop::Failed {
                         seq,
@@ -834,21 +1062,26 @@ impl Folder<'_> {
                 let mut chosen_ok: Option<(&Entry, State)> = None;
                 let mut first_result: Option<(&Entry, state::Outcome)> = None;
                 for e in group {
-                    let r = match &st {
-                        None => state::genesis(e, now_ms, &self.prepared),
-                        Some(s) => state::apply(
-                            s,
-                            e,
-                            self.pending,
-                            self.heads,
-                            by_seq_all(self.by_seq),
-                            now_ms,
-                        ),
+                    let r = match &mut st {
+                        None => state::genesis(e, now_ms, &self.prepared).map(|mut s| {
+                            s.libraries = self.libraries.clone();
+                            s
+                        }),
+                        Some(s) if groups.len() == 1 && group.len() == 1 => {
+                            state::apply_in_place(s, e, self.pending, self.heads, now_ms)
+                                .map(|()| st.take().expect("a candidate applied to existing state"))
+                        }
+                        Some(s) => state::apply(s, e, self.pending, self.heads, now_ms),
                     };
                     match r {
                         Ok(next) => {
                             chosen_ok = Some((*e, next));
                             break;
+                        }
+                        Err(state::Outcome::Fail(f)) if frozen || e.is_law() || e.kind == CombinedLibrary::KIND => {
+                            verdict
+                                .set_aside
+                                .insert(crate::v05::encoding::digest(&e.raw), f);
                         }
                         Err(state::Outcome::Fail(f))
                             if !matches!(f, Failure::NewerFormat(_))
@@ -897,6 +1130,12 @@ impl Folder<'_> {
             let chosen = match valid.len() {
                 0 => {
                     verdict.unverified_suffix = first_failure.is_none() && unverified.is_some();
+                    verdict.required_version = first_failure.as_ref().and_then(|(stop, entry)| {
+                        stopped_at(&Some(stop.clone()))
+                            .and_then(|_| entry_format_version(&entry.kind))
+                            .filter(|version| newer_release(version))
+                            .map(str::to_owned)
+                    });
                     verdict.stop = first_failure.map(|(s, _)| s).or(unverified);
                     break;
                 }
@@ -907,7 +1146,7 @@ impl Folder<'_> {
                             s,
                             &valid,
                             self.heads,
-                            by_seq_all(self.by_seq),
+                            self.fork_entries.get_or_init(|| by_seq_all(self.by_seq)),
                             self.pending,
                             now_ms,
                         )
@@ -931,6 +1170,8 @@ impl Folder<'_> {
                                     valid[i].0.env.digest.clone(),
                                     losers,
                                 ));
+                                // Fold the selected branch below, including any stop and its
+                                // version. The look-ahead verdict only chooses the branch.
                                 Some(valid.swap_remove(i))
                             }
                             None => {
@@ -975,10 +1216,12 @@ impl Folder<'_> {
                 state: None,
                 stop: None,
                 rollback: false,
+                set_aside: BTreeMap::new(),
                 unverified_suffix: false,
                 conflicts: Vec::new(),
                 held_until: None,
                 stopped: None,
+                required_version: None,
             };
             sub.branch.push(e.env.digest.clone());
             let end = self.run(Some(next.clone()), &mut sub, false);
@@ -1052,6 +1295,126 @@ mod tests {
         }
     }
     const NOW: i64 = 1_795_132_800_000; // 2026-11-20T00:00:00Z
+
+    #[test]
+    fn an_in_place_grant_commits_only_after_freshness_and_law_checks() {
+        let objects = vector("f2-end-sessions-current-unknown-field");
+        let genesis = parse_entry(&objects.entries[0]).unwrap();
+        let grant = parse_entry(&objects.entries[1]).unwrap();
+        assert_eq!(grant.kind, "grant");
+        let pending = state::Pending::default();
+        let heads = state::HeadSet::default();
+        let mut before = state::genesis(&genesis, NOW, &Default::default()).unwrap();
+        let bytes = serde_json::to_vec(&before).unwrap();
+        let early = grant.issued - 60_001;
+        let result = state::apply_in_place(&mut before, &grant, &pending, &heads, early);
+        assert!(
+            matches!(result, Err(state::Outcome::Held(reason)) if reason == "issued more than 60 s ahead")
+        );
+        assert_eq!(serde_json::to_vec(&before).unwrap(), bytes);
+
+        let mut guarded = serde_json::to_value(&before).unwrap();
+        guarded["constitution"]["directory"] =
+            serde_json::to_value(&before.keyring.controllers).unwrap();
+        guarded["constitution"]["law"]["amendDelay"] = serde_json::json!(1);
+        let mut guarded: State = serde_json::from_value(guarded).unwrap();
+        let guarded_bytes = serde_json::to_vec(&guarded).unwrap();
+        let result = state::apply_in_place(&mut guarded, &grant, &pending, &heads, NOW);
+        assert!(
+            matches!(result, Err(state::Outcome::Fail(Failure::Malformed(reason))) if reason == "install the member grant through propose and enact first")
+        );
+        assert_eq!(serde_json::to_vec(&guarded).unwrap(), guarded_bytes);
+
+        let copied = state::apply(&before, &grant, &pending, &heads, NOW).unwrap();
+        state::apply_in_place(&mut before, &grant, &pending, &heads, NOW).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&before).unwrap(),
+            serde_json::to_vec(&copied).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_locally_folded_checkpoint_keeps_public_tables_until_reopen() {
+        let mut objects = vector("f2-unknown-kind-single-approve");
+        objects.entries.truncate(2);
+        let saved = Persisted::checkpoint(&objects, &Persisted::default(), NOW);
+        let bytes = saved.to_bytes().unwrap();
+        assert!(resumes_unchanged(&Objects::default(), &saved, NOW));
+        let warm = verify_history(&Objects::default(), &saved, NOW).state.unwrap();
+        assert!(warm.prepared.len() > 0);
+        let restored = Persisted::from_bytes(&bytes).unwrap();
+        assert!(!restored.folded_here);
+        let cold = verify_history(&Objects::default(), &restored, NOW).state.unwrap();
+        assert_eq!(cold.prepared.len(), 0);
+        assert_eq!(restored.to_bytes().unwrap(), bytes);
+        assert_eq!(
+            serde_json::to_vec(&warm).unwrap(),
+            serde_json::to_vec(&cold).unwrap()
+        );
+    }
+
+    #[test]
+    fn checkpoint_resumes_with_a_missing_retained_legacy_entry() {
+        let objects = vector("f2-unknown-kind-single-approve");
+        let mut saved = Persisted::checkpoint(&objects, &Persisted::default(), NOW);
+        let checkpoint = saved.checkpoint.as_mut().unwrap();
+        let history = checkpoint.state.as_ref().unwrap().history().to_vec();
+        checkpoint.objects.entries.clear();
+        let saved = Persisted::from_bytes(&saved.to_bytes().unwrap()).unwrap();
+        let (verdict, resumed) = replay_resumed(&Objects::default(), &saved, NOW);
+        assert!(resumed);
+        assert_eq!(verdict.branch, history);
+        assert!(verdict.stop.is_none());
+    }
+
+    #[test]
+    fn checkpoint_replays_to_report_a_law_entry_set_aside() {
+        use crate::v05::encoding::digest;
+        let mut objects = vector("f2-unknown-kind-single-approve");
+        let initial = verify_history(&objects, &Persisted::default(), NOW)
+            .state
+            .unwrap();
+        objects.entries.retain(|raw| {
+            parse_entry(raw).is_ok_and(|entry| initial.history().contains(&entry.env.digest))
+        });
+        let law = initial.law_in_force();
+        let unsigned = law::signed_body(
+            &initial,
+            law::Change::Amend(law),
+            &law::statement(&initial, law),
+            &[],
+            &BTreeMap::new(),
+            initial.keyring().controllers.keys().next().unwrap(),
+            initial.last_issued_ms(),
+        )
+        .unwrap();
+        let envelope = crate::v05::write::envelope(&unsigned, None, &[], &[]).unwrap();
+        objects.entries.push(envelope.clone());
+        let saved = Persisted::checkpoint(&objects, &Persisted::default(), NOW);
+        let saved = Persisted::from_bytes(&saved.to_bytes().unwrap()).unwrap();
+        let (verdict, resumed) = replay_resumed(&Objects::default(), &saved, NOW);
+        assert!(!resumed);
+        assert!(verdict.set_aside.contains_key(&digest(&envelope)));
+        assert!(verdict.state.is_some());
+        assert!(verdict.stop.is_none());
+    }
+
+    /// A 0.6 checkpoint (format 11, no constitution in its state) is not read as current: a
+    /// home folds it again from its objects, and a device rebuilds it, instead of refusing it.
+    #[test]
+    fn a_checkpoint_without_a_constitution_is_folded_again() {
+        let objects = vector("f2-unknown-kind-single-approve");
+        let saved = Persisted::checkpoint(&objects, &Persisted::default(), NOW);
+        let mut old: serde_json::Value = serde_json::from_slice(&saved.to_bytes().unwrap()).unwrap();
+        old["version"] = serde_json::json!(11);
+        let state = old["state"].as_object_mut().unwrap();
+        assert!(state.remove("constitution").is_some());
+        let bytes = serde_json::to_vec(&old).unwrap();
+        assert!(Persisted::from_bytes(&bytes).is_err());
+        let folded = Persisted::refold_other_format(&bytes).unwrap();
+        let again = Persisted::from_bytes(&folded.to_bytes().unwrap()).unwrap();
+        assert_eq!(again.to_bytes().unwrap(), saved.to_bytes().unwrap());
+    }
 
     /// §1 "A stop": a `newerFormat` authority entry stops the reader at its seq, and the
     /// checkpoint carries it across a save and a load.

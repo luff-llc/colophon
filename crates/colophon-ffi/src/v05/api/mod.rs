@@ -44,7 +44,7 @@ mod verify;
 mod websocket;
 
 pub use action::AccountAction;
-pub use create::{account_default_policy, AccountCreation};
+pub use create::{account_check_library_expiry, account_default_policy, AccountCreation};
 pub use engine::{AccountBlobWriter, AccountEngine, AccountLiveWrite};
 pub use fault::{AccountError, REFUSAL_REASONS};
 pub use gateway::*;
@@ -329,4 +329,12 @@ pub(crate) fn guard<T>(f: impl FnOnce() -> Result<T, AccountError>) -> Result<T,
             "an internal error; the object may be unusable",
         )),
     }
+}
+
+fn modules() -> colophon_core::domain::ModuleRegistry {
+    colophon_core::domain::ModuleRegistry::default()
+        .with(&colophon_saved::ReadingSaved)
+        .with(&colophon_listening::ListeningPodcasts)
+        .with(&colophon_notes::Notes)
+        .with(&colophon_books::ReadingBooks)
 }

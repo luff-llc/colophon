@@ -219,13 +219,15 @@ public struct SetHolding: BooksDomainCommand {
     public var format: DomainNullable<SetHoldingFormat>?
     public var id: String
     public var ownership: SetHoldingOwnership
+    public var place: DomainNullable<String>?
     public var via: DomainNullable<String>?
     public var additionalFields: [String: DomainJSON]
-    public init(expect: DomainNullable<String>? = nil, format: DomainNullable<SetHoldingFormat>? = nil, id: String, ownership: SetHoldingOwnership, via: DomainNullable<String>? = nil, additionalFields: [String: DomainJSON] = [:]) {
+    public init(expect: DomainNullable<String>? = nil, format: DomainNullable<SetHoldingFormat>? = nil, id: String, ownership: SetHoldingOwnership, place: DomainNullable<String>? = nil, via: DomainNullable<String>? = nil, additionalFields: [String: DomainJSON] = [:]) {
         self.expect = expect
         self.format = format
         self.id = id
         self.ownership = ownership
+        self.place = place
         self.via = via
         self.additionalFields = additionalFields
     }
@@ -235,21 +237,23 @@ public struct SetHolding: BooksDomainCommand {
         format = c.contains(.init("format")) ? try c.decode(DomainNullable<SetHoldingFormat>.self, forKey: .init("format")) : nil
         id = try c.decode(String.self, forKey: .init("id"))
         ownership = try c.decode(SetHoldingOwnership.self, forKey: .init("ownership"))
+        place = c.contains(.init("place")) ? try c.decode(DomainNullable<String>.self, forKey: .init("place")) : nil
         via = c.contains(.init("via")) ? try c.decode(DomainNullable<String>.self, forKey: .init("via")) : nil
         additionalFields = [:]
-        let known: Set<String> = ["expect", "format", "id", "ownership", "via"]
+        let known: Set<String> = ["expect", "format", "id", "ownership", "place", "via"]
         for key in c.allKeys where !known.contains(key.stringValue) {
             additionalFields[key.stringValue] = try c.decode(DomainJSON.self, forKey: key)
         }
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: DomainCodingKey.self)
-        let known: Set<String> = ["expect", "format", "id", "ownership", "via"]
+        let known: Set<String> = ["expect", "format", "id", "ownership", "place", "via"]
         for (key, value) in additionalFields where !known.contains(key) { try c.encode(value, forKey: .init(key)) }
         try c.encodeIfPresent(expect, forKey: .init("expect"))
         try c.encodeIfPresent(format, forKey: .init("format"))
         try c.encode(id, forKey: .init("id"))
         try c.encode(ownership, forKey: .init("ownership"))
+        try c.encodeIfPresent(place, forKey: .init("place"))
         try c.encodeIfPresent(via, forKey: .init("via"))
     }
 }

@@ -34,6 +34,8 @@ AccountEngine.begin_end_sessions
 AccountEngine.begin_grant_transition
 AccountEngine.begin_import
 AccountEngine.begin_keyring
+AccountEngine.begin_law
+AccountEngine.begin_law_enact
 AccountEngine.begin_link
 AccountEngine.begin_link_member
 AccountEngine.begin_live_write
@@ -60,7 +62,14 @@ AccountEngine.blob_availability
 AccountEngine.blob_chunk
 AccountEngine.blob_manifest_json
 AccountEngine.budget_scope_unavailable
+AccountEngine.combine_import_pending
+AccountEngine.combine_import_scope
+AccountEngine.combine_new_plan_json
+AccountEngine.combine_plan_json
+AccountEngine.combine_run
 AccountEngine.controllers
+AccountEngine.copy_plan_json
+AccountEngine.copy_run
 AccountEngine.exchange_abort
 AccountEngine.exchange_answer
 AccountEngine.exchange_begin_call
@@ -73,6 +82,7 @@ AccountEngine.finish_live_write
 AccountEngine.finish_unlock_epochs
 AccountEngine.finish_unlock_slot
 AccountEngine.fork_candidates
+AccountEngine.has_import
 AccountEngine.head_digest
 AccountEngine.head_seq
 AccountEngine.history_json
@@ -82,6 +92,11 @@ AccountEngine.identity
 AccountEngine.is_locked
 AccountEngine.is_unlocked
 AccountEngine.latest_epoch
+AccountEngine.law_check_json
+AccountEngine.law_graph_json
+AccountEngine.law_preview_json
+AccountEngine.law_show_json
+AccountEngine.law_statement
 AccountEngine.ledger_json
 AccountEngine.live_heads
 AccountEngine.live_verdicts
@@ -124,6 +139,8 @@ AccountEngine.status
 AccountEngine.stream_begin_call
 AccountEngine.stream_client
 AccountEngine.suggest_signers
+AccountEngine.test_copy_expiry_ms
+AccountEngine.test_copy_law_json
 AccountEngine.tools_json
 AccountEngine.transfer_seed
 AccountEngine.verdict_of
@@ -267,6 +284,11 @@ WebSocketClient.send_text
 WebSocketClient.tick
 WebSocketClient.write_failed
 WebSocketClient.written
+callback:CombineSessionHost.import_batches
+callback:CombineSessionHost.publish
+callback:CombineSessionHost.sign
+callback:CombineSessionHost.sign_law
+callback:CombineSessionHost.store
 callback:HostSource.read
 callback:HostSource.read_blob
 enum:AccessKind.Read
@@ -294,6 +316,7 @@ enum:ActionKind.EndMySessions
 enum:ActionKind.EndSessions
 enum:ActionKind.Import
 enum:ActionKind.Keyring
+enum:ActionKind.Law
 enum:ActionKind.Link
 enum:ActionKind.LinkMember
 enum:ActionKind.MemberLinkProof
@@ -334,6 +357,7 @@ enum:ControllerRole.Recover
 enum:ControllerRole.Sign
 enum:ControllerRole.Unknown
 enum:CreateStage.Done
+enum:CreateStage.Expiry
 enum:CreateStage.Genesis
 enum:CreateStage.Prf
 enum:CreateStage.Rekey
@@ -511,6 +535,7 @@ error:AccountError.Reentered
 error:AccountError.Refused
 error:AccountError.Unavailable
 error:AccountError.WrongObject
+fn:account_check_library_expiry
 fn:account_controller_json
 fn:account_current_webauthn_controller
 fn:account_default_policy
@@ -528,6 +553,12 @@ fn:account_verify_member_link
 fn:account_verify_with_passkey
 fn:account_webauthn_check
 fn:account_webauthn_prf_input
+fn:books_import_preview
+fn:books_import_preview_files
+fn:books_import_writes
+fn:books_import_writes_files
+fn:books_lookup_rank
+fn:books_lookup_requests
 fn:library_tools_begin
 fn:library_tools_failed
 fn:library_tools_proposed
@@ -672,6 +703,7 @@ record:CreateParams
 record:CreateParams.add_threshold
 record:CreateParams.controllers
 record:CreateParams.count_by_holders
+record:CreateParams.expires
 record:CreateParams.label
 record:CreateParams.namespaces
 record:CreateParams.policy_json
@@ -792,6 +824,10 @@ record:KeyDescriptorView.form
 record:KeyDescriptorView.origins
 record:KeyDescriptorView.rp
 record:KeyDescriptorView.signing
+record:LibraryExpirySpec
+record:LibraryExpirySpec.expires_ms
+record:LibraryExpirySpec.home
+record:LibraryExpirySpec.staging_prefix
 record:ListedPath
 record:LiveHead
 record:LiveHead.author

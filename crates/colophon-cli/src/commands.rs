@@ -49,6 +49,13 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
     let wanted = wanted.as_deref();
     match &args.command {
         Command::Help => Ok(Reply::ok(json!({"ok": true, "usage": USAGE})).with_text(USAGE.into())),
+        Command::Version => {
+            let (version, commit) = (env!("CARGO_PKG_VERSION"), env!("COLOPHON_COMMIT"));
+            Ok(
+                Reply::ok(json!({"ok": true, "version": version, "commit": commit}))
+                    .with_text(format!("colophon {version} ({commit})")),
+            )
+        }
         Command::Join {
             invite,
             label,
@@ -144,6 +151,9 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
         Command::Sync => {
             let mut s = crate::join::open(env, select_member(&env.root, wanted)?)?;
             let synced = s.sync(env)?;
+            if let Some(detail) = synced.stopped {
+                return Err(CliError::refused("newerFormat", &detail));
+            }
             for f in &synced.faults {
                 env.say(f);
             }
@@ -158,7 +168,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             );
             Ok(Reply::ok(json!({
                 "ok": true, "stored": synced.stored, "changed": synced.changed,
-                "faults": synced.faults, "standing": s.state.standing,
+                "faults": synced.faults, "warnings": synced.warnings, "standing": s.state.standing,
             }))
             .with_text(text))
         }
@@ -199,8 +209,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
         }
         Command::Leave { yes } => leave(env, wanted, *yes),
         Command::Migrate { from } => {
-            let (value, text) =
-                crate::migrate::migrate(env, std::path::Path::new(from), wanted)?;
+            let (value, text) = crate::migrate::migrate(env, std::path::Path::new(from), wanted)?;
             Ok(Reply::ok(value).with_text(text))
         }
         Command::Ext { name, rest } => crate::owner::run(env, wanted, name, rest),
@@ -221,7 +230,7 @@ pub fn call_tool(
     publish: bool,
 ) -> CliResult<Reply> {
     let result = s.call(tool, input, request_id).map_err(|e| {
-        if e.reason() == "notGranted" && Account::has_tool(tool) {
+        if e.reason() == "notGranted" && Account::has_tool(&crate::modules(), tool) {
             CliError::refused("outOfScope", "This tool is not offered to this member")
         } else {
             e

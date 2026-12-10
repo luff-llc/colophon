@@ -85,7 +85,8 @@ tested against the owner's own library.
    - `kind.update` needs the control rule and carries the namespace and complete replacement
      document. A higher version can add optional fields, widen bounds, or add allowed
      transitions and writers. The merge rule, required fields and existing conditions stay
-     fixed. Each operation uses the document at its cited authority. Updates in the v2 format
+     fixed. From 0.7 a `kind.update` can also add a kind the namespace does not declare yet (at
+     most 64 per namespace); records citing authority before it find no such kind. Each operation uses the document at its cited authority. Updates in the v2 format
      can use versions 3 and higher. A v1-only reader answers `newerFormat` on the new entry kinds.
    - Queries are `read`, `kinds`, `get {kind, id}`, `list {kind, limit, cursor}` and
      `invalidOperations {}`. The last query lists each operation the kind fold rejected,
@@ -231,12 +232,23 @@ Decided by default on 3 December (the first option of each); the owner may revis
   Only controllers can raise the version, so a member can never stop other readers.
 - One unreadable entry never stops a library (6 December 2026, galley issue 178). A home that
   cannot read an authenticated authority entry sets it aside: it refuses it with `newerFormat`,
-  keeps none of it and is not stopped, so every other device keeps working; it takes the entry
-  once it is updated. This replaces 0.5 §13.6's permanent stop for an unknown entry; a final
-  layout raise still stops a home. A device stopped for the account keeps its reads, and a write
-  says "Update to a newer Colophon to keep writing to this library".
+  remembers when it first saw the signed body, and keeps serving the library. The home
+  stores no entry bytes and neither serves nor applies the entry. Its HTTP refusal includes
+  `Colophon-Diagnostic` and, when the required release is known, `Colophon-Required-Version`.
+  The device keeps the entry, reports a warning and offers it again on later passes. After
+  an upgrade the home verifies the entry again and uses the remembered sighting for the
+  300-second deadline on immediate entries. A final layout raise still stops a home. A stopped device
+  keeps its verified reads. Its writes say "Update to Colophon <version> to keep writing to this
+  library" when the entry identifies a required release, or ask for a newer Colophon otherwise.
 - Every signed object names its algorithms. Nothing is implied by the version alone.
 - Identifiers are derived from keys and content, never assigned by a host.
+
+## Display names
+
+An account can declare the catalog namespace `library.names` and publish its `names` record.
+The default kinds-v2 writer rule lets a member with write access and a verified local controller
+link change labels. Readers need ordinary read access to this namespace. Account IDs, key IDs,
+grants and trust records keep their existing meanings when a label changes.
 
 ## Compatibility with wider standards
 

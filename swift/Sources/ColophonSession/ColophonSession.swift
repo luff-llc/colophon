@@ -15,6 +15,7 @@ import Observation
     public private(set) var libraryID: String?
     public private(set) var memberID: String?
     public private(set) var members: [AccountMember] = []
+    private(set) var combinedInto: LibrarySuccessor?
     private(set) var libraryKeys: [Controller] = []
     /// The library's current passkeys that can change its keys, as verified history names them: cosigners for
     /// `addController(cosigners:)` (`PasskeyProvider(descriptor: KeyDescriptor(passkey:))`).
@@ -77,6 +78,7 @@ import Observation
     /// A test seam: awaited by every refresh after the worker answered and before its outcome is published. Nil outside tests.
     @ObservationIgnored var refreshWillFinish: (@MainActor () async throws -> Void)?
     @ObservationIgnored private var retryCreate = false
+    @ObservationIgnored private var retryExpiry: LibraryExpirySpec?
 
     public convenience init(configuration: SessionConfiguration) { self.init(configuration: configuration, expectedAccount: nil) }
 
@@ -165,15 +167,20 @@ import Observation
     /// `docs/session.md`); the second unlock is one function and goes away with the engine constructor
     /// over a created account.
     public func create() async {
+        await create(expires: nil)
+    }
+
+    func create(expires: LibraryExpirySpec?) async {
         await restore()
         guard phase == .noLibrary else { return }
         retryCreate = true
+        retryExpiry = expires
         phase = .creating
         let lease = context
         do {
-            let snapshot = try await worker.create()
+            let snapshot = try await worker.create(expires: expires)
             guard lease == context else { return }
-            apply(snapshot); retryCreate = false; await startWatching(); startSyncLoop(); startDueLoop()
+            apply(snapshot); retryCreate = false; retryExpiry = nil; await startWatching(); startSyncLoop(); startDueLoop()
             if homesConfigured, let registered = try? await worker.registerRoutes() { apply(registered) }
         } catch {
             if lease == context {
@@ -185,7 +192,7 @@ import Observation
     /// Retries the lifecycle action that failed, including an interrupted create.
     public func retry() async {
         await refresh()
-        if retryCreate, phase == .noLibrary { await create() }
+        if retryCreate, phase == .noLibrary { await create(expires: retryExpiry) }
     }
     public var observedRevision: ObservedRevision { .init(context: context, revision: revision, namespaces: namespaceRevisions) }
 
@@ -433,7 +440,7 @@ import Observation
     /// write access to it, when this device holds the library's own key as a device key. A passkey owner is never asked:
     /// nothing happens then, and another device or the CLI declares it. Safe to call on every open; it writes only what is
     /// missing.
-    public func ensureCatalog(_ catalog: [CatalogNamespace] = LibraryCatalog.namespaces) async throws {
+    public func ensureCatalog(_ catalog: [CatalogNamespace] = LibraryCatalog.defaultNamespaces) async throws {
         await restore()
         let lease = context
         // Housekeeping, not a command the person gave: a failure is thrown to the caller and not shown as `lastError`.
@@ -473,6 +480,34 @@ import Observation
         guard hasUsableContent else { throw SessionError.notReady }
         return try await worker.tools()
     }
+    /// Writes a display label using this member's existing grant and local controller link.
+    @discardableResult public func rename(_ id: String, _ name: String) async throws -> WriteReceipt {
+        let (result, observed) = try await queryObserving(
+            namespace: "library.names", name: "get", arguments: Data(#"{"kind":"names","id":"names"}"#.utf8)
+        )
+        let record = try JSONSerialization.jsonObject(with: result, options: .fragmentsAllowed) as? [String: Any]
+        guard record?["ok"] as? Bool != false else { throw SessionError.invalidCommand }
+        let value = record?["value"] as? [String: Any]
+        var labels = value?["labels"] as? [String: String] ?? [:]
+        labels[id] = name
+        struct Names: Encodable, Sendable {
+            let id = "names"
+            let labels: [String: String]
+        }
+        let command = try DomainCommand(namespace: "library.names", kind: "names", payload: Names(labels: labels))
+        return try await perform(command, observed: observed)
+    }
+
+    /// A display label or the short ID. Keep the ID visible when confirming an identity.
+    public func displayName(_ id: String) async -> String {
+        let fallback = String(id.prefix(8))
+        guard let arguments = try? JSONEncoder().encode(["id": id]),
+              let result = try? await query(namespace: "library.names", name: "displayName", arguments: arguments),
+              let label = (try? JSONDecoder().decode([String: String].self, from: result))?["name"]
+        else { return fallback }
+        return label
+    }
+
     /// Reads a bounded core query. Results are fenced against namespace and identity changes.
     public func query(namespace: String, name: String, arguments: Data) async throws -> Data {
         await restore()
@@ -1047,6 +1082,7 @@ import Observation
         phase = snapshot.phase; revision = snapshot.revision; namespaceRevisions = snapshot.namespaceRevisions
         if snapshot.phase.isStopped { syncState = .disabled }
         libraryID = snapshot.libraryID ?? libraryID; memberID = snapshot.memberID ?? memberID
+        combinedInto = snapshot.combinedInto
         libraryKeys = snapshot.controllers; libraryOwnerSlots = snapshot.ownerSlots
         members = snapshot.members; requests = snapshot.requests; notices = snapshot.notices; homes = snapshot.homes
         var duties = snapshot.duties; duties.submissions = submissions.values.sorted { $0.object < $1.object }; self.duties = duties
@@ -1056,7 +1092,7 @@ import Observation
         lastError = nil
     }
     private func invalidateContext() {
-        context = UUID(); usable = false; members = []; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
+        context = UUID(); usable = false; members = []; combinedInto = nil; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
         for invalidate in caches.values { invalidate([], true) }
     }
     /// A read the engine refused as malformed is the caller's mistake (an argument outside the query's

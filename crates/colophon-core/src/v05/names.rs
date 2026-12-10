@@ -1,0 +1,87 @@
+//! The account's optional display-name record. These values are presentation data.
+
+use super::{encoding::is_lower_hex, malformed, Result};
+use serde_json::{json, Value};
+use unicode_normalization::{is_nfkc, UnicodeNormalization};
+
+/// The names namespace in the shared kinds catalog.
+pub const NAMESPACE: &str = "library.names";
+/// The kind and singleton record ID.
+pub const RECORD: &str = "names";
+/// The maximum length of a display name in UTF-8 bytes.
+pub const MAX_NAME_BYTES: usize = 96;
+
+/// The ordinary kinds query that reads the singleton.
+pub fn record_args() -> Value {
+    json!({"kind": RECORD, "id": RECORD})
+}
+
+fn valid_id(id: &str) -> bool {
+    is_lower_hex(id, 32) || is_lower_hex(id, 64)
+}
+
+fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}'..='\u{1160}' |
+        '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' |
+        '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' |
+        '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' |
+        '\u{fff0}'..='\u{fff8}' | '\u{1bca0}'..='\u{1bca3}' |
+        '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Normalize input to NFC and reject blank, oversized, control, invisible and compatibility text.
+pub fn normalize(name: &str) -> Result<String> {
+    if name.len() > MAX_NAME_BYTES * 4 || name.trim().is_empty()
+        || name.chars().any(|c| c.is_control() || invisible(c))
+    {
+        return Err(malformed("use a visible display name of 1 to 96 UTF-8 bytes"));
+    }
+    let normalized: String = name.nfc().collect();
+    if normalized.len() > MAX_NAME_BYTES || !is_nfkc(&normalized) {
+        return Err(malformed("use a display name of 1 to 96 UTF-8 bytes without compatibility characters"));
+    }
+    Ok(normalized)
+}
+
+pub(crate) fn normalize_payload(payload: &mut Value) -> Result<()> {
+    if payload["id"] != RECORD {
+        return Err(malformed("library.names uses only the names record ID"));
+    }
+    let labels = payload["labels"].as_object_mut()
+        .ok_or_else(|| malformed("names: labels must be an object"))?;
+    for (id, name) in labels {
+        if !valid_id(id) {
+            return Err(malformed("names: use the full account, controller or member ID"));
+        }
+        let text = name.as_str().ok_or_else(|| malformed("names: labels must be strings"))?;
+        *name = Value::String(normalize(text)?);
+    }
+    Ok(())
+}
+
+/// Read a validated label from the value of the verified singleton. Unknown or invalid labels
+/// use the short ID; a label never identifies an account, controller or member.
+pub fn label(record: &Value, id: &str) -> String {
+    verified_label(record, id).unwrap_or_else(|| id.chars().take(8).collect())
+}
+
+pub(crate) fn verified_label(record: &Value, id: &str) -> Option<String> {
+    let text = valid_id(id).then(|| record["value"]["labels"][id].as_str()).flatten()?;
+    normalize(text).ok().filter(|normalized| normalized == text)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_normalize_and_reject_invisible_or_oversized_input() {
+        assert_eq!(normalize("Jose\u{301}").unwrap(), "José");
+        assert_eq!(normalize("美香").unwrap(), "美香");
+        for invalid in [" ", "Mike\n", "M\u{202e}ike", "\u{200d}", "Ｍike", &"é".repeat(49)] {
+            assert!(normalize(invalid).is_err(), "{invalid:?}");
+        }
+    }
+}

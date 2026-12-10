@@ -13,6 +13,7 @@ parallel = []
 work-counters = []
 
 [dependencies]
+colophon-law = { path = "../colophon-law" }
 zeroize.workspace = true
 p256.workspace = true
 aes-gcm.workspace = true
@@ -23,6 +24,15 @@ serde_json.workspace = true
 base64.workspace = true
 x25519-dalek.workspace = true
 hmac.workspace = true
+semver = { version = "=1.0.28", default-features = false }
+unicode-normalization = "=0.1.26"
+
+[dev-dependencies]
+# The history differential tests use fixtures wired to the normal library's module registry.
+colophon-core = { path = ".", default-features = false }
+colophon-listening = { path = "../colophon-listening", default-features = false }
+colophon-notes = { path = "../colophon-notes", default-features = false }
+colophon-saved = { path = "../colophon-saved", default-features = false }
 
 [lints]
 workspace = true

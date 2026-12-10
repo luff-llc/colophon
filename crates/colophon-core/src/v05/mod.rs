@@ -23,6 +23,7 @@ pub mod kinds;
 pub mod live;
 pub mod member_link;
 pub mod members;
+pub mod names;
 pub mod pairing;
 pub mod prescan;
 pub mod records;

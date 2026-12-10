@@ -15,7 +15,7 @@
 //!
 //! The step and signature-result types are the shared ones in `write/mod.rs`.
 use super::{SignatureResult, SigningStep};
-use crate::v05::calls::{chain_parent, check_link_chain, verify_call, AccountView, CallConfig};
+use crate::v05::calls::{chain_parent, check_link_chain, AccountView, CallConfig};
 use crate::v05::encoding::{
     bounds, canonical, date, decode_request_id, encode_base64, encode_base64url,
 };
@@ -402,7 +402,14 @@ pub fn finish_call(
 ) -> Result<Vec<u8>> {
     let env = call_envelope(prepared, sig)?;
     let mut store = MemoryReplayStore::new();
-    verify_call(&env, view, cfg, &mut store)?;
+    // A membership proof is judged by the membership rule (no grant asked); every other call by
+    // the general one, which refuses that purpose.
+    let parsed = crate::v05::calls::ParsedCall::parse(&env)?;
+    if parsed.call().purpose == crate::v05::calls::MEMBERSHIP {
+        crate::v05::calls::verify_membership_call_parsed(parsed, view, cfg, &mut store)?;
+    } else {
+        crate::v05::calls::verify_call_parsed(parsed, view, cfg, &mut store)?;
+    }
     Ok(env)
 }
 

@@ -14,13 +14,14 @@ use colophon_core::v05::calls::{
     verify_home_request_parsed, AccountView, Call, CallConfig, CallSigner, HomeRequest, HomeWrite,
     ParsedCall,
 };
-use colophon_core::v05::descriptor::{HistoryAccess, Role};
+use colophon_core::v05::descriptor::HistoryAccess;
 use colophon_core::v05::encoding::{bounds, canonical, digest, is_digest, parse_date, strict_parse};
 use colophon_core::v05::engine::paths::{self, Kind};
 use colophon_core::v05::heads::HeadContext;
 use colophon_core::v05::history::envelope::AuthEnvelope;
 use colophon_core::v05::history::home::{
-    admit, admit_first, admit_pending_batch_notices, admit_with, FirstUpload, HomeState, ReceiptToSign, Refusal,
+    admit, admit_first_recorded, admit_pending_batch_notices, admit_with_receipts,
+    authority_receipts, FirstUpload, HomeState, ReceiptToSign, Refusal,
 };
 use colophon_core::v05::history::{
     verify_history, Claim, HomeStatus, Objects, Persisted, Principal, State, Stop, Verdict,
@@ -168,12 +169,17 @@ struct Loaded {
     home: Option<HomeState>,
 }
 impl Loaded {
-    fn booting_entries(&self) -> R<Vec<Vec<u8>>> {
-        self.slot
-            .booting
-            .iter()
-            .map(|e| B64.decode(e).map_err(|e| e.to_string()))
-            .collect()
+    fn booting_objects(&self) -> R<Objects> {
+        let mut objects = Objects::default();
+        for encoded in &self.slot.booting {
+            let bytes = B64.decode(encoded).map_err(|e| e.to_string())?;
+            if protocol_of(&bytes).as_deref() == Some("colophon/receipt/5") {
+                objects.pending.push(bytes);
+            } else {
+                objects.entries.push(bytes);
+            }
+        }
+        Ok(objects)
     }
     fn dump(&self) -> R<String> {
         let mut slot = Slot {
@@ -332,7 +338,7 @@ fn status(req: &Value) -> R<Value> {
         .iter()
         .find(|m| m.request.member_id() == l.slot.home)
     {
-        Some(m) if m.revoked_seq.is_some() => "revoked",
+        Some(_) if !st.member_granted_at(&l.slot.home, false, now_ms) => "revoked",
         Some(m) => match m.home {
             HomeStatus::Home => "home",
             HomeStatus::RevocationPending(_) => "revocationPending",
@@ -346,6 +352,7 @@ fn status(req: &Value) -> R<Value> {
         .filter(|m| m.request.member_id() != l.slot.home)
         .map(|m| json!({"id": m.request.member_id(), "endpoints": m.request.endpoints}))
         .collect();
+    let copy_expiry = if !v.stopped && v.fork.is_none() { st.test_copy_expiry() } else { None };
     Ok(json!({
         "appointed": true,
         "home": l.slot.home,
@@ -355,6 +362,10 @@ fn status(req: &Value) -> R<Value> {
         "history": if policy.history() == HistoryAccess::Public { "public" } else { "members" },
         "headMaxAge": policy.head_max_age(),
         "headQuorum": policy.head_quorum(),
+        "lawWarnings": st.law_warning_codes(),
+        "testCopyExpiry": copy_expiry,
+        "testCopyClosed": copy_expiry.is_some() && st.is_closed_test_copy(),
+        "testCopyExpired": copy_expiry.is_some_and(|expiry| u64::try_from(now_ms).is_ok_and(|now| now >= expiry)),
         "peers": peers,
         "standing": standing,
         "fork": v.fork,
@@ -448,6 +459,8 @@ enum Class {
     /// `POST {base}/routes` or `DELETE {base}/routes/<route ID>`: notice-route upkeep by the
     /// route's owner.
     RouteWrite,
+    /// Release an appointed test copy under its own amend rule.
+    ReleaseCopy,
     /// `POST {base}/stream/ticket` (0.6 draft): a `colophon.home.stream` call mints a stream
     /// ticket for the principal that signed it.
     StreamTicket,
@@ -537,6 +550,12 @@ fn access(req: &Value) -> R<Value> {
         ("stream", None) => match method {
             "GET" => Class::RecordsRead,
             _ => return not_allowed("GET"),
+        },
+        ("release", None) => match method {
+            "POST" if str_of(req, "path")?.strip_prefix("/release?generation=")
+                .is_some_and(|g| colophon_core::v05::encoding::is_lower_hex(g, 32)) => Class::ReleaseCopy,
+            "POST" => return answer(400),
+            _ => return not_allowed("POST"),
         },
         ("routes", None) => match method {
             "GET" => Class::RecordsRead,
@@ -683,12 +702,7 @@ fn access(req: &Value) -> R<Value> {
         .get("replayRows")
         .and_then(Value::as_u64)
         .map_or(DEFAULT_REPLAY_ROWS, |n| n as usize);
-    let principals = v.state.keyring().controllers.len()
-        + v.state
-            .members()
-            .iter()
-            .filter(|m| m.revoked_seq.is_none())
-            .count();
+    let principals = v.state.replay_principal_count(now_ms);
     let share = (capacity / principals.max(1)).max(MIN_SHARE);
     if live >= share {
         let wait_ms = oldest.map_or(60_000, |o| (o + RETENTION_MS + 1 - now_ms).max(1_000));
@@ -782,8 +796,7 @@ fn standing_of(state: &State, principal: &str, session_nonce: Option<u64>, base:
         return Value::Null;
     };
     let claim = match kind {
-        "controller" => Claim::Controller {
-            roles: &[Role::Approve, Role::Control, Role::Sign],
+        "controller" => Claim::CallSigner {
             suspended_ok: false,
         },
         "member" => Claim::Member,
@@ -791,9 +804,12 @@ fn standing_of(state: &State, principal: &str, session_nonce: Option<u64>, base:
     };
     match state.current_principal(id, claim, now) {
         Ok(Principal::Controller(c))
-            if c.has(&Role::Approve)
-                || c.has(&Role::Control)
-                || c.audiences().is_some_and(|a| a.iter().any(|audience| audience == base)) =>
+            if state.controller_allows_call(
+                c,
+                base,
+                colophon_core::v05::calls::HOME_STREAM,
+                now,
+            ) =>
         {
             json!({"expiresAt": null, "namespaces": []})
         }
@@ -920,8 +936,8 @@ fn hex_bytes(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Which of `principals` (`controller:<ID>` or `member:<ID>`) are still principals of the
-/// account at the committed history: a controller present and final (suspended or not, any
-/// role), a member current. A home that cannot tell (no verified history, stopped, at a fork)
+/// account at the committed history: a descriptor key present and final (suspended or not),
+/// or a current member. A home that cannot tell (no verified history, stopped, at a fork)
 /// answers true for all, so nothing is dropped on a guess.
 fn principals_current(req: &Value) -> R<Value> {
     let now = i64_of(req, "now")?;
@@ -941,7 +957,7 @@ fn principals_current(req: &Value) -> R<Value> {
         .map(|p| match p.split_once(':') {
             Some(("controller", id)) => v
                 .state
-                .current_principal(id, Claim::Controller { roles: &[], suspended_ok: true }, now)
+                .current_principal(id, Claim::CallSigner { suspended_ok: true }, now)
                 .is_ok(),
             Some(("member", id)) => v.state.current_principal(id, Claim::Member, now).is_ok(),
             _ => false,
@@ -1149,10 +1165,12 @@ fn files_of(objects: &Objects, now_ms: i64) -> R<BTreeMap<String, Vec<u8>>> {
             at.push((d, e));
         }
     }
-    let branch: Option<Vec<String>> = by_seq
-        .values()
-        .any(|c| c.len() > 1)
-        .then(|| verify_history(objects, &Persisted::default(), now_ms).branch);
+    let branch: Option<Vec<String>> = (by_seq.values().any(|c| c.len() > 1)
+        || objects
+            .entries
+            .iter()
+            .any(|bytes| colophon_core::v05::history::law::recording_target(bytes).is_some()))
+    .then(|| verify_history(objects, &Persisted::default(), now_ms).branch);
     for (seq, candidates) in by_seq {
         let chosen = match &branch {
             None => candidates.first().map(|(_, b)| *b),
@@ -1219,10 +1237,7 @@ fn new_files(before: &Objects, after: &Objects, now_ms: i64) -> R<Vec<Value>> {
 fn files_before(l: &Loaded) -> R<Objects> {
     match &l.home {
         Some(h) => held(h),
-        None => Ok(Objects {
-            entries: l.booting_entries()?,
-            ..Default::default()
-        }),
+        None => l.booting_objects(),
     }
 }
 
@@ -1233,6 +1248,10 @@ fn refusal(r: &Refusal) -> Value {
     match r {
         Refusal::Conflict => json!({"outcome": "conflict"}),
         Refusal::PrimaryRequired(e) => json!({"outcome": "primary", "endpoints": e}),
+        Refusal::UnreadableEntry { kind, version } => json!({
+            "outcome": "refused", "result": r.code(),
+            "unreadableKind": kind, "requiredVersion": version,
+        }),
         other => json!({"outcome": "refused", "result": other.code()}),
     }
 }
@@ -1311,27 +1330,57 @@ fn post_authority(req: &Value) -> R<Value> {
             Some(h) => {
                 let later: Vec<Vec<u8>> =
                     entries[i + 1..].iter().filter_map(|e| canonical(e).ok()).collect();
-                let a = admit_with(&h, &b, &later, &now);
-                // A refused authenticated unknown-format entry carries the permanent stop
-                // in a.state, with no entry to store. Return it for commit before the 422.
+                // Evidence for an earlier held entry can arrive with a later authority page.
+                let h = if i == 0 && !receipt_bytes.is_empty() {
+                    let recorded = held(&h)?;
+                    authority_receipts(&recorded.entries, &receipt_bytes)
+                        .into_iter()
+                        .fold(h, |home, bytes| admit(&home, bytes, &now).state)
+                } else {
+                    h
+                };
+                let a = admit_with_receipts(&h, &b, &later, &receipt_bytes, &now);
                 l.home = Some(a.state);
                 sign.extend(signs(&a.receipts));
                 notify.extend(a.notices);
                 a.result
             }
             None => {
-                let held = l.booting_entries()?;
-                if held.len() >= MAX_FIRST_UPLOAD && seq as usize > held.len() {
+                let mut held = l.booting_objects()?;
+                if held.entries.len() >= MAX_FIRST_UPLOAD && seq as usize > held.entries.len() {
                     Err(Refusal::Verification(
                         colophon_core::v05::Failure::Unavailable("first upload is too long".into()),
                     ))
                 } else {
-                    match admit_first(&l.slot.home, &l.slot.account, &held, &b, &now) {
+                    // Only proof for the incoming entry belongs to this boot prefix.
+                    if let Some(receipt) = authority_receipts(std::iter::once(&b), &receipt_bytes)
+                        .into_iter()
+                        .next()
+                    {
+                        if !held.pending.contains(receipt) && held.pending.len() < MAX_FIRST_UPLOAD
+                        {
+                            held.pending.push(receipt.clone());
+                        }
+                    }
+                    match admit_first_recorded(
+                        &l.slot.home,
+                        &l.slot.account,
+                        &held.entries,
+                        &held.pending,
+                        &b,
+                        &now,
+                        &Default::default(),
+                    ) {
                         Ok(FirstUpload::Held(entries)) => {
-                            l.slot.booting = entries.iter().map(|e| b64(e)).collect();
+                            l.slot.booting = entries
+                                .iter()
+                                .chain(&held.pending)
+                                .map(|e| b64(e))
+                                .collect();
                             Ok(())
                         }
                         Ok(FirstUpload::Home(h)) => {
+                            l.slot.booting.clear();
                             l.home = Some(*h);
                             Ok(())
                         }
@@ -1349,6 +1398,9 @@ fn post_authority(req: &Value) -> R<Value> {
             }
             Err(r) => {
                 outcome = refusal(&r);
+                if matches!(r, Refusal::UnreadableEntry { .. }) {
+                    outcome["refusedSeq"] = json!(seq);
+                }
                 break;
             }
         }
@@ -1371,9 +1423,13 @@ fn post_authority(req: &Value) -> R<Value> {
         }
     }
     let after = files_before(&l)?;
+    let stored = new_files(&before, &after, now_ms)?;
     let mut out = outcome;
+    if out.get("unreadableKind").is_some() {
+        out["nothingStored"] = json!(stored.is_empty());
+    }
     out["state"] = json!(l.dump()?);
-    out["store"] = json!(new_files(&before, &after, now_ms)?);
+    out["store"] = json!(stored);
     out["sign"] = json!(sign);
     out["notify"] = json!(notify);
     out["accepted"] = json!(accepted);
@@ -1691,6 +1747,15 @@ fn op_finish_head(req: &Value) -> R<Value> {
 // ---------------------------------------------------------------------------------------------
 // Reads (§14): from the state itself, so a read never sees a state its files do not match.
 
+fn page_receipts(entries: &[String], pending: &[Vec<u8>]) -> Vec<String> {
+    let bytes: Vec<_> = entries.iter().filter_map(|e| B64.decode(e).ok()).collect();
+    authority_receipts(&bytes, pending)
+        .into_iter()
+        .take(64)
+        .map(|r| b64(r))
+        .collect()
+}
+
 fn authority_page(req: &Value) -> R<Value> {
     let l = load(req)?;
     let now_ms = i64_of(req, "now")?;
@@ -1746,7 +1811,12 @@ fn authority_page(req: &Value) -> R<Value> {
             }
         }
     }
-    Ok(json!({"entries": entries, "more": more, "fork": v.fork}))
+    let receipts = v
+        .persisted
+        .objects()
+        .map(|objects| page_receipts(&entries, &objects.pending))
+        .unwrap_or_default();
+    Ok(json!({"entries": entries, "receipts": receipts, "more": more, "fork": v.fork}))
 }
 
 fn pending_page(req: &Value) -> R<Value> {
@@ -1925,7 +1995,8 @@ fn forward_entries(req: &Value) -> R<Value> {
         .take(64)
         .filter_map(|d| by_digest.get(d).map(|b| b64(b)))
         .collect();
-    Ok(json!({"from": from, "entries": entries, "exchange": exchange}))
+    let receipts = page_receipts(&entries, &objects.pending);
+    Ok(json!({"from": from, "entries": entries, "receipts": receipts, "exchange": exchange}))
 }
 
 /// Whether a peer's answer to `POST {peer}/pending` with one object delivered it: a 200, or a
@@ -2037,12 +2108,13 @@ fn record_due(req: &Value) -> R<Value> {
         }
     }
     let objects = held(&h)?;
-    match Account::open(
+    match Account::open_with_modules(
         objects.clone(),
         Vec::new(),
         None,
         Identity::Member(l.slot.home.clone()),
         now_ms,
+        &colophon_core::domain::ModuleRegistry::default(),
     ) {
         Err(e) => {
             note = json!(e.to_string());
@@ -2526,12 +2598,7 @@ fn provision_access(req: &Value) -> R<Value> {
         .get("replayRows")
         .and_then(Value::as_u64)
         .map_or(DEFAULT_REPLAY_ROWS, |n| n as usize);
-    let principals = v.state.keyring().controllers.len()
-        + v.state
-            .members()
-            .iter()
-            .filter(|m| m.revoked_seq.is_none())
-            .count();
+    let principals = v.state.replay_principal_count(now_ms);
     let share = (capacity / principals.max(1)).max(MIN_SHARE);
     if live >= share {
         let wait_ms = oldest.map_or(60_000, |o| (o + RETENTION_MS + 1 - now_ms).max(1_000));
@@ -2559,7 +2626,7 @@ fn provision_members(req: &Value) -> R<Value> {
         .iter()
         .map(|m| {
             json!({"id": m.request.member_id(), "label": m.request.label,
-                   "revoked": m.revoked_seq.is_some(), "expires": m.expires_ms})
+                   "revoked": !v.state.member_granted_at(&m.request.member_id(), false, now_ms), "expires": m.expires_ms})
         })
         .collect();
     Ok(json!({"members": members}))

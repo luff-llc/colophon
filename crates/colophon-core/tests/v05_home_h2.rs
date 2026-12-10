@@ -2,7 +2,12 @@
 //! covers when the head names a later entry of the same upload, and is not bound by the 300 s
 //! clock rule for them (it was offline; the primary applied the rule); heads over another digest
 //! at a held seq are kept as fork evidence, at most four per home.
-#![allow(clippy::unwrap_used, dead_code, clippy::too_many_arguments, clippy::cloned_ref_to_slice_refs)]
+#![allow(
+    clippy::unwrap_used,
+    dead_code,
+    clippy::too_many_arguments,
+    clippy::cloned_ref_to_slice_refs
+)]
 #[path = "v05_engine_support/mod.rs"]
 mod support;
 #[path = "../../colophon-home-wasm/tests/support_relay/mod.rs"]
@@ -300,8 +305,15 @@ fn a_late_activate_is_refused_when_it_arrives_as_a_candidate() {
     let d = body_digest(&tr);
     merge(&mut f, vec![receipt(&kb, &account, &d, t + 1_000)], t + 1_000);
     // A second copy of the account, before X: the activate comes from it.
-    let mut other = Account::open(f.account.objects().clone(), f.account.records().to_vec(), None,
-        Identity::Controller(f.d.clone()), t + 2_000).unwrap();
+    let mut other = Account::open_with_modules(
+        f.account.objects().clone(),
+        f.account.records().to_vec(),
+        None,
+        Identity::Controller(f.d.clone()),
+        t + 2_000,
+        &support::data_modules::registry(),
+    )
+    .unwrap();
     let due = t + 3_900_000;
     other.advance(due + 1_000).unwrap();
     let act = other.record_due().unwrap()[0].entries[0].1.clone();
@@ -365,8 +377,15 @@ fn candidate_evidence_slots(legacy: bool) {
     let t = f.account.now_ms() + 60_000;
     let (_tr, d, a) = receipted(&mut f, a, ka, t);
     let open = |f: &Fixture| {
-        Account::open(f.account.objects().clone(), f.account.records().to_vec(), None,
-            Identity::Controller(f.d.clone()), t + 2_000).unwrap()
+        Account::open_with_modules(
+            f.account.objects().clone(),
+            f.account.records().to_vec(),
+            None,
+            Identity::Controller(f.d.clone()),
+            t + 2_000,
+            &support::data_modules::registry(),
+        )
+        .unwrap()
     };
     let mut other = open(&f);
     // R2 comes from a copy that holds B's receipt of T instead of A's, so its body differs.
@@ -377,8 +396,15 @@ fn candidate_evidence_slots(legacy: bool) {
         !(b["protocol"] == "colophon/receipt/5" && b["by"] == ka.id.as_str())
     });
     objects.pending.push(receipt(kb, &account, &d, t + 1_500));
-    let mut other2 = Account::open(objects, f.account.records().to_vec(), None,
-        Identity::Controller(f.d.clone()), t + 2_000).unwrap();
+    let mut other2 = Account::open_with_modules(
+        objects,
+        f.account.records().to_vec(),
+        None,
+        Identity::Controller(f.d.clone()),
+        t + 2_000,
+        &support::data_modules::registry(),
+    )
+    .unwrap();
     // X at A before T is due, and A's head over it.
     f.account.advance(t + 3_000).unwrap();
     let id = f.host.identity(45);
@@ -508,8 +534,15 @@ fn an_old_full_set_candidate_is_refused_late_not_kept_as_evidence() {
     let tr = run(&mut f.account, &f.host, action).pending[0].clone();
     let d = body_digest(&tr);
     // The copy that records R: T, and later A's receipt, but not X.
-    let mut other = Account::open(f.account.objects().clone(), f.account.records().to_vec(), None,
-        Identity::Controller(f.d.clone()), t + 150).unwrap();
+    let mut other = Account::open_with_modules(
+        f.account.objects().clone(),
+        f.account.records().to_vec(),
+        None,
+        Identity::Controller(f.d.clone()),
+        t + 150,
+        &support::data_modules::registry(),
+    )
+    .unwrap();
     // X, issued before A receipts T.
     f.account.advance(t + 200).unwrap();
     let id = f.host.identity(46);
@@ -552,8 +585,15 @@ fn grinding_standing_candidates_keeps_only_the_winner_and_covering_home_evidence
     let t = f.account.now_ms() + 60_000;
     let (_, transition, mut a) = receipted(&mut f, a, &ka, t);
     let due = t + 3_900_000;
-    let mut other = Account::open(f.account.objects().clone(), f.account.records().to_vec(), None,
-        Identity::Controller(f.d.clone()), due + 1_000).unwrap();
+    let mut other = Account::open_with_modules(
+        f.account.objects().clone(),
+        f.account.records().to_vec(),
+        None,
+        Identity::Controller(f.d.clone()),
+        due + 1_000,
+        &support::data_modules::registry(),
+    )
+    .unwrap();
     let r = other.record_due().unwrap()[0].entries[0].1.clone();
     let env: Value = serde_json::from_slice(&r).unwrap();
     let body: Value = serde_json::from_slice(&STANDARD.decode(env["body"].as_str().unwrap()).unwrap()).unwrap();

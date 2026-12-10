@@ -4218,3 +4218,6 @@ fn membership_shares_are_bound_to_the_recipient_scope_and_epoch() {
         }
     }
 }
+
+#[path = "v05_write_authority/law.rs"]
+mod law;

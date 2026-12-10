@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "product": "colophon",
+  "suite": "colophon-0.7-perf",
+  "lanes": {
+    "mac-mini-rust-1.99.1-core": {
+      "environment_kind": "host",
+      "fixture": "colophon-bench07-seed-v1-core",
+      "min_samples": 5,
+      "metrics": {
+        "fold_1k_ms": {"unit": "ms", "direction": "lower", "relative_tolerance": 0.05, "absolute_tolerance": 0},
+        "fold_10k_ms": {"unit": "ms", "direction": "lower", "relative_tolerance": 0.05, "absolute_tolerance": 0},
+        "sync_10k_ms": {"unit": "ms", "direction": "lower", "relative_tolerance": 0.05, "absolute_tolerance": 0},
+        "home_intake_eps": {"unit": "entries/s", "direction": "higher", "relative_tolerance": 0.05, "absolute_tolerance": 0},
+        "wasm_cold_load_ms": {"unit": "ms", "direction": "lower", "relative_tolerance": 0.12, "absolute_tolerance": 1}
+      }
+    },
+    "mac-mini-rust-1.99.1-fold100k": {
+      "environment_kind": "host",
+      "fixture": "colophon-bench07-seed-v1-fold100k",
+      "min_samples": 5,
+      "metrics": {
+        "fold_100k_ms": {"unit": "ms", "direction": "lower", "relative_tolerance": 0.10, "absolute_tolerance": 0}
+      }
+    },
+    "mac-mini-rust-1.99.1-law": {
+      "environment_kind": "host",
+      "fixture": "colophon-bench07-seed-v1-law",
+      "min_samples": 5,
+      "metrics": {
+        "law_judge_everyday_us": {"unit": "us", "direction": "lower", "relative_tolerance": 0.02, "absolute_tolerance": 45},
+        "law_judge_amend_us": {"unit": "us", "direction": "lower", "relative_tolerance": 0.03, "absolute_tolerance": 75}
+      }
+    }
+  }
+}

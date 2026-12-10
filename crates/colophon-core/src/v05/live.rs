@@ -157,6 +157,9 @@ fn judge_one(
     let Some(_) = entry.filter(|e| e.access >= Access::Write) else {
         return Err(LiveVerdict::Refused("notGranted"));
     };
+    if member.revoked_seq.is_none() && !auth.state().member_granted(&hd.author, false) {
+        return Err(LiveVerdict::Refused("notGranted"));
+    }
     if member.revoked_seq.is_some() {
         return Err(LiveVerdict::Refused("revoked"));
     }
@@ -192,8 +195,7 @@ fn judge_one(
     let kind = pt.get("kind").and_then(Value::as_str).unwrap_or_default();
     let payload = pt.get("payload").cloned().unwrap_or(Value::Null);
     if pt.get("v").and_then(Value::as_u64) != Some(1)
-        || crate::protocol::live_slot(&hd.namespace, kind, &payload).as_deref()
-            != Some(stamp.slot.as_str())
+        || auth.live_slot(&hd.namespace, kind, &payload).as_deref() != Some(stamp.slot.as_str())
     {
         return Err(LiveVerdict::Refused("invalidPayload"));
     }

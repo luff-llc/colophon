@@ -9,6 +9,9 @@
 //! objects before anything changes, so an action prepared against a history that has since
 //! moved is refused by the verifier and leaves the account as it was.
 use super::{Account, Changes, Incoming};
+
+mod law;
+pub use law::{LawChange, LawEvidence};
 use crate::crypto::Entropy;
 use crate::v05::calls::CallConfig;
 use crate::v05::descriptor::{Controller, MemberRule, Role};
@@ -431,18 +434,25 @@ impl Account {
         if call {
             self.refuse_call_if_stopped()
         } else {
-            self.refuse_if_stopped()
+            self.refuse_if_stopped()?;
+            if self.is_combined_frozen() {
+                return Err(Failure::Refused(Reason::NotGranted));
+            }
+            Ok(())
         }
     }
 
-    fn writable_objects(&self) -> std::borrow::Cow<'_, Objects> {
+    pub(super) fn writable_objects(&self) -> std::borrow::Cow<'_, Objects> {
         self.d.verdict.writable_objects(&self.d.effective)
     }
 
     /// Writes need a clean history and no rollback (§13.3).
-    fn require_writable(&self) -> Result<()> {
+    pub(super) fn require_writable(&self) -> Result<()> {
         self.refuse_if_stopped()?;
         self.d.auth.require_clean()?;
+        if self.is_combined_frozen() {
+            return Err(Failure::Refused(Reason::NotGranted));
+        }
         if self.d.verdict.rollback {
             return Err(Failure::Refused(Reason::Rollback));
         }
@@ -479,7 +489,7 @@ impl Account {
         }
     }
 
-    fn batch_action(&self, name: &str, batch: PendingBatch) -> PendingAction {
+    pub(super) fn batch_action(&self, name: &str, batch: PendingBatch) -> PendingAction {
         let steps = batch.steps().to_vec();
         self.pending_for(name, Work::Batch(batch), steps)
     }
@@ -489,6 +499,42 @@ impl Account {
     pub fn suggest_signers(&self, available: &[String], need: SignerChoice) -> Result<Vec<String>> {
         let k = self.d.auth.state().keyring();
         let st = self.d.auth.state();
+        if st.adopted() {
+            let act = match need {
+                SignerChoice::Member => "grant",
+                SignerChoice::Rekey => "rekey",
+                SignerChoice::Control | SignerChoice::Recovery => "transition",
+                SignerChoice::KeyringAdd => "keyring",
+                SignerChoice::Veto => "veto",
+            };
+            let mut keys: Vec<_> = available
+                .iter()
+                .filter(|id| {
+                    st.signer_directory().contains_key(*id)
+                        && st.controller_provisional(id).is_none()
+                        && !st.suspended(id, self.now_ms)
+                })
+                .cloned()
+                .collect();
+            keys.sort();
+            keys.dedup();
+            if keys.is_empty() || !st.permits_at(&keys, act, self.now_ms) {
+                return Err(Failure::BadSignature(
+                    "no available signers meet the law".into(),
+                ));
+            }
+            // Validators are monotone. Drop redundant votes without enumerating subsets.
+            for i in (0..keys.len()).rev() {
+                if keys.len() == 1 {
+                    break;
+                }
+                let key = keys.remove(i);
+                if !st.permits_at(&keys, act, self.now_ms) {
+                    keys.insert(i, key);
+                }
+            }
+            return Ok(keys);
+        }
         let usable: Vec<&Controller> = available
             .iter()
             .filter_map(|id| k.controllers.get(id))
@@ -1787,7 +1833,7 @@ impl Account {
         &self,
         namespace: &str,
         kind: &str,
-        payload: Value,
+        mut payload: Value,
         level: Level,
         claimed_ms: Option<i64>,
         seed: [u8; 32],
@@ -1805,7 +1851,7 @@ impl Account {
             .ok_or(Failure::Refused(Reason::NotGranted))?;
         if !kind.starts_with("colophon.") {
             require(
-                crate::domain::role_allows(
+                self.modules().role_allows(
                     namespace,
                     kind,
                     super::derived::model_kind(&member.request.kind),
@@ -1814,10 +1860,10 @@ impl Account {
             )?;
         }
         let declared = self.d.auth.kinds(namespace).is_some();
-        if let Some(module) = crate::domain::module(namespace).filter(|_| !declared) {
+        if let Some(module) = self.modules().module(namespace).filter(|_| !declared) {
             if let Some(spec) = module.operations().iter().find(|s| s.name == kind) {
                 require(
-                    crate::domain::validate_input(&spec.input_schema, &payload),
+                    module.validate_input(&spec.input_schema, &payload),
                     "the payload does not match the operation schema",
                 )?;
             }
@@ -1836,6 +1882,9 @@ impl Account {
             }));
         }
         if declared {
+            if namespace == crate::v05::names::NAMESPACE && kind == crate::v05::names::RECORD {
+                crate::v05::names::normalize_payload(&mut payload)?;
+            }
             if kind == "colophon.accept" {
                 let targets = crate::v05::records::resolution_targets(
                     &json!({"kind": kind, "payload": payload}),
@@ -1845,12 +1894,15 @@ impl Account {
             } else if !kind.starts_with("colophon.") {
                 self.d.check_kind_write(namespace, kind, &payload, &me)?;
             }
-        } else if kind == "reviseConnection" {
-            if let Some(crate::domain::ProjectionState::Saved(state)) =
-                self.d.folded.get(namespace).map(|f| &f.fold.state.projection)
-            {
-                state.check_connection_creation(&payload).map_err(|error| malformed(error.0))?;
-            }
+        } else if let Some(crate::domain::ProjectionState::Module(state)) = self
+            .d
+            .folded
+            .get(namespace)
+            .map(|f| &f.fold.state.projection)
+        {
+            state
+                .check_write(kind, &payload)
+                .map_err(|error| malformed(error.0))?;
         }
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
         // judgement the account already holds, not from a pass over the held records.

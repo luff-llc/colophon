@@ -26,12 +26,12 @@
 use super::{paths, Engine, Have, RecordSource};
 use crate::v05::account::intake::{receipt, Intake};
 use crate::v05::account::{Changes, Identity, Incoming};
-use crate::v05::calls::{
-    controller_allows_call, home_record_writes, member_allows_home_write, HOME_WRITE,
-};
+use crate::v05::calls::{home_record_writes, member_allows_home_write, HOME_WRITE};
 use crate::v05::encoding::{canonical, encode_base64url};
-use crate::v05::history::{Claim, Objects, Principal};
-use crate::v05::records::HeldRecord;
+use crate::v05::history::{
+    entry_format_version, parse_entry, Claim, Objects, Principal,
+};
+use crate::v05::records::{HeldRecord, OperationHeader};
 use crate::v05::{malformed, require, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -170,6 +170,13 @@ pub enum Fault {
         /// The code.
         code: String,
     },
+    /// A home cannot yet read an authority upload; the verified local entry waits for another pass.
+    AuthorityDeferred {
+        /// The home that refused the upload.
+        home: String,
+        /// The warning for the person running the sync.
+        detail: String,
+    },
     /// An immutable path holds different bytes on the home (412): reported, never overwritten.
     Conflict {
         /// The home.
@@ -298,6 +305,7 @@ impl Method {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Tag {
     Head,
+    RefreshHead,
     /// The head of another home of the account (`peer`, at its `base`): a call needs fresh heads
     /// from `headQuorum` homes (§12.3 step 4), fetched before anything that needs a call.
     PeerHead {
@@ -369,6 +377,10 @@ type Queued = (Tag, Method, String, Vec<u8>, Vec<(String, String)>);
 struct Home {
     phase: Phase,
     queue: VecDeque<Queued>,
+    /// Start of the current head fetch, measured on the exchange clock.
+    heads_requested_ms: i64,
+    /// Try one refresh for a queued call, even if fetching the heads was slow itself.
+    refreshed_for_call: bool,
     /// The home's own pending cursor (0 to start).
     pending_after: u64,
     /// The change feed's opaque cursor, bound to the namespace scope.
@@ -380,6 +392,9 @@ struct Home {
     remote: BTreeMap<String, String>,
     /// The highest seq the home is known to hold verified.
     acked: u64,
+    advertised_version: Option<String>,
+    deferred_authority: Option<DeferredAuthority>,
+    authority_refused: bool,
     /// The request being answered.
     inflight: Option<(u64, Tag)>,
     /// Cursor resets this pass.
@@ -434,12 +449,17 @@ impl Default for Home {
         Self {
             phase: Phase::Head,
             queue: VecDeque::new(),
+            heads_requested_ms: 0,
+            refreshed_for_call: false,
             pending_after: 0,
             changes_cursor: None,
             retry_changes: false,
             retry_pending: false,
             remote: BTreeMap::new(),
             acked: 0,
+            advertised_version: None,
+            deferred_authority: None,
+            authority_refused: false,
             inflight: None,
             stalls: 0,
             halted: false,
@@ -470,6 +490,23 @@ impl Default for Home {
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct DeferredAuthority {
+    seq: u64,
+    digest: String,
+    refused_at: i64,
+    retry_at: i64,
+    delay_seconds: i64,
+    required_version: Option<String>,
+}
+
+impl DeferredAuthority {
+    fn waiting(&self, now: i64) -> bool {
+        // A clock correction makes the saved deadline incomparable to the current clock.
+        now >= self.refused_at && now < self.retry_at
+    }
+}
+
 /// The part of a home's memory a checkpoint keeps: the cursors and the remembered remote set
 /// (0.3 §8.4: "persist the cursor and the remembered remote set"). A cursor the home no longer
 /// honours is answered 410 and the engine lists again from the start.
@@ -486,6 +523,10 @@ pub struct SavedHome {
     /// Per live slot, the highest generation the home is known to have held.
     #[serde(default)]
     pub home_live: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    advertised_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deferred_authority: Option<DeferredAuthority>,
 }
 
 impl State {
@@ -509,6 +550,8 @@ impl State {
                         },
                         acked: h.acked,
                         home_live: h.home_live.clone(),
+                        advertised_version: h.advertised_version.clone(),
+                        deferred_authority: h.deferred_authority.clone(),
                     },
                 )
             })
@@ -531,6 +574,8 @@ impl State {
             e.remote = h.remote.into_iter().take(super::MAX_LISTING).collect();
             e.acked = h.acked.min(verified_seq);
             e.home_live = h.home_live.into_iter().take(super::MAX_LISTING).collect();
+            e.advertised_version = h.advertised_version;
+            e.deferred_authority = h.deferred_authority;
         }
     }
 }
@@ -548,7 +593,11 @@ pub struct State {
 fn is_public(tag: &Tag) -> bool {
     matches!(
         tag,
-        Tag::Head | Tag::PeerHead { .. } | Tag::PushAuthority { .. } | Tag::PushPending { .. }
+        Tag::Head
+            | Tag::RefreshHead
+            | Tag::PeerHead { .. }
+            | Tag::PushAuthority { .. }
+            | Tag::PushPending { .. }
     )
 }
 fn purpose_of(method: Method) -> String {
@@ -594,7 +643,7 @@ fn json_post() -> Vec<(String, String)> {
 impl<S: RecordSource> Engine<S> {
     /// The homes this account names and their endpoints, as the verified state has them.
     pub fn exchange_homes(&self) -> Vec<crate::v05::account::HomeInfo> {
-        self.account.homes()
+        self.account.authority_exchange_homes()
     }
 
     /// Give the engine the call the host built for the request `NeedCall` named. It is bound to
@@ -676,8 +725,7 @@ impl<S: RecordSource> Engine<S> {
         // A stopped reader runs no exchange pass (§1 "A stop"): it accepts no head and asks no call.
         self.account.refuse_call_if_stopped()?;
         let info = self
-            .account
-            .homes()
+            .exchange_homes()
             .into_iter()
             .find(|h| h.id == home)
             .ok_or_else(|| malformed("not a home of this account"))?;
@@ -724,6 +772,22 @@ impl<S: RecordSource> Engine<S> {
                 // start without one until challenged.
                 let needs = matches!(item.0, Tag::PullBatch { .. })
                     || (!is_public(&item.0) && (item.1 != Method::Get || h.require_read));
+                if needs
+                    && !std::mem::take(&mut h.refreshed_for_call)
+                    && !self.account.is_combined_frozen()
+                    && self.account.now_ms().saturating_sub(h.heads_requested_ms)
+                        >= (self.account.policy().head_max_age as i64) * 500
+                {
+                    // Leave the feeds and their queued work in place. Refresh before signing
+                    // with time to spare for clock skew and for fetching the other heads.
+                    h.queue.push_front(item);
+                    let mut queued = std::mem::take(&mut h.queue);
+                    self.plan_heads(home, Tag::RefreshHead);
+                    let h = self.home_mut(home);
+                    h.queue.append(&mut queued);
+                    h.refreshed_for_call = true;
+                    continue;
+                }
                 let ticket = self.exchange.next_ticket;
                 self.exchange.next_ticket += 1;
                 if needs {
@@ -747,6 +811,8 @@ impl<S: RecordSource> Engine<S> {
             if phase == Phase::Head {
                 h.ahead = None;
                 h.head_seq = None;
+                h.refreshed_for_call = false;
+                h.authority_refused = false;
                 h.pass_pages = 0;
                 h.pass_entries = 0;
                 h.pass_seen.clear();
@@ -758,8 +824,10 @@ impl<S: RecordSource> Engine<S> {
                 h.batch_off_pass = false;
             }
             h.phase = match phase {
+                Phase::Head if self.account.is_combined_frozen() => Phase::PushAuthority,
                 Phase::Head => Phase::PullAuthority,
                 Phase::PullAuthority => Phase::PushAuthority,
+                Phase::PushAuthority if self.account.is_combined_frozen() => Phase::Done,
                 Phase::PushAuthority => Phase::Pending,
                 Phase::Pending => Phase::Changes,
                 Phase::Changes => Phase::PushBlobs,
@@ -790,6 +858,7 @@ impl<S: RecordSource> Engine<S> {
             h.carried_call = false;
             h.queue.clear();
             h.phase = Phase::Head;
+            h.refreshed_for_call = false;
             h.ahead = None;
             h.halted = false;
             h.stalls = 0;
@@ -850,34 +919,36 @@ impl<S: RecordSource> Engine<S> {
         self.exchange.homes.entry(home.to_string()).or_default()
     }
 
+    fn plan_heads(&mut self, home: &str, tag: Tag) {
+        self.home_mut(home).heads_requested_ms = self.account.now_ms();
+        self.enqueue(home, tag, Method::Get, "/head".into(), vec![], vec![]);
+        // With headQuorum above 1 a call needs the other homes' public heads too.
+        if self.account.policy().head_quorum > 1 {
+            for peer in self.account.homes() {
+                if peer.id == home {
+                    continue;
+                }
+                if let Some(base) = peer.endpoints.first().map(|e| base_of(e)) {
+                    self.enqueue(
+                        home,
+                        Tag::PeerHead { peer: peer.id, base },
+                        Method::Get,
+                        "/head".into(),
+                        vec![],
+                        vec![],
+                    );
+                }
+            }
+        }
+    }
+
     /// Queue the requests of `phase`.
     fn plan(&mut self, home: &str, endpoint: &str, phase: Phase) -> Result<()> {
         match phase {
-            Phase::Head => {
-                self.enqueue(home, Tag::Head, Method::Get, "/head".into(), vec![], vec![]);
-                // With `headQuorum` above 1 a call needs other homes' heads too: they are public,
-                // and fetched here, before anything that may need a call.
-                if self.account.policy().head_quorum > 1 {
-                    for peer in self.account.homes() {
-                        if peer.id == home {
-                            continue;
-                        }
-                        if let Some(base) = peer.endpoints.first().map(|e| base_of(e)) {
-                            self.enqueue(
-                                home,
-                                Tag::PeerHead {
-                                    peer: peer.id.clone(),
-                                    base,
-                                },
-                                Method::Get,
-                                "/head".into(),
-                                vec![],
-                                vec![],
-                            );
-                        }
-                    }
-                }
-            }
+            // A frozen source can only upload its committed close. Its old home can
+            // acknowledge authority but its heads are no longer current for this library.
+            Phase::Head if self.account.is_combined_frozen() => {}
+            Phase::Head => self.plan_heads(home, Tag::Head),
             Phase::PullAuthority => {
                 let after = self.account.head().0;
                 // The home's accepted head covers nothing beyond what we hold: there is nothing
@@ -952,10 +1023,26 @@ impl<S: RecordSource> Engine<S> {
     fn plan_push_authority(&mut self, home: &str) -> Result<()> {
         let acked = self.home_mut(home).acked;
         let verified = self.account.head().0;
+        let now = self.account.now_ms();
+        let branch = self.account.branch_digests().to_vec();
+        let h = self.home_mut(home);
+        if h.deferred_authority.as_ref().is_some_and(|deferred| {
+            acked >= deferred.seq
+                || branch.get(deferred.seq.saturating_sub(1) as usize) != Some(&deferred.digest)
+        }) {
+            h.deferred_authority = None;
+        }
+        if let Some(deferred) = &h.deferred_authority {
+            if deferred.waiting(now) {
+                let version = deferred.required_version.clone();
+                let fault = self.authority_deferred_fault(home, version.as_deref());
+                self.home_mut(home).notes.push(fault);
+                return Ok(());
+            }
+        }
         if acked >= verified {
             return Ok(());
         }
-        let branch = self.account.branch_digests().to_vec();
         let mut by_digest: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         for e in &self.account.objects().entries {
             if let Ok(env) = crate::v05::history::envelope::AuthEnvelope::parse(
@@ -970,6 +1057,7 @@ impl<S: RecordSource> Engine<S> {
         let mut seq = acked + 1;
         while seq <= verified {
             let mut entries: Vec<Value> = Vec::new();
+            let mut envelopes = Vec::new();
             let from = seq;
             while seq <= verified && entries.len() < PAGE {
                 let Some(b) = branch
@@ -979,12 +1067,22 @@ impl<S: RecordSource> Engine<S> {
                     break;
                 };
                 entries.push(serde_json::from_slice(b).map_err(|e| malformed(e.to_string()))?);
+                envelopes.push(b);
                 seq += 1;
             }
             if entries.is_empty() {
                 break;
             }
-            let body = canonical(&json!({"from": from, "entries": entries, "receipts": []}))?;
+            let receipts = crate::v05::history::home::authority_receipts(
+                envelopes,
+                &self.account.objects().pending,
+            )
+            .into_iter()
+            .take(PAGE)
+            .map(|bytes| serde_json::from_slice::<Value>(bytes))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| malformed(e.to_string()))?;
+            let body = canonical(&json!({"from": from, "entries": entries, "receipts": receipts}))?;
             self.enqueue(
                 home,
                 Tag::PushAuthority { last: seq - 1 },
@@ -1128,8 +1226,7 @@ impl<S: RecordSource> Engine<S> {
         let identity = self.account.identity();
         let claim = match identity {
             Identity::Member(_) => Claim::Member,
-            Identity::Controller(_) => Claim::Controller {
-                roles: &[],
+            Identity::Controller(_) => Claim::CallSigner {
                 suspended_ok: false,
             },
         };
@@ -1142,13 +1239,16 @@ impl<S: RecordSource> Engine<S> {
                     .unwrap_or_default();
                 member_allows_home_write(identity.id(), &m.terms, endpoint, &writes)
             }
-            Ok(Principal::Controller(c)) => controller_allows_call(c, c, endpoint, HOME_WRITE),
+            Ok(Principal::Controller(c)) => {
+                state.controller_allows_call(c, endpoint, HOME_WRITE, self.account.now_ms())
+            }
             _ => false,
         }
     }
 
     fn plan_push(&mut self, home: &str, endpoint: &str, blobs: bool) -> Result<()> {
         let remote = self.home_mut(home).remote.clone();
+        let prefix = if blobs { None } else { self.refused_authority_prefix(home) };
         let chunks = if blobs {
             self.admitted_chunk_paths()?
         } else {
@@ -1188,7 +1288,7 @@ impl<S: RecordSource> Engine<S> {
                     .verdict_of(&p, &bytes)
                     .is_some_and(|c| !super::is_not_a_record(&c))
             };
-            if !ok {
+            if !ok || (!blobs && self.record_waits_for_authority(home, &bytes, prefix.as_ref())) {
                 continue;
             }
             let sha = super::hex(&super::sha(&bytes));
@@ -1213,6 +1313,33 @@ impl<S: RecordSource> Engine<S> {
             );
         }
         Ok(())
+    }
+
+    fn refused_authority_prefix(&self, home: &str) -> Option<crate::v05::history::State> {
+        let h = &self.exchange.homes[home];
+        let auth = self.account.record_authority();
+        if auth.state().adopted() && h.acked < auth.authority_seq()
+            && (h.authority_refused || h.deferred_authority.is_some())
+        {
+            self.account.authority_prefix(h.acked)
+        } else {
+            None
+        }
+    }
+
+    fn record_waits_for_authority(
+        &self,
+        home: &str,
+        bytes: &[u8],
+        prefix: Option<&crate::v05::history::State>,
+    ) -> bool {
+        let h = &self.exchange.homes[home];
+        (h.authority_refused || h.deferred_authority.is_some())
+            && OperationHeader::parse(bytes).is_ok_and(|(header, _)| {
+                self.account.record_authority().needs_authority(
+                    &header, self.account.epoch_keys(), h.acked, prefix,
+                )
+            })
     }
 
     /// Evidence under `history/` is a signed live-stamped header of a member: path, account and
@@ -1432,9 +1559,12 @@ impl<S: RecordSource> Engine<S> {
             .filter(|h| &h.author == me)
             .map(|h| (h.path.clone(), h.bytes.clone(), h.generation))
             .collect();
+        let prefix = self.refused_authority_prefix(home);
         for (p, bytes, generation) in mine {
             let http_path = format!("/records/{p}");
-            if !self.can_push_path(endpoint, &http_path) {
+            if !self.can_push_path(endpoint, &http_path)
+                || self.record_waits_for_authority(home, &bytes, prefix.as_ref())
+            {
                 continue;
             }
             let sha = super::hex(&super::sha(&bytes));
@@ -1641,7 +1771,9 @@ impl<S: RecordSource> Engine<S> {
         }
         // A batch carried its own call: its refusal is the batch's (`on_batch`), never a reason
         // to ask for a call or to end the pass.
-        if matches!(response.status, 401 | 403) && !matches!(tag, Tag::PullBatch { .. }) {
+        if matches!(response.status, 401 | 403)
+            && !matches!(tag, Tag::PullBatch { .. } | Tag::PushAuthority { .. })
+        {
             let item = self.home_mut(home).last_item.take();
             let carried = self.home_mut(home).carried_call;
             // 401 asks for a call (§14: "a request that needs a call and carries none is answered 401").
@@ -1687,7 +1819,20 @@ impl<S: RecordSource> Engine<S> {
             return Ok(report);
         }
         match tag {
-            Tag::Head => self.on_head(home, &response, &mut report)?,
+            Tag::Head | Tag::RefreshHead => {
+                let refresh = tag == Tag::RefreshHead;
+                // The authority pull can still catch up to a later head between its pages.
+                let authority_pull_pending = self.home_mut(home).phase == Phase::PushAuthority;
+                self.on_head(
+                    home,
+                    &response,
+                    refresh && !authority_pull_pending,
+                    &mut report,
+                )?;
+                if refresh && !report.faults.is_empty() {
+                    self.halt(home);
+                }
+            }
             Tag::PeerHead { .. } => {}
             Tag::PullAuthority => self.on_pull_authority(home, &response, &mut report)?,
             Tag::PushAuthority { last } => {
@@ -1895,7 +2040,32 @@ impl<S: RecordSource> Engine<S> {
         }
     }
 
-    fn on_head(&mut self, home: &str, r: &Response, report: &mut Report) -> Result<()> {
+    fn on_head(
+        &mut self,
+        home: &str,
+        r: &Response,
+        authority_already_pulled: bool,
+        report: &mut Report,
+    ) -> Result<()> {
+        if matches!(r.status, 200 | 404) {
+            let version = header(r, "Colophon-Version").filter(|v| v.len() <= 64)
+                .and_then(|v| semver::Version::parse(v).ok());
+            let h = self.home_mut(home);
+            if let Some(deferred) = &mut h.deferred_authority {
+                let baseline = h.advertised_version.as_deref()
+                    .and_then(|v| semver::Version::parse(v).ok());
+                if let Some(newer) = version.filter(|v| {
+                    baseline.is_some_and(|old| v.cmp_precedence(&old).is_gt())
+                }) {
+                    // Keep the higher version across refusals during a rolling upgrade.
+                    h.advertised_version = Some(newer.to_string());
+                    deferred.delay_seconds = 0;
+                    deferred.retry_at = i64::MIN;
+                }
+            } else {
+                h.advertised_version = version.map(|v| v.to_string());
+            }
+        }
         match r.status {
             404 => {}
             200 => {
@@ -1907,7 +2077,9 @@ impl<S: RecordSource> Engine<S> {
                     self.halt(home);
                     return Ok(());
                 }
-                self.judge_head(home, r.body.clone(), false, report)?;
+                // A mid-pass head ahead of us requires a new pass to pull authority before
+                // we send any more calls. The initial head can use this pass's authority pull.
+                self.judge_head(home, r.body.clone(), authority_already_pulled, report)?;
             }
             s => report.faults.push(Fault::Status {
                 home: home.into(),
@@ -2147,6 +2319,13 @@ impl<S: RecordSource> Engine<S> {
         r: &Response,
         report: &mut Report,
     ) -> Result<()> {
+        if r.status != 200 {
+            let h = self.home_mut(home);
+            // Every later authority batch needs this batch. Record uploads are checked separately
+            // against the acknowledged prefix, so they can still run.
+            h.queue.retain(|(tag, ..)| !matches!(tag, Tag::PushAuthority { .. }));
+            h.authority_refused = true;
+        }
         match r.status {
             200 => {
                 if let Ok(v) = body_json(r) {
@@ -2154,7 +2333,9 @@ impl<S: RecordSource> Engine<S> {
                     if let Ok(rs) = receipt_envelopes(&v["receipts"]) {
                         o.pending = rs;
                     }
-                    if !v["head"].is_null() {
+                    // A closed source has no current home keys. An upload of its
+                    // verified freeze still receives the normal authority acknowledgement.
+                    if !self.account.is_combined_frozen() && !v["head"].is_null() {
                         if let Ok(h) = canonical(&v["head"]) {
                             o.heads.push(h);
                         }
@@ -2165,6 +2346,9 @@ impl<S: RecordSource> Engine<S> {
                 let verified = self.account.head().0;
                 let h = self.home_mut(home);
                 h.acked = h.acked.max(last.min(verified));
+                if h.deferred_authority.as_ref().is_some_and(|d| h.acked >= d.seq) {
+                    h.deferred_authority = None;
+                }
             }
             409 => {
                 if let Ok(v) = body_json(r) {
@@ -2183,7 +2367,6 @@ impl<S: RecordSource> Engine<S> {
                     home: home.into(),
                     path: "authority".into(),
                 });
-                self.halt(home);
             }
             421 => {
                 let endpoints = body_json(r)
@@ -2200,9 +2383,8 @@ impl<S: RecordSource> Engine<S> {
                     home: home.into(),
                     endpoints,
                 });
-                self.halt(home);
             }
-            422 => {
+            403 | 422 => {
                 let code = body_json(r)
                     .ok()
                     .and_then(|v| {
@@ -2211,22 +2393,85 @@ impl<S: RecordSource> Engine<S> {
                             .or_else(|| v["result"].as_str().map(str::to_string))
                     })
                     .unwrap_or_else(|| "refused".into());
+                if r.status == 422 && code == "newerFormat" {
+                    self.defer_authority(home, r, report);
+                    return Ok(());
+                }
+                let entry = self.refused_authority(home, r).map(|(entry, _)| entry);
                 report.faults.push(Fault::Refused {
                     home: home.into(),
-                    what: "authority".into(),
+                    what: entry.map_or_else(|| "authority".into(), |entry| {
+                        format!("authority entry {} ({})", entry.seq, entry.kind)
+                    }),
                     code,
                 });
-                self.halt(home);
             }
             s => {
                 report.faults.push(Fault::Status {
                     home: home.into(),
                     status: s,
                 });
-                self.halt(home);
             }
         }
+        if r.status != 200 {
+            self.home_mut(home).deferred_authority = None;
+        }
         Ok(())
+    }
+
+    fn refused_authority(&mut self, home: &str, r: &Response) -> Option<(crate::v05::history::Entry, bool)> {
+        let (_, _, _, body, _) = self.home_mut(home).last_item.as_ref()?;
+        let body: Value = serde_json::from_slice(body).ok()?;
+        let entries = body.get("entries")?.as_array()?;
+        let from = body.get("from")?.as_u64()?;
+        let offset = header(r, "Colophon-Refused-Seq")
+            .and_then(|seq| seq.parse::<u64>().ok()?.checked_sub(from))
+            .filter(|offset| *offset < entries.len() as u64);
+        let entry = entries.get(offset.unwrap_or(0) as usize)?;
+        Some((parse_entry(&canonical(entry).ok()?).ok()?, offset.is_some()))
+    }
+
+    fn defer_authority(&mut self, home: &str, r: &Response, report: &mut Report) {
+        let now = self.account.now_ms();
+        let verified = self.account.head().0;
+        let refused = self.refused_authority(home, r);
+        let version = refused.as_ref().and_then(|(entry, _)| entry_format_version(&entry.kind));
+        let h = self.home_mut(home);
+        if let Some((entry, acknowledged_prefix)) = refused {
+            if acknowledged_prefix {
+                h.acked = h.acked.max(entry.seq.saturating_sub(1).min(verified));
+            }
+            let previous = h.deferred_authority.as_ref()
+                .filter(|d| d.digest == entry.env.digest)
+                .map_or(0, |d| d.delay_seconds);
+            let delay_seconds = previous.saturating_mul(2).clamp(5, 3600);
+            // Cool the refused authority upload. Reads and independent writes still run.
+            let retry_after = authority_retry_after(r);
+            h.deferred_authority = Some(DeferredAuthority {
+                seq: entry.seq,
+                digest: entry.env.digest,
+                refused_at: now,
+                retry_at: now.saturating_add(delay_seconds.max(retry_after) * 1000),
+                delay_seconds,
+                required_version: version.map(str::to_owned),
+            });
+        }
+        report.faults.push(self.authority_deferred_fault(home, version));
+    }
+
+    fn authority_deferred_fault(&self, home: &str, version: Option<&str>) -> Fault {
+        let release = version.map_or_else(|| "a newer Colophon".into(), |v| format!("Colophon {v} or later"));
+        let endpoint = self.account.homes().into_iter()
+            .find(|h| h.id == home)
+            .and_then(|h| h.endpoints.into_iter().next())
+            .unwrap_or_else(|| home.to_string());
+        let origin = endpoint.find("://").and_then(|i| {
+            endpoint[i + 3..].find('/').map(|n| &endpoint[..i + 3 + n])
+        }).unwrap_or(&endpoint);
+        Fault::AuthorityDeferred {
+            home: home.into(),
+            detail: format!("Home {origin} needs {release} to read the refused entry. This device will retry the upload."),
+        }
     }
 
     /// A receipt counts when this account's current home signed it for exactly that object and
@@ -3214,9 +3459,42 @@ fn refusal_result(body: &[u8]) -> Option<String> {
     .then(|| r.to_string())
 }
 
+fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
+    response.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim())
+}
+
+fn authority_retry_after(response: &Response) -> i64 {
+    header(response, "Retry-After")
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        .map(|v| v.parse::<i64>().unwrap_or(86_400).min(86_400))
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod intake_tests {
     use super::*;
+
+    #[test]
+    fn authority_retry_after_is_capped_and_a_backward_clock_can_retry() {
+        let response = |value: &str| Response {
+            status: 422,
+            headers: vec![("Retry-After".into(), value.into())],
+            body: Vec::new(),
+        };
+        assert_eq!(authority_retry_after(&response("172800")), 86_400);
+        assert_eq!(authority_retry_after(&response("999999999999999999999")), 86_400);
+        assert_eq!(authority_retry_after(&response("120")), 120);
+        assert_eq!(authority_retry_after(&response("-1")), 0);
+        let deferred = DeferredAuthority {
+            seq: 3, digest: String::new(), refused_at: 100, retry_at: 200,
+            delay_seconds: 5, required_version: None,
+        };
+        assert!(!deferred.waiting(99));
+        assert!(deferred.waiting(100));
+        assert!(deferred.waiting(199));
+        assert!(!deferred.waiting(200));
+    }
 
     #[test]
     fn receipt_paths_require_canonical_identifiers() -> Result<()> {

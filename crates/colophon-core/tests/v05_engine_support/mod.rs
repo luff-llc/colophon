@@ -7,6 +7,9 @@
     clippy::cloned_ref_to_slice_refs,
     clippy::too_many_arguments
 )]
+#[path = "../data_modules/mod.rs"]
+pub(crate) mod data_modules;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use colophon_core::keys::testing::SyntheticAuthenticator;
 use colophon_core::v05::account::*;
@@ -245,13 +248,24 @@ pub fn create(namespaces: &[&str]) -> Fixture {
 }
 /// The same, with every key different (`v`): another account.
 pub fn create_v(namespaces: &[&str], v: u8) -> Fixture {
+    create_with_owner_label(namespaces, v, "Mac")
+}
+
+pub fn create_with_owner_label(namespaces: &[&str], v: u8, owner_label: &str) -> Fixture {
     let mut host = Host::new();
     host.counter = u32::from(v) * 50;
     let d = host.identity(10 + v);
     let k = host.kit(20 + v);
     let p = host.passkey();
-    let params = params(&mut host, &d, &p, &k, namespaces);
-    let mut creation = Creation::begin(params, Identity::Controller(d.clone()), T0).unwrap();
+    let mut params = params(&mut host, &d, &p, &k, namespaces);
+    params.controllers[0]["label"] = json!(owner_label);
+    let mut creation = Creation::begin_with_modules(
+        params,
+        Identity::Controller(d.clone()),
+        T0,
+        data_modules::registry(),
+    )
+    .unwrap();
     assert_eq!(
         creation.prf_requests().len(),
         2,
@@ -352,12 +366,13 @@ pub fn agent_terms(access: &str) -> Value {
 
 /// A member's session: opened from the controller's objects and unlocked through its shares.
 pub fn member_session(f: &Fixture, member: &str) -> Account {
-    let mut m = Account::open(
+    let mut m = Account::open_with_modules(
         f.account.objects().clone(),
         f.account.records().to_vec(),
         None,
         Identity::Member(member.to_string()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     let steps = m.begin_unlock_epochs();
@@ -1187,7 +1202,8 @@ pub fn member_engine(
         src.clone(),
         src.listing(),
         Identity::Member(member.to_string()),
-        AccountEngineOptions::new(f.account.id().as_str(), DEVICE_KEY),
+        AccountEngineOptions::new(f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(data_modules::registry()),
         None,
         now_ms,
     )
@@ -1210,7 +1226,8 @@ pub fn controller_engine(
         src.clone(),
         src.listing(),
         Identity::Controller(id.to_string()),
-        AccountEngineOptions::new(f.account.id().as_str(), DEVICE_KEY),
+        AccountEngineOptions::new(f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(data_modules::registry()),
         None,
         now_ms,
     )

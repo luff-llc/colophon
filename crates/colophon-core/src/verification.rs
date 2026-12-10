@@ -78,7 +78,8 @@ impl PreparedKey {
     }
 }
 
-pub(crate) fn parallel_map<T: Sync, R: Send>(input: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+/// Evaluate independent items in input order, in parallel when enabled and supported.
+pub fn parallel_map<T: Sync, R: Send>(input: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
     {
         let threads = std::thread::available_parallelism()
