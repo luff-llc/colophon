@@ -16,9 +16,9 @@ native05 = []
 web05 = []
 
 [dependencies]
-colophon-core = { path = "../colophon-core", version = "=0.7.0-dev" }
+colophon-core = { path = "../colophon-core", version = "=0.7.0" }
 # Linked so one conformance artifact carries the shipping surface beside the conformance one.
-colophon-ffi = { path = "../colophon-ffi", version = "=0.7.0-dev" }
+colophon-ffi = { path = "../colophon-ffi", version = "=0.7.0" }
 serde_json.workspace = true
 uniffi = { version = "=0.32.2", default-features = false }
 

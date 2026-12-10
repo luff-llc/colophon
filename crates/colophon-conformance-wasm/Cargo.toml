@@ -16,9 +16,9 @@ web05 = []
 native05 = []
 
 [dependencies]
-colophon-core = { path = "../colophon-core", version = "=0.7.0-dev" }
+colophon-core = { path = "../colophon-core", version = "=0.7.0" }
 # Linked so one conformance artifact carries the shipping surface beside the conformance one.
-colophon-wasm = { path = "../colophon-wasm", version = "=0.7.0-dev" }
+colophon-wasm = { path = "../colophon-wasm", version = "=0.7.0" }
 serde_json.workspace = true
 wasm-bindgen.workspace = true
 

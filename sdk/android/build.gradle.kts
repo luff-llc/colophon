@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "org.luff.colophon"
-version = "0.7.0-dev"
+version = "0.7.0"
 
 // The ABIs packaged (`-Pcolophon.abis=arm64-v8a` builds only what an arm64 emulator or device needs).
 val abis: List<String> = (findProperty("colophon.abis") as String?)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }

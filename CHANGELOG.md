@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 (unreleased)
+## 0.7.0 (10 December 2026)
 
 - **Much faster.** These are Register medians on one Mac mini against 0.7.0-dev at 67f9af08; the records are in `register/records/` and the method is in the perf doc.
   - Folding an account history takes 5.4 s at 100,000 entries, down from 76 minutes (846×). At 10,000 entries it takes 0.52 s instead of 18.3 s, and 53 ms instead of 149 ms at 1,000.
