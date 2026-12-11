@@ -2467,7 +2467,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() and 0xFFFF) != 44477) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law() and 0xFFFF) != 20657) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law() and 0xFFFF) != 5332) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact() and 0xFFFF) != 18120) {
@@ -4909,7 +4909,8 @@ public interface AccountEngineInterface {
      * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
-     * for keys the new law adds. The steps then sign the body. No entropy.
+     * for keys the new law adds. The steps then sign the body. No entropy, except 32 bytes for
+     * `member.add`.
      */
     fun `beginLaw`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction
     
@@ -5951,7 +5952,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
      * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
-     * for keys the new law adds. The steps then sign the body. No entropy.
+     * for keys the new law adds. The steps then sign the body. No entropy, except 32 bytes for
+     * `member.add`.
      */
     @Throws(AccountException::class)override fun `beginLaw`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction {
             return FfiConverterTypeAccountAction.lift(

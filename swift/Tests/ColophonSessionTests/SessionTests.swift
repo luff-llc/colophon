@@ -114,6 +114,20 @@ import ColophonSession
         await #expect(throws: (any Error).self) { try await first.session.performAct("app.default", arguments: Data("{}".utf8)) }
     }
 
+    @Test func aSessionStaysOpenOnceTheLibraryGrantsItsAppTheNamespaceForEverydayUse() async throws {
+        let first = Device()
+        await first.session.create()
+        #expect(!first.session.staysOpen)
+        let member = try #require(first.session.memberID)
+        let add = Data(#"{"keys":["\#(member)"],"nonce":"saved-app","scope":{"reading.saved":"write"}}"#.utf8)
+        try await first.session.performAct("app.add", arguments: add)
+        #expect(first.session.everydayNamespaces == ["reading.saved"])
+        #expect(first.session.staysOpen)
+        #expect(GateModel.sceneStep(.background, phase: first.session.phase, policy: .immediately, staysOpen: first.session.staysOpen) == .nothing)
+        // The app still writes, and a narrower grant takes the standing away again.
+        try await first.session.perform(try .saveLink(id: "a", url: URL(string: "https://example.org/a")!, title: "A"), observed: first.session.observedRevision)
+    }
+
     @Test func aRevokedDeviceReadsNothingNew() async throws {
         let first = Device()
         await first.session.create()

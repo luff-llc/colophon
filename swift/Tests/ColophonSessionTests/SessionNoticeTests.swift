@@ -46,6 +46,7 @@ private func activation() -> SeenActivation {
         #expect(GateModel.sceneStep(.inactive, phase: .ready, policy: .immediately) == .lock(after: .zero))
         #expect(GateModel.sceneStep(.inactive, phase: .refreshing, policy: .after(.seconds(30))) == .lock(after: .seconds(30)))
         #expect(GateModel.sceneStep(.background, phase: .ready, policy: .never) == .nothing)
+        #expect(GateModel.sceneStep(.background, phase: .ready, policy: .immediately, staysOpen: true) == .nothing)
         #expect(GateModel.sceneStep(.background, phase: .locked, policy: .immediately) == .nothing)
         #expect(GateModel.sceneStep(.active, phase: .locked, policy: .immediately) == .unlock)
         #expect(GateModel.sceneStep(.active, phase: .ready, policy: .immediately) == .refresh)

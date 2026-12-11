@@ -12,7 +12,7 @@ use crate::v05::signature::{AuthorityRule, PreparedKeys};
 use crate::v05::terms::Access;
 use crate::v05::{bad_signature, malformed, require, Failure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use colophon_law::modules::grants::{record_act, RecordAct};
+use colophon_law::modules::grants::{parse_record_act, record_act, RecordAct};
 use colophon_law::{evidence, file, model, Grant, Law, Level, Link, Validator, World};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
@@ -677,6 +677,41 @@ impl State {
             .find(|m| m.request.member_id() == id)
             .is_some_and(|m| m.revoked_seq.is_none())
             && self.member_has_law_grant_at(id, delegate, at_ms)
+    }
+
+    /// The namespaces key `id` writes as an everyday act of an app or machine the library
+    /// granted them to: the write is at the use level of the library's law, and the key runs
+    /// the account at its use level. Nothing asks for a person there, so a host need not lock
+    /// such a key out of its own namespaces. A plain member, and a key the account names only
+    /// for sensitive acts, has none.
+    pub fn everyday_writes(&self, id: &str, at_ms: i64) -> Vec<String> {
+        let runs = self
+            .constitution
+            .owned
+            .values()
+            .any(|law| law.0.use_.keys().iter().any(|k| k == id));
+        if !runs {
+            return Vec::new();
+        }
+        let world = self.world();
+        let me = self.account().as_str();
+        let granted: BTreeSet<String> = self
+            .law_in_force()
+            .grants
+            .iter()
+            .flat_map(|g| g.acts.iter())
+            .filter_map(|act| match parse_record_act(act) {
+                Some((ns, RecordAct::Write)) => Some(ns.to_owned()),
+                _ => None,
+            })
+            .collect();
+        granted
+            .into_iter()
+            .filter(|ns| {
+                let act = record_act(ns, RecordAct::Write);
+                world.everyday(me, &act) && self.permits_at(&[id.to_owned()], &act, at_ms)
+            })
+            .collect()
     }
 
     /// Whether the law lets member `id` use `namespace` with `need` at `at_ms`, over and above

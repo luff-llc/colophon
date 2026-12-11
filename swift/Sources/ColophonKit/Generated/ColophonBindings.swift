@@ -1338,7 +1338,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
-     * for keys the new law adds. The steps then sign the body. No entropy.
+     * for keys the new law adds. The steps then sign the body. No entropy, except 32 bytes for
+     * `member.add`.
      */
     func beginLaw(changeJson: String, keysJson: [String], signers: [String], evidence: [Signature], entropy: Data) throws  -> AccountAction
     
@@ -2279,7 +2280,8 @@ open func beginKeyring(addControllers: [ControllerSpec], addSlotsJson: [String],
      * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
-     * for keys the new law adds. The steps then sign the body. No entropy.
+     * for keys the new law adds. The steps then sign the body. No entropy, except 32 bytes for
+     * `member.add`.
      */
 open func beginLaw(changeJson: String, keysJson: [String], signers: [String], evidence: [Signature], entropy: Data)throws  -> AccountAction  {
     return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -22574,7 +22576,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() != 44477) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law() != 20657) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law() != 5332) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact() != 18120) {

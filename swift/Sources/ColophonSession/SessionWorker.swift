@@ -42,6 +42,7 @@ struct SessionSnapshot: Sendable {
     var homes: [Home] = []
     var duties: HostDuties = .none
     var combinedInto: LibrarySuccessor? = nil
+    var everyday: [String] = []
     var usable: Bool { [.ready, .refreshing, .waitingForDownload, .retry].contains(phase) || phase.isStopped }
 }
 
@@ -119,6 +120,9 @@ actor SessionWorker {
     private var journal = SessionJournalFile()
     private var journalLoaded = false
     private var locked = false
+    /// The namespaces this device's key writes as an everyday act of an app the library granted them to, as the law
+    /// in force says (`lawShowJson`'s `everyday`). Read at every reconcile.
+    private var everyday: [String] = []
     /// A replacement of already accepted authority cannot be used for credential discovery in
     /// this worker, even when the regular session subsequently follows the new branch.
     private var reorganizedAuthority: Set<String> = []
@@ -640,13 +644,14 @@ actor SessionWorker {
     private struct LibraryCombineStatus: Decodable, Sendable {
         let combinedInto: LibrarySuccessor?
         let combinedFrozen: Bool?
+        let everyday: [String]?
     }
 
     private func snapshot(phase: SessionPhase, members: [AccountMember] = [], requests: [AccessRequest] = [],
                           controllers: [Controller] = [], ownerSlots: [Set<String>] = [], notices: SessionNotices = .empty, revisions: [String: UInt64] = [:], homes: [Home] = [], duties: HostDuties = .none, combinedInto: LibrarySuccessor? = nil) -> SessionSnapshot {
         advanceRevision(phase: phase, revisions: revisions)
         return SessionSnapshot(phase: phase, revision: revision, namespaceRevisions: revisions, libraryID: accountID, memberID: memberID,
-                               members: members, controllers: controllers, ownerSlots: ownerSlots, requests: requests, notices: notices, homes: homes, duties: duties, combinedInto: combinedInto)
+                               members: members, controllers: controllers, ownerSlots: ownerSlots, requests: requests, notices: notices, homes: homes, duties: duties, combinedInto: combinedInto, everyday: everyday)
     }
 
     /// The revision counter moves whenever the published phase or namespace revisions change.
@@ -664,6 +669,7 @@ actor SessionWorker {
         let combine = try await engine.run {
             try JSONDecoder().decode(LibraryCombineStatus.self, from: Data($0.lawShowJson().utf8))
         }
+        everyday = combine.everyday ?? []
         let members = try await engine.run { try $0.members() }
         if combine.combinedFrozen == true {
             return snapshot(phase: .denied, members: members, combinedInto: combine.combinedInto)

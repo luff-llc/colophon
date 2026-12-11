@@ -57,6 +57,8 @@ impl Account {
     pub fn law_show(&self) -> crate::v05::Result<LawView> {
         let (_, _, law, n) = self.law_parts()?;
         let mut view = show(&law, &n);
+        // What this key writes without anyone being asked: a host may leave those open.
+        view.value["everyday"] = json!(self.everyday_writes());
         if let Some(successor) = self.combined_into() {
             view.value["combinedInto"] = json!(successor);
             view.value["combinedFrozen"] = json!(self.is_combined_frozen());

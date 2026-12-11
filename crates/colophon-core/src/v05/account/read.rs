@@ -1243,6 +1243,13 @@ impl Account {
             .collect()
     }
 
+    /// The namespaces this session's key writes as an everyday act of an app or machine the
+    /// library granted them to (see `State::everyday_writes`). A host may leave those open
+    /// while it locks everything else: nothing there asks for a person.
+    pub fn everyday_writes(&self) -> Vec<String> {
+        self.d.auth.state().everyday_writes(self.me.id(), self.now_ms)
+    }
+
     /// The revision of the law in force: a law entry's statement names it.
     pub fn law_revision(&self) -> u64 {
         self.d.auth.state().law_revision()

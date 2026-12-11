@@ -16,6 +16,16 @@ import Observation
     public private(set) var memberID: String?
     public private(set) var members: [AccountMember] = []
     private(set) var combinedInto: LibrarySuccessor?
+    /// The namespaces this device's key writes as an everyday act of an app the library granted them to. The law puts
+    /// those writes at its use level: nothing there asks for a person.
+    public private(set) var everydayNamespaces: [String] = []
+    /// Whether everything this session works in is everyday for its key. The library granted an app these namespaces
+    /// for ordinary use, so the host has no reason to lock the session when it leaves the foreground: a listening
+    /// position or a reading mark is written without an unlock. False for a plain device member and for any session
+    /// that works in a namespace the law holds back.
+    public var staysOpen: Bool {
+        !worker.configuration.namespaces.isEmpty && Set(worker.configuration.namespaces).isSubset(of: everydayNamespaces)
+    }
     private(set) var libraryKeys: [Controller] = []
     /// The library's current passkeys that can change its keys, as verified history names them: cosigners for
     /// `addController(cosigners:)` (`PasskeyProvider(descriptor: KeyDescriptor(passkey:))`).
@@ -1097,6 +1107,7 @@ import Observation
         if snapshot.phase.isStopped { syncState = .disabled }
         libraryID = snapshot.libraryID ?? libraryID; memberID = snapshot.memberID ?? memberID
         combinedInto = snapshot.combinedInto
+        if snapshot.usable { everydayNamespaces = snapshot.everyday }
         libraryKeys = snapshot.controllers; libraryOwnerSlots = snapshot.ownerSlots
         members = snapshot.members; requests = snapshot.requests; notices = snapshot.notices; homes = snapshot.homes
         var duties = snapshot.duties; duties.submissions = submissions.values.sorted { $0.object < $1.object }; self.duties = duties

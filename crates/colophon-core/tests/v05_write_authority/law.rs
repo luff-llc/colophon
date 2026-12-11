@@ -1391,6 +1391,8 @@ fn an_app_key_reads_and_writes_only_what_the_law_grants_its_app() {
     chain.objects.entries.push(act_entry(&st, &add, &owner));
     let st = chain.state();
     assert!(st.member_granted(&device.id, false));
+    // Proposing is not writing: nothing here is the app's to write without being asked.
+    assert!(st.everyday_writes(&device.id, now).is_empty());
     assert!(st.law_allows_records_at(&device.id, "notes", Access::Read, now));
     assert!(st.law_allows_records_at(&device.id, "notes", Access::Propose, now));
     assert!(!st.law_allows_records_at(&device.id, "notes", Access::Write, now));
@@ -1405,6 +1407,9 @@ fn an_app_key_reads_and_writes_only_what_the_law_grants_its_app() {
     .unwrap();
     chain.objects.entries.push(act_entry(&st, &widen, &owner));
     let st = chain.state();
+    // What the app was granted to write is everyday for its key; the owner's key runs no app.
+    assert_eq!(st.everyday_writes(&device.id, now), ["notes"]);
+    assert!(st.everyday_writes(&owner.id, now).is_empty());
     assert!(st.law_allows_records_at(&device.id, "notes", Access::Write, now));
     assert!(st.law_allows_records_at(&device.id, "books", Access::Read, now));
     assert!(!st.law_allows_records_at(&device.id, "books", Access::Propose, now));
