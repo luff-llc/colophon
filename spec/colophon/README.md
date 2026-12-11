@@ -3,7 +3,7 @@
 Run `scripts/test-cli.sh` at the repository root. Edition also runs it as part of
 `scripts/release-check.sh`. It needs Bun, Rust with the wasm32-unknown-unknown
 target, and Concordance with interaction chains and declared refusal codes.
-Concordance 0.3 lacks the runner. The first run here used Concordance
+Concordance 0.3 lacks the runner. The reviewed source revision is
 `dbd64736c05c4cdcbbc0abd8bd1a45b3114bad22`. Select a local build with
 `CONCORDANCE_BIN=/absolute/path/to/concordance`.
 
@@ -27,8 +27,10 @@ make real changes. Run these journeys only with the disposable setup in the scri
 - **Read across transports.** The same read-only controls query one temporary
   library through the CLI and a real stdio MCP server.
 
-Set `CONCORDANCE_RECORD_DIR` to an absolute directory outside the checkout to keep
-the two unsigned Concordance project checks (`cli.json` and `mcp.json`).
+Edition keeps each transport’s unsigned project check and matching self-claim under
+`$XDG_STATE_HOME/colophon/checks` (by default `~/.local/state/colophon/checks`).
+For standalone runs, set `CONCORDANCE_RECORD_DIR` to an absolute directory outside
+the checkout to keep them. Each run gets a new directory named by its check ID.
 They identify the revision, runner and steps. The raw invocation reports and
 temporary member keys are removed on exit. An exit code for a usage error, a crash
 or a transport failure never satisfies a grant refusal.

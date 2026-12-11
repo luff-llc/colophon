@@ -12,6 +12,7 @@ step "home module (wasm)"
 cargo build --locked --target wasm32-unknown-unknown --release -p colophon-home-wasm
 export COLOPHON_HOME_WASM="${CARGO_TARGET_DIR:-$PWD/target}/wasm32-unknown-unknown/release/colophon_home_wasm.wasm"
 export COLOPHON_REQUIRE_RELAY=1
+export CONCORDANCE_RECORD_DIR="${CONCORDANCE_RECORD_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/colophon/checks}"
 step "CLI, relay journeys and Concordance"
 scripts/test-cli.sh
 step "Rust workspace (CLI already tested with ignored relay cases)"

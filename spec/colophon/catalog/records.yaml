@@ -19,6 +19,8 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#write_record]}
   acceptance:
@@ -44,6 +46,8 @@
   design: []
   depends_on: []
   impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#read_namespace]}
   acceptance:
@@ -70,6 +74,8 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#call_tool]}
   acceptance:
@@ -90,6 +96,8 @@
   design: []
   depends_on: []
   impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#call_tool]}
   acceptance:
@@ -110,6 +118,8 @@
   design: []
   depends_on: []
   impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#proposals]}
   acceptance:
@@ -133,6 +143,8 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#resolve]}
   acceptance:
@@ -157,6 +169,8 @@
   design: []
   depends_on: []
   impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#call_tool]}
   acceptance:
@@ -181,6 +195,8 @@
   design: []
   depends_on: []
   impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#call_tool]}
   acceptance:

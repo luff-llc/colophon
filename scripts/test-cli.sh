@@ -2,6 +2,7 @@
 # Run the CLI test target including its real-relay tests, then the public process
 # contracts in spec/colophon. No existing member directory or home is used.
 set -euo pipefail
+umask 077
 cd "$(dirname "$0")/.."
 runner="${CONCORDANCE_BIN:-concordance}"
 if ! "$runner" chain run --help >/dev/null 2>&1; then
@@ -44,25 +45,10 @@ run_chains() {
   local transport="$1" report="$work/$1.json" result=0
   shift
   if [[ -n "${CONCORDANCE_RECORD_DIR:-}" ]]; then
-    mkdir -p "$CONCORDANCE_RECORD_DIR"
-    set -- "$@" --record "$CONCORDANCE_RECORD_DIR/$transport.json" --by colophon-test-cli --by-kind automation
+    set -- "$@" --record "$work/$transport.yaml" --by colophon-test-cli --by-kind automation
   fi
   "$runner" chain run "$catalog" --via "$transport" --format json --out "$report" "$@" || result=$?
-  # Print failing steps and totals without dumping the requests in argv.
-  if [[ -s "$report" ]]; then
-    bun -e '
-      for (const run of await Bun.file(process.argv[1]).json()) {
-        const name = run.chain + " [" + run.transport + "]"
-        const passed = run.steps.filter(step => step.passed).length
-        console.log(name + " " + passed + "/" + run.steps.length)
-        for (const step of run.steps) {
-          if (step.error) console.error("  step " + step.step + ": " + step.error)
-        }
-      }' "$report"
-  else
-    echo "test-cli: missing $transport chain report" >&2
-    return 1
-  fi
+  bun scripts/cli-evidence.ts "$transport" "$report" "$work/$transport.yaml" "${CONCORDANCE_RECORD_DIR:-}"
   return "$result"
 }
 run_chains cli --cli "$cli"

@@ -13,6 +13,8 @@
   design: []
   depends_on: []
   impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/law.rs#run]}
   acceptance:
@@ -33,6 +35,8 @@
   design: []
   depends_on: []
   impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/law.rs#run]}
   acceptance:
@@ -56,6 +60,8 @@
   design: []
   depends_on: []
   impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/law.rs#run]}
   acceptance:
@@ -79,6 +85,8 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/law.rs#do_act]}
   acceptance:

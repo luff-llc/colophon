@@ -13,6 +13,8 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#create]}
   acceptance:
@@ -33,6 +35,8 @@
   design: []
   depends_on: []
   impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#homes_list]}
   acceptance:
@@ -56,6 +60,8 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#request]}
   acceptance:
@@ -79,6 +85,8 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#request]}
   acceptance:
@@ -101,6 +109,8 @@
   design: []
   depends_on: []
   impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#approve]}
   acceptance:
@@ -123,6 +133,8 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#approve]}
   acceptance:
@@ -145,6 +157,8 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#approve]}
   acceptance:
@@ -165,6 +179,8 @@
   design: []
   depends_on: []
   impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#members]}
   acceptance:
@@ -187,6 +203,8 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#access]}
   acceptance:
@@ -209,6 +227,8 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#revoke]}
   acceptance:
@@ -231,6 +251,8 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#run]}
   acceptance:
@@ -251,6 +273,8 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#leave]}
   acceptance:
@@ -273,6 +297,8 @@
   design: []
   depends_on: []
   impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#status]}
   acceptance:
